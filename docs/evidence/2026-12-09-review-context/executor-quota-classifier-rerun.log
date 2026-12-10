@@ -1,0 +1,21 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on artifact directory
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3m 56s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/engine-f08a766d981ce5ea)
+
+running 9 tests
+test failure_classifier::tests::bounded_tool_output_classifies_before_provider_internal_fallback ... ok
+test failure_classifier::tests::claude_long_context_usage_credits_message_is_provider_quota ... ok
+test failure_classifier::tests::codex_progress_timeout_with_search_limit_diagnostic_is_not_provider_quota ... ok
+test failure_classifier::tests::proposal_058_acp_error_adapter_produces_typed_observations ... ok
+test failure_classifier::tests::proposal_058_classification_matrix_covers_runtime_observations ... ok
+test failure_classifier::tests::proposal_058_p051_backend_start_failure_uses_typed_observation_discriminators ... ok
+test failure_classifier::tests::proposal_058_quota_retry_after_parses_local_provider_reset_message ... ok
+test failure_classifier::tests::provider_quota_parses_relative_reset_message ... ok
+test failure_classifier::tests::xcode_broker_unresponsive_preserves_mcp_timeout_but_marks_the_boundary ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 638 filtered out; finished in 0.00s
+

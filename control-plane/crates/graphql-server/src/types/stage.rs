@@ -1220,6 +1220,8 @@ fn p079_gql_policy_feature_flags(json: &str) -> Vec<String> {
 impl GqlStageExecution {
     async fn executions(&self, ctx: &Context<'_>) -> Result<Vec<GqlAgentExecution>> {
         let pool = ctx.data::<sqlx::SqlitePool>()?;
+        let run_id:domain::ids::RunId=self.run_id.as_str().parse().map_err(|_|Error::new("not_found"))?;
+        if crate::review_context::can_project_run_diagnostics(pool,run_id,ctx.data::<auth::Principal>()?).await.is_err() {return Ok(vec![]);}
         let stage_execution_id: StageExecutionId = self
             .id
             .as_str()

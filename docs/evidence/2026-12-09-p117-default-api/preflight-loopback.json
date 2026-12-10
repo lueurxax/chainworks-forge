@@ -1,0 +1,8 @@
+{
+  "mode": "api",
+  "tier": 10,
+  "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+  "error": "[Errno 1] Operation not permitted",
+  "fixture_events": [],
+  "private_root": "/private/tmp/p117-db-sipw93xi"
+}

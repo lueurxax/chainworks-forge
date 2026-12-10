@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "transport_summary_sha256": "c7cf33260332e0dc481bf184497e167fc8a60b89ef4f9f2a39f335ece3c4c184",
+  "independent_readback": {
+    "native_databases": 60,
+    "native_file_pointers_and_three_outputs": 8,
+    "api_published_generations_and_three_index_entries": 8
+  },
+  "identical_delivery_for_all_pairs": true,
+  "native_rejections": 44,
+  "private_raw_rejection_ledger_sha256": "bbcc461513355588dd3d4e32175f9c121c87b1cd54de3ab9a02a9b42627c7b88",
+  "terminal_reason_counts": [
+    {
+      "transport": "native_file",
+      "class_or_storage_error": "invalid_required_outputs",
+      "count": 4
+    },
+    {
+      "transport": "native_file",
+      "class_or_storage_error": "output_contract_mismatch",
+      "count": 13
+    },
+    {
+      "transport": "native_file",
+      "class_or_storage_error": "p114_private_output_incomplete",
+      "count": 5
+    },
+    {
+      "transport": "versioned_api",
+      "class_or_storage_error": "invalid_required_outputs",
+      "count": 4
+    },
+    {
+      "transport": "versioned_api",
+      "class_or_storage_error": "output_contract_mismatch",
+      "count": 18
+    }
+  ],
+  "accepted_exact_case_medians": {
+    "versioned_api": {
+      "n": 8,
+      "monotonic_medians_ms": {
+        "runner_capsule_read_s": 0.6797289242967963,
+        "request_read_s": 1.4582705,
+        "first_fixture_transfer_s": 0.026833,
+        "executor_s": 939.488729,
+        "cohort_readback_s": 6.9196040000000005
+      },
+      "checkpoint_medians_ms": {
+        "first_return_to_staged_submission_s": 34.851,
+        "staged_submission_to_first_check_record_s": 32.2405,
+        "first_to_last_check_record_s": 1.3665,
+        "last_check_to_generation_record_s": 47.842000000000006,
+        "generation_record_to_file_pointer_published_record_s": null
+      }
+    },
+    "native_file": {
+      "n": 8,
+      "monotonic_medians_ms": {
+        "runner_capsule_read_s": 0.5966664757579565,
+        "request_read_s": 1.4233959999999999,
+        "first_fixture_transfer_s": 12.292125,
+        "executor_s": 912.217729,
+        "cohort_readback_s": 25.301479500000003
+      },
+      "checkpoint_medians_ms": {
+        "first_return_to_staged_submission_s": 44.810500000000005,
+        "staged_submission_to_first_check_record_s": 28.999499999999998,
+        "first_to_last_check_record_s": 1.3645,
+        "last_check_to_generation_record_s": 92.4615,
+        "generation_record_to_file_pointer_published_record_s": 14.782
+      }
+    }
+  },
+  "replay_inference_calls": 0,
+  "rollout": "HOLD"
+}

@@ -1,0 +1,359 @@
+{
+  "binary_sha256": "67845c47da38fb304cc029980a77994a1809b3f18dade9b6b63f74ca87751b83",
+  "window": "initial candidate A1",
+  "utc": "2026-12-08T14:37:43.163556+00:00",
+  "relative_ms": 878979.406,
+  "reason": "Candidate superseded before all 80 native history publications; diagnostic observation only.",
+  "full_workload_wal_peak": null,
+  "http_latency_sample": null,
+  "client_sampling_limit": "The driver was stopped before the result write. macOS denied task-port access to its memory. WAL at the stop and committed journal timestamps are available.",
+  "file_sizes": {
+    "control-plane.db": 4648960,
+    "control-plane.db-wal": 8713832,
+    "control-plane.db-shm": 32768
+  },
+  "workload_states": [
+    {
+      "current_state": "wave_1",
+      "status": "running",
+      "n": 2
+    },
+    {
+      "current_state": "wave_2",
+      "status": "running",
+      "n": 8
+    }
+  ],
+  "accepted_counts": [
+    {
+      "name": "history_alpha",
+      "n": 20
+    },
+    {
+      "name": "history_beta",
+      "n": 20
+    }
+  ],
+  "operator_completed": [
+    {
+      "command_type": "ResolveApproval",
+      "result_status": "completed",
+      "n": 20
+    },
+    {
+      "command_type": "RetryStage",
+      "result_status": "completed",
+      "n": 20
+    }
+  ],
+  "queue": [
+    {
+      "kind": "advance_run",
+      "status": "completed",
+      "n": 135
+    },
+    {
+      "kind": "advance_run",
+      "status": "pending",
+      "n": 32
+    },
+    {
+      "kind": "advance_run",
+      "status": "running",
+      "n": 1
+    },
+    {
+      "kind": "invoke_agent",
+      "status": "completed",
+      "n": 40
+    },
+    {
+      "kind": "invoke_agent",
+      "status": "pending",
+      "n": 16
+    }
+  ],
+  "native_generations": [
+    {
+      "run_id": "447a9d63-bdc9-4b6f-8c04-f122439b9894",
+      "generation": 1,
+      "agent_execution_id": "59ab238c-b614-4593-b0b6-2e03d73dd883",
+      "idempotency_key": "fixture-59ab238c-b614-4593-b0b6-2e03d73dd883",
+      "created_at": "2026-12-08T14:23:05.262188+00:00"
+    },
+    {
+      "run_id": "447a9d63-bdc9-4b6f-8c04-f122439b9894",
+      "generation": 2,
+      "agent_execution_id": "2671a47a-6dc2-44c6-b054-3d455ab013bb",
+      "idempotency_key": "fixture-2671a47a-6dc2-44c6-b054-3d455ab013bb",
+      "created_at": "2026-12-08T14:23:05.271099+00:00"
+    },
+    {
+      "run_id": "9d90867e-3780-4afa-9dd4-60d5896af8b0",
+      "generation": 1,
+      "agent_execution_id": "86fe0c68-5ec1-4c63-af2c-61ab0d9f3c40",
+      "idempotency_key": "fixture-86fe0c68-5ec1-4c63-af2c-61ab0d9f3c40",
+      "created_at": "2026-12-08T14:23:05.983917+00:00"
+    },
+    {
+      "run_id": "9d90867e-3780-4afa-9dd4-60d5896af8b0",
+      "generation": 2,
+      "agent_execution_id": "d19fd9c7-94a4-4e9a-b621-77330aa05cbb",
+      "idempotency_key": "fixture-d19fd9c7-94a4-4e9a-b621-77330aa05cbb",
+      "created_at": "2026-12-08T14:23:06.017992+00:00"
+    },
+    {
+      "run_id": "713ee0bf-cc6c-4b91-993e-89e6e45785fb",
+      "generation": 1,
+      "agent_execution_id": "ed25f834-197a-46a3-89f4-9e5566cb8aab",
+      "idempotency_key": "fixture-ed25f834-197a-46a3-89f4-9e5566cb8aab",
+      "created_at": "2026-12-08T14:23:06.766456+00:00"
+    },
+    {
+      "run_id": "713ee0bf-cc6c-4b91-993e-89e6e45785fb",
+      "generation": 2,
+      "agent_execution_id": "00ee971c-6774-4c0f-afd3-3ccf93ffd1f3",
+      "idempotency_key": "fixture-00ee971c-6774-4c0f-afd3-3ccf93ffd1f3",
+      "created_at": "2026-12-08T14:23:06.776912+00:00"
+    },
+    {
+      "run_id": "7b3390e4-e4d5-4199-a59c-c627a5c58a3f",
+      "generation": 1,
+      "agent_execution_id": "b8a15968-0219-4ebc-9880-b00dcf9a522e",
+      "idempotency_key": "fixture-b8a15968-0219-4ebc-9880-b00dcf9a522e",
+      "created_at": "2026-12-08T14:23:07.503458+00:00"
+    },
+    {
+      "run_id": "7b3390e4-e4d5-4199-a59c-c627a5c58a3f",
+      "generation": 2,
+      "agent_execution_id": "67827a1d-44e7-4472-b407-718bded87b31",
+      "idempotency_key": "fixture-67827a1d-44e7-4472-b407-718bded87b31",
+      "created_at": "2026-12-08T14:23:07.518413+00:00"
+    },
+    {
+      "run_id": "582472ec-1454-4a46-8149-dcbace84822a",
+      "generation": 1,
+      "agent_execution_id": "f684cd50-cac2-4841-a99e-4c146c00f95f",
+      "idempotency_key": "fixture-f684cd50-cac2-4841-a99e-4c146c00f95f",
+      "created_at": "2026-12-08T14:23:08.253947+00:00"
+    },
+    {
+      "run_id": "582472ec-1454-4a46-8149-dcbace84822a",
+      "generation": 2,
+      "agent_execution_id": "2b7e06e7-5b55-4b22-b8c3-737909cd2872",
+      "idempotency_key": "fixture-2b7e06e7-5b55-4b22-b8c3-737909cd2872",
+      "created_at": "2026-12-08T14:23:08.262028+00:00"
+    },
+    {
+      "run_id": "5b69ebd5-80b2-4558-a5bf-7364321ce958",
+      "generation": 1,
+      "agent_execution_id": "1e955460-30a6-4a62-8474-80a3d755ba04",
+      "idempotency_key": "fixture-1e955460-30a6-4a62-8474-80a3d755ba04",
+      "created_at": "2026-12-08T14:23:08.991493+00:00"
+    },
+    {
+      "run_id": "5b69ebd5-80b2-4558-a5bf-7364321ce958",
+      "generation": 2,
+      "agent_execution_id": "0e34df9a-2ff5-48a8-b927-6783633ff1a0",
+      "idempotency_key": "fixture-0e34df9a-2ff5-48a8-b927-6783633ff1a0",
+      "created_at": "2026-12-08T14:23:09.015877+00:00"
+    },
+    {
+      "run_id": "ee4275b3-68be-4e41-a23e-6d39432594e1",
+      "generation": 1,
+      "agent_execution_id": "8b209762-5bfa-468e-93c9-3577e4d92cd5",
+      "idempotency_key": "fixture-8b209762-5bfa-468e-93c9-3577e4d92cd5",
+      "created_at": "2026-12-08T14:23:09.741974+00:00"
+    },
+    {
+      "run_id": "ee4275b3-68be-4e41-a23e-6d39432594e1",
+      "generation": 2,
+      "agent_execution_id": "7af50b53-4dda-4c8e-aa86-63d9daf0d58f",
+      "idempotency_key": "fixture-7af50b53-4dda-4c8e-aa86-63d9daf0d58f",
+      "created_at": "2026-12-08T14:23:09.745795+00:00"
+    },
+    {
+      "run_id": "cd020b38-0236-4d73-96db-c2698f5318b4",
+      "generation": 1,
+      "agent_execution_id": "42ecc8df-cd5b-49ef-84f5-bb1b8bbeb135",
+      "idempotency_key": "fixture-42ecc8df-cd5b-49ef-84f5-bb1b8bbeb135",
+      "created_at": "2026-12-08T14:23:10.532049+00:00"
+    },
+    {
+      "run_id": "cd020b38-0236-4d73-96db-c2698f5318b4",
+      "generation": 2,
+      "agent_execution_id": "1fccd821-4cc3-4a63-960a-fa849d863783",
+      "idempotency_key": "fixture-1fccd821-4cc3-4a63-960a-fa849d863783",
+      "created_at": "2026-12-08T14:23:10.536567+00:00"
+    },
+    {
+      "run_id": "9550f3b2-c318-4409-889a-5364f76ecf4e",
+      "generation": 1,
+      "agent_execution_id": "c08cdb24-6564-4f90-9add-36915e55384f",
+      "idempotency_key": "fixture-c08cdb24-6564-4f90-9add-36915e55384f",
+      "created_at": "2026-12-08T14:23:11.258520+00:00"
+    },
+    {
+      "run_id": "9550f3b2-c318-4409-889a-5364f76ecf4e",
+      "generation": 2,
+      "agent_execution_id": "5f44b4e5-34ad-4828-8824-d2bec7363ccf",
+      "idempotency_key": "fixture-5f44b4e5-34ad-4828-8824-d2bec7363ccf",
+      "created_at": "2026-12-08T14:23:11.273217+00:00"
+    },
+    {
+      "run_id": "cd28b6e1-f88b-464c-81eb-ff3618c95e3b",
+      "generation": 1,
+      "agent_execution_id": "065802dc-1949-485b-8ea1-a1ff3330c8fb",
+      "idempotency_key": "fixture-065802dc-1949-485b-8ea1-a1ff3330c8fb",
+      "created_at": "2026-12-08T14:23:11.995143+00:00"
+    },
+    {
+      "run_id": "cd28b6e1-f88b-464c-81eb-ff3618c95e3b",
+      "generation": 2,
+      "agent_execution_id": "2fd4d905-74ce-4482-bc44-0ebc8e055308",
+      "idempotency_key": "fixture-2fd4d905-74ce-4482-bc44-0ebc8e055308",
+      "created_at": "2026-12-08T14:23:12.015624+00:00"
+    },
+    {
+      "run_id": "447a9d63-bdc9-4b6f-8c04-f122439b9894",
+      "generation": 3,
+      "agent_execution_id": "a409342f-d022-4d28-83ec-004b6ee3bbf9",
+      "idempotency_key": "fixture-a409342f-d022-4d28-83ec-004b6ee3bbf9",
+      "created_at": "2026-12-08T14:35:55.731308+00:00"
+    },
+    {
+      "run_id": "9d90867e-3780-4afa-9dd4-60d5896af8b0",
+      "generation": 3,
+      "agent_execution_id": "1a96a302-7917-46c7-bec3-874eae545061",
+      "idempotency_key": "fixture-1a96a302-7917-46c7-bec3-874eae545061",
+      "created_at": "2026-12-08T14:35:55.755033+00:00"
+    },
+    {
+      "run_id": "713ee0bf-cc6c-4b91-993e-89e6e45785fb",
+      "generation": 3,
+      "agent_execution_id": "3119f835-490b-49f9-a669-9cf499c76e37",
+      "idempotency_key": "fixture-3119f835-490b-49f9-a669-9cf499c76e37",
+      "created_at": "2026-12-08T14:35:55.831709+00:00"
+    },
+    {
+      "run_id": "7b3390e4-e4d5-4199-a59c-c627a5c58a3f",
+      "generation": 3,
+      "agent_execution_id": "2a1afd56-185a-4df4-99c1-303ee01ec710",
+      "idempotency_key": "fixture-2a1afd56-185a-4df4-99c1-303ee01ec710",
+      "created_at": "2026-12-08T14:35:55.859420+00:00"
+    },
+    {
+      "run_id": "582472ec-1454-4a46-8149-dcbace84822a",
+      "generation": 3,
+      "agent_execution_id": "5fbab378-0cd2-4fc2-91c1-a6ad453cb688",
+      "idempotency_key": "fixture-5fbab378-0cd2-4fc2-91c1-a6ad453cb688",
+      "created_at": "2026-12-08T14:35:55.890265+00:00"
+    },
+    {
+      "run_id": "ee4275b3-68be-4e41-a23e-6d39432594e1",
+      "generation": 3,
+      "agent_execution_id": "74f38f77-fbc0-41e3-ac9c-8f101e534b13",
+      "idempotency_key": "fixture-74f38f77-fbc0-41e3-ac9c-8f101e534b13",
+      "created_at": "2026-12-08T14:35:56.014309+00:00"
+    },
+    {
+      "run_id": "5b69ebd5-80b2-4558-a5bf-7364321ce958",
+      "generation": 3,
+      "agent_execution_id": "cc301ede-af3a-479d-b55e-43e1af964e8b",
+      "idempotency_key": "fixture-cc301ede-af3a-479d-b55e-43e1af964e8b",
+      "created_at": "2026-12-08T14:35:56.016689+00:00"
+    },
+    {
+      "run_id": "cd020b38-0236-4d73-96db-c2698f5318b4",
+      "generation": 3,
+      "agent_execution_id": "a751ef03-6970-41c8-b428-f46fdac8e690",
+      "idempotency_key": "fixture-a751ef03-6970-41c8-b428-f46fdac8e690",
+      "created_at": "2026-12-08T14:35:56.078737+00:00"
+    },
+    {
+      "run_id": "9550f3b2-c318-4409-889a-5364f76ecf4e",
+      "generation": 3,
+      "agent_execution_id": "636c0780-0e5c-4d53-8c04-cf4415e39d6b",
+      "idempotency_key": "fixture-636c0780-0e5c-4d53-8c04-cf4415e39d6b",
+      "created_at": "2026-12-08T14:35:56.093915+00:00"
+    },
+    {
+      "run_id": "cd28b6e1-f88b-464c-81eb-ff3618c95e3b",
+      "generation": 3,
+      "agent_execution_id": "361f31c7-c3b1-498e-818b-6dc767a644a1",
+      "idempotency_key": "fixture-361f31c7-c3b1-498e-818b-6dc767a644a1",
+      "created_at": "2026-12-08T14:35:56.110415+00:00"
+    },
+    {
+      "run_id": "447a9d63-bdc9-4b6f-8c04-f122439b9894",
+      "generation": 4,
+      "agent_execution_id": "b063a2b9-9672-4a1a-9ce0-bed90850cf4d",
+      "idempotency_key": "fixture-b063a2b9-9672-4a1a-9ce0-bed90850cf4d",
+      "created_at": "2026-12-08T14:35:56.195768+00:00"
+    },
+    {
+      "run_id": "9d90867e-3780-4afa-9dd4-60d5896af8b0",
+      "generation": 4,
+      "agent_execution_id": "076bd6a2-e01e-49bf-993c-27ba2d6cddac",
+      "idempotency_key": "fixture-076bd6a2-e01e-49bf-993c-27ba2d6cddac",
+      "created_at": "2026-12-08T14:35:56.208919+00:00"
+    },
+    {
+      "run_id": "713ee0bf-cc6c-4b91-993e-89e6e45785fb",
+      "generation": 4,
+      "agent_execution_id": "92b4d1e6-a1ca-4ac4-8f20-7a995881e436",
+      "idempotency_key": "fixture-92b4d1e6-a1ca-4ac4-8f20-7a995881e436",
+      "created_at": "2026-12-08T14:35:56.260019+00:00"
+    },
+    {
+      "run_id": "7b3390e4-e4d5-4199-a59c-c627a5c58a3f",
+      "generation": 4,
+      "agent_execution_id": "a8ed6f5c-68b3-455f-bc30-e063edb331cb",
+      "idempotency_key": "fixture-a8ed6f5c-68b3-455f-bc30-e063edb331cb",
+      "created_at": "2026-12-08T14:35:56.286304+00:00"
+    },
+    {
+      "run_id": "5b69ebd5-80b2-4558-a5bf-7364321ce958",
+      "generation": 4,
+      "agent_execution_id": "529456fa-9d85-4aba-9437-255d6132011b",
+      "idempotency_key": "fixture-529456fa-9d85-4aba-9437-255d6132011b",
+      "created_at": "2026-12-08T14:35:56.332596+00:00"
+    },
+    {
+      "run_id": "582472ec-1454-4a46-8149-dcbace84822a",
+      "generation": 4,
+      "agent_execution_id": "b1df57de-ee1c-4c16-83f4-6f4845f0cf46",
+      "idempotency_key": "fixture-b1df57de-ee1c-4c16-83f4-6f4845f0cf46",
+      "created_at": "2026-12-08T14:35:56.334702+00:00"
+    },
+    {
+      "run_id": "ee4275b3-68be-4e41-a23e-6d39432594e1",
+      "generation": 4,
+      "agent_execution_id": "3d108b13-f592-4423-ab52-bf890e1f7b62",
+      "idempotency_key": "fixture-3d108b13-f592-4423-ab52-bf890e1f7b62",
+      "created_at": "2026-12-08T14:35:56.355704+00:00"
+    },
+    {
+      "run_id": "cd020b38-0236-4d73-96db-c2698f5318b4",
+      "generation": 4,
+      "agent_execution_id": "3c30fefa-0640-4088-88db-b24c91bd0880",
+      "idempotency_key": "fixture-3c30fefa-0640-4088-88db-b24c91bd0880",
+      "created_at": "2026-12-08T14:35:56.385594+00:00"
+    },
+    {
+      "run_id": "9550f3b2-c318-4409-889a-5364f76ecf4e",
+      "generation": 4,
+      "agent_execution_id": "f21ef3c5-8f96-4ec1-8d78-0eb4ba940320",
+      "idempotency_key": "fixture-f21ef3c5-8f96-4ec1-8d78-0eb4ba940320",
+      "created_at": "2026-12-08T14:35:56.396114+00:00"
+    },
+    {
+      "run_id": "cd28b6e1-f88b-464c-81eb-ff3618c95e3b",
+      "generation": 4,
+      "agent_execution_id": "c3b87bcc-0f63-415a-8b9f-26881ca7b5c7",
+      "idempotency_key": "fixture-c3b87bcc-0f63-415a-8b9f-26881ca7b5c7",
+      "created_at": "2026-12-08T14:35:56.415427+00:00"
+    }
+  ],
+  "staged_peer_receipts": 40
+}

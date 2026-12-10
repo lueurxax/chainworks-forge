@@ -1,0 +1,10 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 14s
+     Running tests/integration.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-dad0cdf7ce9f5c8e)
+
+running 1 test
+test mcp_resolution_persistence_tests ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 218 filtered out; finished in 1.73s
+

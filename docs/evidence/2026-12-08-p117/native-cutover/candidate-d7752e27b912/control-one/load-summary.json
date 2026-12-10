@@ -1,0 +1,177 @@
+{
+  "tier": 1,
+  "repetitions": 1,
+  "matched_publications": true,
+  "binary_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+  "file_ceiling_ms": {
+    "approve": {
+      "p95": 16.129,
+      "p99": 17.977
+    },
+    "retry": {
+      "p95": 16.925,
+      "p99": 17.392
+    }
+  },
+  "accepted_commands": 80,
+  "errors_or_unverified": 0,
+  "max_main_wal_bytes": 6802152,
+  "all_below_warning": true,
+  "all_below_2s": true,
+  "all_api_inside_file_ceiling": true,
+  "windows": [
+    {
+      "file": "load-1-F.json",
+      "mode": "files",
+      "source_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+      "repetition": 1,
+      "commands": {
+        "approve": {
+          "p95": 16.129,
+          "p99": 17.977,
+          "n": 20,
+          "verified": 20,
+          "errors": 0,
+          "timeouts": 0,
+          "busy": 0,
+          "unverified": 0,
+          "writer_traced": 20,
+          "queue_wait_p95_ms": 0,
+          "lock_wait_p95_ms": 0,
+          "followthrough_from_send_ms": {
+            "p50": 122391.572,
+            "p95": 138231.5,
+            "p99": 139989.104
+          },
+          "below_2s_p95": true
+        },
+        "retry": {
+          "p95": 16.925,
+          "p99": 17.392,
+          "n": 20,
+          "verified": 20,
+          "errors": 0,
+          "timeouts": 0,
+          "busy": 0,
+          "unverified": 0,
+          "writer_traced": 20,
+          "queue_wait_p95_ms": 0,
+          "lock_wait_p95_ms": 0,
+          "followthrough_from_send_ms": {
+            "p50": 52265.347,
+            "p95": 95104.609,
+            "p99": 99865.431
+          },
+          "below_2s_p95": true
+        }
+      },
+      "publication_count": 8,
+      "registered": 8,
+      "operator_followthrough": 40,
+      "wal_baseline": 1623312,
+      "wal_pinned_peak": 6641472,
+      "wal_peak": 6802152,
+      "wal_growth": 5018160,
+      "whole_workload_wal_peak": 6802152,
+      "wal_warning": false,
+      "exact_pinned": null,
+      "http_outstanding_at_reader_release": 1,
+      "last_outstanding_reply_after_release_ms": 4.973,
+      "writer_queue_bounds_at_reader_release": [
+        0,
+        0
+      ],
+      "native_objects": null,
+      "run_min": 1,
+      "run_max": 1,
+      "agent_min": 0,
+      "agent_max": 2,
+      "sampled_accepted_within_10s": 2,
+      "all_accepted_by_ms": 161976.361,
+      "last_provider_finish_ms": 161649.201,
+      "errors": [],
+      "repeat_checks": 0,
+      "exact_file_capture_receipts": 8,
+      "post_registration_file_samples_matched": 8
+    },
+    {
+      "file": "load-1-A.json",
+      "mode": "api",
+      "source_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+      "repetition": 1,
+      "commands": {
+        "approve": {
+          "p95": 15.808,
+          "p99": 16.672,
+          "n": 20,
+          "verified": 20,
+          "errors": 0,
+          "timeouts": 0,
+          "busy": 0,
+          "unverified": 0,
+          "writer_traced": 20,
+          "queue_wait_p95_ms": 0,
+          "lock_wait_p95_ms": 0,
+          "followthrough_from_send_ms": {
+            "p50": 122028.839,
+            "p95": 137881.164,
+            "p99": 139638.445
+          },
+          "below_2s_p95": true,
+          "inside_file_percentiles": true
+        },
+        "retry": {
+          "p95": 15.816,
+          "p99": 15.905,
+          "n": 20,
+          "verified": 20,
+          "errors": 0,
+          "timeouts": 0,
+          "busy": 0,
+          "unverified": 0,
+          "writer_traced": 20,
+          "queue_wait_p95_ms": 0,
+          "lock_wait_p95_ms": 0,
+          "followthrough_from_send_ms": {
+            "p50": 51919.035,
+            "p95": 94751.362,
+            "p99": 99515.301
+          },
+          "below_2s_p95": true,
+          "inside_file_percentiles": true
+        }
+      },
+      "publication_count": 8,
+      "registered": 8,
+      "operator_followthrough": 40,
+      "wal_baseline": 1615072,
+      "wal_pinned_peak": 6493152,
+      "wal_peak": 6645592,
+      "wal_growth": 4878080,
+      "whole_workload_wal_peak": 6645592,
+      "wal_warning": false,
+      "exact_pinned": true,
+      "http_outstanding_at_reader_release": 1,
+      "last_outstanding_reply_after_release_ms": 9.732,
+      "writer_queue_bounds_at_reader_release": [
+        0,
+        0
+      ],
+      "native_objects": {
+        "unique_objects": 5,
+        "unique_bytes": 49152,
+        "inline_objects": 0,
+        "external_objects": 5
+      },
+      "run_min": 1,
+      "run_max": 1,
+      "agent_min": 0,
+      "agent_max": 2,
+      "sampled_accepted_within_10s": 2,
+      "all_accepted_by_ms": 160923.566,
+      "last_provider_finish_ms": 160822.123,
+      "errors": [],
+      "repeat_checks": 2
+    }
+  ]
+}

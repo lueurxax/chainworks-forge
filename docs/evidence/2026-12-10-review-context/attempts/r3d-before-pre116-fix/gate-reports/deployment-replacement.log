@@ -1,0 +1,26 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.67s
+
+running 1 test
+phase=issue final_debug_assertions=true source=37799e2f5352b18c7f8286471f336928a43fd14c52a13b32ed996492c466b646 process_image=c1bb9efc8199720cef69b2aa590b9ab3455ec38205165e0e66b15e21fb98ae4f
+test exercise_deployment ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+
+/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/tmp.4UfhOZlIlE/packaged: replacing existing signature
+
+running 1 test
+phase=packaged final_debug_assertions=true source=37799e2f5352b18c7f8286471f336928a43fd14c52a13b32ed996492c466b646 process_image=7ecb4e8ddbb0b657620503a4dc83544f8ac738b660d06911f6bc34b8232782cb
+test exercise_deployment ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.46s
+
+running 1 test
+phase=replace final_debug_assertions=false source=37799e2f5352b18c7f8286471f336928a43fd14c52a13b32ed996492c466b646 process_image=5e747b9bcb82ba5902cee621f9c5af511372aabcd0ae8cb9fe0389f988ea2f38
+test exercise_deployment ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+

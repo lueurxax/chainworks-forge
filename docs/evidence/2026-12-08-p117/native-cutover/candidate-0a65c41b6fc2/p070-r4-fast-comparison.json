@@ -1,0 +1,70 @@
+[
+  {
+    "case": "p070-r4",
+    "file_id": "f031956b-b75a-4d5d-9604-b3eea4763afc",
+    "api_id": "6c83d5e8-4476-49b0-9449-4c103f7de4c6",
+    "historical_run": "5130f641-768f-45e9-8562-015367637657",
+    "historical_review_pass": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+    "files_route": [
+      "seed",
+      "author",
+      "approve",
+      "observe",
+      "done"
+    ],
+    "api_route": [
+      "seed",
+      "author",
+      "approve",
+      "observe",
+      "done"
+    ],
+    "completed": true,
+    "both_routes_match": true,
+    "outputs": {
+      "proposal_current": {
+        "sha256": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+        "file_matches": true,
+        "file_checkpoint_bound_to_native_record": true,
+        "api_matches": true,
+        "api_generation": 2
+      },
+      "proposal_revision_summary": {
+        "sha256": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+        "file_matches": true,
+        "file_checkpoint_bound_to_native_record": true,
+        "api_matches": true,
+        "api_generation": 2
+      },
+      "proposal_feedback_coverage": {
+        "sha256": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+        "file_matches": true,
+        "file_checkpoint_bound_to_native_record": true,
+        "api_matches": true,
+        "api_generation": 2
+      },
+      "accepted_archive_receipt": {
+        "sha256": "f97cd00149c7b876eb3d39a2de587517b81640ede8a14e55980e64c6e5fe423f",
+        "file_matches": true,
+        "file_checkpoint_bound_to_native_record": true,
+        "api_matches": true,
+        "api_generation": 3
+      }
+    },
+    "all_accepted_bytes_match": true,
+    "one_generation_for_three_writer_outputs": true,
+    "writer_input_count": 6,
+    "all_six_archive_inputs_match": true,
+    "observer_pinned_approved_bundle": true,
+    "approval_accepted_once_per_arm": {
+      "files": true,
+      "api": true
+    },
+    "api_files_under_run_root": [],
+    "api_declared_file_paths": 0,
+    "external_effects": {
+      "files": 0,
+      "api": 0
+    }
+  }
+]

@@ -1,0 +1,27 @@
+{
+  "snapshot_root": "/private/tmp/chainworks-p114-proving-20261209",
+  "source": "Working-tree copy before final additional physical-crash tests; no Git history or runtime state copied.",
+  "local_compile_fixes": [
+    {
+      "path": "control-plane/crates/db/src/review_storage/recovery.rs",
+      "before_sha256": "1d54f0f2c3ea5c789da7a87be4af303f5737f10896f7a830012f1abd925dd6b8",
+      "after_sha256": "0b99fe35c88b5ada07eaf9371e83f3570d265ec13a68635746d7944a8c96591b",
+      "change": "Borrow P115 approval-table name for metadata bind instead of moving it; snapshot only.",
+      "scope": "Unrelated concurrent in-progress P115 compilation; no P114 behavior change and no working-tree P115 edit."
+    },
+    {
+      "path": "control-plane/crates/engine/src/review_storage_activation.rs",
+      "before_sha256": "e8e965abb211e49a2796217a1fe117e69d9743c3394dd069647319192030faed",
+      "after_sha256": "5c02b385e58daf96f4125a3e3705c147993bc3b37dba16e572c27c8e3d90949c",
+      "change": "Use underlying SQLite connection for two P115 registered-transaction queries; snapshot only.",
+      "scope": "Initially snapshot-only. The same two SQLx registered-transaction dereferences were subsequently corrected in the working tree to unblock final P114 tests; remaining P115 edits preserved.",
+      "also_applied_to_working_tree": true
+    }
+  ],
+  "additional_verified_test_sources": {
+    "control-plane/crates/engine/tests/p114_executor.rs": "aa5c076d5188b07f4c9b32c31288bfc7682159487671dddb875c889cc6e1a7d4",
+    "control-plane/crates/engine/tests/p114_file_control_crash.rs": "f9e8658db30d1f7aacc1837a0d9863fca9c791a9824ecfd97ff3f0187fb6fc5b",
+    "scripts/test-gate.sh": "50fc9e6b3e4aaf40792f722e66afcad85e5d32c016e1e931ed3343719668845a"
+  },
+  "additional_test_scope": "All four physical crash boundaries and the A-to-B interruption/retry case were copied before the snapshot gate receipt; no model calls occurred."
+}

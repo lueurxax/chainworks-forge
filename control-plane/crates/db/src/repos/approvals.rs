@@ -6,6 +6,13 @@ use domain::approval::{Approval, ApprovalDecision};
 use domain::ids::{ApprovalId, RunId};
 
 pub async fn insert(pool: &SqlitePool, approval: &Approval) -> Result<()> {
+    let mut tx = crate::writer::begin_repository_transaction(pool, "approvals.insert").await?;
+    insert_tx(&mut tx, approval).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, approval: &Approval) -> Result<()> {
     let id = approval.id.to_string();
     let run_id = approval.run_id.to_string();
     let decision = approval.decision.to_string();
@@ -13,7 +20,7 @@ pub async fn insert(pool: &SqlitePool, approval: &Approval) -> Result<()> {
     let decided_at = approval.decided_at.map(|t| t.to_rfc3339());
     let expires_at = approval.expires_at.map(|t| t.to_rfc3339());
 
-    crate::execute_repository_write!(pool, "approvals.insert", sqlx::query(
+    sqlx::query(
         r#"
         INSERT INTO approvals (id, run_id, stage_id, decision, requested_at, decided_at, comment, expires_at)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -26,7 +33,9 @@ pub async fn insert(pool: &SqlitePool, approval: &Approval) -> Result<()> {
     .bind(requested_at)
     .bind(decided_at)
     .bind(&approval.comment)
-    .bind(expires_at))
+    .bind(expires_at)
+    .execute(&mut **tx)
+    .await
     .context("insert approval")?;
     Ok(())
 }

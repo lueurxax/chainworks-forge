@@ -1,0 +1,34 @@
+
+running 29 tests
+test tools::reports::tests::failed_stage_evidence_outside_artifact_root_is_rejected ... ok
+test tools::reports::tests::p079_mcp_lease_projection_excludes_sensitive_fields ... ok
+test tools::reports::tests::p079_mcp_safe_relative_path_rejects_absolute_and_traversal ... ok
+test tools::reports::tests::p079_mcp_safe_relative_path_rejects_mixed_encoded_traversal ... ok
+test tools::reports::tests::p079_mcp_safe_relative_path_rejects_url_encoded_traversal ... ok
+test tools::reports::tests::p082_reports_get_rejects_non_operator_before_report_lanes_are_loaded ... ok
+test tools::reports::tests::p089_enabled_mcp_run_report_and_release_receipt_are_lossless ... ok
+test tools::reports::tests::p089_error_fallback_includes_current_inventory_mode ... ok
+test tools::reports::tests::p089_release_receipt_section_has_required_fields ... ok
+test tools::reports::tests::p089_release_receipt_section_is_full_canonical_dto ... ok
+test tools::reports::tests::p089_release_receipt_section_mutation_guard_no_delete ... ok
+test tools::reports::tests::p089_run_report_section_dry_run_present_by_default ... ok
+test tools::reports::tests::p089_run_report_section_has_required_schema_fields ... ok
+test tools::reports::tests::p089_run_report_section_mutation_guard_no_delete ... ok
+test tools::reports::tests::p089_run_report_section_summary_has_byte_count_string ... ok
+test tools::reports::tests::proposal_017_reports_get_exposes_refine_instruction_action_hint ... ok
+test tools::reports::tests::proposal_017_reports_get_includes_current_workflow_conflict ... ok
+test tools::reports::tests::proposal_017_reports_get_includes_sanitized_lead_mediation_readback ... ok
+test tools::reports::tests::proposal_017_workflow_conflict_lead_mediation_execution_attempts ... ok
+test tools::reports::tests::proposal_041_reports_get_readback_parity_surface ... ok
+test tools::reports::tests::reports_failed_stage_evidence_contract_tests ... ok
+test tools::reports::tests::reports_get_decodes_validation_failure_payload ... ok
+test tools::reports::tests::reports_get_exposes_rollout_readback_on_run_and_release_reports ... ok
+test tools::reports::tests::reports_get_includes_implementation_self_assessment_summary ... ok
+test tools::reports::tests::reports_get_includes_release_artifacts_and_report_kind_entries ... ok
+test tools::reports::tests::reports_mcp_resolution_truth_tests ... ok
+test tools::reports::tests::review_storage_rollout_contract_readback_projects_all_15_fields_across_report_lanes ... ok
+test tools::reports::tests::sec_p079_med_001_mcp_redacts_fallback_principal_for_non_operator ... ok
+test tools::reports::tests::xcode_runtime_observation_readback_redacts_raw_stored_tokens ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 360 filtered out; finished in 10.50s
+

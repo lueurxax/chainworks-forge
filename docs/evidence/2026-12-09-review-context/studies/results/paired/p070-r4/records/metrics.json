@@ -1,0 +1,253 @@
+{
+  "case": "p070-r4",
+  "arm": "records",
+  "model": "qwen3.8:27b-dflash2-nvfp4",
+  "runtime_package_status": "hold_legacy_aggregation_source_coverage",
+  "scope": "standalone_model_probe",
+  "source_review_pass_id": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+  "mandatory_input_count": 7,
+  "mandatory_input_hashes": {
+    "idea_brief": "e52f3fca2c558c4acb7d72aeea62d80c6d063c6083caceacbd09cd4d0747239c",
+    "proposal_current": "1a59918866e1940c3b75862567b2ec1aa9d783c60a41d6039e19621b1bca9ffa",
+    "proposal_fact_digest": "5045795593c5ad4425fca4c4479551d02b6871393de963eb377b2d1e29097133",
+    "proposal_review_summary": "aa4c8496f5278042304cd88c354e0304098de16b3b38a79644f7f2f6bbd83635",
+    "review_corpus_bundle_v2": "47e0cc3f1547c7421e3784307b9384d9a4a2a3d6a52073aaf7a68d1b6b3fbaa7",
+    "run_state": "5edbb5a9b66adf9fb1e1c086ba01a3843b14cfac3f3b4b2fb8ef9d9a22a564b8",
+    "score_lift_backlog": "de41b86c7926552186ab34776a0f1b9deb43425e693a5610fa0d274bcc6b964d"
+  },
+  "initial_input_bytes": 85483,
+  "total_seconds": 314.50307100010104,
+  "valid_submission": true,
+  "validation_error": null,
+  "calls": [
+    {
+      "turn": 1,
+      "seconds": 52.48762166593224,
+      "input_tokens": 21074,
+      "output_tokens": 131,
+      "prefill_ms": 50359.051166,
+      "generation_ms": 2088.352667,
+      "load_ms": 21.791834,
+      "done_reason": "stop",
+      "action": "read_evidence"
+    },
+    {
+      "turn": 2,
+      "seconds": 161.89418958406895,
+      "input_tokens": 39231,
+      "output_tokens": 5149,
+      "prefill_ms": 47802.651833,
+      "generation_ms": 114042.972208,
+      "load_ms": 2.686375,
+      "done_reason": "stop",
+      "action": "submit",
+      "validation_error": "Every current backlog ID must occur exactly once across the four coverage categories"
+    },
+    {
+      "turn": 3,
+      "seconds": 100.1122434171848,
+      "input_tokens": 44417,
+      "output_tokens": 5162,
+      "prefill_ms": 653.872,
+      "generation_ms": 99433.298708,
+      "load_ms": 2.161041,
+      "done_reason": "stop",
+      "action": "submit"
+    }
+  ],
+  "exact_read_calls": 1,
+  "exact_fragment_reads": 11,
+  "exact_reads": [
+    {
+      "refs": [
+        "selected/api-contract.json#/issues/0",
+        "selected/api-contract.json#/issues/1",
+        "selected/api-contract.json#/issues/2",
+        "selected/observability-rollout.json#/issues/4",
+        "selected/observability-rollout.json#/assumptions/3",
+        "selected/observability-rollout.json#/issues/0",
+        "selected/observability-rollout.json#/issues/1",
+        "selected/observability-rollout.json#/issues/2",
+        "selected/reliability.json#/issues/0",
+        "selected/reliability.json#/issues/1",
+        "selected/reliability.json#/issues/2"
+      ],
+      "seconds": 0.005632207961753011,
+      "fragments": [
+        {
+          "ref": "selected/api-contract.json#/issues/0",
+          "source_sha256": "06fe1d98e3d572fe6c9d7b2f211a61a5eaac285993804d10bfe179f6e322d50d",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/0"
+          },
+          "fragment_sha256": "d5a2c0aeba9bd3d5440e4c414d9e0feeb78c6b6c536032917964dcaca170767a",
+          "fragment_base64": "eyJpZCI6IlAwNzAtQVBJLVI0LTAwMSIsInNldmVyaXR5IjoiYmxvY2tpbmciLCJjYXRlZ29yeSI6ImV2aWRlbmNlX2lkZW50aXR5IiwiZmluZGluZyI6IndvcmtzcGFjZV9yZXZpc2lvbiBpcyByZXF1aXJlZCBhbmQgaWRlbnRpY2FsIG9uIGV2ZXJ5IHJlY29yZCwgaW5jbHVkaW5nIGJvb3RzdHJhcCwgdXNhZ2UsIGZpeHR1cmUsIG1ldGFkYXRhLCBpbnZlbnRvcnksIGNhbmNlbGxhdGlvbiwgYW5kIGRlbGl2ZXJ5IGZhaWx1cmVzLCBidXQgaXRzIGRlZmluaXRpb24gYWx3YXlzIGluY29ycG9yYXRlcyBtZXRhZGF0YSBzdGRvdXQsIGludmVudG9yeV9kaWdlc3QsIGFuZCBjb21wbGV0ZWQgcHJlL3Bvc3QgdmVyaWZpY2F0aW9uLiBTZXZlcmFsIHNwZWNpZmllZCBlYXJseS10ZXJtaW5hbCBzdHJlYW1zIG9jY3VyIGJlZm9yZSBvbmUgb3IgbW9yZSBvZiB0aG9zZSBpbnB1dHMgZXhpc3Qgb3IgYmVjb21lIGF1dGhvcml0YXRpdmUuIFRoZSBjb250cmFjdCBkb2VzIG5vdCBkZWZpbmUgY2Fub25pY2FsIHJlcHJlc2VudGF0aW9ucyBmb3Igbm90LXN0YXJ0ZWQsIHVuYXZhaWxhYmxlLCBwYXJ0aWFsLCBvciBpbnZhbGlkIHBoYXNlcywgc28gYSBwcm9kdWNlciBjYW5ub3QgZ2VuZXJhdGUgcmVwcm9kdWNpYmxlIHNjaGVtYS12YWxpZCByZWNvcmRzIGZvciBldmVyeSByZXF1aXJlZCB0ZXJtaW5hbCBjbGFzcy4iLCJldmlkZW5jZSI6ImdhdGVfcmVjb3JkX2NvbnRyYWN0LmNvbW1vbl9ydWxlcyByZXF1aXJlcyB3b3Jrc3BhY2VfcmV2aXNpb24gb24gYWxsIHJlY29yZHM7IHN0YWJsZV9pbnB1dF9iaW5kaW5nLnJldmlzaW9uIGluY2x1ZGVzIG1ldGFkYXRhIHN0ZG91dCBkaWdlc3QgYW5kIGludmVudG9yeV9kaWdlc3Q7IG1ldHJpY19wcmVzZW5jZSBleHBsaWNpdGx5IHBlcm1pdHMgdGVybWluYXRpb24gYmVmb3JlIG1ldGFkYXRhIG9yIGludmVudG9yeSBjb21wbGV0aW9uLiIsInJlcXVpcmVkX2NoYW5nZSI6IkRlZmluZSBhIHZlcnNpb25lZCwgZG9tYWluLXNlcGFyYXRlZCB3b3Jrc3BhY2VfcmV2aXNpb24gZW5jb2RpbmcgZm9yIGVhY2ggcGhhc2Ugc3RhdGUsIGluY2x1ZGluZyBub3Qtc3RhcnRlZCwgdW5hdmFpbGFibGUsIGNvbXBsZXRlLCBhbmQgaW5jb21wbGV0ZSBpbnB1dHMuIFNwZWNpZnkgY2Fub25pY2FsIHNlbnRpbmVsIG9yIHRhZ2dlZCB2YWx1ZXMsIHdoaWNoIGNhcHR1cmVkIGlucHV0cyByZW1haW4gaW5jbHVkZWQgZm9yIGVhY2ggZWFybHktdGVybWluYWwgY2xhc3MsIGFuZCB3aGV0aGVyIHBhcnRpYWwgc3VicHJvY2VzcyBieXRlcyBjb250cmlidXRlLiBBZGQgcmVwcm9kdWNpYmlsaXR5IGZpeHR1cmVzIGZvciBldmVyeSBleGl0IGNsYXNzIGFuZCBwcm92ZSB0aGF0IHRoZSBzYW1lIGZyb3plbiBpbnB1dHMgYW5kIHRlcm1pbmFsIHN0YXRlIHlpZWxkIHRoZSBzYW1lIHJldmlzaW9uLiJ9",
+          "fragment_text": "{\"id\":\"P070-API-R4-001\",\"severity\":\"blocking\",\"category\":\"evidence_identity\",\"finding\":\"workspace_revision is required and identical on every record, including bootstrap, usage, fixture, metadata, inventory, cancellation, and delivery failures, but its definition always incorporates metadata stdout, inventory_digest, and completed pre/post verification. Several specified early-terminal streams occur before one or more of those inputs exist or become authoritative. The contract does not define canonical representations for not-started, unavailable, partial, or invalid phases, so a producer cannot generate reproducible schema-valid records for every required terminal class.\",\"evidence\":\"gate_record_contract.common_rules requires workspace_revision on all records; stable_input_binding.revision includes metadata stdout digest and inventory_digest; metric_presence explicitly permits termination before metadata or inventory completion.\",\"required_change\":\"Define a versioned, domain-separated workspace_revision encoding for each phase state, including not-started, unavailable, complete, and incomplete inputs. Specify canonical sentinel or tagged values, which captured inputs remain included for each early-terminal class, and whether partial subprocess bytes contribute. Add reproducibility fixtures for every exit class and prove that the same frozen inputs and terminal state yield the same revision.\"}"
+        },
+        {
+          "ref": "selected/api-contract.json#/issues/1",
+          "source_sha256": "06fe1d98e3d572fe6c9d7b2f211a61a5eaac285993804d10bfe179f6e322d50d",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/1"
+          },
+          "fragment_sha256": "2811f9e6d613f70172eb6421501c8d1ba18beef2737c11607c6aa52f1831ed22",
+          "fragment_base64": "eyJpZCI6IlAwNzAtQVBJLVI0LTAwMiIsInNldmVyaXR5IjoiYmxvY2tpbmciLCJjYXRlZ29yeSI6ImRlcGVuZGVuY3lfYWNjb3VudGluZyIsImZpbmRpbmciOiJUaGUgcHJvcG9zYWwgcmV0YWlucyBkZWNsYXJhdGlvbi1sZXZlbCBhdHRyaWJ1dGVzIGFuZCBjb3VudHMgYnV0IGRlZHVwbGljYXRlcyB0aGUgcG9saWN5IHZlcmRpY3QgdG8gYSBsb2dpY2FsIGRlcGVuZGVudC10by1kZXBlbmRlbmN5IGVkZ2UuIEl0IHRoZW4gZGVmaW5lcyB2aW9sYXRpb24gb3JkZXJpbmcgdXNpbmcgZGVjbGFyYXRpb24tc3BlY2lmaWMgZmllbGRzIHN1Y2ggYXMga2luZCwgdGFyZ2V0LCBvcHRpb25hbCwgYW5kIHJlbmFtZSB3aXRob3V0IGRlZmluaW5nIHdoZXRoZXIgZHVwbGljYXRlIGZvcmJpZGRlbiBkZWNsYXJhdGlvbnMgcHJvZHVjZSBvbmUgdmlvbGF0aW9uIG9yIHNldmVyYWwsIHdoaWNoIGRlY2xhcmF0aW9uIHJlcHJlc2VudHMgYSBjb2xsYXBzZWQgZWRnZSwgb3IgaG93IHRoZSByZW5kZXJlZCBzdWJqZWN0IGVuY29kZXMgdGhhdCBpZGVudGl0eS4gQ29uc2VxdWVudGx5IHRoZSBmdWxsLCByZW5kZXJlZCwgYW5kIG9taXR0ZWQgdmlvbGF0aW9uIG1ldHJpY3MgY2FuIGhhdmUgbXVsdGlwbGUgY29uZm9ybWluZyBpbnRlcnByZXRhdGlvbnMuIiwiZXZpZGVuY2UiOiJtZXRhZGF0YV9wYXJzZXJfY29udHJhY3QuZGVjbGFyYXRpb25fY292ZXJhZ2Ugc2F5cyB0byByZXRhaW4gZnVsbCBkZWNsYXJhdGlvbiBjb3VudHMgd2hpbGUgZGVkdXBsaWNhdGluZyBsb2dpY2FsIGVkZ2VzIGZvciB0aGUgbGF5ZXIgdmVyZGljdDsgZGVwZW5kZW5jeV9yZW5kZXJfYnVkZ2V0IHNvcnRzIHZpb2xhdGlvbnMgdXNpbmcgZGVjbGFyYXRpb24gZmllbGRzOyBnYXRlX3JlY29yZF9jb250cmFjdCBvbmx5IGNhbGxzIHN1YmplY3QgYSBzYW5pdGl6ZWQgZWRnZSBpZGVudGlmaWVyLiIsInJlcXVpcmVkX2NoYW5nZSI6IkRlZmluZSB0aGUgZXhhY3QgbG9naWNhbC1lZGdlIGlkZW50aXR5LCBkZWNsYXJhdGlvbiBpZGVudGl0eSwgYW5kIHZpb2xhdGlvbiBjYXJkaW5hbGl0eS4gU3RhdGUgd2hldGhlciB2aW9sYXRpb24gdG90YWxzIGNvdW50IGxvZ2ljYWwgZWRnZXMgb3IgZGVjbGFyYXRpb25zOyBpZiBkZWNsYXJhdGlvbnMgY29sbGFwc2UsIHNwZWNpZnkgZGV0ZXJtaW5pc3RpYyByZXByZXNlbnRhdGl2ZSBzZWxlY3Rpb24gb3IgYW4gb3JkZXJlZCBkZWNsYXJhdGlvbi1zZXQgZGlnZXN0LiBEZWZpbmUgYSBjbG9zZWQgc3ViamVjdCBncmFtbWFyLCBkdXBsaWNhdGUgaGFuZGxpbmcsIGFwcGxpY2FibGUgYm91bmRzLCBhbmQgb3JkZXJpbmcuIEFkZCBmaXh0dXJlcyBmb3IgcmVwZWF0ZWQgbm9ybWFsL2J1aWxkL2Rldi9vcHRpb25hbC9yZW5hbWVkL3RhcmdldC1zcGVjaWZpYyBkZWNsYXJhdGlvbnMgdGhhdCB2ZXJpZnkgZGVjbGFyYXRpb24gdG90YWxzLCBsb2dpY2FsLWVkZ2UgdG90YWxzLCByZWFzb24gc2VsZWN0aW9uLCBzdWJqZWN0cywgYW5kIGZ1bGwvcmVuZGVyZWQvb21pdHRlZCB2aW9sYXRpb24gY291bnRzLiJ9",
+          "fragment_text": "{\"id\":\"P070-API-R4-002\",\"severity\":\"blocking\",\"category\":\"dependency_accounting\",\"finding\":\"The proposal retains declaration-level attributes and counts but deduplicates the policy verdict to a logical dependent-to-dependency edge. It then defines violation ordering using declaration-specific fields such as kind, target, optional, and rename without defining whether duplicate forbidden declarations produce one violation or several, which declaration represents a collapsed edge, or how the rendered subject encodes that identity. Consequently the full, rendered, and omitted violation metrics can have multiple conforming interpretations.\",\"evidence\":\"metadata_parser_contract.declaration_coverage says to retain full declaration counts while deduplicating logical edges for the layer verdict; dependency_render_budget sorts violations using declaration fields; gate_record_contract only calls subject a sanitized edge identifier.\",\"required_change\":\"Define the exact logical-edge identity, declaration identity, and violation cardinality. State whether violation totals count logical edges or declarations; if declarations collapse, specify deterministic representative selection or an ordered declaration-set digest. Define a closed subject grammar, duplicate handling, applicable bounds, and ordering. Add fixtures for repeated normal/build/dev/optional/renamed/target-specific declarations that verify declaration totals, logical-edge totals, reason selection, subjects, and full/rendered/omitted violation counts.\"}"
+        },
+        {
+          "ref": "selected/api-contract.json#/issues/2",
+          "source_sha256": "06fe1d98e3d572fe6c9d7b2f211a61a5eaac285993804d10bfe179f6e322d50d",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/2"
+          },
+          "fragment_sha256": "23cc130e23933a53cbaca8b27f87b0abf46ae71eb79319bddf8b13e7711bbb51",
+          "fragment_base64": "eyJpZCI6IlAwNzAtQVBJLVI0LTAwMyIsInNldmVyaXR5IjoiYmxvY2tpbmciLCJjYXRlZ29yeSI6InJvbGxvdXRfcmVhZGJhY2siLCJmaW5kaW5nIjoiVGhlIHByb3Bvc2FsIGNsYWltcyB0aGF0IHRoZSBydW4ncyBleGlzdGluZyByb2xsb3V0X2NvbnRyYWN0X2NoZWNrX3YxIHRydXRoZnVsbHkgcmVtYWlucyBmYWlsL2hvbGQgYmVmb3JlIHRoZSBleHRlcm5hbCBwcmVyZXF1aXNpdGUsIHdoaWxlIGFsc28gc3RhdGluZyB0aGF0IFAwNzAgYWRkcyBubyBydW50aW1lIHBvcHVsYXRpb24gcGF0aCBhbmQgdGhhdCB0aGUgcmV1c2VkIFAwODQgZml4dHVyZSBwcm92ZXMgb25seSBnZW5lcmljIHNjaGVtYSBwYXJpdHkuIEZpeHR1cmUgdmFsaWRhdGlvbiBjYW5ub3QgZXN0YWJsaXNoIHRoYXQgYW4gZXhpc3RpbmcgR3JhcGhRTCwgTUNQLCBydW4tcmVwb3J0LCBvciByZWxlYXNlLXJlY2VpcHQgcHJvamVjdGlvbiBjb250YWlucyBhIFAwNzAtc3BlY2lmaWMgcHJlcmVxdWlzaXRlIGRlY2lzaW9uLiIsImV2aWRlbmNlIjoiYXJjaGl0ZWN0dXJlLnJvbGxvdXRfcmVhZGJhY2sgc2F5cyBQMDcwIGFkZHMgbm8gZmllbGRzLCByZXNvbHZlcnMsIHBlcnNpc3RlbmNlLCBvciBydW50aW1lIHBvcHVsYXRpb24gcGF0aCBhbmQgdGhhdCBzdGF0aWMgZml4dHVyZSBwcmVzZW5jZSBkb2VzIG5vdCBzdWJzdGl0dXRlIGZvciBhbGlhcyBleGVjdXRpb24sIHlldCBwcm9wb3NhbF9zdGF0ZV9yZWFkYmFjayBhdHRyaWJ1dGVzIGEgZmFpbC9ob2xkIHN0YXRlIHRvIHRoZSBleGlzdGluZyBwcmVmbGlnaHQuIiwicmVxdWlyZWRfY2hhbmdlIjoiUmVtb3ZlIHRoZSB1bnN1cHBvcnRlZCBydW50aW1lLXByZWZsaWdodCBjbGFpbS4gQmluZCB0aGUgZXh0ZXJuYWwgcHJlcmVxdWlzaXRlIGhvbGQgdG8gdGhlIHByb3Bvc2FsIGFuZCB3b3JrZmxvdyBhcHByb3ZhbCBzdGF0ZSB1bmxlc3MgYW4gZXhpc3RpbmcgcG9wdWxhdGVkIGZpZWxkIGFuZCBwcm9kdWNlciBydWxlIGNhbiBiZSBjaXRlZCBkaXJlY3RseS4gRGVzY3JpYmUgdGhlIFAwODQgZml4dHVyZSBzdHJpY3RseSBhcyByb2xsb3V0X2NvbnRyYWN0X3YxL29wZXJhdG9yX3JlYWRiYWNrX3YxIHNjaGVtYSBhbmQgZm91ci1sYW5lIHBhcml0eSBldmlkZW5jZSwgbm90IFAwNzAgdGVsZW1ldHJ5IG9yIHByZXJlcXVpc2l0ZSBlbmZvcmNlbWVudC4gUHJlc2VydmUgdGhlIHN0YXRlbWVudCB0aGF0IG5vIEdyYXBoUUwsIE1DUCwgcGVyc2lzdGVuY2UsIG9yIG1pZ3JhdGlvbiBjaGFuZ2UgaXMgaW50cm9kdWNlZC4ifQ==",
+          "fragment_text": "{\"id\":\"P070-API-R4-003\",\"severity\":\"blocking\",\"category\":\"rollout_readback\",\"finding\":\"The proposal claims that the run's existing rollout_contract_check_v1 truthfully remains fail/hold before the external prerequisite, while also stating that P070 adds no runtime population path and that the reused P084 fixture proves only generic schema parity. Fixture validation cannot establish that an existing GraphQL, MCP, run-report, or release-receipt projection contains a P070-specific prerequisite decision.\",\"evidence\":\"architecture.rollout_readback says P070 adds no fields, resolvers, persistence, or runtime population path and that static fixture presence does not substitute for alias execution, yet proposal_state_readback attributes a fail/hold state to the existing preflight.\",\"required_change\":\"Remove the unsupported runtime-preflight claim. Bind the external prerequisite hold to the proposal and workflow approval state unless an existing populated field and producer rule can be cited directly. Describe the P084 fixture strictly as rollout_contract_v1/operator_readback_v1 schema and four-lane parity evidence, not P070 telemetry or prerequisite enforcement. Preserve the statement that no GraphQL, MCP, persistence, or migration change is introduced.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/4",
+          "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/4"
+          },
+          "fragment_sha256": "9ae2c38ff1db2a21b520836b54762acd72487e1b939ab14994a53d2eed03bfa3",
+          "fragment_base64": "eyJpZCI6IlAwNzAtT0JTUk9MTC1SNC0wMDUiLCJzZXZlcml0eSI6Im5vbl9ibG9ja2luZyIsImNhdGVnb3J5IjoicmVhZGJhY2tfYW5kX2V2aWRlbmNlX2NvdXBsaW5nIiwidGl0bGUiOiJUaGUgZGVjbGFyZWQgcm9sbG91dCByZWFkYmFjayBsYW5lcyBkbyBub3QgZXhwb3NlIFAwNzAgZ2F0ZSBvdXRjb21lcyIsImV2aWRlbmNlIjoiVGhlIHByb3Bvc2FsIGNvcnJlY3RseSBzdGF0ZXMgdGhhdCB0aGUgcmV1c2VkIFAwODQgZml4dHVyZSBwcm92ZXMgb25seSBnZW5lcmljIHJvbGxvdXQgc2NoZW1hIHBhcml0eSBhbmQgdGhhdCBubyBQMDcwIHJ1bnRpbWUgcG9wdWxhdGlvbiBwYXRoIGV4aXN0cy4gTmV2ZXJ0aGVsZXNzLCB0aGUgbGlzdGVkIHJlYWRiYWNrIGxhbmVzIGNhbiBhcHBlYXIgdG8gb3BlcmF0b3JzIHRvIHJlcHJlc2VudCBnYXRlIGV4ZWN1dGlvbiwgYW5kIHRoZSBwcm9wb3NhbCBzZXBhcmF0ZWx5IGNsYWltcyB0aGUgZ2VuZXJpYyBwcmVmbGlnaHQgcmVtYWlucyBmYWlsL2hvbGQgYmVmb3JlIHByZXJlcXVpc2l0ZSBjbGVhcmFuY2UgZXZlbiB0aG91Z2ggc3RydWN0dXJhbCBsaW50IHN1Y2Nlc3MgcHJvZHVjZXMgcGFzcy9yZWxlYXNlLiIsImltcGFjdCI6IkFuIG9wZXJhdG9yIG1heSBpbmZlciB0aGF0IGdyZWVuIHJvbGxvdXQgcmVhZGJhY2sgcHJvdmVzIGJvdGggYWxpYXNlcyBleGVjdXRlZCBhbmQgcGFzc2VkLCBvciB0aGF0IGdlbmVyaWMgcmVhZGJhY2sgZW5mb3JjZXMgdGhlIGV4dGVybmFsIGhvbGQsIHdoZW4gbmVpdGhlciBpcyB0cnVlLiIsInJlcXVpcmVkX2NoYW5nZSI6IkFwcGx5IGNyb3NzLXJldmlldyBibG9ja2VyIFAwNzAtQVBJLVI0LTAwMyBieSBiaW5kaW5nIHRoZSBwcmVyZXF1aXNpdGUgaG9sZCB0byBwcm9wb3NhbCBhbmQgd29ya2Zsb3cgYXBwcm92YWwgc3RhdGUgYW5kIHJlbW92aW5nIHRoZSB1bnN1cHBvcnRlZCBwcmVmbGlnaHQgZmFpbC9ob2xkIGNsYWltLiBTdGF0ZSBpbiB0aGUgb3duZWQgdGVzdC1nYXRlcyBzdWJzZWN0aW9uIHRoYXQgY29tcGxldGUgY2FwdHVyZWQgUDA3MCBzdGRvdXQgaXMgdGhlIG9ubHkgUDA3MCByZXN1bHQgc291cmNlIGFuZCB0aGF0IHRoZSBQMDg0IGZpeHR1cmUgaXMgc2hhcmVkIHNjaGVtYS9wYXJpdHkgZXZpZGVuY2UsIG5vdCBQMDcwIHRlbGVtZXRyeS4ifQ==",
+          "fragment_text": "{\"id\":\"P070-OBSROLL-R4-005\",\"severity\":\"non_blocking\",\"category\":\"readback_and_evidence_coupling\",\"title\":\"The declared rollout readback lanes do not expose P070 gate outcomes\",\"evidence\":\"The proposal correctly states that the reused P084 fixture proves only generic rollout schema parity and that no P070 runtime population path exists. Nevertheless, the listed readback lanes can appear to operators to represent gate execution, and the proposal separately claims the generic preflight remains fail/hold before prerequisite clearance even though structural lint success produces pass/release.\",\"impact\":\"An operator may infer that green rollout readback proves both aliases executed and passed, or that generic readback enforces the external hold, when neither is true.\",\"required_change\":\"Apply cross-review blocker P070-API-R4-003 by binding the prerequisite hold to proposal and workflow approval state and removing the unsupported preflight fail/hold claim. State in the owned test-gates subsection that complete captured P070 stdout is the only P070 result source and that the P084 fixture is shared schema/parity evidence, not P070 telemetry.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/assumptions/3",
+          "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/assumptions/3"
+          },
+          "fragment_sha256": "a89a3dff23bcc0f9bbdd44f6ebd63f9c86c32b9517dc7f9fd2d8e42dd7315056",
+          "fragment_base64": "IlRoZSB1bnN1cHBvcnRlZCBnZW5lcmljIGZhaWwvaG9sZCByZWFkYmFjayBjbGFpbSBpcyBhbHJlYWR5IG93bmVkIGJ5IGNyb3NzLXJldmlldyBibG9ja2VyIFAwNzAtQVBJLVI0LTAwMyBhbmQgaXMgbm90IGFzc2lnbmVkIGEgZHVwbGljYXRlIG9ic2VydmFiaWxpdHkgYmxvY2tlciBJRC4i",
+          "fragment_text": "\"The unsupported generic fail/hold readback claim is already owned by cross-review blocker P070-API-R4-003 and is not assigned a duplicate observability blocker ID.\""
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/0",
+          "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/0"
+          },
+          "fragment_sha256": "ded193d7d5170ecb6a79c028c723980bd460fca93a0f67e74f740421a358e0b5",
+          "fragment_base64": "eyJpZCI6IlAwNzAtT0JTUk9MTC1SNC0wMDEiLCJzZXZlcml0eSI6ImJsb2NraW5nIiwiY2F0ZWdvcnkiOiJzdXBwb3J0YWJpbGl0eV9kaWFnbm9zdGljcyIsInRpdGxlIjoiRml4dHVyZSBhbmQgZGVsaXZlcnkgZGVhZGxpbmUgZXhwaXJ5IGFyZSBtaXNjbGFzc2lmaWVkIGFzIGNoZWNrZXIgcmVncmVzc2lvbnMiLCJldmlkZW5jZSI6IlRoZSBwcm9wb3NhbCBhc3NpZ25zIGZpdmUtc2Vjb25kIGJ1ZGdldHMgdG8gdGhlIGZpeHR1cmUgYW5kIHJlbmRlci1hbmQtZGVsaXZlcnkgcGhhc2VzLCBidXQgaXRzIHJlYXNvbiB2b2NhYnVsYXJ5IGRlZmluZXMgYSB0aW1lb3V0IHJlYXNvbiBvbmx5IGZvciBsaXZlIG1ldGFkYXRhLiBGaXh0dXJlIHRpbWVvdXQgdGhlcmVmb3JlIGZhbGxzIHVuZGVyIFAwNzBfRklYVFVSRV9GQUlMVVJFIHdpdGggdGVzdF9mYWlsdXJlIGFuZCBleGl0MjIsIHdoaWxlIGRlbGl2ZXJ5IHRpbWVvdXQsIEVQSVBFLCBhbmQgcGFydGlhbCBkZWxpdmVyeSBmYWxsIHVuZGVyIFAwNzBfT1VUUFVUX0NPTlRSQUNUX0ZBSUxVUkUgd2l0aCBpbnRlcm5hbF9mYWlsdXJlIGFuZCBleGl0MjMuIFRoZSBvcGVyYXRvciBhY3Rpb24gZm9yIGJvdGggcmVhc29ucyBzYXlzIHRvIHRyZWF0IHRoZSBldmVudCBhcyBhIGNoZWNrZXIgcmVncmVzc2lvbiBhbmQgcmV2ZXJ0IG9yIGZpeCB0aGUgc2xpY2UuIiwiaW1wYWN0IjoiT3JkaW5hcnkgaG9zdCBzbG93bmVzcyBvciBhIGJhY2twcmVzc3VyZWQgZXZpZGVuY2UgY29uc3VtZXIgY2FuIGRpcmVjdCBhbiBvcGVyYXRvciB0byByZXZlcnQgYSBoZWFsdGh5IGNoZWNrZXIuIFRoZSByZXN1bHRpbmcgdGVsZW1ldHJ5IGFsc28gb3ZlcnN0YXRlcyBjaGVja2VyIGRlZmVjdHMgYW5kIGNvcnJ1cHRzIHRoZSBzdGFiaWxpdHkgZXZpZGVuY2UgaW50ZW5kZWQgdG8gc3VwcG9ydCBmdXR1cmUgbGFuZSBhZG9wdGlvbi4iLCJyZXF1aXJlZF9jaGFuZ2UiOiJBZGQgZGlzdGluY3QgaW5mcmFzdHJ1Y3R1cmUgcmVhc29ucyBmb3IgZml4dHVyZSB0aW1lb3V0IGFuZCBvdXRwdXQgZGVsaXZlcnkgb3Igc2luayB0aW1lb3V0LCB3aXRoIGZyZXNoLWludm9jYXRpb24gcmV0cnkgZ3VpZGFuY2UuIFByZXNlcnZlIGZpeHR1cmUgYXNzZXJ0aW9uIGZhaWx1cmVzIGFzIHRlc3QgZmFpbHVyZXMgYW5kIHJlbmRlcmluZyBvciBzY2hlbWEtaW52YWxpZCBvdXRwdXQgYXMgaW50ZXJuYWwgZmFpbHVyZXMuIFRlc3QgZXZlcnkgZGVjbGFyZWQgcGhhc2UgYnVkZ2V0IGFnYWluc3QgdGhlIGNsb3NlZCByZWFzb24gYW5kIG9wZXJhdG9yLWFjdGlvbiB0YWJsZXMuIn0=",
+          "fragment_text": "{\"id\":\"P070-OBSROLL-R4-001\",\"severity\":\"blocking\",\"category\":\"supportability_diagnostics\",\"title\":\"Fixture and delivery deadline expiry are misclassified as checker regressions\",\"evidence\":\"The proposal assigns five-second budgets to the fixture and render-and-delivery phases, but its reason vocabulary defines a timeout reason only for live metadata. Fixture timeout therefore falls under P070_FIXTURE_FAILURE with test_failure and exit22, while delivery timeout, EPIPE, and partial delivery fall under P070_OUTPUT_CONTRACT_FAILURE with internal_failure and exit23. The operator action for both reasons says to treat the event as a checker regression and revert or fix the slice.\",\"impact\":\"Ordinary host slowness or a backpressured evidence consumer can direct an operator to revert a healthy checker. The resulting telemetry also overstates checker defects and corrupts the stability evidence intended to support future lane adoption.\",\"required_change\":\"Add distinct infrastructure reasons for fixture timeout and output delivery or sink timeout, with fresh-invocation retry guidance. Preserve fixture assertion failures as test failures and rendering or schema-invalid output as internal failures. Test every declared phase budget against the closed reason and operator-action tables.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/1",
+          "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/1"
+          },
+          "fragment_sha256": "7d0743c0e662f2eb7da8bf75175f0060e5191ebf414223afcb6816fd45903622",
+          "fragment_base64": "eyJpZCI6IlAwNzAtT0JTUk9MTC1SNC0wMDIiLCJzZXZlcml0eSI6ImJsb2NraW5nIiwiY2F0ZWdvcnkiOiJhZG9wdGlvbl9tZXRyaWNzX2FuZF9ncmFkdWF0aW9uIiwidGl0bGUiOiJUaGUgZGVjbGFyZWQgYWRvcHRpb24gbWV0cmljIGNhbm5vdCBtZWFzdXJlIGFkb3B0aW9uIGFuZCBmdXR1cmUgbGFuZSBncmFkdWF0aW9uIGlzIG5vdCBvYmplY3RpdmVseSBkZWNpZGFibGUiLCJldmlkZW5jZSI6InAwNzBfYWxpYXNfcmVzdWx0X3RvdGFsIGhhcyBhIGZpeGVkIHZhbHVlIG9mIG9uZSBwZXIgbWFudWFsbHkgaW52b2tlZCBhbGlhcyBhbmQgaXMgZW1pdHRlZCBvbmx5IGluIHN0ZG91dCBjYXB0dXJlZCBieSBub3JtYWwgZXZpZGVuY2Ugb3duZXJzLiBQaGFzZTAgYWRkcyBubyBkdXJhYmxlIHRlbGVtZXRyeSBzaW5rLCBhdXRvbWF0aWMgbGFuZSBpbnRlZ3JhdGlvbiwgaW52b2NhdGlvbiBvYmxpZ2F0aW9uLCBhY2NvdW50YWJsZSBpbnZvY2F0aW9uIG93bmVyLCBvYnNlcnZhdGlvbiB3aW5kb3csIHNhbXBsZSB0aHJlc2hvbGQsIG9yIGZhbHNlLXBvc2l0aXZlIGdyYWR1YXRpb24gdGhyZXNob2xkLiBUaGUgcHJvcG9zYWwgbmV2ZXJ0aGVsZXNzIGNhbGxzIHRoaXMgYW4gYWRvcHRpb24gbWV0cmljIGFuZCBkZWZlcnMgYXV0b21hdGljIGludGVncmF0aW9uIHVudGlsIHVuc3BlY2lmaWVkIG1hbnVhbCBldmlkZW5jZSBlc3RhYmxpc2hlcyBzdGFiaWxpdHkuIiwiaW1wYWN0IjoiT3BlcmF0b3JzIGNhbm5vdCBkZXRlcm1pbmUgd2hldGhlciByZWxldmFudCBjaGFuZ2VzIGludm9rZWQgdGhlIGdhdGUsIHdoZXRoZXIgZGVwZW5kZW5jeSByZWdyZXNzaW9ucyByZW1haW4gdW5kZXRlY3RlZCwgb3Igd2hlbiBhIGZ1dHVyZSBhdXRvbWF0aWMtbGFuZSBwcm9wb3NhbCBpcyBqdXN0aWZpZWQuIE1hbnVhbCByb2xsb3V0IG1heSBwZXJzaXN0IGluZGVmaW5pdGVseSB3aXRob3V0IGFuIGV4cGxpY2l0IGRlY2lzaW9uLiIsInJlcXVpcmVkX2NoYW5nZSI6IktlZXAgdGhlIG5vLWZlYXR1cmUtZmxhZyBhbmQgbm8tbGFuZS13aXJpbmcgc2NvcGUuIFJlbmFtZSB0aGUgbWV0cmljIGFzIGEgcGVyLWludm9jYXRpb24gb3V0Y29tZSBtZXRyaWMgb3IgZXhwbGljaXRseSBzdGF0ZSB0aGF0IFBoYXNlMCBkb2VzIG5vdCBtZWFzdXJlIGFkb3B0aW9uLiBJbiB0aGUgb3duZWQgdGVzdC1nYXRlcyByZWZlcmVuY2Ugc3Vic2VjdGlvbiwgbmFtZSB0aGUgcm9sZSByZXNwb25zaWJsZSBmb3IgaW52b2tpbmcgYm90aCBhbGlhc2VzIGFuZCB0aGUgYXBwbGljYWJsZSBjaGFuZ2UgY2xhc3Nlcy4gRGVmaW5lIG51bWVyaWNhbCBncmFkdWF0aW9uIGNyaXRlcmlhIHRpZWQgdG8gYSBuYW1lZCBleGlzdGluZyBydW4gZXZpZGVuY2UgYXJ0aWZhY3QsIGluY2x1ZGluZyBzYW1wbGUgY291bnQsIGRpc3RpbmN0IG9ic2VydmF0aW9uIGRhdGVzIG9yIHdpbmRvdywgZmFsc2UtcG9saWN5LXZlcmRpY3QgdGhyZXNob2xkLCBhbmQgZHVyYXRpb24gdGFyZ2V0LiJ9",
+          "fragment_text": "{\"id\":\"P070-OBSROLL-R4-002\",\"severity\":\"blocking\",\"category\":\"adoption_metrics_and_graduation\",\"title\":\"The declared adoption metric cannot measure adoption and future lane graduation is not objectively decidable\",\"evidence\":\"p070_alias_result_total has a fixed value of one per manually invoked alias and is emitted only in stdout captured by normal evidence owners. Phase0 adds no durable telemetry sink, automatic lane integration, invocation obligation, accountable invocation owner, observation window, sample threshold, or false-positive graduation threshold. The proposal nevertheless calls this an adoption metric and defers automatic integration until unspecified manual evidence establishes stability.\",\"impact\":\"Operators cannot determine whether relevant changes invoked the gate, whether dependency regressions remain undetected, or when a future automatic-lane proposal is justified. Manual rollout may persist indefinitely without an explicit decision.\",\"required_change\":\"Keep the no-feature-flag and no-lane-wiring scope. Rename the metric as a per-invocation outcome metric or explicitly state that Phase0 does not measure adoption. In the owned test-gates reference subsection, name the role responsible for invoking both aliases and the applicable change classes. Define numerical graduation criteria tied to a named existing run evidence artifact, including sample count, distinct observation dates or window, false-policy-verdict threshold, and duration target.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/2",
+          "source_sha256": "f33da37bf23d9b41e1e08031500f456ed7678fbc1cddcb8ea08fed04f85b5b76",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/2"
+          },
+          "fragment_sha256": "6acf9ad5e3fa7ebfbdfcc36d93cd1de39d1098994bc420100734bd81e950d765",
+          "fragment_base64": "eyJpZCI6IlAwNzAtT0JTUk9MTC1SNC0wMDMiLCJzZXZlcml0eSI6ImJsb2NraW5nX2V4dGVybmFsX3ByZXJlcXVpc2l0ZSIsImNhdGVnb3J5IjoiZXh0ZXJuYWxfcHJlcmVxdWlzaXRlX2hvbGQiLCJ0aXRsZSI6IlRoZSBsaXZlIHNpYmxpbmctc3VyZmFjZSBkZXBlbmRlbmN5IHN0aWxsIHByZXZlbnRzIGEgcGFzc2luZyByb2xsb3V0IiwiZXZpZGVuY2UiOiJjb250cm9sLXBsYW5lL2NyYXRlcy9tY3Atc2VydmVyL0NhcmdvLnRvbWwgY3VycmVudGx5IGRlY2xhcmVzIGdyYXBocWwtc2VydmVyIGFzIGEgcGF0aCBkZXBlbmRlbmN5LiBVbmRlciB0aGUgcHJvcG9zZWQgY2xvc2VkIGxheWVyIHBvbGljeSB0aGlzIGlzIFAwNzBfUE9MSUNZX1NJQkxJTkdfU1VSRkFDRSB3aXRoIGV4aXQyMCwgd2hpbGUgYWNjZXB0YW5jZSByZXF1aXJlcyBib3RoIGFsaWFzZXMgdG8gZXhpdCB6ZXJvIG9uIHRoZSBjb25mb3JtaW5nIGxpdmUgd29ya3NwYWNlLiIsImltcGFjdCI6IkltcGxlbWVudGluZyBiZWZvcmUgcHJlcmVxdWlzaXRlIGNsZWFyYW5jZSB3b3VsZCBtYWtlIHRoZSBmaXJzdCBvcGVyYXRvciBpbnZvY2F0aW9uIGZhaWwgd2l0aCBubyBpbi1zY29wZSByZXBhaXIsIGRlZmVhdGluZyBvcGVyYXRvciBjb25maWRlbmNlIGFuZCBjb250cmFkaWN0aW5nIGFjY2VwdGFuY2UuIiwicmVxdWlyZWRfY2hhbmdlIjoiTm8gUGhhc2UwIHByb3Bvc2FsIGNoYW5nZSBpcyBhdXRob3JpemVkIGZvciB0aGlzIGVkZ2UuIEEgc2VwYXJhdGVseSBhdXRob3JpemVkIG93bmVyIG11c3QgcmVtb3ZlIGFsbCBtY3Atc2VydmVyIHVzZXMgb2YgZ3JhcGhxbC1zZXJ2ZXIsIHVwZGF0ZSB0aGUgbWFuaWZlc3QgYW5kIENhcmdvLmxvY2sgYXMgbmVjZXNzYXJ5LCBwcm92aWRlIGxvY2tlZCBhbmQgb2ZmbGluZSBtZXRhZGF0YSBldmlkZW5jZSwgYW5kIHRyaWdnZXIgcmUtcmV2aWV3IGJlZm9yZSBpbXBsZW1lbnRhdGlvbiBmcmVlemUuIn0=",
+          "fragment_text": "{\"id\":\"P070-OBSROLL-R4-003\",\"severity\":\"blocking_external_prerequisite\",\"category\":\"external_prerequisite_hold\",\"title\":\"The live sibling-surface dependency still prevents a passing rollout\",\"evidence\":\"control-plane/crates/mcp-server/Cargo.toml currently declares graphql-server as a path dependency. Under the proposed closed layer policy this is P070_POLICY_SIBLING_SURFACE with exit20, while acceptance requires both aliases to exit zero on the conforming live workspace.\",\"impact\":\"Implementing before prerequisite clearance would make the first operator invocation fail with no in-scope repair, defeating operator confidence and contradicting acceptance.\",\"required_change\":\"No Phase0 proposal change is authorized for this edge. A separately authorized owner must remove all mcp-server uses of graphql-server, update the manifest and Cargo.lock as necessary, provide locked and offline metadata evidence, and trigger re-review before implementation freeze.\"}"
+        },
+        {
+          "ref": "selected/reliability.json#/issues/0",
+          "source_sha256": "efb858cfa14bfbef37c1fecf007d5ba9005e3fd445202069a714a9ab41cd7191",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/0"
+          },
+          "fragment_sha256": "733df5a047e69cef3fa6adcaebded679a2073ec1b9a9fbbb3eef18fce2bac913",
+          "fragment_base64": "eyJpZCI6IlAwNzAtUkVMLVI0LTAwMSIsImNsYXNzaWZpY2F0aW9uIjoicHJvcG9zYWxfZGVmZWN0Iiwic2V2ZXJpdHkiOiJibG9ja2luZyIsImNhdGVnb3J5IjoiY2FuY2VsbGF0aW9uX3Rlcm1pbmFsaXphdGlvbiIsImZpbmRpbmciOiJUaGUgcHJvcG9zZWQgdGVybWluYWwgbGluZWFyaXphdGlvbiBpcyBub3QgaW1wbGVtZW50YWJsZSB3aXRob3V0IGFuIGV4cGxpY2l0IGF0b21pYyBkZWxpdmVyeS1zdGF0ZSB0cmFuc2l0aW9uLiIsImV2aWRlbmNlIjoidGVybWluYWxfbGluZWFyaXphdGlvbl9hbmRfZGVsaXZlcnkgc2F5cyBjYW5jZWxsYXRpb24gbGF0Y2hlZCBiZWZvcmUgY29tbWl0IHdpbnMsIGRlZmluZXMgY29tbWl0IGFzIHN1Y2Nlc3NmdWwgZGVsaXZlcnkgb2YgdGhlIGZpbmFsIGJ5dGUsIGFuZCBhbGxvd3MgY2FuY2VsbGF0aW9uIGR1cmluZyB0aGUgbm9uYmxvY2tpbmcgd3JpdGUgdG8gaW52YWxpZGF0ZSBwYXJ0aWFsbHkgZGVsaXZlcmVkIGJ5dGVzLiBJdCBvbmx5IHN0YXRlcyB0aGF0IFNJR0lOVCBhbmQgU0lHVEVSTSByZW1haW4gbWFza2VkIGFmdGVyIHRoZSBmaW5hbCBieXRlLiBBIHNpZ25hbCBhcnJpdmluZyBhZnRlciB0aGUgbGFzdCBsYXRjaCBzYW1wbGUgYnV0IGJlZm9yZSBvciBkdXJpbmcgdGhlIGZpbmFsIHdyaXRlIHRoZXJlZm9yZSBoYXMgbm8gdW5hbWJpZ3VvdXMgcnVsZSBmb3Igd2hldGhlciB0aGUgZnJvemVuIHJlY29yZCwgZXhpdDI0LCBvciBleGl0MjMgd2lucy4iLCJpbXBhY3QiOiJBIGJvdW5kYXJ5IHJhY2UgY2FuIG1ha2UgcHJvY2VzcyBzdGF0dXMgZGlzYWdyZWUgd2l0aCB0aGUgZnVsbHkgZGVsaXZlcmVkIGdhdGVfcmVzdWx0LCBvciBjYW4gdHVybiBhIGNhbmNlbGxhdGlvbiBpbnRvIGFuIGludGVybmFsIGRlbGl2ZXJ5IGZhaWx1cmUgYWZ0ZXIgZW1pdHRpbmcgcmVjb3JkcyBmb3IgYW5vdGhlciBvdXRjb21lLiIsInJlcXVpcmVkX2NoYW5nZSI6IlNwZWNpZnkgYSBmaW5pdGUgc3RhdGUgbWFjaGluZSBzdWNoIGFzIFBSRVBBUklORywgREVMSVZFUlksIGFuZCBDT01NSVRURUQuIEJsb2NrIFNJR0lOVCBhbmQgU0lHVEVSTSB3aGlsZSBhdG9taWNhbGx5IHNhbXBsaW5nIHBlbmRpbmcgY2FuY2VsbGF0aW9uLCBmcmVlemluZyB0aGUgdGVybWluYWwgb3V0Y29tZSwgYW5kIGVudGVyaW5nIERFTElWRVJZLiBEZWZpbmUgc2lnbmFscyBhcnJpdmluZyBhZnRlciBlbnRyeSB0byBERUxJVkVSWSBhcyBkZWZlcnJlZCBhbmQgdW5hYmxlIHRvIGNoYW5nZSB0aGUgZnJvemVuIG91dGNvbWUuIEtlZXAgc3VjY2Vzc2Z1bCBmaW5hbC1ieXRlIGRlbGl2ZXJ5IGFzIHRoZSBldmlkZW5jZS12YWxpZGl0eSBwb2ludCwgYnV0IGNsYXNzaWZ5IHdyaXRlIGZhaWx1cmUgc2VwYXJhdGVseS4gQWRkIGRldGVybWluaXN0aWMgdGVzdHMgZm9yIGNhbmNlbGxhdGlvbiBpbW1lZGlhdGVseSBiZWZvcmUgb3V0Y29tZSBmcmVlemUsIGJldHdlZW4gZnJlZXplIGFuZCBmaXJzdCB3cml0ZSwgYWZ0ZXIgcGFydGlhbCB3cml0ZXMsIGR1cmluZyB0aGUgZmluYWwgd3JpdGUsIGFuZCBhZnRlciBzdWNjZXNzZnVsIGZpbmFsLWJ5dGUgZGVsaXZlcnkuIn0=",
+          "fragment_text": "{\"id\":\"P070-REL-R4-001\",\"classification\":\"proposal_defect\",\"severity\":\"blocking\",\"category\":\"cancellation_terminalization\",\"finding\":\"The proposed terminal linearization is not implementable without an explicit atomic delivery-state transition.\",\"evidence\":\"terminal_linearization_and_delivery says cancellation latched before commit wins, defines commit as successful delivery of the final byte, and allows cancellation during the nonblocking write to invalidate partially delivered bytes. It only states that SIGINT and SIGTERM remain masked after the final byte. A signal arriving after the last latch sample but before or during the final write therefore has no unambiguous rule for whether the frozen record, exit24, or exit23 wins.\",\"impact\":\"A boundary race can make process status disagree with the fully delivered gate_result, or can turn a cancellation into an internal delivery failure after emitting records for another outcome.\",\"required_change\":\"Specify a finite state machine such as PREPARING, DELIVERY, and COMMITTED. Block SIGINT and SIGTERM while atomically sampling pending cancellation, freezing the terminal outcome, and entering DELIVERY. Define signals arriving after entry to DELIVERY as deferred and unable to change the frozen outcome. Keep successful final-byte delivery as the evidence-validity point, but classify write failure separately. Add deterministic tests for cancellation immediately before outcome freeze, between freeze and first write, after partial writes, during the final write, and after successful final-byte delivery.\"}"
+        },
+        {
+          "ref": "selected/reliability.json#/issues/1",
+          "source_sha256": "efb858cfa14bfbef37c1fecf007d5ba9005e3fd445202069a714a9ab41cd7191",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/1"
+          },
+          "fragment_sha256": "b717475e52901d6aad69496b4aa787e62954aa39b0da04d19e7100fc3e837672",
+          "fragment_base64": "eyJpZCI6IlAwNzAtUkVMLVI0LTAwMiIsImNsYXNzaWZpY2F0aW9uIjoicHJvcG9zYWxfZGVmZWN0Iiwic2V2ZXJpdHkiOiJibG9ja2luZyIsImNhdGVnb3J5Ijoic2h1dGRvd25fc3R1Y2tfc3RhdGUiLCJmaW5kaW5nIjoiVGhlIGRlYWRsaW5lIGFuZCBzaHV0ZG93biBjb250cmFjdCBkb2VzIG5vdCBleHBsaWNpdGx5IHN1cGVydmlzZSBldmVyeSBleHRlcm5hbCBzdWJwcm9jZXNzIG9yIGRlZmluZSBhIGJvdW5kZWQgZmFpbHVyZSByZXN1bHQgd2hlbiBxdWllc2NlbmNlIGNhbm5vdCBiZSBwcm92ZW4uIiwiZXZpZGVuY2UiOiJUaGUgcHJvZHVjZXIgY29udHJhY3QgaW52b2tlcyBydXN0dXAgYmVmb3JlIENhcmdvLCB3aGlsZSBzdWJwcm9jZXNzX2JvdW5kcyBkZXNjcmliZXMgb25lIHByb2Nlc3MgZ3JvdXAgYW5kIENhcmdvLW9yaWVudGVkIG1ldGFkYXRhIHN1cGVydmlzaW9uLiBUaGUgcGhhc2UgYnVkZ2V0cyBhbHJlYWR5IGNvbnN1bWUgdGhlIGZ1bGw0NSBzZWNvbmRzLCBsZWF2aW5nIG5vIHN0YXRlZCBhbGxvY2F0aW9uIGZvciBib290c3RyYXAgYW5kIHJ1c3R1cCByZXNvbHV0aW9uLiBUaGUgcHJvcG9zYWwgcmVxdWlyZXMgdmVyaWZpY2F0aW9uIHRoYXQgbm8gcHJvY2VzcyBncm91cCByZW1haW5zIGJlZm9yZSB0ZXJtaW5hbCBjb21taXQgYnV0IGRvZXMgbm90IGRlZmluZSB0aGUgYm91bmRlZCBhbGdvcml0aG0sIHJlYXNvbiBjb2RlLCBjbGVhbnVwIGRpc3Bvc2l0aW9uLCBvciB0ZXJtaW5hbCBiZWhhdmlvciB3aGVuIFRFUk0sIEtJTEwsIHJlYXAsIG9yIGdyb3VwIHZlcmlmaWNhdGlvbiBmYWlscy4iLCJpbXBhY3QiOiJBIGh1bmcgcnVzdHVwLCB1bnJlYXBlZCBjaGlsZCwgc3Vydml2aW5nIHByb2Nlc3MtZ3JvdXAgbWVtYmVyLCBvciBwaXBlIGhlbGQgYnkgYSBkZXNjZW5kYW50IGNhbiBleGhhdXN0IHRoZSBkZWFkbGluZSwgcHJldmVudCB0ZXJtaW5hbGl6YXRpb24sIGxlYWsgaW52b2NhdGlvbi1wcml2YXRlIHN0YXRlLCBvciBsZWF2ZSB0aGUgb3BlcmF0b3Igd2l0aG91dCBhIHRydXRoZnVsIHJldHJ5IGNsYXNzaWZpY2F0aW9uLiIsInJlcXVpcmVkX2NoYW5nZSI6IlBsYWNlIHJ1c3R1cCBhbmQgQ2FyZ28gdW5kZXIgdGhlIHNhbWUgbW9ub3RvbmljIHN1cGVydmlzb3IgY29udHJhY3Qgd2l0aCBjbG9zZWQgc3RkaW4sIGJvdW5kZWQgY29uY3VycmVudCBwaXBlIGRyYWluaW5nLCBzZXBhcmF0ZSBwcm9jZXNzIGdyb3VwcywgYW5kIHN1YmRlYWRsaW5lcyBkZXJpdmVkIGZyb20gdGhlIHNpbmdsZTQ1LXNlY29uZCBkZWFkbGluZS4gUmVzZXJ2ZSBleHBsaWNpdCBib290c3RyYXAvcHJvZHVjZXIgdGltZSByYXRoZXIgdGhhbiBhbGxvd2luZyBwaGFzZSBtYXhpbWEgdG8gZXhjZWVkIHRoZSBvdmVyYWxsIGJ1ZGdldC4gQm91bmQgVEVSTSwgS0lMTCwgZGlyZWN0LWNoaWxkIHJlYXAsIHBpcGUgY2xvc3VyZSwgYW5kIGdyb3VwIHByb2Jlczsgb24gZmFpbGVkIHF1aWVzY2VuY2UsIHN0b3Agd2FpdGluZywgZmFpbCBjbG9zZWQgd2l0aCBhIGRpc3RpbmN0IHN1YnByb2Nlc3MtcXVpZXNjZW5jZSBpbmZyYXN0cnVjdHVyZSByZWFzb24sIGFuZCBkZWZpbmUgd2hldGhlciBwcml2YXRlIHRlbXBvcmFyeSBzdGF0ZSBpcyBpbnRlbnRpb25hbGx5IHJldGFpbmVkIGZvciBzYWZldHkuIFRlc3QgcnVzdHVwIHRpbWVvdXQsIENhcmdvIHRpbWVvdXQsIFRFUk0tcmVzaXN0YW50IGRlc2NlbmRhbnRzLCBoZWxkIHBpcGVzLCBmYWlsZWQgZ3JvdXAgdmVyaWZpY2F0aW9uLCBhbmQgZXhoYXVzdGlvbiBvZiB0aGUgY2xlYW51cCByZXNlcnZlLiJ9",
+          "fragment_text": "{\"id\":\"P070-REL-R4-002\",\"classification\":\"proposal_defect\",\"severity\":\"blocking\",\"category\":\"shutdown_stuck_state\",\"finding\":\"The deadline and shutdown contract does not explicitly supervise every external subprocess or define a bounded failure result when quiescence cannot be proven.\",\"evidence\":\"The producer contract invokes rustup before Cargo, while subprocess_bounds describes one process group and Cargo-oriented metadata supervision. The phase budgets already consume the full45 seconds, leaving no stated allocation for bootstrap and rustup resolution. The proposal requires verification that no process group remains before terminal commit but does not define the bounded algorithm, reason code, cleanup disposition, or terminal behavior when TERM, KILL, reap, or group verification fails.\",\"impact\":\"A hung rustup, unreaped child, surviving process-group member, or pipe held by a descendant can exhaust the deadline, prevent terminalization, leak invocation-private state, or leave the operator without a truthful retry classification.\",\"required_change\":\"Place rustup and Cargo under the same monotonic supervisor contract with closed stdin, bounded concurrent pipe draining, separate process groups, and subdeadlines derived from the single45-second deadline. Reserve explicit bootstrap/producer time rather than allowing phase maxima to exceed the overall budget. Bound TERM, KILL, direct-child reap, pipe closure, and group probes; on failed quiescence, stop waiting, fail closed with a distinct subprocess-quiescence infrastructure reason, and define whether private temporary state is intentionally retained for safety. Test rustup timeout, Cargo timeout, TERM-resistant descendants, held pipes, failed group verification, and exhaustion of the cleanup reserve.\"}"
+        },
+        {
+          "ref": "selected/reliability.json#/issues/2",
+          "source_sha256": "efb858cfa14bfbef37c1fecf007d5ba9005e3fd445202069a714a9ab41cd7191",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/2"
+          },
+          "fragment_sha256": "1b1fece5a14b8daaac9a72c80de97560676e5c55207d796a379dfa3011e49a81",
+          "fragment_base64": "eyJpZCI6IlAwNzAtUkVMLVI0LTAwMyIsImNsYXNzaWZpY2F0aW9uIjoicHJvcG9zYWxfZGVmZWN0Iiwic2V2ZXJpdHkiOiJibG9ja2luZyIsImNhdGVnb3J5IjoicmV0cnlfcmVjb3ZlcnlfY2xhc3NpZmljYXRpb24iLCJmaW5kaW5nIjoiUmV0cnlhYmxlIG91dHB1dCB0cmFuc3BvcnQgZmFpbHVyZXMgYXJlIGluY29ycmVjdGx5IGNsYXNzaWZpZWQgYXMgb3V0cHV0LWNvbnRyYWN0IHJlZ3Jlc3Npb25zLiIsImV2aWRlbmNlIjoiRVBJUEUsIGJhY2twcmVzc3VyZSB0aW1lb3V0LCB6ZXJvIHByb2dyZXNzLCBhbmQgcGFydGlhbCBkZWxpdmVyeSBhbGwgbWFwIHRvIGV4aXQyMy9QMDcwX09VVFBVVF9DT05UUkFDVF9GQUlMVVJFLCB3aGlsZSB0aGUgb3BlcmF0b3IgYWN0aW9uIGZvciB0aGF0IHJlYXNvbiBzYXlzIHRvIHRyZWF0IHRoZSBldmVudCBhcyBhIGNoZWNrZXIgcmVncmVzc2lvbiBhbmQgcmV2ZXJ0IG9yIGZpeCB0aGUgUDA3MCBzbGljZS4gUmVuZGVyaW5nIG9yIHNjaGVtYS1pbnZhbGlkIG91dHB1dCBpcyBhbiBpbnRlcm5hbCBkZWZlY3Q7IGEgY2xvc2VkIG9yIHN0YWxsZWQgY2FsbGVyLW93bmVkIHN0ZG91dCBzaW5rIGlzIGFuIGluZnJhc3RydWN0dXJlIGZhaWx1cmUuIFRoZSBwcm9wb3NhbCBhbHNvIGRvZXMgbm90IHN0YXRlIHRoZSBTSUdQSVBFIGRpc3Bvc2l0aW9uIG9yIHJlcXVpcmUgcmV0cmllcyB0byB1c2UgYSBmcmVzaCwgbm9uLWFwcGVuZGluZyBjYXB0dXJlLiIsImltcGFjdCI6Ik9wZXJhdG9ycyBjYW4gcmV2ZXJ0IGNvcnJlY3QgY29kZSBmb3IgYSB0cmFuc2llbnQgc2luayBmYWlsdXJlLCByZXBlYXRlZGx5IHJldHJ5IGEgZ2VudWluZSBzY2hlbWEgZGVmZWN0LCBvciBjb25jYXRlbmF0ZSBhIHBhcnRpYWwgYXR0ZW1wdCB3aXRoIGEgbGF0ZXIgY29tcGxldGUgYXR0ZW1wdCBhbmQgY3JlYXRlIGFtYmlndW91cyByZWNvdmVyeSBldmlkZW5jZS4iLCJyZXF1aXJlZF9jaGFuZ2UiOiJSZXNlcnZlIFAwNzBfT1VUUFVUX0NPTlRSQUNUX0ZBSUxVUkUgZm9yIHJlbmRlciwgc2NoZW1hLCBvcmRlcmluZywgb3Igc2VsZi12YWxpZGF0aW9uIGRlZmVjdHMuIEFkZCBhIGRpc3RpbmN0IHJldHJ5YWJsZSBvdXRwdXQtZGVsaXZlcnkgcmVhc29uIG9yIHN1YnR5cGUgZm9yIEVQSVBFLCBiYWNrcHJlc3N1cmUgZGVhZGxpbmUsIHplcm8gcHJvZ3Jlc3MsIGFuZCBwYXJ0aWFsIGRlbGl2ZXJ5LCB3aXRoIGluZnJhc3RydWN0dXJlLW9yaWVudGVkIGV4aXQgYW5kIG9wZXJhdG9yIGd1aWRhbmNlLiBFeHBsaWNpdGx5IGlnbm9yZSBvciBibG9jayBTSUdQSVBFIHNvIEVQSVBFIGZvbGxvd3MgdGhlIG1hcHBlZCBwYXRoLiBSZXF1aXJlIGV2ZXJ5IHJldHJ5IHRvIHN0YXJ0IGEgZnJlc2ggaW52b2NhdGlvbiBhbmQgZnJlc2ggY2FwdHVyZSBhcnRpZmFjdDsgY29uc3VtZXJzIG11c3QgcmVqZWN0IGNvbmNhdGVuYXRlZCBhdHRlbXB0cywgc2VxdWVuY2UgcmVzZXRzLCBtdWx0aXBsZSBnYXRlX3N0YXJ0IHJlY29yZHMsIGFuZCBzdHJlYW1zIGxhY2tpbmcgZXhhY3RseSBvbmUgZmluYWwgZ2F0ZV9yZXN1bHQuIEFkZCBmaXh0dXJlcyBmb3IgZWFjaCBzaW5rIGZhaWx1cmUgYW5kIGZvciBwYXJ0aWFsLWF0dGVtcHQtcGx1cy1yZXRyeSByZWNvdmVyeS4ifQ==",
+          "fragment_text": "{\"id\":\"P070-REL-R4-003\",\"classification\":\"proposal_defect\",\"severity\":\"blocking\",\"category\":\"retry_recovery_classification\",\"finding\":\"Retryable output transport failures are incorrectly classified as output-contract regressions.\",\"evidence\":\"EPIPE, backpressure timeout, zero progress, and partial delivery all map to exit23/P070_OUTPUT_CONTRACT_FAILURE, while the operator action for that reason says to treat the event as a checker regression and revert or fix the P070 slice. Rendering or schema-invalid output is an internal defect; a closed or stalled caller-owned stdout sink is an infrastructure failure. The proposal also does not state the SIGPIPE disposition or require retries to use a fresh, non-appending capture.\",\"impact\":\"Operators can revert correct code for a transient sink failure, repeatedly retry a genuine schema defect, or concatenate a partial attempt with a later complete attempt and create ambiguous recovery evidence.\",\"required_change\":\"Reserve P070_OUTPUT_CONTRACT_FAILURE for render, schema, ordering, or self-validation defects. Add a distinct retryable output-delivery reason or subtype for EPIPE, backpressure deadline, zero progress, and partial delivery, with infrastructure-oriented exit and operator guidance. Explicitly ignore or block SIGPIPE so EPIPE follows the mapped path. Require every retry to start a fresh invocation and fresh capture artifact; consumers must reject concatenated attempts, sequence resets, multiple gate_start records, and streams lacking exactly one final gate_result. Add fixtures for each sink failure and for partial-attempt-plus-retry recovery.\"}"
+        }
+      ]
+    }
+  ],
+  "initial_input_tokens": 21074,
+  "total_input_tokens": 104722,
+  "output_tokens": 10442,
+  "prefill_ms": 98815.574999,
+  "generation_ms": 215564.623583,
+  "coverage_by_id": {
+    "P070-API-R4-001": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-API-R4-002": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-API-R4-003": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-OBSROLL-R4-001": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-OBSROLL-R4-002": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-OBSROLL-R4-003": {
+      "answered": true,
+      "author_category": "backlog_items_unresolved",
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-REL-R4-001": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-REL-R4-002": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P070-REL-R4-003": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+
+running 1 test
+
+thread 'governed_catalog_snapshot_retrofit_updates_blocked_run_escalation_policy_only' (122364337) panicked at crates/engine/tests/integration.rs:421:5:
+assertion `left == right` failed
+  left: ["lead_implementation_start_quota_escalation", "implementation_start_code_writer_escalation"]
+ right: ["lead_implementation_start_quota_escalation"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test governed_catalog_snapshot_retrofit_updates_blocked_run_escalation_policy_only ... FAILED
+
+failures:
+
+failures:
+    governed_catalog_snapshot_retrofit_updates_blocked_run_escalation_policy_only
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 217 filtered out; finished in 2.45s
+

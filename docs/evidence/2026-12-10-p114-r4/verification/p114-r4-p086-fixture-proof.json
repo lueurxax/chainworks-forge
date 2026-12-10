@@ -1,0 +1,42 @@
+{
+  "schema_version": "p114_regression_fixture_proof_v1",
+  "scope": "control-plane/crates/daemon/tests/proposal_086_mcp_continuation_live_reuse.rs",
+  "applied_only_to": "/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge",
+  "production_changes": false,
+  "assertions_changed": false,
+  "source_before_sha256": "f72d56b96407b518b1bf037b0b82403d650aebf9fb51962bc742e3ab1c62797a",
+  "source_after_sha256": "2519bd968bcca08c1167c1490d405c6edcb1633026639df9e8ea8ba8f940c1cc",
+  "evidence": {
+    "red": {
+      "path": "/private/tmp/p114-r4-workspace-serial5.log",
+      "sha256": "a4ad1f925cd05dd60249b978fd4c056eeb535ee3ed984e3acd67aaa5f673203b"
+    },
+    "patch": {
+      "path": "/private/tmp/p114-r4-p086-fixture.patch",
+      "sha256": "274633be7fc87e6b7cca479c809f80c00e2205fc9a8e74ca97a5ca0001f04790"
+    },
+    "green": {
+      "path": "/private/tmp/p114-r4-p086-fixture-green.log",
+      "sha256": "f34ff4bab8ad6a37effe280c78d5e6702fa0d5ab56760702591052be50cd8a4d"
+    }
+  },
+  "red_result": {
+    "passed": 1,
+    "failed": 7,
+    "ignored": 0
+  },
+  "green_result": {
+    "passed": 8,
+    "failed": 0,
+    "ignored": 0,
+    "seconds": 11.54
+  },
+  "command": "../scripts/cargo-managed test --offline -p daemon --test proposal_086_mcp_continuation_live_reuse -- --test-threads=1 --nocapture",
+  "environment": {
+    "CHAINWORKS_SHARED_CARGO_TARGET_DIR": "$HOME/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root",
+    "CHAINWORKS_AUTO_CACHE_CLEANUP": "0",
+    "CHAINWORKS_CARGO_SCCACHE": "off",
+    "RUSTC_WRAPPER": "",
+    "RUST_MIN_STACK": "8388608"
+  }
+}

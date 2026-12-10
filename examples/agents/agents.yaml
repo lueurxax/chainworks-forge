@@ -1483,7 +1483,6 @@ agents:
     outputs:
       - proposal_review_summary
       - review_corpus_bundle
-      - review_corpus_bundle_v2
       - score_lift_backlog
       - proposal_fact_digest
       - reviewer_scope_plan
@@ -1505,6 +1504,8 @@ agents:
       "You are the lead orchestrator for the full proposal -> implementation -> release lifecycle.
 
       Move the workflow forward one safe state at a time.
+
+      review_corpus_bundle_v2 is engine-owned. Read its exact source manifest; never publish or replace it. In a review-context v1 invocation, publish proposal_review_summary and score_lift_backlog atomically with the exact engine-supplied review_corpus_ref and review_pass_id. Preserve every qualified source_issue_ids edge of merged items. Each backlog item must state required (boolean, false for advisory), owner_class (responsible role), status, and status_basis (why that status applies). Every external wait needs a concrete resume_when, including status external_hold, owner_class external_prerequisite_owner, and explicit external_wait or external_hold evidence.
 
       Delegate all authoring, review, implementation, audit, docs, and release work to specialized agents.
 

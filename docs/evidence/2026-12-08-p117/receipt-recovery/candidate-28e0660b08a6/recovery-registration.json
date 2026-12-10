@@ -1,0 +1,17 @@
+{
+  "binary": "/private/tmp/p117-receiver-bin-c_xber25/control-plane",
+  "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+  "previous_binary_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+  "previous_results_sha256sums": "802d52f772680a5bda672a545ace8531fd5a7d0a939c7acef855576c633d0444",
+  "previous_accepted_git_fault_sha256": "4bd97a3a33d68328c0a87bb88afa66b2d306dac4e985b186829fe13b0070bf09",
+  "supplemental_inputs_sha256": {
+    "docs/evidence/2026-12-08-p117/receipt-recovery/protocol.md": "0efd7fa363b855b69b75613cd991327ab4a41a9150f07ff7178dee8d594d0d79",
+    "docs/evidence/2026-12-08-p117/receipt-recovery/archived_trials.py": "a05f59194c0109a97cc9c2fefd7c8cfd5c8a9590c3dba6cba0c69fe6091ab174",
+    "docs/evidence/2026-12-08-p117/receipt-recovery/receiver_trial.py": "0c62dd839395284eb301dc71d412853882c750d8dd11a01f06c0ccc12f02a116",
+    "docs/evidence/2026-12-08-p117/receipt-recovery/timed_trials.py": "ca51f31a38bce74c1b19573eefb5f26982b24a81c1e4e24d76638e35db3a22f9",
+    "docs/evidence/2026-12-08-p117/receipt-recovery/compare.py": "6918736b5d505014e89f34cd30225e2831a06d85c419a6e7cc0f7ba82d07fd00",
+    "docs/evidence/2026-12-08-p117/receipt-recovery/legacy_receipt.py": "40a52cb09e464697a14454b553e54f69bc3679658a1a5ea1f00016f233b6dde2",
+    "docs/evidence/2026-12-08-p117/receipt-recovery/freeze.py": "3d5abb959ae38e73584727afa44890f3acf48c8df904c1fa32d6a3382b8f6875"
+  },
+  "registration_sha256": "8a635d72a5e80589e3023fdb6b32b4671ab25a9f51ea335b4eb8b429645fb169"
+}

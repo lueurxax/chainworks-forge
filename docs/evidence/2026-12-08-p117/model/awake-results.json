@@ -1,0 +1,121 @@
+{
+  "protocol_sha256": "242dbb12bf9340cf7180b311d7bcb42141cfd4df2040fb615246dbe79d573bd9",
+  "per_trial": [
+    {
+      "case": "p106-r5",
+      "mode": "file",
+      "run": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "pass": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852",
+      "first_request_sha256": "05f9ee2cf816d3af4b870aaf2e5592f1f5925444b0dbdcf882a3c94f934ccb1f",
+      "base_sha256": "10fe1ddb9b7bcf2b3e95f37abbc06d149321815e909cfdca844fb49605801099",
+      "status": "not_delivered",
+      "seconds": 229.80271779210307,
+      "from_unix": 1796733152.468168,
+      "to_unix": 1796733382.255496,
+      "rejections": 3,
+      "calls": [
+        {
+          "turn": 1,
+          "input_sha256": "05f9ee2cf816d3af4b870aaf2e5592f1f5925444b0dbdcf882a3c94f934ccb1f",
+          "wall_s": 27.262944457819685,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 14057,
+          "eval_count": 167,
+          "load_duration": 929083,
+          "prompt_eval_duration": 24813108459,
+          "eval_duration": 2434519208,
+          "action": "read_evidence",
+          "error": "request 1 to 12 of the exact available_refs"
+        },
+        {
+          "turn": 2,
+          "input_sha256": "510d14e238a323f0e70b2564f560c0d9c3c10cd59937fac536fbea9457db0454",
+          "wall_s": 97.34155841590837,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "length",
+          "prompt_eval_count": 14258,
+          "eval_count": 6144,
+          "load_duration": 5956500,
+          "prompt_eval_duration": 144640583,
+          "eval_duration": 97162377791,
+          "error": "response stopped at length"
+        },
+        {
+          "turn": 3,
+          "input_sha256": "62a486793ce0001350cc5e5309f7f41f6073db902566fab3a8b03a062f345f0a",
+          "wall_s": 105.17610108410008,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "length",
+          "prompt_eval_count": 20428,
+          "eval_count": 6144,
+          "load_duration": 10082958,
+          "prompt_eval_duration": 11746456875,
+          "eval_duration": 93388858250,
+          "error": "response stopped at length"
+        }
+      ],
+      "accepted_sha256": null,
+      "parts": {},
+      "current_id_count": 9,
+      "clock_interval_seconds": 229.78732800483704
+    },
+    {
+      "case": "p106-r5",
+      "mode": "api",
+      "run": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "pass": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852",
+      "first_request_sha256": "05f9ee2cf816d3af4b870aaf2e5592f1f5925444b0dbdcf882a3c94f934ccb1f",
+      "base_sha256": "10fe1ddb9b7bcf2b3e95f37abbc06d149321815e909cfdca844fb49605801099",
+      "status": "delivered",
+      "seconds": 72.05202095885761,
+      "from_unix": 1796733382.6977222,
+      "to_unix": 1796733454.657651,
+      "rejections": 1,
+      "calls": [
+        {
+          "turn": 1,
+          "input_sha256": "05f9ee2cf816d3af4b870aaf2e5592f1f5925444b0dbdcf882a3c94f934ccb1f",
+          "wall_s": 2.555890416027978,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 14057,
+          "eval_count": 167,
+          "load_duration": 1392208,
+          "prompt_eval_duration": 60069292,
+          "eval_duration": 2467066583,
+          "action": "read_evidence",
+          "error": "request 1 to 12 of the exact available_refs"
+        },
+        {
+          "turn": 2,
+          "input_sha256": "510d14e238a323f0e70b2564f560c0d9c3c10cd59937fac536fbea9457db0454",
+          "wall_s": 69.3728236660827,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 14258,
+          "eval_count": 3472,
+          "load_duration": 14415042,
+          "prompt_eval_duration": 38313084,
+          "eval_duration": 69306525333,
+          "action": "submit"
+        }
+      ],
+      "accepted_sha256": "9ddeaf19ebc6c2f24bb7fb8eff6556cde5f590346956f22c8ebbd430cb9f39bf",
+      "parts": {
+        "proposal_current": "2ac5bbb8e96041f414021cdf941c1bbea001cb6630dfa70170cbdcc6b0965b43",
+        "proposal_revision_summary": "9f80390c46544e7e8a6bff37599a97ef424f1541117daa8d5a637d6c6475e6ea",
+        "proposal_feedback_coverage": "6033205a746dd88f52fe3eb0cc46e74b44cda37f57a87909ba6b4f13e000bc48"
+      },
+      "current_id_count": 9,
+      "clock_interval_seconds": 71.95992875099182,
+      "offline_rollout_check": {
+        "exit": 0,
+        "report": [
+          "PASS"
+        ],
+        "validator_sha256": "ca117dfc6b5c366044f398baf2dc794798f961da73f37e3a61514a73fdc7119b"
+      }
+    }
+  ]
+}

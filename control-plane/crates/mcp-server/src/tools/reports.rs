@@ -180,11 +180,15 @@ async fn execute_inner(
                 .ok_or_else(|| anyhow::anyhow!("Missing 'run_id'"))?
                 .parse()?;
 
+            let review_context =
+                super::review_context::authorized_readback(pool, run_id, principal).await?;
             let p082_readbacks =
                 p082_recovery_matrix_readbacks_json(pool, run_id, &principal.class, "reports.get")
                     .await?;
             let all_artifacts = artifacts::list_by_run(pool, run_id).await?;
             let rollout_contract_readback = rollout_contract_readback_json(pool, run_id).await?;
+            let release_rollout_contract_readback =
+                rollout_contract_readback_for_lane_json(pool, run_id, "release_receipt").await?;
             // Compute the P089 temp artifact inventory once for the whole reports.get
             // call and reuse it everywhere below. Each artifact independently
             // re-scanning the filesystem (SR-HIGH-002) turns one read into N+1 full
@@ -194,16 +198,26 @@ async fn execute_inner(
             let mut reports = Vec::new();
             for artifact in all_artifacts.into_iter() {
                 if artifact.report_kind.is_some() || is_release_report_artifact(&artifact.name) {
+                    let authorization = graphql_server::review_context::authorize_artifact(
+                        pool, run_id, &artifact.id.to_string(), &artifact.name, &artifact.file_path,
+                        artifact.checksum_sha256.as_deref(), principal,
+                    ).await?;
+                    let artifact_rollout_readback = if is_release_report_artifact(&artifact.name) {
+                        &release_rollout_contract_readback
+                    } else {
+                        &rollout_contract_readback
+                    };
                     reports.push(
                         artifact_report_json_with_temp_artifact_inventory(
                             pool,
                             &artifact,
-                            Some(&rollout_contract_readback),
+                            Some(artifact_rollout_readback),
                             &principal.class,
                             Some(&temp_artifact_inventory_dto),
                         )
                         .await?,
                     );
+                    graphql_server::review_context::admit_artifact(pool, &authorization).await?;
                 }
             }
             let closeout_readiness_summary = closeout_readiness_summary_json(pool, run_id).await?;
@@ -247,6 +261,9 @@ async fn execute_inner(
                 "implementation_self_assessment_summary": implementation_self_assessment_summary_json(pool, run_id).await?,
                 "rollout_contract_readback": rollout_contract_readback,
                 "p082_recovery_matrix_readbacks": p082_readbacks,
+                "review_context": review_context,
+                "review_storage": graphql_server::review_context::storage_readback(pool,run_id,principal).await?,
+                "proposal_drafts": db::repos::workflow_outputs::drafts::summary(pool, run_id).await?,
                 // P080: top-level reconciliation section per proposal §8.1 placement.
                 "p080_reconciliation": db::repos::p080::p080_run_report_section_for_report(pool, &run_id.to_string()).await,
                 "implementation_closeout_readiness_summary": closeout_readiness_summary.clone(),
@@ -1301,15 +1318,31 @@ pub(crate) async fn implementation_self_assessment_summary_json(
         .map_err(Into::into)
 }
 
-pub(crate) async fn rollout_contract_readback_json(
+pub(crate) async fn rollout_contract_readback_for_lane_json(
     pool: &SqlitePool,
     run_id: RunId,
+    source_lane: &str,
 ) -> Result<serde_json::Value> {
-    let base =
-        rollout_contract_checks::find_terminal_rollout_contract_check_for_run(pool, run_id.inner())
+    if let Some(readback) = engine::p114_rollout::readback(pool, run_id, source_lane).await? {
+        return Ok(readback);
+    }
+    let base = match rollout_contract_checks::find_terminal_rollout_contract_check_for_run(
+        pool,
+        run_id.inner(),
+    )
+    .await?
+    {
+        Some(check) => {
+            engine::rollout_contract_preflight::rollout_contract_readback_for_lane(
+                pool,
+                run_id,
+                &check,
+                source_lane,
+            )
             .await?
-            .map(|check| check.operator_readback_json_for_lane("run_report"))
-            .unwrap_or(serde_json::Value::Null);
+        }
+        None => serde_json::Value::Null,
+    };
 
     if base.is_null() {
         return Ok(base);
@@ -1473,6 +1506,13 @@ pub(crate) async fn rollout_contract_readback_json(
     Ok(serde_json::Value::Object(merged))
 }
 
+pub(crate) async fn rollout_contract_readback_json(
+    pool: &SqlitePool,
+    run_id: RunId,
+) -> Result<serde_json::Value> {
+    rollout_contract_readback_for_lane_json(pool, run_id, "run_report").await
+}
+
 pub(crate) async fn p094_boundary_readback_json(
     pool: &SqlitePool,
     run_id: RunId,
@@ -1499,7 +1539,13 @@ pub(crate) async fn p094_rollout_decision_json(
         return Ok(decision);
     };
 
-    let readback = check.operator_readback_json_for_lane("mcp");
+    let readback = engine::rollout_contract_preflight::rollout_contract_readback_for_lane(
+        pool,
+        run_id,
+        &check,
+        "mcp",
+    )
+    .await?;
     let state = readback
         .get("backend_decision")
         .cloned()
@@ -1640,16 +1686,19 @@ pub(crate) async fn artifact_report_json_with_temp_artifact_inventory(
 
     if include_rollout_readback {
         if let serde_json::Value::Object(ref mut map) = value {
-            let readback = match rollout_contract_readback {
-                Some(readback) => readback.clone(),
-                None => rollout_contract_readback_json(pool, artifact.run_id).await?,
-            };
-            map.insert("rollout_contract_readback".to_string(), readback);
             let p082_lane = if is_release_report_artifact(&artifact.name) {
                 "release_receipt"
             } else {
                 "run_report"
             };
+            let readback = match rollout_contract_readback {
+                Some(readback) => readback.clone(),
+                None => {
+                    rollout_contract_readback_for_lane_json(pool, artifact.run_id, p082_lane)
+                        .await?
+                }
+            };
+            map.insert("rollout_contract_readback".to_string(), readback);
             // P082 gate anchor: p082_recovery_matrix_readbacks_json(pool, artifact.run_id, principal_class
             map.insert(
                 "p082_recovery_matrix_readbacks".to_string(),
@@ -1731,6 +1780,19 @@ pub(crate) async fn artifact_report_json_with_temp_artifact_inventory(
         // require the evidence file to reside strictly inside that root.
         const MAX_EVIDENCE_BYTES: u64 = 1_048_576; // 1 MiB
         let payload: Option<serde_json::Value> = async {
+            if artifact.file_path.starts_with("chainworks://") {
+                let raw = db::repos::workflow_outputs::read_diagnostic(
+                    pool,
+                    artifact.run_id,
+                    artifact.id,
+                )
+                .await?;
+                anyhow::ensure!(
+                    raw.len() as u64 <= MAX_EVIDENCE_BYTES,
+                    "diagnostic exceeds readback limit"
+                );
+                return Ok(serde_json::from_str(&raw)?);
+            }
             let run = runs::find_by_id(pool, artifact.run_id).await?;
             let root_str = run
                 .as_ref()
@@ -2770,6 +2832,127 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p114_report_hides_untrusted_coverage_ids_and_contract_names() -> Result<()> {
+        use anyhow::Context;
+        use domain::validation::{
+            ContractValidationMetadata, OutputValidationResult, ValidationFailureClass,
+            ValidationFailureRecord, ValidationStatus,
+        };
+        use engine::contracts::{build_validation_failure_record, TaskValidationSummary};
+
+        let pool = test_pool().await;
+        let idea_id = IdeaId::new();
+        let run_id = RunId::new();
+        let directory = tempfile::tempdir()?;
+        let artifact_root = directory.path().to_str().unwrap();
+        ideas::insert(&pool, &make_idea(idea_id)).await?;
+        runs::insert(&pool, &make_run_with_root(run_id, idea_id, artifact_root)).await?;
+        let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
+        let artifact_id = ArtifactId::new();
+        let output = "proposal_feedback_coverage";
+        let secret = "P114_opaque_assignment";
+        let unsafe_error = format!(r#"actual={{"api_key":"{secret}"}}"#);
+        let mut record: ValidationFailureRecord =
+            if let Some(path) = std::env::var_os("CHAINWORKS_P114_TEST_MCP_FAILURE_TRACE") {
+                serde_json::from_slice(&std::fs::read(path)?)?
+            } else {
+                let raw = TaskValidationSummary {
+                    output_results: vec![OutputValidationResult {
+                        output_name: output.into(),
+                        contract_id: Some(secret.into()),
+                        status: ValidationStatus::Failed,
+                        missing_fields: vec!["notes".into(), secret.into()],
+                        validation_error: Some(unsafe_error.clone()),
+                        raw_payload_size: 73,
+                    }],
+                    contract_metadata: vec![ContractValidationMetadata {
+                        output_name: output.into(),
+                        contract_id: secret.into(),
+                        machine_format: "json".into(),
+                        validation_mode: "strict_structured".into(),
+                        required_field_count: 2,
+                        raw_artifact_name: Some(secret.into()),
+                        normalized_artifact_name: None,
+                    }],
+                    raw_output_exists: true,
+                    failure_class: Some(ValidationFailureClass::OutputContractMismatch),
+                    failure_summary: Some(unsafe_error),
+                };
+                build_validation_failure_record(
+                    artifact_id,
+                    run_id,
+                    "stage_1".into(),
+                    stage_execution_id,
+                    "validation_agent".into(),
+                    agent_execution_id,
+                    engine::proposal_refinement::public_validation_summary(&raw),
+                    false,
+                    false,
+                )?
+            };
+        record.artifact_id = artifact_id;
+        record.run_id = run_id;
+        record.stage_execution_id = stage_execution_id;
+        record.agent_execution_id = agent_execution_id;
+        record.stage_id = "stage_1".into();
+        record.agent_id = "validation_agent".into();
+        let path = directory.path().join("validation-failure.json");
+        let body = serde_json::to_string(&record)?;
+        std::fs::write(&path, &body)?;
+        db::repos::stages::update_validation_failure_json(&pool, stage_execution_id, &body).await?;
+        artifacts::insert(
+            &pool,
+            &Artifact {
+                id: artifact_id,
+                run_id,
+                stage_id: record.stage_id.clone(),
+                agent_id: record.agent_id.clone(),
+                name: "validation_failure_validation_agent".into(),
+                contract_id: "validation_failure_record".into(),
+                format: ArtifactFormat::Json,
+                file_path: path.to_string_lossy().to_string(),
+                checksum_sha256: None,
+                size_bytes: None,
+                provider: "system".into(),
+                model: None,
+                created_at: Utc::now(),
+                is_pinned: false,
+                report_kind: Some("validation_failure".into()),
+                report_version: None,
+                agent_execution_id: Some(agent_execution_id.to_string()),
+            },
+        )
+        .await?;
+        validation::insert(&pool, &record).await?;
+        let report = execute(
+            "reports.get",
+            serde_json::json!({"run_id":run_id.to_string()}),
+            &pool,
+            &make_command_handler(pool.clone()),
+            &test_principal(),
+        )
+        .await?;
+        let failure = report["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["report_kind"] == "validation_failure")
+            .context("public report contained no validation failure")?;
+        assert!(failure["validation_failure_record"]["failureSummary"]
+            .as_str()
+            .is_some_and(|summary| summary.contains("sha256:")));
+        assert!(failure["validation_failure_record"]["outputResults"]
+            .as_array()
+            .is_some_and(|rows| rows
+                .iter()
+                .any(|row| row["outputName"] == output && row["status"] == "failed")));
+        let exposed = serde_json::to_string(&report)?;
+        assert!(!exposed.contains(secret));
+        assert!(!exposed.contains("sk-P114-output-credential"));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn reports_get_decodes_validation_failure_payload() {
         let pool = test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
@@ -3468,5 +3651,108 @@ mod tests {
         std::env::remove_var("CHAINWORKS_TEMP_ARTIFACT_CONTROL_PLANE_CACHE_ROOT");
         std::env::remove_var("CHAINWORKS_TEMP_ARTIFACT_PROVIDER_HOME_FALLBACK_ROOT");
         std::env::remove_var("CHAINWORKS_TEMP_ARTIFACT_LEGACY_TMP_ROOT");
+    }
+
+    #[tokio::test]
+    async fn review_storage_rollout_contract_readback_projects_all_15_fields_across_report_lanes() {
+        use rollout_contract_checks::{
+            ProjectionIntegrity, RolloutContractDecision, RolloutContractEnforcementMode,
+            RolloutContractLifecycleState, RolloutContractStatus, UpsertRolloutContractCheck,
+        };
+
+        let pool = test_pool().await;
+        let idea_id = IdeaId::new();
+        let run_id = RunId::new();
+        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
+        runs::insert(&pool, &make_run(run_id, idea_id))
+            .await
+            .unwrap();
+
+        rollout_contract_checks::upsert_rollout_contract_check(
+            &pool,
+            &UpsertRolloutContractCheck {
+                id: uuid::Uuid::new_v4(),
+                run_id: run_id.inner(),
+                proposal_id: "review-storage".to_string(),
+                proposal_revision_id: "p115-r1".to_string(),
+                proposal_content_hash: "sha256:p115".to_string(),
+                contract_object_hash: "sha256:contract-p115".to_string(),
+                content_snapshot_id: "artifact-p115".to_string(),
+                checker_version: "test-checker".to_string(),
+                status: RolloutContractStatus::Pass,
+                decision: RolloutContractDecision::Release,
+                lifecycle_state: RolloutContractLifecycleState::Terminal,
+                enforcement_mode: RolloutContractEnforcementMode::Enforce,
+                failure_reasons: vec![],
+                diagnostics: vec![],
+                waiver: None,
+                rollback_disposition: serde_json::json!({
+                    "mode": "route_epoch_revert",
+                    "data_loss_risk": "none",
+                    "steps": ["Revert admission or route epoch."]
+                }),
+                projection_integrity: ProjectionIntegrity::Valid,
+                cutover_policy_revision: Some("review-storage-placement-v1".to_string()),
+                redaction_state: "partial".to_string(),
+                retry_count: 0,
+                preflight_timeout_seconds: 30,
+            },
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+
+        let run_report = rollout_contract_readback_json(&pool, run_id)
+            .await
+            .expect("run_report readback");
+        let mcp = rollout_contract_readback_for_lane_json(&pool, run_id, "mcp")
+            .await
+            .expect("mcp readback");
+        let release_receipt =
+            rollout_contract_readback_for_lane_json(&pool, run_id, "release_receipt")
+                .await
+                .expect("release_receipt readback");
+        let p094_decision = p094_rollout_decision_json(&pool, run_id)
+            .await
+            .expect("p094 rollout decision");
+
+        assert_eq!(run_report["source_lane"], serde_json::json!("run_report"));
+        assert_eq!(mcp["source_lane"], serde_json::json!("mcp"));
+        assert_eq!(
+            release_receipt["source_lane"],
+            serde_json::json!("release_receipt")
+        );
+
+        for (lane_name, lane_value) in [
+            ("run_report", &run_report),
+            ("mcp", &mcp),
+            ("release_receipt", &release_receipt),
+            ("p094_mcp", &p094_decision["rolloutContractReadback"]),
+        ] {
+            let obj = lane_value
+                .as_object()
+                .expect("readback lane should be an object");
+            for field in engine::rollout_contract_preflight::REVIEW_STORAGE_READBACK_FIELDS {
+                assert!(
+                    obj.contains_key(*field),
+                    "lane {lane_name} missing P115 readback field {field}"
+                );
+            }
+            assert_eq!(
+                lane_value["storage_backend"],
+                run_report["storage_backend"],
+                "{lane_name}.storage_backend"
+            );
+            assert_eq!(
+                lane_value["new_postgresql_admission_enabled"],
+                serde_json::json!(false),
+                "{lane_name}.new_postgresql_admission_enabled"
+            );
+            assert_eq!(
+                lane_value["history_search_admission_enabled"],
+                serde_json::json!(false),
+                "{lane_name}.history_search_admission_enabled"
+            );
+        }
     }
 }

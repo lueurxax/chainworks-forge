@@ -44,6 +44,92 @@ pub struct GitPushReceipt {
     pub timestamp: DateTime<Utc>,
 }
 
+/// Resolved push URL for this invocation. Only its digest is persisted or
+/// returned to callers, since URLs may contain credentials.
+pub(crate) struct PushReceiver(String);
+
+impl PushReceiver {
+    pub(crate) async fn resolve(root: &str) -> Result<Self> {
+        let value = GitReleaseService
+            .run_git(
+                &["remote", "get-url", "--push", "--all", "origin"],
+                Path::new(root),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("Git push receiver is unavailable"))?;
+        let mut lines = value.lines();
+        let receiver = lines
+            .next()
+            .filter(|url| !url.is_empty())
+            .context("Git push receiver is empty")?;
+        anyhow::ensure!(
+            lines.next().is_none(),
+            "multiple Git push receivers cannot be verified as one target"
+        );
+        // Resolve local paths against the actual worktree now, including symlinks.
+        let receiver = if let Some(path) = receiver
+            .strip_prefix("file://localhost/")
+            .or_else(|| receiver.strip_prefix("file:///"))
+        {
+            let path = percent_encoding::percent_decode_str(path)
+                .decode_utf8()
+                .context("non-UTF8 Git receiver")?;
+            std::fs::canonicalize(Path::new("/").join(path.as_ref()))
+                .context("unavailable local Git receiver")?
+                .to_str()
+                .context("non-UTF8 Git receiver")?
+                .to_owned()
+        } else if receiver.starts_with('/') || !receiver.contains(':') {
+            std::fs::canonicalize(Path::new(root).join(receiver))
+                .context("unavailable local Git receiver")?
+                .to_str()
+                .context("non-UTF8 Git receiver")?
+                .to_owned()
+        } else {
+            receiver.to_owned()
+        };
+        Ok(Self(receiver))
+    }
+
+    pub(crate) fn fingerprint(&self) -> String {
+        db::evidence_spool::sha256_hex(self.0.as_bytes())
+    }
+
+    /// Probe the receiving repository, independently of local HEAD or a remote
+    /// tracking ref. An absent ref is a mismatch; transport failure is unknown.
+    pub(crate) async fn advertised(&self, root: &str, target: &str) -> Result<Option<String>> {
+        let mut cmd = tokio::process::Command::new("git");
+        cmd.current_dir(root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .kill_on_drop(true)
+            .args(["ls-remote", "--refs", "--exit-code", "--", &self.0, target]);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
+            .await
+            .context("Git receiver read timed out")?
+            .context("cannot read Git receiver")?;
+        if output.status.code() == Some(2) {
+            return Ok(None);
+        }
+        anyhow::ensure!(output.status.success(), "Git receiver read failed");
+        let text = std::str::from_utf8(&output.stdout)?;
+        let (oid, reference) = text
+            .trim_end()
+            .split_once('\t')
+            .context("invalid Git receiver advertisement")?;
+        anyhow::ensure!(
+            reference == target && valid_oid(oid),
+            "invalid Git receiver advertisement"
+        );
+        Ok(Some(oid.to_owned()))
+    }
+}
+
+pub(crate) fn valid_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64)
+        && oid.bytes().all(|c| c.is_ascii_hexdigit())
+        && !oid.bytes().all(|c| c == b'0')
+}
+
 pub struct GitReleaseService;
 
 impl GitReleaseService {
@@ -149,6 +235,69 @@ impl GitReleaseService {
         Ok(receipt)
     }
 
+    /// Push the exact commit from the accepted manifest. A lost push response
+    /// is recoverable only when origin independently confirms the exact ref.
+    pub(crate) async fn push_recorded_commit(
+        &self,
+        worktree_root: &str,
+        branch: &str,
+        commit_sha: &str,
+        expected_receiver: &str,
+    ) -> Result<GitPushReceipt> {
+        let worktree = self
+            .validate_worktree_and_branch(worktree_root, branch)
+            .await?;
+        anyhow::ensure!(
+            valid_oid(commit_sha),
+            "release manifest has an invalid commit ID"
+        );
+        let receiver = PushReceiver::resolve(worktree_root).await?;
+        anyhow::ensure!(
+            receiver.fingerprint() == expected_receiver,
+            "Git push receiver changed before dispatch"
+        );
+        let target = format!("refs/heads/{branch}");
+        let refspec = format!("{commit_sha}:{target}");
+        // Use the same concrete push receiver for both operations, including
+        // repositories with a separate pushurl or changes to the origin alias.
+        let pushed = self
+            .run_git(&["push", "--", &receiver.0, &refspec], worktree)
+            .await;
+        if receiver
+            .advertised(worktree_root, &target)
+            .await?
+            .as_deref()
+            != Some(commit_sha)
+        {
+            anyhow::ensure!(
+                pushed.is_ok(),
+                "Git push failed and the receiver does not confirm the requested commit"
+            );
+            bail!("git receiver did not confirm the requested commit and branch");
+        }
+        Ok(GitPushReceipt {
+            commit_sha: commit_sha.to_owned(),
+            remote: "origin".into(),
+            branch: branch.to_owned(),
+            status: "success".into(),
+            failure_reason: None,
+            timestamp: Utc::now(),
+        })
+    }
+
+    pub async fn commit_and_push(
+        &self,
+        worktree_root: &str,
+        target_branch: &str,
+        commit_message: &str,
+    ) -> Result<(ReleaseManifest, GitPushReceipt)> {
+        let manifest = self
+            .commit_changes(worktree_root, target_branch, commit_message)
+            .await?;
+        let receipt = self.push_commit(worktree_root, target_branch).await?;
+        Ok((manifest, receipt))
+    }
+
     async fn validate_worktree_and_branch<'a>(
         &self,
         worktree_root: &'a str,
@@ -249,4 +398,50 @@ fn parse_diff_stat(stat: &str) -> (usize, usize, usize) {
     }
 
     (files_changed, insertions, deletions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn native_push_verifies_the_push_receiver_when_fetch_url_differs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = GitReleaseService;
+        for args in [
+            vec!["init", "-q", "-b", "release/test"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@local",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "test",
+            ],
+            vec!["init", "--bare", "-q", "fetch.git"],
+            vec!["init", "--bare", "-q", "push.git"],
+            vec!["remote", "add", "origin", "fetch.git"],
+            vec!["remote", "set-url", "--push", "origin", "push.git"],
+        ] {
+            git.run_git(&args, root).await.unwrap();
+        }
+        let oid = git.run_git(&["rev-parse", "HEAD"], root).await.unwrap();
+        let receiver = PushReceiver::resolve(root.to_str().unwrap()).await.unwrap();
+        let receipt = git
+            .push_recorded_commit(
+                root.to_str().unwrap(),
+                "release/test",
+                oid.trim(),
+                &receiver.fingerprint(),
+            )
+            .await;
+        assert!(
+            receipt.is_ok(),
+            "an exact push to the separate pushurl must be confirmed: {receipt:?}"
+        );
+    }
 }

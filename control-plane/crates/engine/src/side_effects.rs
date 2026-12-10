@@ -388,7 +388,7 @@ impl DurableEffectCoordinator {
 
         for effect in &candidates {
             if effect.status == SideEffectStatus::Settled {
-                match verify_p078_observed_evidence_summary(effect).await {
+                match verify_p078_observed_evidence_summary(&self.pool, effect).await {
                     Ok(()) => continue,
                     Err(evidence_error) => {
                         match mark_settled_evidence_failed(
@@ -499,13 +499,17 @@ async fn verify_spool_file_checksum(path: &Path, expected_sha: &str, subject: &s
     }
 }
 
-async fn verify_p078_observed_evidence_summary(effect: &SideEffect) -> Result<()> {
+async fn verify_p078_observed_evidence_summary(pool: &SqlitePool, effect: &SideEffect) -> Result<()> {
     let raw = effect
         .observed_evidence_summary_json
         .as_deref()
         .ok_or_else(|| anyhow!("missing observed evidence summary"))?;
     let summary: serde_json::Value =
         serde_json::from_str(raw).context("parse observed evidence summary")?;
+    if summary["schema_version"] == crate::release::record_evidence::SCHEMA {
+        crate::release::record_evidence::verified(pool, effect).await?;
+        return Ok(());
+    }
     let manifest_path = summary
         .get("manifest_path")
         .and_then(serde_json::Value::as_str)

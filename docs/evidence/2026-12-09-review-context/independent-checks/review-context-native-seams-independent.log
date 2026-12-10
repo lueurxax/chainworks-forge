@@ -1,0 +1,12 @@
+
+running 1 test
+Initialized empty Git repository in /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/.tmpHSnHAL/origin.git/
+Initialized empty Git repository in /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/.tmpHSnHAL/repo/.git/
+Switched to a new branch 'release/test'
+[release/test (root-commit) 2c9daf8] initial
+ 1 file changed, 1 insertion(+)
+ create mode 100644 README.md
+test review_context_native_versioned_receipt_settles_with_immutable_system_snapshot ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 11.47s
+

@@ -1,0 +1,4714 @@
+{
+  "binary_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+  "seeds_sha256": "408433217ab1c6b31ae8d3e9479e1f6776520e594009dbe357faf565cef95b1f",
+  "arms": [
+    [
+      "api",
+      false
+    ],
+    [
+      "files",
+      false
+    ],
+    [
+      "api",
+      true
+    ],
+    [
+      "files",
+      true
+    ]
+  ],
+  "orders": [
+    [
+      0,
+      1,
+      3,
+      2
+    ],
+    [
+      1,
+      2,
+      0,
+      3
+    ],
+    [
+      2,
+      3,
+      1,
+      0
+    ],
+    [
+      3,
+      0,
+      2,
+      1
+    ]
+  ],
+  "instances": [
+    {
+      "index": 0,
+      "sql_trace": false,
+      "private_fixture": "p117-db-6e_5m38f",
+      "rows": [
+        {
+          "request_id": "2ae607bb-b5ac-4dc4-bd81-eb16d1774e74",
+          "run_id": "e0524b42-5059-40f6-ac43-346537b9bc43",
+          "http_request_id": "284b83a6-8b5e-460d-8e10-a88318fbf218",
+          "mono_ns": {
+            "call_start": 1241363873758625,
+            "connect_start": 1241363873913291,
+            "connect_end": 1241363874232875,
+            "request_sent": 1241363874273500,
+            "headers_read": 1241363886378250,
+            "body_read": 1241363886396875,
+            "call_end": 1241363886450875
+          },
+          "wall_minus_mono_ns": 1795514408208957396,
+          "calibration_bracket_ns": 1708,
+          "ordinal": 0,
+          "block": 0,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241363871319333,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "f660f0c1-7cf3-4f89-b020-9abcef0d57a2",
+          "run_id": "3a944396-2e49-41af-adcd-62a99b252139",
+          "http_request_id": "a22d3b55-f8b8-49dc-b3e4-48c882ba1635",
+          "mono_ns": {
+            "call_start": 1241364011075416,
+            "connect_start": 1241364011145416,
+            "connect_end": 1241364011390166,
+            "request_sent": 1241364011417500,
+            "headers_read": 1241364021677708,
+            "body_read": 1241364021690875,
+            "call_end": 1241364021724875
+          },
+          "wall_minus_mono_ns": 1795514408208957126,
+          "calibration_bracket_ns": 917,
+          "ordinal": 1,
+          "block": 0,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241364006492666,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "e2a6cecb-e857-4a56-9b25-70cd2499b762",
+          "run_id": "610882d9-8def-4d69-ace4-985b944c5bd9",
+          "http_request_id": "e09733ba-6bc0-4b1e-8d07-59c8a67cf01b",
+          "mono_ns": {
+            "call_start": 1241364146916000,
+            "connect_start": 1241364147024291,
+            "connect_end": 1241364147426291,
+            "request_sent": 1241364147480250,
+            "headers_read": 1241364159224958,
+            "body_read": 1241364159241291,
+            "call_end": 1241364159279083
+          },
+          "wall_minus_mono_ns": 1795514408208957647,
+          "calibration_bracket_ns": 1125,
+          "ordinal": 2,
+          "block": 0,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241364141767000,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241364145439250,
+                1241364150462791
+              ],
+              [
+                "tools/list",
+                1241364150465416,
+                1241364169615416
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241364144503875,
+                1241364150463208
+              ],
+              [
+                "tools/list",
+                1241364150465625,
+                1241364169881458
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "fa9efb2f-7c47-41c7-a4e3-4929a27b69e6",
+          "run_id": "06577fa9-c677-4e62-8074-f49ef7060668",
+          "http_request_id": "60a7496f-fc72-428d-9452-dd1d65b0d22c",
+          "mono_ns": {
+            "call_start": 1241364294051375,
+            "connect_start": 1241364294194708,
+            "connect_end": 1241364294552291,
+            "request_sent": 1241364294587500,
+            "headers_read": 1241364313044375,
+            "body_read": 1241364313067625,
+            "call_end": 1241364313139916
+          },
+          "wall_minus_mono_ns": 1795514408208958709,
+          "calibration_bracket_ns": 2000,
+          "ordinal": 3,
+          "block": 0,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241364289964625,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241364295013375,
+                1241364296686500
+              ],
+              [
+                "tools/list",
+                1241364296690208,
+                1241364319424375
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241364294271125,
+                1241364296535541
+              ],
+              [
+                "tools/list",
+                1241364296539125,
+                1241364319577541
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "46ff335c-2f37-4b5c-b063-873eca017011",
+          "run_id": "338f7267-0c1b-43b2-9ce7-64df01530009",
+          "http_request_id": "8af12a83-ba6f-49b0-ae1c-523850a937c0",
+          "mono_ns": {
+            "call_start": 1241364445012500,
+            "connect_start": 1241364445228666,
+            "connect_end": 1241364445781500,
+            "request_sent": 1241364445937916,
+            "headers_read": 1241364460808208,
+            "body_read": 1241364460849708,
+            "call_end": 1241364460905500
+          },
+          "wall_minus_mono_ns": 1795514408208958876,
+          "calibration_bracket_ns": 2583,
+          "ordinal": 4,
+          "block": 1,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241364439659041,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "f949701d-b6e8-4d40-91ef-ad8647ab9e97",
+          "run_id": "95c90f64-6633-4265-b034-147fe287730d",
+          "http_request_id": "e4dc4b21-c853-4b45-bcdc-03f89e4814ee",
+          "mono_ns": {
+            "call_start": 1241364586107291,
+            "connect_start": 1241364586216708,
+            "connect_end": 1241364586364708,
+            "request_sent": 1241364586394500,
+            "headers_read": 1241364601259000,
+            "body_read": 1241364601278208,
+            "call_end": 1241364601333333
+          },
+          "wall_minus_mono_ns": 1795514408208959417,
+          "calibration_bracket_ns": 1166,
+          "ordinal": 5,
+          "block": 1,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241364580957000,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241364581361208,
+                1241364583507750
+              ],
+              [
+                "tools/list",
+                1241364583509750,
+                1241364605427625
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241364585990791,
+                1241364587562875
+              ],
+              [
+                "tools/list",
+                1241364587565166,
+                1241364608273500
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "d4341dd4-5965-4c4a-ae46-6164359d2bb2",
+          "run_id": "d2d33a26-7a55-4381-8e65-abf2246ebc88",
+          "http_request_id": "18c352ba-baa2-49b0-89d9-d362d0b6eb01",
+          "mono_ns": {
+            "call_start": 1241364731419416,
+            "connect_start": 1241364731576458,
+            "connect_end": 1241364732046333,
+            "request_sent": 1241364732092583,
+            "headers_read": 1241364744811125,
+            "body_read": 1241364744833083,
+            "call_end": 1241364744877875
+          },
+          "wall_minus_mono_ns": 1795514408208959646,
+          "calibration_bracket_ns": 1958,
+          "ordinal": 6,
+          "block": 1,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241364728369750,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "f3c43591-f96b-4f5e-822e-a49722b73cd5",
+          "run_id": "2e459410-6c98-4b4a-9267-966d8a8abb5f",
+          "http_request_id": "284c5e62-b5f8-49de-9d8b-13c98f9d6b9c",
+          "mono_ns": {
+            "call_start": 1241364870038333,
+            "connect_start": 1241364870112916,
+            "connect_end": 1241364870354333,
+            "request_sent": 1241364870380500,
+            "headers_read": 1241364878794333,
+            "body_read": 1241364878809833,
+            "call_end": 1241364878846250
+          },
+          "wall_minus_mono_ns": 1795514408208960146,
+          "calibration_bracket_ns": 792,
+          "ordinal": 7,
+          "block": 1,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241364864930875,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241364869961541,
+                1241364871120166
+              ],
+              [
+                "tools/list",
+                1241364871121833,
+                1241364888699291
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241364868630958,
+                1241364870130000
+              ],
+              [
+                "tools/list",
+                1241364870131416,
+                1241364888126583
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "98ea5535-c591-4991-bf0d-4d58a4d40c05",
+          "run_id": "3676b904-232e-4faf-a0e5-297a7051436f",
+          "http_request_id": "0ae6f346-f648-4239-8788-975fd4a2147f",
+          "mono_ns": {
+            "call_start": 1241365014027708,
+            "connect_start": 1241365014216291,
+            "connect_end": 1241365014644166,
+            "request_sent": 1241365014679666,
+            "headers_read": 1241365027048375,
+            "body_read": 1241365027066166,
+            "call_end": 1241365027109625
+          },
+          "wall_minus_mono_ns": 1795514408208960646,
+          "calibration_bracket_ns": 2542,
+          "ordinal": 8,
+          "block": 2,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241365008783708,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241365011943625,
+                1241365014799791
+              ],
+              [
+                "tools/list",
+                1241365014802708,
+                1241365036908541
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241365013829041,
+                1241365016203250
+              ],
+              [
+                "tools/list",
+                1241365016206083,
+                1241365037812666
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "2a438ae1-8ea3-4a0a-b9f5-f2cae0a0f8a5",
+          "run_id": "66245c34-8993-4384-ba86-806dfe90b9d4",
+          "http_request_id": "1e46dad5-53bd-4f4b-9515-e2e0d4cb3962",
+          "mono_ns": {
+            "call_start": 1241365162042625,
+            "connect_start": 1241365162125333,
+            "connect_end": 1241365162517041,
+            "request_sent": 1241365162559000,
+            "headers_read": 1241365171744958,
+            "body_read": 1241365171759500,
+            "call_end": 1241365171793000
+          },
+          "wall_minus_mono_ns": 1795514408208960751,
+          "calibration_bracket_ns": 583,
+          "ordinal": 9,
+          "block": 2,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241365157901666,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241365162152458,
+                1241365163710416
+              ],
+              [
+                "tools/list",
+                1241365163711916,
+                1241365181459041
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241365162142333,
+                1241365163719708
+              ],
+              [
+                "tools/list",
+                1241365163721541,
+                1241365181459041
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "7b47909d-0f67-4dc2-8353-4235ddc19e2b",
+          "run_id": "0f4531a8-fa98-45a3-a024-1f144c889c80",
+          "http_request_id": "e1746a1f-6908-4e88-8ed7-accd98694141",
+          "mono_ns": {
+            "call_start": 1241365306755625,
+            "connect_start": 1241365306916125,
+            "connect_end": 1241365307357458,
+            "request_sent": 1241365307418291,
+            "headers_read": 1241365321105166,
+            "body_read": 1241365321128625,
+            "call_end": 1241365321183500
+          },
+          "wall_minus_mono_ns": 1795514408208961230,
+          "calibration_bracket_ns": 1625,
+          "ordinal": 10,
+          "block": 2,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241365301549750,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "bb5c0e0d-44fc-43f6-b173-5280d2255a9a",
+          "run_id": "a6eb5574-4043-4e39-837e-422d1131ed27",
+          "http_request_id": "9c277337-526d-424f-9cbb-ecc803d9f1cf",
+          "mono_ns": {
+            "call_start": 1241365445361333,
+            "connect_start": 1241365445619708,
+            "connect_end": 1241365446085083,
+            "request_sent": 1241365446142333,
+            "headers_read": 1241365459825958,
+            "body_read": 1241365459855791,
+            "call_end": 1241365459919125
+          },
+          "wall_minus_mono_ns": 1795514408208962417,
+          "calibration_bracket_ns": 3166,
+          "ordinal": 11,
+          "block": 2,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241365441245708,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "b579c23c-8fbc-4d31-8bd1-eeddd87a56c3",
+          "run_id": "171ae612-53b1-43ca-baff-93190bb8b058",
+          "http_request_id": "9182ab91-db29-4340-9314-22657be749ea",
+          "mono_ns": {
+            "call_start": 1241365584344125,
+            "connect_start": 1241365584455000,
+            "connect_end": 1241365584843291,
+            "request_sent": 1241365584896833,
+            "headers_read": 1241365595439583,
+            "body_read": 1241365595460791,
+            "call_end": 1241365595504291
+          },
+          "wall_minus_mono_ns": 1795514408208961209,
+          "calibration_bracket_ns": 417,
+          "ordinal": 12,
+          "block": 3,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241365579991833,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241365585028791,
+                1241365586532666
+              ],
+              [
+                "tools/list",
+                1241365586534583,
+                1241365607261375
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241365585028958,
+                1241365586534000
+              ],
+              [
+                "tools/list",
+                1241365586536291,
+                1241365607096833
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "ac8eebad-e3b8-4d1c-b1cb-6dc6134914b6",
+          "run_id": "7cd4670d-03cf-4140-918e-9c23114d464e",
+          "http_request_id": "d2377861-dceb-415f-a8fb-64fa181db50c",
+          "mono_ns": {
+            "call_start": 1241365728880125,
+            "connect_start": 1241365729035958,
+            "connect_end": 1241365729420666,
+            "request_sent": 1241365729466375,
+            "headers_read": 1241365740593708,
+            "body_read": 1241365740612958,
+            "call_end": 1241365740656833
+          },
+          "wall_minus_mono_ns": 1795514408208962834,
+          "calibration_bracket_ns": 1667,
+          "ordinal": 13,
+          "block": 3,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241365727367291,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "14a630b4-d803-4fa0-868f-742ab1862e1b",
+          "run_id": "8514558c-be82-497c-9d4e-1e7c9f337d46",
+          "http_request_id": "2bf13e74-6608-43e2-95cc-bbb899677b06",
+          "mono_ns": {
+            "call_start": 1241365862244208,
+            "connect_start": 1241365862302291,
+            "connect_end": 1241365862405708,
+            "request_sent": 1241365862426791,
+            "headers_read": 1241365868700583,
+            "body_read": 1241365868712958,
+            "call_end": 1241365868746166
+          },
+          "wall_minus_mono_ns": 1795514408208962147,
+          "calibration_bracket_ns": 625,
+          "ordinal": 14,
+          "block": 3,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241365860706666,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241365860762666,
+                1241365861855250
+              ],
+              [
+                "tools/list",
+                1241365861856166,
+                1241365875013083
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241365861440958,
+                1241365862251333
+              ],
+              [
+                "tools/list",
+                1241365862252333,
+                1241365875209125
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "dc5f7ad8-591b-4c9c-aabe-5b8c5c13ea73",
+          "run_id": "ed12c9d1-57da-44ab-b65d-9a2f35e59add",
+          "http_request_id": "fb48e17a-75a5-4840-b3f6-7adc2d18d56d",
+          "mono_ns": {
+            "call_start": 1241365995680208,
+            "connect_start": 1241365995790875,
+            "connect_end": 1241365996166916,
+            "request_sent": 1241365996214375,
+            "headers_read": 1241366006432166,
+            "body_read": 1241366006447916,
+            "call_end": 1241366006483500
+          },
+          "wall_minus_mono_ns": 1795514408208963334,
+          "calibration_bracket_ns": 917,
+          "ordinal": 15,
+          "block": 3,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241365995269208,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "sql_trace": true,
+      "private_fixture": "p117-db-xgv7c3jg",
+      "rows": [
+        {
+          "request_id": "5695cc9e-3f46-434c-bbe8-cf00b04d6f46",
+          "run_id": "50eaa2b5-62ac-4c5e-991c-c25dfc6161f2",
+          "http_request_id": "f8d58e90-9cfb-498d-a390-74759e0bec3f",
+          "mono_ns": {
+            "call_start": 1241367050987041,
+            "connect_start": 1241367051142791,
+            "connect_end": 1241367051564041,
+            "request_sent": 1241367051608375,
+            "headers_read": 1241367081951250,
+            "body_read": 1241367081967583,
+            "call_end": 1241367082012666
+          },
+          "wall_minus_mono_ns": 1795514408208965500,
+          "calibration_bracket_ns": 1000,
+          "ordinal": 0,
+          "block": 0,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241367047098000,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "e7366e6a-316c-4491-b0cf-a06e53a080cd",
+          "run_id": "b880e9e8-ea1d-4def-9f4a-e8a3e759cb41",
+          "http_request_id": "183dd38e-0453-40e9-ac90-c15a07b3ee0a",
+          "mono_ns": {
+            "call_start": 1241367206017041,
+            "connect_start": 1241367206084875,
+            "connect_end": 1241367206375208,
+            "request_sent": 1241367206408875,
+            "headers_read": 1241367233773041,
+            "body_read": 1241367233785333,
+            "call_end": 1241367233813708
+          },
+          "wall_minus_mono_ns": 1795514408208966480,
+          "calibration_bracket_ns": 959,
+          "ordinal": 1,
+          "block": 0,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241367202055041,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241367207080416,
+                1241367210723958
+              ],
+              [
+                "tools/list",
+                1241367210725708,
+                1241367227017166
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241367206699875,
+                1241367210723958
+              ],
+              [
+                "tools/list",
+                1241367210725666,
+                1241367227014000
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "2288d28c-25ea-4e51-ba8b-763f9d2dd91e",
+          "run_id": "d361ac64-184c-4eae-9489-8e613b5887d8",
+          "http_request_id": "b1681a12-4972-40d0-abdb-b89cc3782c9c",
+          "mono_ns": {
+            "call_start": 1241367358941041,
+            "connect_start": 1241367358994458,
+            "connect_end": 1241367359212125,
+            "request_sent": 1241367359242500,
+            "headers_read": 1241367380134416,
+            "body_read": 1241367380148375,
+            "call_end": 1241367380184000
+          },
+          "wall_minus_mono_ns": 1795514408208966250,
+          "calibration_bracket_ns": 500,
+          "ordinal": 2,
+          "block": 0,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241367353844958,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "f90cbda7-bc47-42b5-a4b3-70d454bb106e",
+          "run_id": "364e2ac8-029e-4955-92a0-39dda380e8e5",
+          "http_request_id": "4a739670-710b-4316-8811-7e71a5858617",
+          "mono_ns": {
+            "call_start": 1241367505499625,
+            "connect_start": 1241367505560666,
+            "connect_end": 1241367505858833,
+            "request_sent": 1241367505892666,
+            "headers_read": 1241367538853125,
+            "body_read": 1241367538867625,
+            "call_end": 1241367538900458
+          },
+          "wall_minus_mono_ns": 1795514408208966813,
+          "calibration_bracket_ns": 792,
+          "ordinal": 3,
+          "block": 0,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241367500217500,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241367505266125,
+                1241367506827291
+              ],
+              [
+                "tools/list",
+                1241367506829041,
+                1241367523666583
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241367505266250,
+                1241367506803333
+              ],
+              [
+                "tools/list",
+                1241367506805125,
+                1241367523683083
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "dc40ede7-2bb3-4e62-bb1b-245910ebb883",
+          "run_id": "7e48f21f-4f8d-47ee-b015-21b832d000a1",
+          "http_request_id": "2a7c844b-7141-48c2-98a7-807dcd442ed7",
+          "mono_ns": {
+            "call_start": 1241367664068750,
+            "connect_start": 1241367664149875,
+            "connect_end": 1241367664347583,
+            "request_sent": 1241367664373375,
+            "headers_read": 1241367694417750,
+            "body_read": 1241367694432333,
+            "call_end": 1241367694470166
+          },
+          "wall_minus_mono_ns": 1795514408208967772,
+          "calibration_bracket_ns": 875,
+          "ordinal": 4,
+          "block": 1,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241367658940208,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241367663969375,
+                1241367665246583
+              ],
+              [
+                "tools/list",
+                1241367665248291,
+                1241367683363791
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241367662289250,
+                1241367663967291
+              ],
+              [
+                "tools/list",
+                1241367663969125,
+                1241367682630500
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "1e4b71d1-2db1-4a24-aa2e-d7d5512f9a70",
+          "run_id": "4c845f03-13d3-4b9b-a08b-a3aa860069dc",
+          "http_request_id": "7f3076fc-d23f-4431-9de1-ae6349a3a14f",
+          "mono_ns": {
+            "call_start": 1241367817932458,
+            "connect_start": 1241367818051083,
+            "connect_end": 1241367818357666,
+            "request_sent": 1241367818407166,
+            "headers_read": 1241367853874791,
+            "body_read": 1241367853889250,
+            "call_end": 1241367853920208
+          },
+          "wall_minus_mono_ns": 1795514408208967334,
+          "calibration_bracket_ns": 1333,
+          "ordinal": 5,
+          "block": 1,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241367814506875,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241367817810208,
+                1241367819798000
+              ],
+              [
+                "tools/list",
+                1241367819799666,
+                1241367840685625
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241367819518791,
+                1241367821042666
+              ],
+              [
+                "tools/list",
+                1241367821045000,
+                1241367841101000
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "3c1dcde7-c0e8-4ddf-b968-e37131b54724",
+          "run_id": "d2255223-bd23-4dc9-b453-e20ee58d51ce",
+          "http_request_id": "e3b444dc-9a7d-4651-863d-0d4d92239af7",
+          "mono_ns": {
+            "call_start": 1241367978748166,
+            "connect_start": 1241367978851958,
+            "connect_end": 1241367979302916,
+            "request_sent": 1241367979357875,
+            "headers_read": 1241368013881791,
+            "body_read": 1241368013896625,
+            "call_end": 1241368013934250
+          },
+          "wall_minus_mono_ns": 1795514408208968542,
+          "calibration_bracket_ns": 1166,
+          "ordinal": 6,
+          "block": 1,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241367973956750,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "a4f1fa3c-30ba-4f17-a6d8-82577bfe3405",
+          "run_id": "36b77be2-aac3-4d7d-8161-66aacda8a505",
+          "http_request_id": "3149c2fd-f231-4c1f-ac21-d42dcc13db1d",
+          "mono_ns": {
+            "call_start": 1241368135968041,
+            "connect_start": 1241368136078750,
+            "connect_end": 1241368136431250,
+            "request_sent": 1241368136473583,
+            "headers_read": 1241368165612916,
+            "body_read": 1241368165628375,
+            "call_end": 1241368165662041
+          },
+          "wall_minus_mono_ns": 1795514408208968521,
+          "calibration_bracket_ns": 958,
+          "ordinal": 7,
+          "block": 1,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241368133968208,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "a771fb72-180c-4c8e-b678-ceeddbf2eae1",
+          "run_id": "7b938453-0ed5-4baa-9800-effad4c84f04",
+          "http_request_id": "7599a03e-da3a-4e21-beab-67130787824e",
+          "mono_ns": {
+            "call_start": 1241368286348750,
+            "connect_start": 1241368286474833,
+            "connect_end": 1241368286693208,
+            "request_sent": 1241368286738208,
+            "headers_read": 1241368319794916,
+            "body_read": 1241368319810333,
+            "call_end": 1241368319845166
+          },
+          "wall_minus_mono_ns": 1795514408208968834,
+          "calibration_bracket_ns": 1000,
+          "ordinal": 8,
+          "block": 2,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241368285694875,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241368290733958,
+                1241368292047083
+              ],
+              [
+                "tools/list",
+                1241368292048333,
+                1241368310534083
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241368286132291,
+                1241368288369500
+              ],
+              [
+                "tools/list",
+                1241368288371791,
+                1241368307785583
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "6922243d-7fc3-4a0a-b639-7eb1692761fa",
+          "run_id": "76ce0d6b-2b21-40c9-8ebe-ad3743b72a23",
+          "http_request_id": "4ccf419d-f7f6-47fb-9d9b-04894cb6ccb6",
+          "mono_ns": {
+            "call_start": 1241368444370333,
+            "connect_start": 1241368444459875,
+            "connect_end": 1241368444816833,
+            "request_sent": 1241368444869083,
+            "headers_read": 1241368478324875,
+            "body_read": 1241368478340166,
+            "call_end": 1241368478377041
+          },
+          "wall_minus_mono_ns": 1795514408208969271,
+          "calibration_bracket_ns": 958,
+          "ordinal": 9,
+          "block": 2,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241368439878708,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "deb5c6fa-c32b-4d0a-9b01-34efc0ad4251",
+          "run_id": "c56edbe7-89c9-4c84-89b6-172980dada6e",
+          "http_request_id": "12e17acc-e704-4023-b2c3-6939eeaa898a",
+          "mono_ns": {
+            "call_start": 1241368603504333,
+            "connect_start": 1241368603556333,
+            "connect_end": 1241368603779916,
+            "request_sent": 1241368603801291,
+            "headers_read": 1241368627729875,
+            "body_read": 1241368627747625,
+            "call_end": 1241368627786208
+          },
+          "wall_minus_mono_ns": 1795514408208970001,
+          "calibration_bracket_ns": 583,
+          "ordinal": 10,
+          "block": 2,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241368598419375,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241368603440791,
+                1241368604610500
+              ],
+              [
+                "tools/list",
+                1241368604611666,
+                1241368617984041
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241368603438458,
+                1241368604610625
+              ],
+              [
+                "tools/list",
+                1241368604611791,
+                1241368617984041
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "16781e1f-43a8-488e-b84e-d5872bb9fd9c",
+          "run_id": "d8dc1533-3842-4747-add0-0826c12e82e6",
+          "http_request_id": "f0bb6d30-c5da-41ba-9f32-6daeda744754",
+          "mono_ns": {
+            "call_start": 1241368753018083,
+            "connect_start": 1241368753163666,
+            "connect_end": 1241368753550166,
+            "request_sent": 1241368753598375,
+            "headers_read": 1241368786196541,
+            "body_read": 1241368786212375,
+            "call_end": 1241368786248250
+          },
+          "wall_minus_mono_ns": 1795514408208970772,
+          "calibration_bracket_ns": 1625,
+          "ordinal": 11,
+          "block": 2,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241368747827875,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "53dd359d-7947-44a3-945f-bcec806cbab1",
+          "run_id": "e4053591-7215-428e-b266-6c2a2426cd3b",
+          "http_request_id": "7c8529a2-6fe2-4431-83e4-1fd1b682c2c6",
+          "mono_ns": {
+            "call_start": 1241368910760416,
+            "connect_start": 1241368910832375,
+            "connect_end": 1241368911075541,
+            "request_sent": 1241368911108375,
+            "headers_read": 1241368937158166,
+            "body_read": 1241368937171041,
+            "call_end": 1241368937200416
+          },
+          "wall_minus_mono_ns": 1795514408208970146,
+          "calibration_bracket_ns": 958,
+          "ordinal": 12,
+          "block": 3,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241368906282541,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "b5d2ed84-29f7-4f9a-b3c5-aa7ccf783c11",
+          "run_id": "2f8f036c-b5b9-4769-b2ad-36df9760961c",
+          "http_request_id": "f8c88e88-64b1-4ed1-946f-d1a6fec877f4",
+          "mono_ns": {
+            "call_start": 1241369062341541,
+            "connect_start": 1241369062415166,
+            "connect_end": 1241369062689208,
+            "request_sent": 1241369062717291,
+            "headers_read": 1241369087289291,
+            "body_read": 1241369087301416,
+            "call_end": 1241369087330791
+          },
+          "wall_minus_mono_ns": 1795514408208971250,
+          "calibration_bracket_ns": 1500,
+          "ordinal": 13,
+          "block": 3,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241369057234166,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "1eb9f7ca-c455-4ccf-a39a-5c798149ce33",
+          "run_id": "a44b5fd1-5ce7-4fa1-a664-fc014432dc5e",
+          "http_request_id": "c7142ed6-5886-45c8-9058-aec493365b61",
+          "mono_ns": {
+            "call_start": 1241369212461000,
+            "connect_start": 1241369212522083,
+            "connect_end": 1241369212633583,
+            "request_sent": 1241369212657125,
+            "headers_read": 1241369237599250,
+            "body_read": 1241369237611583,
+            "call_end": 1241369237638375
+          },
+          "wall_minus_mono_ns": 1795514408208971396,
+          "calibration_bracket_ns": 708,
+          "ordinal": 14,
+          "block": 3,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241369207359125,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241369212373583,
+                1241369213292833
+              ],
+              [
+                "tools/list",
+                1241369213293958,
+                1241369227335375
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241369208634041,
+                1241369210100750
+              ],
+              [
+                "tools/list",
+                1241369210102500,
+                1241369224852541
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "33c2290f-7d83-4b0a-8198-192edea7576c",
+          "run_id": "08fc1ace-a097-4d9e-9791-3178919bb732",
+          "http_request_id": "6546f7ac-f7c7-4f24-9e0f-591bb32e22be",
+          "mono_ns": {
+            "call_start": 1241369360861583,
+            "connect_start": 1241369360931708,
+            "connect_end": 1241369361246875,
+            "request_sent": 1241369361281458,
+            "headers_read": 1241369391343833,
+            "body_read": 1241369391359333,
+            "call_end": 1241369391392833
+          },
+          "wall_minus_mono_ns": 1795514408208971813,
+          "calibration_bracket_ns": 708,
+          "ordinal": 15,
+          "block": 3,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241369357670125,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241369360949083,
+                1241369362205000
+              ],
+              [
+                "tools/list",
+                1241369362206083,
+                1241369379943500
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241369362694166,
+                1241369363535583
+              ],
+              [
+                "tools/list",
+                1241369363537000,
+                1241369380914041
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "sql_trace": true,
+      "private_fixture": "p117-db-3brulm8t",
+      "rows": [
+        {
+          "request_id": "7ec9d3e0-f4e5-47dd-89ea-1990c69cf3f5",
+          "run_id": "0674e310-ad89-4834-a3da-e1ededce6d76",
+          "http_request_id": "69340234-08e8-4f32-9e15-734c1536c7b7",
+          "mono_ns": {
+            "call_start": 1241370454982666,
+            "connect_start": 1241370455117875,
+            "connect_end": 1241370455433291,
+            "request_sent": 1241370455469000,
+            "headers_read": 1241370485997125,
+            "body_read": 1241370486012916,
+            "call_end": 1241370486053916
+          },
+          "wall_minus_mono_ns": 1795514408208975000,
+          "calibration_bracket_ns": 1250,
+          "ordinal": 0,
+          "block": 0,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241370450744500,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241370452599750,
+                1241370456737041
+              ],
+              [
+                "tools/list",
+                1241370456739000,
+                1241370473341958
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241370455772458,
+                1241370459495708
+              ],
+              [
+                "tools/list",
+                1241370459497541,
+                1241370475560666
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "3713fb61-4d81-468a-9bc2-a50d89bdcde8",
+          "run_id": "aac275a9-a098-4e45-b554-1e6cd8589122",
+          "http_request_id": "7b7c97e8-da6d-477a-9fdb-3df17b1e1a5d",
+          "mono_ns": {
+            "call_start": 1241370609517000,
+            "connect_start": 1241370609702458,
+            "connect_end": 1241370609860958,
+            "request_sent": 1241370609886708,
+            "headers_read": 1241370634909166,
+            "body_read": 1241370634923166,
+            "call_end": 1241370634952875
+          },
+          "wall_minus_mono_ns": 1795514408208975292,
+          "calibration_bracket_ns": 500,
+          "ordinal": 1,
+          "block": 0,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241370606092166,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241370609065166,
+                1241370610162125
+              ],
+              [
+                "tools/list",
+                1241370610163583,
+                1241370623824833
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241370610264208,
+                1241370610971041
+              ],
+              [
+                "tools/list",
+                1241370610972375,
+                1241370624616541
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "e1335833-aa30-44d7-8047-bf55737ade9a",
+          "run_id": "b3457755-e332-4162-b212-4664ea358dce",
+          "http_request_id": "671d0527-aaa2-49e2-b4f0-0b614b0f8919",
+          "mono_ns": {
+            "call_start": 1241370760074958,
+            "connect_start": 1241370760128541,
+            "connect_end": 1241370760336208,
+            "request_sent": 1241370760363791,
+            "headers_read": 1241370782454166,
+            "body_read": 1241370782473083,
+            "call_end": 1241370782516583
+          },
+          "wall_minus_mono_ns": 1795514408208975605,
+          "calibration_bracket_ns": 1041,
+          "ordinal": 2,
+          "block": 0,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241370754991750,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "eaa78ff3-ec8a-4453-b191-785a31bdaaa0",
+          "run_id": "1e702268-9d34-4b12-a81c-223a87eeac74",
+          "http_request_id": "2435b3df-10fe-4004-bcaf-065a5de22ec0",
+          "mono_ns": {
+            "call_start": 1241370907682541,
+            "connect_start": 1241370907744500,
+            "connect_end": 1241370908030750,
+            "request_sent": 1241370908058250,
+            "headers_read": 1241370936458416,
+            "body_read": 1241370936471666,
+            "call_end": 1241370936504208
+          },
+          "wall_minus_mono_ns": 1795514408208975959,
+          "calibration_bracket_ns": 917,
+          "ordinal": 3,
+          "block": 0,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241370902573541,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "8bc6b0da-4d73-43c5-b19b-d878f553ed28",
+          "run_id": "e25d62e6-3de7-4f7b-8ef8-4aa8608de04b",
+          "http_request_id": "36233b92-582a-43ba-9657-fd1a1c0d9775",
+          "mono_ns": {
+            "call_start": 1241371061390708,
+            "connect_start": 1241371061440875,
+            "connect_end": 1241371061582375,
+            "request_sent": 1241371061606958,
+            "headers_read": 1241371085147500,
+            "body_read": 1241371085160333,
+            "call_end": 1241371085193583
+          },
+          "wall_minus_mono_ns": 1795514408208976625,
+          "calibration_bracket_ns": 500,
+          "ordinal": 4,
+          "block": 1,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241371056533291,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241371059226500,
+                1241371060673166
+              ],
+              [
+                "tools/list",
+                1241371060674208,
+                1241371074795208
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241371061336250,
+                1241371062129208
+              ],
+              [
+                "tools/list",
+                1241371062130125,
+                1241371075815583
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "2716c941-0a4d-4269-bc59-ac249992fdc9",
+          "run_id": "55c71f94-65d5-4fe0-8c88-2f54284eb747",
+          "http_request_id": "cf46f513-4d8d-4844-8da0-a3f87b622f39",
+          "mono_ns": {
+            "call_start": 1241371209881416,
+            "connect_start": 1241371209944500,
+            "connect_end": 1241371210199083,
+            "request_sent": 1241371210224250,
+            "headers_read": 1241371240304875,
+            "body_read": 1241371240326208,
+            "call_end": 1241371240360958
+          },
+          "wall_minus_mono_ns": 1795514408208977000,
+          "calibration_bracket_ns": 750,
+          "ordinal": 5,
+          "block": 1,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241371205235000,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "9a3fa391-99ef-45e2-861a-a0e547717ae2",
+          "run_id": "e2f459d1-9778-4e1f-a922-23b0d8d522e6",
+          "http_request_id": "2e0d2de3-5648-412c-9eb5-fcd10303c60a",
+          "mono_ns": {
+            "call_start": 1241371365487583,
+            "connect_start": 1241371365545625,
+            "connect_end": 1241371365685291,
+            "request_sent": 1241371365709041,
+            "headers_read": 1241371390914333,
+            "body_read": 1241371390928666,
+            "call_end": 1241371390964458
+          },
+          "wall_minus_mono_ns": 1795514408208976751,
+          "calibration_bracket_ns": 583,
+          "ordinal": 6,
+          "block": 1,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241371360396458,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241371363849458,
+                1241371364659583
+              ],
+              [
+                "tools/list",
+                1241371364660750,
+                1241371379083875
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241371362464958,
+                1241371363720208
+              ],
+              [
+                "tools/list",
+                1241371363721291,
+                1241371378702458
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "8cd3c064-5e94-4811-81a3-05243582a30c",
+          "run_id": "62f4e361-65bf-4120-93e2-640d7b2b4d75",
+          "http_request_id": "499525d4-6e1e-44d0-a6b2-e0a7b1f4bd4a",
+          "mono_ns": {
+            "call_start": 1241371516141833,
+            "connect_start": 1241371516210125,
+            "connect_end": 1241371516538708,
+            "request_sent": 1241371516575916,
+            "headers_read": 1241371542505916,
+            "body_read": 1241371542527791,
+            "call_end": 1241371542559708
+          },
+          "wall_minus_mono_ns": 1795514408208977459,
+          "calibration_bracket_ns": 417,
+          "ordinal": 7,
+          "block": 1,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241371510998166,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "44fdae44-15e8-4e71-984c-fec7c2035349",
+          "run_id": "e18cb1c9-b79d-4108-a5d1-270a8b0cf31f",
+          "http_request_id": "9e1be32d-806a-44c5-baac-0c7b77ce3b47",
+          "mono_ns": {
+            "call_start": 1241371667775041,
+            "connect_start": 1241371667850291,
+            "connect_end": 1241371668029875,
+            "request_sent": 1241371668051541,
+            "headers_read": 1241371693284333,
+            "body_read": 1241371693299083,
+            "call_end": 1241371693334291
+          },
+          "wall_minus_mono_ns": 1795514408208978605,
+          "calibration_bracket_ns": 1209,
+          "ordinal": 8,
+          "block": 2,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241371662593958,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "1e03ae3b-997d-405a-9f57-6b55275323f2",
+          "run_id": "89f485a0-76b1-43ad-91f3-806b52103f8d",
+          "http_request_id": "5b75c844-48ed-4488-991a-4ad7802fa9d4",
+          "mono_ns": {
+            "call_start": 1241371814164250,
+            "connect_start": 1241371814287833,
+            "connect_end": 1241371814686750,
+            "request_sent": 1241371814761250,
+            "headers_read": 1241371856132125,
+            "body_read": 1241371856147291,
+            "call_end": 1241371856182875
+          },
+          "wall_minus_mono_ns": 1795514408208978480,
+          "calibration_bracket_ns": 1375,
+          "ordinal": 9,
+          "block": 2,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241371813365416,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "86d4d555-4396-4a55-8651-ce6976dceaec",
+          "run_id": "5a216afa-1d9f-47d9-a612-d160cf14c14f",
+          "http_request_id": "4348e789-b61e-4a05-a7c4-20f397c977d2",
+          "mono_ns": {
+            "call_start": 1241371978381125,
+            "connect_start": 1241371978435375,
+            "connect_end": 1241371978636208,
+            "request_sent": 1241371978676250,
+            "headers_read": 1241372030151875,
+            "body_read": 1241372030176541,
+            "call_end": 1241372030287166
+          },
+          "wall_minus_mono_ns": 1795514408208978271,
+          "calibration_bracket_ns": 708,
+          "ordinal": 10,
+          "block": 2,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241371976221250,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241371976547583,
+                1241371978576625
+              ],
+              [
+                "tools/list",
+                1241371978580666,
+                1241372000695958
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241371978261833,
+                1241371980024000
+              ],
+              [
+                "tools/list",
+                1241371980025166,
+                1241372002799708
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "a11141bd-0518-4c0d-91e8-87f11d1180ec",
+          "run_id": "f6b84011-1290-4fd8-9e38-4d9acd572582",
+          "http_request_id": "ad2ffd11-66c5-4481-97cb-e681aa6dd968",
+          "mono_ns": {
+            "call_start": 1241372155442333,
+            "connect_start": 1241372155539125,
+            "connect_end": 1241372155703250,
+            "request_sent": 1241372155735625,
+            "headers_read": 1241372192466583,
+            "body_read": 1241372192479958,
+            "call_end": 1241372192513625
+          },
+          "wall_minus_mono_ns": 1795514408208979063,
+          "calibration_bracket_ns": 708,
+          "ordinal": 11,
+          "block": 2,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241372150331083,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241372155410750,
+                1241372156932583
+              ],
+              [
+                "tools/list",
+                1241372156947666,
+                1241372176124125
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241372155375208,
+                1241372156967041
+              ],
+              [
+                "tools/list",
+                1241372156968208,
+                1241372176980833
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "8f05e772-0130-4bdd-afe5-453e66be4270",
+          "run_id": "e12befc8-3929-4fc4-9453-a6a51fdea436",
+          "http_request_id": "b225b896-03b1-46f3-a5eb-52582827da07",
+          "mono_ns": {
+            "call_start": 1241372317153166,
+            "connect_start": 1241372317211625,
+            "connect_end": 1241372317455625,
+            "request_sent": 1241372317485375,
+            "headers_read": 1241372342334541,
+            "body_read": 1241372342349833,
+            "call_end": 1241372342380458
+          },
+          "wall_minus_mono_ns": 1795514408208979313,
+          "calibration_bracket_ns": 875,
+          "ordinal": 12,
+          "block": 3,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241372312561291,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "bd8175bd-1350-41aa-bb51-3457c48fac6e",
+          "run_id": "2fb4951e-501e-444e-8371-d8f8cd10a1e9",
+          "http_request_id": "9e314e1e-59e6-4fa4-aa33-4cb3ec4c74da",
+          "mono_ns": {
+            "call_start": 1241372466547166,
+            "connect_start": 1241372466605166,
+            "connect_end": 1241372466804708,
+            "request_sent": 1241372466834958,
+            "headers_read": 1241372500232208,
+            "body_read": 1241372500245125,
+            "call_end": 1241372500277333
+          },
+          "wall_minus_mono_ns": 1795514408208980376,
+          "calibration_bracket_ns": 917,
+          "ordinal": 13,
+          "block": 3,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241372462415583,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241372466574125,
+                1241372468071375
+              ],
+              [
+                "tools/list",
+                1241372468072583,
+                1241372484691791
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241372466434291,
+                1241372468080875
+              ],
+              [
+                "tools/list",
+                1241372468082458,
+                1241372483655500
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "141811b9-792e-4798-a20f-289932d3cd6f",
+          "run_id": "480ff14a-1fad-4ae0-bd11-ca235fe0ddc0",
+          "http_request_id": "b9860840-b9e2-4572-8c66-c20acbd50cf8",
+          "mono_ns": {
+            "call_start": 1241372625464375,
+            "connect_start": 1241372625524500,
+            "connect_end": 1241372625735166,
+            "request_sent": 1241372625766875,
+            "headers_read": 1241372647742541,
+            "body_read": 1241372647761583,
+            "call_end": 1241372647795750
+          },
+          "wall_minus_mono_ns": 1795514408208979917,
+          "calibration_bracket_ns": 500,
+          "ordinal": 14,
+          "block": 3,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241372620369958,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "075381f9-3d68-4828-a3a2-7abf668d5d08",
+          "run_id": "c5ed65cf-fbdc-465b-9a55-b4bbcaf982fc",
+          "http_request_id": "1fa60fc7-13c1-47c3-bf86-8b24e484ede4",
+          "mono_ns": {
+            "call_start": 1241372768635791,
+            "connect_start": 1241372768694208,
+            "connect_end": 1241372768938791,
+            "request_sent": 1241372768976583,
+            "headers_read": 1241372794939875,
+            "body_read": 1241372794952541,
+            "call_end": 1241372794982000
+          },
+          "wall_minus_mono_ns": 1795514408208980625,
+          "calibration_bracket_ns": 750,
+          "ordinal": 15,
+          "block": 3,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241372767835833,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241372768844166,
+                1241372769796083
+              ],
+              [
+                "tools/list",
+                1241372769797250,
+                1241372784129583
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241372771813375,
+                1241372772733000
+              ],
+              [
+                "tools/list",
+                1241372772734041,
+                1241372786869416
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "sql_trace": false,
+      "private_fixture": "p117-db-sdc07w1b",
+      "rows": [
+        {
+          "request_id": "c90f852c-9bd8-446f-8381-96cd5a918905",
+          "run_id": "aaba01dd-deec-4447-878a-f659cada57fa",
+          "http_request_id": "0746f39e-e2fd-4cb4-bfe3-c89186fb8043",
+          "mono_ns": {
+            "call_start": 1241373709090083,
+            "connect_start": 1241373709236291,
+            "connect_end": 1241373709465208,
+            "request_sent": 1241373709489958,
+            "headers_read": 1241373721136041,
+            "body_read": 1241373721151041,
+            "call_end": 1241373721193250
+          },
+          "wall_minus_mono_ns": 1795514408208983209,
+          "calibration_bracket_ns": 500,
+          "ordinal": 0,
+          "block": 0,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241373703836041,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241373705524666,
+                1241373709618250
+              ],
+              [
+                "tools/list",
+                1241373709619958,
+                1241373725293125
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241373708861458,
+                1241373712236916
+              ],
+              [
+                "tools/list",
+                1241373712239833,
+                1241373727405083
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "285c6d48-4473-4952-aa89-af32e531ccd6",
+          "run_id": "ad1edeed-073e-4cbd-9742-27cbc2627134",
+          "http_request_id": "b8dddd88-66e5-4e05-bbdb-567048e5c9fe",
+          "mono_ns": {
+            "call_start": 1241373852566583,
+            "connect_start": 1241373852621125,
+            "connect_end": 1241373852841375,
+            "request_sent": 1241373852862666,
+            "headers_read": 1241373860774750,
+            "body_read": 1241373860786750,
+            "call_end": 1241373860814291
+          },
+          "wall_minus_mono_ns": 1795514408208983792,
+          "calibration_bracket_ns": 666,
+          "ordinal": 1,
+          "block": 0,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241373847477375,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "801993b1-9a6e-4ab7-b10d-523d7bb8635b",
+          "run_id": "aa94653f-3147-4c9f-8815-b94d4be10a77",
+          "http_request_id": "1356efca-3de7-4906-a7b6-fa2278c779f4",
+          "mono_ns": {
+            "call_start": 1241373986003833,
+            "connect_start": 1241373986073083,
+            "connect_end": 1241373986389166,
+            "request_sent": 1241373986421500,
+            "headers_read": 1241373998035916,
+            "body_read": 1241373998063416,
+            "call_end": 1241373998103708
+          },
+          "wall_minus_mono_ns": 1795514408208983730,
+          "calibration_bracket_ns": 959,
+          "ordinal": 2,
+          "block": 0,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241373980842958,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241373985916958,
+                1241373987568541
+              ],
+              [
+                "tools/list",
+                1241373987570416,
+                1241374006845125
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241373985923833,
+                1241373987569166
+              ],
+              [
+                "tools/list",
+                1241373987571041,
+                1241374006822333
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "f97e0c33-8ef1-44d1-b14f-23c64984a52a",
+          "run_id": "5226fb74-601d-4d22-847c-fd0719491082",
+          "http_request_id": "d49b18a2-5ce5-4299-8064-e21eda0c28f5",
+          "mono_ns": {
+            "call_start": 1241374132017000,
+            "connect_start": 1241374132073416,
+            "connect_end": 1241374132314708,
+            "request_sent": 1241374132341708,
+            "headers_read": 1241374138803666,
+            "body_read": 1241374138815666,
+            "call_end": 1241374138845708
+          },
+          "wall_minus_mono_ns": 1795514408208984334,
+          "calibration_bracket_ns": 583,
+          "ordinal": 3,
+          "block": 0,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241374126931208,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "9e7905ff-f08b-41ad-b375-2792e9776409",
+          "run_id": "aada2622-324a-4961-be37-c64c23a39fb4",
+          "http_request_id": "edfce109-a067-46e3-810b-d0d81a301c9f",
+          "mono_ns": {
+            "call_start": 1241374263968625,
+            "connect_start": 1241374264033750,
+            "connect_end": 1241374264288083,
+            "request_sent": 1241374264323500,
+            "headers_read": 1241374272270083,
+            "body_read": 1241374272282916,
+            "call_end": 1241374272312708
+          },
+          "wall_minus_mono_ns": 1795514408208984792,
+          "calibration_bracket_ns": 750,
+          "ordinal": 4,
+          "block": 1,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241374258872750,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "c3da69b3-6e03-4f6a-bc6f-40be0d4294ce",
+          "run_id": "4e7ad5e2-e19d-48fc-bc8f-b45cb676b76e",
+          "http_request_id": "b69fbf64-c5fa-4cc6-b26c-949d8ea06b26",
+          "mono_ns": {
+            "call_start": 1241374397346000,
+            "connect_start": 1241374397456666,
+            "connect_end": 1241374397803125,
+            "request_sent": 1241374397843416,
+            "headers_read": 1241374410455916,
+            "body_read": 1241374410476000,
+            "call_end": 1241374410527958
+          },
+          "wall_minus_mono_ns": 1795514408208984959,
+          "calibration_bracket_ns": 1750,
+          "ordinal": 5,
+          "block": 1,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241374392347416,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "2c987b91-580c-4694-9af1-da8c3aa43b4c",
+          "run_id": "f9c958ba-2b97-4ab4-826d-3cf59c1ab344",
+          "http_request_id": "656c254d-50a2-457b-95e2-74f8a3dc1d1b",
+          "mono_ns": {
+            "call_start": 1241374535701625,
+            "connect_start": 1241374535791833,
+            "connect_end": 1241374535986416,
+            "request_sent": 1241374536029833,
+            "headers_read": 1241374544200000,
+            "body_read": 1241374544221083,
+            "call_end": 1241374544253541
+          },
+          "wall_minus_mono_ns": 1795514408208985792,
+          "calibration_bracket_ns": 666,
+          "ordinal": 6,
+          "block": 1,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241374530573375,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241374532557291,
+                1241374534037166
+              ],
+              [
+                "tools/list",
+                1241374534038833,
+                1241374551228708
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241374535604291,
+                1241374536831916
+              ],
+              [
+                "tools/list",
+                1241374536833333,
+                1241374553157208
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "f1058c2f-d7a4-41a9-ba64-bfb70acc55c6",
+          "run_id": "9195c07b-d35e-458f-8729-762dbcb19cb8",
+          "http_request_id": "9316e28d-acbd-4072-acec-8c1e66ef16d3",
+          "mono_ns": {
+            "call_start": 1241374673821916,
+            "connect_start": 1241374673886875,
+            "connect_end": 1241374674166708,
+            "request_sent": 1241374674200583,
+            "headers_read": 1241374683665500,
+            "body_read": 1241374683685250,
+            "call_end": 1241374683717833
+          },
+          "wall_minus_mono_ns": 1795514408208985563,
+          "calibration_bracket_ns": 875,
+          "ordinal": 7,
+          "block": 1,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241374673221291,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241374677357541,
+                1241374678396541
+              ],
+              [
+                "tools/list",
+                1241374678397458,
+                1241374693259750
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241374676249875,
+                1241374677322291
+              ],
+              [
+                "tools/list",
+                1241374677323583,
+                1241374692774125
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "21b5de8d-64fd-4cbd-bd94-6623ecdeed15",
+          "run_id": "99b33301-da16-4b2b-8ac7-5c9354d6354c",
+          "http_request_id": "a858b8dd-d7ac-4c68-b821-f44101b6230c",
+          "mono_ns": {
+            "call_start": 1241374818429416,
+            "connect_start": 1241374818483916,
+            "connect_end": 1241374818718791,
+            "request_sent": 1241374818752708,
+            "headers_read": 1241374827368500,
+            "body_read": 1241374827381125,
+            "call_end": 1241374827415166
+          },
+          "wall_minus_mono_ns": 1795514408208986000,
+          "calibration_bracket_ns": 750,
+          "ordinal": 8,
+          "block": 2,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241374813341583,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "ee5b6513-6432-4aba-85d0-12df76cdad26",
+          "run_id": "8301b00b-09d3-4f77-a4dd-dceec1cb3586",
+          "http_request_id": "62bb3b7d-4ee0-46bb-9c67-f07c38db51ef",
+          "mono_ns": {
+            "call_start": 1241374952535208,
+            "connect_start": 1241374952657375,
+            "connect_end": 1241374952820833,
+            "request_sent": 1241374952869458,
+            "headers_read": 1241374961721208,
+            "body_read": 1241374961735416,
+            "call_end": 1241374961765625
+          },
+          "wall_minus_mono_ns": 1795514408208986230,
+          "calibration_bracket_ns": 709,
+          "ordinal": 9,
+          "block": 2,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241374947444916,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241374952466041,
+                1241374953858666
+              ],
+              [
+                "tools/list",
+                1241374953860166,
+                1241374968065958
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241374952466041,
+                1241374953855666
+              ],
+              [
+                "tools/list",
+                1241374953857083,
+                1241374967840500
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "a871c152-c87d-4ceb-8882-0dc1df0e3d65",
+          "run_id": "006593d1-d4e2-4b0f-8c40-2fb164f5d9be",
+          "http_request_id": "fd43494b-a566-4dcd-a75b-ca2515e37206",
+          "mono_ns": {
+            "call_start": 1241375093246208,
+            "connect_start": 1241375093302166,
+            "connect_end": 1241375093497833,
+            "request_sent": 1241375093525500,
+            "headers_read": 1241375104435500,
+            "body_read": 1241375104448041,
+            "call_end": 1241375104475541
+          },
+          "wall_minus_mono_ns": 1795514408208987167,
+          "calibration_bracket_ns": 666,
+          "ordinal": 10,
+          "block": 2,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241375088163000,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "d2e49c0a-14af-4375-9c45-99f2683107b0",
+          "run_id": "32bfc6d6-9d1a-4ed5-8cea-c717ff1465f1",
+          "http_request_id": "2280c752-f038-4689-b133-d522084806bb",
+          "mono_ns": {
+            "call_start": 1241375225678666,
+            "connect_start": 1241375225737583,
+            "connect_end": 1241375225950166,
+            "request_sent": 1241375226018000,
+            "headers_read": 1241375238228833,
+            "body_read": 1241375238243041,
+            "call_end": 1241375238274041
+          },
+          "wall_minus_mono_ns": 1795514408208987896,
+          "calibration_bracket_ns": 1042,
+          "ordinal": 11,
+          "block": 2,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241375224501958,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241375224637333,
+                1241375226687375
+              ],
+              [
+                "tools/list",
+                1241375226688583,
+                1241375242619041
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241375224789416,
+                1241375226630125
+              ],
+              [
+                "tools/list",
+                1241375226631458,
+                1241375242703541
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "8b0c5985-d5da-45ed-8f5a-b69b09f61197",
+          "run_id": "123c2003-cdde-4a3a-9913-f53eaf33ffc6",
+          "http_request_id": "4fceec20-aa29-4a18-aec4-dbdf7f65e29b",
+          "mono_ns": {
+            "call_start": 1241375364774250,
+            "connect_start": 1241375364856541,
+            "connect_end": 1241375365020416,
+            "request_sent": 1241375365041541,
+            "headers_read": 1241375374135125,
+            "body_read": 1241375374147500,
+            "call_end": 1241375374177041
+          },
+          "wall_minus_mono_ns": 1795514408208988251,
+          "calibration_bracket_ns": 917,
+          "ordinal": 12,
+          "block": 3,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241375362766875,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241375363811000,
+                1241375365111416
+              ],
+              [
+                "tools/list",
+                1241375365112500,
+                1241375379165250
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241375363710541,
+                1241375365113000
+              ],
+              [
+                "tools/list",
+                1241375365114208,
+                1241375379143041
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "44402bbd-3e22-4346-82f0-850fd82ef013",
+          "run_id": "515b77a8-2385-4920-8df9-0bf567897ccb",
+          "http_request_id": "6a007cd7-7177-426b-854a-d87afb32948b",
+          "mono_ns": {
+            "call_start": 1241375500906583,
+            "connect_start": 1241375500999541,
+            "connect_end": 1241375501217125,
+            "request_sent": 1241375501252458,
+            "headers_read": 1241375513411041,
+            "body_read": 1241375513426916,
+            "call_end": 1241375513460958
+          },
+          "wall_minus_mono_ns": 1795514408208988063,
+          "calibration_bracket_ns": 1208,
+          "ordinal": 13,
+          "block": 3,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241375499276458,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241375504310916,
+                1241375506063500
+              ],
+              [
+                "tools/list",
+                1241375506065833,
+                1241375522551416
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241375504304541,
+                1241375506066083
+              ],
+              [
+                "tools/list",
+                1241375506068458,
+                1241375522301166
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "ed115827-ba69-4781-aa2e-0ee5fb42ce34",
+          "run_id": "0b50ba9a-432a-43c8-96c1-0de3f9c55d6f",
+          "http_request_id": "00a9cd44-3d63-49c5-a34f-a01a9268f3c5",
+          "mono_ns": {
+            "call_start": 1241375647966541,
+            "connect_start": 1241375648078250,
+            "connect_end": 1241375648337958,
+            "request_sent": 1241375648375916,
+            "headers_read": 1241375658976958,
+            "body_read": 1241375658989125,
+            "call_end": 1241375659017833
+          },
+          "wall_minus_mono_ns": 1795514408208988355,
+          "calibration_bracket_ns": 1541,
+          "ordinal": 14,
+          "block": 3,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241375642822500,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "059a4af6-77e0-429c-b3f8-2e3735bf8cf7",
+          "run_id": "2101979c-8eea-4407-95ce-7f85b1857dd0",
+          "http_request_id": "b913205b-8594-4012-9f53-a2decb99034e",
+          "mono_ns": {
+            "call_start": 1241375784176916,
+            "connect_start": 1241375784273166,
+            "connect_end": 1241375784514583,
+            "request_sent": 1241375784548083,
+            "headers_read": 1241375794729875,
+            "body_read": 1241375794744500,
+            "call_end": 1241375794775416
+          },
+          "wall_minus_mono_ns": 1795514408208988813,
+          "calibration_bracket_ns": 1292,
+          "ordinal": 15,
+          "block": 3,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241375779046750,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "sql_trace": false,
+      "private_fixture": "p117-db-jaqm0w85",
+      "rows": [
+        {
+          "request_id": "51410147-9e94-4ff2-b1d7-ab3e52d751de",
+          "run_id": "a891a5c6-1bbb-4b7f-8cb7-df4583b8bdba",
+          "http_request_id": "871a59d5-921d-4a95-83c6-e77863c4a99e",
+          "mono_ns": {
+            "call_start": 1241376709862083,
+            "connect_start": 1241376710037166,
+            "connect_end": 1241376710322500,
+            "request_sent": 1241376710352666,
+            "headers_read": 1241376721958833,
+            "body_read": 1241376721975208,
+            "call_end": 1241376722031458
+          },
+          "wall_minus_mono_ns": 1795514408208991417,
+          "calibration_bracket_ns": 834,
+          "ordinal": 0,
+          "block": 0,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241376705073458,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "4a35718d-889a-47e4-b446-72fe69cd86ee",
+          "run_id": "b0875699-2dd4-4605-9612-a67f398b2c90",
+          "http_request_id": "05020da2-c0d1-4763-a58e-5206c60e1178",
+          "mono_ns": {
+            "call_start": 1241376845774041,
+            "connect_start": 1241376845869083,
+            "connect_end": 1241376846292333,
+            "request_sent": 1241376846340208,
+            "headers_read": 1241376858752083,
+            "body_read": 1241376858769166,
+            "call_end": 1241376858815166
+          },
+          "wall_minus_mono_ns": 1795514408208991438,
+          "calibration_bracket_ns": 792,
+          "ordinal": 1,
+          "block": 0,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241376842072375,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "442a612d-a6a0-4677-b8fd-b098b1ec7329",
+          "run_id": "0588e863-2516-46c6-a501-3a05bf6ed92b",
+          "http_request_id": "a779db21-2957-41d5-97dc-688f4606f803",
+          "mono_ns": {
+            "call_start": 1241376980152250,
+            "connect_start": 1241376980233750,
+            "connect_end": 1241376980572708,
+            "request_sent": 1241376980613041,
+            "headers_read": 1241376993182333,
+            "body_read": 1241376993201000,
+            "call_end": 1241376993238208
+          },
+          "wall_minus_mono_ns": 1795514408208992251,
+          "calibration_bracket_ns": 833,
+          "ordinal": 2,
+          "block": 0,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241376978859583,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241376983902125,
+                1241376988575291
+              ],
+              [
+                "tools/list",
+                1241376988578250,
+                1241377005137875
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241376980043750,
+                1241376985152500
+              ],
+              [
+                "tools/list",
+                1241376985154666,
+                1241377003327708
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "4801ad75-5f0b-4d32-bedf-c5d547487688",
+          "run_id": "df4e262f-27e4-49ba-9ac5-6f22a251f6de",
+          "http_request_id": "d6577c86-96aa-416d-acbe-3c6db54915aa",
+          "mono_ns": {
+            "call_start": 1241377126795458,
+            "connect_start": 1241377126839250,
+            "connect_end": 1241377127354583,
+            "request_sent": 1241377127378708,
+            "headers_read": 1241377133881166,
+            "body_read": 1241377133892666,
+            "call_end": 1241377133919041
+          },
+          "wall_minus_mono_ns": 1795514408208991980,
+          "calibration_bracket_ns": 709,
+          "ordinal": 3,
+          "block": 0,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241377125259333,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241377130288916,
+                1241377130989166
+              ],
+              [
+                "tools/list",
+                1241377130990291,
+                1241377141854375
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241377126748166,
+                1241377128173500
+              ],
+              [
+                "tools/list",
+                1241377128174708,
+                1241377139205000
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "c7d7dd85-3e7e-443f-b55d-6b64b44f8ccb",
+          "run_id": "4d336ec8-3b7e-4145-a4ac-7b12f0d38e27",
+          "http_request_id": "071b5171-8f70-4f19-8c38-bcc2850ad9a5",
+          "mono_ns": {
+            "call_start": 1241377267019291,
+            "connect_start": 1241377267081083,
+            "connect_end": 1241377267322708,
+            "request_sent": 1241377267358375,
+            "headers_read": 1241377275444125,
+            "body_read": 1241377275457166,
+            "call_end": 1241377275493166
+          },
+          "wall_minus_mono_ns": 1795514408208993146,
+          "calibration_bracket_ns": 708,
+          "ordinal": 4,
+          "block": 1,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241377261932625,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "b2a7be68-6efc-49ae-98b3-8cc7a7bcbe27",
+          "run_id": "c5325b12-292f-4043-a31f-27f241ef34fd",
+          "http_request_id": "14083ea0-e3cf-434e-97a9-f5fcff6e81ee",
+          "mono_ns": {
+            "call_start": 1241377397645375,
+            "connect_start": 1241377397770000,
+            "connect_end": 1241377398116666,
+            "request_sent": 1241377398171125,
+            "headers_read": 1241377410010291,
+            "body_read": 1241377410025583,
+            "call_end": 1241377410066666
+          },
+          "wall_minus_mono_ns": 1795514408208993542,
+          "calibration_bracket_ns": 1666,
+          "ordinal": 5,
+          "block": 1,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241377395528041,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241377400558458,
+                1241377402318291
+              ],
+              [
+                "tools/list",
+                1241377402320750,
+                1241377421807291
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241377400559333,
+                1241377402325750
+              ],
+              [
+                "tools/list",
+                1241377402327833,
+                1241377422019875
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "3b0d0aca-ed50-4c04-a644-bbdedb48df58",
+          "run_id": "ba902694-3202-48a9-b1fb-0cc87c50e4ff",
+          "http_request_id": "1fd491ef-a782-43de-9c98-7a1f20c809dd",
+          "mono_ns": {
+            "call_start": 1241377547358708,
+            "connect_start": 1241377547543166,
+            "connect_end": 1241377548029958,
+            "request_sent": 1241377548118250,
+            "headers_read": 1241377560997125,
+            "body_read": 1241377561019250,
+            "call_end": 1241377561073625
+          },
+          "wall_minus_mono_ns": 1795514408208993750,
+          "calibration_bracket_ns": 2750,
+          "ordinal": 6,
+          "block": 1,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241377542103208,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "814bfcfa-b0bb-4ffe-85b0-7e254ba63ee5",
+          "run_id": "d6503890-dfce-43b4-b116-6f9df5bd6fe4",
+          "http_request_id": "ef831d2b-d36b-477b-ab45-72febc52dfe1",
+          "mono_ns": {
+            "call_start": 1241377686300083,
+            "connect_start": 1241377686404416,
+            "connect_end": 1241377686625333,
+            "request_sent": 1241377686658416,
+            "headers_read": 1241377702144375,
+            "body_read": 1241377702166041,
+            "call_end": 1241377702205750
+          },
+          "wall_minus_mono_ns": 1795514408208993709,
+          "calibration_bracket_ns": 1417,
+          "ordinal": 7,
+          "block": 1,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241377681131458,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241377681456250,
+                1241377683733625
+              ],
+              [
+                "tools/list",
+                1241377683736708,
+                1241377704233541
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241377686162583,
+                1241377688295916
+              ],
+              [
+                "tools/list",
+                1241377688298666,
+                1241377706936208
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "96d4d1e5-4570-405f-86f0-e06a00b62d98",
+          "run_id": "acba286b-b7e1-4c41-8840-b236c627e02b",
+          "http_request_id": "379f44f7-1fb9-4979-bd50-77f57cbe3b23",
+          "mono_ns": {
+            "call_start": 1241377832260791,
+            "connect_start": 1241377832516166,
+            "connect_end": 1241377832785250,
+            "request_sent": 1241377832835083,
+            "headers_read": 1241377844486791,
+            "body_read": 1241377844504875,
+            "call_end": 1241377844548875
+          },
+          "wall_minus_mono_ns": 1795514408208994125,
+          "calibration_bracket_ns": 1750,
+          "ordinal": 8,
+          "block": 2,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241377827031750,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241377829946000,
+                1241377832685125
+              ],
+              [
+                "tools/list",
+                1241377832688041,
+                1241377850155833
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241377831312416,
+                1241377833692708
+              ],
+              [
+                "tools/list",
+                1241377833695500,
+                1241377850156500
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "83f4438d-50d0-4438-a1e1-c39a11a5f46a",
+          "run_id": "32ffa2b0-c770-49d7-9c13-04823e653c00",
+          "http_request_id": "0b5e18ad-a4e3-41bd-9175-6df889a04de0",
+          "mono_ns": {
+            "call_start": 1241377975480291,
+            "connect_start": 1241377975758125,
+            "connect_end": 1241377975873041,
+            "request_sent": 1241377976309875,
+            "headers_read": 1241377988680333,
+            "body_read": 1241377988700625,
+            "call_end": 1241377988747541
+          },
+          "wall_minus_mono_ns": 1795514408208994667,
+          "calibration_bracket_ns": 1584,
+          "ordinal": 9,
+          "block": 2,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241377970251291,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241377974929500,
+                1241377977350541
+              ],
+              [
+                "tools/list",
+                1241377977353125,
+                1241377994995000
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241377975278916,
+                1241377977350166
+              ],
+              [
+                "tools/list",
+                1241377977353083,
+                1241377994997500
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "9314ef71-e6a4-4578-b179-fcb4e63464d7",
+          "run_id": "8af1394a-2ef4-43fd-a58d-6c7b29718ead",
+          "http_request_id": "3df25ff7-b506-4652-9a15-6f0b2354c220",
+          "mono_ns": {
+            "call_start": 1241378120197458,
+            "connect_start": 1241378120262583,
+            "connect_end": 1241378120523458,
+            "request_sent": 1241378120562750,
+            "headers_read": 1241378128813458,
+            "body_read": 1241378128827875,
+            "call_end": 1241378128861708
+          },
+          "wall_minus_mono_ns": 1795514408208994917,
+          "calibration_bracket_ns": 584,
+          "ordinal": 10,
+          "block": 2,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241378115105208,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "e2365fd9-9e40-42df-a379-7f2f200ea729",
+          "run_id": "9dbac6bf-10f4-42a0-a56a-fb090f931e12",
+          "http_request_id": "e65b9f0a-8055-4b4f-9642-2b2259d14cfc",
+          "mono_ns": {
+            "call_start": 1241378251707333,
+            "connect_start": 1241378251774125,
+            "connect_end": 1241378252053958,
+            "request_sent": 1241378252099750,
+            "headers_read": 1241378261160875,
+            "body_read": 1241378261176541,
+            "call_end": 1241378261215541
+          },
+          "wall_minus_mono_ns": 1795514408208995147,
+          "calibration_bracket_ns": 875,
+          "ordinal": 11,
+          "block": 2,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241378248894208,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "2a9b9714-c870-4187-8421-f5779c9746db",
+          "run_id": "7c75d3ec-bdc7-4de3-b5fe-3922c97cbd22",
+          "http_request_id": "2bd1cff3-486f-480a-a12b-26b79557c112",
+          "mono_ns": {
+            "call_start": 1241378386391708,
+            "connect_start": 1241378386491208,
+            "connect_end": 1241378386704625,
+            "request_sent": 1241378386742125,
+            "headers_read": 1241378400660416,
+            "body_read": 1241378400719333,
+            "call_end": 1241378400774458
+          },
+          "wall_minus_mono_ns": 1795514408208995751,
+          "calibration_bracket_ns": 833,
+          "ordinal": 12,
+          "block": 3,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241378381253750,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241378386282625,
+                1241378388142875
+              ],
+              [
+                "tools/list",
+                1241378388145916,
+                1241378407701625
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241378386282500,
+                1241378388147541
+              ],
+              [
+                "tools/list",
+                1241378388150041,
+                1241378407789125
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "c4eefec9-d13d-459b-abd9-38f4d3cac439",
+          "run_id": "4be04264-875a-4684-89e3-8a6c29fb8ce0",
+          "http_request_id": "0b849c07-58f5-4f7d-ab15-6aec3018798c",
+          "mono_ns": {
+            "call_start": 1241378533079958,
+            "connect_start": 1241378533216458,
+            "connect_end": 1241378533573416,
+            "request_sent": 1241378533620500,
+            "headers_read": 1241378546409833,
+            "body_read": 1241378546432875,
+            "call_end": 1241378546487583
+          },
+          "wall_minus_mono_ns": 1795514408208995563,
+          "calibration_bracket_ns": 958,
+          "ordinal": 13,
+          "block": 3,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241378527872875,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "93cab571-a6e6-4fcb-8b09-60c4fc8c339e",
+          "run_id": "fb1bd308-0fc1-4682-b488-7c0f916827da",
+          "http_request_id": "5b5c073a-1ae4-4adc-ac99-61b18c61583b",
+          "mono_ns": {
+            "call_start": 1241378670789875,
+            "connect_start": 1241378670891708,
+            "connect_end": 1241378671188625,
+            "request_sent": 1241378671230375,
+            "headers_read": 1241378681405625,
+            "body_read": 1241378681423666,
+            "call_end": 1241378681464083
+          },
+          "wall_minus_mono_ns": 1795514408208996813,
+          "calibration_bracket_ns": 1292,
+          "ordinal": 14,
+          "block": 3,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241378666540250,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241378668962541,
+                1241378671254083
+              ],
+              [
+                "tools/list",
+                1241378671256083,
+                1241378689768416
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241378671445625,
+                1241378672792958
+              ],
+              [
+                "tools/list",
+                1241378672794916,
+                1241378690914125
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "a13881bc-adad-4127-a21c-93146c6a886b",
+          "run_id": "493e7494-6008-435a-953e-f3e31f5646c9",
+          "http_request_id": "4dee7886-5d02-4fb7-a640-ffe3969d3c6d",
+          "mono_ns": {
+            "call_start": 1241378816173125,
+            "connect_start": 1241378816252916,
+            "connect_end": 1241378816581958,
+            "request_sent": 1241378816622708,
+            "headers_read": 1241378825465625,
+            "body_read": 1241378825481791,
+            "call_end": 1241378825527875
+          },
+          "wall_minus_mono_ns": 1795514408208996251,
+          "calibration_bracket_ns": 583,
+          "ordinal": 15,
+          "block": 3,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241378811015666,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "sql_trace": true,
+      "private_fixture": "p117-db-zmbzbrq9",
+      "rows": [
+        {
+          "request_id": "0c484b26-7d71-4340-9041-d1ff0ec0b822",
+          "run_id": "c1fb9333-d5ac-4508-a32e-7e6d890c6cbb",
+          "http_request_id": "872560d3-eaaf-4559-b552-c22414343364",
+          "mono_ns": {
+            "call_start": 1241379899941041,
+            "connect_start": 1241379900104041,
+            "connect_end": 1241379900429583,
+            "request_sent": 1241379900465625,
+            "headers_read": 1241379932152541,
+            "body_read": 1241379932177541,
+            "call_end": 1241379932213458
+          },
+          "wall_minus_mono_ns": 1795514408208999563,
+          "calibration_bracket_ns": 1042,
+          "ordinal": 0,
+          "block": 0,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241379894648208,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "74f0dd66-4986-4b1c-850e-1b2c3e9fcb5b",
+          "run_id": "935d4927-6432-49b6-9a7c-bc917221ab17",
+          "http_request_id": "3e29b366-90e4-4a80-8d54-dedee9e01c27",
+          "mono_ns": {
+            "call_start": 1241380053076875,
+            "connect_start": 1241380053148250,
+            "connect_end": 1241380053446083,
+            "request_sent": 1241380053486750,
+            "headers_read": 1241380084848250,
+            "body_read": 1241380084862666,
+            "call_end": 1241380084895375
+          },
+          "wall_minus_mono_ns": 1795514408208999813,
+          "calibration_bracket_ns": 1208,
+          "ordinal": 1,
+          "block": 0,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241380052250750,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241380052982291,
+                1241380057570500
+              ],
+              [
+                "tools/list",
+                1241380057572125,
+                1241380074532375
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241380056801041,
+                1241380060471708
+              ],
+              [
+                "tools/list",
+                1241380060473750,
+                1241380076515875
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "8b90be39-74af-4d85-91b1-ac0c91e10b8a",
+          "run_id": "d506f6a4-0988-4589-8f9e-15833b2f74b4",
+          "http_request_id": "6fa85e21-2af8-4e16-a5a3-2451552243bd",
+          "mono_ns": {
+            "call_start": 1241380205942375,
+            "connect_start": 1241380205997541,
+            "connect_end": 1241380206218083,
+            "request_sent": 1241380206241166,
+            "headers_read": 1241380226716208,
+            "body_read": 1241380226729666,
+            "call_end": 1241380226759208
+          },
+          "wall_minus_mono_ns": 1795514408209001084,
+          "calibration_bracket_ns": 833,
+          "ordinal": 2,
+          "block": 0,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241380204934500,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "94263637-c175-4e77-9038-f6239f589cea",
+          "run_id": "7a13e228-118c-4e51-842f-f23c3148872e",
+          "http_request_id": "ef7bb13b-2577-4a16-bfa4-d5a8ace7ba18",
+          "mono_ns": {
+            "call_start": 1241380351895333,
+            "connect_start": 1241380352240541,
+            "connect_end": 1241380352424583,
+            "request_sent": 1241380352489750,
+            "headers_read": 1241380381784333,
+            "body_read": 1241380381798708,
+            "call_end": 1241380381831541
+          },
+          "wall_minus_mono_ns": 1795514408209001022,
+          "calibration_bracket_ns": 625,
+          "ordinal": 3,
+          "block": 0,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241380346790458,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241380351836625,
+                1241380353300625
+              ],
+              [
+                "tools/list",
+                1241380353302166,
+                1241380368776625
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241380349176916,
+                1241380350488750
+              ],
+              [
+                "tools/list",
+                1241380350490250,
+                1241380366198875
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "994bbfa7-dcc5-4b22-8d7e-bd651d2ab2c1",
+          "run_id": "840d4ac4-c409-4edb-9609-827e53256baa",
+          "http_request_id": "939de549-7303-474a-aebc-4ccc64acb244",
+          "mono_ns": {
+            "call_start": 1241380502882958,
+            "connect_start": 1241380502970875,
+            "connect_end": 1241380503297625,
+            "request_sent": 1241380503343750,
+            "headers_read": 1241380540497833,
+            "body_read": 1241380540518250,
+            "call_end": 1241380540554500
+          },
+          "wall_minus_mono_ns": 1795514408209001688,
+          "calibration_bracket_ns": 1042,
+          "ordinal": 4,
+          "block": 1,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241380501874083,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241380503471291,
+                1241380504572166
+              ],
+              [
+                "tools/list",
+                1241380504573458,
+                1241380523701958
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241380506902375,
+                1241380508029000
+              ],
+              [
+                "tools/list",
+                1241380508030541,
+                1241380526753208
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "6b12351e-4011-41a1-b5aa-3be670ba1ad8",
+          "run_id": "0dd76405-8690-4493-bbe9-40d6f0527a94",
+          "http_request_id": "45009abd-a52e-4bf8-adc6-53e19a7ee3a3",
+          "mono_ns": {
+            "call_start": 1241380661315541,
+            "connect_start": 1241380661451833,
+            "connect_end": 1241380661781458,
+            "request_sent": 1241380661818125,
+            "headers_read": 1241380695467500,
+            "body_read": 1241380695481291,
+            "call_end": 1241380695512333
+          },
+          "wall_minus_mono_ns": 1795514408209002271,
+          "calibration_bracket_ns": 1458,
+          "ordinal": 5,
+          "block": 1,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241380660596583,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241380665632291,
+                1241380667312291
+              ],
+              [
+                "tools/list",
+                1241380667314125,
+                1241380687774208
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241380665632125,
+                1241380667312291
+              ],
+              [
+                "tools/list",
+                1241380667313916,
+                1241380687774208
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "7e798fb0-7deb-42fd-bf96-cac72cfb9861",
+          "run_id": "8f1eaf88-76f9-430d-8b62-02054733a2d1",
+          "http_request_id": "a9ed816a-0b38-4545-894a-c5042ca0105f",
+          "mono_ns": {
+            "call_start": 1241380819696166,
+            "connect_start": 1241380819880250,
+            "connect_end": 1241380820233958,
+            "request_sent": 1241380820274833,
+            "headers_read": 1241380858035666,
+            "body_read": 1241380858053625,
+            "call_end": 1241380858096041
+          },
+          "wall_minus_mono_ns": 1795514408209002625,
+          "calibration_bracket_ns": 1500,
+          "ordinal": 6,
+          "block": 1,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241380815547041,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "e2453a4b-3287-41a3-9259-8f9b73440d7b",
+          "run_id": "33ba14fe-c612-46c3-abce-16e2c5baa715",
+          "http_request_id": "03b142e4-64bb-41b1-97eb-7113420798e8",
+          "mono_ns": {
+            "call_start": 1241380983276125,
+            "connect_start": 1241380983376125,
+            "connect_end": 1241380983662583,
+            "request_sent": 1241380983704291,
+            "headers_read": 1241381014180583,
+            "body_read": 1241381014194708,
+            "call_end": 1241381014225750
+          },
+          "wall_minus_mono_ns": 1795514408209002542,
+          "calibration_bracket_ns": 1166,
+          "ordinal": 7,
+          "block": 1,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241380978141375,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "5bf25205-bf88-4da4-a7c3-4f77bf9cc0ed",
+          "run_id": "f803675b-7e67-4a73-a35c-e269f75e3ac0",
+          "http_request_id": "e181a3ee-0a0b-48b0-ba48-5fce39e35f70",
+          "mono_ns": {
+            "call_start": 1241381134376041,
+            "connect_start": 1241381134442833,
+            "connect_end": 1241381134689541,
+            "request_sent": 1241381134718083,
+            "headers_read": 1241381159196166,
+            "body_read": 1241381159209958,
+            "call_end": 1241381159245333
+          },
+          "wall_minus_mono_ns": 1795514408209003292,
+          "calibration_bracket_ns": 584,
+          "ordinal": 8,
+          "block": 2,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241381134262625,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241381139312875,
+                1241381141075625
+              ],
+              [
+                "tools/list",
+                1241381141076958,
+                1241381156388875
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241381139312166,
+                1241381141075541
+              ],
+              [
+                "tools/list",
+                1241381141076833,
+                1241381156388875
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "c3b206bb-8f4d-4b26-bdc6-f0e6cd3b3c65",
+          "run_id": "2bea64ec-0409-4c0a-905d-a823321781f8",
+          "http_request_id": "3a703a73-d685-49d1-a05a-117dcdf8a1b5",
+          "mono_ns": {
+            "call_start": 1241381283949083,
+            "connect_start": 1241381284103833,
+            "connect_end": 1241381284595166,
+            "request_sent": 1241381284647041,
+            "headers_read": 1241381323268333,
+            "body_read": 1241381323290041,
+            "call_end": 1241381323346875
+          },
+          "wall_minus_mono_ns": 1795514408209004542,
+          "calibration_bracket_ns": 2834,
+          "ordinal": 9,
+          "block": 2,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241381279299208,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "480a7280-1304-46a7-8af4-8bf82e4bd58a",
+          "run_id": "cfa521a1-a65f-4a44-8362-09f6b3ac0b04",
+          "http_request_id": "74eea5f4-fbad-4129-941c-5f7894d8740e",
+          "mono_ns": {
+            "call_start": 1241381443934625,
+            "connect_start": 1241381444013875,
+            "connect_end": 1241381444284291,
+            "request_sent": 1241381444319916,
+            "headers_read": 1241381472271291,
+            "body_read": 1241381472283666,
+            "call_end": 1241381472312625
+          },
+          "wall_minus_mono_ns": 1795514408209003813,
+          "calibration_bracket_ns": 708,
+          "ordinal": 10,
+          "block": 2,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241381443408333,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241381448428000,
+                1241381449502708
+              ],
+              [
+                "tools/list",
+                1241381449503958,
+                1241381466546291
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241381448432583,
+                1241381449503083
+              ],
+              [
+                "tools/list",
+                1241381449504208,
+                1241381466547291
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "fce54388-8fe0-473a-ba30-6f8ea8b32bec",
+          "run_id": "06c14055-89a0-42ac-8d23-75263a44ea94",
+          "http_request_id": "bc577294-9574-4611-a834-0566ec490d53",
+          "mono_ns": {
+            "call_start": 1241381594752416,
+            "connect_start": 1241381594894166,
+            "connect_end": 1241381595281000,
+            "request_sent": 1241381595343791,
+            "headers_read": 1241381629294500,
+            "body_read": 1241381629308916,
+            "call_end": 1241381629342833
+          },
+          "wall_minus_mono_ns": 1795514408209004230,
+          "calibration_bracket_ns": 1125,
+          "ordinal": 11,
+          "block": 2,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241381592343375,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "97193b57-bb8e-4a45-84a4-cb4c30a5566b",
+          "run_id": "3744fa1f-e2a4-48a3-a059-d61ff6e2dd04",
+          "http_request_id": "83864a84-3a24-45ce-a646-67b860313f27",
+          "mono_ns": {
+            "call_start": 1241381753467500,
+            "connect_start": 1241381753583916,
+            "connect_end": 1241381754003333,
+            "request_sent": 1241381754051583,
+            "headers_read": 1241381789546625,
+            "body_read": 1241381789559916,
+            "call_end": 1241381789592333
+          },
+          "wall_minus_mono_ns": 1795514408209005230,
+          "calibration_bracket_ns": 1375,
+          "ordinal": 12,
+          "block": 3,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241381749376458,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "a657da2f-aaa0-41cf-9cfc-4d10ebeafb22",
+          "run_id": "541fdec9-0565-4294-a516-909156929a7e",
+          "http_request_id": "ee0605aa-de20-4b52-bab2-b34348279b7e",
+          "mono_ns": {
+            "call_start": 1241381910255333,
+            "connect_start": 1241381910311333,
+            "connect_end": 1241381910521750,
+            "request_sent": 1241381910548125,
+            "headers_read": 1241381931475583,
+            "body_read": 1241381931487833,
+            "call_end": 1241381931514583
+          },
+          "wall_minus_mono_ns": 1795514408209005126,
+          "calibration_bracket_ns": 833,
+          "ordinal": 13,
+          "block": 3,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241381909634291,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "27b611f5-393e-44fd-b77f-064e00739986",
+          "run_id": "11e10054-a2ab-48e2-bd6f-5dd504e5697d",
+          "http_request_id": "35f59734-99e9-4bfa-bbad-3e62b45fc3f9",
+          "mono_ns": {
+            "call_start": 1241382056633666,
+            "connect_start": 1241382056687666,
+            "connect_end": 1241382056870958,
+            "request_sent": 1241382056891833,
+            "headers_read": 1241382079830583,
+            "body_read": 1241382079844833,
+            "call_end": 1241382079876333
+          },
+          "wall_minus_mono_ns": 1795514408209005625,
+          "calibration_bracket_ns": 500,
+          "ordinal": 14,
+          "block": 3,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241382051545375,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241382055483041,
+                1241382056699083
+              ],
+              [
+                "tools/list",
+                1241382056700041,
+                1241382070477125
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241382056570541,
+                1241382057492833
+              ],
+              [
+                "tools/list",
+                1241382057493875,
+                1241382070839333
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "076c5f0f-da58-4c91-8e5a-da9c3f18e8be",
+          "run_id": "3bf7fd66-04bc-4217-8055-18c70cf41596",
+          "http_request_id": "88738364-08e0-4df9-9920-0ff25c166a64",
+          "mono_ns": {
+            "call_start": 1241382201580708,
+            "connect_start": 1241382201679125,
+            "connect_end": 1241382202049166,
+            "request_sent": 1241382202093625,
+            "headers_read": 1241382231752791,
+            "body_read": 1241382231764083,
+            "call_end": 1241382231789750
+          },
+          "wall_minus_mono_ns": 1795514408209005813,
+          "calibration_bracket_ns": 875,
+          "ordinal": 15,
+          "block": 3,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241382199908291,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241382204684041,
+                1241382205877250
+              ],
+              [
+                "tools/list",
+                1241382205878416,
+                1241382224346333
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241382204933500,
+                1241382205901666
+              ],
+              [
+                "tools/list",
+                1241382205903125,
+                1241382224334375
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "sql_trace": true,
+      "private_fixture": "p117-db-pnbfzb7g",
+      "rows": [
+        {
+          "request_id": "047c459b-e30a-4ef6-8c17-50bac51a3192",
+          "run_id": "67f0f4ab-294f-4472-9e25-2c6f6e622814",
+          "http_request_id": "94acaa8c-870d-4be6-be88-90ce409b22b8",
+          "mono_ns": {
+            "call_start": 1241383262535750,
+            "connect_start": 1241383262677083,
+            "connect_end": 1241383262951791,
+            "request_sent": 1241383262987958,
+            "headers_read": 1241383292851916,
+            "body_read": 1241383292866083,
+            "call_end": 1241383292901083
+          },
+          "wall_minus_mono_ns": 1795514408209008647,
+          "calibration_bracket_ns": 625,
+          "ordinal": 0,
+          "block": 0,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241383257211708,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241383262261291,
+                1241383266344125
+              ],
+              [
+                "tools/list",
+                1241383266346041,
+                1241383283323083
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241383262261000,
+                1241383266341750
+              ],
+              [
+                "tools/list",
+                1241383266343541,
+                1241383283197916
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "37df966b-6c24-4dc2-bf3a-c7abf94c8e22",
+          "run_id": "43b5fe4b-c61f-4bbd-a3b0-702b591dfc5c",
+          "http_request_id": "2ba0df1f-154b-4eb2-a0e7-a9706505ea70",
+          "mono_ns": {
+            "call_start": 1241383416627958,
+            "connect_start": 1241383416684541,
+            "connect_end": 1241383416840625,
+            "request_sent": 1241383416870125,
+            "headers_read": 1241383443445458,
+            "body_read": 1241383443456166,
+            "call_end": 1241383443479375
+          },
+          "wall_minus_mono_ns": 1795514408209009334,
+          "calibration_bracket_ns": 500,
+          "ordinal": 1,
+          "block": 0,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241383412937166,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241383413770666,
+                1241383415109958
+              ],
+              [
+                "tools/list",
+                1241383415111666,
+                1241383430402416
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241383417958708,
+                1241383418805166
+              ],
+              [
+                "tools/list",
+                1241383418806333,
+                1241383433129791
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "5dce4ce9-7637-4fc5-a312-5e3e33fbaf33",
+          "run_id": "d6417c09-2c29-44ec-8394-9a225045e230",
+          "http_request_id": "3f302c94-37fb-4e47-aa10-b68cceae8902",
+          "mono_ns": {
+            "call_start": 1241383568598875,
+            "connect_start": 1241383568645583,
+            "connect_end": 1241383568881833,
+            "request_sent": 1241383568908916,
+            "headers_read": 1241383589088625,
+            "body_read": 1241383589104625,
+            "call_end": 1241383589137416
+          },
+          "wall_minus_mono_ns": 1795514408209009501,
+          "calibration_bracket_ns": 667,
+          "ordinal": 2,
+          "block": 0,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241383563514375,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "4fdb0710-1fe8-44d0-921a-6d7e2988d039",
+          "run_id": "0e8bcd1a-e951-4fe8-b5d9-32d96541e8c7",
+          "http_request_id": "78eaaf88-9384-40a8-a11f-87bf56bba4d3",
+          "mono_ns": {
+            "call_start": 1241383714306625,
+            "connect_start": 1241383714388916,
+            "connect_end": 1241383714744166,
+            "request_sent": 1241383714788000,
+            "headers_read": 1241383744982208,
+            "body_read": 1241383744995500,
+            "call_end": 1241383745028791
+          },
+          "wall_minus_mono_ns": 1795514408209009855,
+          "calibration_bracket_ns": 791,
+          "ordinal": 3,
+          "block": 0,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241383709165041,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "4a53def5-2372-49bd-8ab8-09e1b5322446",
+          "run_id": "02c3a138-b946-43cc-96c3-e050e661acd8",
+          "http_request_id": "d5eca80e-cd2a-4acc-8a9a-0b0b8075e079",
+          "mono_ns": {
+            "call_start": 1241383866471000,
+            "connect_start": 1241383866534875,
+            "connect_end": 1241383866841000,
+            "request_sent": 1241383866884041,
+            "headers_read": 1241383892791000,
+            "body_read": 1241383892803875,
+            "call_end": 1241383892839541
+          },
+          "wall_minus_mono_ns": 1795514408209010605,
+          "calibration_bracket_ns": 1041,
+          "ordinal": 4,
+          "block": 1,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241383865058708,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241383870082000,
+                1241383871012708
+              ],
+              [
+                "tools/list",
+                1241383871013916,
+                1241383886308708
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241383870079375,
+                1241383871013916
+              ],
+              [
+                "tools/list",
+                1241383871014958,
+                1241383886252333
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "d6548095-eda3-4ca3-87dd-9aa6d537802b",
+          "run_id": "50f25949-beb0-4170-bdad-0c0e04736974",
+          "http_request_id": "eb5806be-d8f8-4968-8e92-deecaf077321",
+          "mono_ns": {
+            "call_start": 1241384018062083,
+            "connect_start": 1241384018175583,
+            "connect_end": 1241384018600875,
+            "request_sent": 1241384018643541,
+            "headers_read": 1241384053041750,
+            "body_read": 1241384053057291,
+            "call_end": 1241384053101708
+          },
+          "wall_minus_mono_ns": 1795514408209010521,
+          "calibration_bracket_ns": 958,
+          "ordinal": 5,
+          "block": 1,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241384012874500,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "09e3d2f2-85c8-4889-bac2-bdf2a087ef82",
+          "run_id": "42218f99-5ffc-4be8-9ead-571286c7ba1d",
+          "http_request_id": "1e89119b-08d3-4be6-8455-24ab0272d78f",
+          "mono_ns": {
+            "call_start": 1241384173821250,
+            "connect_start": 1241384174007000,
+            "connect_end": 1241384174191541,
+            "request_sent": 1241384174235000,
+            "headers_read": 1241384209258541,
+            "body_read": 1241384209270958,
+            "call_end": 1241384209297666
+          },
+          "wall_minus_mono_ns": 1795514408209011438,
+          "calibration_bracket_ns": 1292,
+          "ordinal": 6,
+          "block": 1,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241384173141791,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241384173676916,
+                1241384175971833
+              ],
+              [
+                "tools/list",
+                1241384175974208,
+                1241384198007375
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241384173673041,
+                1241384175979000
+              ],
+              [
+                "tools/list",
+                1241384175980833,
+                1241384198006166
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "092c9cc1-011d-476c-907b-521f5bd76480",
+          "run_id": "d154b51b-82b4-4082-a395-01aab05ed531",
+          "http_request_id": "9186ca23-8e1f-4368-82b5-d1ef73096620",
+          "mono_ns": {
+            "call_start": 1241384334509250,
+            "connect_start": 1241384334596958,
+            "connect_end": 1241384334871416,
+            "request_sent": 1241384334900041,
+            "headers_read": 1241384363685791,
+            "body_read": 1241384363699583,
+            "call_end": 1241384363730083
+          },
+          "wall_minus_mono_ns": 1795514408209011230,
+          "calibration_bracket_ns": 791,
+          "ordinal": 7,
+          "block": 1,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241384329331416,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "38b11b85-5aef-44e5-a541-f0f9e58c9a29",
+          "run_id": "68d8f57f-8ec0-4bbf-b3ef-2962574c14f9",
+          "http_request_id": "aa497b6a-62ee-439c-9a9c-09f9f8625271",
+          "mono_ns": {
+            "call_start": 1241384488906583,
+            "connect_start": 1241384489001958,
+            "connect_end": 1241384489308416,
+            "request_sent": 1241384489345500,
+            "headers_read": 1241384522961791,
+            "body_read": 1241384522975916,
+            "call_end": 1241384523018083
+          },
+          "wall_minus_mono_ns": 1795514408209011834,
+          "calibration_bracket_ns": 667,
+          "ordinal": 8,
+          "block": 2,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241384483764875,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "e319bf97-37eb-40ef-9f92-56ecc049055b",
+          "run_id": "dbbcba8f-ed0b-4073-86aa-c387f40b758a",
+          "http_request_id": "36aaee56-d485-4742-804b-43b784575dc5",
+          "mono_ns": {
+            "call_start": 1241384648295750,
+            "connect_start": 1241384648462250,
+            "connect_end": 1241384648814500,
+            "request_sent": 1241384648856541,
+            "headers_read": 1241384689893166,
+            "body_read": 1241384689917583,
+            "call_end": 1241384689973250
+          },
+          "wall_minus_mono_ns": 1795514408209012876,
+          "calibration_bracket_ns": 3167,
+          "ordinal": 9,
+          "block": 2,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241384643052500,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "7beae247-9158-4f80-a409-9702a5ebc939",
+          "run_id": "be04bd43-06df-4878-8ae4-4b0b76ce0946",
+          "http_request_id": "88d1fada-9721-496b-9a56-911c9bbdc307",
+          "mono_ns": {
+            "call_start": 1241384814771750,
+            "connect_start": 1241384814879958,
+            "connect_end": 1241384815471458,
+            "request_sent": 1241384815553708,
+            "headers_read": 1241384848534083,
+            "body_read": 1241384848549291,
+            "call_end": 1241384848577916
+          },
+          "wall_minus_mono_ns": 1795514408209012772,
+          "calibration_bracket_ns": 875,
+          "ordinal": 10,
+          "block": 2,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241384810044958,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241384814621791,
+                1241384817054041
+              ],
+              [
+                "tools/list",
+                1241384817056291,
+                1241384838000958
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241384815115291,
+                1241384817053166
+              ],
+              [
+                "tools/list",
+                1241384817055541,
+                1241384837749333
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "f1f0e1fd-c40d-4e5c-a7ba-d7e0e7d1ce60",
+          "run_id": "6babd5ab-bec7-4601-90b6-3a028f3dd7a1",
+          "http_request_id": "e4e8209e-44d0-4504-bf84-bb79e1aa4c27",
+          "mono_ns": {
+            "call_start": 1241384970419208,
+            "connect_start": 1241384970522125,
+            "connect_end": 1241384970768708,
+            "request_sent": 1241384970801916,
+            "headers_read": 1241385006229416,
+            "body_read": 1241385006242291,
+            "call_end": 1241385006269750
+          },
+          "wall_minus_mono_ns": 1795514408209013459,
+          "calibration_bracket_ns": 1167,
+          "ordinal": 11,
+          "block": 2,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241384968613625,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241384973651041,
+                1241384975174791
+              ],
+              [
+                "tools/list",
+                1241384975176625,
+                1241384996579583
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241384970274375,
+                1241384972454750
+              ],
+              [
+                "tools/list",
+                1241384972457375,
+                1241384994949958
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "a73fa333-9f08-421e-b3b1-81e56772eb48",
+          "run_id": "35ac8fe7-f733-42a8-98bf-c816731e88f1",
+          "http_request_id": "ebcf2a68-14b8-4430-ae43-714ad5f0b9f3",
+          "mono_ns": {
+            "call_start": 1241385131393375,
+            "connect_start": 1241385131450958,
+            "connect_end": 1241385131697458,
+            "request_sent": 1241385131722875,
+            "headers_read": 1241385153581958,
+            "body_read": 1241385153598416,
+            "call_end": 1241385153624291
+          },
+          "wall_minus_mono_ns": 1795514408209013980,
+          "calibration_bracket_ns": 541,
+          "ordinal": 12,
+          "block": 3,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241385126301916,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "7263943e-91fe-46b1-9a07-59eb1b94bc07",
+          "run_id": "ec783100-d766-472b-9f39-c04f5a139020",
+          "http_request_id": "27c74329-b4f9-4023-9b26-4b1b9cbcc5ed",
+          "mono_ns": {
+            "call_start": 1241385278462125,
+            "connect_start": 1241385278532791,
+            "connect_end": 1241385278776125,
+            "request_sent": 1241385278807583,
+            "headers_read": 1241385302722958,
+            "body_read": 1241385302737208,
+            "call_end": 1241385302789583
+          },
+          "wall_minus_mono_ns": 1795514408209014417,
+          "calibration_bracket_ns": 916,
+          "ordinal": 13,
+          "block": 3,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241385273655541,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241385278677083,
+                1241385279661750
+              ],
+              [
+                "tools/list",
+                1241385279662958,
+                1241385293821208
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241385278674208,
+                1241385279668083
+              ],
+              [
+                "tools/list",
+                1241385279669208,
+                1241385293822541
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "479b322b-9362-4b8e-af7a-0be446112e97",
+          "run_id": "a39c9352-4ab1-407d-b228-aa5acff8ad6b",
+          "http_request_id": "d7a32cdc-60e1-41b9-bae1-775b8b3fe14b",
+          "mono_ns": {
+            "call_start": 1241385427922791,
+            "connect_start": 1241385427989708,
+            "connect_end": 1241385428250708,
+            "request_sent": 1241385428282875,
+            "headers_read": 1241385453352541,
+            "body_read": 1241385453365500,
+            "call_end": 1241385453396416
+          },
+          "wall_minus_mono_ns": 1795514408209014626,
+          "calibration_bracket_ns": 667,
+          "ordinal": 14,
+          "block": 3,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241385422824125,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "3a362e50-4139-41e3-8264-daebfd23dbb5",
+          "run_id": "6f9d24ca-9fc8-42aa-ba08-4a1221129ccb",
+          "http_request_id": "a5e97b11-a5ea-46ca-922b-1df11f23feb8",
+          "mono_ns": {
+            "call_start": 1241385578558375,
+            "connect_start": 1241385578623125,
+            "connect_end": 1241385578744458,
+            "request_sent": 1241385578774500,
+            "headers_read": 1241385609261666,
+            "body_read": 1241385609277458,
+            "call_end": 1241385609310458
+          },
+          "wall_minus_mono_ns": 1795514408209015167,
+          "calibration_bracket_ns": 916,
+          "ordinal": 15,
+          "block": 3,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241385573427125,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241385574868750,
+                1241385576670666
+              ],
+              [
+                "tools/list",
+                1241385576672500,
+                1241385594697875
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241385578460416,
+                1241385579565916
+              ],
+              [
+                "tools/list",
+                1241385579567416,
+                1241385596620666
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "index": 7,
+      "sql_trace": false,
+      "private_fixture": "p117-db-opgxx0cv",
+      "rows": [
+        {
+          "request_id": "da3b5e45-02f6-4d87-bf82-558ec9d407a1",
+          "run_id": "9c0c3deb-9324-4ad2-9d22-5bbcbc7953d3",
+          "http_request_id": "a06817c6-82e3-4178-b854-ce9dd5617aeb",
+          "mono_ns": {
+            "call_start": 1241386550624208,
+            "connect_start": 1241386550766083,
+            "connect_end": 1241386551017750,
+            "request_sent": 1241386551046500,
+            "headers_read": 1241386561559083,
+            "body_read": 1241386561575125,
+            "call_end": 1241386561618500
+          },
+          "wall_minus_mono_ns": 1795514408209017292,
+          "calibration_bracket_ns": 834,
+          "ordinal": 0,
+          "block": 0,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241386545330916,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241386550359291,
+                1241386554081333
+              ],
+              [
+                "tools/list",
+                1241386554084583,
+                1241386570196375
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241386550359791,
+                1241386554046625
+              ],
+              [
+                "tools/list",
+                1241386554050916,
+                1241386570128375
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "f03630ec-ab7d-4c04-852a-fde17bf9ad8e",
+          "run_id": "eae8dd13-6ff2-4076-84f7-6a4eacb5b6a8",
+          "http_request_id": "82aa0b26-2cf1-4cf9-924a-afaf8afb0a95",
+          "mono_ns": {
+            "call_start": 1241386694518250,
+            "connect_start": 1241386694595041,
+            "connect_end": 1241386694857125,
+            "request_sent": 1241386694893708,
+            "headers_read": 1241386705734500,
+            "body_read": 1241386705750541,
+            "call_end": 1241386705788125
+          },
+          "wall_minus_mono_ns": 1795514408209018417,
+          "calibration_bracket_ns": 1250,
+          "ordinal": 1,
+          "block": 0,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241386690288833,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "31b4bed3-71b3-477b-8f98-5f70065c05e6",
+          "run_id": "c8fae1b6-7859-4bdb-84c0-7a07ddfcb258",
+          "http_request_id": "8ebd9cd8-a1c8-4c90-aea3-04e5f47f1637",
+          "mono_ns": {
+            "call_start": 1241386826384833,
+            "connect_start": 1241386826459666,
+            "connect_end": 1241386826776041,
+            "request_sent": 1241386826817083,
+            "headers_read": 1241386835478375,
+            "body_read": 1241386835492583,
+            "call_end": 1241386835523750
+          },
+          "wall_minus_mono_ns": 1795514408209017584,
+          "calibration_bracket_ns": 667,
+          "ordinal": 2,
+          "block": 0,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241386825825666,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241386830851666,
+                1241386831994791
+              ],
+              [
+                "tools/list",
+                1241386831996125,
+                1241386848534583
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241386830851125,
+                1241386831994916
+              ],
+              [
+                "tools/list",
+                1241386831996208,
+                1241386848538541
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "40aeea0d-368d-4326-a794-ec25f15ad104",
+          "run_id": "a6d4e5d1-5a89-41b2-bb96-9fca1ad137fa",
+          "http_request_id": "ed921284-8f1d-4b37-ae45-94b23dfd1cbc",
+          "mono_ns": {
+            "call_start": 1241386973675250,
+            "connect_start": 1241386973725750,
+            "connect_end": 1241386973923500,
+            "request_sent": 1241386973949375,
+            "headers_read": 1241386981393958,
+            "body_read": 1241386981407500,
+            "call_end": 1241386981439166
+          },
+          "wall_minus_mono_ns": 1795514408209018063,
+          "calibration_bracket_ns": 625,
+          "ordinal": 3,
+          "block": 0,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241386968629541,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "5ddcdb85-5e51-4d3a-813e-ab17b7aa82b3",
+          "run_id": "d94b5aa8-fb0b-4ad4-8654-d75336f31f15",
+          "http_request_id": "259a1074-6ba2-40e2-ba55-0b2ab31665c6",
+          "mono_ns": {
+            "call_start": 1241387102178125,
+            "connect_start": 1241387102252500,
+            "connect_end": 1241387102494416,
+            "request_sent": 1241387102521375,
+            "headers_read": 1241387109865791,
+            "body_read": 1241387109878000,
+            "call_end": 1241387109908291
+          },
+          "wall_minus_mono_ns": 1795514408209019230,
+          "calibration_bracket_ns": 625,
+          "ordinal": 4,
+          "block": 1,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241387101471000,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "d2844645-3e37-40e7-9d09-6bc11e2732eb",
+          "run_id": "3e86f70a-f3c7-4a08-b752-3f642358c659",
+          "http_request_id": "f0944364-6664-4e73-b791-b51f4e199fe4",
+          "mono_ns": {
+            "call_start": 1241387233008791,
+            "connect_start": 1241387233064875,
+            "connect_end": 1241387233281125,
+            "request_sent": 1241387233313958,
+            "headers_read": 1241387241195333,
+            "body_read": 1241387241207666,
+            "call_end": 1241387241245666
+          },
+          "wall_minus_mono_ns": 1795514408209019646,
+          "calibration_bracket_ns": 792,
+          "ordinal": 5,
+          "block": 1,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241387229942666,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "b6156bb1-d19d-4dc3-ac56-b823297f71d9",
+          "run_id": "bce8b459-f376-4f7e-af6e-d036dc89018b",
+          "http_request_id": "14eef885-6050-4179-8871-449b8490fabe",
+          "mono_ns": {
+            "call_start": 1241387366397416,
+            "connect_start": 1241387366482166,
+            "connect_end": 1241387366603791,
+            "request_sent": 1241387366625458,
+            "headers_read": 1241387382045583,
+            "body_read": 1241387382058791,
+            "call_end": 1241387382090791
+          },
+          "wall_minus_mono_ns": 1795514408209019271,
+          "calibration_bracket_ns": 1208,
+          "ordinal": 6,
+          "block": 1,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241387361273625,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241387366304500,
+                1241387368026916
+              ],
+              [
+                "tools/list",
+                1241387368029083,
+                1241387387750250
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241387363808166,
+                1241387365429875
+              ],
+              [
+                "tools/list",
+                1241387365431583,
+                1241387386366208
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "179e0c6b-b7fb-4964-abc3-49cd84921733",
+          "run_id": "ac8d76e8-5e2a-45ba-a960-3da2364cdcc2",
+          "http_request_id": "84393ef6-c1a7-46a1-902d-9bcaa6b21683",
+          "mono_ns": {
+            "call_start": 1241387513194666,
+            "connect_start": 1241387513274416,
+            "connect_end": 1241387513439875,
+            "request_sent": 1241387513561375,
+            "headers_read": 1241387533315333,
+            "body_read": 1241387533335083,
+            "call_end": 1241387533385666
+          },
+          "wall_minus_mono_ns": 1795514408209020084,
+          "calibration_bracket_ns": 1250,
+          "ordinal": 7,
+          "block": 1,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241387507838791,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241387512705666,
+                1241387515640958
+              ],
+              [
+                "tools/list",
+                1241387515643625,
+                1241387542322458
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241387512939333,
+                1241387515684958
+              ],
+              [
+                "tools/list",
+                1241387515687333,
+                1241387542323250
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "b7e468c7-8a07-47df-9cdf-43078877cc4a",
+          "run_id": "aa68029c-9171-4871-86b3-ed54a0dd934c",
+          "http_request_id": "ef35b968-8f6f-4d6f-afed-3bc0fe856e1c",
+          "mono_ns": {
+            "call_start": 1241387664069833,
+            "connect_start": 1241387664209583,
+            "connect_end": 1241387664543000,
+            "request_sent": 1241387664577375,
+            "headers_read": 1241387677459708,
+            "body_read": 1241387677488041,
+            "call_end": 1241387677547250
+          },
+          "wall_minus_mono_ns": 1795514408209021230,
+          "calibration_bracket_ns": 1959,
+          "ordinal": 8,
+          "block": 2,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241387662437208,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "b798488f-8066-46d1-9567-c0cf1b6c6061",
+          "run_id": "52d75a88-5016-4f12-b1ce-1a1a1260dc2e",
+          "http_request_id": "98fbb19d-66cb-4f20-bc93-a7c3d7cadba8",
+          "mono_ns": {
+            "call_start": 1241387799515958,
+            "connect_start": 1241387799627166,
+            "connect_end": 1241387799925708,
+            "request_sent": 1241387799991375,
+            "headers_read": 1241387816356916,
+            "body_read": 1241387816381250,
+            "call_end": 1241387816435708
+          },
+          "wall_minus_mono_ns": 1795514408209020542,
+          "calibration_bracket_ns": 834,
+          "ordinal": 9,
+          "block": 2,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241387797606833,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241387799259458,
+                1241387802100583
+              ],
+              [
+                "tools/list",
+                1241387802103708,
+                1241387825878000
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241387799225458,
+                1241387802103625
+              ],
+              [
+                "tools/list",
+                1241387802106458,
+                1241387825828291
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "db4ef7a4-2789-49c3-839b-aa9ff01afbba",
+          "run_id": "32397bc9-c6ba-47a5-9d63-3a514ea52f7b",
+          "http_request_id": "6c61888f-fa14-4701-b8a4-84577ffbaa9c",
+          "mono_ns": {
+            "call_start": 1241387950647416,
+            "connect_start": 1241387950859416,
+            "connect_end": 1241387951283291,
+            "request_sent": 1241387951331583,
+            "headers_read": 1241387966300083,
+            "body_read": 1241387966328666,
+            "call_end": 1241387966392250
+          },
+          "wall_minus_mono_ns": 1795514408209026751,
+          "calibration_bracket_ns": 12083,
+          "ordinal": 10,
+          "block": 2,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241387945988333,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "8f1c0ee1-f55b-4570-9efe-14f4605c85a5",
+          "run_id": "650b469f-5586-41fb-879e-a18fdb55505c",
+          "http_request_id": "000d2cb2-4b64-4f19-87fe-91b202bcba14",
+          "mono_ns": {
+            "call_start": 1241388088403583,
+            "connect_start": 1241388088488458,
+            "connect_end": 1241388088733166,
+            "request_sent": 1241388088763375,
+            "headers_read": 1241388105398291,
+            "body_read": 1241388105412625,
+            "call_end": 1241388105446208
+          },
+          "wall_minus_mono_ns": 1795514408209021772,
+          "calibration_bracket_ns": 625,
+          "ordinal": 11,
+          "block": 2,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241388086456583,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241388090320583,
+                1241388091629625
+              ],
+              [
+                "tools/list",
+                1241388091631250,
+                1241388108376458
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241388087485750,
+                1241388089258291
+              ],
+              [
+                "tools/list",
+                1241388089260125,
+                1241388107257000
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "55e03060-4fba-4e76-889b-a7f229ea6c3a",
+          "run_id": "a73314f3-10bb-4fef-9efe-bb5307ff8726",
+          "http_request_id": "e8c37642-dc0c-47f8-b6b5-e72f8c73d298",
+          "mono_ns": {
+            "call_start": 1241388233558250,
+            "connect_start": 1241388233630916,
+            "connect_end": 1241388233829583,
+            "request_sent": 1241388233855333,
+            "headers_read": 1241388244147291,
+            "body_read": 1241388244163875,
+            "call_end": 1241388244197416
+          },
+          "wall_minus_mono_ns": 1795514408209022396,
+          "calibration_bracket_ns": 1208,
+          "ordinal": 12,
+          "block": 3,
+          "mode": "api",
+          "discover": true,
+          "scheduled_ns": 1241388228457041,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241388228803541,
+                1241388233628541
+              ],
+              [
+                "tools/list",
+                1241388233641416,
+                1241388250726291
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241388230036541,
+                1241388233556500
+              ],
+              [
+                "tools/list",
+                1241388233558250,
+                1241388250544583
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "09491e2c-74ee-4330-9ea2-c80219fa8e49",
+          "run_id": "37d3da96-3e1d-4309-8c4c-925294541f1c",
+          "http_request_id": "b4f4ce13-1889-4e1f-8172-39e97bb88287",
+          "mono_ns": {
+            "call_start": 1241388374618916,
+            "connect_start": 1241388374667875,
+            "connect_end": 1241388374827166,
+            "request_sent": 1241388374869791,
+            "headers_read": 1241388384412833,
+            "body_read": 1241388384424833,
+            "call_end": 1241388384458750
+          },
+          "wall_minus_mono_ns": 1795514408209022355,
+          "calibration_bracket_ns": 459,
+          "ordinal": 13,
+          "block": 3,
+          "mode": "files",
+          "discover": true,
+          "scheduled_ns": 1241388370829875,
+          "peer_rpc_mono_ns": [
+            [
+              [
+                "initialize",
+                1241388374458708,
+                1241388378506250
+              ],
+              [
+                "tools/list",
+                1241388378507500,
+                1241388391375333
+              ]
+            ],
+            [
+              [
+                "initialize",
+                1241388374473708,
+                1241388378547625
+              ],
+              [
+                "tools/list",
+                1241388378551541,
+                1241388391356833
+              ]
+            ]
+          ]
+        },
+        {
+          "request_id": "da6e0e31-3fd6-428d-9e44-2dde0d8ffd6b",
+          "run_id": "7f1eeb99-a248-4817-9069-cc7b7739be88",
+          "http_request_id": "0bdfe97d-eb0b-41c7-b291-527b8dabc34c",
+          "mono_ns": {
+            "call_start": 1241388513347833,
+            "connect_start": 1241388513407416,
+            "connect_end": 1241388513614708,
+            "request_sent": 1241388513639125,
+            "headers_read": 1241388520595541,
+            "body_read": 1241388520608166,
+            "call_end": 1241388520637375
+          },
+          "wall_minus_mono_ns": 1795514408209022501,
+          "calibration_bracket_ns": 583,
+          "ordinal": 14,
+          "block": 3,
+          "mode": "files",
+          "discover": false,
+          "scheduled_ns": 1241388511449166,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        },
+        {
+          "request_id": "9c74bc0a-2db6-4384-a2b5-2d23be039150",
+          "run_id": "cde08274-23e2-456c-a01e-62df84bda304",
+          "http_request_id": "277e9366-eeeb-4af5-b181-bf122cdfee1e",
+          "mono_ns": {
+            "call_start": 1241388643013666,
+            "connect_start": 1241388643064458,
+            "connect_end": 1241388643328125,
+            "request_sent": 1241388643361625,
+            "headers_read": 1241388651336833,
+            "body_read": 1241388651349250,
+            "call_end": 1241388651378083
+          },
+          "wall_minus_mono_ns": 1795514408209022751,
+          "calibration_bracket_ns": 833,
+          "ordinal": 15,
+          "block": 3,
+          "mode": "api",
+          "discover": false,
+          "scheduled_ns": 1241388640666041,
+          "peer_rpc_mono_ns": [
+            [],
+            []
+          ]
+        }
+      ]
+    }
+  ]
+}

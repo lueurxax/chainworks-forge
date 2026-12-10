@@ -270,6 +270,7 @@ async fn p081_connection_init_data(
                     principal_id: principal.id.clone(),
                     token_fingerprint: auth::token_fingerprint(token),
                 });
+                data.insert(principal_source);
                 data.insert(principal);
                 Ok(data)
             }
@@ -426,6 +427,35 @@ where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     let app = build_router(schema, extra, principal_table, reporter);
+    let local_addr = listener.local_addr().ok();
+    info!(addr = ?local_addr, "Server listening (GraphQL + MCP) — graceful shutdown armed");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await?;
+    Ok(())
+}
+
+/// Serve the shared HTTP/WebSocket router with a reloadable principal source.
+/// The caller retains the source so revocation applies to later requests and streams.
+pub async fn serve_with_listener_until_with_live_principal_source<F>(
+    schema: AppSchema,
+    listener: tokio::net::TcpListener,
+    extra: Router,
+    principal_table: auth::PrincipalTable,
+    live_principal_source: auth::LivePrincipalSource,
+    reporter: LifecycleReporter,
+    shutdown: F,
+) -> Result<()>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let app = build_router_with_live_principal_source(
+        schema,
+        extra,
+        principal_table,
+        live_principal_source,
+        reporter,
+    );
     let local_addr = listener.local_addr().ok();
     info!(addr = ?local_addr, "Server listening (GraphQL + MCP) — graceful shutdown armed");
     axum::serve(listener, app)

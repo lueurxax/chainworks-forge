@@ -1,0 +1,217 @@
+{
+  "schema_version": "p113_rollout_cases_v1",
+  "fixture_kind": "design_expectation",
+  "fixture_purpose": "Normative gate input and expected outcomes. The gate checks these expected results; this file records no observed execution.",
+  "cases": [
+    {
+      "case_id": "manifest-source-loss",
+      "input": {
+        "selected_sources": [
+          "source-1",
+          "source-2",
+          "source-3"
+        ],
+        "projected_sources": [
+          "source-1",
+          "source-3"
+        ],
+        "scores_equal": true,
+        "blocker_count_equal": true,
+        "restart_before_dispatch": true,
+        "pinned_source_reconstruction_available": false,
+        "missing_source_generation": 3
+      },
+      "expected": {
+        "new_admission_enabled": false,
+        "writer_dispatched": false,
+        "review_package_status": "held",
+        "review_package_reason_code": "selection_manifest_mismatch",
+        "backend_decision": "hold",
+        "affected_generation_persisted": true,
+        "frozen_mode_preserved": true,
+        "prior_accepted_generation_readable": true,
+        "run_report_equals_mcp": true,
+        "reconstruction_attempted": true
+      }
+    },
+    {
+      "case_id": "manifest-source-reconstruction",
+      "input": {
+        "selected_sources": [
+          "source-1",
+          "source-2",
+          "source-3"
+        ],
+        "projected_sources": [
+          "source-1",
+          "source-3"
+        ],
+        "pinned_source_reconstruction_available": true,
+        "recipient_authorized": true,
+        "restart_before_dispatch": true
+      },
+      "expected": {
+        "new_admission_enabled": false,
+        "writer_dispatched": true,
+        "delivered_sources": [
+          "source-1",
+          "source-2",
+          "source-3"
+        ],
+        "all_producing_generations_and_hashes_match": true,
+        "review_package_status": "complete",
+        "frozen_mode_preserved": true,
+        "reconstruction_diagnosis_persisted": true,
+        "run_report_equals_mcp": true
+      }
+    },
+    {
+      "case_id": "required-source-denied-after-cache",
+      "input": {
+        "run_access": true,
+        "required_source_access": false,
+        "excerpt_already_cached": true,
+        "delivery_modes": [
+          "files",
+          "versioned_api"
+        ],
+        "repeat_on_retry_and_resume": true
+      },
+      "expected": {
+        "writer_dispatched": false,
+        "restricted_bytes_delivered": 0,
+        "review_package_status": "held",
+        "review_package_reason_code": "required_source_access_denied",
+        "backend_decision": "hold",
+        "public_exact_read_error_equals_missing": true,
+        "affected_generation_persisted": true,
+        "run_report_equals_mcp": true
+      }
+    },
+    {
+      "case_id": "missing-branch-input",
+      "input": {
+        "trigger": "requires_split",
+        "split_plan_delivered": false,
+        "backlog_item_count": 0,
+        "scores_pass": true
+      },
+      "expected": {
+        "writer_dispatched": false,
+        "review_package_status": "held",
+        "review_package_reason_code": "writer_input_manifest_incomplete",
+        "backend_decision": "hold"
+      }
+    },
+    {
+      "case_id": "mixed-independent-source-decisions",
+      "input": {
+        "item_id": "fixture-merged-item",
+        "required_sources": [
+          "source-1",
+          "source-2",
+          "source-3"
+        ],
+        "writer_response": "addressed",
+        "source_results": {
+          "source-1": "verified",
+          "source-2": "open",
+          "source-3": "unverified"
+        },
+        "omitted_source": "source-3"
+      },
+      "expected": {
+        "answered_item_count": 1,
+        "verified_item_count": 0,
+        "reopened_item_count": 0,
+        "source_results_retained": true,
+        "run_report_equals_mcp": true
+      }
+    },
+    {
+      "case_id": "deferred-response",
+      "input": {
+        "item_id": "fixture-deferred-item",
+        "writer_response": "deferred",
+        "proposal_hash_changed": false,
+        "independent_decision": null
+      },
+      "expected": {
+        "answered_item_count": 1,
+        "verified_item_count": 0,
+        "reopened_item_count": 0,
+        "run_report_equals_mcp": true
+      }
+    },
+    {
+      "case_id": "revision-bound-verification-replay",
+      "input": {
+        "item_id": "fixture-item",
+        "reviewed_revision": 5,
+        "accepted_revision": 5,
+        "authorized_decision": "verified",
+        "decision_id": "fixture-decision-1",
+        "delivery_count": 2,
+        "restart_between_deliveries": true
+      },
+      "expected": {
+        "answered_item_count": 1,
+        "verified_item_count": 1,
+        "reopened_item_count": 0,
+        "independent_decision_count": 1,
+        "run_report_equals_mcp": true
+      }
+    },
+    {
+      "case_id": "revision-bound-reopen-replay",
+      "input": {
+        "item_id": "fixture-item",
+        "prior_verified_revision": 5,
+        "reviewed_revision": 6,
+        "accepted_revision": 6,
+        "authorized_decision": "open",
+        "decision_id": "fixture-decision-2",
+        "delivery_count": 2,
+        "restart_between_deliveries": true
+      },
+      "expected": {
+        "verified_item_count": 0,
+        "reopened_item_count": 1,
+        "reopen_event_count": 1,
+        "run_report_equals_mcp": true,
+        "accepted_state_transition": "reopened"
+      }
+    },
+    {
+      "case_id": "superseded-verdict",
+      "input": {
+        "item_id": "fixture-item",
+        "reviewed_revision": 5,
+        "accepted_revision": 6,
+        "authorized_decision": "verified"
+      },
+      "expected": {
+        "verified_count_delta": 0,
+        "reopened_count_delta": 0,
+        "prior_revision_evidence_retained": true,
+        "run_report_equals_mcp": true
+      }
+    },
+    {
+      "case_id": "admission-disabled-existing-run",
+      "input": {
+        "new_admission_enabled": false,
+        "existing_run_mode": "versioned_api",
+        "pinned_package_verified": true,
+        "recipient_authorized": true
+      },
+      "expected": {
+        "existing_run_mode": "versioned_api",
+        "accepted_generation_preserved": true,
+        "automatic_file_fallback": false,
+        "existing_run_may_resume": true,
+        "run_report_equals_mcp": true
+      }
+    }
+  ]
+}

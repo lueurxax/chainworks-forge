@@ -1,0 +1,25 @@
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+warning: unused import: `db::repos::ideas`
+  --> crates/graphql-server/src/schema.rs:20:5
+   |
+20 | use db::repos::ideas;
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphql-server` (lib test) generated 1 warning (run `cargo fix --lib -p graphql-server --tests` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 32.65s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/graphql_server-514495ba40355780)
+
+running 8 tests
+test schema::tests::runtime_timeline_p093_event_synthesizes_metadata_without_swift_inference ... ok
+test schema::tests::runtime_timeline_p093_raw_detail_resolver_covers_status_matrix ... ok
+test schema::tests::runtime_timeline_p093_active_agent_selector_uses_backend_stage_order ... ok
+test schema::tests::runtime_timeline_p093_active_agent_selector_uses_receipts_start_time_and_agent_id_tiebreak ... ok
+test schema::tests::runtime_timeline_p093_live_over_budget_event_persists_resolvable_raw_detail ... ok
+test schema::tests::runtime_timeline_p093_raw_detail_resolver_enforces_expiry_and_scope ... ok
+test schema::tests::runtime_timeline_p093_readback_fields_are_in_schema ... ok
+test schema::tests::runtime_timeline_p093_review_context_quarantine_keeps_queries_and_stops_mutation_entry ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 176 filtered out; finished in 14.91s
+

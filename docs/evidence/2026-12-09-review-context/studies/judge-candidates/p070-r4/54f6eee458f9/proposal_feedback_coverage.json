@@ -1,0 +1,47 @@
+{
+  "proposal_revision_id": "p070-phase0-r5-refined",
+  "source_review_pass_id": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+  "backlog_items_addressed": [
+    "P070-API-R4-001",
+    "P070-API-R4-002",
+    "P070-API-R4-003",
+    "P070-OBSROLL-R4-001",
+    "P070-OBSROLL-R4-002",
+    "P070-REL-R4-001",
+    "P070-REL-R4-002",
+    "P070-REL-R4-003"
+  ],
+  "backlog_items_unresolved": [],
+  "backlog_items_deferred": [
+    "P070-OBSROLL-R4-003"
+  ],
+  "backlog_items_disputed": [],
+  "sections_changed": [
+    "executive_summary",
+    "architecture/stable_input_binding/revision",
+    "architecture/metadata_parser_contract/declaration_coverage",
+    "architecture/dependency_render_budget/selection",
+    "architecture/rollout_readback/proposal_state_readback",
+    "architecture/reason_mapping",
+    "architecture/terminal_linearization_and_delivery",
+    "architecture/subprocess_bounds",
+    "architecture/metric_contract/families/0",
+    "architecture/metric_contract/metric_presence",
+    "metrics_and_acceptance/telemetry_scope",
+    "metrics_and_acceptance/operator_actions",
+    "proposal_feedback_resolution",
+    "rollout_contract_v1/metrics",
+    "rollout_contract_v1/hold_conditions"
+  ],
+  "factual_claims_added_or_corrected": [
+    "workspace_revision now has domain-separated phase-state encodings with canonical sentinels for every terminal class",
+    "violation totals count logical edges, not declarations, with deterministic representative selection",
+    "external prerequisite hold is bound to proposal/workflow approval state, not runtime preflight",
+    "P070_FIXTURE_TIMEOUT and P070_OUTPUT_DELIVERY_FAILURE are distinct infrastructure reasons",
+    "p070_invocation_outcome_total is a per-invocation outcome metric, not an adoption metric",
+    "PREPARING/DELIVERY/COMMITTED state machine with atomic cancellation sampling and deferred signals after DELIVERY entry",
+    "rustup and Cargo are under the same monotonic supervisor with P070_SUBPROCESS_QUIESCENCE_FAILURE on failed quiescence",
+    "P070_OUTPUT_CONTRACT_FAILURE is reserved for checker defects; P070_OUTPUT_DELIVERY_FAILURE covers transient sink failures"
+  ],
+  "notes": "All nine current blockers are addressed or explicitly held as external. P070-OBSROLL-R4-003 is deferred as an external prerequisite hold. No stale R3 material is carried forward. The proposal remains held on the external prerequisite."
+}

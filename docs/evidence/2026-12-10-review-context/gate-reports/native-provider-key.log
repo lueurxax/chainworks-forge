@@ -1,0 +1,9 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.38s
+     Running tests/workflow_outputs.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/workflow_outputs-31e5571d34273de0)
+
+running 1 test
+test native_release_prefix_on_provider_submit_remains_readable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.96s
+

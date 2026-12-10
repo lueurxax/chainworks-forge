@@ -1,0 +1,15 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.37s
+     Running tests/review_source_access.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_source_access-8e510390e1a5d229)
+
+running 7 tests
+test p113_source_revocation_survives_database_reopen ... ok
+test p113_claimed_lineage_proves_inline_and_first_review_absence_without_hiding_required_loss ... ok
+test p113_prompt_only_accepted_assignment_sources_remain_provenance_after_clean_proposal_replacement ... ok
+test p113_same_run_recipients_revocation_cache_provenance_and_policy_cas ... ok
+test p113_system_delivery_binding_is_atomic_exact_and_fails_closed ... ok
+test p113_unproven_missing_input_is_never_inline_or_optional ... ok
+test p113_system_delivery_receipt_keeps_exact_snapshot_sources_without_tainting_other_outputs ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.45s
+

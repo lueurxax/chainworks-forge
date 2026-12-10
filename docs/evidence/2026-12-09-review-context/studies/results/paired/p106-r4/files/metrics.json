@@ -1,0 +1,317 @@
+{
+  "case": "p106-r4",
+  "arm": "files",
+  "model": "qwen3.8:27b-dflash2-nvfp4",
+  "runtime_package_status": "verified",
+  "scope": "standalone_model_probe",
+  "source_review_pass_id": "740cd021-4651-4608-ad14-1b2408a9e532",
+  "mandatory_input_count": 7,
+  "mandatory_input_hashes": {
+    "idea_brief": "70e719ae146bf886c6488485ae54f2f1a5b75295c88c666c45e9fe402fd3d1a2",
+    "proposal_current": "e53073a2dee9a83e5a14564feaa52cd85ac1b5ec66f177c9489f632f098e25ac",
+    "proposal_review_summary": "8d474768dda17dce26c55fb208223e019ceea7623a916bf772e0a26bcd4ab7b2",
+    "review_corpus_bundle_v2": "446777f7a236c54c8876d8b5c180a930f591f610f726f701b5e18fc45cf6d82f",
+    "score_lift_backlog": "aa107706957cd366adb5eba04c79a6cbcd7c77ea55c02153d9a7740427837d15",
+    "proposal_fact_digest": "8ad0d7afc03b3ce80b74fba301e00c1acb10936c7f47ccbee89d72917ff6ca36",
+    "run_state": "52a8089e342eac047d79c76c18b8a3c696cd8afa4b4e2562a20ef59c03e83a4a"
+  },
+  "initial_input_bytes": 90268,
+  "total_seconds": 388.2940800830256,
+  "valid_submission": true,
+  "validation_error": null,
+  "calls": [
+    {
+      "turn": 1,
+      "seconds": 60.105580458883196,
+      "input_tokens": 22989,
+      "output_tokens": 66,
+      "prefill_ms": 57877.250917,
+      "generation_ms": 2154.170541,
+      "load_ms": 3.588,
+      "done_reason": "stop",
+      "action": "read_evidence"
+    },
+    {
+      "turn": 2,
+      "seconds": 24.409479500027373,
+      "input_tokens": 29924,
+      "output_tokens": 104,
+      "prefill_ms": 20375.921042,
+      "generation_ms": 4003.3225,
+      "load_ms": 3.701125,
+      "done_reason": "stop",
+      "action": "read_evidence"
+    },
+    {
+      "turn": 3,
+      "seconds": 169.30580570781603,
+      "input_tokens": 40189,
+      "output_tokens": 5373,
+      "prefill_ms": 31353.425084,
+      "generation_ms": 137916.730125,
+      "load_ms": 5.120791,
+      "done_reason": "stop",
+      "action": "submit",
+      "validation_error": "Cannot apply replace to /proposal_revision_summary: missing existing member"
+    },
+    {
+      "turn": 4,
+      "seconds": 134.46369645791128,
+      "input_tokens": 45598,
+      "output_tokens": 6132,
+      "prefill_ms": 270.782916,
+      "generation_ms": 134161.622333,
+      "load_ms": 5.561875,
+      "done_reason": "stop",
+      "action": "submit"
+    }
+  ],
+  "exact_read_calls": 2,
+  "exact_fragment_reads": 14,
+  "exact_reads": [
+    {
+      "refs": [
+        "selected/apple-architect.json#/issues/0",
+        "selected/apple-architect.json#/blocking_issues/0",
+        "selected/observability-rollout.json#/issues/0",
+        "selected/observability-rollout.json#/issues/1",
+        "selected/api-contract.json#/issues/0"
+      ],
+      "seconds": 0.0020884170662611723,
+      "fragments": [
+        {
+          "ref": "selected/apple-architect.json#/issues/0",
+          "source_sha256": "a6f76d2b5a605207560058d24db1bd4febbb24f39cf7d9b16c6fee360b17bcc5",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/0"
+          },
+          "fragment_sha256": "686ef525a47efbb0a6b841e3b204fc797551d7c89e9afb2f3f047f56a56fdf58",
+          "fragment_base64": "eyJpZCI6IlAxMDYtQVBQTEUtUjQtQi0wMDEiLCJzZXZlcml0eSI6ImJsb2NraW5nIiwiY2F0ZWdvcnkiOiJzZXJ2ZXJfYm91bmRhcnlfYW5kX2NoYW5nZWRfcGF0aF9zY29wZSIsImZpbmRpbmciOiJUaGUgZXh0cmFjdGlvbiBwbGFuIGFuZCBjaGFuZ2VkLXBhdGggcG9saWN5IGFyZSBpbnRlcm5hbGx5IGluY29uc2lzdGVudC4gQ3VycmVudCBzb3VyY2UgdXNlcyBjcmF0ZTo6cmVxdWVzdF9pZDo6UmVxdWVzdElkIGF0IGNvbnRyb2wtcGxhbmUvY3JhdGVzL2dyYXBocWwtc2VydmVyL3NyYy9zY2hlbWEucnM6NTMzLCA6NjEzLCBhbmQgOjU1MDMsIGJ1dCB0aGUgYWxsb3dlZCBHcmFwaFFMIHNvdXJjZSBwYXRocyBpbmNsdWRlIG9ubHkgbGliLnJzLCBzZXJ2ZXIucnMgY29ycmVsYXRpb24gaW1wb3J0cywgdGVzdHMsIGFuZCBkZWxldGlvbiBvZiByZXF1ZXN0X2lkLnJzLiBPbmNlIHB1YiBtb2QgcmVxdWVzdF9pZCBpcyByZW1vdmVkLCB0aGVzZSBzY2hlbWEucnMgY29uc3VtZXJzIGxvc2UgdGhlIHR5cGVkIHJlcXVlc3QgZXh0ZW5zaW9uIHVzZWQgZm9yIGRlbmlhbC1hdWRpdCBjb3JyZWxhdGlvbiBhbmQgQ2FsbGVyQ29udGV4dCBjb21tYW5kLWpvdXJuYWwgcHJvcGFnYXRpb24uIiwicmVxdWlyZWRfY2hhbmdlIjoiQWRkIGNvbnRyb2wtcGxhbmUvY3JhdGVzL2dyYXBocWwtc2VydmVyL3NyYy9zY2hlbWEucnMgcmVxdWVzdC1jb3JyZWxhdGlvbiBpbXBvcnQvdHlwZS1wYXRoIGVkaXRzIG9ubHkgdG8gdGhlIGFsbG93ZWQgY2hhbmdlZC1wYXRoIGZhbWlsaWVzIGFuZCBpbXBsZW1lbnRhdGlvbiBzZXF1ZW5jZS4gUmVxdWlyZSB0aG9zZSB0aHJlZSBjb25zdW1lcnMgdG8gdXNlIHRoZSBzaW5nbGUgaHR0cF9jb3JyZWxhdGlvbjo6UmVxdWVzdElkIGlkZW50aXR5IGRpcmVjdGx5LCBwcm9oaWJpdCBhbiBpbmxpbmUgb3IgY29tcGF0aWJpbGl0eSByZXF1ZXN0X2lkIHJlLWV4cG9ydCwgYW5kIGluY2x1ZGUgdGhlbSBpbiB0aGUgZG93bnN0cmVhbSBjb21waWxlL0FQSSBhbmQgY29ycmVsYXRpb24vam91cm5hbCBwYXJpdHkgcHJvb2YuIn0=",
+          "fragment_text": "{\"id\":\"P106-APPLE-R4-B-001\",\"severity\":\"blocking\",\"category\":\"server_boundary_and_changed_path_scope\",\"finding\":\"The extraction plan and changed-path policy are internally inconsistent. Current source uses crate::request_id::RequestId at control-plane/crates/graphql-server/src/schema.rs:533, :613, and :5503, but the allowed GraphQL source paths include only lib.rs, server.rs correlation imports, tests, and deletion of request_id.rs. Once pub mod request_id is removed, these schema.rs consumers lose the typed request extension used for denial-audit correlation and CallerContext command-journal propagation.\",\"required_change\":\"Add control-plane/crates/graphql-server/src/schema.rs request-correlation import/type-path edits only to the allowed changed-path families and implementation sequence. Require those three consumers to use the single http_correlation::RequestId identity directly, prohibit an inline or compatibility request_id re-export, and include them in the downstream compile/API and correlation/journal parity proof.\"}"
+        },
+        {
+          "ref": "selected/apple-architect.json#/blocking_issues/0",
+          "source_sha256": "a6f76d2b5a605207560058d24db1bd4febbb24f39cf7d9b16c6fee360b17bcc5",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/blocking_issues/0"
+          },
+          "fragment_sha256": "858f5205c9ddbdb4e3bd01c94d7b8db9298bed97dc51d49cd296b01efe8b81f6",
+          "fragment_base64": "eyJpZCI6IlAxMDYtQVBQTEUtUjQtQi0wMDEiLCJzdW1tYXJ5IjoiVGhlIGZyb3plbiBjaGFuZ2VkLXBhdGggc2NvcGUgZXhjbHVkZXMgZ3JhcGhxbC1zZXJ2ZXIvc3JjL3NjaGVtYS5ycyBldmVuIHRob3VnaCBkZWxldGluZyB0aGUgb2xkIHJlcXVlc3RfaWQgbW9kdWxlIHJlcXVpcmVzIHVwZGF0aW5nIHRocmVlIHR5cGVkIFJlcXVlc3RJZCBjb25zdW1lcnMgdGhlcmUuIiwicmVxdWlyZWRfY2hhbmdlIjoiUGVybWl0IHJlcXVlc3QtY29ycmVsYXRpb24tb25seSBzY2hlbWEucnMgdHlwZS1wYXRoIGVkaXRzIGFuZCBwcm92ZSBkaXJlY3QgdXNlIG9mIGh0dHBfY29ycmVsYXRpb246OlJlcXVlc3RJZCB3aXRob3V0IGEgY29tcGF0aWJpbGl0eSByZS1leHBvcnQuIn0=",
+          "fragment_text": "{\"id\":\"P106-APPLE-R4-B-001\",\"summary\":\"The frozen changed-path scope excludes graphql-server/src/schema.rs even though deleting the old request_id module requires updating three typed RequestId consumers there.\",\"required_change\":\"Permit request-correlation-only schema.rs type-path edits and prove direct use of http_correlation::RequestId without a compatibility re-export.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/0",
+          "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/0"
+          },
+          "fragment_sha256": "37184b340089fff5bcf5adc666da90bb91a4f6426b6f9fd2b45a75ea7e14bcfe",
+          "fragment_base64": "eyJpZCI6Ik9CUy1QMTA2LVI0LUItMDAxIiwic2V2ZXJpdHkiOiJibG9ja2luZyIsImNsYXNzaWZpY2F0aW9uIjoicHJvcG9zYWxfZGVmZWN0IiwiYXJlYSI6InRlbGVtZXRyeV9hbmRfZXZpZGVuY2UiLCJmaW5kaW5nIjoiVGhlIGRlY2xhcmVkIG1ldHJpY3MgY2Fubm90IGJlIHJlcHJvZHVjZWQgZnJvbSB0aGVpciBzdGF0ZWQgc291cmNlLiBnYXRlX3N1bW1hcnlfYm91bmRzIHBlcm1pdHMgb25seSBjb21tYW5kIGlkZW50aXR5LCBhcmd2LCB0ZXJtaW5hbCBzdGF0dXMsIGJvdW5kZWQgcmVhc29uIGNvZGVzLCB0aW1lc3RhbXBzLCBhbmQgbG9nIGRpZ2VzdHMsIHdoaWxlIHRoZSBhZG9wdGlvbiBhbmQgb3BlcmF0aW9uYWwgbWV0cmljcyByZXF1aXJlIHJlZ2lzdGVyZWQgY2hlY2sgSURzIHBsdXMgcnVsZSwgY2FzZSwgYW5kIG91dGNvbWUgcmVjb3Jkcy4gTm8gYm91bmRlZCBwZXItY2hlY2sgcmVzdWx0IHNjaGVtYSwgZW51bSByZWdpc3RyeSwgdW5pcXVlbmVzcyBydWxlLCBvciBkaWdlc3QgYmluZGluZyBpcyBkZWZpbmVkLiIsImV2aWRlbmNlIjpbImV2aWRlbmNlX2FuZF9yZXZpZXdfY29udHJhY3QuZ2F0ZV9zdW1tYXJ5X2JvdW5kcyIsIm1ldHJpY3MuYWRvcHRpb25fbWV0cmljIiwibWV0cmljcy5vcGVyYXRpb25hbF9tZXRyaWNzIiwidmFsaWRhdGlvbl9hbmRfYWNjZXB0YW5jZS5mb2N1c2VkX2dhdGVfY29udGVudHMiXSwicmVxdWlyZWRfY2hhbmdlIjoiRWl0aGVyIGFkZCBhIGJvdW5kZWQsIHZlcnNpb25lZCBwZXItY2hlY2sgcmVzdWx0IHNlY3Rpb24gd2l0aCBleGFjdCBtZW1iZXJzaGlwLCB1bmlxdWVuZXNzLCB0ZXJtaW5hbC1zdGF0ZSwgZW51bSwgYW5kIGRpZ2VzdC1iaW5kaW5nIHJ1bGVzLCBvciByZWRlZmluZSB0aGUgbWV0cmljcyBzbyB0aGV5IGFyZSBjb21wdXRhYmxlIHNvbGVseSBmcm9tIHRoZSBjb21tYW5kLWxldmVsIHN1bW1hcnkgYWxyZWFkeSBzcGVjaWZpZWQuIn0=",
+          "fragment_text": "{\"id\":\"OBS-P106-R4-B-001\",\"severity\":\"blocking\",\"classification\":\"proposal_defect\",\"area\":\"telemetry_and_evidence\",\"finding\":\"The declared metrics cannot be reproduced from their stated source. gate_summary_bounds permits only command identity, argv, terminal status, bounded reason codes, timestamps, and log digests, while the adoption and operational metrics require registered check IDs plus rule, case, and outcome records. No bounded per-check result schema, enum registry, uniqueness rule, or digest binding is defined.\",\"evidence\":[\"evidence_and_review_contract.gate_summary_bounds\",\"metrics.adoption_metric\",\"metrics.operational_metrics\",\"validation_and_acceptance.focused_gate_contents\"],\"required_change\":\"Either add a bounded, versioned per-check result section with exact membership, uniqueness, terminal-state, enum, and digest-binding rules, or redefine the metrics so they are computable solely from the command-level summary already specified.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/1",
+          "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/1"
+          },
+          "fragment_sha256": "9c5073e1b6a5fba4d11d8bf907ef3f3c2ff0b2e96c47ac4243cdac9308304c89",
+          "fragment_base64": "eyJpZCI6Ik9CUy1QMTA2LVI0LUItMDAyIiwic2V2ZXJpdHkiOiJibG9ja2luZyIsImNsYXNzaWZpY2F0aW9uIjoicHJvcG9zYWxfZGVmZWN0IiwiYXJlYSI6InJvbGxvdXRfZXZpZGVuY2VfYmluZGluZyIsImZpbmRpbmciOiJUaGUgZmFzdCBnYXRlIGlzIG1hbmRhdG9yeSBpbiB0aGUgaW1wbGVtZW50YXRpb24gc2VxdWVuY2UsIGNvbXBsZXRpb24gYm91bmRhcnksIGFjY2VwdGFuY2UgY3JpdGVyaWEsIGFuZCBob2xkIGNvbmRpdGlvbnMsIGJ1dCByb2xsb3V0X2NvbnRyYWN0X3YxLmNvbW1hbmRzLmFsbG93bGlzdCBjb250YWlucyBvbmx5IHRoZSB0d28gZm9jdXNlZC1nYXRlIGFsaWFzZXMgYW5kIGNhbmRpZGF0ZV9pZGVudGl0eS9yZXZpZXdfYmluZGluZyBiaW5kIG9ubHkgdGhlIGZvY3VzZWQgZ2F0ZS1zdW1tYXJ5IGRpZ2VzdC4gVGhlIHByb3Bvc2FsIHRoZXJlZm9yZSBsYWNrcyBhbiBleGFjdCBjYW5kaWRhdGUtYm91bmQgcHJvb2YgcGF0aCBmb3IgYSByZXF1aXJlZCBjb21wbGV0aW9uIGNvbmRpdGlvbi4iLCJldmlkZW5jZSI6WyJpbXBsZW1lbnRhdGlvbl9wbGFuLnNlcXVlbmNlIiwidmFsaWRhdGlvbl9hbmRfYWNjZXB0YW5jZS5jYW5vbmljYWxfY29tbWFuZHMiLCJyb2xsb3V0LmNvbXBsZXRpb25fYm91bmRhcnkiLCJyb2xsb3V0X2NvbnRyYWN0X3YxLmNvbW1hbmRzLmFsbG93bGlzdCIsImV2aWRlbmNlX2FuZF9yZXZpZXdfY29udHJhY3QuY2FuZGlkYXRlX2lkZW50aXR5IiwiZXZpZGVuY2VfYW5kX3Jldmlld19jb250cmFjdC5yZXZpZXdfYmluZGluZyJdLCJyZXF1aXJlZF9jaGFuZ2UiOiJJbmNsdWRlIHRoZSBmYXN0LWdhdGUgcmVzdWx0IGluIHRoZSByZXZpZXdlZCB0cnVzdGVkIGNvbW1hbmQgc2V0IGFuZCBjYW5kaWRhdGUvcmV2aWV3ZXIgZXZpZGVuY2UgYmluZGluZywgb3IgcmVtb3ZlIGl0IGNvbnNpc3RlbnRseSBmcm9tIGNvbXBsZXRpb24gYW5kIGhvbGQgc2VtYW50aWNzLiBEZWZpbmUgYWxpYXMgZGVkdXBsaWNhdGlvbiBzbyBwcm9wb3NhbC0xMDYgYW5kIHAxMDYgZG8gbm90IGNvdW50IGFzIHR3byBkaXN0aW5jdCBjb250cmFjdCBjaGVja3MuIn0=",
+          "fragment_text": "{\"id\":\"OBS-P106-R4-B-002\",\"severity\":\"blocking\",\"classification\":\"proposal_defect\",\"area\":\"rollout_evidence_binding\",\"finding\":\"The fast gate is mandatory in the implementation sequence, completion boundary, acceptance criteria, and hold conditions, but rollout_contract_v1.commands.allowlist contains only the two focused-gate aliases and candidate_identity/review_binding bind only the focused gate-summary digest. The proposal therefore lacks an exact candidate-bound proof path for a required completion condition.\",\"evidence\":[\"implementation_plan.sequence\",\"validation_and_acceptance.canonical_commands\",\"rollout.completion_boundary\",\"rollout_contract_v1.commands.allowlist\",\"evidence_and_review_contract.candidate_identity\",\"evidence_and_review_contract.review_binding\"],\"required_change\":\"Include the fast-gate result in the reviewed trusted command set and candidate/reviewer evidence binding, or remove it consistently from completion and hold semantics. Define alias deduplication so proposal-106 and p106 do not count as two distinct contract checks.\"}"
+        },
+        {
+          "ref": "selected/api-contract.json#/issues/0",
+          "source_sha256": "e24f0673ab4cc28e47f0f1c246c87a8b1e6e9ac16b363167d58ffc051cf3a8a2",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/0"
+          },
+          "fragment_sha256": "bac188e461752d4b2cd930d280004f4bc4f817b27baba71d6dadb143f18cdcf0",
+          "fragment_base64": "eyJpZCI6IlAxMDYtQVBJLVI0LUItMDAxIiwic2V2ZXJpdHkiOiJibG9ja2luZyIsImNsYXNzaWZpY2F0aW9uIjoicHJvcG9zYWxfY29udHJhY3RfZGVmZWN0IiwiY2F0ZWdvcnkiOiJhcnRpZmFjdF9pZGVudGl0eV9hbmRfcmV2aWV3X3ZlcnNpb25pbmciLCJldmlkZW5jZSI6WyJUaGUgZnJlZXplIGNyaXRlcmlhIHJlcXVpcmUgYSBmcmVzaCBwcm9wb3NhbCByZXZpZXcgYmVmb3JlIGFuIGltcGxlbWVudGF0aW9uIGNhbmRpZGF0ZSBhbmQgZm9jdXNlZCBnYXRlIHN1bW1hcnkgZXhpc3QuIiwiZXZpZGVuY2VfYW5kX3Jldmlld19jb250cmFjdC5yZXZpZXdfYmluZGluZyBuZXZlcnRoZWxlc3Mgc2F5cyB0aGUgcmV2aWV3IGNvcnB1cyBtdXN0IGJpbmQgZXZlcnkgcmV2aWV3IHRvIGEgY2FuZGlkYXRlIGNvbW1pdCBhbmQgZm9jdXNlZCBnYXRlLXN1bW1hcnkgZGlnZXN0LiIsIlRoZSBhY3RpdmUgcHJvcG9zYWxfcmV2aWV3X3YxIG91dHB1dCBjb250cmFjdCBoYXMgbm8gZGVkaWNhdGVkIHByb3Bvc2FsIGlkZW50aXR5LCBjYW5kaWRhdGUgY29tbWl0LCBnYXRlLXN1bW1hcnkgZGlnZXN0LCByZXZpZXctcGFzcyBpZGVudGl0eSwgb3IgYXJ0aWZhY3QtZGlnZXN0IGZpZWxkczsgdGhlIHByb3Bvc2FsIGRvZXMgbm90IG5hbWUgYW4gZW5naW5lLW93bmVkIGVudmVsb3BlL3NjaGVtYSB0aGF0IHN1cHBsaWVzIHRoZW0uIiwiY2FuZGlkYXRlX2lkZW50aXR5IHJlcXVpcmVzIFNIQS0yNTYgb2YgY2Fub25pY2FsIHByb3Bvc2FsIEpTT04gYW5kIGEgZ2F0ZS1zdW1tYXJ5IGRpZ2VzdCBidXQgZG9lcyBub3QgZGVmaW5lIHdoZXRoZXIgaGFzaGluZyBjb3ZlcnMgZXhhY3QgaW1tdXRhYmxlIGJ5dGVzIG9yIGEgbmFtZWQgY2Fub25pY2FsIEpTT04gZW5jb2RpbmcuIl0sImltcGFjdCI6IkEgcHJlLWltcGxlbWVudGF0aW9uIHByb3Bvc2FsIHJldmlldyBjYW5ub3Qgc2F0aXNmeSB0aGUgc3RhdGVkIGJpbmRpbmcsIGFuZCBpbmRlcGVuZGVudCBwcm9kdWNlcnMgY2Fubm90IGRldGVybWluaXN0aWNhbGx5IHJlcHJvZHVjZSB0aGUgYXV0aG9yaXRhdGl2ZSBkaWdlc3RzLiBFeGFjdCByZXZpZXdlci1zZXQgYWdncmVnYXRpb24gYW5kIHN0YWxlLWV2aWRlbmNlIHJlamVjdGlvbiB0aGVyZWZvcmUgbGFjayBhbiBpbXBsZW1lbnRhYmxlLCB2ZXJzaW9uZWQgY29udHJhY3QuIiwicmVxdWlyZWRfY2hhbmdlIjoiRGVmaW5lIHNlcGFyYXRlIHBoYXNlLXNwZWNpZmljIGJpbmRpbmdzIGZvciBwcm9wb3NhbCByZXZpZXdzIGFuZCBpbXBsZW1lbnRhdGlvbiByZXZpZXdzLiBOYW1lIHRoZSBleGlzdGluZyB2ZXJzaW9uZWQgcGF5bG9hZCBhbmQgZW5naW5lLW93bmVkIG1ldGFkYXRhIGVudmVsb3BlLCBtYXAgZXZlcnkgcmVxdWlyZWQgaWRlbnRpdHkgZmllbGQgdG8gaXRzIG93bmVyLCBhbmQgcGVybWl0IGNhbmRpZGF0ZV9jb21taXQgYW5kIGZvY3VzZWRfZ2F0ZV9zdW1tYXJ5X2RpZ2VzdCB0byBiZSBhYnNlbnQgZm9yIHByb3Bvc2FsIHJldmlldyB3aGlsZSByZXF1aXJpbmcgdGhlbSBmb3IgaW1wbGVtZW50YXRpb24gcmV2aWV3LiBEZWZpbmUgZWFjaCBkaWdlc3Qgb3ZlciBlaXRoZXIgdGhlIGV4YWN0IGltbXV0YWJsZSBhcnRpZmFjdCBieXRlcyBvciBhIG5hbWVkIGNhbm9uaWNhbGl6YXRpb24gYWxnb3JpdGhtLCBpbmNsdWRpbmcgdGhlIGxvd2VyY2FzZSBzaGEyNTY6PDY0LWhleD4gcmVwcmVzZW50YXRpb24uIFRoaXMgY2FuIGJlIGEgZG9jdW1lbnRhdGlvbi1vbmx5IGNsYXJpZmljYXRpb24gYW5kIGRvZXMgbm90IHJlcXVpcmUgYSBuZXcgYWN0aXZhdGlvbiBvciBhdHRlc3RhdGlvbiBzdWJzeXN0ZW0uIn0=",
+          "fragment_text": "{\"id\":\"P106-API-R4-B-001\",\"severity\":\"blocking\",\"classification\":\"proposal_contract_defect\",\"category\":\"artifact_identity_and_review_versioning\",\"evidence\":[\"The freeze criteria require a fresh proposal review before an implementation candidate and focused gate summary exist.\",\"evidence_and_review_contract.review_binding nevertheless says the review corpus must bind every review to a candidate commit and focused gate-summary digest.\",\"The active proposal_review_v1 output contract has no dedicated proposal identity, candidate commit, gate-summary digest, review-pass identity, or artifact-digest fields; the proposal does not name an engine-owned envelope/schema that supplies them.\",\"candidate_identity requires SHA-256 of canonical proposal JSON and a gate-summary digest but does not define whether hashing covers exact immutable bytes or a named canonical JSON encoding.\"],\"impact\":\"A pre-implementation proposal review cannot satisfy the stated binding, and independent producers cannot deterministically reproduce the authoritative digests. Exact reviewer-set aggregation and stale-evidence rejection therefore lack an implementable, versioned contract.\",\"required_change\":\"Define separate phase-specific bindings for proposal reviews and implementation reviews. Name the existing versioned payload and engine-owned metadata envelope, map every required identity field to its owner, and permit candidate_commit and focused_gate_summary_digest to be absent for proposal review while requiring them for implementation review. Define each digest over either the exact immutable artifact bytes or a named canonicalization algorithm, including the lowercase sha256:<64-hex> representation. This can be a documentation-only clarification and does not require a new activation or attestation subsystem.\"}"
+        }
+      ]
+    },
+    {
+      "refs": [
+        "selected/observability-rollout.json#/issues/2",
+        "selected/reliability.json#/issues",
+        "selected/api-contract.json#/issues/1",
+        "selected/observability-rollout.json#/issues/3",
+        "selected/observability-rollout.json#/issues/4",
+        "selected/observability-rollout.json#/issues/5",
+        "selected/reliability.json#/issues",
+        "selected/api-contract.json#/issues/2",
+        "selected/apple-architect.json#/issues/1"
+      ],
+      "seconds": 0.0036270420532673597,
+      "fragments": [
+        {
+          "ref": "selected/observability-rollout.json#/issues/2",
+          "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/2"
+          },
+          "fragment_sha256": "00bf797637f934560196f32870a31561e6620d351c3a3b51d6cbb2a7c3cc3583",
+          "fragment_base64": "eyJpZCI6Ik9CUy1QMTA2LVI0LU4tMDAxIiwic2V2ZXJpdHkiOiJub25fYmxvY2tpbmciLCJjbGFzc2lmaWNhdGlvbiI6InByb3Bvc2FsX2RlZmVjdCIsImFyZWEiOiJvcGVyYXRvcl9zdGF0ZV9tYXBwaW5nIiwiZmluZGluZyI6IlRoZSBjb21tYW5kIGV2aWRlbmNlIG1vZGVsIHBlcm1pdHMgY2FuY2VsbGVkLCBidXQgcm9sbG91dF9jb250cmFjdF92MS5kZWNpc2lvbl92b2NhYnVsYXJ5IGNvbnRhaW5zIG9ubHkgcGFzcywgZmFpbCwgYW5kIHRpbWVvdXQuIEFsdGhvdWdoIGNhbmNlbGxhdGlvbiBpcyBkZWNsYXJlZCBub25wYXNzaW5nLCBpdHMgZGV0ZXJtaW5pc3RpYyByb2xsb3V0IGRlY2lzaW9uLCByZWFzb24gY29kZSwgYW5kIG9wZXJhdG9yIG5leHQgc3RlcCBhcmUgdW5zcGVjaWZpZWQuIiwiZXZpZGVuY2UiOlsiaW1wbGVtZW50YXRpb25fcGxhbi5mYWlsdXJlX21vZGVsIiwiZXZpZGVuY2VfYW5kX3Jldmlld19jb250cmFjdC5nYXRlX3N1bW1hcnlfYm91bmRzIiwicm9sbG91dF9jb250cmFjdF92MS5kZWNpc2lvbl92b2NhYnVsYXJ5Il0sInJlcXVpcmVkX2NoYW5nZSI6IlNwZWNpZnkgdGhhdCBjYW5jZWxsZWQgZGV0ZXJtaW5pc3RpY2FsbHkgbWFwcyB0byBmYWlsIHdpdGggYSBib3VuZGVkIGNhbmNlbGxhdGlvbiByZWFzb24gY29kZSBhbmQgaG9sZCwgb3IgYWRkIGNhbmNlbGxlZCB0byB0aGUgdm9jYWJ1bGFyeSBpZiB0aGUgZXhpc3Rpbmcgcm9sbG91dCBjb250cmFjdCBzdXBwb3J0cyBpdC4ifQ==",
+          "fragment_text": "{\"id\":\"OBS-P106-R4-N-001\",\"severity\":\"non_blocking\",\"classification\":\"proposal_defect\",\"area\":\"operator_state_mapping\",\"finding\":\"The command evidence model permits cancelled, but rollout_contract_v1.decision_vocabulary contains only pass, fail, and timeout. Although cancellation is declared nonpassing, its deterministic rollout decision, reason code, and operator next step are unspecified.\",\"evidence\":[\"implementation_plan.failure_model\",\"evidence_and_review_contract.gate_summary_bounds\",\"rollout_contract_v1.decision_vocabulary\"],\"required_change\":\"Specify that cancelled deterministically maps to fail with a bounded cancellation reason code and hold, or add cancelled to the vocabulary if the existing rollout contract supports it.\"}"
+        },
+        {
+          "ref": "selected/reliability.json#/issues",
+          "source_sha256": "654a9a70388d1f29ec8204ff77801496a613b4561d7117b3c92df8b4cd50c1ad",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues"
+          },
+          "fragment_sha256": "29c41dc1bf05dc47cf360edf5d7611ed430d7832292ae4bfee73f7a5fdbff218",
+          "fragment_base64": "IlJFTC1QMTA2LVI0LU5CLTAwMTogVGhlIGZhaWx1cmUgbW9kZWwgbmFtZXMgaW50ZXJydXB0ZWQgY29tbWFuZHMsIHdoaWxlIGdhdGVfc3VtbWFyeV9ib3VuZHMgcGVybWl0cyBvbmx5IHBhc3MsIGZhaWwsIHRpbWVvdXQsIGFuZCBjYW5jZWxsZWQgc3RhdHVzZXMuIERlZmluZSB0aGUgZGV0ZXJtaW5pc3RpYyBtYXBwaW5nIG9mIHByb2Nlc3MgaW50ZXJydXB0aW9uIG9yIHNpZ25hbCB0ZXJtaW5hdGlvbiB0byBjYW5jZWxsZWQgb3IgZmFpbCwgaW5jbHVkaW5nIGl0cyBib3VuZGVkIHJlYXNvbiBjb2RlLCBzbyByZWNvdmVyeSBjYW5ub3QgcHJvZHVjZSBhbiB1bnJlcHJlc2VudGFibGUgdGVybWluYWwgcmVzdWx0LiBSRUwtUDEwNi1SNC1OQi0wMDI6IFRoZSByb2xsYmFjayBvYmplY3RpdmUgc2F5cyB0byBiZWdpbiBhIHJldmlld2VkIHJldmVydCB3aXRoaW4gb25lIHdvcmtpbmcgaG91ciBidXQgZG9lcyBub3QgbmFtZSB0aGUgcmVzcG9uc2libGUgb3BlcmF0b3Igb3IgdGhlIGVzY2FsYXRpb24gcGF0aCB3aGVuIHJldmlldyBjYW5ub3QgYmUgb2J0YWluZWQgd2l0aGluIHRoYXQgb2JqZWN0aXZlLiBUaGlzIGRvZXMgbm90IG1ha2UgdGhlIGFyY2hpdGVjdHVyYWwgY3V0b3ZlciB1bnNhZmUsIGJlY2F1c2UgUDEwNiBhbmQgUDA3MCByZW1haW4gaGVsZCwgYnV0IGl0IHdlYWtlbnMgdGhlIG9wZXJhdGlvbmFsIG9iamVjdGl2ZS4gUkVMLVAxMDYtUjQtTkItMDAzOiBDYW5kaWRhdGUgZXZpZGVuY2UgY29ycmVjdGx5IHRyZWF0cyBjYW5jZWxsYXRpb24gYW5kIHRpbWVvdXQgYXMgbm9ucGFzc2luZywgYnV0IGltcGxlbWVudGF0aW9uIGV2aWRlbmNlIHNob3VsZCBpZGVudGlmeSB0aGUgZXhpc3RpbmcgZ2F0ZS1sZXZlbCB0aW1lb3V0IGFuZCBkZXNjZW5kYW50LXByb2Nlc3Mgc2V0dGxlbWVudCBwb2xpY3kgcmVsaWVkIHVwb24gYnkgcHJvcG9zYWwtMTA2OyBQMTA2IHNob3VsZCBub3QgY3JlYXRlIGEgc2Vjb25kIHN1cGVydmlzb3IuIg==",
+          "fragment_text": "\"REL-P106-R4-NB-001: The failure model names interrupted commands, while gate_summary_bounds permits only pass, fail, timeout, and cancelled statuses. Define the deterministic mapping of process interruption or signal termination to cancelled or fail, including its bounded reason code, so recovery cannot produce an unrepresentable terminal result. REL-P106-R4-NB-002: The rollback objective says to begin a reviewed revert within one working hour but does not name the responsible operator or the escalation path when review cannot be obtained within that objective. This does not make the architectural cutover unsafe, because P106 and P070 remain held, but it weakens the operational objective. REL-P106-R4-NB-003: Candidate evidence correctly treats cancellation and timeout as nonpassing, but implementation evidence should identify the existing gate-level timeout and descendant-process settlement policy relied upon by proposal-106; P106 should not create a second supervisor.\""
+        },
+        {
+          "ref": "selected/api-contract.json#/issues/1",
+          "source_sha256": "e24f0673ab4cc28e47f0f1c246c87a8b1e6e9ac16b363167d58ffc051cf3a8a2",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/1"
+          },
+          "fragment_sha256": "da2aabb946daf02e0cc37d290c607bb5b669bbb51f48b1e07b34daacd784d88c",
+          "fragment_base64": "eyJpZCI6IlAxMDYtQVBJLVI0LU5CLTAwMSIsInNldmVyaXR5IjoiYWR2aXNvcnkiLCJjbGFzc2lmaWNhdGlvbiI6InByb3Bvc2FsX2NvbnRyYWN0X2RlZmVjdCIsImNhdGVnb3J5Ijoic3RhdHVzX3ZvY2FidWxhcnlfbWFwcGluZyIsImV2aWRlbmNlIjpbIlRoZSBmb2N1c2VkIGdhdGUgc3VtbWFyeSBhZG1pdHMgcGFzcywgZmFpbCwgdGltZW91dCwgYW5kIGNhbmNlbGxlZCBzdGF0dXNlcy4iLCJyb2xsb3V0X2NvbnRyYWN0X3YxLmRlY2lzaW9uX3ZvY2FidWxhcnkgYWRtaXRzIG9ubHkgcGFzcywgZmFpbCwgYW5kIHRpbWVvdXQuIiwiVGhlIGZhaWx1cmUgbW9kZWwgc2F5cyBjYW5jZWxsYXRpb24gaXMgbm9ucGFzc2luZyBidXQgZG9lcyBub3QgZGVmaW5lIGl0cyByZWFkYmFjayBtYXBwaW5nLiJdLCJpbXBhY3QiOiJBIGNhbmNlbGxlZCBjb21tYW5kIGNvdWxkIGJlIHJlbmRlcmVkIGluY29uc2lzdGVudGx5IGFjcm9zcyBydW4tcmVwb3J0LCBNQ1AsIHJlbGVhc2UtcmVjZWlwdCwgYW5kIEdyYXBoUUwgbGFuZXMgZGVzcGl0ZSB0aGUgdW5jaGFuZ2VkLXJlYWRiYWNrIHJlcXVpcmVtZW50LiIsInJlcXVpcmVkX2NoYW5nZSI6IlNwZWNpZnkgdGhhdCBhIGNhbmNlbGxlZCBjaGVjayBkZXRlcm1pbmlzdGljYWxseSBtYXBzIHRvIHRoZSBleGlzdGluZyB0b3AtbGV2ZWwgZmFpbCBkZWNpc2lvbiB3aXRoIGEgYm91bmRlZCBjYW5jZWxsYXRpb24gcmVhc29uIGNvZGUsIG9yIG5hbWUgYW4gYWxyZWFkeS12ZXJzaW9uZWQgbWFwcGluZyB0aGF0IGRvZXMgc28uIERvIG5vdCBhZGQgY2FuY2VsbGVkIHRvIG5vcnRoYm91bmQgdm9jYWJ1bGFyeSB1bmxlc3MgdGhlIG93bmluZyBjb21wYXRpYmlsaXR5IHByb3Bvc2FsIGNoYW5nZXMgYW5kIHRlc3RzIGFsbCBmb3VyIGxhbmVzIGFuZCB0aGUgU3dpZnQgZGVjb2Rlci4ifQ==",
+          "fragment_text": "{\"id\":\"P106-API-R4-NB-001\",\"severity\":\"advisory\",\"classification\":\"proposal_contract_defect\",\"category\":\"status_vocabulary_mapping\",\"evidence\":[\"The focused gate summary admits pass, fail, timeout, and cancelled statuses.\",\"rollout_contract_v1.decision_vocabulary admits only pass, fail, and timeout.\",\"The failure model says cancellation is nonpassing but does not define its readback mapping.\"],\"impact\":\"A cancelled command could be rendered inconsistently across run-report, MCP, release-receipt, and GraphQL lanes despite the unchanged-readback requirement.\",\"required_change\":\"Specify that a cancelled check deterministically maps to the existing top-level fail decision with a bounded cancellation reason code, or name an already-versioned mapping that does so. Do not add cancelled to northbound vocabulary unless the owning compatibility proposal changes and tests all four lanes and the Swift decoder.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/3",
+          "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/3"
+          },
+          "fragment_sha256": "171d5909561528b9b8846b2e880994a71c55c5d1cd629127839f198f7b87dfa4",
+          "fragment_base64": "eyJpZCI6Ik9CUy1QMTA2LVI0LU4tMDAyIiwic2V2ZXJpdHkiOiJub25fYmxvY2tpbmciLCJjbGFzc2lmaWNhdGlvbiI6InByb3Bvc2FsX2RlZmVjdCIsImFyZWEiOiJwcmVfZW5xdWV1ZV9zdXBwb3J0YWJpbGl0eSIsImZpbmRpbmciOiJUaGUgcHJvcG9zYWwgcmVxdWlyZXMgYW4gZXhhY3Qgbm8td2FpdmVyIHByZS1lbnF1ZXVlIHJlc3VsdCBidXQgc2F5cyB0aGUgcHJlZmxpZ2h0IG1heSBjcmVhdGUgYW4gb3JkaW5hcnkgZGVjaXNpb24gcm93IGFuZCBkb2VzIG5vdCByZXF1aXJlIGl0cyBhY3Rpb24gaWRlbnRpdHkgdG8gYmUgcmVjb3JkZWQgaW4gdGhlIGZyZWV6ZSBldmlkZW5jZS4gVGhpcyB3ZWFrZW5zIG9wZXJhdG9yIHRyYWNlYWJpbGl0eSBiZXR3ZWVuIHRoZSByZXZpZXdlZCBwcm9wb3NhbCBhbmQgdGhlIHNjaGVkdWxpbmcgZGVjaXNpb24uIiwiZXZpZGVuY2UiOlsidXhfdWlfbm90ZXMuc3dpZnRfb3BlcmF0b3Jfc2hlbGxfYm91bmRhcnkiLCJyb2xsb3V0LnByZV9lbnF1ZXVlX25vX3dhaXZlcl9ydWxlIiwidmFsaWRhdGlvbl9hbmRfYWNjZXB0YW5jZS5mcmVlemVfY3JpdGVyaWEiLCJyb2xsb3V0X2NvbnRyYWN0X3YxLnJlYWRiYWNrX2ZpZWxkcyJdLCJyZXF1aXJlZF9jaGFuZ2UiOiJSZXF1aXJlIHRoZSBleGlzdGluZy1zY2hlbWEgcHJlZmxpZ2h0IGRlY2lzaW9uIGFuZCBhY3Rpb24gSUQgdG8gYmUgZHVyYWJseSByZWNvcmRlZCBpbiB0aGUgUDEwNiBmcmVlemUgZXZpZGVuY2UgYW5kIHJlYWRhYmxlIHRocm91Z2ggdGhlIGV4aXN0aW5nIGZvdXIgbGFuZXMgYmVmb3JlIGVucXVldWU7IG5vIG5ldyBzY2hlbWEgb3Igc2VydmljZSBpcyBuZWVkZWQuIn0=",
+          "fragment_text": "{\"id\":\"OBS-P106-R4-N-002\",\"severity\":\"non_blocking\",\"classification\":\"proposal_defect\",\"area\":\"pre_enqueue_supportability\",\"finding\":\"The proposal requires an exact no-waiver pre-enqueue result but says the preflight may create an ordinary decision row and does not require its action identity to be recorded in the freeze evidence. This weakens operator traceability between the reviewed proposal and the scheduling decision.\",\"evidence\":[\"ux_ui_notes.swift_operator_shell_boundary\",\"rollout.pre_enqueue_no_waiver_rule\",\"validation_and_acceptance.freeze_criteria\",\"rollout_contract_v1.readback_fields\"],\"required_change\":\"Require the existing-schema preflight decision and action ID to be durably recorded in the P106 freeze evidence and readable through the existing four lanes before enqueue; no new schema or service is needed.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/4",
+          "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/4"
+          },
+          "fragment_sha256": "f987bf738e3c27f63b2808471b2c97541155a772ab67104d13428f41cf72e6b0",
+          "fragment_base64": "eyJpZCI6Ik9CUy1QMTA2LVI0LU4tMDAzIiwic2V2ZXJpdHkiOiJub25fYmxvY2tpbmciLCJjbGFzc2lmaWNhdGlvbiI6InByb3Bvc2FsX2RlZmVjdCIsImFyZWEiOiJyb2xsYmFja19zdXBwb3J0YWJpbGl0eSIsImZpbmRpbmciOiJUaGUgcm9sbGJhY2sgc3RlcHMgYW5kIG9uZS13b3JraW5nLWhvdXIgb2JqZWN0aXZlIGFyZSB1c2VmdWwsIGJ1dCB0aGUgcHJvcG9zYWwgZG9lcyBub3QgaWRlbnRpZnkgd2hvIGNvbmZpcm1zIHRoZSByZWxlYXNlLWJsb2NraW5nIHJlZ3Jlc3Npb24sIHdobyBtYXJrcyBQMTA2IG5vbnBhc3NpbmcgYW5kIFAwNzAgaGVsZCwgb3Igd2hlcmUgYmVoYXZpb3ItcmVzdG9yZWQgdmVyc3VzIGFyY2hpdGVjdHVyZS1ub25jb25mb3JtaW5nIHN0YXR1cyBpcyBzdXJmYWNlZCB0byBvcGVyYXRvcnMuIiwiZXZpZGVuY2UiOlsicm9sbG91dC5yb2xsYmFjayIsInJvbGxvdXRfY29udHJhY3RfdjEucm9sbGJhY2tfZGlzcG9zaXRpb24iXSwicmVxdWlyZWRfY2hhbmdlIjoiTmFtZSB0aGUgZXhpc3Rpbmcgb3BlcmF0aW9uYWwgb3duZXIgb3Igcm9sZSwgZXNjYWxhdGlvbiBib3VuZGFyeSwgYXV0aG9yaXRhdGl2ZSBjb25maXJtYXRpb24gc2lnbmFsLCBhbmQgZXhpc3RpbmcgcmVhZGJhY2sgbG9jYXRpb24gdXNlZCBmb3Igcm9sbGJhY2sgYW5kIHJlc3RvcmF0aW9uIHN0YXR1cy4ifQ==",
+          "fragment_text": "{\"id\":\"OBS-P106-R4-N-003\",\"severity\":\"non_blocking\",\"classification\":\"proposal_defect\",\"area\":\"rollback_supportability\",\"finding\":\"The rollback steps and one-working-hour objective are useful, but the proposal does not identify who confirms the release-blocking regression, who marks P106 nonpassing and P070 held, or where behavior-restored versus architecture-nonconforming status is surfaced to operators.\",\"evidence\":[\"rollout.rollback\",\"rollout_contract_v1.rollback_disposition\"],\"required_change\":\"Name the existing operational owner or role, escalation boundary, authoritative confirmation signal, and existing readback location used for rollback and restoration status.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/5",
+          "source_sha256": "da8189b7c65ed4ad5d143bf6ea399c6ba7911b4cbc5e7c867103a1402cf93f3a",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/5"
+          },
+          "fragment_sha256": "c833a0a993127c925b368d93197826c4756b0e1bd180089816bad38832424106",
+          "fragment_base64": "eyJpZCI6Ik9CUy1QMTA2LVI0LU4tMDA0Iiwic2V2ZXJpdHkiOiJub25fYmxvY2tpbmciLCJjbGFzc2lmaWNhdGlvbiI6InByb3Bvc2FsX2RlZmVjdCIsImFyZWEiOiJob2xkX3NlbWFudGljcyIsImZpbmRpbmciOiJUaGUgbm8td2FpdmVyIHJ1bGUgc2F5cyBhbnkgbm90X2FwcGxpY2FibGUgcmVzdWx0IGlzIGEgaG9sZCwgd2hpbGUgdGhlIHNhbWUgcm9sbG91dCBjb250cmFjdCBjb3JyZWN0bHkgbWFya3MgbWlncmF0aW9ucy5ub3RfYXBwbGljYWJsZT10cnVlLiBUaGUgaW50ZW5kZWQgZmllbGQgc2NvcGUgaXMgaW5mZXJhYmxlIGJ1dCBub3QgZXhwbGljaXQsIHdoaWNoIGNhbiBjb25mdXNlIG9wZXJhdG9ycyBvciB2YWxpZGF0b3JzLiIsImV2aWRlbmNlIjpbInJvbGxvdXQucHJlX2VucXVldWVfbm9fd2FpdmVyX3J1bGUiLCJyb2xsb3V0X2NvbnRyYWN0X3YxLmFwcGxpY2FiaWxpdHkiLCJyb2xsb3V0X2NvbnRyYWN0X3YxLm1pZ3JhdGlvbnMiXSwicmVxdWlyZWRfY2hhbmdlIjoiU3RhdGUgdGhhdCB0aGUgZm9yYmlkZGVuIG5vdF9hcHBsaWNhYmxlIHZhbHVlIGFwcGxpZXMgdG8gcm9sbG91dCBhcHBsaWNhYmlsaXR5IG9yIHRoZSBwcmUtZW5xdWV1ZSBkZWNpc2lvbiwgbm90IHRvIHRoZSBpbmRlcGVuZGVudGx5IGp1c3RpZmllZCBtaWdyYXRpb24gYXBwbGljYWJpbGl0eSBmaWVsZC4ifQ==",
+          "fragment_text": "{\"id\":\"OBS-P106-R4-N-004\",\"severity\":\"non_blocking\",\"classification\":\"proposal_defect\",\"area\":\"hold_semantics\",\"finding\":\"The no-waiver rule says any not_applicable result is a hold, while the same rollout contract correctly marks migrations.not_applicable=true. The intended field scope is inferable but not explicit, which can confuse operators or validators.\",\"evidence\":[\"rollout.pre_enqueue_no_waiver_rule\",\"rollout_contract_v1.applicability\",\"rollout_contract_v1.migrations\"],\"required_change\":\"State that the forbidden not_applicable value applies to rollout applicability or the pre-enqueue decision, not to the independently justified migration applicability field.\"}"
+        },
+        {
+          "ref": "selected/reliability.json#/issues",
+          "source_sha256": "654a9a70388d1f29ec8204ff77801496a613b4561d7117b3c92df8b4cd50c1ad",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues"
+          },
+          "fragment_sha256": "29c41dc1bf05dc47cf360edf5d7611ed430d7832292ae4bfee73f7a5fdbff218",
+          "fragment_base64": "IlJFTC1QMTA2LVI0LU5CLTAwMTogVGhlIGZhaWx1cmUgbW9kZWwgbmFtZXMgaW50ZXJydXB0ZWQgY29tbWFuZHMsIHdoaWxlIGdhdGVfc3VtbWFyeV9ib3VuZHMgcGVybWl0cyBvbmx5IHBhc3MsIGZhaWwsIHRpbWVvdXQsIGFuZCBjYW5jZWxsZWQgc3RhdHVzZXMuIERlZmluZSB0aGUgZGV0ZXJtaW5pc3RpYyBtYXBwaW5nIG9mIHByb2Nlc3MgaW50ZXJydXB0aW9uIG9yIHNpZ25hbCB0ZXJtaW5hdGlvbiB0byBjYW5jZWxsZWQgb3IgZmFpbCwgaW5jbHVkaW5nIGl0cyBib3VuZGVkIHJlYXNvbiBjb2RlLCBzbyByZWNvdmVyeSBjYW5ub3QgcHJvZHVjZSBhbiB1bnJlcHJlc2VudGFibGUgdGVybWluYWwgcmVzdWx0LiBSRUwtUDEwNi1SNC1OQi0wMDI6IFRoZSByb2xsYmFjayBvYmplY3RpdmUgc2F5cyB0byBiZWdpbiBhIHJldmlld2VkIHJldmVydCB3aXRoaW4gb25lIHdvcmtpbmcgaG91ciBidXQgZG9lcyBub3QgbmFtZSB0aGUgcmVzcG9uc2libGUgb3BlcmF0b3Igb3IgdGhlIGVzY2FsYXRpb24gcGF0aCB3aGVuIHJldmlldyBjYW5ub3QgYmUgb2J0YWluZWQgd2l0aGluIHRoYXQgb2JqZWN0aXZlLiBUaGlzIGRvZXMgbm90IG1ha2UgdGhlIGFyY2hpdGVjdHVyYWwgY3V0b3ZlciB1bnNhZmUsIGJlY2F1c2UgUDEwNiBhbmQgUDA3MCByZW1haW4gaGVsZCwgYnV0IGl0IHdlYWtlbnMgdGhlIG9wZXJhdGlvbmFsIG9iamVjdGl2ZS4gUkVMLVAxMDYtUjQtTkItMDAzOiBDYW5kaWRhdGUgZXZpZGVuY2UgY29ycmVjdGx5IHRyZWF0cyBjYW5jZWxsYXRpb24gYW5kIHRpbWVvdXQgYXMgbm9ucGFzc2luZywgYnV0IGltcGxlbWVudGF0aW9uIGV2aWRlbmNlIHNob3VsZCBpZGVudGlmeSB0aGUgZXhpc3RpbmcgZ2F0ZS1sZXZlbCB0aW1lb3V0IGFuZCBkZXNjZW5kYW50LXByb2Nlc3Mgc2V0dGxlbWVudCBwb2xpY3kgcmVsaWVkIHVwb24gYnkgcHJvcG9zYWwtMTA2OyBQMTA2IHNob3VsZCBub3QgY3JlYXRlIGEgc2Vjb25kIHN1cGVydmlzb3IuIg==",
+          "fragment_text": "\"REL-P106-R4-NB-001: The failure model names interrupted commands, while gate_summary_bounds permits only pass, fail, timeout, and cancelled statuses. Define the deterministic mapping of process interruption or signal termination to cancelled or fail, including its bounded reason code, so recovery cannot produce an unrepresentable terminal result. REL-P106-R4-NB-002: The rollback objective says to begin a reviewed revert within one working hour but does not name the responsible operator or the escalation path when review cannot be obtained within that objective. This does not make the architectural cutover unsafe, because P106 and P070 remain held, but it weakens the operational objective. REL-P106-R4-NB-003: Candidate evidence correctly treats cancellation and timeout as nonpassing, but implementation evidence should identify the existing gate-level timeout and descendant-process settlement policy relied upon by proposal-106; P106 should not create a second supervisor.\""
+        },
+        {
+          "ref": "selected/api-contract.json#/issues/2",
+          "source_sha256": "e24f0673ab4cc28e47f0f1c246c87a8b1e6e9ac16b363167d58ffc051cf3a8a2",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/2"
+          },
+          "fragment_sha256": "f744910c90a72d2d606d7de49ee648d635763196f209ba257851adde7da4212a",
+          "fragment_base64": "eyJpZCI6IlAxMDYtQVBJLVI0LU5CLTAwMiIsInNldmVyaXR5IjoiYWR2aXNvcnkiLCJjbGFzc2lmaWNhdGlvbiI6InByb3Bvc2FsX2NvbnRyYWN0X2RlZmVjdCIsImNhdGVnb3J5IjoicnVzdF9zb3VyY2VfY29tcGF0aWJpbGl0eSIsImV2aWRlbmNlIjpbIlAxMDYgY2xhaW1zIHByZXNlcnZhdGlvbiBvZiB0aGUgY29tcGxldGUgUmVxdWVzdElkIFJ1c3QgQVBJIHdoaWxlIGRlbGV0aW5nIGdyYXBocWxfc2VydmVyOjpyZXF1ZXN0X2lkIGFuZCBwcm9oaWJpdGluZyBhIGNvbXBhdGliaWxpdHkgcmUtZXhwb3J0LiIsIlRoZSBmcmVlemUgY2Vuc3VzIGlzIHBocmFzZWQgYXJvdW5kIGNvbnN1bWVycyB3aXRoaW4gbWNwLXNlcnZlciByYXRoZXIgdGhhbiBldmVyeSB3b3Jrc3BhY2Ugc291cmNlLCBkb2N0ZXN0LCBleGFtcGxlLCBhbmQgZmVhdHVyZS1nYXRlZCB0YXJnZXQgdGhhdCBjb3VsZCBpbXBvcnQgdGhlIG9sZCBwdWJsaWMgcGF0aC4iXSwiaW1wYWN0IjoiVGhlIGludGVuZGVkIGF0b21pYyBpbnRlcm5hbCBwYXRoIG1pZ3JhdGlvbiBpcyByZWFzb25hYmxlLCBidXQgdGhlIGNvbXBhdGliaWxpdHkgY2xhaW0gY291bGQgYmUgcmVhZCBhcyBwcmVzZXJ2aW5nIHRoZSBvbGQgc291cmNlIHBhdGgsIGFuZCBhIGNvbmRpdGlvbmFsbHkgY29tcGlsZWQgc3RhbGUgY29uc3VtZXIgY291bGQgZXNjYXBlIHRoZSBuYXJyb3cgdG9rZW4gY2Vuc3VzLiIsInJlcXVpcmVkX2NoYW5nZSI6IlN0YXRlIGV4cGxpY2l0bHkgdGhhdCBiZWhhdmlvciBhbmQgQVBJIHNoYXBlIGFyZSBwcmVzZXJ2ZWQgYXQgaHR0cF9jb3JyZWxhdGlvbiB3aGlsZSB0aGUgb2xkIGludGVybmFsIGltcG9ydCBwYXRoIGlzIGludGVudGlvbmFsbHkgc291cmNlLWluY29tcGF0aWJsZSBhbmQgdW5zdXBwb3J0ZWQgYWZ0ZXIgdGhlIGF0b21pYyBjdXRvdmVyLiBFeHRlbmQgdGhlIHN0YWxlLXBhdGggY2Vuc3VzIHRvIGFsbCB3b3Jrc3BhY2Ugc291cmNlcywgdGVzdHMsIGRvY3Rlc3RzLCBleGFtcGxlcywgYW5kIHRhcmdldC9mZWF0dXJlIHZhcmlhbnRzLCB3aGlsZSByZXRhaW5pbmcgdGhlIG5vLXJlLWV4cG9ydCBydWxlLiJ9",
+          "fragment_text": "{\"id\":\"P106-API-R4-NB-002\",\"severity\":\"advisory\",\"classification\":\"proposal_contract_defect\",\"category\":\"rust_source_compatibility\",\"evidence\":[\"P106 claims preservation of the complete RequestId Rust API while deleting graphql_server::request_id and prohibiting a compatibility re-export.\",\"The freeze census is phrased around consumers within mcp-server rather than every workspace source, doctest, example, and feature-gated target that could import the old public path.\"],\"impact\":\"The intended atomic internal path migration is reasonable, but the compatibility claim could be read as preserving the old source path, and a conditionally compiled stale consumer could escape the narrow token census.\",\"required_change\":\"State explicitly that behavior and API shape are preserved at http_correlation while the old internal import path is intentionally source-incompatible and unsupported after the atomic cutover. Extend the stale-path census to all workspace sources, tests, doctests, examples, and target/feature variants, while retaining the no-re-export rule.\"}"
+        },
+        {
+          "ref": "selected/apple-architect.json#/issues/1",
+          "source_sha256": "a6f76d2b5a605207560058d24db1bd4febbb24f39cf7d9b16c6fee360b17bcc5",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/1"
+          },
+          "fragment_sha256": "ee92d31fd08e083244196e594f6a0b335e669b403bf2510e8e1f5f0e58544b15",
+          "fragment_base64": "eyJpZCI6IlAxMDYtQVBQTEUtUjQtTkItMDAxIiwic2V2ZXJpdHkiOiJub25fYmxvY2tpbmciLCJjYXRlZ29yeSI6ImFwcGxlX3ZhbGlkYXRpb25fZGlzcG9zaXRpb24iLCJmaW5kaW5nIjoiVGhlIHByb3Bvc2FsIGNvcnJlY3RseSBkZWNsYXJlcyBubyBtYWNPUyBVSSBjaGFuZ2UsIGJ1dCB0aGUgdmFsaWRhdGlvbiBzZWN0aW9uIGRvZXMgbm90IGV4cGxpY2l0bHkgcmVjb3JkIHRoZSByZXBvc2l0b3J5LXBvbGljeSBjb25zZXF1ZW5jZSB0aGF0IHJlbW90ZSBYQ1VJVGVzdCBpcyBub3QgcmVxdWlyZWQgZm9yIHRoaXMgc2VydmVyLW9ubHkgZXh0cmFjdGlvbi4iLCJyZXF1aXJlZF9jaGFuZ2UiOiJTdGF0ZSB0aGF0IG5vIHJlbW90ZSBVSSBnYXRlIGlzIHJlcXVpcmVkIGJlY2F1c2Ugbm8gU3dpZnRVSS9BcHBLaXQgYmVoYXZpb3Igb3IgYWNjZXNzaWJpbGl0eSBzdXJmYWNlIGNoYW5nZXMuIFByZXNlcnZlIGZvY3VzZWQgU3dpZnQgZGVjb2Rlci9tYXBwaW5nIHByb29mIGFzIGFuIG9ibGlnYXRpb24gb25seSBmb3IgYSBzZXBhcmF0ZWx5IG93bmVkIGNoYW5nZSB0aGF0IGFsdGVycyByb2xsb3V0IHJlYWRiYWNrIHNoYXBlIG9yIGNhc2luZy4ifQ==",
+          "fragment_text": "{\"id\":\"P106-APPLE-R4-NB-001\",\"severity\":\"non_blocking\",\"category\":\"apple_validation_disposition\",\"finding\":\"The proposal correctly declares no macOS UI change, but the validation section does not explicitly record the repository-policy consequence that remote XCUITest is not required for this server-only extraction.\",\"required_change\":\"State that no remote UI gate is required because no SwiftUI/AppKit behavior or accessibility surface changes. Preserve focused Swift decoder/mapping proof as an obligation only for a separately owned change that alters rollout readback shape or casing.\"}"
+        }
+      ]
+    }
+  ],
+  "initial_input_tokens": 22989,
+  "total_input_tokens": 138700,
+  "output_tokens": 11675,
+  "prefill_ms": 109877.379959,
+  "generation_ms": 278235.845499,
+  "coverage_by_id": {
+    "P106-R4-SL-B-001": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-R4-SL-B-002": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-R4-SL-B-003": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-R4-SL-B-004": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-R4-SL-NB-001": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-R4-SL-NB-002": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-R4-SL-NB-003": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-R4-SL-NB-004": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-R4-SL-NB-005": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-R4-SL-NB-006": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-R4-SL-NB-007": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    }
+  }
+}

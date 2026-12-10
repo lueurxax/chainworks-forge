@@ -1,0 +1,439 @@
+Chainworks gate reports: /Users/user/Library/Application Support/Chainworks Forge/test-reports/gate-sj3lwk7e
+==> Proposal 114: declaration schema and synthetic readback parity (not live acceptance)
+P114 synthetic declaration/readback parity passed; runtime and live trial proof are separate.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running tests/p114_refinement_binding.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_refinement_binding-c676943cdd08c247)
+
+running 12 tests
+test targeted_stock_refinement_loses_direct_write_access_without_changing_initial_draft ... ok
+test authored_variable_cannot_enable_targeted_repair ... ok
+test p114_native_file_control_and_budget_bind_to_canonical_new_run_snapshot ... ok
+test legacy_snapshot_has_no_marker_and_keeps_writable_refinement_binding ... ok
+test p114_legacy_targeted_snapshot_keeps_original_bytes_on_resume ... ok
+test targeted_binding_resumes_from_unchanged_source_snapshots_and_hashes ... ok
+test targeted_refinement_requires_explicit_versioned_api_transport ... ok
+test p114_backend_override_freezes_only_refinement_and_preserves_initial_writer ... ok
+test p114_native_file_control_requires_targeted_versioned_authority ... ok
+test p114_backend_override_requires_targeted_mode_and_existing_profile ... ok
+test unknown_and_malformed_repair_modes_are_rejected ... ok
+test p114_local_backend_rejects_settings_unavailable_to_text_transport ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.32s
+     Running tests/p114_workflow_drafts.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_workflow_drafts-3b2cb868818f822c)
+
+running 26 tests
+test json_patch_preserves_explicit_null_values_from_wire ... ok
+test provider_send_fence_survives_restart_and_reports_redacted_attempts ... ok
+test exact_source_identity_and_input_hashes_are_required_for_private_readback ... ok
+test invalid_second_operation_and_scope_escape_do_not_move_tip ... ok
+test adding_an_absent_required_input_cannot_reuse_old_manifest ... ok
+test retry_prompt_does_not_read_old_bytes_when_an_absent_input_is_added ... ok
+test logical_item_is_resolved_again_after_array_shift_and_protected_fields_stay_unchanged ... ok
+test recovery_source_requires_current_claim_for_the_exact_work_item_and_inputs ... ok
+test rejected_response_diagnostics_survive_restart_and_require_current_exact_parent ... ok
+test markdown_requires_one_exact_range_and_budget_is_reserved_at_grant_issue ... ok
+test distinct_rejected_amendments_spend_per_defect_and_overall_budget ... ok
+test rejected_provider_response_can_reconcile_and_reserve_second_grant_for_same_defect ... ok
+test competing_amendments_cas_and_replay_after_execution_completion ... ok
+test original_submission_import_survives_repinning_the_same_work_item ... ok
+test engine_retry_links_original_source_and_current_settling_execution ... ok
+test recovered_dispatch_applies_durable_response_under_current_claim_without_resend ... ok
+test ambiguous_markdown_and_failed_test_operation_leave_private_tip_unchanged ... ok
+test json_test_compares_numbers_mathematically_without_large_integer_rounding ... ok
+test new_stage_retry_requires_an_engine_bound_original_root ... ok
+test second_restart_keeps_original_source_child_and_reserved_budget ... ok
+test two_immutable_edits_replay_after_restart_and_private_publication_boundary ... ok
+test unknown_original_dispatch_holds_new_execution_until_its_outcome_is_reconciled ... ok
+test transport_failure_keeps_original_send_unresolved_after_restart ... ok
+test sequential_array_ops_and_escaped_pointer_fields_preserve_other_outputs ... ok
+test stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_bytes ... ok
+test settlement_rechecks_private_tip_inside_writer_transaction ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 42.40s
+
+    Blocking waiting for file lock on artifact directory
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 02s
+     Running tests/p114_rollout_upgrade.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_rollout_upgrade-6a2ba48714c78b0d)
+
+running 3 tests
+test populated_pre_p114_database_preserves_accepted_bundle_during_upgrade ... ok
+test p114_author_metric_excludes_reviewer_calls_and_counts_each_short_turn ... ok
+test p114_metrics_charge_rejected_repairs_and_publication_once ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.57s
+
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+warning: hiding a lifetime that's elided elsewhere is confusing
+    --> crates/db/src/writer.rs:2829:17
+     |
+2829 |         fn code(&self) -> Option<std::borrow::Cow<str>> {
+     |                 ^^^^^            ^^^^^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+     |                 |
+     |                 the lifetime is elided here
+     |
+     = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+     = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+     |
+2829 |         fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+     |                                                   +++
+
+warning: `db` (lib test) generated 1 warning (run `cargo fix --lib -p db --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.24s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/db-4ba5cc4c594bae4c)
+
+running 1 test
+test repos::workflow_outputs::patch::p114_bundle_tests::coherent_three_output_patch_is_atomic_and_rejects_an_ungranted_last_operation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 455 filtered out; finished in 0.00s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/acp-79898ce6cbec4746)
+
+running 3 tests
+test adapters::codex::readonly::tests::p114_stock_backend_ignores_unselected_custom_configs ... ok
+test adapters::codex::readonly::tests::p114_stock_backend_rejects_root_override_hidden_by_selected_provider_map ... ok
+test adapters::codex::readonly::tests::p114_stock_backend_rejects_selected_route_overrides ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 265 filtered out; finished in 0.01s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/acp-79898ce6cbec4746)
+
+running 6 tests
+test adapters::ollama_text::tests::strict_envelope_accepts_one_canonical_amendment ... ok
+test adapters::ollama_text::tests::exact_frozen_catalog_rejects_retagging_or_duplicate_descriptors ... ok
+test adapters::ollama_text::tests::bounded_http_has_exact_admission_order_and_no_tool_authority ... ok
+test adapters::ollama_text::tests::bounded_http_rejects_noncanonical_output_envelopes_after_one_send ... ok
+test adapters::ollama_text::tests::bounded_http_does_not_dispatch_without_exact_model_catalog ... ok
+test adapters::ollama_text::tests::bounded_http_writes_only_precreated_private_bundle_and_returns_strict_refs ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 262 filtered out; finished in 0.14s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s
+     Running tests/p114_ollama_text.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_ollama_text-cca48369e5065656)
+
+running 2 tests
+test production_manager_accepts_one_real_digest_selected_local_model_turn ... ignored, requires the reviewed local Ollama model already installed at 127.0.0.1:11434
+test production_manager_advertises_bounded_ollama_without_enabling_stock_codex ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/acp-79898ce6cbec4746)
+
+running 1 test
+test adapters::codex::tests::p114_readonly_provider_denies_shell_copy_symlink_and_inherited_write_attempts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 267 filtered out; finished in 0.15s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s
+     Running tests/p114_manager_permissions.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_manager_permissions-de4732cf54a7dd59)
+
+running 1 test
+P114 manager permission evidence {"ambient_present":[],"ambient_proxy_used":false,"declared":"allowed","group":84809,"initial_mode":"workspace-write","isolated_cwd":true,"listeners":["denied","denied"],"pid":84809,"protected_credential":"denied","sibling":"denied","source":"denied","wire_mode":"workspace-write","wire_workspace":true}
+P114 manager permission evidence {"ambient_present":[],"ambient_proxy_used":false,"declared":"denied","group":84817,"initial_mode":"read-only","isolated_cwd":true,"listeners":["denied","denied"],"pid":84817,"protected_credential":"denied","sibling":"denied","source":"denied","wire_mode":"read-only","wire_workspace":true}
+test p114_manager_enforces_codex_provider_boundaries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.38s
+
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 46.16s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/engine-149d4ff9c6483448)
+
+running 5 tests
+test proposal_process::tests::historical_group_only_termination_receipt_does_not_authorize_recovery ... ok
+test proposal_process::tests::bounded_model_api_requires_its_own_finished_receipt_without_a_pid ... ok
+test proposal_process::tests::staged_recovery_holds_after_a_grandchild_leaves_the_original_group ... ok
+test proposal_process::tests::staged_recovery_holds_until_the_owned_provider_group_exits ... ok
+test proposal_process::tests::actual_provider_child_reads_its_durable_binding_from_first_prompt ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 721 filtered out; finished in 9.52s
+
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 44.57s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/engine-149d4ff9c6483448)
+
+running 5 tests
+test p114_rollout::tests::opted_in_run_is_held_without_qualifying_receipts ... ok
+test p114_rollout::tests::disable_fences_new_runs_while_admitted_run_and_accepted_history_remain ... ok
+test p114_rollout::tests::proof_must_be_current_digest_bound_and_substantively_positive ... ok
+test p114_rollout::tests::p114_promotion_guard_requires_two_distinct_heldout_defect_kinds ... ok
+test p114_rollout::tests::p114_promotion_guard_preserves_retained_full_results_and_coverage ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 721 filtered out; finished in 12.45s
+
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 42.90s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/engine-149d4ff9c6483448)
+
+running 3 tests
+test review_storage_activation::fingerprint::p114_native_source_tests::source_fingerprint_covers_native_permission_code ... ok
+test review_storage_activation::fingerprint::p114_native_source_tests::source_fingerprint_ignores_generated_chainworks_files ... ok
+test review_storage_activation::fingerprint::p114_native_source_tests::source_fingerprint_covers_p114_declaration_and_gate_inputs ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 723 filtered out; finished in 0.02s
+
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 40.79s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/engine-149d4ff9c6483448)
+
+running 4 tests
+test orchestrator::tests::p114_cohort::p114_condition_keeps_one_generation_across_concurrent_publication ... ok
+test orchestrator::tests::p114_cohort::p114_native_cohort_reads_hold_until_pointer_recovery_and_preserve_pinned_bytes ... ok
+test orchestrator::tests::p114_cohort::p114_actual_review_inputs_keep_three_outputs_across_api_and_file_publication ... ok
+test orchestrator::tests::p114_cohort::p114_actual_implementation_handoff_keeps_three_outputs_across_api_and_file_publication ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 722 filtered out; finished in 7.61s
+
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 42.91s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/engine-149d4ff9c6483448)
+
+running 18 tests
+test proposal_refinement::tests::proposal_refinement_accepts_a_schema_complete_empty_backlog ... ok
+test proposal_refinement::tests::proposal_refinement_rejects_invalid_backlog_identity_and_ambiguous_ids ... ok
+test proposal_refinement::tests::proposal_refinement_rejects_malformed_rich_source_links_without_original_links ... ok
+test proposal_refinement::tests::proposal_refinement_rejects_foreign_ids_and_a_stale_review_pass ... ok
+test proposal_refinement::tests::proposal_refinement_rejects_schema_valid_eight_of_nine_and_accepts_repaired_coverage ... ok
+test proposal_refinement::tests::coverage_diagnostics_locate_unknown_ids_without_echoing_them ... ok
+test proposal_refinement::tests::proposal_refinement_counts_duplicate_ids_within_and_across_categories ... ok
+test proposal_refinement::tests::proposal_refinement_external_hold_cannot_be_author_addressed_or_disputed ... ok
+test proposal_refinement::tests::proposal_refinement_rich_external_wait_preserves_owner_condition_and_evidence ... ok
+test proposal_refinement::tests::proposal_refinement_legacy_id_references_preserve_grouped_frozen_backlog_links ... ok
+test proposal_refinement::tests::proposal_refinement_sanitizes_injection_and_sensitive_assignments ... ok
+test proposal_refinement::tests::proposal_refinement_rejects_missing_or_malformed_categories_and_ids ... ok
+test proposal_refinement::tests::proposal_refinement_count_evidence_retains_all_current_ids_and_zero_categories ... ok
+test proposal_refinement::tests::review_context_external_conditions_round_trip_for_status_and_owner_waits ... ok
+test proposal_refinement::tests::reflected_json_redacts_credentials_at_any_depth_and_bounds_bytes ... ok
+test proposal_refinement::tests::reflected_json_evidence_pins_distinct_omitted_tails ... ok
+test proposal_refinement::tests::proposal_refinement_bounds_oversized_utf8_and_preserves_original_digest ... ok
+test proposal_refinement::tests::proposal_refinement_bounds_marker_expansion_after_redaction ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 708 filtered out; finished in 0.05s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.44s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/engine-149d4ff9c6483448)
+
+running 14 tests
+test proposal_draft_repair::tests::proposal_draft_repair_successive_grants_bind_each_exact_parent_and_keep_limit_two ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_grants_only_the_actual_missing_json_field ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_declines_stale_bytes_missing_contract_and_initial_drafting ... ok
+test proposal_draft_repair::tests::p114_existing_wrong_shape_coverage_gets_one_replace_grant ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_prompt_rejects_unbounded_or_unsafe_authority ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_declines_unsafe_field_names_and_unstructured_diagnostics ... ok
+test proposal_draft_repair::tests::amendment_envelope_malformed_json_has_no_guessed_field_address_or_raw_payload ... ok
+test proposal_draft_repair::tests::amendment_envelope_reports_invalid_uuid_at_exact_path_with_trusted_expected_identity ... ok
+test proposal_draft_repair::tests::amendment_envelope_distinguishes_missing_nonstring_and_foreign_authority ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_prompt_accepts_frozen_overall_budget_above_per_defect_limit ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_prompt_contains_the_full_owned_request_identity ... ok
+test proposal_draft_repair::tests::p114_malformed_identity_never_reflects_raw_credential_material ... ok
+test proposal_draft_repair::tests::amendment_envelope_diagnostics_are_bounded_and_prompt_sanitization_keeps_template_authority ... ok
+test proposal_draft_repair::tests::proposal_draft_repair_prompt_redacts_and_bounds_diagnostics_without_raw_values ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 712 filtered out; finished in 0.02s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.30s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/engine-149d4ff9c6483448)
+
+running 12 tests
+test proposal_semantic_checks::tests::semantic_checker_never_extends_to_changed_source_or_unknown_ids ... ok
+test proposal_semantic_checks::tests::semantic_regression_refuses_changed_acceptance_scenarios ... ok
+test proposal_semantic_checks::tests::semantic_failure_is_applied_without_fabricating_missing_format_fields ... ok
+test proposal_semantic_checks::tests::unsettled_pre_upgrade_native_grant_cannot_apply_a_positional_patch ... ok
+test proposal_semantic_checks::tests::p114_registered_semantic_grant_resolves_shifted_rows_by_explicit_backlog_id ... ok
+test proposal_semantic_checks::tests::semantic_evidence_digest_changes_when_delegated_validator_changes ... ok
+test proposal_semantic_checks::tests::semantic_regression_checks_stderr_claims_in_both_receipts ... ok
+test proposal_semantic_checks::tests::semantic_grant_is_atomic_bundle_and_refuses_changed_parent_hashes ... ok
+test proposal_semantic_checks::tests::semantic_check_accepts_true_removed_field_claim_and_rejects_false_field_claim ... ok
+test proposal_semantic_checks::tests::semantic_prompt_keeps_exact_authority_and_redacts_reflected_diagnostics ... ok
+test proposal_semantic_checks::tests::archived_string_rows_resolve_by_exact_digest_and_duplicate_digest_holds ... ok
+test proposal_semantic_checks::tests::semantic_checks_distinguish_archived_base_status_fix_and_zero_write_fix ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 714 filtered out; finished in 0.11s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.30s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/engine-149d4ff9c6483448)
+
+running 1 test
+test review_context_settlement::tests::review_context_release_checks_copied_source_after_revocation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 725 filtered out; finished in 0.86s
+
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 25.85s
+     Running tests/p114_file_bundle.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_file_bundle-8cafece69241a46d)
+
+running 7 tests
+test prepared_private_bytes_and_a_forged_pointer_are_not_acceptance ... ok
+test interrupted_export_resumes_without_a_second_sqlite_acceptance ... ok
+test outputs_from_mixed_accepted_generations_cannot_be_exported_as_one_bundle ... ok
+test accepted_absence_holds_export_while_unrelated_generations_do_not ... ok
+test tampered_output_and_manifest_producer_fail_closed ... ok
+test symlinked_output_pointer_and_export_path_are_denied ... ok
+test reader_pins_all_three_old_outputs_across_acceptance_and_pointer_switch ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.09s
+
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.01s
+     Running tests/p114_file_control_crash.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_file_control_crash-53d071d2bb2154d4)
+
+running 6 tests
+test p114_file_control_crash_child ... ignored, owned subprocess helper; requires CHAINWORKS_P114_FILE_CONTROL_CHILD_ROOT
+test native_file_transport_remains_unavailable_for_targeted_repair ... ok
+test sigkill_mid_second_private_output_keeps_accepted_manifest_index_and_api ... ok
+test sigkill_after_all_private_outputs_before_commit_rolls_back_acceptance_and_index ... ok
+test sigkill_after_commit_holds_new_readers_until_idempotent_export_recovery ... ok
+test sigkill_after_pointer_keeps_pinned_consumer_adapters_coherent_on_restart ... ok
+
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.38s
+
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+warning: use of deprecated method `tempfile::Builder::<'a, 'b>::keep`: Use Builder::disable_cleanup
+   --> crates/engine/tests/support/p114_matched_native.rs:120:10
+    |
+120 |         .keep(true)
+    |          ^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `tempfile::Builder::<'a, 'b>::keep`: Use Builder::disable_cleanup
+   --> crates/engine/tests/support/p114_transport_cost.rs:183:10
+    |
+183 |         .keep(true)
+    |          ^^^^
+
+warning: `engine` (test "p114_executor") generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.74s
+     Running tests/p114_executor.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_executor-1354ba6626101eee)
+
+running 31 tests
+test p114_executor_crash_child ... ignored, owned subprocess helper; requires CHAINWORKS_P114_CRASH_DIRECTORY
+test p114_matched_native::p114_matched_native_bridge ... ignored, requires a registered private research packet
+test p114_ollama_text_real_stock_task_api_and_native_file ... ignored, requires explicitly selected installed Ollama digest; two real local inference calls
+test p114_transport_cost::p114_transport_cost_candidate_settlement ... ignored, requires a preregistered private archived candidate; zero inference
+test initial_draft_keeps_two_outputs_and_ordinary_writer_permissions ... ok
+
+thread 'projection-rebuild-all-for-run' (136140026) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test active_stock_escalation_policy_still_holds_unaccounted_provider_process ... ok
+
+thread 'projection-rebuild-all-for-run' (136140054) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+test old_writable_snapshot_is_held_for_write_reconciliation_after_interruption ... ok
+test p114_ordinary_pass_repairs_existing_wrong_coverage_shape_and_keeps_other_hashes ... ok
+test p114_unknown_coverage_id_stays_in_private_bytes_and_out_of_stage_failure ... ok
+test actual_refinement_accepts_one_provider_call_and_registers_a_checked_durable_root ... ok
+test accepted_repaired_child_and_work_completion_commit_as_one_transaction ... ok
+test normal_executor_repairs_one_missing_field_without_regenerating_three_outputs ... ok
+
+thread 'projection-rebuild-all-for-run' (136140190) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+test native_file_publication_failure_holds_advance_and_startup_repairs_accepted_manifest ... ok
+test malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnostics ... ok
+test native_file_writer_publishes_actual_private_files_manifest_index_and_cohort ... ok
+test ordinary_stage_retry_keeps_repaired_tip_and_spent_budget_without_new_author_call ... ok
+test changed_readset_at_same_generation_never_delivers_prior_private_draft_bytes ... ok
+test native_file_staged_repaired_child_recovers_without_reopening_provider_files ... ok
+test active_stock_escalation_policy_restores_only_accounted_staged_writer ... ok
+test double_restart_keeps_original_root_child_and_budget_after_intermediate_submission ... ok
+
+thread 'projection-rebuild-all-for-run' (136140452) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:
+A Tokio 1.x context was found, but it is being shutdown.
+test sigkill_after_repaired_acceptance_preserves_completed_work_and_single_advance ... ok
+test changed_review_pass_never_delivers_prior_private_draft_bytes_to_retry ... ok
+test sigkill_of_executor_test_process_preserves_root_and_avoids_second_author_call ... ok
+test unsupported_production_codex_fails_with_permission_diagnostic_before_dispatch ... ok
+test restart_after_real_writer_staging_accepts_original_root_without_second_provider_call ... ok
+test restart_consumes_recorded_patch_response_without_another_provider_send ... ok
+test restart_holds_unknown_prior_send_without_refunding_budget_or_sending_again ... ok
+test semantic_stderr_repair_updates_three_outputs_and_preserves_passing_status_check ... ok
+test semantic_false_status_claim_remains_held_after_bounded_author_amendments ... ok
+test schema_valid_eight_of_nine_fails_while_corrected_nine_of_nine_is_accepted ... ok
+test native_file_writer_rejects_partial_files_and_bad_direct_ref_without_api_fallback ... ok
+
+test result: ok. 27 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 31.15s
+
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+warning: use of deprecated method `tempfile::Builder::<'a, 'b>::keep`: Use Builder::disable_cleanup
+   --> crates/engine/tests/support/p114_matched_native.rs:120:10
+    |
+120 |         .keep(true)
+    |          ^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `tempfile::Builder::<'a, 'b>::keep`: Use Builder::disable_cleanup
+   --> crates/engine/tests/support/p114_transport_cost.rs:183:10
+    |
+183 |         .keep(true)
+    |          ^^^^
+
+warning: `engine` (test "p114_executor") generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 33.96s
+     Running tests/p114_executor.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_executor-3d205d00f59322a9)
+
+running 1 test
+P114 native owned SIGKILL during_second_file: complete generation=2, one publication and advance
+P114 native owned SIGKILL before_commit: complete generation=2, one publication and advance
+P114 native owned SIGKILL after_commit: complete generation=2, one publication and advance
+P114 native owned SIGKILL after_pointer: complete generation=2, one publication and advance
+test p114_native_owned_crash_cutpoints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 32 filtered out; finished in 10.88s
+
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 36.49s
+     Running tests/p114_acceptance_replay.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_acceptance_replay-8114b53b665edb97)
+
+running 3 tests
+test p114_acceptance_external_replay ... ok
+test p114_acceptance_replay_uses_real_grant_and_rejects_changed_authority ... ok
+test p114_acceptance_replay_preserves_atomic_semantic_child_and_checks_all_outputs ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling graphql-server v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 57.09s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/mcp_server-0a8d108b3e167959)
+
+running 11 tests
+test tools::tests::p114_amendment_routes_with_the_submission_capability ... ok
+test tools::workflow_outputs::p114_tests::amendment_discovery_exposes_closed_basis_operation_and_receipt_shapes ... ok
+test tools::workflow_outputs::p114_tests::amendment_receipt_schema_names_every_owned_readback_field ... ok
+test tools::workflow_outputs::p114_tests::p114_amendment_rejects_wrong_run_before_private_lookup ... ok
+test tools::workflow_outputs::p114_tests::p114_amendment_rejects_missing_capability_before_private_lookup ... ok
+test tools::workflow_outputs::p114_tests::amendment_wire_contract_distinguishes_null_value_from_banned_or_missing_fields ... ok
+test server::tests::p114_workflow_outputs_mcp_stages_privately_and_reads_verified_run_scoped_version ... ok
+test tools::reports::tests::p114_report_hides_untrusted_coverage_ids_and_contract_names ... ok
+test server::tests::p114_native_file::p114_mcp_native_resource_holds_accepted_generation_before_pointer_publication ... ok
+test server::tests::p114_held_start_projects_one_decision_to_four_northbound_lanes ... ok
+test server::tests::p114_native_file::p114_mcp_native_resource_reads_catalog_when_api_bodies_are_unavailable ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 384 filtered out; finished in 8.32s
+
+==> Proposal 114 behavioral gate passed; paired and heldout live acceptance remain separate

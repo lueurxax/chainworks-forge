@@ -1,0 +1,29 @@
+# Idea Brief: P070 Phase0 Architecture Dependency Gates
+
+## Objective
+Implement only the smallest roadmap-owned Phase0 architecture-gate slice defined by `docs/proposals/070-control-plane-architecture-consolidation-and-typed-boundary-refactor.md`.
+
+## Accepted scope
+- Add real `proposal-070` and `p070` test-gate aliases that execute behavioral checks.
+- Add a deterministic cargo-metadata-based Rust dependency-shape check.
+- Fail if `mcp-server` depends on `graphql-server` or documented allowed Rust crate layers are violated.
+- Add a bounded file-size inventory; threshold crossings are warnings only.
+- Update only directly owned rust-control-plane and test-gates reference sections.
+- Add focused tests and fixtures proving passing and failing graph shapes and nonzero gate execution.
+- Preserve unrelated dirty files and existing run worktrees.
+
+## Explicit exclusions
+- No P070 Phase1–7 implementation.
+- Do not move `RequestId`, create a surface crate, type work-item payloads, refactor MCP/GraphQL read models, or split engine modules.
+- Do not change runtime, API, workflow, authentication, release, or SwiftUI behavior.
+- Do not add feature flags or optional disable paths.
+
+## Acceptance criteria
+- `./scripts/test-gate.sh proposal-070` passes.
+- `./scripts/test-gate.sh p070` passes.
+- The negative dependency fixture demonstrably fails.
+- Existing relevant guardrails remain green.
+- Normal proposal, review, implementation, audit, security, prepush, documentation, test, and sandbox-release evidence is produced for this bounded slice.
+
+## Safety posture
+Advance one workflow state at a time. Specialized agents own authoring, review, implementation, audit, documentation, testing, and release work. The lead orchestrator aggregates structured outputs, enforces gates, tracks loop budgets, stops on contradictions, and escalates only at the three workflow approval checkpoints or when loop budgets are exhausted.

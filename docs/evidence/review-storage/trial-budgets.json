@@ -1,0 +1,7 @@
+{
+  "rpo_seconds": 60,
+  "rto_seconds": 120,
+  "backup_pause_seconds": 60,
+  "minimum_free_disk_bytes": 10737418240,
+  "new_paid_services_allowed": false
+}

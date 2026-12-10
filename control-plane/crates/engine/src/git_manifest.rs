@@ -52,31 +52,34 @@ pub async fn generate_changed_files_manifest_if_declared(
     };
 
     let target_path = Path::new(&declared.target_path);
-    let Some(worktree_root) = worktree_root.filter(|_| worktree_write_enabled) else {
-        write_manifest(
-            target_path,
-            ChangedFilesManifest::with_status(
-                GitManifestStatus::NotGitRepository,
-                vec!["changed_files_manifest requires a write-enabled worktree".to_string()],
-            ),
-        )?;
-        return Ok(Some(GitManifestStatus::NotGitRepository));
-    };
-
-    let result = GitManifestRunner::new(PathBuf::from(worktree_root))
-        .run()
-        .await;
-    let mut manifest = match result {
-        Ok(manifest) => manifest,
-        Err(error) => ChangedFilesManifest::with_status(
-            GitManifestStatus::CommandFailed,
-            vec![error.to_string()],
-        ),
-    };
-    manifest.preserved_agent_manifest_path = preserve_agent_manifest(target_path)?;
+    let mut manifest = collect_changed_files_manifest(worktree_root, worktree_write_enabled).await;
+    if worktree_write_enabled && worktree_root.is_some() {
+        manifest.preserved_agent_manifest_path = preserve_agent_manifest(target_path)?;
+    }
     let status = manifest.status.clone();
     write_manifest(target_path, manifest)?;
     Ok(Some(status))
+}
+
+pub(crate) async fn collect_changed_files_manifest(
+    worktree_root: Option<&str>,
+    writable: bool,
+) -> ChangedFilesManifest {
+    match worktree_root.filter(|_| writable) {
+        Some(root) => GitManifestRunner::new(PathBuf::from(root))
+            .run()
+            .await
+            .unwrap_or_else(|error| {
+                ChangedFilesManifest::with_status(
+                    GitManifestStatus::CommandFailed,
+                    vec![error.to_string()],
+                )
+            }),
+        None => ChangedFilesManifest::with_status(
+            GitManifestStatus::NotGitRepository,
+            vec!["changed_files_manifest requires a write-enabled worktree".into()],
+        ),
+    }
 }
 
 #[derive(Clone, Debug)]

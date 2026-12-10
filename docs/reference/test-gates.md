@@ -44,9 +44,37 @@ Manual inspection and cleanup remain available:
 ```
 
 Automatic maintenance skips Cargo target deletion when process visibility is
-unavailable or another artifact-writing Cargo command is active. Successful
-gate residuals are reclaimed by the next maintenance pass rather than growing
-without bound.
+unavailable or another artifact-writing Cargo command is active.
+
+Local test gates keep compiler intermediates, default Cargo targets and
+temporary files in a private directory for the duration of the gate. The
+launcher removes that directory after success or failure. Each gate prints its
+report directory under `~/Library/Application Support/Chainworks Forge/test-reports`.
+Use `CHAINWORKS_GATE_REPORT_ROOT` to choose another location. Xcode result
+bundles and gate logs stay in the report directory. `script/build_and_run.sh`
+requests a reusable application output directory through
+`CHAINWORKS_BUILD_PRODUCTS_DIR`.
+
+Standalone `cargo-managed test` also removes its default test target after
+the command finishes. An explicit target path and `test --no-run` retain the
+test binaries for later consumers. `cargo-managed build` keeps build products
+under its normal bounded cache policy.
+
+For LLVM coverage, put compilation, test execution and report export inside one
+managed command. Tell the coverage script to place reports and logs in
+`$CHAINWORKS_REPORT_DIR`. The wrapper sets `CARGO_TARGET_DIR` and
+`CHAINWORKS_XCODE_CARGO_TARGET_DIR` for the whole job and stores raw profiles in
+the report directory. A temporary opt-out from shared cache maintenance does
+not disable cleanup of this job’s scratch directory.
+
+```bash
+./scripts/test-gate.sh coverage /absolute/path/to/coverage-report -- \
+  ./path/to/coverage-workflow
+```
+
+Keep all stages of a split coverage workflow inside that same invocation.
+An explicit build or report path supplied by the workflow remains under the
+workflow’s control.
 
 ## Gate Layers
 
@@ -61,6 +89,67 @@ Compile-only gate. It defaults to Debug and accepts `./scripts/test-gate.sh buil
 ### `fast`
 
 Builds the app and runs the suites in `FAST_TESTS`. Set `USE_TEST_PLANS=1` to use `TestPlans/FastGate.xctestplan`. The plan/tag guard verifies that plan against the Swift tags. For the default path, consult the selector array in the runner.
+
+### `review-context`
+
+Provider-free Rust proof for versioned review findings and complete agent input.
+Runs domain/storage/workflow checks, actual file/API BackgroundExecutor flows,
+recipient/source authorization, exact evidence reads, shared MCP/GraphQL/report
+readback, admission, four historical archives, and routing regressions. It also
+checks source-authorized timeline/old-handle releases, large immutable paged
+snapshots/native receipts, retained sibling decision authority, actual rejected
+and retry-call usage, continuation/re-prompt accounting and admission,
+bounded end-to-end delivery percentiles, and build-bound admission proof.
+Historical mixed-store upgrade, authorized paged readback, real HTTP/stdio
+quarantine startup, and refusal of provider/admin writes are exercised too.
+The gate covers Idea/mission provenance, creation and run-start replays,
+source-filtered side-effect readback, indexed cursor plans and bounded Idea
+admission with concurrent revocation.
+Raw legacy artifact previews, immutable file-generation pinning, provider attach
+receipt locators and fresh/cached native side-effect receipts have public
+source-authorization regression coverage.
+The [canonical declaration and fixtures](../evidence/rollout-contract/review-context/README.md)
+are runtime assets. The gate does not require the retired proposal documents.
+Wire/test history retains `p113` metric, revision and case identifiers;
+`review-context` is the semantic gate name.
+Historical accepted-next-review proof is distinct from safe
+legacy ambiguity holds. The gate validates the rollout declaration. The gate fails if a selected test filter
+executes no tests. It does not enable live admission or run local-model studies.
+
+```bash
+./scripts/test-gate.sh review-context
+```
+
+The gate's report directory includes per-suite logs and `archive-replay.json`
+with original source digests and package verification p95. See
+[review context](review-context.md) for the frozen contract and compatibility.
+
+### `review-storage`
+
+Native review-history storage, source-authorized search, logical recovery, route
+transfer, credential isolation, and paired PostgreSQL/SQLite load proof. The gate
+uses the `review_storage_v1` rollout declaration, executes native test filters
+(zero executed tests fail), and binds evidence to the current source, executable,
+and registered operating budgets. It uses an isolated cached PostgreSQL 17
+fixture; trust-only fixtures cannot attest production credentials.
+
+A subprocess matrix kills the storage publisher at six durable publication
+boundaries and verifies restart, atomic acceptance, and original receipt replay.
+
+```bash
+./scripts/test-gate.sh review-storage
+```
+
+The trial budget is RPO 60 seconds, RTO 120 seconds, backup pause 60 seconds,
+10 GiB minimum free space, and no new paid services. Reports include
+`receipt.json`, `build-receipt.json`, `credential-boundary.json`,
+`recovery-measurements.json`, and `load/comparison.json`.
+
+PostgreSQL admission remains closed until the server executes current-source,
+current-binary behavior/load/recovery proof and a positive native credential
+proof. An unsigned candidate or `production_eligible: false` receipt cannot
+enable admission. The fixed RU/EN corpus has a separate quality proof;
+user-facing search admission remains explicit. See [review storage](review-storage.md).
 
 ### `agent-context-skills`
 
@@ -2319,3 +2408,19 @@ Stage readable version-1 provider settings in a private directory under the GUI 
 - [agent-ui-test-execution.md](agent-ui-test-execution.md)
 - [provider-platform.md](provider-platform.md)
 - [operator-experience.md](operator-experience.md)
+
+### `proposal-114|p114`
+
+Focused Rust proving path for [retained proposal drafts and targeted repair](retained-proposal-drafts-and-repair.md). Both aliases select the same route:
+
+```bash
+./scripts/test-gate.sh proposal-114
+```
+
+It checks declaration fixtures, frozen permissions and budgets, immutable revisions and receipts, current source/input authority, atomic grants, per-ID coverage counts, external waits, diagnostic redaction, registered semantic counterexamples, file publication and pinned readers, MCP schemas/authorization, four-lane admission readback, populated database upgrade and executor recovery. Executor tests cover ordinary retries with the same selected child and spent budget, recorded-response reuse, unknown-send holds, atomic work completion and SIGKILL after repaired acceptance. An explicit `p114-crash-proof` build drives the actual native executor through four owned-child SIGKILL points: a partially written second private file, the durable catalog before acceptance, accepted SQLite metadata before pointer publication, and the published pointer. Its pause hooks are absent from ordinary daemon builds. The earlier helper-based file-control regression remains as additional coverage.
+
+The gate exercises the production `ollama_text` adapter against local HTTP fixtures. It checks digest pinning, admission before send, strict JSON parsing, private-file writes and completion under the typed `bounded_model_api` receipt. The gate also exercises synthetic ACP peers under the macOS kernel boundary and checks detached-descendant lifetime before restoration. Those peers prove kernel enforcement in isolation. P114 holds stock Codex before automatic dispatch. The isolated recovery fixtures disable catalog escalation. Separate cases prove that active stock escalation permits accounted staging and holds unaccounted provider state.
+
+The separate ignored executor case `p114_ollama_text_real_stock_task_api_and_native_file` requires the exact installed local Ollama model. It runs one real inference in each output mode and checks the accepted generation, all three outputs and the bounded-model completion receipt. Default enrollment still requires its own evidence. [Supported model and transport](retained-proposal-drafts-and-repair.md#provider-calls-and-recovery)
+
+The registered matched model comparison, separate failed baseline, held-out defects and blind assessment run through `docs/evidence/2026-12-10-p114-r4/matched.py` and `blind.py`. Earlier trials remain under `docs/evidence/2026-12-09-p114/`. Timings, engineering-cost limitations and quality findings belong in their evidence records. A passing code gate does not satisfy model-quality or rollout-admission conditions by itself.

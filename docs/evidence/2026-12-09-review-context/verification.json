@@ -1,0 +1,246 @@
+{
+  "schema_version": "review_context_verification_v1",
+  "date": "2026-12-10",
+  "proposal_md5": "6d9a8ede41d596234e753a9d2b5188e0",
+  "gate": {
+    "name": "review-context",
+    "command": "./scripts/test-gate.sh review-context",
+    "exit_code": 0,
+    "report_directory": "gate-reports/gate-hpn_fqf8/review-context",
+    "suites": {
+      "access": {
+        "verdict": "ok",
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      },
+      "domain": {
+        "verdict": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      "engine": {
+        "verdict": "ok",
+        "passed": 32,
+        "failed": 0,
+        "ignored": 0
+      },
+      "enrollment": {
+        "verdict": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "evidence-api": {
+        "verdict": "ok",
+        "passed": 9,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution-flow": {
+        "verdict": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 1
+      },
+      "fragment-selector": {
+        "verdict": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "input-boundary": {
+        "verdict": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "native-receipt": {
+        "verdict": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "routing-regression": {
+        "verdict": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "runtime-proof": {
+        "verdict": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "storage": {
+        "verdict": "ok",
+        "passed": 10,
+        "failed": 0,
+        "ignored": 0
+      },
+      "workflow": {
+        "verdict": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      }
+    },
+    "passed": 73,
+    "failed": 0,
+    "ignored": 1
+  },
+  "guardrails": {
+    "command": "./scripts/test-gate.sh guardrails",
+    "exit_code": 0,
+    "log": "guardrails.log"
+  },
+  "broader_regressions": {
+    "initial_workspace": {
+      "command": "../scripts/cargo-managed test --workspace --no-fail-fast",
+      "log": "rust-workspace.log",
+      "failed_targets": 8,
+      "failed_test_result_rows": 91,
+      "status": "all_eight_initially_failing_targets_resolved_by_complete_target_reruns; initial_nonzero_exit_preserved"
+    },
+    "db_lib": {
+      "log": "db-lib-final.log",
+      "results": [
+        {
+          "verdict": "ok",
+          "passed": 450,
+          "failed": 0,
+          "ignored": 2
+        }
+      ]
+    },
+    "engine_lib": {
+      "log": "engine-lib-rerun.log",
+      "results": [
+        {
+          "verdict": "ok",
+          "passed": 654,
+          "failed": 0,
+          "ignored": 0
+        }
+      ]
+    },
+    "mcp_lib": {
+      "log": "mcp-lib-final-default-stack.log",
+      "results": [
+        {
+          "verdict": "ok",
+          "passed": 388,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "stack": "default; RUST_MIN_STACK unset"
+    },
+    "graphql_lib": {
+      "log": "api-libs-rerun-3.log",
+      "results": [
+        {
+          "verdict": "ok",
+          "passed": 183,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "note": "GraphQL target passed; this combined invocation later aborted at MCP default-stack test, independently corrected in final MCP log."
+    },
+    "p082_and_p113_security": {
+      "log": "mcp-readback-security-rerun-3.log",
+      "results": [
+        {
+          "verdict": "ok",
+          "passed": 19,
+          "failed": 0,
+          "ignored": 0
+        },
+        {
+          "verdict": "ok",
+          "passed": 9,
+          "failed": 0,
+          "ignored": 0
+        }
+      ]
+    },
+    "p041": {
+      "log": "proposal-041-final.log",
+      "results": [
+        {
+          "verdict": "ok",
+          "passed": 22,
+          "failed": 0,
+          "ignored": 0
+        }
+      ]
+    },
+    "workflow_integration": {
+      "log": "workflow-integration-after.log",
+      "results": [
+        {
+          "verdict": "ok",
+          "passed": 53,
+          "failed": 0,
+          "ignored": 0
+        }
+      ]
+    },
+    "engine_integration": {
+      "log": "independent-checks/engine-integration-full-final.log",
+      "results": [
+        {
+          "verdict": "ok",
+          "passed": 219,
+          "failed": 0,
+          "ignored": 0
+        }
+      ],
+      "execution": "Fresh managed Cargo --no-run build then resulting binary, 8 MiB Rust stack and --test-threads=1; command retained in log."
+    },
+    "final_failed_target_matrix": {
+      "passed": 1988,
+      "failed": 0,
+      "ignored": 2,
+      "scope": "One final result for each of the eight initially failing targets; not a claim that the original workspace command exited zero."
+    }
+  },
+  "empirical": {
+    "summary": "studies/results/summary.json",
+    "paired_probes": 8,
+    "accepted_submissions": 5,
+    "new_fully_corrected_item_candidate_pairs": 18,
+    "performance_improvement_established": false
+  },
+  "finalization": "complete",
+  "live_admission_enabled_by_this_work": false,
+  "daemon_deployed_by_this_work": false,
+  "committed_by_this_work": false,
+  "pushed_by_this_work": false,
+  "additional_checks": {
+    "owned_rustfmt": {
+      "roots": 19,
+      "log": "rustfmt-final.log",
+      "status": "pass"
+    },
+    "cache_regression": {
+      "red": "cache-long-process-red.log",
+      "green": "cache-isolated-final.log",
+      "status": "pass"
+    },
+    "semantic_gate_registry": "gate-list.txt",
+    "rollout_lint": {
+      "command": "./scripts/lint-rollout-contract docs/proposals/113/rollout-contract.json",
+      "status": "pass"
+    },
+    "local_document_links": {
+      "documents": 8,
+      "missing": 0
+    },
+    "scoped_whitespace": "pass",
+    "default_workflow_review_context_version": "unset"
+  }
+}

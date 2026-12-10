@@ -1,0 +1,10 @@
+{
+  "binary_sha256": "6c260c903fe618d4f9ebd1c53458d2a5b4f547539d47f7bc1af431a76be05af9",
+  "compiled_source": [
+    "7a9ee4c6d4e64e0b13ae54b9272180adaab1d393e2b9a6aee7874ca6a76e3fdd"
+  ],
+  "source_manifest_sha256": "e2afe32381939d74d05c5fc548cbf562e556b1727379e9300db9e36c2c4ab9ba",
+  "source_files": 1045,
+  "same_frozen_source": true,
+  "same_shared_source": false
+}

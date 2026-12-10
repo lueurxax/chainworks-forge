@@ -1,0 +1,366 @@
+{
+  "schema_version": "chainworks_proposal_v1",
+  "proposal_id": "P070-phase0",
+  "proposal_revision_id": "p070-phase0-r14-global-lifecycle-held",
+  "title": "P070 Phase 0 Architecture Dependency Gates",
+  "status": "refined_external_prerequisite_hold",
+  "date": "2026-08-30",
+  "run_id": "5130f641-768f-45e9-8562-015367637657",
+  "source_review_pass_id": "0fd29fe2-7213-4f0e-acd1-b6695d9f6239",
+  "change_class": "Manual repository architecture guardrail with a warning-only source inventory; no runtime, API, persistence, workflow, authentication, release, or Apple-platform behavior change.",
+  "executive_summary": {
+    "proposal": "Add proposal-070 and p070 as equivalent active-by-default manual gates. Each invocation runs checked-in behavioral fixtures, evaluates locked offline Cargo metadata against one closed nine-crate layer policy, and prints a deterministic bounded top-20 Rust file-size inventory. Dependency violations fail; files above 2000 physical lines warn only.",
+    "scope": "The implementation is limited to scripts/test-gate.sh routing, scripts/p070 checker/tests/fixtures, and the P070-owned subsections of docs/reference/rust-control-plane.md and docs/reference/test-gates.md. It adds no P070-specific evidence, runtime, API, storage, telemetry, release, or Apple-platform subsystem.",
+    "current_hold": "The live graph contains mcp-server -> graphql-server. The new strict gate must reject that edge, while this run is forbidden to remove or exempt it. Separately authorized work must remove the edge before Phase 0 implementation starts; a fresh review of this revision must also be nonblocking.",
+    "review_resolution": "This revision resolves the current three blockers and six advisories. It introduces one phase-global cancellation controller, places every potentially blocking phase behind a validated worker process-group boundary, separates healthy graceful completion from forced settlement, preserves stdout flags, pins the approved Python contract, verifies the existing tests_result extension point, separates gate status from release decision vocabulary, makes redacted diagnostics actionable, and requires identical governed pre/post worktree fingerprints."
+  },
+  "problem": [
+    "The Rust workspace has documented layering intent but no focused behavioral gate enforcing direct workspace dependency declarations.",
+    "proposal-070 and p070 are not real behavioral aliases, so invoking them proves neither policy evaluation nor negative-fixture rejection.",
+    "Large Rust files are useful review signals, but making their threshold a correctness failure would exceed the requested Phase 0 slice.",
+    "The live mcp-server manifest currently declares graphql-server. A strict gate must fail that edge, while the frozen scope forbids this run from performing the prerequisite refactor.",
+    "The checker runs subprocess and filesystem work, so cancellation, deadlines, graceful shutdown, forced cleanup, output commitment, and evidence freshness need one implementable contract."
+  ],
+  "goals": [
+    "Register proposal-070 and p070 as zero-argument aliases for the same checker and prove nonzero behavioral execution.",
+    "Evaluate every direct workspace dependency declaration represented by cargo metadata --locked --offline --no-deps, including normal, build, dev, optional, renamed, and target-specific declarations.",
+    "Enforce an exact nine-crate membership and layer map, and reject dependencies between the two L3 server surfaces.",
+    "Provide fixed passing and failing fixtures, including mcp-server -> graphql-server and the reverse edge.",
+    "Emit a deterministic top-20 Rust file-size inventory; physical_lines greater than 2000 is warning-only.",
+    "Bound fixture, metadata, inventory, cleanup, diagnostic, and result-output work with monotonic deadlines and explicit ownership.",
+    "Use existing Chainworks current-generation evidence and closeout identity without adding P070-specific evidence infrastructure.",
+    "Keep unrelated dirty files and existing run worktrees untouched."
+  ],
+  "non_goals": [
+    "No P070 Phase 1 through Phase 7 work.",
+    "No RequestId move, new surface crate, typed work-item payload, MCP or GraphQL read-model refactor, capability-registry consolidation, or engine split.",
+    "No edit to control-plane crate source, Cargo manifests, Cargo.lock, daemon runtime, APIs, workflows, authentication, authorization, persistence, release behavior, or data.",
+    "No Swift, SwiftUI, AppKit, SwiftData, Xcode project, test plan, entitlement, UI-test, or application-state change.",
+    "No feature flag, waiver, dependency exception, baseline allowlist, permissive mode, or optional disable path.",
+    "No automatic addition to fast, full, guardrails, pre-push, CI, or release lanes. Active by default means strict whenever either manual alias is invoked.",
+    "No P070-specific candidate store, attempt journal, prerequisite record, host record, evidence selector, recovery protocol, retention policy, readback field, database, API, or telemetry.",
+    "No general-purpose process supervisor framework; the bounded worker controller is private to this checker."
+  ],
+  "ux_ui_notes": {
+    "application_ui": "No application UI changes.",
+    "operator_surface": "Run ./scripts/test-gate.sh proposal-070 or ./scripts/test-gate.sh p070. The aliases differ only in the validated alias value in the result.",
+    "success": "Exit 0 and exactly one canonical p070_gate_result_v1 JSON object on stdout with status=pass, reason=ok, fixture_cases>0, live_metadata=1, live_inventory=1, zero violations, input digests, and the bounded inventory.",
+    "policy_failure": "Exit 1 and exactly one complete result with status=fail, reason=policy_violation, nonzero violations, digests, and inventory. File-size warnings never cause this exit.",
+    "checker_failure": "Exit 2 with status=error and one of fixture_failure, metadata_failure, inventory_failure, or internal_failure when a complete bounded result can be committed. Output-size, pipe, backpressure, partial-write, or post-write restoration failures exit 2 with bounded stderr; any stdout prefix is nonauthoritative and no replacement is attempted.",
+    "usage_failure": "Any extra alias argument exits 64 before the checker starts, with empty stdout and one fixed stderr usage line.",
+    "cancellation": "The first SIGINT or SIGTERM before output cutover permanently cancels the invocation. After bounded cleanup it exits 130 or 143 respectively with empty stdout; cleanup failure exits 2 with empty stdout.",
+    "diagnostics": "Failures emit a bounded redacted stderr record containing stable failure code, phase, failed operation, observed bound or exit detail, and one remediation. No raw Cargo stderr or P070 diagnostic artifact is persisted."
+  },
+  "architecture": {
+    "current_live_dependency_fact": {
+      "fact": "control-plane/crates/mcp-server/Cargo.toml declares graphql-server as a normal path dependency.",
+      "effect": "A correct strict live gate fails until the edge is removed.",
+      "authority": "Only separately authorized work may remove the edge and its consumers. Phase 0 adds no exception and edits no manifest, lockfile, or crate source.",
+      "precondition": "Before any Phase 0 edit, run locked/offline metadata and stop if the edge remains. At acceptance, both aliases re-evaluate the current worktree; historical evidence cannot override a present forbidden edge."
+    },
+    "owned_change_boundary": {
+      "allowed": [
+        "scripts/test-gate.sh list/help and exact proposal-070|p070 dispatch",
+        "scripts/p070/check.py and private worker entry points in the same file or directory",
+        "focused fixtures and checker tests under scripts/p070/",
+        "the P070 subsection of docs/reference/rust-control-plane.md",
+        "the proposal-070|p070 subsection of docs/reference/test-gates.md",
+        "normal run-owned proposal, review, implementation, audit, security, prepush, documentation, test, rollout, and sandbox-release evidence"
+      ],
+      "forbidden": [
+        "control-plane/crates/**, control-plane/Cargo.toml, and control-plane/Cargo.lock",
+        "Chainworks Forge/**, Chainworks Forge.xcodeproj/**, TestPlans/**, entitlements, and Apple tests",
+        "new P070 evidence, rollout, API, database, or telemetry infrastructure",
+        "unrelated reference sections, unrelated dirty files, and existing run worktrees"
+      ]
+    },
+    "allowed_crate_layers": [
+      {"layer": "L0", "members": ["domain"], "allowed_direct_workspace_dependency_layers": []},
+      {"layer": "L1", "members": ["auth", "db", "workflow", "acp"], "allowed_direct_workspace_dependency_layers": ["L0"]},
+      {"layer": "L2", "members": ["engine"], "allowed_direct_workspace_dependency_layers": ["L0", "L1"]},
+      {"layer": "L3", "members": ["graphql-server", "mcp-server"], "allowed_direct_workspace_dependency_layers": ["L0", "L1", "L2"], "additional_rule": "Distinct L3 siblings may not depend on one another."},
+      {"layer": "L4", "members": ["daemon"], "allowed_direct_workspace_dependency_layers": ["L0", "L1", "L2", "L3"], "additional_rule": "daemon is the only member allowed to depend directly on an L3 surface."}
+    ],
+    "dependency_checker": {
+      "command": "scripts/cargo-managed metadata --manifest-path control-plane/Cargo.toml --format-version 1 --locked --offline --no-deps",
+      "metadata_fields": "Use packages and workspace_members; do not use resolve.nodes.",
+      "expected_members": [
+        {"package_name": "domain", "manifest_path": "control-plane/crates/domain/Cargo.toml"},
+        {"package_name": "auth", "manifest_path": "control-plane/crates/auth/Cargo.toml"},
+        {"package_name": "db", "manifest_path": "control-plane/crates/db/Cargo.toml"},
+        {"package_name": "workflow", "manifest_path": "control-plane/crates/workflow/Cargo.toml"},
+        {"package_name": "acp", "manifest_path": "control-plane/crates/acp/Cargo.toml"},
+        {"package_name": "engine", "manifest_path": "control-plane/crates/engine/Cargo.toml"},
+        {"package_name": "graphql-server", "manifest_path": "control-plane/crates/graphql-server/Cargo.toml"},
+        {"package_name": "mcp-server", "manifest_path": "control-plane/crates/mcp-server/Cargo.toml"},
+        {"package_name": "daemon", "manifest_path": "control-plane/crates/daemon/Cargo.toml"}
+      ],
+      "identity_validation": "Every workspace member ID must resolve to exactly one package with a nonempty name and canonical in-workspace manifest path. Duplicate or ambiguous IDs, invalid paths, or missing package records are metadata_failure. Compare validated name/path pairs with the exact expected set: each absent pair emits missing_member; each additional pair emits unknown_member. A wrong-path name emits one of each, and an empty workspace emits nine missing_member violations.",
+      "dependency_mapping": "Inspect every dependency declaration. Null path is external and creates no workspace edge. A non-null path is resolved relative to the declaring manifest, must exist and remain within the canonical workspace root, and must identify exactly one validated member directory. Kind, target, optionality, source name, and rename never suppress an edge. Retain duplicate declarations for canonical input and counts, but deduplicate from/to pairs for policy classification.",
+      "classification_precedence": [
+        "surface_sibling: both endpoints are distinct L3 members",
+        "surface_requires_daemon: a non-L4 member depends on an L3 member",
+        "layer_not_allowed: target layer is absent from source layer's allowed list"
+      ],
+      "classification_rule": "Apply the first matching rule once per unique expected-member edge. Do not reclassify edges incident to unexpected members.",
+      "violation_order": "missing_member in fixed expected order; unknown_member by package-name then manifest-path UTF-8 bytes; forbidden_edge by rule precedence then from-name, from-path, to-name, and to-path UTF-8 bytes.",
+      "bounds": {"metadata_stdout_bytes_max": 16777216, "metadata_stderr_bytes_max": 1048576, "workspace_members_max": 128, "dependency_declarations_max": 16384, "logical_workspace_edges_max": 4096, "rendered_violations_max": 50, "metadata_seconds": 30}
+    },
+    "deterministic_inputs_and_result": {
+      "dependency_input": "Closed p070_dependency_input_v1 object with workspace_members and dependency_declarations. Rows use strict UTF-8 repository-relative POSIX paths, reject traversal, symlink components, aliases, invalid UTF-8 and ambiguous realpaths, and sort all scalar fields by exact UTF-8 bytes with null before string and false before true.",
+      "inventory_input": "Closed p070_inventory_input_v1 object with unique rows {path,byte_length,physical_lines,sha256}, sorted by path UTF-8 bytes. It hashes complete file bytes.",
+      "encoding": "Canonical JSON uses Python json.dumps with ensure_ascii=true, sort_keys=true, separators=(',', ':'), allow_nan=false, followed by LF.",
+      "digests": "dependency_input_sha256 and inventory_input_sha256 hash their canonical bytes. effective_input_sha256 hashes ASCII p070_effective_input_v1 plus LF-delimited digest strings. Each is sha256: plus 64 lowercase hex characters.",
+      "reproducibility_scope": "Inventory identity is checkout-location independent for identical relative paths and bytes. Dependency and effective identity is guaranteed within the same absolute checkout, pinned toolchain, Cargo inputs, target configuration, and metadata-affecting environment because Cargo package IDs may encode location.",
+      "result_schema": "Closed p070_gate_result_v1 fields are schema_version, alias, status, reason, checks_executed, input_identity, dependency, violations, and inventory. Violation rows are closed missing_member, unknown_member, or forbidden_edge variants. Counts exclude booleans and obey rendered=min(total,50), omitted=total-rendered.",
+      "result_bound": "The canonical result including LF is at most 262144 bytes. Exactly one complete object plus LF and EOF is authoritative; no leading, trailing, or replacement object is allowed.",
+      "schema_evolution": "Changing layer policy, classification order, path or ordering rules, bounds, digest subjects, fields, enums, accounting, inventory threshold, or exit mapping requires a new affected schema version and fixtures."
+    },
+    "phase_global_cancellation_and_worker_lifecycle": {
+      "controller_states": ["fixture_phase", "metadata_phase", "inventory_phase", "result_precommit", "result_committed", "terminal"],
+      "signal_installation": "The parent checker installs SIGINT and SIGTERM handlers before fixture execution. The first signal latches cancellation and original signal number permanently; a second termination signal may reduce forced-cleanup grace to zero but never changes the target. Handlers never signal a raw PID or process group.",
+      "active_worker_slot": "Fixture, metadata, and inventory phases each run in a distinct checker-owned worker that leads a new POSIX session and process group. At most one worker slot exists. It holds nonce, direct-child PID, candidate PGID, validation state, phase, and deadline. A phase worker reports only bounded data through dedicated pipes. Production aliases cannot substitute commands or roots.",
+      "ownership_handshake": "Before doing phase work, a worker writes {nonce,pid,pgid} and waits for parent release. Within two monotonic seconds the parent requires nonce match, pid=Popen.pid, pgid=pid, getpgid(pid)=pgid, and a live direct child. During validation signals only latch. If validation succeeds with cancellation pending, release is withheld and cancellation settlement begins. If validation fails, the parent closes release and may settle only the still-live direct-child PID; no worker descendant can exist before release.",
+      "phase_checkpoints": "The parent checks the cancellation latch before spawn, after ownership validation, before release, on every bounded poll/control exchange, after worker report, before starting the next phase, and immediately before output cutover. Workers also check a relayed cancellation control flag before and after each fixture expectation, directory operation, iterator step, stat, file read, pipe operation, and subprocess state transition.",
+      "cancellation_behavior": "If a validated worker is active, forward the original signal only to its validated PGID, force-settle if needed, close descriptors, and reap the direct child. If no worker is active, skip all remaining phases. Successful cleanup exits 130 for SIGINT or 143 for SIGTERM with empty stdout. Cleanup failure exits 2 with empty stdout. Cancellation never produces a gate result.",
+      "healthy_completion": "A successful worker reports terminal phase data, waits for finish, exits cleanly, closes its endpoints, and is reaped within two monotonic seconds. This report/finish/EOF/descriptor-close/clean-exit/reap sequence is the authoritative healthy barrier. The parent sends no TERM or KILL on this path.",
+      "forced_settlement": "TERM/KILL settlement is used only for cancellation, phase failure, protocol failure, bound overflow, or expired execution/healthy-shutdown deadline. A validated group receives the applicable cancellation signal or TERM, gets two seconds of grace, then KILL if still present, followed by two seconds to prove group absence, close descriptors, and reap the direct child. Total validated settlement is capped at seven seconds. Pre-validation settlement closes release, waits at most one second, then uses poll-before-signal TERM/KILL only on the still-live direct child and completes within five seconds.",
+      "idempotence_and_mapping": "One settlement function accepts current worker state and desired disposition, performs each transition at most once, and records reaped/closed terminal state. Phase execution, handshake, release, report, or healthy-shutdown expiry maps to that phase's fixture_failure, metadata_failure, or inventory_failure if cleanup succeeds. Ownership ambiguity, failed cleanup, group-absence failure, descriptor-close failure, or reap failure maps to internal_failure and forbids pass or policy authority.",
+      "monotonic_deadlines_seconds": {"ownership_handshake": 2, "release_write": 1, "control_exchange": 1, "fixture_phase": 120, "metadata_phase": 30, "inventory_phase": 10, "healthy_worker_shutdown": 2, "term_grace": 2, "kill_reap": 2, "pre_validation_total": 5, "validated_settlement_total": 7, "result_write": 2},
+      "single_attempt": "An invocation starts at most one fixture worker, one Cargo metadata command inside one metadata worker, and one inventory worker. There are no internal retries. A freshness rerun is a new governed alias execution."
+    },
+    "fixture_phase": {
+      "independent_watchdog": "The complete fixture suite, including pure Python expectations, subprocess cases, their cleanup, and accounting, runs inside one nonce-validated fixture worker process group. The parent independently enforces the 120-second deadline and can terminate the group even if an in-process fixture hangs and performs no cooperative checks.",
+      "case_isolation": "Any fixture that can spawn, block on output, or leave descendants starts a tracked subcase child that remains in the fixture worker's already validated process group; subcases may not call setsid or escape that group. The fixture worker applies a five-second case deadline and reaps the subcase, while the independent parent watchdog can terminate the entire validated phase group if the worker itself hangs. Pure cases remain inside the phase worker because the parent phase watchdog independently bounds them.",
+      "failure_mapping": "A failed expectation, per-case timeout, or 120-second phase timeout is fixture_failure after the parent proves the fixture worker group absent and reaps it. Failure to prove cleanup is internal_failure. Either outcome skips metadata and inventory.",
+      "required_coverage": [
+        "conforming nine-member graph; empty and missing-member graphs; both L3 sibling directions; every allowed and forbidden layer direction; first-match precedence",
+        "normal, build, dev, optional, renamed, target-specific, null-external, duplicate, unknown-member, ordering, Unicode, and truncation cases",
+        "canonical schema validation, bounds, booleans, null ordering, digest stability/mutation, and schema-evolution sentinels",
+        "inventory line counting at empty, terminated, unterminated, 2000, and 2001 lines plus all traversal bounds",
+        "phase-global cancellation in fixture, metadata, inventory, inter-phase, result-precommit, and worker ownership cutovers",
+        "fixture phase independent watchdog with a deliberately hung in-process case and descendant cleanup",
+        "healthy report/finish/reap versus forced settlement for every worker type and every terminal failure path",
+        "result size boundary, partial writes, EAGAIN, EPIPE, timeout, stdout flag restoration, newline and trailing-byte authority",
+        "both aliases, extra-argument exit 64, same-checker routing, single-attempt counts, and nonzero fixture/live execution"
+      ]
+    },
+    "inventory": {
+      "worker": "The inventory scan runs in its own validated worker group, so parent cancellation and the ten-second phase deadline remain enforceable even if a filesystem call does not return cooperatively.",
+      "roots": "Scan the src directories of validated workspace members only.",
+      "line_definition": "Physical lines equal newline bytes plus one for a nonempty final unterminated line.",
+      "ordering": "Sort .rs files by descending physical-line count then repository-relative POSIX path UTF-8 bytes; retain exactly min(20,rust_files_total).",
+      "warning_rule": "physical_lines>2000 sets warning=true and increments files_over_2000_lines_total. Warnings never change an otherwise passing exit.",
+      "bounds": {"rust_files_max": 10000, "visited_directories_max": 2048, "visited_entries_max": 100000, "file_bytes_max": 4194304, "aggregate_bytes_max": 268435456, "path_utf8_bytes_max": 512, "scan_seconds": 10},
+      "traversal": "Traverse sorted paths without following symlinks; count directories before open and every returned entry immediately. Check cancellation and monotonic deadline around every open, iteration, stat, and read. Symlinks, special or unreadable entries, duplicate realpaths, invalid UTF-8, and any exceeded bound cause inventory_failure with no partial inventory.",
+      "environment": "Acceptance is limited to the approved macOS arm64 host with repository-local APFS; this is a deterministic trusted-repository check, not hostile-filesystem containment."
+    },
+    "result_commit": {
+      "cutover": "Only after all workers have reached a healthy reaped state does the parent encode and validate the result. It blocks SIGINT/SIGTERM, checks the latched flag and OS pending set, and cancels if a signal preceded cutover. After the atomic cutover, a later signal cannot revoke a fully committed result.",
+      "stdout_flags": "Before setting O_NONBLOCK, save stdout's exact file-status flags with F_GETFL. Use poll and partial-write accounting for at most two monotonic seconds. In one finally path restore the exact saved flags with F_SETFL on success, EPIPE, EAGAIN, timeout, partial-write, and other write failures before unblocking signals or returning. A restoration failure is internal_failure; any prefix is nonauthoritative and no second object is written.",
+      "authority": "Authority requires complete canonical bytes including LF, successful exact flag restoration, and no extra bytes. Result failure after a partial write exits 2 with bounded stderr."
+    },
+    "diagnostics": {
+      "format": "Each checker failure writes at least one bounded line containing code=<stable_code> phase=<fixture|metadata|inventory|result|internal> operation=<token> detail=<redacted_text> remediation=<fixed_text>.",
+      "bounds_and_redaction": "Raw captured stderr is capped at 1048576 bytes, drained concurrently, and never persisted. Rendered stderr is redacted for bearer tokens, authorization values, user-home absolute prefixes, invocation nonces, and environment values, then capped at 65536 UTF-8 bytes.",
+      "actionability": "fixture_failure names the expectation or watchdog; metadata_failure names spawn/handshake/release/command/parse/bound; inventory_failure names path class or exceeded bound without exposing an unsafe path; internal_failure names ownership/cleanup/output restoration. Focused tests require nonempty phase, operation, and remediation for every failure class and assert forbidden secrets are absent."
+    },
+    "runtime_and_routing": {
+      "routing": "After root discovery and exact zero-argument validation, test-gate.sh execs python3 scripts/p070/check.py --alias <validated-alias> before unrelated cache, Xcode, Cargo build/test, or maintenance.",
+      "python_contract": "The supported runtime is the /usr/bin/python3 provisioned by the approved macOS/Xcode host, Python 3.9 or newer, using only the standard library. The gate preflights sys.version_info >= (3,9), required POSIX modules and fcntl/poll support, and exits 2 with actionable internal_failure diagnostics if the host contract is unmet. The owned test-gates reference subsection must state this contract.",
+      "route_containment": "Focused route tests prove both exact aliases use the same checker, extra arguments fail before execution, and representative non-P070 routes remain unchanged. Changed-path and documentation-hunk audits prove Apple/Xcode paths and unrelated reference sections are untouched."
+    },
+    "existing_evidence_binding": {
+      "no_new_subsystem": "P070 defines no custom attempt, candidate, prerequisite, host, diagnostics, selection, recovery, retention, API, or telemetry artifact.",
+      "changed_files": "Use the engine-owned changed_files_manifest_v1 for the current implementation worktree. Its union of changed path arrays must be available and contained in the owned boundary; docs review also checks that shared reference changes remain inside P070 subsections.",
+      "candidate_identity": "Use the existing implementation_closeout_readiness_v1 fingerprint and active artifact generations. Older or superseded passes are audit history only and cannot replace a current failed, cancelled, timed-out, stale, unavailable, tamper-suspect, HEAD-mismatched, or dirty-digest-mismatched execution.",
+      "pre_post_fingerprint": "Managed execution records one governed worktree fingerprint immediately before the first alias and another immediately after the second alias and negative fixture. They must be byte-identical to each other and to the current closeout fingerprint's HEAD plus dirty/changed-file digest. Any difference is a hold and requires a fresh governed sequence.",
+      "tests_result_contract": "Current tests_result_v1 validation normalizes the required status and does not declare a closed payload that rejects an additional metrics object. Therefore metrics.p070_current_candidate_gate_conformance_ratio can be recorded without schema work. Implementation review must still pass a representative artifact containing this key through the actual materializer/validator and read it back unchanged; failure is a hold because schema expansion is outside this slice.",
+      "conformance_ratio": "In the active tests_result artifact, metrics.p070_current_candidate_gate_conformance_ratio is 0, 0.5, or 1. The numerator is distinct exact allowlisted aliases with exit 0, a complete passing result, and matching pre/post/closeout identity; denominator is 2. Release requires 1 plus the expected exit-1 negative fixture and containment proof.",
+      "readback_semantics": "Gate-result status pass/fail/error is checker output. rollout_contract_check status uses pass/fail/waived/not_applicable/timeout, while downstream decision is separately release/hold/waive/not_applicable. A dependency failure yields gate fail and a downstream hold; it never means a release decision named fail.",
+      "strict_readback": "At acceptance, current rollout_contract_check_v1 and operator_readback_v1 projections on every lane report contract status pass, backend decision release, waiver_state none, waiver_expires_at null, enforcement_mode enforce, enforcement_mode_reason null, enabled_state enabled, disabled_reason_code null, and projection_integrity valid.",
+      "shared_fixture_scope": "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json proves only the existing generic four-lane shape. It cannot prove current P070 commands, results, conformance, generation, or fingerprint."
+    }
+  },
+  "implementation_plan_after_unblock": [
+    {"step": 0, "name": "Verify prerequisites", "action": "Before editing, run locked/offline metadata and stop if mcp-server -> graphql-server remains. Require fresh nonblocking review of p070-phase0-r14-global-lifecycle-held. Do not create a prerequisite artifact or modify the graph in this run."},
+    {"step": 1, "name": "Implement checker and worker controller", "action": "Add the strict dependency policy, canonical schemas/digests, parent signal controller, validated fixture/metadata/inventory workers, healthy and forced settlement states, bounded capture, actionable diagnostics, stdout flag-safe result commit, and warning-only inventory."},
+    {"step": 2, "name": "Add fixtures and focused tests", "action": "Cover graph policy, canonical contracts, the independently enforced fixture watchdog, all phase cancellation cutovers, healthy versus forced cleanup, inventory bounds, diagnostic redaction/actionability, stdout flag restoration, alias equivalence, and nonzero execution."},
+    {"step": 3, "name": "Wire exact aliases", "action": "Register both aliases in list/help and early dispatch; reject extra arguments and exec the same checker before unrelated maintenance."},
+    {"step": 4, "name": "Update owned references", "action": "Document only the implemented P070 policy, aliases, Python 3.9+ approved-host contract, outputs, warnings, and failure semantics in the two owned subsections."},
+    {"step": 5, "name": "Prove current-candidate conformance", "action": "Use normal Chainworks artifacts to record identical pre/post/closeout fingerprints, both live alias passes, exit-1 negative fixture, tests_result metric validation, actionable diagnostic fixtures, guardrails, route and changed-path containment, docs hunk review, and approved-host sandbox verification."}
+  ],
+  "test_plan": {
+    "dependency_policy": [
+      "Conforming, empty, missing, wrong-path, unknown, duplicate, and ambiguous nine-member graphs prove closed membership without vacuous pass.",
+      "Both L3 sibling directions fail once; every layer direction and first-match precedence is covered.",
+      "All Cargo dependency declaration kinds create edges; null external paths do not; duplicate declarations remain in input but deduplicate for classification.",
+      "Ordering, Unicode byte order, 50-row truncation, and all structural/bound failures are deterministic."
+    ],
+    "lifecycle_and_cancellation": [
+      "Signals are injected in fixture, metadata, inventory, each ownership handoff, between phases, and immediately before output cutover; cleanup exits 130/143 with empty stdout and never targets unvalidated groups.",
+      "A hung in-process pure fixture proves the parent-enforced 120-second phase watchdog can terminate and reap the fixture worker without cooperation.",
+      "Each worker proves healthy report/finish/EOF/close/reap with no TERM, plus cancellation, protocol failure, phase timeout, overflow, graceful-timeout escalation, TERM, KILL, group-absence, and direct-child reaping paths.",
+      "Controlled monotonic clocks prove every stated deadline and fixture_failure/metadata_failure/inventory_failure/internal_failure mapping.",
+      "Attempt counters prove no worker or Cargo retry within one alias invocation."
+    ],
+    "inventory_and_output": [
+      "Physical-line and top-20 ordering cases include 2000 and 2001 lines; warnings never change pass status.",
+      "Directory, entry, file, aggregate-byte, path, symlink, realpath, unreadable, invalid-UTF-8, and ten-second watchdog bounds fail without partial inventory.",
+      "Result tests cover exact and over-size payloads, partial writes, EAGAIN, EPIPE, timeout, missing LF, trailing bytes, and exact stdout F_GETFL/F_SETFL restoration on every path.",
+      "Every failure reason produces bounded redacted stderr with stable code, phase, operation, and remediation; secret/path fixtures prove redaction."
+    ],
+    "routing_and_evidence": [
+      "Both aliases appear in list/help, reject extra arguments with 64, exec the same checker, and report fixture_cases>0 plus both live phases.",
+      "Representative existing list/help and guardrail routes remain unchanged; Apple/Xcode paths and unrelated reference sections are absent from the current changed set.",
+      "A representative tests_result_v1 with the P070 ratio passes the actual validator/materializer and reads back the key unchanged.",
+      "Governed pre-execution, post-execution, and closeout fingerprints are identical; mutations between commands force a hold and fresh execution."
+    ]
+  },
+  "rollout": {
+    "present_state": "held_before_implementation_freeze",
+    "after_unblock": "Land only checker, workers, fixtures/tests, aliases, and two owned reference subsections as one reviewed slice. Both aliases are strict when invoked, with no waiver, permissive mode, or disable path.",
+    "supported_host": "Approved macOS arm64 APFS host, pinned stable Rust/Cargo inputs available offline, and approved-host /usr/bin/python3 version 3.9 or newer with required POSIX standard-library modules.",
+    "evidence": "Use active normal Chainworks artifacts, governed command settlement, changed-files containment, identical pre/post/closeout fingerprints, and sandbox reruns. No P070-specific evidence mechanism is added.",
+    "status_vs_decision": "Checker pass/fail/error is not the downstream release decision. Rollout contract status pass enables decision release only when all hold conditions are clear; checker fail or error produces downstream hold.",
+    "rollback_triggers": "False classification, canonical-contract defect, process leak, missed cancellation, broken fixture watchdog, stdout flag leak, unactionable diagnostics, inventory bound failure, route regression, fingerprint drift, or unowned change.",
+    "rollback": "Preserve normal run evidence and use a reviewed revert limited to owned P070 paths. A genuine forbidden dependency remains a hold for separately authorized graph correction, not a reason to disable a correct gate."
+  },
+  "metrics_and_acceptance": {
+    "metric": "The evidence-derived p070_current_candidate_gate_conformance_ratio is the count of passing required aliases divided by two for one unchanged current candidate; it is not daemon telemetry.",
+    "acceptance_criteria": [
+      "Separately authorized work has removed the live mcp-server -> graphql-server edge before Phase 0 editing, and fresh review of this revision is nonblocking.",
+      "Both exact aliases pass with fixture_cases>0, live_metadata=1, live_inventory=1, zero violations, and identical dependency, inventory, and effective-input digests.",
+      "The checked-in mcp-server -> graphql-server fixture produces exactly one surface_sibling violation, policy_violation, and exit 1.",
+      "Closed membership, policy precedence, canonical schemas/digests, bounds, accounting, warning threshold, and schema-evolution fixtures pass.",
+      "The parent independently terminates a deliberately hung in-process fixture at the fixture-phase deadline and proves worker-group absence and direct-child reaping.",
+      "Phase-global cancellation covers fixture, metadata, inventory, inter-phase, and precommit states, exits 130/143 after successful cleanup, and emits empty stdout.",
+      "Healthy workers use report/finish/close/reap without signals; forced settlement is limited to cancellation/failure/deadline paths and meets all monotonic ceilings.",
+      "Result output is bounded, complete, deadline-limited, and restores the exact original stdout flags on every success and failure path.",
+      "Each checker failure class emits bounded actionable redacted diagnostics and leaks none of the seeded secret/path values.",
+      "The owned reference subsection documents Python 3.9+ and approved-host provisioning, and runtime preflight proves the required modules.",
+      "The actual tests_result_v1 validator/materializer accepts and preserves metrics.p070_current_candidate_gate_conformance_ratio without schema changes.",
+      "Governed pre-execution, post-execution, and closeout worktree fingerprints are identical; the active ratio equals 1 and the negative fixture is current.",
+      "Relevant guardrails and representative non-P070 routing remain green; changed paths and documentation hunks stay within the owned boundary.",
+      "Current four-lane readback reports contract pass and backend release with no waiver, enforce mode, enabled state, and valid projection; shared P084 fixture evidence is not substituted for current P070 evidence.",
+      "Normal proposal, review, implementation, audit, security, prepush, documentation, test, rollout-contract, and approved-host sandbox-release evidence exists in active current generations."
+    ]
+  },
+  "risks": [
+    {"risk": "The external graph correction is smuggled into Phase 0 or the edge is exempted.", "mitigation": "Preflight stops before edits, the checker has no exception, and current changed-file containment forbids crate and manifest changes."},
+    {"risk": "Cancellation is only correct during metadata and misses another phase.", "mitigation": "One parent controller is installed before fixtures, all potentially blocking phases use the same owned-worker protocol, and signal fixtures cover every phase and inter-phase cutover."},
+    {"risk": "A hung in-process fixture bypasses cooperative deadline checks.", "mitigation": "The entire fixture suite runs in a child process group under an independent parent watchdog."},
+    {"risk": "Healthy success is terminated as though it were a failure.", "mitigation": "The authoritative state machine uses graceful report/finish/EOF/close/reap first and signals only cancellation, failure, or expired graceful shutdown."},
+    {"risk": "Forced cleanup signals an inherited or recycled group.", "mitigation": "Nonce, direct-child, session-leader, live getpgid, and release-before-work checks gate every group signal; pre-validation cleanup targets only the live direct child."},
+    {"risk": "Nonblocking result emission mutates the caller's stdout state.", "mitigation": "Save exact F_GETFL flags, restore them in one finally path before returning, and test every output outcome."},
+    {"risk": "Diagnostics are bounded but useless or leak sensitive values.", "mitigation": "Require stable code, phase, operation, remediation, deterministic redaction, and seeded negative tests for every failure class."},
+    {"risk": "The conformance metric silently requires an artifact-schema change.", "mitigation": "Current status validation permits extra payload fields, and implementation must prove real validator/materializer round-trip; failure holds instead of broadening scope."},
+    {"risk": "Commands run against different worktree contents.", "mitigation": "Require identical governed pre/post fingerprints and the same closeout HEAD plus dirty digest; any drift invalidates the sequence."},
+    {"risk": "File-size warnings become a hidden gate.", "mitigation": "Only dependency policy and checker-integrity failures block; lines above 2000 remain warning-only."},
+    {"risk": "Inventory or metadata consumes unbounded resources.", "mitigation": "Run each behind a parent-enforced worker deadline with explicit byte/count bounds, concurrent capture, and no partial authority."},
+    {"risk": "Evidence or implementation expands Phase 0.", "mitigation": "Reuse existing active-generation, changed-file, managed settlement, tests_result, readback, and closeout mechanisms; forbid new P070 infrastructure."}
+  ],
+  "open_questions": [
+    "When will separately authorized architecture work remove the live mcp-server -> graphql-server edge so this held slice can begin?",
+    "Does fresh review of r14 identify any remaining proposal-level blocker after the phase-global worker lifecycle is made authoritative?",
+    "If a later proposal considers automatic execution, which existing lane should it evaluate first?"
+  ],
+  "proposal_feedback_resolution": {
+    "source_review_pass_id": "0fd29fe2-7213-4f0e-acd1-b6695d9f6239",
+    "items": [
+      {"id": "P070-REL-R13-001", "disposition": "addressed", "resolution": "Installed one parent cancellation state machine before fixtures, isolated fixture/metadata/inventory work in validated groups, defined checkpoints and no-active-worker behavior, skipped later phases on cancellation, and fixed successful exits at 130/143 with empty stdout."},
+      {"id": "P070-REL-R13-002", "disposition": "addressed", "resolution": "Moved the complete fixture suite, including pure in-process cases, behind a parent-enforced 120-second worker-group watchdog so a noncooperative hang is bounded; cleanup outcome deterministically selects fixture_failure or internal_failure."},
+      {"id": "P070-REL-R13-003", "disposition": "addressed", "resolution": "Defined one idempotent lifecycle with graceful report/finish/EOF/close/reap as the healthy barrier and TERM/KILL only for cancellation, failure, or expired graceful shutdown."},
+      {"id": "P070-REL-R13-004", "disposition": "addressed", "resolution": "Required exact F_GETFL preservation and F_SETFL restoration in one finally path for every nonblocking result-write outcome, with focused fixtures."},
+      {"id": "P070-APPLE-R13-ADV-001", "disposition": "addressed", "resolution": "Pinned Python 3.9+ standard-library support to the approved macOS/Xcode host's /usr/bin/python3, added runtime preflight, and required documentation in the owned test-gates subsection."},
+      {"id": "P070-API-R13-ADV-001", "disposition": "addressed", "resolution": "Recorded that current tests_result_v1 validation is status-based and does not reject a metrics object, while requiring an actual validator/materializer round-trip before acceptance and a hold rather than schema expansion if it fails."},
+      {"id": "P070-API-R13-ADV-002", "disposition": "addressed", "resolution": "Separated checker pass/fail/error, rollout-contract status pass/fail/waived/not_applicable/timeout, and downstream release/hold/waive/not_applicable decisions throughout UX, rollout, evidence, and acceptance text."},
+      {"id": "P070-OBS-R13-ADV-001", "disposition": "addressed", "resolution": "Specified bounded redacted diagnostic fields, per-failure-class remediation, redaction targets, and positive actionability plus negative leakage fixtures."},
+      {"id": "P070-REL-R13-ADV-002", "disposition": "addressed", "resolution": "Made byte-identical governed pre-execution and post-execution fingerprints, also matching closeout HEAD and dirty digest, a release requirement; drift forces a fresh sequence."}
+    ]
+  },
+  "rollout_contract_v1": {
+    "schema_version": "rollout_contract_v1",
+    "applicability": "required",
+    "gate_aliases": ["proposal-070", "p070"],
+    "commands": {
+      "allowlist": ["./scripts/test-gate.sh proposal-070", "./scripts/test-gate.sh p070"],
+      "commentary": "Both commands are declarative expectations for the same strict manual gate; the rollout linter does not execute them."
+    },
+    "migrations": {
+      "not_applicable": true,
+      "justification": "Phase 0 changes repository scripts, focused fixtures/tests, and two reference subsections only; it has no schema or data migration."
+    },
+    "metrics": {
+      "adoption_metric": "p070_current_candidate_gate_conformance_ratio"
+    },
+    "readback_lanes": ["run_report", "mcp", "release_receipt", "graphql"],
+    "readback_fields": [
+      "rollout_contract_status",
+      "rollout_contract_decision",
+      "rollout_contract_failure_reasons",
+      "rollout_contract_waiver_state",
+      "rollout_contract_waiver_expires_at",
+      "rollout_contract_enforcement_mode",
+      "rollout_contract_enforcement_mode_reason",
+      "rollout_contract_hold_conditions",
+      "rollout_contract_rollback_disposition",
+      "rollout_contract_source_lane",
+      "rollout_contract_enabled_state",
+      "rollout_contract_disabled_reason_code",
+      "rollout_contract_action_id",
+      "rollout_contract_operator_message",
+      "rollout_contract_projection_integrity",
+      "rollout_contract_cutover_policy_revision",
+      "rollout_contract_diagnostic_redaction",
+      "rollout_contract_next_steps"
+    ],
+    "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json",
+    "operator_report_fields": [
+      "rollout_contract_status",
+      "rollout_contract_decision",
+      "rollout_contract_failure_reasons",
+      "rollout_contract_waiver_state",
+      "rollout_contract_waiver_expires_at",
+      "rollout_contract_enforcement_mode",
+      "rollout_contract_enforcement_mode_reason",
+      "rollout_contract_hold_conditions",
+      "rollout_contract_rollback_disposition",
+      "rollout_contract_source_lane",
+      "rollout_contract_enabled_state",
+      "rollout_contract_disabled_reason_code",
+      "rollout_contract_action_id",
+      "rollout_contract_operator_message",
+      "rollout_contract_projection_integrity",
+      "rollout_contract_cutover_policy_revision",
+      "rollout_contract_diagnostic_redaction",
+      "rollout_contract_next_steps"
+    ],
+    "hold_conditions": [
+      "The current repository still contains mcp-server -> graphql-server or another forbidden layer edge.",
+      "Fresh nonblocking review of p070-phase0-r14-global-lifecycle-held is missing.",
+      "Either alias is missing, differs semantically, accepts extra arguments, reports zero required execution, or disagrees on effective inputs.",
+      "A dependency-policy, fixture-watchdog, lifecycle, cancellation, cleanup, output-restoration, inventory, diagnostics, Python-host, routing, or containment check fails.",
+      "Governed pre-execution, post-execution, and closeout fingerprints are not identical.",
+      "The actual tests_result validator/materializer does not preserve metrics.p070_current_candidate_gate_conformance_ratio, or its current value is not 1.",
+      "Current active evidence is failed, cancelled, timed out, unavailable, stale, superseded, tamper-suspect, or fingerprint-mismatched.",
+      "Current readback is waived, permissive, disabled, stale, tamper-detected, or differs from contract pass, backend release, no waiver, enforce, enabled, and valid projection.",
+      "Required normal proposal, review, implementation, audit, security, prepush, documentation, test, rollout-contract, or sandbox-release evidence is missing."
+    ],
+    "rollback_disposition": {
+      "mode": "reviewed_code_revert",
+      "data_loss_risk": "none",
+      "steps": [
+        "Hold implementation or release and preserve normal run evidence.",
+        "For a checker defect or unrelated regression, revert only the P070 aliases, checker, fixtures/tests, and two directly owned reference subsections through review.",
+        "For a genuine dependency violation, hold for separately authorized graph correction and do not remove, waive, or disable a correct gate.",
+        "Invalidate the current closeout decision and regenerate both alias results, containment proof, and sandbox-release evidence for the resulting fingerprint."
+      ]
+    },
+    "decision_vocabulary": ["pass", "fail", "waived", "not_applicable", "timeout"],
+    "negative_fixtures": {
+      "invalid_contract": "docs/evidence/rollout-contract/negative/missing-hold-and-rollback.json",
+      "incomplete_readback": "docs/evidence/rollout-contract/negative/missing-operator-decision-fields.json"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::IdeaId;
@@ -90,25 +90,73 @@ pub async fn find_by_id_tx(tx: &mut Transaction<'_, Sqlite>, id: IdeaId) -> Resu
 }
 
 pub async fn list(pool: &SqlitePool, include_archived: bool) -> Result<Vec<Idea>> {
-    let rows = if include_archived {
-        sqlx::query(
-            r#"SELECT id, title, body, workspace_root_path, project_key, status, created_at, archived_at
-               FROM ideas ORDER BY created_at DESC"#,
-        )
-        .fetch_all(pool)
-        .await
-        .context("list ideas")?
-    } else {
-        sqlx::query(
-            r#"SELECT id, title, body, workspace_root_path, project_key, status, created_at, archived_at
-               FROM ideas WHERE status != 'archived' ORDER BY created_at DESC"#,
-        )
-        .fetch_all(pool)
-        .await
-        .context("list ideas (non-archived)")?
-    };
+    selected(&mut *pool.acquire().await?, None, include_archived).await
+}
 
-    rows.into_iter().map(parse_idea_row).collect()
+pub(super) async fn selected(
+    conn: &mut sqlx::SqliteConnection,
+    id: Option<IdeaId>,
+    include_archived: bool,
+) -> Result<Vec<Idea>> {
+    let select = "SELECT id, title, body, workspace_root_path, project_key, status, created_at, archived_at FROM ideas";
+    let mut query = sqlx::QueryBuilder::<Sqlite>::new(select);
+    if let Some(id) = id {
+        query.push(" WHERE id=").push_bind(id.to_string());
+    } else if !include_archived {
+        query.push(" WHERE status != 'archived'");
+    }
+    query.push(" ORDER BY created_at DESC");
+    query
+        .build()
+        .fetch_all(conn)
+        .await
+        .context("read selected ideas")?
+        .into_iter()
+        .map(idea_row)
+        .collect()
+}
+
+/// Keyset traversal on the ideas primary key. Payloads are read only after the
+/// selected IDs have passed the captured principal's origin policy.
+pub(super) async fn candidate_ids(
+    conn: &mut sqlx::SqliteConnection,
+    id: Option<IdeaId>,
+    include_archived: bool,
+    after: &str,
+    limit: i64,
+) -> Result<Vec<IdeaId>> {
+    let mut query = sqlx::QueryBuilder::<Sqlite>::new("SELECT id FROM ideas WHERE id>");
+    query.push_bind(after);
+    if let Some(id) = id {
+        query.push(" AND id=").push_bind(id.to_string());
+    } else if !include_archived {
+        query.push(" AND status<>'archived'");
+    }
+    query.push(" ORDER BY id LIMIT ").push_bind(limit);
+    query
+        .build_query_scalar::<String>()
+        .fetch_all(conn)
+        .await?
+        .into_iter()
+        .map(|value| Ok(value.parse()?))
+        .collect()
+}
+
+pub(super) async fn captured_rows(
+    conn: &mut sqlx::SqliteConnection,
+    ids: &[IdeaId],
+) -> Result<Vec<(String, i64, Idea)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query("SELECT rowid AS insertion_order,id,title,body,workspace_root_path,project_key,status,created_at,archived_at
+        FROM ideas WHERE id IN (SELECT value FROM json_each(?))")
+        .bind(serde_json::to_string(ids)?).fetch_all(conn).await?
+        .into_iter().map(|row| Ok((row.try_get("created_at")?,row.try_get("insertion_order")?,idea_row(row)?))).collect()
+}
+
+fn idea_row(r: sqlx::sqlite::SqliteRow) -> Result<Idea> {
+    parse_idea_row(r)
 }
 
 pub async fn update_status(pool: &SqlitePool, id: IdeaId, status: IdeaStatus) -> Result<()> {

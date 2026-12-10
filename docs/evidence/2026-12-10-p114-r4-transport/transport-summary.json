@@ -1,0 +1,2838 @@
+{
+  "schema_version": 1,
+  "protocol_sha256": "273a676ed01ecc09c5bad517803b1d41341ba12f971c73e947097ab796d098b8",
+  "pairs": [
+    {
+      "case": "history-p070-r14",
+      "group": "primary",
+      "mode": "links_control",
+      "candidate_kind": "control_no_materialized_bundle",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {},
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "da2cac43cc475331a9cba7e3a889c04e55fdf8c87b48fc0ff8d6d08b6e629b6d",
+          "native_test_log_sha256": "d205f2215a12a2591b4ae76001b96a979fd8a89e4e8ec57777ea924e4c554ce1",
+          "native_check_count": 0,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:fbf54c5a28db82d4c590c45c2251b5bdb59131f3f8ac523ea6259c52a9abfd64)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": null,
+            "staged_submission_to_first_check_record_s": null,
+            "first_to_last_check_record_s": null,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.00471
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.930303209,
+            "first_fixture_return_at": "2026-12-10T13:38:08.736993Z",
+            "first_fixture_transfer_s": 4.65e-05,
+            "native_readback_s": 0.001872375,
+            "request_read_s": 0.001469333,
+            "setup_s": 0.644653083,
+            "runner_capsule_read_s": 0.0003226250410079956,
+            "whole_leg_s": 2.2662048749625683
+          },
+          "per_output_read_s": {}
+        },
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {},
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "cce9405f2b3870988c77fb3703e0bf5eaca57faf8feba34356757c3d36241e3d",
+          "native_test_log_sha256": "34b45e9d080e33237e78ddf053ff742ba77447331d77c0d98a1450bd0a470d02",
+          "native_check_count": 0,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": null,
+            "staged_submission_to_first_check_record_s": null,
+            "first_to_last_check_record_s": null,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.092635375,
+            "first_fixture_return_at": "2026-12-10T13:38:10.427338Z",
+            "first_fixture_transfer_s": 0.00076075,
+            "native_readback_s": 0.001016083,
+            "request_read_s": 0.000850125,
+            "setup_s": 0.688557833,
+            "runner_capsule_read_s": 0.00044920784421265125,
+            "whole_leg_s": 0.8269527920056134
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "history-p070-r14",
+      "group": "primary",
+      "mode": "retained_without_semantic_retry",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+            "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+            "proposal_feedback_coverage": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 2,
+          "suppressed_repair_turns": 1,
+          "inference_calls": 0,
+          "receipt_sha256": "3a84919dd5ad8fca8966f7579305e1f82a808f644c4a059cb859676d4e6487a9",
+          "native_test_log_sha256": "d205f2215a12a2591b4ae76001b96a979fd8a89e4e8ec57777ea924e4c554ce1",
+          "native_check_count": 2,
+          "failure_class": "invalid_required_outputs",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:9cbe191e740b7d923e8a41e327b4023474280f1df411c09a979bb8ef1b449222)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.023597,
+            "staged_submission_to_first_check_record_s": 0.058807,
+            "first_to_last_check_record_s": 0.082736,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.168239
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.912960625,
+            "first_fixture_return_at": "2026-12-10T13:38:11.233549Z",
+            "first_fixture_transfer_s": 0.012064167,
+            "native_readback_s": 0.001222791,
+            "request_read_s": 0.001168667,
+            "setup_s": 0.658380083,
+            "runner_capsule_read_s": 0.00048720906488597393,
+            "whole_leg_s": 1.6458562090992928
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+            "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+            "proposal_feedback_coverage": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 2,
+          "suppressed_repair_turns": 1,
+          "inference_calls": 0,
+          "receipt_sha256": "dd53edf1d46cd7edc1210c4653d7276bd01c588a40524bac63efb0958e6a86c0",
+          "native_test_log_sha256": "a7743e99dcdec3e9a35dfcd73d64986b9a4a3607af99267ed5eb27b9692d4aa4",
+          "native_check_count": 2,
+          "failure_class": "invalid_required_outputs",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:9cbe191e740b7d923e8a41e327b4023474280f1df411c09a979bb8ef1b449222)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.017668,
+            "staged_submission_to_first_check_record_s": 0.061872,
+            "first_to_last_check_record_s": 0.084976,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.165801
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.939165416,
+            "first_fixture_return_at": "2026-12-10T13:38:12.730218Z",
+            "first_fixture_transfer_s": 2.9167e-05,
+            "native_readback_s": 0.002244875,
+            "request_read_s": 0.001066167,
+            "setup_s": 0.528702333,
+            "runner_capsule_read_s": 0.0004136250354349613,
+            "whole_leg_s": 1.5381898330524564
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "history-p070-r14",
+      "group": "primary",
+      "mode": "new_reviewer_ordinary_retry",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+            "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+            "proposal_feedback_coverage": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 2,
+          "suppressed_repair_turns": 1,
+          "inference_calls": 0,
+          "receipt_sha256": "75aa4b047a6d9b5e53ba90f2d2e7f379e68b9ac1724e5c0e91c70ec100c41a8c",
+          "native_test_log_sha256": "0d361711d03ef1baf8581bab72e2f67145c1376ae438bd7b460d4d77af938248",
+          "native_check_count": 2,
+          "failure_class": "invalid_required_outputs",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:9cbe191e740b7d923e8a41e327b4023474280f1df411c09a979bb8ef1b449222)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.020252,
+            "staged_submission_to_first_check_record_s": 0.058753,
+            "first_to_last_check_record_s": 0.084834,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.165297
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.9455855,
+            "first_fixture_return_at": "2026-12-10T13:38:14.301988Z",
+            "first_fixture_transfer_s": 2.5833e-05,
+            "native_readback_s": 0.001344291,
+            "request_read_s": 0.001178125,
+            "setup_s": 0.557471292,
+            "runner_capsule_read_s": 0.0004973330069333315,
+            "whole_leg_s": 1.5772757078520954
+          },
+          "per_output_read_s": {}
+        },
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+            "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+            "proposal_feedback_coverage": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 2,
+          "suppressed_repair_turns": 1,
+          "inference_calls": 0,
+          "receipt_sha256": "e480564f369b19c14c3191a5396792175100981827a78f8486d7fd912765a0a2",
+          "native_test_log_sha256": "4181c4ca445aceb6593b758f4e27f2ff59c36b0c1c30d535fab8b6d6fc71491b",
+          "native_check_count": 2,
+          "failure_class": "invalid_required_outputs",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:9cbe191e740b7d923e8a41e327b4023474280f1df411c09a979bb8ef1b449222)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.031039,
+            "staged_submission_to_first_check_record_s": 0.072793,
+            "first_to_last_check_record_s": 0.091035,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.196401
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.905183959,
+            "first_fixture_return_at": "2026-12-10T13:38:15.935337Z",
+            "first_fixture_transfer_s": 0.013542584,
+            "native_readback_s": 0.001577625,
+            "request_read_s": 0.001114083,
+            "setup_s": 0.580160959,
+            "runner_capsule_read_s": 0.0004329998046159744,
+            "whole_leg_s": 1.527431083843112
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "history-p070-r14",
+      "group": "primary",
+      "mode": "same_reviewer_text_criterion",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+            "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+            "proposal_feedback_coverage": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 2,
+          "suppressed_repair_turns": 1,
+          "inference_calls": 0,
+          "receipt_sha256": "3e319e2e7cfaac2d6b46d52b6f37097446ab2389aeeac1055e48b70d3089ae49",
+          "native_test_log_sha256": "0d361711d03ef1baf8581bab72e2f67145c1376ae438bd7b460d4d77af938248",
+          "native_check_count": 2,
+          "failure_class": "invalid_required_outputs",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:9cbe191e740b7d923e8a41e327b4023474280f1df411c09a979bb8ef1b449222)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.030484,
+            "staged_submission_to_first_check_record_s": 0.069349,
+            "first_to_last_check_record_s": 0.083334,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.185029
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.9103415,
+            "first_fixture_return_at": "2026-12-10T13:38:17.465590Z",
+            "first_fixture_transfer_s": 0.01319375,
+            "native_readback_s": 0.001562,
+            "request_read_s": 0.001124875,
+            "setup_s": 0.590179125,
+            "runner_capsule_read_s": 0.0004666659515351057,
+            "whole_leg_s": 1.5795774159487337
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "cf958ae6d2f6969eb581349aea83dcb1dfc0d355c0fd4ede87f770c93edf3f5d",
+            "proposal_revision_summary": "cd96ca4dc9608af65465d0a036038c6026038c14ebaec248514c7c5570e80720",
+            "proposal_feedback_coverage": "59b7c4794834d32bf894afa81701dfd4f84ac9ce9215eddd57be365f62152b5b"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 2,
+          "suppressed_repair_turns": 1,
+          "inference_calls": 0,
+          "receipt_sha256": "f94b7ede6d6591b739b71386f4ddb0f45a2b1a9c8cbad0e229aecfe13a181525",
+          "native_test_log_sha256": "ffb59725f56a83a2a5ffbd6ccad95552f16ee5282a059fc752942aa2214370fa",
+          "native_check_count": 2,
+          "failure_class": "invalid_required_outputs",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:9cbe191e740b7d923e8a41e327b4023474280f1df411c09a979bb8ef1b449222)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.018631,
+            "staged_submission_to_first_check_record_s": 0.070444,
+            "first_to_last_check_record_s": 0.091053,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.181989
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.930805584,
+            "first_fixture_return_at": "2026-12-10T13:38:19.024105Z",
+            "first_fixture_transfer_s": 3.1708e-05,
+            "native_readback_s": 0.001687209,
+            "request_read_s": 0.001085416,
+            "setup_s": 0.582518333,
+            "runner_capsule_read_s": 0.0004558330401778221,
+            "whole_leg_s": 1.5685044170822948
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "history-p070-r14",
+      "group": "primary",
+      "mode": "substantive_targeted",
+      "candidate_kind": "exact_r4_held_private_tip",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "c2afcd095cde4b294b92d5c27a3224e5b8744c7bd0819b486cefe74cae0d8f17",
+            "proposal_feedback_coverage": "dcb82356d6ade96b434c1507333098b2fd80987d6673e3095580bdab2c2ecbad",
+            "proposal_revision_summary": "f684660c8bd3dc8b36898e00781ceb6f2d033069f19a652e13e9aa9b06fde386"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 2,
+          "suppressed_repair_turns": 1,
+          "inference_calls": 0,
+          "receipt_sha256": "bd6a3847e126f8b65d58d2302ef8953d005703263aa4b3ceed3d25e1da618884",
+          "native_test_log_sha256": "a5a7afca2edeb07171e1758f08fb186448e260676955406323f2e42c09d5df98",
+          "native_check_count": 2,
+          "failure_class": "invalid_required_outputs",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:9cbe191e740b7d923e8a41e327b4023474280f1df411c09a979bb8ef1b449222)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.017841,
+            "staged_submission_to_first_check_record_s": 0.068427,
+            "first_to_last_check_record_s": 0.086269,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.174473
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.933540209,
+            "first_fixture_return_at": "2026-12-10T13:38:20.666006Z",
+            "first_fixture_transfer_s": 4.9417e-05,
+            "native_readback_s": 0.001596625,
+            "request_read_s": 0.001140917,
+            "setup_s": 0.646996667,
+            "runner_capsule_read_s": 0.0007377921137958765,
+            "whole_leg_s": 1.6154280421324074
+          },
+          "per_output_read_s": {}
+        },
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "c2afcd095cde4b294b92d5c27a3224e5b8744c7bd0819b486cefe74cae0d8f17",
+            "proposal_feedback_coverage": "dcb82356d6ade96b434c1507333098b2fd80987d6673e3095580bdab2c2ecbad",
+            "proposal_revision_summary": "f684660c8bd3dc8b36898e00781ceb6f2d033069f19a652e13e9aa9b06fde386"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 2,
+          "suppressed_repair_turns": 1,
+          "inference_calls": 0,
+          "receipt_sha256": "13ad12b6009a44ff41a323b30f2d75565b8a2b236029ed22b74de187a9de1ed6",
+          "native_test_log_sha256": "d205f2215a12a2591b4ae76001b96a979fd8a89e4e8ec57777ea924e4c554ce1",
+          "native_check_count": 2,
+          "failure_class": "invalid_required_outputs",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:9cbe191e740b7d923e8a41e327b4023474280f1df411c09a979bb8ef1b449222)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.023545,
+            "staged_submission_to_first_check_record_s": 0.067329,
+            "first_to_last_check_record_s": 0.087185,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.179822
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.904853958,
+            "first_fixture_return_at": "2026-12-10T13:38:22.342113Z",
+            "first_fixture_transfer_s": 0.012260375,
+            "native_readback_s": 0.001486791,
+            "request_read_s": 0.001248083,
+            "setup_s": 0.666681916,
+            "runner_capsule_read_s": 0.0004390829708427191,
+            "whole_leg_s": 1.625240416964516
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "history-p070-r4",
+      "group": "primary",
+      "mode": "retained_without_semantic_retry",
+      "candidate_kind": "exact_r4_published_candidate",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "file_manifest_sha256": "35f735e9b689aa5a9e0cac99a791529b8d77c820bc763a89c63f9ff00c03ee15",
+          "published_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "c0d680f27e53a47ee30b638590e3b4a7f695cfea11fbfedc449495cd031fde4f",
+          "native_test_log_sha256": "975c08538541c95b9b7a2f113d3a6c857a1b407de38f08ff114c85a3f98e1853",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.039466,
+            "staged_submission_to_first_check_record_s": 0.02684,
+            "first_to_last_check_record_s": 0.00111,
+            "last_check_to_generation_record_s": 0.087799,
+            "generation_record_to_file_pointer_published_record_s": 0.014857,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.023966625,
+            "executor_s": 0.9067395,
+            "first_fixture_return_at": "2026-12-10T13:38:24.011135Z",
+            "first_fixture_transfer_s": 0.012361667,
+            "native_readback_s": 0.025086042,
+            "request_read_s": 0.001699917,
+            "setup_s": 0.703374083,
+            "runner_capsule_read_s": 0.001127124996855855,
+            "whole_leg_s": 1.6954725000541657
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.011180125,
+            "proposal_feedback_coverage": 0.004076083,
+            "proposal_revision_summary": 0.00426825
+          }
+        },
+        "versioned_api": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "3acc99f61cb2a0f04a7c5fa64b9e1658494c316b67c30d06e34bb37a273d6fca",
+          "native_test_log_sha256": "de04d9b31dd384cf6591b27379ab0362600d7fb0c312164e4b0d1c876554e04c",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.036116,
+            "staged_submission_to_first_check_record_s": 0.03285,
+            "first_to_last_check_record_s": 0.001303,
+            "last_check_to_generation_record_s": 0.048182,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.00802575,
+            "executor_s": 0.948514583,
+            "first_fixture_return_at": "2026-12-10T13:38:25.519571Z",
+            "first_fixture_transfer_s": 2.5708e-05,
+            "native_readback_s": 0.01012325,
+            "request_read_s": 0.001481,
+            "setup_s": 0.578900125,
+            "runner_capsule_read_s": 0.0005018748342990875,
+            "whole_leg_s": 1.5704378748778254
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.005612833,
+            "proposal_feedback_coverage": 0.000945334,
+            "proposal_revision_summary": 0.001021291
+          }
+        }
+      }
+    },
+    {
+      "case": "history-p070-r4",
+      "group": "primary",
+      "mode": "new_reviewer_ordinary_retry",
+      "candidate_kind": "exact_r4_published_candidate",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "6cb4678b70d01837038f4b1698498c0af389d507d414205aacfba36f333ad680",
+          "native_test_log_sha256": "036c0fca7b6718d9447024e67664768b480939426f87b6d6a6ff5de246b0e506",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.03196,
+            "staged_submission_to_first_check_record_s": 0.026268,
+            "first_to_last_check_record_s": 0.001051,
+            "last_check_to_generation_record_s": 0.043512,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.006612417,
+            "executor_s": 0.941923625,
+            "first_fixture_return_at": "2026-12-10T13:38:27.028603Z",
+            "first_fixture_transfer_s": 1.9e-05,
+            "native_readback_s": 0.007609834,
+            "request_read_s": 0.00149275,
+            "setup_s": 0.51535725,
+            "runner_capsule_read_s": 0.0012675421312451363,
+            "whole_leg_s": 1.5431098751723766
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.005018709,
+            "proposal_feedback_coverage": 0.00058925,
+            "proposal_revision_summary": 0.000705792
+          }
+        },
+        "native_file": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "file_manifest_sha256": "c2e99eefefb6dcda7b6f381ee95cc59980bbd0e9cb5ede2a5fefd5c69d78ed76",
+          "published_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "b37016ff2467f5e95f7655b72e8d283ecca86e37425413c9b79e1f55c2e11bd3",
+          "native_test_log_sha256": "036c0fca7b6718d9447024e67664768b480939426f87b6d6a6ff5de246b0e506",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.039656,
+            "staged_submission_to_first_check_record_s": 0.025863,
+            "first_to_last_check_record_s": 0.001066,
+            "last_check_to_generation_record_s": 0.086931,
+            "generation_record_to_file_pointer_published_record_s": 0.013662,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.023305833,
+            "executor_s": 0.920032417,
+            "first_fixture_return_at": "2026-12-10T13:38:28.586439Z",
+            "first_fixture_transfer_s": 0.012480333,
+            "native_readback_s": 0.024340583,
+            "request_read_s": 0.001414875,
+            "setup_s": 0.518886083,
+            "runner_capsule_read_s": 0.000506250187754631,
+            "whole_leg_s": 1.5349460830911994
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.010749041,
+            "proposal_feedback_coverage": 0.004168791,
+            "proposal_revision_summary": 0.004255792
+          }
+        }
+      }
+    },
+    {
+      "case": "history-p070-r4",
+      "group": "primary",
+      "mode": "same_reviewer_text_criterion",
+      "candidate_kind": "exact_r4_published_candidate",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "file_manifest_sha256": "e02f2a4f1b2df66daa377f683c0539ef7f623f2bd280a65dee981d1a63132e93",
+          "published_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "b03d65f4ed73789a4a98c5c34525ab294eccb403a581f86ba3ca3f0f5b4e7b2d",
+          "native_test_log_sha256": "036c0fca7b6718d9447024e67664768b480939426f87b6d6a6ff5de246b0e506",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.043514,
+            "staged_submission_to_first_check_record_s": 0.025972,
+            "first_to_last_check_record_s": 0.001084,
+            "last_check_to_generation_record_s": 0.086864,
+            "generation_record_to_file_pointer_published_record_s": 0.014707,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.024997417,
+            "executor_s": 0.920725291,
+            "first_fixture_return_at": "2026-12-10T13:38:30.119925Z",
+            "first_fixture_transfer_s": 0.012726958,
+            "native_readback_s": 0.026210333,
+            "request_read_s": 0.001381458,
+            "setup_s": 0.5187415,
+            "runner_capsule_read_s": 0.0006900830194354057,
+            "whole_leg_s": 1.5268070420715958
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.010960958,
+            "proposal_feedback_coverage": 0.004737,
+            "proposal_revision_summary": 0.004931
+          }
+        },
+        "versioned_api": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "00b34d3e64682fd5acbc6951a4fa32ca50231dd7b876a572b99a0c1cbef8f713",
+          "native_test_log_sha256": "7d38c40f57bf1d078826a12c4e18e8412b4735e97454a9cd00d27491d9bccd90",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.034206,
+            "staged_submission_to_first_check_record_s": 0.026803,
+            "first_to_last_check_record_s": 0.001158,
+            "last_check_to_generation_record_s": 0.044343,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.006610125,
+            "executor_s": 0.944394291,
+            "first_fixture_return_at": "2026-12-10T13:38:31.655678Z",
+            "first_fixture_transfer_s": 2.7958e-05,
+            "native_readback_s": 0.007727042,
+            "request_read_s": 0.001376833,
+            "setup_s": 0.542148542,
+            "runner_capsule_read_s": 0.0005513750948011875,
+            "whole_leg_s": 1.5292710410431027
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.005122542,
+            "proposal_feedback_coverage": 0.000518209,
+            "proposal_revision_summary": 0.000655125
+          }
+        }
+      }
+    },
+    {
+      "case": "history-p070-r4",
+      "group": "primary",
+      "mode": "substantive_targeted",
+      "candidate_kind": "exact_r4_published_candidate",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "b3efd2016111752bc001096e84b1494023e7217b6e9d927885c9df88fdb68350",
+          "native_test_log_sha256": "15eb2918b30a54986cd66df16ba3fe9acfa5d6473a2a6fb1f0d5ac6a0835e53a",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.034916,
+            "staged_submission_to_first_check_record_s": 0.031631,
+            "first_to_last_check_record_s": 0.00143,
+            "last_check_to_generation_record_s": 0.047502,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.00708,
+            "executor_s": 0.945058458,
+            "first_fixture_return_at": "2026-12-10T13:38:33.154496Z",
+            "first_fixture_transfer_s": 2.4625e-05,
+            "native_readback_s": 0.008493458,
+            "request_read_s": 0.001435541,
+            "setup_s": 0.497648917,
+            "runner_capsule_read_s": 0.0008267501834779978,
+            "whole_leg_s": 1.5183935000095516
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.00543075,
+            "proposal_feedback_coverage": 0.000651417,
+            "proposal_revision_summary": 0.00059025
+          }
+        },
+        "native_file": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "file_manifest_sha256": "c4f562cfbe7f66cff1221ee8f10a69b14e88ae0b7e2d34560639fe19a4a1af6b",
+          "published_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "0805f836072c69c5d38e262abbf694baa48afe52d08381f1e62854755c42bd59",
+          "native_test_log_sha256": "d205f2215a12a2591b4ae76001b96a979fd8a89e4e8ec57777ea924e4c554ce1",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.044888,
+            "staged_submission_to_first_check_record_s": 0.031159,
+            "first_to_last_check_record_s": 0.001535,
+            "last_check_to_generation_record_s": 0.092362,
+            "generation_record_to_file_pointer_published_record_s": 0.014283,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.025605542,
+            "executor_s": 0.911312,
+            "first_fixture_return_at": "2026-12-10T13:38:34.823435Z",
+            "first_fixture_transfer_s": 0.011236625,
+            "native_readback_s": 0.026803667,
+            "request_read_s": 0.001469209,
+            "setup_s": 0.633942,
+            "runner_capsule_read_s": 0.0005744579248130322,
+            "whole_leg_s": 1.6083782920613885
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.011541083,
+            "proposal_feedback_coverage": 0.004687083,
+            "proposal_revision_summary": 0.004615417
+          }
+        }
+      }
+    },
+    {
+      "case": "history-p070-r4",
+      "group": "primary",
+      "mode": "links_control",
+      "candidate_kind": "control_no_materialized_bundle",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {},
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "88971496c9e5620824c7a7d9c2a3590e18af71938aafed3b6e89817261645ae9",
+          "native_test_log_sha256": "2f829384d23c396e71f6344ddc7d7da73cb412050ac72baed2625392467fa82a",
+          "native_check_count": 0,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": null,
+            "staged_submission_to_first_check_record_s": null,
+            "first_to_last_check_record_s": null,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.096806417,
+            "first_fixture_return_at": "2026-12-10T13:38:36.442668Z",
+            "first_fixture_transfer_s": 0.000631792,
+            "native_readback_s": 0.000884459,
+            "request_read_s": 0.000950875,
+            "setup_s": 0.653093291,
+            "runner_capsule_read_s": 0.0006747078150510788,
+            "whole_leg_s": 0.8207997919525951
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {},
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "e794353162e01de9c550954748b8f8f77dcabc015582bbe786bf74e614bbaef0",
+          "native_test_log_sha256": "ab9674a1bea9b467ddd3c12e8800267055135571357dec4c228e130c4305c4cf",
+          "native_check_count": 0,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:473b5f48409a5eaa7dd82eca0db927fa412a56092008007fe837b046ed91ba85)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": null,
+            "staged_submission_to_first_check_record_s": null,
+            "first_to_last_check_record_s": null,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.003811
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.943210084,
+            "first_fixture_return_at": "2026-12-10T13:38:37.219838Z",
+            "first_fixture_transfer_s": 2.5625e-05,
+            "native_readback_s": 0.001144875,
+            "request_read_s": 0.000975708,
+            "setup_s": 0.614313791,
+            "runner_capsule_read_s": 0.0003767919261008501,
+            "whole_leg_s": 1.6191799589432776
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "history-p106-r5",
+      "group": "primary",
+      "mode": "new_reviewer_ordinary_retry",
+      "candidate_kind": "exact_r4_published_candidate",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "8beb5dc2ba79af7bf2fe219f831ac2a5ad61eebe436ef3c31d7c96d296fd80d8",
+            "proposal_feedback_coverage": "7be25e3b8c4c323bc6f284c251c6f1e4824301c7ffaaab8355d174a40803f71e",
+            "proposal_revision_summary": "dcc554feec3c41b11b13821e494ac5a4c445aa9195ca21b5d5b0f25a56ba7938"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {
+            "proposal_current": "8beb5dc2ba79af7bf2fe219f831ac2a5ad61eebe436ef3c31d7c96d296fd80d8",
+            "proposal_feedback_coverage": "7be25e3b8c4c323bc6f284c251c6f1e4824301c7ffaaab8355d174a40803f71e",
+            "proposal_revision_summary": "dcc554feec3c41b11b13821e494ac5a4c445aa9195ca21b5d5b0f25a56ba7938"
+          },
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "33764f452a69b54723a45e9abbeaccd02fc9136fe01fc3620e02c179bc82c83b",
+          "native_test_log_sha256": "014910ca59e54ae20fca9e12d43d968428ff49e57d01dc76b0a0d7c8afecd65a",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.034786,
+            "staged_submission_to_first_check_record_s": 0.034825,
+            "first_to_last_check_record_s": 0.001976,
+            "last_check_to_generation_record_s": 0.05246,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.006759208,
+            "executor_s": 0.933299667,
+            "first_fixture_return_at": "2026-12-10T13:38:38.925319Z",
+            "first_fixture_transfer_s": 2.4375e-05,
+            "native_readback_s": 0.0081975,
+            "request_read_s": 0.001408,
+            "setup_s": 0.684055959,
+            "runner_capsule_read_s": 0.0008315420709550381,
+            "whole_leg_s": 1.6745931250043213
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.004617667,
+            "proposal_feedback_coverage": 0.00080725,
+            "proposal_revision_summary": 0.000977125
+          }
+        },
+        "native_file": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "8beb5dc2ba79af7bf2fe219f831ac2a5ad61eebe436ef3c31d7c96d296fd80d8",
+            "proposal_feedback_coverage": "7be25e3b8c4c323bc6f284c251c6f1e4824301c7ffaaab8355d174a40803f71e",
+            "proposal_revision_summary": "dcc554feec3c41b11b13821e494ac5a4c445aa9195ca21b5d5b0f25a56ba7938"
+          },
+          "file_manifest_sha256": "4e6ec9a2cf23b093fb62001eea4d28034bbdc0fdfcf4d3fa0f7974e27e14730a",
+          "published_sha256": {
+            "proposal_current": "8beb5dc2ba79af7bf2fe219f831ac2a5ad61eebe436ef3c31d7c96d296fd80d8",
+            "proposal_feedback_coverage": "7be25e3b8c4c323bc6f284c251c6f1e4824301c7ffaaab8355d174a40803f71e",
+            "proposal_revision_summary": "dcc554feec3c41b11b13821e494ac5a4c445aa9195ca21b5d5b0f25a56ba7938"
+          },
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "512d2f0fee97ee5474ac3323316403153004d72036186b939ef0a68d7b50a265",
+          "native_test_log_sha256": "3766d081f7d22a330373c61bf86495b7fc19f593b13259f9e0860c5dacb0adc9",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.051744,
+            "staged_submission_to_first_check_record_s": 0.034364,
+            "first_to_last_check_record_s": 0.001534,
+            "last_check_to_generation_record_s": 0.19746,
+            "generation_record_to_file_pointer_published_record_s": 0.017991,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.024976,
+            "executor_s": 1.402707417,
+            "first_fixture_return_at": "2026-12-10T13:38:40.643385Z",
+            "first_fixture_transfer_s": 0.012576542,
+            "native_readback_s": 0.026707125,
+            "request_read_s": 0.001310375,
+            "setup_s": 0.717650625,
+            "runner_capsule_read_s": 0.0004901669453829527,
+            "whole_leg_s": 2.216178457951173
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.01061575,
+            "proposal_feedback_coverage": 0.004827417,
+            "proposal_revision_summary": 0.005131667
+          }
+        }
+      }
+    },
+    {
+      "case": "history-p106-r5",
+      "group": "primary",
+      "mode": "same_reviewer_text_criterion",
+      "candidate_kind": "exact_r4_published_candidate",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "8c5fe3d4280093c55c3fd8b8e6362e784580565dc47593c87a3bdf0d5a24cfc1",
+            "proposal_feedback_coverage": "fa00ac33387e705a910c4d7337f0ce37626e338a7a4a5ab5eec018b47f6e13dc",
+            "proposal_revision_summary": "ab6606b5e7b9d13c1485c0d54ff4347021c7d8f3d41d5574ce8f141bf5b41733"
+          },
+          "file_manifest_sha256": "b6b84fc1fdf761dc59b38ae55cceae450bd3e5f1b7adb57130699ba20ce38209",
+          "published_sha256": {
+            "proposal_current": "8c5fe3d4280093c55c3fd8b8e6362e784580565dc47593c87a3bdf0d5a24cfc1",
+            "proposal_feedback_coverage": "fa00ac33387e705a910c4d7337f0ce37626e338a7a4a5ab5eec018b47f6e13dc",
+            "proposal_revision_summary": "ab6606b5e7b9d13c1485c0d54ff4347021c7d8f3d41d5574ce8f141bf5b41733"
+          },
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "9534b5002e54a90d0bc7520a792348f8814ee91e788f19884d4a970e79cbe04b",
+          "native_test_log_sha256": "1f084ac1bc07077f98a28f3da5fb158de5dfe7962cef8ba1583caa238514d724",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.061067,
+            "staged_submission_to_first_check_record_s": 0.041047,
+            "first_to_last_check_record_s": 0.001949,
+            "last_check_to_generation_record_s": 0.098663,
+            "generation_record_to_file_pointer_published_record_s": 0.016547,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.029528041,
+            "executor_s": 0.891948,
+            "first_fixture_return_at": "2026-12-10T13:38:42.869763Z",
+            "first_fixture_transfer_s": 0.00984325,
+            "native_readback_s": 0.031503916,
+            "request_read_s": 0.001431917,
+            "setup_s": 0.721675292,
+            "runner_capsule_read_s": 0.0006188750267028809,
+            "whole_leg_s": 1.6840999592095613
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.012926875,
+            "proposal_feedback_coverage": 0.005597792,
+            "proposal_revision_summary": 0.005722458
+          }
+        },
+        "versioned_api": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "8c5fe3d4280093c55c3fd8b8e6362e784580565dc47593c87a3bdf0d5a24cfc1",
+            "proposal_feedback_coverage": "fa00ac33387e705a910c4d7337f0ce37626e338a7a4a5ab5eec018b47f6e13dc",
+            "proposal_revision_summary": "ab6606b5e7b9d13c1485c0d54ff4347021c7d8f3d41d5574ce8f141bf5b41733"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {
+            "proposal_current": "8c5fe3d4280093c55c3fd8b8e6362e784580565dc47593c87a3bdf0d5a24cfc1",
+            "proposal_feedback_coverage": "fa00ac33387e705a910c4d7337f0ce37626e338a7a4a5ab5eec018b47f6e13dc",
+            "proposal_revision_summary": "ab6606b5e7b9d13c1485c0d54ff4347021c7d8f3d41d5574ce8f141bf5b41733"
+          },
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "c539f19c6416eafe582a2403be2d85cc541751b38d6fef7dee900da34f3d17d9",
+          "native_test_log_sha256": "975c08538541c95b9b7a2f113d3a6c857a1b407de38f08ff114c85a3f98e1853",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.034956,
+            "staged_submission_to_first_check_record_s": 0.037383,
+            "first_to_last_check_record_s": 0.002031,
+            "last_check_to_generation_record_s": 0.055008,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.008507583,
+            "executor_s": 0.932274166,
+            "first_fixture_return_at": "2026-12-10T13:38:44.507734Z",
+            "first_fixture_transfer_s": 3.6e-05,
+            "native_readback_s": 0.010421625,
+            "request_read_s": 0.001587209,
+            "setup_s": 0.687391833,
+            "runner_capsule_read_s": 0.00045162509195506573,
+            "whole_leg_s": 1.6976708751171827
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.005411792,
+            "proposal_feedback_coverage": 0.001158875,
+            "proposal_revision_summary": 0.001392416
+          }
+        }
+      }
+    },
+    {
+      "case": "history-p106-r5",
+      "group": "primary",
+      "mode": "substantive_targeted",
+      "candidate_kind": "exact_r4_published_candidate",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+            "proposal_feedback_coverage": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c",
+            "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {
+            "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+            "proposal_feedback_coverage": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c",
+            "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d"
+          },
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "684f4c1e58c6b6446d24e33defae5dc1f9093026303f832a15f7f735f82b433f",
+          "native_test_log_sha256": "9cc93a03197525a9e5f03b126e6b326696e4325f674a92417931cf84c2026660",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.035319,
+            "staged_submission_to_first_check_record_s": 0.036931,
+            "first_to_last_check_record_s": 0.002118,
+            "last_check_to_generation_record_s": 0.054503,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.009096625,
+            "executor_s": 0.927849958,
+            "first_fixture_return_at": "2026-12-10T13:38:46.268181Z",
+            "first_fixture_transfer_s": 3.9333e-05,
+            "native_readback_s": 0.011223083,
+            "request_read_s": 0.001553083,
+            "setup_s": 0.744209958,
+            "runner_capsule_read_s": 0.0007533328607678413,
+            "whole_leg_s": 1.7181954998522997
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.005892125,
+            "proposal_feedback_coverage": 0.001083916,
+            "proposal_revision_summary": 0.001509625
+          }
+        },
+        "native_file": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+            "proposal_feedback_coverage": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c",
+            "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d"
+          },
+          "file_manifest_sha256": "4fa1d0ca4e4bb35a16c783af7f86685494e4524a55413877a553932bc631cb54",
+          "published_sha256": {
+            "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+            "proposal_feedback_coverage": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c",
+            "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d"
+          },
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "3fd97bbf6f862751a8e8af059eb8797b29b206a0bfdca9043accdb9af8316457",
+          "native_test_log_sha256": "4a6c57b44d6596ed2d52d1f92972ab943445c711663af90d82c70b6f48cedd2b",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.044733,
+            "staged_submission_to_first_check_record_s": 0.044051,
+            "first_to_last_check_record_s": 0.0023,
+            "last_check_to_generation_record_s": 0.10782,
+            "generation_record_to_file_pointer_published_record_s": 0.017224,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.027557125,
+            "executor_s": 0.887574,
+            "first_fixture_return_at": "2026-12-10T13:38:48.125817Z",
+            "first_fixture_transfer_s": 0.011218791,
+            "native_readback_s": 0.0292715,
+            "request_read_s": 0.001648833,
+            "setup_s": 0.849575,
+            "runner_capsule_read_s": 0.0007231670897454023,
+            "whole_leg_s": 1.8317476669326425
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.012115667,
+            "proposal_feedback_coverage": 0.005130916,
+            "proposal_revision_summary": 0.005475834
+          }
+        }
+      }
+    },
+    {
+      "case": "history-p106-r5",
+      "group": "primary",
+      "mode": "links_control",
+      "candidate_kind": "control_no_materialized_bundle",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {},
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "a1ddb99187a88ceb68d1170f2f065c81984e15597f52ff668af78d3a33bf3a12",
+          "native_test_log_sha256": "5d3544db4687bcb8f90970bfb2bef4bff7e30ac12009360bfdbd5c0a13ce01e7",
+          "native_check_count": 0,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": null,
+            "staged_submission_to_first_check_record_s": null,
+            "first_to_last_check_record_s": null,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.115688166,
+            "first_fixture_return_at": "2026-12-10T13:38:49.828050Z",
+            "first_fixture_transfer_s": 0.000690417,
+            "native_readback_s": 0.00125675,
+            "request_read_s": 0.000998542,
+            "setup_s": 0.750773291,
+            "runner_capsule_read_s": 0.0005686660297214985,
+            "whole_leg_s": 0.9236198330763727
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {},
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "7116c09ed59ef716d388c4c413d17658bb31e1fa73dae34762307d19c8d779b7",
+          "native_test_log_sha256": "9bea4385b8065563edf94d7738359d41c430892281442824d80d4c1f542aeb31",
+          "native_check_count": 0,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:ef9b9e911269777b5df7398741a72d159eb047ac239820975205ddef77c0530c)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": null,
+            "staged_submission_to_first_check_record_s": null,
+            "first_to_last_check_record_s": null,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.004167
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.93136825,
+            "first_fixture_return_at": "2026-12-10T13:38:50.724235Z",
+            "first_fixture_transfer_s": 2e-05,
+            "native_readback_s": 0.00071775,
+            "request_read_s": 0.000865917,
+            "setup_s": 0.734352208,
+            "runner_capsule_read_s": 0.00038404203951358795,
+            "whole_leg_s": 1.7348251668736339
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "history-p106-r5",
+      "group": "primary",
+      "mode": "retained_without_semantic_retry",
+      "candidate_kind": "exact_r4_published_candidate",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+            "proposal_feedback_coverage": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c",
+            "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {
+            "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+            "proposal_feedback_coverage": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c",
+            "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d"
+          },
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "33e0e49401838b15016322181532be5f5a2e66c68b5c6993c9b7ff5d0713ad0e",
+          "native_test_log_sha256": "a7743e99dcdec3e9a35dfcd73d64986b9a4a3607af99267ed5eb27b9692d4aa4",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.026738,
+            "staged_submission_to_first_check_record_s": 0.02891,
+            "first_to_last_check_record_s": 0.001194,
+            "last_check_to_generation_record_s": 0.041832,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.005899416,
+            "executor_s": 0.937053833,
+            "first_fixture_return_at": "2026-12-10T13:38:52.239179Z",
+            "first_fixture_transfer_s": 2.7958e-05,
+            "native_readback_s": 0.006890959,
+            "request_read_s": 0.001267334,
+            "setup_s": 0.533164458,
+            "runner_capsule_read_s": 0.0006061249878257513,
+            "whole_leg_s": 1.535811415873468
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.004327667,
+            "proposal_feedback_coverage": 0.000537083,
+            "proposal_revision_summary": 0.000760459
+          }
+        },
+        "native_file": {
+          "published": true,
+          "generation": 3,
+          "work_status": "completed",
+          "candidate_sha256": {
+            "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+            "proposal_feedback_coverage": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c",
+            "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d"
+          },
+          "file_manifest_sha256": "04eb26a9aeee836f38c0714b6d8f6e3fadaaf4dd388b4aaaddb42280c2ecc41b",
+          "published_sha256": {
+            "proposal_current": "f671a7b395303152b887b1ae37093b34ed405a14852fe60ca1f8b9fccb5375d7",
+            "proposal_feedback_coverage": "d5a0ecd28d0581646e7e51a8ccda563bace7ad31f70ad4791f38001a5d289a7c",
+            "proposal_revision_summary": "361c225d661fdf03ee98a171ae0f48ec9d973968e4d7a00f74c1e10a7594003d"
+          },
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "d72bbcbdd388463447b45eae28bc4466cd667e6ae8d9cb7a2e5cd1570e20c281",
+          "native_test_log_sha256": "a7743e99dcdec3e9a35dfcd73d64986b9a4a3607af99267ed5eb27b9692d4aa4",
+          "native_check_count": 2,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.047487,
+            "staged_submission_to_first_check_record_s": 0.026201,
+            "first_to_last_check_record_s": 0.001195,
+            "last_check_to_generation_record_s": 0.092561,
+            "generation_record_to_file_pointer_published_record_s": 0.013766,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": 0.025813125,
+            "executor_s": 0.913123458,
+            "first_fixture_return_at": "2026-12-10T13:38:53.788400Z",
+            "first_fixture_transfer_s": 0.012222583,
+            "native_readback_s": 0.027507041,
+            "request_read_s": 0.001184417,
+            "setup_s": 0.531537584,
+            "runner_capsule_read_s": 0.0003404580056667328,
+            "whole_leg_s": 1.5331307500600815
+          },
+          "per_output_read_s": {
+            "proposal_current": 0.011109333,
+            "proposal_feedback_coverage": 0.005056167,
+            "proposal_revision_summary": 0.004948875
+          }
+        }
+      }
+    },
+    {
+      "case": "history-p106-r4",
+      "group": "supplement",
+      "mode": "same_reviewer_text_criterion",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "295f7cb456b9662d63d9f818d6a8ad475e6a2544dce4a0348d85296bed8902ae",
+          "native_test_log_sha256": "999f1bd6b124bb3ec3df31bfe1db24d33b7893ef09940117e932ef0f467bca9a",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:5ba7eda9264e1fe31e46bb395d62b7bf34bacb30d936a06184fab8f7036a3b47)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.023597,
+            "staged_submission_to_first_check_record_s": 0.034014,
+            "first_to_last_check_record_s": 0.003775,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.063507
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.911813,
+            "first_fixture_return_at": "2026-12-10T13:38:55.491478Z",
+            "first_fixture_transfer_s": 0.012725708,
+            "native_readback_s": 0.001976,
+            "request_read_s": 0.001154958,
+            "setup_s": 0.681130458,
+            "runner_capsule_read_s": 0.0006628329865634441,
+            "whole_leg_s": 1.6418477911502123
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "97016ee0d92f4a14bbb8afe86cdeb5ab0dcd34c9ac164191324d9fcfc7025c24",
+          "native_test_log_sha256": "baff472f3dccfe4e33ab246d76e3cca22bf9798f2fe13ed6984301b11e418058",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:5ba7eda9264e1fe31e46bb395d62b7bf34bacb30d936a06184fab8f7036a3b47)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.019003,
+            "staged_submission_to_first_check_record_s": 0.024919,
+            "first_to_last_check_record_s": 0.00316,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.048274
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.939005333,
+            "first_fixture_return_at": "2026-12-10T13:38:57.047631Z",
+            "first_fixture_transfer_s": 2.9334e-05,
+            "native_readback_s": 0.001061375,
+            "request_read_s": 0.001067541,
+            "setup_s": 0.623509084,
+            "runner_capsule_read_s": 0.000373415881767869,
+            "whole_leg_s": 1.597693624906242
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "history-p106-r4",
+      "group": "supplement",
+      "mode": "substantive_targeted",
+      "candidate_kind": "exact_r4_held_private_tip",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_feedback_coverage": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "599adfb5a2ca1e8a95ab569dab7fa6be8677f4a5914c89ae2c29e34ae6b5ebe9",
+          "native_test_log_sha256": "4181c4ca445aceb6593b758f4e27f2ff59c36b0c1c30d535fab8b6d6fc71491b",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:5ba7eda9264e1fe31e46bb395d62b7bf34bacb30d936a06184fab8f7036a3b47)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.016848,
+            "staged_submission_to_first_check_record_s": 0.028057,
+            "first_to_last_check_record_s": 0.003396,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.049807
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.937796792,
+            "first_fixture_return_at": "2026-12-10T13:38:58.573187Z",
+            "first_fixture_transfer_s": 3.225e-05,
+            "native_readback_s": 0.001060041,
+            "request_read_s": 0.000966916,
+            "setup_s": 0.549674833,
+            "runner_capsule_read_s": 0.0005524170119315386,
+            "whole_leg_s": 1.5533252919558436
+          },
+          "per_output_read_s": {}
+        },
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_feedback_coverage": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "ffcb05cfd09716127cb8cb94ccbd6384592dcc308fed0d2bf79f0ead45c3ae55",
+          "native_test_log_sha256": "15eb2918b30a54986cd66df16ba3fe9acfa5d6473a2a6fb1f0d5ac6a0835e53a",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:5ba7eda9264e1fe31e46bb395d62b7bf34bacb30d936a06184fab8f7036a3b47)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.02052,
+            "staged_submission_to_first_check_record_s": 0.022255,
+            "first_to_last_check_record_s": 0.00297,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.046894
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.913431417,
+            "first_fixture_return_at": "2026-12-10T13:39:00.128060Z",
+            "first_fixture_transfer_s": 0.012577458,
+            "native_readback_s": 0.00100075,
+            "request_read_s": 0.000962958,
+            "setup_s": 0.542364625,
+            "runner_capsule_read_s": 0.0003141670022159815,
+            "whole_leg_s": 1.4903760829474777
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "history-p106-r4",
+      "group": "supplement",
+      "mode": "links_control",
+      "candidate_kind": "control_no_materialized_bundle",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {},
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "46baaf3201e38fc45cd8076d496625266769f7d7511d0067211a6c675d06000a",
+          "native_test_log_sha256": "e6f6176e013454aca27e6214da9cc16d110f1d27e5989b7aa1be798e4c2a4bd4",
+          "native_check_count": 0,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": null,
+            "staged_submission_to_first_check_record_s": null,
+            "first_to_last_check_record_s": null,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.081721291,
+            "first_fixture_return_at": "2026-12-10T13:39:01.582958Z",
+            "first_fixture_transfer_s": 0.000614667,
+            "native_readback_s": 0.000665834,
+            "request_read_s": 0.000691875,
+            "setup_s": 0.5221675,
+            "runner_capsule_read_s": 0.00044116703793406487,
+            "whole_leg_s": 0.6765647090505809
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {},
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "983d9cf05642013d495cd2f00ccdc697fbc5016266ec6529841da98ff9f090b6",
+          "native_test_log_sha256": "5f6c53071be88a6f83398d2d55c5684633b0e922bf49df81f7dba78ff99a62db",
+          "native_check_count": 0,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:363716973de5eda6bc676639eafdf6a76232cdfa74d372ec0882c62354c5337d)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": null,
+            "staged_submission_to_first_check_record_s": null,
+            "first_to_last_check_record_s": null,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.002605
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.941208833,
+            "first_fixture_return_at": "2026-12-10T13:39:02.238591Z",
+            "first_fixture_transfer_s": 1.6458e-05,
+            "native_readback_s": 0.0012455,
+            "request_read_s": 0.000675208,
+            "setup_s": 0.507055166,
+            "runner_capsule_read_s": 0.00025937496684491634,
+            "whole_leg_s": 1.4914319580420852
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "history-p106-r4",
+      "group": "supplement",
+      "mode": "retained_without_semantic_retry",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "adcc80a10d545335252bace2a2a9afffbeee8fd98ed3d140887dfceba2f91200",
+          "native_test_log_sha256": "0d361711d03ef1baf8581bab72e2f67145c1376ae438bd7b460d4d77af938248",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:5ba7eda9264e1fe31e46bb395d62b7bf34bacb30d936a06184fab8f7036a3b47)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.01769,
+            "staged_submission_to_first_check_record_s": 0.026677,
+            "first_to_last_check_record_s": 0.003319,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.049233
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.936859333,
+            "first_fixture_return_at": "2026-12-10T13:39:03.806389Z",
+            "first_fixture_transfer_s": 2.9416e-05,
+            "native_readback_s": 0.001422167,
+            "request_read_s": 0.001039458,
+            "setup_s": 0.569779167,
+            "runner_capsule_read_s": 0.0006470000371336937,
+            "whole_leg_s": 1.586254500085488
+          },
+          "per_output_read_s": {}
+        },
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "fad9acab4842b623da20cb927d3a512573f4e6840158723a6df5c06f9252df03",
+          "native_test_log_sha256": "ab9674a1bea9b467ddd3c12e8800267055135571357dec4c228e130c4305c4cf",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:5ba7eda9264e1fe31e46bb395d62b7bf34bacb30d936a06184fab8f7036a3b47)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.029904,
+            "staged_submission_to_first_check_record_s": 0.026679,
+            "first_to_last_check_record_s": 0.003388,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.061526
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.904278291,
+            "first_fixture_return_at": "2026-12-10T13:39:05.477797Z",
+            "first_fixture_transfer_s": 0.011665125,
+            "native_readback_s": 0.001404875,
+            "request_read_s": 0.000984459,
+            "setup_s": 0.63263475,
+            "runner_capsule_read_s": 0.00036533293314278126,
+            "whole_leg_s": 1.6253962500486523
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "history-p106-r4",
+      "group": "supplement",
+      "mode": "new_reviewer_ordinary_retry",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "4d7dfc42cea4bc81d66ac25455816098dc47d171e93e998b32c637101de3baeb",
+          "native_test_log_sha256": "a7743e99dcdec3e9a35dfcd73d64986b9a4a3607af99267ed5eb27b9692d4aa4",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:5ba7eda9264e1fe31e46bb395d62b7bf34bacb30d936a06184fab8f7036a3b47)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.02064,
+            "staged_submission_to_first_check_record_s": 0.021743,
+            "first_to_last_check_record_s": 0.002899,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.046289
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.91336775,
+            "first_fixture_return_at": "2026-12-10T13:39:07.019984Z",
+            "first_fixture_transfer_s": 0.012015042,
+            "native_readback_s": 0.001036792,
+            "request_read_s": 0.001001625,
+            "setup_s": 0.558431083,
+            "runner_capsule_read_s": 0.0020196670666337013,
+            "whole_leg_s": 1.5358382922131568
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "8e6bb47f5309568828ca7de73536b98736dc09055d4f6ae69330225f49234288"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "2cbe1a5f286799ba10c28266808bdd43a69599f9c67fb40f15d7a7c6eaeb5f36",
+          "native_test_log_sha256": "5f6c53071be88a6f83398d2d55c5684633b0e922bf49df81f7dba78ff99a62db",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:5ba7eda9264e1fe31e46bb395d62b7bf34bacb30d936a06184fab8f7036a3b47)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.01602,
+            "staged_submission_to_first_check_record_s": 0.022701,
+            "first_to_last_check_record_s": 0.00296,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.042726
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.941823792,
+            "first_fixture_return_at": "2026-12-10T13:39:08.482097Z",
+            "first_fixture_transfer_s": 2.7084e-05,
+            "native_readback_s": 0.001064292,
+            "request_read_s": 0.000984334,
+            "setup_s": 0.502429834,
+            "runner_capsule_read_s": 0.00030070915818214417,
+            "whole_leg_s": 1.4979077090974897
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "heldout-lost_external_wait_owner",
+      "group": "heldout",
+      "mode": "substantive_targeted",
+      "candidate_kind": "exact_r4_held_private_tip",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "949d49cbce5a792e9a6859aad40fa2d1ef1cb4a307a194f241481afef4485864",
+          "native_test_log_sha256": "5f6c53071be88a6f83398d2d55c5684633b0e922bf49df81f7dba78ff99a62db",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:ab49d5a932f8c8d926bc3408ee4793a633297865c809caae65e53627af635a93)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.033957,
+            "staged_submission_to_first_check_record_s": 0.027819,
+            "first_to_last_check_record_s": 0.00365,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.066435
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.946925583,
+            "first_fixture_return_at": "2026-12-10T13:39:09.972357Z",
+            "first_fixture_transfer_s": 1.9166e-05,
+            "native_readback_s": 0.001022875,
+            "request_read_s": 0.001395625,
+            "setup_s": 0.493411,
+            "runner_capsule_read_s": 0.0007225831504911184,
+            "whole_leg_s": 1.4899528331588954
+          },
+          "per_output_read_s": {}
+        },
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "c612e49fc7143fa38105ed13a971a83d7baa2cce49ca69dbb3edc89d86bf6894",
+          "native_test_log_sha256": "036c0fca7b6718d9447024e67664768b480939426f87b6d6a6ff5de246b0e506",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:ab49d5a932f8c8d926bc3408ee4793a633297865c809caae65e53627af635a93)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.040512,
+            "staged_submission_to_first_check_record_s": 0.028091,
+            "first_to_last_check_record_s": 0.003764,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.07333
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.910215625,
+            "first_fixture_return_at": "2026-12-10T13:39:11.542623Z",
+            "first_fixture_transfer_s": 0.013247792,
+            "native_readback_s": 0.000998416,
+            "request_read_s": 0.001369083,
+            "setup_s": 0.550138291,
+            "runner_capsule_read_s": 0.0005035828799009323,
+            "whole_leg_s": 1.489284290932119
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "heldout-lost_external_wait_owner",
+      "group": "heldout",
+      "mode": "links_control",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "0e345ab96efe70ace29d16b21eff674afec59d9673b98fb29ce567105ed64ab1",
+            "proposal_revision_summary": "90ea200a8e8807554d90b5cbfb248ab7ba5b85b161d6e9c6a024a730322e9326",
+            "proposal_feedback_coverage": "11ec70e3a28c925dae1b9a0f513a4ea09fdf33ebbd02d6aa15e9ffab3a6c512b"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "f56ebbc37d79606611ec6087027ed6b27a274917dbb0eb31ba143318bc3ca9b7",
+          "native_test_log_sha256": "15eb2918b30a54986cd66df16ba3fe9acfa5d6473a2a6fb1f0d5ac6a0835e53a",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:ab49d5a932f8c8d926bc3408ee4793a633297865c809caae65e53627af635a93)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.023458,
+            "staged_submission_to_first_check_record_s": 0.023952,
+            "first_to_last_check_record_s": 0.003741,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.052134
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.921356334,
+            "first_fixture_return_at": "2026-12-10T13:39:13.009338Z",
+            "first_fixture_transfer_s": 0.012375584,
+            "native_readback_s": 0.001024042,
+            "request_read_s": 0.001266958,
+            "setup_s": 0.530772667,
+            "runner_capsule_read_s": 0.0007495000027120113,
+            "whole_leg_s": 1.531923082889989
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "0e345ab96efe70ace29d16b21eff674afec59d9673b98fb29ce567105ed64ab1",
+            "proposal_revision_summary": "90ea200a8e8807554d90b5cbfb248ab7ba5b85b161d6e9c6a024a730322e9326",
+            "proposal_feedback_coverage": "11ec70e3a28c925dae1b9a0f513a4ea09fdf33ebbd02d6aa15e9ffab3a6c512b"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "242046a60092035a0f63f0cf392b49a369ebab53ad26cbce6b61f3eba54a05c8",
+          "native_test_log_sha256": "5f6c53071be88a6f83398d2d55c5684633b0e922bf49df81f7dba78ff99a62db",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:ab49d5a932f8c8d926bc3408ee4793a633297865c809caae65e53627af635a93)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.018046,
+            "staged_submission_to_first_check_record_s": 0.025643,
+            "first_to_last_check_record_s": 0.003334,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.048013
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.946137167,
+            "first_fixture_return_at": "2026-12-10T13:39:14.494052Z",
+            "first_fixture_transfer_s": 1.9917e-05,
+            "native_readback_s": 0.001057375,
+            "request_read_s": 0.0012745,
+            "setup_s": 0.500906875,
+            "runner_capsule_read_s": 0.0004817501176148653,
+            "whole_leg_s": 1.4889091250952333
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "heldout-lost_external_wait_owner",
+      "group": "heldout",
+      "mode": "retained_without_semantic_retry",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+            "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "37e6c8c69e6936f54e0d788b29c57f2eaaea4f8d0f45e150ffe940a64454dad2",
+          "native_test_log_sha256": "a7743e99dcdec3e9a35dfcd73d64986b9a4a3607af99267ed5eb27b9692d4aa4",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:ab49d5a932f8c8d926bc3408ee4793a633297865c809caae65e53627af635a93)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.033198,
+            "staged_submission_to_first_check_record_s": 0.026861,
+            "first_to_last_check_record_s": 0.003637,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.064633
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.948315291,
+            "first_fixture_return_at": "2026-12-10T13:39:16.009668Z",
+            "first_fixture_transfer_s": 2.425e-05,
+            "native_readback_s": 0.001169333,
+            "request_read_s": 0.001423916,
+            "setup_s": 0.519540708,
+            "runner_capsule_read_s": 0.0007734999526292086,
+            "whole_leg_s": 1.537612791871652
+          },
+          "per_output_read_s": {}
+        },
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+            "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "a894e818dd9f30be1f964f35cfa237b8963ecebb0ea3d4c97959d5618c8a8a4d",
+          "native_test_log_sha256": "036c0fca7b6718d9447024e67664768b480939426f87b6d6a6ff5de246b0e506",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:ab49d5a932f8c8d926bc3408ee4793a633297865c809caae65e53627af635a93)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.040483,
+            "staged_submission_to_first_check_record_s": 0.027166,
+            "first_to_last_check_record_s": 0.003773,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.07248
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.920915625,
+            "first_fixture_return_at": "2026-12-10T13:39:17.582739Z",
+            "first_fixture_transfer_s": 0.011429791,
+            "native_readback_s": 0.000990459,
+            "request_read_s": 0.00140525,
+            "setup_s": 0.543243416,
+            "runner_capsule_read_s": 0.0005419999361038208,
+            "whole_leg_s": 1.5431798750068992
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "heldout-lost_external_wait_owner",
+      "group": "heldout",
+      "mode": "new_reviewer_ordinary_retry",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+            "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "795b2a8c935448239b8039c871af874df1af964d753c47b60da044f1f670ec1c",
+          "native_test_log_sha256": "036c0fca7b6718d9447024e67664768b480939426f87b6d6a6ff5de246b0e506",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:ab49d5a932f8c8d926bc3408ee4793a633297865c809caae65e53627af635a93)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.042546,
+            "staged_submission_to_first_check_record_s": 0.028019,
+            "first_to_last_check_record_s": 0.003778,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.075381
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.919829042,
+            "first_fixture_return_at": "2026-12-10T13:39:19.129046Z",
+            "first_fixture_transfer_s": 0.011010917,
+            "native_readback_s": 0.001132625,
+            "request_read_s": 0.001456166,
+            "setup_s": 0.5461275,
+            "runner_capsule_read_s": 0.0008011660538613796,
+            "whole_leg_s": 1.5387237078975886
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+            "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "e54f3bc8efb6fb7513f9bc3368c58df0811e07267dc559650a8724162a64e5ee",
+          "native_test_log_sha256": "4181c4ca445aceb6593b758f4e27f2ff59c36b0c1c30d535fab8b6d6fc71491b",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:ab49d5a932f8c8d926bc3408ee4793a633297865c809caae65e53627af635a93)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.036528,
+            "staged_submission_to_first_check_record_s": 0.039338,
+            "first_to_last_check_record_s": 0.004828,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.082215
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.93635025,
+            "first_fixture_return_at": "2026-12-10T13:39:20.663062Z",
+            "first_fixture_transfer_s": 3.8792e-05,
+            "native_readback_s": 0.001058958,
+            "request_read_s": 0.001434459,
+            "setup_s": 0.54858675,
+            "runner_capsule_read_s": 0.0005105829332023859,
+            "whole_leg_s": 1.5223232498392463
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "heldout-lost_external_wait_owner",
+      "group": "heldout",
+      "mode": "same_reviewer_text_criterion",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+            "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "9d40d9823c3973990affda6fa00ee2ebd3c58166959b87323fde839e42a9a26c",
+          "native_test_log_sha256": "baff472f3dccfe4e33ab246d76e3cca22bf9798f2fe13ed6984301b11e418058",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:ab49d5a932f8c8d926bc3408ee4793a633297865c809caae65e53627af635a93)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.035342,
+            "staged_submission_to_first_check_record_s": 0.037374,
+            "first_to_last_check_record_s": 0.004386,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.078829
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.942222708,
+            "first_fixture_return_at": "2026-12-10T13:39:22.266460Z",
+            "first_fixture_transfer_s": 3.8084e-05,
+            "native_readback_s": 0.001621417,
+            "request_read_s": 0.001691542,
+            "setup_s": 0.620204917,
+            "runner_capsule_read_s": 0.0009595409501343966,
+            "whole_leg_s": 1.623955207876861
+          },
+          "per_output_read_s": {}
+        },
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+            "proposal_feedback_coverage": "98a950a847d98a6db11fcd5cf28edac02292ac91f5d5fe6a6adc3135019cd92e"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "ff4ab7d527a5760a08ef668e2f39076cf8ce1f373c4fedce47ecdb3cd2afa9a6",
+          "native_test_log_sha256": "bd7b7286b52bf47e39f20ba6981d62cb09628e3128786cc39ef2db673bee4227",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:ab49d5a932f8c8d926bc3408ee4793a633297865c809caae65e53627af635a93)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.046726,
+            "staged_submission_to_first_check_record_s": 0.033838,
+            "first_to_last_check_record_s": 0.004714,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.087096
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.912032125,
+            "first_fixture_return_at": "2026-12-10T13:39:23.986744Z",
+            "first_fixture_transfer_s": 0.010738125,
+            "native_readback_s": 0.001687708,
+            "request_read_s": 0.001600917,
+            "setup_s": 0.700908083,
+            "runner_capsule_read_s": 0.000571749871596694,
+            "whole_leg_s": 1.6927558749448508
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "heldout-lost_grouped_source_links",
+      "group": "heldout",
+      "mode": "links_control",
+      "candidate_kind": "control_no_materialized_bundle",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {},
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "b031001fa4f10816c994c2c803b73ab5058fdb22d8b1ccf12c0e90fb34d15cb1",
+          "native_test_log_sha256": "ea8aea8637ef73c750d58e35cde22ca3d0bfb0e1168fa05f5c107cde5b3cdf48",
+          "native_check_count": 0,
+          "failure_class": null,
+          "failure_summary": null,
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": null,
+            "staged_submission_to_first_check_record_s": null,
+            "first_to_last_check_record_s": null,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": null
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.093057875,
+            "first_fixture_return_at": "2026-12-10T13:39:25.691132Z",
+            "first_fixture_transfer_s": 0.000530875,
+            "native_readback_s": 0.001104709,
+            "request_read_s": 0.000816166,
+            "setup_s": 0.729680167,
+            "runner_capsule_read_s": 0.0005019998643547297,
+            "whole_leg_s": 0.8850749579723924
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {},
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "1a6763e0dce91c7aed34e371ba8050c40c90435cc4ddfb605b0ee6cf49d74e36",
+          "native_test_log_sha256": "baff472f3dccfe4e33ab246d76e3cca22bf9798f2fe13ed6984301b11e418058",
+          "native_check_count": 0,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:363716973de5eda6bc676639eafdf6a76232cdfa74d372ec0882c62354c5337d)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": null,
+            "staged_submission_to_first_check_record_s": null,
+            "first_to_last_check_record_s": null,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.005139
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.936083792,
+            "first_fixture_return_at": "2026-12-10T13:39:26.452089Z",
+            "first_fixture_transfer_s": 2.1541e-05,
+            "native_readback_s": 0.001286542,
+            "request_read_s": 0.000713417,
+            "setup_s": 0.6057035,
+            "runner_capsule_read_s": 0.00028562499210238457,
+            "whole_leg_s": 1.6377247080672532
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "heldout-lost_grouped_source_links",
+      "group": "heldout",
+      "mode": "retained_without_semantic_retry",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "8285cd5cecccff64842a28f7310dd98b9c3920fc194324a91e6dfa074dc7b27d",
+          "native_test_log_sha256": "4181c4ca445aceb6593b758f4e27f2ff59c36b0c1c30d535fab8b6d6fc71491b",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:f9128980b3d822b3fb185e16b1dee1027df71b81f364652d6f03ce1ef353e137)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.016953,
+            "staged_submission_to_first_check_record_s": 0.029204,
+            "first_to_last_check_record_s": 0.003313,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.05073
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.941920292,
+            "first_fixture_return_at": "2026-12-10T13:39:28.024928Z",
+            "first_fixture_transfer_s": 2.1208e-05,
+            "native_readback_s": 0.00127325,
+            "request_read_s": 0.000987792,
+            "setup_s": 0.541854375,
+            "runner_capsule_read_s": 0.003253958187997341,
+            "whole_leg_s": 1.5502224580850452
+          },
+          "per_output_read_s": {}
+        },
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "08a5f50089ea35c55d1f8b0fbba6d7f769e4b8f76cfa682e08fdbee6eefcb58d",
+          "native_test_log_sha256": "ffb59725f56a83a2a5ffbd6ccad95552f16ee5282a059fc752942aa2214370fa",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:f9128980b3d822b3fb185e16b1dee1027df71b81f364652d6f03ce1ef353e137)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.021868,
+            "staged_submission_to_first_check_record_s": 0.033353,
+            "first_to_last_check_record_s": 0.003855,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.060988
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.90887425,
+            "first_fixture_return_at": "2026-12-10T13:39:29.663295Z",
+            "first_fixture_transfer_s": 0.01137325,
+            "native_readback_s": 0.005902334,
+            "request_read_s": 0.00105725,
+            "setup_s": 0.599689167,
+            "runner_capsule_read_s": 0.0003114999271929264,
+            "whole_leg_s": 1.586420875042677
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "heldout-lost_grouped_source_links",
+      "group": "heldout",
+      "mode": "new_reviewer_ordinary_retry",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "f9bc542f66d64ac5ed03a638a432a17236ee4ed05f9818b8826363569e6421e2",
+          "native_test_log_sha256": "4181c4ca445aceb6593b758f4e27f2ff59c36b0c1c30d535fab8b6d6fc71491b",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:f9128980b3d822b3fb185e16b1dee1027df71b81f364652d6f03ce1ef353e137)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.024577,
+            "staged_submission_to_first_check_record_s": 0.029594,
+            "first_to_last_check_record_s": 0.003459,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.059127
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.913751375,
+            "first_fixture_return_at": "2026-12-10T13:39:31.204756Z",
+            "first_fixture_transfer_s": 0.010641542,
+            "native_readback_s": 0.001287125,
+            "request_read_s": 0.000977458,
+            "setup_s": 0.574901541,
+            "runner_capsule_read_s": 0.0005424169357866049,
+            "whole_leg_s": 1.537737499922514
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "fd35bd724c8b5106500a12fad06ed11e47245e00ab478bc5fb0f726f186a9111",
+          "native_test_log_sha256": "a7743e99dcdec3e9a35dfcd73d64986b9a4a3607af99267ed5eb27b9692d4aa4",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:f9128980b3d822b3fb185e16b1dee1027df71b81f364652d6f03ce1ef353e137)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.017128,
+            "staged_submission_to_first_check_record_s": 0.035342,
+            "first_to_last_check_record_s": 0.003822,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.057876
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.941122833,
+            "first_fixture_return_at": "2026-12-10T13:39:32.700025Z",
+            "first_fixture_transfer_s": 3.1792e-05,
+            "native_readback_s": 0.001680292,
+            "request_read_s": 0.001016916,
+            "setup_s": 0.535968958,
+            "runner_capsule_read_s": 0.0003218341153115034,
+            "whole_leg_s": 1.5466534169390798
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "heldout-lost_grouped_source_links",
+      "group": "heldout",
+      "mode": "same_reviewer_text_criterion",
+      "candidate_kind": "exact_r4_native_rejected_candidate",
+      "same_delivery": true,
+      "legs": {
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "7e24e588e083472df617fe45dd67c0870ad32ca7c34c98a8a22154920a6edf0b",
+          "native_test_log_sha256": "ffb59725f56a83a2a5ffbd6ccad95552f16ee5282a059fc752942aa2214370fa",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:f9128980b3d822b3fb185e16b1dee1027df71b81f364652d6f03ce1ef353e137)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.017381,
+            "staged_submission_to_first_check_record_s": 0.036278,
+            "first_to_last_check_record_s": 0.004063,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.059744
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.937305541,
+            "first_fixture_return_at": "2026-12-10T13:39:34.291714Z",
+            "first_fixture_transfer_s": 2.1417e-05,
+            "native_readback_s": 0.001946708,
+            "request_read_s": 0.000996292,
+            "setup_s": 0.581160583,
+            "runner_capsule_read_s": 0.0005433331243693829,
+            "whole_leg_s": 1.5840959169436246
+          },
+          "per_output_read_s": {}
+        },
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221",
+            "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "d1b402101b75c83cdd8a66744aa94891a9623877579ea1099c5952df546393d1",
+          "native_test_log_sha256": "0e874f5ea0f8bde8ad9507f055d8ab91dc51162b0af19ab91ce115e0b30af823",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:f9128980b3d822b3fb185e16b1dee1027df71b81f364652d6f03ce1ef353e137)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.024989,
+            "staged_submission_to_first_check_record_s": 0.033523,
+            "first_to_last_check_record_s": 0.004291,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.064951
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.902486834,
+            "first_fixture_return_at": "2026-12-10T13:39:36.077841Z",
+            "first_fixture_transfer_s": 0.012496542,
+            "native_readback_s": 0.001602417,
+            "request_read_s": 0.001221959,
+            "setup_s": 0.752793583,
+            "runner_capsule_read_s": 0.00038591702468693256,
+            "whole_leg_s": 1.7057892091106623
+          },
+          "per_output_read_s": {}
+        }
+      }
+    },
+    {
+      "case": "heldout-lost_grouped_source_links",
+      "group": "heldout",
+      "mode": "substantive_targeted",
+      "candidate_kind": "exact_r4_held_private_tip",
+      "same_delivery": true,
+      "legs": {
+        "native_file": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 3,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "3e53a3683dbe15697bb613d9640457f1712e0579223b9de0ce4a9427f8963f98",
+          "native_test_log_sha256": "95fbd9245aacbe8b6004e21e35439e3c9e6699f9e51fb04a97c6de01cd1042e2",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:f9128980b3d822b3fb185e16b1dee1027df71b81f364652d6f03ce1ef353e137)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.022673,
+            "staged_submission_to_first_check_record_s": 0.028939,
+            "first_to_last_check_record_s": 0.003908,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.057405
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.900923792,
+            "first_fixture_return_at": "2026-12-10T13:39:37.844644Z",
+            "first_fixture_transfer_s": 0.011827625,
+            "native_readback_s": 0.002581167,
+            "request_read_s": 0.001098834,
+            "setup_s": 0.804854208,
+            "runner_capsule_read_s": 0.0007892500143498182,
+            "whole_leg_s": 1.7459416249766946
+          },
+          "per_output_read_s": {}
+        },
+        "versioned_api": {
+          "published": false,
+          "generation": null,
+          "work_status": "failed",
+          "candidate_sha256": {
+            "proposal_current": "38cfa4328c09148744bacd57f6e37524f01e576e36ce26fa73abe8917332648b",
+            "proposal_feedback_coverage": "57544964bf170f8c3a9cedddfa9336a054fd924561d9aa073a0287de12c0a34c",
+            "proposal_revision_summary": "dd43903c5a6bece2a4ede2bc8a27bfb253a26ac3dc851be8d709d7ef6c435221"
+          },
+          "file_manifest_sha256": null,
+          "published_sha256": {},
+          "direct_file_refs": 0,
+          "fixture_invocations": 1,
+          "suppressed_repair_turns": 0,
+          "inference_calls": 0,
+          "receipt_sha256": "822f089ed061156c7ca3efdce91e9ac0b795821347ecd760241ea5dce439c86a",
+          "native_test_log_sha256": "6c03d76daabcd9ae3462f559c9632a6fadf06ed82e438e329d6e0bcfb1855e05",
+          "native_check_count": 2,
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "P114 proposal output validation failed (diagnostic sha256:f9128980b3d822b3fb185e16b1dee1027df71b81f364652d6f03ce1ef353e137)",
+          "checkpoint_intervals_s": {
+            "first_return_to_staged_submission_s": 0.017222,
+            "staged_submission_to_first_check_record_s": 0.03169,
+            "first_to_last_check_record_s": 0.004061,
+            "last_check_to_generation_record_s": null,
+            "generation_record_to_file_pointer_published_record_s": null,
+            "first_return_to_validation_rejection_record_s": 0.054955
+          },
+          "observed_seconds": {
+            "cohort_readback_s": null,
+            "executor_s": 0.927820875,
+            "first_fixture_return_at": "2026-12-10T13:39:39.566819Z",
+            "first_fixture_transfer_s": 2.7792e-05,
+            "native_readback_s": 0.001197708,
+            "request_read_s": 0.001483959,
+            "setup_s": 0.7928705,
+            "runner_capsule_read_s": 0.0005394578911364079,
+            "whole_leg_s": 1.7855532919056714
+          },
+          "per_output_read_s": {}
+        }
+      }
+    }
+  ],
+  "paired_cases": 30,
+  "legs": 60,
+  "inference_calls": 0,
+  "native_publishes": {
+    "versioned_api": 8,
+    "native_file": 8
+  },
+  "holds": {
+    "versioned_api": 22,
+    "native_file": 22
+  },
+  "source_sha256": "fcb001254585c42655dd75ecc1fe5c7efe944a5486778d67fcd444fdf16eefd3",
+  "binary_sha256": "9078ebfec1da2aba8be7497fa4b898d8818a72eb77f1ef2a6ff0f0a3dedcf4f2",
+  "rollout": "HOLD"
+}

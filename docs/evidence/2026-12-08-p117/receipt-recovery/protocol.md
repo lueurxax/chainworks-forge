@@ -1,0 +1,19 @@
+# P117. Recovery after an accepted Git push and operator latency
+
+The comparison uses the historical P070 and P106 source runs and the two ZIP digests in the [previous registration](../native-cutover/candidate-d7752e27b912/registration.json). Every live run uses a private daemon, credentials, worktree and SQLite database. The ACP peer replays the archived answer bytes. The release receiver is a disposable local bare Git repository. The Connect provider in the controlled release suffix is a fixture.
+
+## Functional comparison
+
+Freeze one managed daemon build and register its executable, source manifest and inputs before testing. Run the existing stock, four scoped archive pairs, reject/retry, SIGKILL and lost-approval cases unchanged. Repeat the CAS, stale-file and eight-command recovery controls, the corrected P070-R4 case and both ordinary release modes. Use the existing archive and load verifiers. Preserve individual errors and trial outputs.
+
+For the API Git fault, reuse the release approval and bare post-receive interlock. Kill the exact daemon process after the receiver updates the target ref, before the hook returns. Require an attempted effect, zero published receipts and an expired lease. After restart use the public operator boundary. Check the actual remote ref independently. Test a wrong operator claim and a changed receiver ref. Neither can publish a receipt. Submit the correct verification, replay it, then restart the daemon. Read the immutable receipt resource, verify its bytes, SHA, effect, generation, approval and target. Demand one receiver update, one push process, one effect settlement and actual downstream completion. The temporary wrong-ref control uses a disposable receiver ref update with Git plumbing and restores the original value before the positive verification. Count actual receive-pack updates and process starts separately.
+
+Additional boundary controls include an operator clear while the original lease is active, a forced disposition while the receiver advertises a different ref value, a changed push URL which points to a different receiver advertising the same commit, conflicting reuse of the successful key, and the same disposition delivered under a fresh key. The positive clear discards the HTTP body. Kill the daemon a second time after observing the durable settlement and before consuming any successful response, then check replay and completion.
+
+Also probe a SQLite backup of the *previous* killed run with its original receiver and frozen journal. Report whether its durable intent suffices for native recovery. Record separately any held legacy case, reason and receipt count. Do not construct missing provenance in the database.
+
+## Ten concurrent runs
+
+Use the unmodified [native load driver](../native-cutover/load.py) for three matched pairs in AF, FA, AF order, then one light FA control. Each full window has 10 runs, 20 ACP processes, four publication waves, a four-second reader, and 20 independent commands of each type. Verify all 480 publication observations, all 240 distinct command outcomes and the WAL drain. Reuse the registered nearest-rank percentiles and comparison to the highest file percentile. With 20 samples in a window p99 selects its maximum. Keep every window. Run performance windows sequentially with all functional fixture processes and builds finished.
+
+Join the client timing, command journal, writer trace and durable work-item IDs after each run. Measure the path to the HTTP acknowledgement separately from the path to the durable terminal state. Include time waiting to acquire each advance item, the items served ahead of it, and processing to the terminal write. Use wall time only for cross-process joins and retain rounding or measurement uncertainty. Any diagnostic load outside the registered six windows is supplemental.

@@ -1,0 +1,10 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+error[E0425]: cannot find value `observed_failure_classification` in this scope
+     --> crates/engine/src/executor.rs:16601:24
+      |
+16601 |                     && observed_failure_classification.is_none()
+      |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `engine` (lib test) due to 1 previous error

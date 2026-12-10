@@ -470,8 +470,37 @@ fn referenced_external_skills(
     Ok(referenced)
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProposalRepairBudget {
+    max_attempts_per_defect: u8,
+    max_total_attempts: u8,
+}
+
+impl ProposalRepairBudget {
+    fn default_for_new_run() -> Self {
+        Self {
+            max_attempts_per_defect: 2,
+            max_total_attempts: 2,
+        }
+    }
+
+    fn from_execution(declared: Option<&serde_yaml::Value>) -> Result<Self> {
+        let budget = match declared {
+            Some(value) => serde_yaml::from_value(value.clone())
+                .context("invalid workflow.execution.proposal_repair_budget")?,
+            None => Self::default_for_new_run(),
+        };
+        anyhow::ensure!(
+            budget.max_attempts_per_defect == 2 && (1..=64).contains(&budget.max_total_attempts),
+            "proposal_repair_budget requires two attempts per defect and a total from one through 64"
+        );
+        Ok(budget)
+    }
+}
+
 fn compile_loaded(
-    wf: definition::WorkflowFile,
+    mut wf: definition::WorkflowFile,
     cat: &catalog::AgentCatalogFile,
     workflow_raw: serde_yaml::Value,
     catalog_raw: serde_yaml::Value,
@@ -521,6 +550,74 @@ fn compile_loaded(
         .workflow
         .as_ref()
         .and_then(|m| m.closeout_readiness_mode.clone());
+    let review_context_contract_version = wf.workflow.as_ref()
+        .and_then(|meta| meta.review_context_contract_version.clone());
+    anyhow::ensure!(review_context_contract_version.as_deref().is_none_or(|v| v == "v1"),
+        "unsupported review_context_contract_version");
+    let transport = wf
+        .workflow
+        .as_ref()
+        .and_then(|meta| meta.execution.as_ref())
+        .and_then(|execution| execution.get("artifact_transport"));
+    let versioned_outputs = match transport.map(serde_yaml::Value::as_str) {
+        None | Some(Some("files")) => false,
+        Some(Some("versioned_api")) => true,
+        Some(_) => {
+            anyhow::bail!("workflow.execution.artifact_transport must be files or versioned_api")
+        }
+    };
+    let proposal_repair = wf
+        .workflow
+        .as_ref()
+        .and_then(|meta| meta.execution.as_ref())
+        .and_then(|execution| execution.get("proposal_repair"));
+    let targeted_proposal_repair = match proposal_repair.map(serde_yaml::Value::as_str) {
+        None => false,
+        Some(Some("targeted_v1")) => true,
+        Some(_) => anyhow::bail!("workflow.execution.proposal_repair must be targeted_v1 when set"),
+    };
+    if targeted_proposal_repair && !versioned_outputs {
+        anyhow::bail!(
+            "workflow.execution.proposal_repair targeted_v1 requires artifact_transport versioned_api"
+        );
+    }
+    let execution = wf.workflow.as_ref().and_then(|meta| meta.execution.as_ref());
+    let file_control = match execution.and_then(|settings| settings.get("proposal_file_control")) {
+        None => false,
+        Some(value) if value.as_str() == Some("atomic_v1") => true,
+        Some(_) => anyhow::bail!("workflow.execution.proposal_file_control must be atomic_v1"),
+    };
+    let declared_budget = execution.and_then(|settings| settings.get("proposal_repair_budget"));
+    let repair_backend_profile = execution.and_then(|settings| settings.get("proposal_repair_backend_profile"))
+        .map(|value| -> Result<String> {
+            let id = value.as_str().filter(|id| !id.is_empty() && id.len() <= 128)
+                .context("proposal_repair_backend_profile must name a catalog backend profile")?;
+            Ok(id.to_owned())
+        }).transpose()?;
+    anyhow::ensure!(
+        targeted_proposal_repair || (!file_control && declared_budget.is_none() && repair_backend_profile.is_none()),
+        "proposal_file_control, proposal_repair_budget and proposal_repair_backend_profile require targeted_v1"
+    );
+    let budget = ProposalRepairBudget::from_execution(declared_budget)?;
+    if targeted_proposal_repair && snapshots.is_none() {
+        let execution = wf.workflow.as_mut()
+            .and_then(|meta| meta.execution.as_mut())
+            .and_then(serde_yaml::Value::as_mapping_mut)
+            .context("targeted repair requires execution settings")?;
+        execution.insert("proposal_repair_budget".into(), serde_yaml::to_value(&budget)?);
+    }
+    let review_obligation_schema_version = if let Some(meta) = wf.workflow.as_mut() {
+        let v1 = review_context_contract_version.as_deref() == Some("v1");
+        let current = domain::review_context::REVIEW_OBLIGATION_SCHEMA_VERSION;
+        anyhow::ensure!(meta.review_obligation_schema_version.is_none_or(|version| v1 && version == current),
+            "unsupported review_obligation_schema_version");
+        if v1 && snapshots.is_none() {
+            meta.review_obligation_schema_version = Some(current);
+        }
+        meta.review_obligation_schema_version
+    } else {
+        None
+    };
     let workflow_snapshot_json = match snapshots.as_ref() {
         Some(snapshot) => snapshot.workflow_json.clone(),
         None => canonical_json_string(&wf).context("serializing canonical workflow snapshot")?,
@@ -543,7 +640,7 @@ fn compile_loaded(
     let contract_lookup = build_contract_lookup(cat);
 
     // Convert variables from serde_yaml::Value to serde_json::Value.
-    let variables: HashMap<String, serde_json::Value> = wf
+    let mut variables: HashMap<String, serde_json::Value> = wf
         .variables
         .unwrap_or_default()
         .into_iter()
@@ -552,6 +649,18 @@ fn compile_loaded(
             (k, json)
         })
         .collect();
+    // P114 is selected only by the frozen execution declaration. An authored
+    // variable cannot opt a legacy workflow into a different permission model.
+    variables.remove("p114_targeted_repair");
+    variables.remove("p114_proposal_file_control");
+    variables.remove("p114_repair_budget");
+    if targeted_proposal_repair {
+        variables.insert("p114_targeted_repair".to_owned(), serde_json::Value::Bool(true));
+        variables.insert("p114_repair_budget".to_owned(), serde_json::to_value(&budget)?);
+    }
+    if file_control {
+        variables.insert("p114_proposal_file_control".to_owned(), serde_json::Value::Bool(true));
+    }
 
     let mut states = HashMap::new();
     for (state_id, state_def) in &wf.states {
@@ -563,6 +672,31 @@ fn compile_loaded(
             &variables,
         )?;
         states.insert(state_id.clone(), compiled);
+    }
+    if targeted_proposal_repair {
+        for state in states.values_mut() {
+            for task in state.tasks.iter_mut().chain(&mut state.post_approval_tasks) {
+                if task.agent.agent_id == "proposal_writer" && task.task_name == "refine_proposal" {
+                    if let Some(id) = repair_backend_profile.as_deref() {
+                        let profile = cat.backend_profiles.as_ref().and_then(|profiles| profiles.get(id))
+                            .with_context(|| format!("unknown proposal_repair_backend_profile: {id}"))?;
+                        validate_bounded_text_profile(profile)?;
+                        task.agent.backend_profile_id = Some(id.to_owned());
+                        task.agent.provider = ProviderFamily::canonicalize_alias(&profile.provider)?;
+                        task.agent.model = profile.model.clone();
+                        task.agent.effort = profile.effort.clone();
+                        task.agent.max_turns = profile.max_turns;
+                        task.agent.temperature = profile.temperature;
+                    }
+                    task.agent.worktree_write_enabled = false;
+                    task.agent.worktree_strategy = None;
+                    task.agent.requested_mcp_server_ids.clear();
+                    task.agent.xcode_broker_required = false;
+                    task.agent.xcode_shim_injection_signal = false;
+                    task.agent.requires_xcode_host_execution = false;
+                }
+            }
+        }
     }
 
     // P060: Compile dynamic candidate bindings from routing metadata.
@@ -648,7 +782,48 @@ fn compile_loaded(
         None
     };
 
+    if versioned_outputs {
+        for state in states.values_mut() {
+            for task in state.tasks.iter_mut().chain(&mut state.post_approval_tasks) {
+                for name in ["approved_proposal", "delivery_receipt"] {
+                    if name == "delivery_receipt" && !state.is_end { continue; }
+                    if task.outputs.iter().any(|output| output == name) {
+                        task.outputs.retain(|output| output != name);
+                        task.output_schemas.remove(name);
+                        if !task.inputs.iter().any(|input| input == name) {
+                            task.inputs.push(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if review_context_contract_version.as_deref() == Some("v1") {
+        validate_review_context_contract(&states)?;
+        for state in states.values_mut() {
+            for task in state.tasks.iter_mut().chain(&mut state.post_approval_tasks) {
+                task.outputs.retain(|name| name != "review_corpus_bundle_v2");
+                task.output_schemas.remove("review_corpus_bundle_v2");
+                task.output_policies.remove("review_corpus_bundle_v2");
+                if review_obligation_schema_version.is_some() && task.task_name == "aggregate_proposal_reviews" {
+                    // Freeze the v1 envelope fields for both transports.
+                    for name in ["score_lift_backlog", "proposal_review_summary"] {
+                        if let Some(schema) = task.output_schemas.get_mut(name) {
+                            for field in ["review_pass_id", "review_corpus_ref"] {
+                                if !schema.required_fields.iter().any(|key| key == field) {
+                                    schema.required_fields.push(field.into());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     Ok(RunPlan {
+        review_context_contract_version,
+        review_obligation_schema_version,
+        versioned_outputs,
         initial_state: wf.initial_state,
         states,
         variables,
@@ -1190,6 +1365,18 @@ fn sort_json_value(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
+fn validate_bounded_text_profile(profile: &catalog::BackendProfile) -> Result<()> {
+    if ProviderFamily::resolve(&profile.provider).ok() == Some(ProviderFamily::OllamaText) {
+        anyhow::ensure!(profile.effort.is_none()
+            && profile.temperature.is_none_or(|value| value == 0.0)
+            && profile.max_turns.is_none_or(|value| value == 1)
+            && profile.structured_output.as_deref().is_none_or(|value| value == "json")
+            && profile.runtime_profile.is_none(),
+            "ollama_text supports fixed temperature 0, one text turn, JSON output and no effort/runtime override");
+    }
+    Ok(())
+}
+
 fn build_agent_lookup(
     cat: &catalog::AgentCatalogFile,
     catalog_base: &Path,
@@ -1211,6 +1398,7 @@ fn build_agent_lookup(
                 agent.backend_profile
             )
         })?;
+        validate_bounded_text_profile(profile)?;
 
         let provider = normalize_provider(&profile.provider).with_context(|| {
             format!(
@@ -1613,6 +1801,7 @@ fn compile_agent_task(
             });
 
     Ok(CompiledTask {
+        conditional_inputs: at.conditional_inputs.clone(),
         agent,
         task_name: at.task.clone(),
         inputs: at.inputs.clone().unwrap_or_default(),
@@ -2402,4 +2591,31 @@ mod new_run_source_tests {
             .to_string();
         assert!(error.contains("policy_bytes_mismatch"), "{error}");
     }
+}
+
+/// Check the exact writer contract against the frozen graph, including branch ownership.
+fn validate_review_context_contract(states: &HashMap<String, CompiledState>) -> Result<()> {
+    const INPUTS: [&str; 7] = ["idea_brief", "proposal_current", "proposal_review_summary",
+        "review_corpus_bundle_v2", "score_lift_backlog", "proposal_fact_digest", "run_state"];
+    for (state_id, state) in states {
+        for task in state.tasks.iter().chain(&state.post_approval_tasks) {
+            if task.task_name != "refine_proposal" { continue; }
+            anyhow::ensure!(task.inputs.len() == INPUTS.len()
+                && INPUTS.iter().all(|name| task.inputs.iter().filter(|v| v.as_str() == *name).count() == 1),
+                "P113: refine_proposal requires all seven ordinary inputs exactly once");
+            anyhow::ensure!(task.conditional_inputs.len() == 1,
+                "P113: refine_proposal requires one branch-bound split input");
+            let binding = &task.conditional_inputs[0];
+            anyhow::ensure!(binding.name == "proposal_decomposition_plan"
+                && binding.when == "proposal_decomposition_plan.requires_split == true",
+                "P113: invalid split input binding");
+            let source = states.get(&binding.from_state)
+                .context("P113: split input source state is absent")?;
+            anyhow::ensure!(source.tasks.iter().any(|t| t.outputs.contains(&binding.name))
+                && source.transitions.iter().any(|transition|
+                    transition.to == *state_id && transition.condition == binding.when),
+                "P113: split input must bind to its producing state's exact transition");
+        }
+    }
+    Ok(())
 }

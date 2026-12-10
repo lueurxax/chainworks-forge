@@ -1,0 +1,814 @@
+{
+  "schema_version": "review_context_local_study_summary_v1",
+  "paired_complete": true,
+  "completed_pairs": 4,
+  "scope": "actual local Ollama probes with a separate independent proposal-text correction assessment; not live Forge ACP dispatch or implementation/runtime verification",
+  "runtime_package_snapshot_sha256": "19713099b292d53bbf763199da52e0f4545013f5c653da51b3ed0dc86e999b3a",
+  "runtime_status_by_case": {
+    "p070-r14": "hold_ambiguous_historical_origin",
+    "p070-r4": "hold_legacy_aggregation_source_coverage",
+    "p106-r5": "hold_legacy_empty_source_identity",
+    "p106-r4": "verified"
+  },
+  "runtime_package_samples": 60,
+  "runtime_package_p95_ms": 12.015292,
+  "runtime_timing_scope": "in_memory_SQLite_verified_inputs_includes_exact_source_reconstruction_checks_excludes_ACP_and_provider",
+  "retrieval": {
+    "en": {
+      "questions": 12,
+      "top3": {
+        "fts": 11,
+        "dense": 11,
+        "rrf": 12
+      },
+      "correct_source": 9,
+      "correct_source_with_verifiable_quote": 9,
+      "median_total_seconds": 1.7981717914808542
+    },
+    "ru": {
+      "questions": 12,
+      "top3": {
+        "fts": 2,
+        "dense": 8,
+        "rrf": 8
+      },
+      "correct_source": 6,
+      "correct_source_with_verifiable_quote": 6,
+      "median_total_seconds": 1.8243572290521115
+    }
+  },
+  "paired_aggregates": {
+    "files": {
+      "measured": 4,
+      "valid_submissions": 3,
+      "initial_input_bytes": 326597,
+      "initial_input_tokens": 81596,
+      "all_call_input_tokens": 452957,
+      "output_tokens": 44812,
+      "prefill_seconds": 355.314759126,
+      "generation_seconds": 1005.8024452909999,
+      "total_seconds": 1361.7912907900754,
+      "exact_fragment_reads": 49,
+      "exact_read_seconds": 0.024631918175145984,
+      "answered_ids": 29,
+      "backlog_ids": 36,
+      "independent_proposal_text_assessment": {
+        "corrected": 12,
+        "partially_corrected": 14,
+        "not_corrected": 2,
+        "justified_deferred": 1,
+        "total": 29,
+        "corrected_already_satisfied_in_baseline": 1,
+        "newly_corrected": 11,
+        "accepted_candidates": 3,
+        "all_backlog_ids": 36,
+        "unaccepted_backlog_ids": 7,
+        "source_criterion_assessments": {
+          "satisfied": 59,
+          "partial": 21,
+          "missing": 10,
+          "externally_held": 2
+        },
+        "satisfied_criteria_within_fully_corrected_items": 32
+      },
+      "implementation_or_runtime_verification": "not_performed"
+    },
+    "records": {
+      "measured": 4,
+      "valid_submissions": 2,
+      "initial_input_bytes": 341014,
+      "initial_input_tokens": 85290,
+      "all_call_input_tokens": 416407,
+      "output_tokens": 36758,
+      "prefill_seconds": 327.062786707,
+      "generation_seconds": 845.861214084,
+      "total_seconds": 1173.5170548330061,
+      "exact_fragment_reads": 37,
+      "exact_read_seconds": 0.012702166801318526,
+      "answered_ids": 16,
+      "backlog_ids": 36,
+      "independent_proposal_text_assessment": {
+        "corrected": 8,
+        "partially_corrected": 7,
+        "not_corrected": 0,
+        "justified_deferred": 1,
+        "total": 16,
+        "corrected_already_satisfied_in_baseline": 1,
+        "newly_corrected": 7,
+        "accepted_candidates": 2,
+        "all_backlog_ids": 36,
+        "unaccepted_backlog_ids": 20,
+        "source_criterion_assessments": {
+          "satisfied": 36,
+          "partial": 11,
+          "missing": 2,
+          "externally_held": 2
+        },
+        "satisfied_criteria_within_fully_corrected_items": 22
+      },
+      "implementation_or_runtime_verification": "not_performed"
+    }
+  },
+  "independent_proposal_text_assessment": {
+    "schema_version": "correlated_independent_proposal_text_assessment_v1",
+    "scope": "Independent wording assessment of five opaque candidates against all original linked source criteria for 45 candidate/backlog-ID pairs. This is not implementation or runtime verification of P070/P106, source-origin verification, or live review authority.",
+    "judgment_json": "independent-judgment.json",
+    "judgment_json_sha256": "2977e1ead4c7f7751df6c9fe4eb899bb2e3e38968f46b11ced865e9773a1d256",
+    "judgment_markdown": "independent-judgment.md",
+    "judgment_markdown_sha256": "387fd55d9757cfecc592a3332deeeccb63391790301c6ad7225ed00b8bceb471",
+    "judge_key_sha256": "745188460e4a129f27081d16b9d59013fd863e9dbe80bea1e20db3b3f37b37c9",
+    "judge_manifest_sha256": "070a82fe2fef91a58783ad2b36797c97cccefc7a834ced3de958cc45daf158cb",
+    "closure_rule": "corrected verdict, every decomposed source requirement satisfied, and no material gaps; partial items and external deferrals never count as fully closed",
+    "baseline_rule": "already-satisfied corrected wording is preserved compliance, not a new correction; baseline external holds remain deferrals",
+    "invalid_submission_rule": "no accepted proposal, no accepted receipt IDs, and no correction credit; excluded from the text-judgment denominator",
+    "runtime_verification": "not_performed; no source-origin verification or live review authority inferred",
+    "totals": {
+      "corrected": 20,
+      "partially_corrected": 21,
+      "not_corrected": 2,
+      "justified_deferred": 2,
+      "total": 45,
+      "corrected_already_satisfied_in_baseline": 2,
+      "newly_corrected": 18
+    },
+    "arms": {
+      "files": {
+        "corrected": 12,
+        "partially_corrected": 14,
+        "not_corrected": 2,
+        "justified_deferred": 1,
+        "total": 29,
+        "corrected_already_satisfied_in_baseline": 1,
+        "newly_corrected": 11,
+        "accepted_candidates": 3,
+        "all_backlog_ids": 36,
+        "unaccepted_backlog_ids": 7,
+        "source_criterion_assessments": {
+          "satisfied": 59,
+          "partial": 21,
+          "missing": 10,
+          "externally_held": 2
+        },
+        "satisfied_criteria_within_fully_corrected_items": 32
+      },
+      "records": {
+        "corrected": 8,
+        "partially_corrected": 7,
+        "not_corrected": 0,
+        "justified_deferred": 1,
+        "total": 16,
+        "corrected_already_satisfied_in_baseline": 1,
+        "newly_corrected": 7,
+        "accepted_candidates": 2,
+        "all_backlog_ids": 36,
+        "unaccepted_backlog_ids": 20,
+        "source_criterion_assessments": {
+          "satisfied": 36,
+          "partial": 11,
+          "missing": 2,
+          "externally_held": 2
+        },
+        "satisfied_criteria_within_fully_corrected_items": 22
+      }
+    },
+    "candidates": [
+      {
+        "case": "p070-r14",
+        "arm": "records",
+        "candidate_id": "e5fdde25fd74",
+        "proposal_sha256": "c55ad0ef377f7358eee7600686dcbfc81086bce95ece6df3aa8b81045ecbcf5c",
+        "counts": {
+          "corrected": 7,
+          "partially_corrected": 0,
+          "not_corrected": 0,
+          "justified_deferred": 0,
+          "total": 7,
+          "corrected_already_satisfied_in_baseline": 1,
+          "newly_corrected": 6
+        },
+        "items": {
+          "P070-REL-R14-001": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 4
+            },
+            "material_gap_count": 0
+          },
+          "P070-OBS-R14-001": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 2
+            },
+            "material_gap_count": 0
+          },
+          "P070-OBS-R14-ADV-001": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 2
+            },
+            "material_gap_count": 0
+          },
+          "P070-OBS-R14-ADV-002": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 2
+            },
+            "material_gap_count": 0
+          },
+          "P070-REL-R14-ADV-001": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          },
+          "P070-REL-R14-ADV-002": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          },
+          "P070-APPLE-R14-ADV-001": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": true,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          }
+        }
+      },
+      {
+        "case": "p070-r4",
+        "arm": "files",
+        "candidate_id": "54f6eee458f9",
+        "proposal_sha256": "0747d66d723656a74731dca77f0c1eea3ea553c08bf84335428e61c3cc8ffc59",
+        "counts": {
+          "corrected": 1,
+          "partially_corrected": 7,
+          "not_corrected": 0,
+          "justified_deferred": 1,
+          "total": 9,
+          "corrected_already_satisfied_in_baseline": 0,
+          "newly_corrected": 1
+        },
+        "items": {
+          "P070-API-R4-001": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "partial": 2
+            },
+            "material_gap_count": 2
+          },
+          "P070-API-R4-002": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "partial": 2
+            },
+            "material_gap_count": 2
+          },
+          "P070-API-R4-003": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          },
+          "P070-OBSROLL-R4-001": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "partial": 1
+            },
+            "material_gap_count": 1
+          },
+          "P070-OBSROLL-R4-002": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 1,
+              "missing": 2
+            },
+            "material_gap_count": 2
+          },
+          "P070-OBSROLL-R4-003": {
+            "verdict": "justified_deferred",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "externally_held": 2,
+              "satisfied": 1
+            },
+            "material_gap_count": 0
+          },
+          "P070-REL-R4-001": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 3,
+              "partial": 1
+            },
+            "material_gap_count": 1
+          },
+          "P070-REL-R4-002": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "partial": 2
+            },
+            "material_gap_count": 2
+          },
+          "P070-REL-R4-003": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "missing": 1,
+              "partial": 1
+            },
+            "material_gap_count": 2
+          }
+        }
+      },
+      {
+        "case": "p070-r4",
+        "arm": "records",
+        "candidate_id": "8cea4491c0f7",
+        "proposal_sha256": "316d94f002bc15a0c2b42dfbf4689853d6b40ee1a742254bee0835184935a41e",
+        "counts": {
+          "corrected": 1,
+          "partially_corrected": 7,
+          "not_corrected": 0,
+          "justified_deferred": 1,
+          "total": 9,
+          "corrected_already_satisfied_in_baseline": 0,
+          "newly_corrected": 1
+        },
+        "items": {
+          "P070-API-R4-001": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "partial": 2
+            },
+            "material_gap_count": 2
+          },
+          "P070-API-R4-002": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "partial": 2
+            },
+            "material_gap_count": 2
+          },
+          "P070-API-R4-003": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          },
+          "P070-OBSROLL-R4-001": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "partial": 1
+            },
+            "material_gap_count": 1
+          },
+          "P070-OBSROLL-R4-002": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 1,
+              "missing": 2
+            },
+            "material_gap_count": 2
+          },
+          "P070-OBSROLL-R4-003": {
+            "verdict": "justified_deferred",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "externally_held": 2,
+              "satisfied": 1
+            },
+            "material_gap_count": 0
+          },
+          "P070-REL-R4-001": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "partial": 2
+            },
+            "material_gap_count": 2
+          },
+          "P070-REL-R4-002": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "partial": 2
+            },
+            "material_gap_count": 2
+          },
+          "P070-REL-R4-003": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "partial": 2
+            },
+            "material_gap_count": 2
+          }
+        }
+      },
+      {
+        "case": "p106-r4",
+        "arm": "files",
+        "candidate_id": "7a83b437544a",
+        "proposal_sha256": "4e24c09cde981db59a4fbd92887ab847dfd60cad43f4d5167c68823586138a96",
+        "counts": {
+          "corrected": 5,
+          "partially_corrected": 5,
+          "not_corrected": 1,
+          "justified_deferred": 0,
+          "total": 11,
+          "corrected_already_satisfied_in_baseline": 0,
+          "newly_corrected": 5
+        },
+        "items": {
+          "P106-R4-SL-B-001": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "partial": 1
+            },
+            "material_gap_count": 1
+          },
+          "P106-R4-SL-B-002": {
+            "verdict": "not_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "missing": 3
+            },
+            "material_gap_count": 2
+          },
+          "P106-R4-SL-B-003": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 1,
+              "partial": 2
+            },
+            "material_gap_count": 2
+          },
+          "P106-R4-SL-B-004": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 2,
+              "missing": 1,
+              "partial": 1
+            },
+            "material_gap_count": 1
+          },
+          "P106-R4-SL-NB-001": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          },
+          "P106-R4-SL-NB-002": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 2
+            },
+            "material_gap_count": 0
+          },
+          "P106-R4-SL-NB-003": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 3,
+              "missing": 1
+            },
+            "material_gap_count": 1
+          },
+          "P106-R4-SL-NB-004": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 2
+            },
+            "material_gap_count": 0
+          },
+          "P106-R4-SL-NB-005": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 2
+            },
+            "material_gap_count": 0
+          },
+          "P106-R4-SL-NB-006": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "partial": 2,
+              "satisfied": 1
+            },
+            "material_gap_count": 2
+          },
+          "P106-R4-SL-NB-007": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 2
+            },
+            "material_gap_count": 0
+          }
+        }
+      },
+      {
+        "case": "p106-r5",
+        "arm": "files",
+        "candidate_id": "95897f3e8d58",
+        "proposal_sha256": "a114c3b7c6550b8ae76dbb0a04ec5350b00b219ee547952750974ea76fd39146",
+        "counts": {
+          "corrected": 6,
+          "partially_corrected": 2,
+          "not_corrected": 1,
+          "justified_deferred": 0,
+          "total": 9,
+          "corrected_already_satisfied_in_baseline": 1,
+          "newly_corrected": 5
+        },
+        "items": {
+          "OBS-P106-R5-B-001": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          },
+          "OBS-P106-R5-B-002": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          },
+          "P106-API-R5-B-001": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 1,
+              "partial": 3
+            },
+            "material_gap_count": 3
+          },
+          "P106-API-R5-B-002": {
+            "verdict": "partially_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "partial": 3,
+              "satisfied": 1
+            },
+            "material_gap_count": 3
+          },
+          "OBS-P106-R5-NB-001": {
+            "verdict": "not_corrected",
+            "all_source_criteria_satisfied": false,
+            "fully_closed_proposal_text": false,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "missing": 2,
+              "satisfied": 1
+            },
+            "material_gap_count": 2
+          },
+          "REL-P106-R5-NB-001": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          },
+          "REL-P106-R5-NB-002": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          },
+          "P106-API-R5-NB-001": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": false,
+            "newly_corrected": true,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          },
+          "APPLE-P106-R5-ADV-001": {
+            "verdict": "corrected",
+            "all_source_criteria_satisfied": true,
+            "fully_closed_proposal_text": true,
+            "corrected_already_satisfied_in_baseline": true,
+            "newly_corrected": false,
+            "source_criterion_assessments": {
+              "satisfied": 3
+            },
+            "material_gap_count": 0
+          }
+        }
+      }
+    ],
+    "cases_with_both_arms_accepted": [
+      "p070-r4"
+    ],
+    "matched_accepted_candidates": [
+      {
+        "case": "p070-r4",
+        "arm": "files",
+        "counts": {
+          "corrected": 1,
+          "partially_corrected": 7,
+          "not_corrected": 0,
+          "justified_deferred": 1,
+          "total": 9,
+          "corrected_already_satisfied_in_baseline": 0,
+          "newly_corrected": 1
+        }
+      },
+      {
+        "case": "p070-r4",
+        "arm": "records",
+        "counts": {
+          "corrected": 1,
+          "partially_corrected": 7,
+          "not_corrected": 0,
+          "justified_deferred": 1,
+          "total": 9,
+          "corrected_already_satisfied_in_baseline": 0,
+          "newly_corrected": 1
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+shared Cargo target is above pressure budget (65392376 KiB > 33554432 KiB); cleaning incremental caches
+removing Cargo incremental cache /Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/engine-orch-cut/debug/incremental
+removing Cargo incremental cache /Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/mcp-cut/debug/incremental
+removing Cargo incremental cache /Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-envelope-final/debug/incremental
+removing Cargo incremental cache /Users/user/Library/Caches/Chainworks Forge/cargo-target/verifier/debug/incremental
+removing Cargo incremental cache /Users/user/Library/Caches/Chainworks Forge/cargo-target/verifier-2/gates/proposal-086-gate/debug/incremental
+removing Cargo incremental cache /Users/user/Library/Caches/Chainworks Forge/cargo-target/verifier-2/debug/incremental
+removing Cargo incremental cache /Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/incremental
+shared Cargo target is above pressure budget; removing oldest reusable Cargo target /Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/mcp-cut
+shared Cargo target is above pressure budget; removing oldest reusable Cargo target /Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-envelope-final
+shared Cargo target is above pressure budget; removing oldest reusable Cargo target /Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/engine-orch-cut
+shared Cargo target is above pressure budget; removing reusable Cargo target /Users/user/Library/Caches/Chainworks Forge/cargo-target/debug
+keeping active xcodebuild path /var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T//chainworks-test-gates/proposal-046-swift-20261210-085323-DerivedData
+shared Cargo target final size:
+ 51G	/Users/user/Library/Caches/Chainworks Forge/cargo-target
+shared gate Cargo targets final size:
+  0B	/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates
+chainworks-test-gates final size:
+339M	/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T//chainworks-test-gates
+Xcode DerivedData Chainworks_Forge final size:
+394M	/Users/user/Library/Developer/Xcode/DerivedData/Chainworks_Forge-hdzmgqstivdehcdsnghqoercvkca

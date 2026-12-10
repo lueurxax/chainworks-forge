@@ -26,6 +26,7 @@ pub struct AcpSession {
     transport: AcpTransportSession,
     cleanup_paths: Vec<CleanupPathSpec>,
     xcode_shim_grants: Vec<XcodeShimGrantCleanup>,
+    restricted_evidence: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -123,8 +124,11 @@ impl AcpSession {
         };
         Ok(Self {
             transport,
-            cleanup_paths,
+            cleanup_paths: if restricted_evidence_request(req) {
+                cleanup_paths.into_iter().map(|spec| CleanupPathSpec::delete(spec.path)).collect()
+            } else { cleanup_paths },
             xcode_shim_grants,
+            restricted_evidence: restricted_evidence_request(req),
         })
     }
 
@@ -178,21 +182,25 @@ impl AcpSession {
                     .await
             }
         };
+        crate::prompt_observation::finished();
         let prompt_result = match prompt_result {
             Ok(prompt_result) => prompt_result,
             Err(error) => {
                 self.xcode_shim_grants
                     .iter()
                     .for_each(|grant| grant.set_active_prompt(false));
-                if let Some(result) =
-                    self.recover_codex_task_complete_after_prompt_error(req, error.to_string())
-                {
-                    return Ok(result);
-                }
-                if let Some(result) =
-                    self.recover_claude_task_complete_after_prompt_error(req, error.to_string())
-                {
-                    return Ok(result);
+                if !req.uses_workflow_records() {
+                    if let Some(result) = self
+                        .recover_codex_task_complete_after_prompt_error(req, error.to_string())
+                        .or_else(|| {
+                            self.recover_claude_task_complete_after_prompt_error(
+                                req,
+                                error.to_string(),
+                            )
+                        })
+                    {
+                        return Ok(result);
+                    }
                 }
                 if let Some(receipt) = self.transport.runtime_receipt().cloned() {
                     let message = error.to_string();
@@ -226,7 +234,8 @@ impl AcpSession {
             legacy_broad_discovery_snapshot,
         ) = prompt_result;
         let mut provider_session_store_recovery = None;
-        if completion_text_capture.capture_status == crate::AcpCompletionCaptureStatus::Absent
+        if !req.uses_workflow_records()
+            && completion_text_capture.capture_status == crate::AcpCompletionCaptureStatus::Absent
             && discovered_artifacts.is_empty()
         {
             if let Some(recovery) =
@@ -293,9 +302,8 @@ impl AcpSession {
         &mut self,
         behavior: AcpSessionCloseBehavior,
     ) -> Result<AcpCloseOutcome> {
-        let close_result = self.transport.close().await;
         let mut outcome = AcpCloseOutcome {
-            diagnostic: close_result?,
+            diagnostic: self.transport.close().await?,
             provider_session_store_capture: None,
         };
         for spec in self.cleanup_paths.drain(..) {
@@ -311,7 +319,8 @@ impl AcpSession {
                 ),
             }
         }
-        if let AcpSessionCloseBehavior::ArchiveFailure(context) = &behavior {
+        if !self.restricted_evidence {
+          if let AcpSessionCloseBehavior::ArchiveFailure(context) = &behavior {
             let archive_result = (|| -> Result<()> {
                 if outcome.provider_session_store_capture.is_none() {
                     outcome.provider_session_store_capture =
@@ -339,6 +348,7 @@ impl AcpSession {
                 );
             }
             outcome.provider_session_store_capture = None;
+          }
         }
         for grant in self.xcode_shim_grants.drain(..) {
             grant.remove();
@@ -354,6 +364,7 @@ impl AcpSession {
         &self,
         context: &ProviderSessionStoreArchiveContext,
     ) -> Result<Option<ProviderSessionStoreCapture>> {
+        if self.restricted_evidence { return Ok(None); }
         let mut capture = None;
         for spec in self.cleanup_paths.iter() {
             match stage_cleanup_spec_for_outcome(spec) {
@@ -384,7 +395,7 @@ impl AcpSession {
         req: &ExecutionRequest,
         error_message: String,
     ) -> Option<ExecutionResult> {
-        if req.provider.trim().to_ascii_lowercase() != "codex" {
+        if self.restricted_evidence || req.provider.trim().to_ascii_lowercase() != "codex" {
             return None;
         }
         let recovery = recover_codex_task_complete_from_cleanup_paths(&self.cleanup_paths, req)?;
@@ -401,7 +412,7 @@ impl AcpSession {
         req: &ExecutionRequest,
         error_message: String,
     ) -> Option<ExecutionResult> {
-        if req.provider.trim().to_ascii_lowercase() != "claude" {
+        if self.restricted_evidence || req.provider.trim().to_ascii_lowercase() != "claude" {
             return None;
         }
         let provider_session_id = req
@@ -468,7 +479,7 @@ impl AcpSession {
         &self,
         req: &ExecutionRequest,
     ) -> Option<ProviderSessionStoreTaskCompleteRecovery> {
-        if req.provider.trim().to_ascii_lowercase() != "claude" {
+        if self.restricted_evidence || req.provider.trim().to_ascii_lowercase() != "claude" {
             return None;
         }
         let provider_session_id = req
@@ -485,6 +496,10 @@ impl AcpSession {
             recovery_target.as_ref(),
         )
     }
+}
+
+pub(crate) fn restricted_evidence_request(req: &ExecutionRequest) -> bool {
+    !req.worktree_write_enabled && req.p079_repair_canonical_paths.is_some()
 }
 
 fn cleanup_path(path: &PathBuf) {

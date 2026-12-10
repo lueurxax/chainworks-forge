@@ -123,6 +123,28 @@ impl WorkQueue {
         Ok(())
     }
 
+    pub(crate) async fn complete_accepted_output_attempt(
+        &self,
+        id: &str,
+        expected: Option<domain::ids::AgentExecutionId>,
+    ) -> Result<bool> {
+        let Some(expected) = expected else {
+            return Ok(false);
+        };
+        let Some(refresh) = work_items::complete_accepted_workflow_output_attempt(
+            &self.pool,
+            id,
+            expected,
+            &self.capacity_config,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        self.publish_scheduler_notification(refresh);
+        Ok(true)
+    }
+
     pub async fn fail(&self, id: &str, error: &str) -> Result<()> {
         self.fail_attempt(id, error, None).await
     }

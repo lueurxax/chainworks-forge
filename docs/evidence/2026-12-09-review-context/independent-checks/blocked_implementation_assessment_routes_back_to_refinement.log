@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'blocked_implementation_assessment_routes_back_to_refinement' (122364131) panicked at crates/engine/tests/integration.rs:13991:44:
+called `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test blocked_implementation_assessment_routes_back_to_refinement ... FAILED
+
+failures:
+
+failures:
+    blocked_implementation_assessment_routes_back_to_refinement
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 217 filtered out; finished in 1.70s
+

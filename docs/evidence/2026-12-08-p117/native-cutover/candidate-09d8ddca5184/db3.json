@@ -1,0 +1,516 @@
+{
+  "source": "Frozen native candidate, real operator MCP on two isolated loopback daemons.",
+  "control_responses": [
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    }
+  ],
+  "control": [
+    {
+      "index": 0,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 1,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    },
+    {
+      "index": 2,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 3,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    },
+    {
+      "index": 4,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 5,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    },
+    {
+      "index": 6,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 7,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    }
+  ],
+  "fault": {
+    "sent_unread": 8,
+    "durable_before_kill": 4,
+    "blocked_by_write_interlock": 4,
+    "delivered_tcp_requests": 8,
+    "daemon_exit_code": -9
+  },
+  "last_pre_crash": [
+    {
+      "index": 0,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 1,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    },
+    {
+      "index": 2,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 3,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    },
+    {
+      "index": 4,
+      "operation": "approve",
+      "journals": [],
+      "unique_completed": false,
+      "state_verified": false,
+      "outcome": "requested"
+    },
+    {
+      "index": 5,
+      "operation": "retry",
+      "journals": [],
+      "unique_completed": false,
+      "state_verified": false,
+      "outcome": [
+        1
+      ]
+    },
+    {
+      "index": 6,
+      "operation": "approve",
+      "journals": [],
+      "unique_completed": false,
+      "state_verified": false,
+      "outcome": "requested"
+    },
+    {
+      "index": 7,
+      "operation": "retry",
+      "journals": [],
+      "unique_completed": false,
+      "state_verified": false,
+      "outcome": [
+        1
+      ]
+    }
+  ],
+  "after_restart_before_replay": [
+    {
+      "index": 0,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 1,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    },
+    {
+      "index": 2,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 3,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    },
+    {
+      "index": 4,
+      "operation": "approve",
+      "journals": [],
+      "unique_completed": false,
+      "state_verified": false,
+      "outcome": "requested"
+    },
+    {
+      "index": 5,
+      "operation": "retry",
+      "journals": [],
+      "unique_completed": false,
+      "state_verified": false,
+      "outcome": [
+        1
+      ]
+    },
+    {
+      "index": 6,
+      "operation": "approve",
+      "journals": [],
+      "unique_completed": false,
+      "state_verified": false,
+      "outcome": "requested"
+    },
+    {
+      "index": 7,
+      "operation": "retry",
+      "journals": [],
+      "unique_completed": false,
+      "state_verified": false,
+      "outcome": [
+        1
+      ]
+    }
+  ],
+  "redeliveries": [
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    },
+    {
+      "status": "accepted",
+      "same_request_id": true
+    }
+  ],
+  "after_replay": [
+    {
+      "index": 0,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 1,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    },
+    {
+      "index": 2,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 3,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    },
+    {
+      "index": 4,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 5,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    },
+    {
+      "index": 6,
+      "operation": "approve",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "ResolveApproval"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": "granted"
+    },
+    {
+      "index": 7,
+      "operation": "retry",
+      "journals": [
+        {
+          "result_status": "completed",
+          "command_type": "RetryStage"
+        }
+      ],
+      "unique_completed": true,
+      "state_verified": true,
+      "outcome": [
+        1,
+        2
+      ]
+    }
+  ],
+  "normalized_control_matches": true,
+  "native_version_history_and_delivery_receipts": null,
+  "binary_sha256": "09d8ddca51847fe74d487fe8e08a775279ff2c0a7baa6f7bd64d2c0d9e2bd73a",
+  "original_runner_sha256": "7a35e849ed3f0ef0a5eb70ad5a1195d3b6068e0338e581deea881a8f08dea34c",
+  "checks": {
+    "all_initial_control_acknowledged": true,
+    "all_redeliveries_acknowledged": true,
+    "all_eight_unique_and_state_verified": true,
+    "matches_clean_control": true
+  }
+}

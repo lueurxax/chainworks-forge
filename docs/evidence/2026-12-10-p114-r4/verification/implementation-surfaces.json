@@ -1,0 +1,21 @@
+{
+  "readiness_rule": "Every required lens must be covered before Ready/Ready with Risks.",
+  "required_lenses": [
+    "api-contract",
+    "apple-ui-ux",
+    "architecture",
+    "observability-rollout",
+    "performance",
+    "reliability",
+    "security"
+  ],
+  "surfaces": [
+    "api_contract",
+    "apple_ui_ux",
+    "architecture",
+    "observability_rollout",
+    "performance",
+    "reliability",
+    "security"
+  ]
+}

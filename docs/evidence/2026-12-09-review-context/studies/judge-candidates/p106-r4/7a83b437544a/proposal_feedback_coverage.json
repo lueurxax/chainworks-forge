@@ -1,0 +1,49 @@
+{
+  "proposal_revision_id": "p106-r5-refined-b03962e6",
+  "source_review_pass_id": "740cd021-4651-4608-ad14-1b2408a9e532",
+  "backlog_items_addressed": [
+    "P106-R4-SL-B-001",
+    "P106-R4-SL-B-002",
+    "P106-R4-SL-B-003",
+    "P106-R4-SL-B-004",
+    "P106-R4-SL-NB-001",
+    "P106-R4-SL-NB-002",
+    "P106-R4-SL-NB-003",
+    "P106-R4-SL-NB-004",
+    "P106-R4-SL-NB-005",
+    "P106-R4-SL-NB-006",
+    "P106-R4-SL-NB-007"
+  ],
+  "backlog_items_unresolved": [],
+  "backlog_items_deferred": [],
+  "backlog_items_disputed": [],
+  "sections_changed": [
+    "executive_summary",
+    "problem",
+    "architecture",
+    "implementation_plan",
+    "validation_and_acceptance",
+    "evidence_and_review_contract",
+    "rollout",
+    "rollout_contract_v1",
+    "metrics",
+    "ux_ui_notes",
+    "reviewer_feedback_resolution",
+    "proposal_revision_summary",
+    "proposal_feedback_coverage"
+  ],
+  "factual_claims_added_or_corrected": [
+    "graphql-server/src/schema.rs has three RequestId consumers that must migrate",
+    "Metrics are computable from command-level gate summary without per-check schema",
+    "Fast gate is included in trusted command set and evidence binding",
+    "Proposal-review and implementation-review bindings are phase-specific",
+    "Cancelled commands map to fail with bounded reason codes",
+    "Preflight decision and action ID are recorded in freeze evidence",
+    "Rollback owner and escalation path are named",
+    "not_applicable hold semantics exclude migrations.not_applicable",
+    "Evidence is bound to existing gate-level timeout policies",
+    "Old RequestId path is intentionally source-incompatible",
+    "No remote XCUITest gate is required"
+  ],
+  "notes": "All backlog items from the R4 review pass have been addressed. The proposal is ready for a fresh R5 review."
+}

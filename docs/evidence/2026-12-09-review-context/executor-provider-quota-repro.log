@@ -1,0 +1,17 @@
+
+running 1 test
+
+thread 'executor::tests::provider_quota_runtime_receipt_preserves_explicit_claude_reset_time' (122328547) panicked at crates/engine/src/executor.rs:27930:9:
+assertion `left == right` failed
+  left: Some(2026-12-09T11:10:00Z)
+ right: Some(2026-08-30T10:10:00Z)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test executor::tests::provider_quota_runtime_receipt_preserves_explicit_claude_reset_time ... FAILED
+
+failures:
+
+failures:
+    executor::tests::provider_quota_runtime_receipt_preserves_explicit_claude_reset_time
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 646 filtered out; finished in 0.00s
+

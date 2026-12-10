@@ -1,0 +1,29 @@
+
+running 24 tests
+test tools::runs::tests::build_escalation_readback_truncates_events_beyond_cap ... ok
+test tools::runs::tests::delivery_preflight_mcp_readback_tests ... ok
+test tools::runs::tests::p058_sec001_runs_get_non_operator_snapshot_fields_redacted ... ok
+test tools::runs::tests::p058_sec001_runs_get_operator_receives_snapshot_fields ... ok
+test tools::runs::tests::p083_mcp_rollback_rejects_invalid_target_before_command_journal ... ok
+test tools::runs::tests::p083_mcp_rollback_rejects_unknown_property_before_command_journal ... ok
+test tools::runs::tests::p083_mcp_set_enforcement_rejects_unknown_property_before_command_journal ... ok
+test tools::runs::tests::proposal_064_parsers_accept_frozen_contract_values ... ok
+test tools::runs::tests::proposal_087_runs_list_p95_stays_under_budget_from_projection ... ok
+test tools::runs::tests::resume_escalation_chain_schema_exposes_optional_operator_instruction ... ok
+test tools::runs::tests::run_start_paths_allow_packaged_resource_workflow_and_catalog ... ok
+test tools::runs::tests::run_start_paths_still_reject_non_resource_workflow_escape ... ok
+test tools::runs::tests::runs_get_agent_principal_receives_summary_only_readback ... ok
+test tools::runs::tests::runs_get_claim_start_ledger_does_not_set_has_active_escalation ... ok
+test tools::runs::tests::runs_get_escalation_readback_event_payload_json_roundtrip ... ok
+test tools::runs::tests::runs_get_returns_cancellation_settlement_log ... ok
+test tools::runs::tests::runs_get_returns_escalation_readback_key ... ok
+test tools::runs::tests::runs_get_returns_escalation_readback_with_ledger ... ok
+test tools::runs::tests::runs_get_returns_implementation_self_assessment_summary ... ok
+test tools::runs::tests::runs_list_includes_implementation_self_assessment_summary ... ok
+test tools::runs::tests::runs_list_records_production_read_latency_metric ... ok
+test tools::runs::tests::runs_list_returns_projection_summary_not_full_log ... ok
+test tools::runs::tests::runs_start_persists_delivery_configuration_json ... ok
+test tools::runs::tests::runs_start_rejects_workflow_yaml_symlink_escape_from_existing_workspace ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 365 filtered out; finished in 19.83s
+

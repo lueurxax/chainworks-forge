@@ -1,0 +1,21 @@
+
+running 3 tests
+
+thread 'orchestrator::tests::agent_context_dynamic_finalizer_failure_enqueues_and_materializes_zero_work' (122325543) panicked at crates/engine/src/orchestrator.rs:13983:14:
+dynamic finalizer failure must settle durably: P060: no accepted selection for this stage attempt
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'orchestrator::tests::agent_context_late_dynamic_finalizer_failure_rolls_back_the_entire_fanout' (122325544) panicked at crates/engine/src/orchestrator.rs:14313:14:
+late finalizer failure must settle the complete fan-out: P060: no accepted selection for this stage attempt
+test orchestrator::tests::agent_context_dynamic_finalizer_failure_enqueues_and_materializes_zero_work ... FAILED
+test orchestrator::tests::agent_context_late_dynamic_finalizer_failure_rolls_back_the_entire_fanout ... FAILED
+test orchestrator::tests::agent_context_p017_finalizer_failure_preserves_unresolved_conflict_and_zero_work ... ok
+
+failures:
+
+failures:
+    orchestrator::tests::agent_context_dynamic_finalizer_failure_enqueues_and_materializes_zero_work
+    orchestrator::tests::agent_context_late_dynamic_finalizer_failure_rolls_back_the_entire_fanout
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 644 filtered out; finished in 6.90s
+

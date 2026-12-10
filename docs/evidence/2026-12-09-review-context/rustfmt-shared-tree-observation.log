@@ -1,0 +1,105 @@
+Diff in /Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server/src/review_context.rs:120:
+ 
+ /// Global progress is reserved for an unscoped operator; scoped readers see only
+ /// their authorized run's placement and addressed recovery gaps.
+-pub async fn storage_readback(pool:&sqlx::SqlitePool, run:domain::ids::RunId, principal:&auth::Principal) -> anyhow::Result<serde_json::Value> {
+-    can_project_run_diagnostics(pool,run,principal).await?;
++pub async fn storage_readback(
++    pool: &sqlx::SqlitePool,
++    run: domain::ids::RunId,
++    principal: &auth::Principal,
++) -> anyhow::Result<serde_json::Value> {
++    can_project_run_diagnostics(pool, run, principal).await?;
+     if principal.class == auth::PrincipalClass::Operator && principal.run_scope.is_none() {
+-        let mut result=db::review_storage::recovery::readback(pool,run).await?;
+-        result["admission"]=engine::review_storage_activation::readback(pool).await?;
++        let mut result = db::review_storage::recovery::readback(pool, run).await?;
++        result["admission"] = engine::review_storage_activation::readback(pool).await?;
+         Ok(result)
+     } else {
+-        db::review_storage::recovery::readback_run(pool,run).await
++        db::review_storage::recovery::readback_run(pool, run).await
+     }
+ }
+ 
+Diff in /Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server/src/review_context.rs:134:
+ /// Stable storage errors share the MCP code, retry semantics and safe request ID.
+-pub fn storage_error(ctx:&async_graphql::Context<'_>, error:&anyhow::Error) -> async_graphql::Error {
++pub fn storage_error(
++    ctx: &async_graphql::Context<'_>,
++    error: &anyhow::Error,
++) -> async_graphql::Error {
+     use async_graphql::ErrorExtensions;
+-    let text=error.downcast_ref::<db::review_storage::StorageError>()
+-        .map(|error|error.code().to_owned()).unwrap_or_else(||error.to_string());
+-    let code=match text.as_str() {
+-        "storage_unavailable"|"accepted_data_missing"|"integrity_mismatch"|"not_found"|
+-        "search_snapshot_expired"|"review_storage_route_changed"|"review_storage_candidate_expired"=>text.as_str(),
+-        "invalid_search_request"=>"invalid_request",
+-        _=>"storage_unavailable",
++    let text = error
++        .downcast_ref::<db::review_storage::StorageError>()
++        .map(|error| error.code().to_owned())
++        .unwrap_or_else(|| error.to_string());
++    let code = match text.as_str() {
++        "storage_unavailable"
++        | "accepted_data_missing"
++        | "integrity_mismatch"
++        | "not_found"
++        | "search_snapshot_expired"
++        | "review_storage_route_changed"
++        | "review_storage_candidate_expired" => text.as_str(),
++        "invalid_search_request" => "invalid_request",
++        _ => "storage_unavailable",
+     };
+-    let request_id=ctx.data_opt::<crate::request_id::RequestId>().map(|value|value.0.clone())
+-        .unwrap_or_else(||uuid::Uuid::new_v4().to_string());
+-    async_graphql::Error::new(code).extend_with(|_,extensions| {
+-        extensions.set("code",code);
+-        extensions.set("retryable",code=="storage_unavailable");
+-        extensions.set("requestId",request_id);
++    let request_id = ctx
++        .data_opt::<crate::request_id::RequestId>()
++        .map(|value| value.0.clone())
++        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
++    async_graphql::Error::new(code).extend_with(|_, extensions| {
++        extensions.set("code", code);
++        extensions.set("retryable", code == "storage_unavailable");
++        extensions.set("requestId", request_id);
+     })
+ }
+ 
+Diff in /Users/user/Documents/Chainworks Forge/control-plane/crates/engine/tests/review_context.rs:376:
+     if postgres {
+         let url = std::env::var("CHAINWORKS_REVIEW_STORAGE_TEST_POSTGRES")
+             .context("review storage test requires isolated PostgreSQL")?;
+-        let backend = sqlx::postgres::PgPoolOptions::new().max_connections(8).connect(&url).await?;
++        let backend = sqlx::postgres::PgPoolOptions::new()
++            .max_connections(8)
++            .connect(&url)
++            .await?;
+         db::review_storage::initialize_backend(&backend).await?;
+         db::review_storage::install_backend(&pool, backend).await?;
+-        db::review_storage::set_route(&pool, run_id, 1, db::review_storage::POSTGRES_BACKEND).await?;
++        db::review_storage::set_route(&pool, run_id, 1, db::review_storage::POSTGRES_BACKEND)
++            .await?;
+     }
+ 
+     let orchestrator = Arc::new(Orchestrator::new(
+Diff in /Users/user/Documents/Chainworks Forge/control-plane/crates/engine/tests/review_context.rs:725:
+     std::thread::Builder::new()
+         .name("review-storage-native-settlement".into())
+         .stack_size(16 * 1024 * 1024)
+-        .spawn(|| tokio::runtime::Builder::new_current_thread().enable_all().build()?
+-            .block_on(full_flow_with_review_storage("versioned_api", true)))?
+-        .join().expect("native storage settlement fixture panicked")
++        .spawn(|| {
++            tokio::runtime::Builder::new_current_thread()
++                .enable_all()
++                .build()?
++                .block_on(full_flow_with_review_storage("versioned_api", true))
++        })?
++        .join()
++        .expect("native storage settlement fixture panicked")
+ }
+ 

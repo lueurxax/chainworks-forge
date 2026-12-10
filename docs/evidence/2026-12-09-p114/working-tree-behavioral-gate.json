@@ -1,0 +1,12 @@
+{
+  "gate": "proposal-114",
+  "exit_code": 0,
+  "scope": "Original shared checkout; current P114 integration after concurrent P115 compile fixes",
+  "counts": {
+    "passed": 92,
+    "failed": 0,
+    "ignored": 2
+  },
+  "ignored_scope": "Both subprocess helpers are invoked by passing parent tests",
+  "log_sha256": "5fd2a053da2e3b453c668e3f0fdc31cd41da253302e8924fdca06a73be4316ea"
+}

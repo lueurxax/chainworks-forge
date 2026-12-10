@@ -98,6 +98,7 @@ impl Fixture {
                 state.tasks.len(),
                 &self.plan,
                 &self.run,
+                None,
             )
             .await
             .unwrap();

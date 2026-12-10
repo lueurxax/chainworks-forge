@@ -1,0 +1,37 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on artifact directory
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+error: failed to build archive at `/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/libdb-17bd3961a1ea958c.rlib`: failed to map object file: memory map must have a non-zero length
+
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1671:15
+     |
+1671 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 13s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/mcp_server-1c61b3ac50c51628)
+
+running 1 test
+test server::tests::temporary_dispatch_future_measurements ... request=160
+request_inner=162488
+test_call=280
+dispatch=20184
+ideas=216
+runs=5904
+stages=952
+review_context=20096
+review_storage=14464
+workflow_submit=2448
+workflow_amend=4640
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 388 filtered out; finished in 0.74s
+

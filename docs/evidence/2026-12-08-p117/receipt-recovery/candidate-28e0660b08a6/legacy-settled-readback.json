@@ -1,0 +1,27 @@
+{
+  "run_id": "98a00452-bc20-402d-9617-6596bd9f47ef",
+  "baseline_sha256": "5971734f2f974aca1a2a97f3965cf7f1f05abb0fa55479729aa29970edc98956",
+  "previous_binary_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+  "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+  "probe_sha256": "40a52cb09e464697a14454b553e54f69bc3679658a1a5ea1f00016f233b6dde2",
+  "previous_receipt": {
+    "agent_execution_id": "c4450385-8c68-4415-a4f8-7c3d8acc9fb9",
+    "effect_id": "0dcc6e6c-e918-4c54-9a30-eb573f6b2905",
+    "generation": 4,
+    "output_name": "git_push_receipt",
+    "resource": "chainworks://runs/98a00452-bc20-402d-9617-6596bd9f47ef/workflow-outputs/4/git_push_receipt",
+    "sha256": "a2897c419c7c2830635c01fb33b789328eaa6a5e49021b18997c8663a1935427",
+    "stage_execution_id": "b0c195a2-4c29-4f23-bc09-3cfdde7604e2"
+  },
+  "current_receipt": {
+    "agent_execution_id": "c4450385-8c68-4415-a4f8-7c3d8acc9fb9",
+    "effect_id": "0dcc6e6c-e918-4c54-9a30-eb573f6b2905",
+    "generation": 4,
+    "output_name": "git_push_receipt",
+    "resource": "chainworks://runs/98a00452-bc20-402d-9617-6596bd9f47ef/workflow-outputs/4/git_push_receipt",
+    "sha256": "a2897c419c7c2830635c01fb33b789328eaa6a5e49021b18997c8663a1935427",
+    "stage_execution_id": "b0c195a2-4c29-4f23-bc09-3cfdde7604e2"
+  },
+  "rehash": "a2897c419c7c2830635c01fb33b789328eaa6a5e49021b18997c8663a1935427",
+  "commit": "1d20229d03adeedeec8081cad5db237dde008157"
+}

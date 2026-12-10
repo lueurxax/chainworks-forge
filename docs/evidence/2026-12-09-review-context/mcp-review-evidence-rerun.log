@@ -1,0 +1,78 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+error[E0277]: dynamic SQL strings should be audited for possible injections
+   --> crates/db/src/review_storage/recovery.rs:963:27
+    |
+963 |             sqlx::raw_sql(sqlx::AssertSqlSafe(&stmt)).execute(&mut *tx).await?;
+    |             ------------- ^^^^^^^^^^^^^^^^^^^^^^^^^^ dynamic SQL string
+    |             |
+    |             required by a bound introduced by this call
+    |
+    = help: the trait `SqlSafeStr` is not implemented for `AssertSqlSafe<&std::string::String>`
+    = note: prefer literal SQL strings with bind parameters or `QueryBuilder` to add dynamic data to a query.
+            
+            To bypass this error, manually audit for potential injection vulnerabilities and wrap with `AssertSqlSafe()`.
+            For details, see the docs for `SqlSafeStr`.
+            
+    = note: this trait is only implemented for `&'static str`, not all `&str` like the compiler error may suggest
+    = help: the following other types implement trait `SqlSafeStr`:
+              AssertSqlSafe<&str>
+              AssertSqlSafe<Arc<std::string::String>>
+              AssertSqlSafe<Arc<str>>
+              AssertSqlSafe<Box<str>>
+              AssertSqlSafe<Cow<'_, str>>
+              AssertSqlSafe<std::string::String>
+note: required by a bound in `raw_sql`
+   --> /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.9.0/src/raw_sql.rs:119:26
+    |
+119 | pub fn raw_sql(sql: impl SqlSafeStr) -> RawSql {
+    |                          ^^^^^^^^^^ required by this bound in `raw_sql`
+
+error[E0277]: dynamic SQL strings should be audited for possible injections
+   --> crates/db/src/review_storage/recovery.rs:967:50
+    |
+967 |             let equal: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(&query)).fetch_one(&mut *tx).await?;
+    |                               ------------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^ dynamic SQL string
+    |                               |
+    |                               required by a bound introduced by this call
+    |
+    = help: the trait `SqlSafeStr` is not implemented for `AssertSqlSafe<&std::string::String>`
+    = note: prefer literal SQL strings with bind parameters or `QueryBuilder` to add dynamic data to a query.
+            
+            To bypass this error, manually audit for potential injection vulnerabilities and wrap with `AssertSqlSafe()`.
+            For details, see the docs for `SqlSafeStr`.
+            
+    = note: this trait is only implemented for `&'static str`, not all `&str` like the compiler error may suggest
+    = help: the following other types implement trait `SqlSafeStr`:
+              AssertSqlSafe<&str>
+              AssertSqlSafe<Arc<std::string::String>>
+              AssertSqlSafe<Arc<str>>
+              AssertSqlSafe<Box<str>>
+              AssertSqlSafe<Cow<'_, str>>
+              AssertSqlSafe<std::string::String>
+note: required by a bound in `sqlx::query_scalar`
+   --> /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-core-0.9.0/src/query_scalar.rs:323:15
+    |
+322 | pub fn query_scalar<'q, DB, O>(
+    |        ------------ required by a bound in this function
+323 |     sql: impl SqlSafeStr,
+    |               ^^^^^^^^^^ required by this bound in `query_scalar`
+
+error[E0369]: binary operation `==` cannot be applied to type `PgSslMode`
+  --> crates/db/src/review_storage/backend.rs:62:39
+   |
+62 |             && options.get_ssl_mode() == sqlx::postgres::PgSslMode::VerifyFull,
+   |                ---------------------- ^^ ------------------------------------- PgSslMode
+   |                |
+   |                PgSslMode
+   |
+note: `PgSslMode` does not implement `PartialEq`
+  --> /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-postgres-0.9.0/src/options/ssl_mode.rs:8:1
+   |
+ 8 | pub enum PgSslMode {
+   | ^^^^^^^^^^^^^^^^^^ `PgSslMode` is defined in another crate
+
+Some errors have detailed explanations: E0277, E0369.
+For more information about an error, try `rustc --explain E0277`.
+error: could not compile `db` (lib) due to 3 previous errors

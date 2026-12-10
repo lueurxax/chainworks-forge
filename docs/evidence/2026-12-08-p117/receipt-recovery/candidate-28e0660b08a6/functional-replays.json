@@ -1,0 +1,102 @@
+{
+  "stock-p106-r5-workspace-at-start": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "35535341c6cb9c338556dec5c4eab79292210bc5b03a8ca09fbe08e728b9cd0c"
+  },
+  "stock-p106-r5-workspace-retry": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "26b824b8cab7fb8f4e06e4c58eaa7f7dabd2f0c265ea852cc1bb5d51e66c5eb7"
+  },
+  "stock-p070-r14": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "51a9f97d6a10eaf257fb24c2fb516933f403cafe04bd3a3293b84de228ab9abb"
+  },
+  "crash-p070-r14-files": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "bcf7c3c8eabc8bc9e8f14f8ce4d5760be7e9bb647169037d94779d67fb767f76"
+  },
+  "crash-p070-r14-api": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "8f69ef775f2f7f46ae44d4eb5e32a764c6529cbc2ff6b2fbb61b9b0053eb8847"
+  },
+  "p070-r4-fast": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "74e128be1fcb5c49e362681de762555af5d99be912b5f48925eb6105dc26c230"
+  },
+  "crash-p106-r5-files": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "984c0e6db99307ca583b9cc9871eead5c6350e2166d3f25832ed3e1885768a1b"
+  },
+  "lost-approval-p070-r14-files": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "d341f55b5d6a1b1131ef528c8d017dffe859b2556a29c4254031ad8e759fe3b1"
+  },
+  "reject": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "675ab88d42b620ff077dfd2f525bab9aecc4fbdfbd141c1a194ac3cbddcc41ac"
+  },
+  "db3": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "47f23ad4925f97e21eb80b962cb60df1b97ea4b38e958cd008244d9ee8d8b590"
+  },
+  "race": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "ca329f195692c498fa7618807e86315806632c34f491cb6295bdf49100cf6e4d"
+  },
+  "lost-approval-p106-r5-files": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "c567b4c72ad9271de26c7fceb2ad6c5c150a0714e32c26ba7f326ea98b6647e1"
+  },
+  "crash-p106-r5-api": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "13e800e50b50784cad390ae94e09efd411577a9223ff00e1c8d088d2aedf1365"
+  },
+  "stale": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "f4d6b7b9a270de0b1ce5fb5de3fd47f36cd7b43fb499c735e0f4094692378b50"
+  },
+  "clean": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "71e8af42350e8de82912e3b3e8c53fdb84bde7006a80f88ab366a93ea4ca6515"
+  },
+  "legacy-receiver-probe": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "929297e263718ed42cc731af4edad937e2e828073c581eb90eb9ba739371b4ff"
+  },
+  "legacy-settled-readback": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "38d42ff1641fad6d66c03fad677997b88d549ddc0c0278888e7895f83423d341"
+  },
+  "p070-r4-repair-retry": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "7992480ad6003531da9800b84b9609a37bd257d6760d6d4b382ccd3b2b030787"
+  },
+  "e1-bounded-filesystem": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "80d816e288bc8f57d988b476e9747203722bf87b02a6d616e84529cb600f5652"
+  },
+  "release-suffix": {
+    "exit": 0,
+    "errors": null,
+    "sha256": "9838a57c1a5d0abf8b6daa42d98b3832d4d52a98d9dee575dd304f35a8ae5f63"
+  }
+}

@@ -1,0 +1,530 @@
+{
+  "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+  "paired_load": {
+    "api": {
+      "commands_ms": {
+        "approve": {
+          "p95": 14.674,
+          "p99": 15.537,
+          "n": 60,
+          "verified": 60,
+          "errors": 0,
+          "timeouts": 0,
+          "busy": 0
+        },
+        "retry": {
+          "p95": 20.944,
+          "p99": 44.153,
+          "n": 60,
+          "verified": 60,
+          "errors": 0,
+          "timeouts": 0,
+          "busy": 0
+        }
+      },
+      "peak_wal_bytes": 9611992,
+      "peak_growth_over_first_window_sample_bytes": 5471360,
+      "publications_checked": 240
+    },
+    "files": {
+      "commands_ms": {
+        "approve": {
+          "p95": 17.175,
+          "p99": 18.412,
+          "n": 60,
+          "verified": 60,
+          "errors": 0,
+          "timeouts": 0,
+          "busy": 0
+        },
+        "retry": {
+          "p95": 15.891,
+          "p99": 20.86,
+          "n": 60,
+          "verified": 60,
+          "errors": 0,
+          "timeouts": 0,
+          "busy": 0
+        }
+      },
+      "peak_wal_bytes": 10736752,
+      "peak_growth_over_first_window_sample_bytes": 6596120,
+      "publications_checked": 240
+    }
+  },
+  "relative_db1": false,
+  "stock_routes": {
+    "p070-r14": {
+      "run_id": "03178117-3182-4626-9a84-e1cf564582f8",
+      "source_run": "5130f641-768f-45e9-8562-015367637657",
+      "frozen_transport": "versioned_api",
+      "route": [
+        [
+          "state_1_idea_received",
+          "pending"
+        ],
+        [
+          "state_1_idea_received",
+          "running"
+        ],
+        [
+          "state_2_proposal_drafted",
+          "running"
+        ],
+        [
+          "state_3_initial_proposal_approval",
+          "running"
+        ],
+        [
+          "state_3_initial_proposal_approval",
+          "waiting_approval"
+        ],
+        [
+          "state_4_proposal_reviewed",
+          "waiting_approval"
+        ],
+        [
+          "state_4_proposal_reviewed",
+          "running"
+        ],
+        [
+          "state_5_proposal_refined",
+          "running"
+        ],
+        [
+          "state_5_proposal_refined",
+          "blocked"
+        ],
+        [
+          "state_5_proposal_refined",
+          "running"
+        ],
+        [
+          "state_4_proposal_reviewed",
+          "running"
+        ],
+        [
+          "state_5a_proposal_decomposition_reviewed",
+          "running"
+        ],
+        [
+          "state_6_implementation_approval",
+          "running"
+        ],
+        [
+          "state_6_implementation_approval",
+          "waiting_approval"
+        ],
+        [
+          "state_7_implementation_started",
+          "waiting_approval"
+        ],
+        [
+          "state_7_implementation_started",
+          "running"
+        ]
+      ],
+      "stop": "observation deadline",
+      "completed": false,
+      "approval_replayed_once": true,
+      "exact_archived_idea": true,
+      "operator_retries": 1,
+      "files_in_run_root": 0,
+      "acp_executions": 18,
+      "file_destinations_seen": false,
+      "observed_state": "state_7_implementation_started",
+      "observed_status": "running",
+      "xcode_admission_at_startups": [
+        "authority_busy",
+        "authority_busy"
+      ],
+      "queue_after_observation": {
+        "completed": 67,
+        "failed": 4
+      },
+      "failures": [
+        {
+          "kind": "advance_run",
+          "last_error": "frozen_snapshot_contract_incompatible: V1 retry payload field 'backend_profile_id' differs from frozen authority"
+        },
+        {
+          "kind": "invoke_agent",
+          "last_error": "refusing to complete running InvokeAgent work item p058-invoke:0fa974f6-aab1-49c6-a7d0-14276e677999:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+        },
+        {
+          "kind": "invoke_agent",
+          "last_error": "xcode_mcp_broker_disabled: brokered Xcode MCP is disabled by CHAINWORKS_XCODE_BROKER_DISABLED=1"
+        },
+        {
+          "kind": "invoke_agent",
+          "last_error": "xcode_mcp_broker_disabled: brokered Xcode MCP is disabled by CHAINWORKS_XCODE_BROKER_DISABLED=1"
+        },
+        {
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "proposal_current must satisfy implementation-freeze readiness before implementation approval: unknown_field: rollout_contract_v1.status_vocabulary is not allowed, missing_fixture_path: readback_fixture does not exist under workspace root: \"docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json\", missing_fixture_path: negative_fixtures.incomplete_readback does not exist under workspace root: \"docs/evidence/rollout-contract/negative/missing-operator-decision-fields.json\", missing_fixture_path: negative_fixtures.invalid_contract does not exist under workspace root: \"docs/evidence/rollout-contract/negative/missing-hold-and-rollback.json\""
+        }
+      ],
+      "matching_repair_bytes": 3
+    },
+    "p070-r4": {
+      "run_id": "e4fe19bb-900d-4e00-af7d-2648113b735f",
+      "source_run": "5130f641-768f-45e9-8562-015367637657",
+      "frozen_transport": "versioned_api",
+      "route": [
+        [
+          "state_1_idea_received",
+          "pending"
+        ],
+        [
+          "state_1_idea_received",
+          "running"
+        ],
+        [
+          "state_2_proposal_drafted",
+          "running"
+        ],
+        [
+          "state_3_initial_proposal_approval",
+          "running"
+        ],
+        [
+          "state_3_initial_proposal_approval",
+          "waiting_approval"
+        ],
+        [
+          "state_4_proposal_reviewed",
+          "waiting_approval"
+        ],
+        [
+          "state_4_proposal_reviewed",
+          "running"
+        ],
+        [
+          "state_5_proposal_refined",
+          "running"
+        ],
+        [
+          "state_5_proposal_refined",
+          "blocked"
+        ],
+        [
+          "state_5_proposal_refined",
+          "running"
+        ],
+        [
+          "state_4_proposal_reviewed",
+          "running"
+        ],
+        [
+          "state_5a_proposal_decomposition_reviewed",
+          "running"
+        ],
+        [
+          "state_6_implementation_approval",
+          "running"
+        ],
+        [
+          "state_6_implementation_approval",
+          "waiting_approval"
+        ],
+        [
+          "state_7_implementation_started",
+          "waiting_approval"
+        ],
+        [
+          "state_7_implementation_started",
+          "running"
+        ]
+      ],
+      "stop": "observation deadline",
+      "completed": false,
+      "approval_replayed_once": true,
+      "exact_archived_idea": true,
+      "operator_retries": 1,
+      "files_in_run_root": 0,
+      "acp_executions": 18,
+      "file_destinations_seen": false,
+      "observed_state": "state_7_implementation_started",
+      "observed_status": "running",
+      "xcode_admission_at_startups": [
+        "authority_busy",
+        "authority_busy"
+      ],
+      "queue_after_observation": {
+        "completed": 67,
+        "failed": 4
+      },
+      "failures": [
+        {
+          "kind": "advance_run",
+          "last_error": "frozen_snapshot_contract_incompatible: V1 retry payload field 'backend_profile_id' differs from frozen authority"
+        },
+        {
+          "kind": "invoke_agent",
+          "last_error": "refusing to complete running InvokeAgent work item p058-invoke:5a2bd80d-46cb-4cb6-a195-4c6df8de6b99:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+        },
+        {
+          "kind": "invoke_agent",
+          "last_error": "xcode_mcp_broker_disabled: brokered Xcode MCP is disabled by CHAINWORKS_XCODE_BROKER_DISABLED=1"
+        },
+        {
+          "kind": "invoke_agent",
+          "last_error": "xcode_mcp_broker_disabled: brokered Xcode MCP is disabled by CHAINWORKS_XCODE_BROKER_DISABLED=1"
+        },
+        {
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "proposal_current must satisfy implementation-freeze readiness before implementation approval: missing_fixture_path: readback_fixture does not exist under workspace root: \"docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json\", missing_fixture_path: negative_fixtures.incomplete_readback does not exist under workspace root: \"docs/evidence/rollout-contract/negative/missing-operator-decision-fields.json\", missing_fixture_path: negative_fixtures.invalid_contract does not exist under workspace root: \"docs/evidence/rollout-contract/negative/missing-hold-and-rollback.json\""
+        }
+      ],
+      "matching_repair_bytes": 3
+    },
+    "p106-r5": {
+      "run_id": "386b588a-9a3b-46d2-b11c-8c3c59abc687",
+      "source_run": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "frozen_transport": "versioned_api",
+      "route": [
+        [
+          "state_1_idea_received",
+          "pending"
+        ],
+        [
+          "state_1_idea_received",
+          "running"
+        ],
+        [
+          "state_2_proposal_drafted",
+          "running"
+        ],
+        [
+          "state_3_initial_proposal_approval",
+          "running"
+        ],
+        [
+          "state_3_initial_proposal_approval",
+          "waiting_approval"
+        ],
+        [
+          "state_4_proposal_reviewed",
+          "waiting_approval"
+        ],
+        [
+          "state_4_proposal_reviewed",
+          "running"
+        ],
+        [
+          "state_5_proposal_refined",
+          "running"
+        ],
+        [
+          "state_5_proposal_refined",
+          "blocked"
+        ],
+        [
+          "state_5_proposal_refined",
+          "running"
+        ],
+        [
+          "state_4_proposal_reviewed",
+          "running"
+        ],
+        [
+          "state_5a_proposal_decomposition_reviewed",
+          "running"
+        ],
+        [
+          "state_5_proposal_refined",
+          "running"
+        ]
+      ],
+      "stop": "source decomposition returned to refinement; no subsequent historical repair in this pass",
+      "completed": false,
+      "approval_replayed_once": true,
+      "exact_archived_idea": true,
+      "operator_retries": 1,
+      "files_in_run_root": 0,
+      "acp_executions": 17,
+      "file_destinations_seen": false,
+      "observed_state": "state_5_proposal_refined",
+      "observed_status": "running",
+      "xcode_admission_at_startups": [
+        "authority_busy",
+        "authority_busy"
+      ],
+      "queue_after_observation": {
+        "completed": 59,
+        "failed": 1,
+        "pending": 1,
+        "running": 1
+      },
+      "failures": [
+        {
+          "kind": "invoke_agent",
+          "last_error": "refusing to complete running InvokeAgent work item p058-invoke:29a69ade-185e-4f01-bfd5-3bb490510000:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+        },
+        {
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "proposal_current must satisfy implementation-freeze readiness before implementation approval: missing_fixture_path: readback_fixture does not exist under workspace root: \"docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json\", missing_fixture_path: negative_fixtures.missing_hold_and_rollback does not exist under workspace root: \"docs/evidence/rollout-contract/negative/missing-hold-and-rollback.json\""
+        }
+      ],
+      "matching_repair_bytes": 3
+    },
+    "p106-r4": {
+      "run_id": "9c496fd4-c9f5-4429-bc0b-c6b1edcb87a2",
+      "source_run": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "frozen_transport": "versioned_api",
+      "route": [
+        [
+          "state_1_idea_received",
+          "pending"
+        ],
+        [
+          "state_1_idea_received",
+          "running"
+        ],
+        [
+          "state_2_proposal_drafted",
+          "running"
+        ],
+        [
+          "state_3_initial_proposal_approval",
+          "running"
+        ],
+        [
+          "state_3_initial_proposal_approval",
+          "waiting_approval"
+        ],
+        [
+          "state_4_proposal_reviewed",
+          "waiting_approval"
+        ],
+        [
+          "state_4_proposal_reviewed",
+          "running"
+        ],
+        [
+          "state_5_proposal_refined",
+          "running"
+        ],
+        [
+          "state_5_proposal_refined",
+          "blocked"
+        ],
+        [
+          "state_5_proposal_refined",
+          "running"
+        ],
+        [
+          "state_5_proposal_refined",
+          "blocked"
+        ]
+      ],
+      "stop": "stock workflow blocked",
+      "completed": false,
+      "approval_replayed_once": true,
+      "exact_archived_idea": true,
+      "operator_retries": 1,
+      "files_in_run_root": 0,
+      "acp_executions": 10,
+      "file_destinations_seen": false,
+      "observed_state": "state_5_proposal_refined",
+      "observed_status": "blocked",
+      "xcode_admission_at_startups": [
+        "authority_busy",
+        "authority_busy"
+      ],
+      "queue_after_observation": {
+        "completed": 35,
+        "failed": 2
+      },
+      "failures": [
+        {
+          "kind": "invoke_agent",
+          "last_error": "refusing to complete running InvokeAgent work item p058-invoke:c0ac599e-90ab-4c3c-94b0-306824d2a003:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+        },
+        {
+          "kind": "invoke_agent",
+          "last_error": "refusing to complete running InvokeAgent work item p058-invoke:1a2b95f5-58f7-4472-b344-fb53a0dcd5d1:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+        },
+        {
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "proposal_current must satisfy implementation-freeze readiness before implementation approval: unknown_field: rollback_disposition.confirmation_signal is not allowed, unknown_field: rollback_disposition.escalation is not allowed, unknown_field: rollback_disposition.owner is not allowed, unknown_field: rollback_disposition.readback_location is not allowed, missing_fixture_path: readback_fixture does not exist under workspace root: \"docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json\", missing_fixture_path: negative_fixtures.missing_hold_and_rollback does not exist under workspace root: \"docs/evidence/rollout-contract/negative/missing-hold-and-rollback.json\""
+        },
+        {
+          "failure_class": "output_contract_mismatch",
+          "failure_summary": "proposal_current must satisfy implementation-freeze readiness before implementation approval: unknown_field: rollback_disposition.confirmation_signal is not allowed, unknown_field: rollback_disposition.escalation is not allowed, unknown_field: rollback_disposition.owner is not allowed, unknown_field: rollback_disposition.readback_location is not allowed"
+        }
+      ],
+      "matching_repair_bytes": 0
+    }
+  },
+  "crash_recovery": {
+    "p070-r14": {
+      "one_provider_invocation": true,
+      "all_three_bytes_match": true,
+      "one_author_generation": true,
+      "unchanged_after_redelivery": true
+    },
+    "p106-r5": {
+      "one_provider_invocation": true,
+      "all_three_bytes_match": true,
+      "one_author_generation": true,
+      "unchanged_after_redelivery": true
+    }
+  },
+  "release": {
+    "git_fault_checks_passed": 11,
+    "connect_completed_suffix": true,
+    "external_delivery_confirmed": false,
+    "receiver_controls": [
+      {
+        "method": "POST",
+        "path": "/control/before"
+      },
+      {
+        "method": "POST",
+        "path": "/control/after"
+      }
+    ],
+    "receiver_forge_requests": [],
+    "local_connect_status": "success",
+    "probe_error": null
+  },
+  "strict_e1": {
+    "full_tree_observed": false,
+    "calibration_parent_completed": true,
+    "calibration_child_completed": true
+  },
+  "stock_load": {
+    "error": null,
+    "runs": 10,
+    "bursts": {
+      "approve": {
+        "accepted": 10,
+        "total": 10,
+        "p95": 98.137,
+        "p99": 98.137
+      },
+      "retry": {
+        "accepted": 10,
+        "total": 10,
+        "p95": 323.796,
+        "p99": 323.796
+      }
+    },
+    "wal": {
+      "starting_bytes": 152472,
+      "peak_bytes": 4276592,
+      "growth_bytes": 4124120,
+      "final_bytes": 4276592
+    },
+    "frozen_api_runs": 10,
+    "durable_grants": 10,
+    "retries_with_verified_bytes": 8,
+    "failed_retry_cases": [
+      "p106-r4",
+      "p106-r4"
+    ]
+  },
+  "stock_routes_finished": 0,
+  "stock_approvals_recovered": 4
+}

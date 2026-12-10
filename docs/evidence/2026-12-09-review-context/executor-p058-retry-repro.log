@@ -1,0 +1,18 @@
+
+running 1 test
+
+thread 'executor::tests::targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger' (122328548) panicked at crates/engine/src/executor.rs:24846:10:
+called `Result::unwrap()` on an `Err` value: parse run idea_id
+
+Caused by:
+    invalid character: found `i` at 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test executor::tests::targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger ... FAILED
+
+failures:
+
+failures:
+    executor::tests::targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 646 filtered out; finished in 1.07s
+

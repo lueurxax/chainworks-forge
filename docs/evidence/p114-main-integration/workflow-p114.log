@@ -1,0 +1,83 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling libc v0.2.189
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.229
+   Compiling version_check v0.9.5
+   Compiling cfg-if v1.0.4
+   Compiling typenum v1.20.1
+   Compiling itoa v1.0.18
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling memchr v2.8.3
+   Compiling hashbrown v0.17.1
+   Compiling equivalent v1.0.2
+   Compiling unsafe-libyaml v0.2.11
+   Compiling getrandom v0.4.3
+   Compiling serde_json v1.0.151
+   Compiling autocfg v1.5.1
+   Compiling ryu v1.0.23
+   Compiling generic-array v0.14.9
+   Compiling once_cell v1.21.4
+   Compiling indexmap v2.14.2
+   Compiling parking_lot_core v0.9.12
+   Compiling thiserror v2.0.20
+   Compiling num-traits v0.2.19
+   Compiling core-foundation-sys v0.8.7
+   Compiling iana-time-zone v0.1.65
+   Compiling smallvec v1.16.0
+   Compiling scopeguard v1.2.0
+   Compiling pin-project-lite v0.2.17
+   Compiling anyhow v1.0.104
+   Compiling rustix v1.1.4
+   Compiling ryu-js v1.0.3
+   Compiling lock_api v0.4.14
+   Compiling tracing-core v0.1.36
+   Compiling bitflags v2.13.1
+   Compiling bytes v1.12.1
+   Compiling fastrand v2.5.0
+   Compiling syn v3.0.5
+   Compiling syn v2.0.119
+   Compiling cpufeatures v0.2.17
+   Compiling errno v0.3.14
+   Compiling mio v1.2.3
+   Compiling socket2 v0.6.5
+   Compiling crypto-common v0.1.6
+   Compiling block-buffer v0.10.4
+   Compiling signal-hook-registry v1.4.8
+   Compiling digest v0.10.7
+   Compiling parking_lot v0.12.5
+   Compiling sha2 v0.10.9
+   Compiling tempfile v3.27.0
+   Compiling uuid v1.26.0
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.20
+   Compiling tokio-macros v2.7.2
+   Compiling tokio v1.53.1
+   Compiling tracing-attributes v0.1.31
+   Compiling frozen-fixtures v0.1.0 (/Users/user/.codex/worktrees/p114-main-publish/chainworks-forge/control-plane/test-support/frozen-fixtures)
+   Compiling tracing v0.1.44
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling chrono v0.4.45
+   Compiling domain v0.1.0 (/Users/user/.codex/worktrees/p114-main-publish/chainworks-forge/control-plane/crates/domain)
+   Compiling workflow v0.1.0 (/Users/user/.codex/worktrees/p114-main-publish/chainworks-forge/control-plane/crates/workflow)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.99s
+     Running tests/p114_refinement_binding.rs (/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-9rz0fq92/cargo-target/debug/deps/p114_refinement_binding-c3f36f5fa8e54c52)
+
+running 12 tests
+test targeted_stock_refinement_loses_direct_write_access_without_changing_initial_draft ... ok
+test authored_variable_cannot_enable_targeted_repair ... ok
+test p114_native_file_control_and_budget_bind_to_canonical_new_run_snapshot ... ok
+test legacy_snapshot_has_no_marker_and_keeps_writable_refinement_binding ... ok
+test targeted_binding_resumes_from_unchanged_source_snapshots_and_hashes ... ok
+test p114_legacy_targeted_snapshot_keeps_original_bytes_on_resume ... ok
+test targeted_refinement_requires_explicit_versioned_api_transport ... ok
+test p114_backend_override_freezes_only_refinement_and_preserves_initial_writer ... ok
+test p114_native_file_control_requires_targeted_versioned_authority ... ok
+test p114_backend_override_requires_targeted_mode_and_existing_profile ... ok
+test unknown_and_malformed_repair_modes_are_rejected ... ok
+test p114_local_backend_rejects_settings_unavailable_to_text_transport ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+

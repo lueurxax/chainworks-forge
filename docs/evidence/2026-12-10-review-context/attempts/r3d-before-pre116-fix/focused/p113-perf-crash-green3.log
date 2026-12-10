@@ -1,0 +1,31 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on artifact directory
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+warning: method `open_ordered_session` is never used
+   --> crates/acp/src/manager.rs:689:14
+    |
+169 | impl AcpRuntimeManager {
+    | ---------------------- method in this implementation
+...
+689 |     async fn open_ordered_session(
+    |              ^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `acp` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4m 38s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/engine-5ca6ee8c8323a166)
+
+running 5 tests
+test executor::review_context_measurements::tests::review_context_transport_launch_failure_does_not_count_a_turn_or_release ... ok
+test executor::review_context_measurements::tests::review_context_transport_opaque_adapter_without_send_evidence_remains_unknown ... ok
+test executor::review_context_measurements::tests::review_context_transport_retains_partial_usage_on_eof_after_prompt ... ok
+test executor::review_context_measurements::tests::crash::review_context_transport_usage_checkpoint_failure_holds_the_turn ... ok
+test executor::review_context_measurements::tests::crash::review_context_transport_sigkill_retains_usage_and_separate_retry ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 683 filtered out; finished in 10.73s
+

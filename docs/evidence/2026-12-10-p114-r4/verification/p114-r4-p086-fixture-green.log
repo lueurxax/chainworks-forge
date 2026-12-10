@@ -1,0 +1,53 @@
+   Compiling sqlx-core v0.9.0
+   Compiling tower v0.5.3
+   Compiling tokio-tungstenite v0.29.0
+   Compiling acp v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/acp)
+   Compiling axum v0.8.9
+   Compiling sqlx-sqlite v0.9.0
+   Compiling sqlx-postgres v0.9.0
+   Compiling async-graphql-axum v7.2.1
+   Compiling sqlx v0.9.0
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+   Compiling graphql-server v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1709:21
+     |
+1709 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+   Compiling daemon v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/daemon)
+warning: function `exclusive_access` is never used
+   --> crates/daemon/src/review_storage.rs:911:8
+    |
+911 |     fn exclusive_access(actual: Ref) -> Result<(), ReviewStorageError> {
+    |        ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (lib) generated 2 warnings
+warning: `daemon` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 47.41s
+     Running tests/proposal_086_mcp_continuation_live_reuse.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/proposal_086_mcp_continuation_live_reuse-5e4b9e6b7fbcf130)
+
+running 8 tests
+test p049_resurrection_missing_snapshot_never_launches_provider ... ok
+test p086_mcp_continue_work_interrupted_preserves_received_usage ... ok
+test p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_prompt ... ok
+test p086_mcp_continue_work_resurrects_provider_session_and_records_v2_receipt ... ok
+test p086_mcp_continue_work_reuses_live_acp_session_and_materializes_terminal_artifacts ... ok
+test p086_resurrection_fail_closes_when_attach_receipt_persistence_fails ... ok
+test p086_resurrection_records_claude_session_store_recovery_in_raw_receipt ... ok
+test p086_resurrection_rejects_uncorrelated_terminal_response ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.54s
+

@@ -1,0 +1,12 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-366693d9c8588386)
+
+running 5 tests
+test review_context_canonical_initial_task_declares_only_the_supported_idea_seed ... ok
+test review_context_default_workflow_keeps_admission_closed ... ok
+test review_context_legacy_frozen_plan_remains_readable ... ok
+test review_context_compiler_rejects_missing_input_and_unbound_split_transition ... ok
+test review_context_opt_in_freezes_system_ownership_and_split_input ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+

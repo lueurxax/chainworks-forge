@@ -1,0 +1,277 @@
+{
+  "case": "p106-r5",
+  "arm": "files",
+  "model": "qwen3.8:27b-dflash2-nvfp4",
+  "runtime_package_status": "hold_legacy_empty_source_identity",
+  "scope": "standalone_model_probe",
+  "source_review_pass_id": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852",
+  "mandatory_input_count": 7,
+  "mandatory_input_hashes": {
+    "idea_brief": "70e719ae146bf886c6488485ae54f2f1a5b75295c88c666c45e9fe402fd3d1a2",
+    "proposal_current": "10fe1ddb9b7bcf2b3e95f37abbc06d149321815e909cfdca844fb49605801099",
+    "proposal_fact_digest": "0c8a31196b73e4f5ae4e094506bc16cc7f83a52b8da3f02e4625c82e7b135738",
+    "proposal_review_summary": "4d753811ca0852070f1e44f20fdef1e7853181aa199ddfb4e076f85e8dc64993",
+    "review_corpus_bundle_v2": "b80985fb046e20f90b84929f60f1ac2c1be2cd492ea2de038d886ee650dc4641",
+    "run_state": "0e0ba4e3bbd3005ccf5e512cf52bccb02e6e71620db4bafc711e223ef0372b80",
+    "score_lift_backlog": "16d04652f7d19436614bf0390309e09210ac8943c4cfa689267e7a456458c48f"
+  },
+  "initial_input_bytes": 80264,
+  "total_seconds": 351.8579335829709,
+  "valid_submission": true,
+  "validation_error": null,
+  "calls": [
+    {
+      "turn": 1,
+      "seconds": 48.03379508294165,
+      "input_tokens": 20361,
+      "output_tokens": 167,
+      "prefill_ms": 45064.70225,
+      "generation_ms": 2915.131875,
+      "load_ms": 8.418917,
+      "done_reason": "stop",
+      "action": "read_evidence",
+      "validation_error": "Choose 1–12 exact registered evidence links"
+    },
+    {
+      "turn": 2,
+      "seconds": 2.0759566670749336,
+      "input_tokens": 20562,
+      "output_tokens": 143,
+      "prefill_ms": 184.040167,
+      "generation_ms": 1865.41375,
+      "load_ms": 7.335625,
+      "done_reason": "stop",
+      "action": "read_evidence"
+    },
+    {
+      "turn": 3,
+      "seconds": 170.16956000006758,
+      "input_tokens": 31513,
+      "output_tokens": 6095,
+      "prefill_ms": 27171.603209,
+      "generation_ms": 142971.273042,
+      "load_ms": 2.007458,
+      "done_reason": "stop",
+      "action": "submit",
+      "validation_error": "Cannot apply replace to /goals/-: - is not a valid array index"
+    },
+    {
+      "turn": 4,
+      "seconds": 131.5611463750247,
+      "input_tokens": 37647,
+      "output_tokens": 6095,
+      "prefill_ms": 246.298874,
+      "generation_ms": 131269.723,
+      "load_ms": 6.871833,
+      "done_reason": "stop",
+      "action": "submit"
+    }
+  ],
+  "exact_read_calls": 1,
+  "exact_fragment_reads": 12,
+  "exact_reads": [
+    {
+      "refs": [
+        "selected/observability-rollout.json#/issues/0",
+        "selected/observability-rollout.json#/blocking_issues/0",
+        "selected/observability-rollout.json#/issues/1",
+        "selected/observability-rollout.json#/blocking_issues/1",
+        "selected/api-contract.json#/issues/0",
+        "selected/api-contract.json#/blocking_issues/0",
+        "selected/api-contract.json#/issues/1",
+        "selected/api-contract.json#/blocking_issues/1",
+        "selected/observability-rollout.json#/issues/2",
+        "selected/reliability.json#/issues/0",
+        "selected/reliability.json#/issues/1",
+        "selected/api-contract.json#/issues/2"
+      ],
+      "seconds": 0.009064834099262953,
+      "fragments": [
+        {
+          "ref": "selected/observability-rollout.json#/issues/0",
+          "source_sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/0"
+          },
+          "fragment_sha256": "5250f7fb9f6b568e1bf61c1533f93ce39df76d6524213766221069d6e32d20b3",
+          "fragment_base64": "eyJpZCI6Ik9CUy1QMTA2LVI1LUItMDAxIiwic2V2ZXJpdHkiOiJibG9ja2luZyIsImNhdGVnb3J5IjoiY2FuZGlkYXRlX2JpbmRpbmciLCJmaW5kaW5nIjoiVGhlIGltcGxlbWVudGF0aW9uIGdhdGVzIGFuZCByZXZpZXdzIGJpbmQgdG8gY2FuZGlkYXRlX2NvbW1pdCwgYnV0IHRoZSBtZXJnZSBwaGFzZSBkb2VzIG5vdCByZXF1aXJlIHRoZSBtZXJnZWQgY29tbWl0IHRvIGVxdWFsIHRoYXQgZXhhY3QgcmV2aWV3ZWQgY2FuZGlkYXRlIG9yIHByZXNjcmliZSByZW5ld2VkIGV2aWRlbmNlIHdoZW4gdGhlIG1lcmdlIGNyZWF0ZXMgYSBkaWZmZXJlbnQgY29tbWl0LiIsImV2aWRlbmNlIjoicmV2aWV3X2lkZW50aXR5X2NvbnRyYWN0IHJlcXVpcmVzIGFuIGV4YWN0NDAtaGV4IGNhbmRpZGF0ZV9jb21taXQgYW5kIHJvbGxvdXQgY29tcGxldGlvbiBmb2xsb3dzIGFuIGF0b21pYyBtZXJnZSwgd2hpbGUgdGhlIG9ubHkgcG9zdC1tZXJnZSBzYWZlZ3VhcmQgaXMgYSBob2xkIGlmIGV2aWRlbmNlIG5vIGxvbmdlciBtYXRjaGVzIG1lcmdlZCBjb2RlLiBObyBhY2NlcHRhbmNlIHJ1bGUgZGVmaW5lcyBob3cgdGhhdCBtYXRjaCBpcyBlc3RhYmxpc2hlZCBiZWZvcmUgY29tcGxldGlvbi4iLCJyZXF1aXJlZF9jaGFuZ2UiOiJBZGQgYSBwcmUtbWVyZ2UvY29tcGxldGlvbiBpbnZhcmlhbnQgdGhhdCB0aGUgbWVyZ2VkIHJldmlzaW9uIGlzIHRoZSBleGFjdCByZXZpZXdlZCBjYW5kaWRhdGVfY29tbWl0LCBzdWNoIGFzIGEgZmFzdC1mb3J3YXJkLW9ubHkgbWVyZ2UuIElmIGFueSBtZXJnZSwgcmViYXNlLCBjb25mbGljdCByZXNvbHV0aW9uLCBvciBnZW5lcmF0ZWQgbG9ja2ZpbGUgY2hhbmdlIHByb2R1Y2VzIGEgZGlmZmVyZW50IGNvbW1pdCwgcmVxdWlyZSBwMTA2X2ZvY3VzLCBmYXN0LCBhbmQgY2FuZGlkYXRlLWJvdW5kIGltcGxlbWVudGF0aW9uIHJldmlld3MgdG8gYmUgcmVnZW5lcmF0ZWQgZm9yIHRoYXQgY29tbWl0IGJlZm9yZSBQMTA2IGNvbXBsZXRpb24gb3IgUDA3MCBoYW5kb2ZmLiJ9",
+          "fragment_text": "{\"id\":\"OBS-P106-R5-B-001\",\"severity\":\"blocking\",\"category\":\"candidate_binding\",\"finding\":\"The implementation gates and reviews bind to candidate_commit, but the merge phase does not require the merged commit to equal that exact reviewed candidate or prescribe renewed evidence when the merge creates a different commit.\",\"evidence\":\"review_identity_contract requires an exact40-hex candidate_commit and rollout completion follows an atomic merge, while the only post-merge safeguard is a hold if evidence no longer matches merged code. No acceptance rule defines how that match is established before completion.\",\"required_change\":\"Add a pre-merge/completion invariant that the merged revision is the exact reviewed candidate_commit, such as a fast-forward-only merge. If any merge, rebase, conflict resolution, or generated lockfile change produces a different commit, require p106_focus, fast, and candidate-bound implementation reviews to be regenerated for that commit before P106 completion or P070 handoff.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/blocking_issues/0",
+          "source_sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/blocking_issues/0"
+          },
+          "fragment_sha256": "37580ee50bc5df3f8451871e2a898fdfd6bab18ad5c2059cc9d69e0d8f34d096",
+          "fragment_base64": "eyJpZCI6Ik9CUy1QMTA2LVI1LUItMDAxIiwic3VtbWFyeSI6IkJpbmQgY29tcGxldGlvbiB0byB0aGUgZXhhY3QgbWVyZ2VkIGNhbmRpZGF0ZSBvciByZWdlbmVyYXRlIGFsbCBjYW5kaWRhdGUtYm91bmQgZXZpZGVuY2UgYWZ0ZXIgYW55IGNvbW1pdCBjaGFuZ2UuIn0=",
+          "fragment_text": "{\"id\":\"OBS-P106-R5-B-001\",\"summary\":\"Bind completion to the exact merged candidate or regenerate all candidate-bound evidence after any commit change.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/1",
+          "source_sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/1"
+          },
+          "fragment_sha256": "dbc5767792c2c451c4d2e61dde88b0294faca53f7ebaa025e6ab1dce9aeeb130",
+          "fragment_base64": "eyJpZCI6Ik9CUy1QMTA2LVI1LUItMDAyIiwic2V2ZXJpdHkiOiJibG9ja2luZyIsImNhdGVnb3J5Ijoicm9sbG91dF9yZWFkYmFja19pZGVudGl0eSIsImZpbmRpbmciOiJUaGUgcHJlLWVucXVldWUgY29udHJhY3QgcmVxdWlyZXMgYSBub25lbXB0eSBhY3Rpb25faWQgYW5kIG1hdGNoaW5nIGRlY2lzaW9ucyBvbiBmb3VyIGxhbmVzIGJ1dCBkb2VzIG5vdCBleHBsaWNpdGx5IHByb3ZlIHRoYXQgYWxsIGZvdXIgcmVjb3JkcyBkZXNjcmliZSB0aGUgc2FtZSBjdXJyZW50IFAxMDYgcHJlZmxpZ2h0IGFjdGlvbiBvciBiaW5kIHRoYXQgYWN0aW9uIHRvIHRoaXMgcnVuLCBwcm9wb3NhbCByZXZpc2lvbiwgYW5kIGV4YWN0IGltcGxlbWVudGF0aW9uIGJhc2UuIiwiZXZpZGVuY2UiOiJBQy0xMSBhbmQgcHJlX2VucXVldWVfbm9fd2FpdmVyX3J1bGUgc3BlY2lmeSBwYXNzL2VuZm9yY2Uvbm9uZS9lbmFibGVkL3ZhbGlkIGFuZCBhY3Rpb24tSUQgdmlzaWJpbGl0eSwgYnV0IG5vIGZyZWV6ZS1ldmlkZW5jZSBpZGVudGl0eSBydWxlIHJlcXVpcmVzIGFjdGlvbi1JRCBlcXVhbGl0eSBhY3Jvc3MgbGFuZXMsIGN1cnJlbnQtcmV2aXNpb24vYmFzZSBhc3NvY2lhdGlvbiwgb3IgZnJlc2huZXNzLiBBIHN0YWxlIG9yIGNyb3NzLWFjdGlvbiByZWFkYmFjayBjb3VsZCB0aGVyZWZvcmUgc2F0aXNmeSB0aGUgcHJvc2UgYXMgd3JpdHRlbi4iLCJyZXF1aXJlZF9jaGFuZ2UiOiJSZXF1aXJlIGZyZWV6ZSBldmlkZW5jZSB0byByZWNvcmQgb25lIGlkZW50aWNhbCBhY3Rpb25faWQgYWNyb3NzIGFsbCBmb3VyIGxhbmVzIGFuZCBiaW5kIGl0LCB0aHJvdWdoIHRoZSBleGlzdGluZyBlbmdpbmUtb3duZWQgZW52ZWxvcGUgb3IgZXhpc3Rpbmcgcm9sbG91dCBhY3Rpb24gcmVjb3JkLCB0byBydW5faWQzZWJiN2JmZC0yMDBmLTRiNWEtYmIwOS1iZGE2YmY5NmM3NzAsIHByb3Bvc2FsIHJldmlzaW9uIHAxMDYtcjUtcmVmaW5lZC0wZTlkYjU3ZSwgdGhlIGV4YWN0IFAxMDYgYmFzZSBjb21taXQsIGFuZCBhIHByZS1lbnF1ZXVlIGV4ZWN1dGlvbiBhZnRlciB0aGlzIHJldmlzaW9uJ3MgYWNjZXB0ZWQgcmV2aWV3LiBSZWplY3QgbWlzc2luZywgdW5lcXVhbCwgc3RhbGUsIHN1cGVyc2VkZWQsIG9yIGNyb3NzLXJ1biBiaW5kaW5ncyB3aXRob3V0IGNoYW5naW5nIG9wZXJhdG9yX3JlYWRiYWNrX3YxLiJ9",
+          "fragment_text": "{\"id\":\"OBS-P106-R5-B-002\",\"severity\":\"blocking\",\"category\":\"rollout_readback_identity\",\"finding\":\"The pre-enqueue contract requires a nonempty action_id and matching decisions on four lanes but does not explicitly prove that all four records describe the same current P106 preflight action or bind that action to this run, proposal revision, and exact implementation base.\",\"evidence\":\"AC-11 and pre_enqueue_no_waiver_rule specify pass/enforce/none/enabled/valid and action-ID visibility, but no freeze-evidence identity rule requires action-ID equality across lanes, current-revision/base association, or freshness. A stale or cross-action readback could therefore satisfy the prose as written.\",\"required_change\":\"Require freeze evidence to record one identical action_id across all four lanes and bind it, through the existing engine-owned envelope or existing rollout action record, to run_id3ebb7bfd-200f-4b5a-bb09-bda6bf96c770, proposal revision p106-r5-refined-0e9db57e, the exact P106 base commit, and a pre-enqueue execution after this revision's accepted review. Reject missing, unequal, stale, superseded, or cross-run bindings without changing operator_readback_v1.\"}"
+        },
+        {
+          "ref": "selected/observability-rollout.json#/blocking_issues/1",
+          "source_sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/blocking_issues/1"
+          },
+          "fragment_sha256": "ec208d023424206e97afb9ec58e2116cbfd9a3cacb9ed51fa1483f2b9392a392",
+          "fragment_base64": "eyJpZCI6Ik9CUy1QMTA2LVI1LUItMDAyIiwic3VtbWFyeSI6IkJpbmQgb25lIGVxdWFsLCBjdXJyZW50IHByZS1lbnF1ZXVlIGFjdGlvbiBJRCBhY3Jvc3MgYWxsIGZvdXIgbGFuZXMgdG8gdGhpcyBydW4sIHByb3Bvc2FsIHJldmlzaW9uLCBhbmQgZXhhY3QgYmFzZS4ifQ==",
+          "fragment_text": "{\"id\":\"OBS-P106-R5-B-002\",\"summary\":\"Bind one equal, current pre-enqueue action ID across all four lanes to this run, proposal revision, and exact base.\"}"
+        },
+        {
+          "ref": "selected/api-contract.json#/issues/0",
+          "source_sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/0"
+          },
+          "fragment_sha256": "eb6b7eb75997d60692d82808a409f4dca6a05ddff7f01186efc7404a4c62469f",
+          "fragment_base64": "IlAxMDYtQVBJLVI1LUItMDAxOiBjb21tYW5kX2V2aWRlbmNlX2NvbnRyYWN0IGRlZmluZXMgaW5kaXZpZHVhbCByZXN1bHQgZmllbGRzIGJ1dCBub3QgYSBuYW1lZCwgdmVyc2lvbmVkIHRvcC1sZXZlbCBjb21iaW5lZC1zdW1tYXJ5IHNjaGVtYS4gVGhlIHByb3Bvc2FsIG1ha2VzIGNvbW1hbmRfc3VtbWFyeV9kaWdlc3QgbWFuZGF0b3J5IHdpdGhvdXQgc3BlY2lmeWluZyB0aGUgY29udGFpbmluZyBKU09OIG9iamVjdCdzIHNjaGVtYV92ZXJzaW9uLCBmaWVsZCBsYXlvdXQsIGFnZ3JlZ2F0ZSBkZWNpc2lvbiwgcmVzdWx0IGFycmF5IG93bmVyc2hpcCwgbnVsbGFiaWxpdHksIHNpemUgYm91bmRzLCB2YWxpZGF0aW9uIG9yZGVyLCBvciBjYW5vbmljYWwgYXJ0aWZhY3QgaWRlbnRpdHkuIEluZGVwZW5kZW50IHByb2R1Y2VycyBhbmQgaW1wbGVtZW50YXRpb24gcmV2aWV3ZXJzIHRoZXJlZm9yZSBjYW5ub3QgZGV0ZXJtaW5pc3RpY2FsbHkgY3JlYXRlIG9yIHZhbGlkYXRlIHRoZSBhcnRpZmFjdCB3aG9zZSBleGFjdCBieXRlcyBhcmUgcmV2aWV3LWJvdW5kLiI=",
+          "fragment_text": "\"P106-API-R5-B-001: command_evidence_contract defines individual result fields but not a named, versioned top-level combined-summary schema. The proposal makes command_summary_digest mandatory without specifying the containing JSON object's schema_version, field layout, aggregate decision, result array ownership, nullability, size bounds, validation order, or canonical artifact identity. Independent producers and implementation reviewers therefore cannot deterministically create or validate the artifact whose exact bytes are review-bound.\""
+        },
+        {
+          "ref": "selected/api-contract.json#/blocking_issues/0",
+          "source_sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/blocking_issues/0"
+          },
+          "fragment_sha256": "d02402bc7dba35a5c2cffdedb483e4413237ee20956712317ddff2bbfd344200",
+          "fragment_base64": "IlAxMDYtQVBJLVI1LUItMDAxOiBEZWZpbmUgb3IgZXhwbGljaXRseSByZXVzZSBhIG5hbWVkIHZlcnNpb25lZCB0b3AtbGV2ZWwgY29tbWFuZC1zdW1tYXJ5IGFydGlmYWN0IGNvbnRyYWN0LiBTcGVjaWZ5IGl0cyBzY2hlbWFfdmVyc2lvbiwgY29tcGxldGUgSlNPTiBzaGFwZSBhbmQgdHlwZXMsIGV4YWN0bHktdHdvLXJlc3VsdHMgY2FyZGluYWxpdHksIG9yZGVyaW5nLCBjYW5kaWRhdGUgYmluZGluZywgYWdncmVnYXRlL3Bhc3MgY29tcHV0YXRpb24sIG51bGxhYmlsaXR5IGFuZCBib3VuZHMsIGFydGlmYWN0IG93bmVyL3BhdGgsIHZhbGlkYXRpb24gYmVoYXZpb3IsIGFuZCBleGFjdC1ieXRlIGRpZ2VzdCB0YXJnZXQuIg==",
+          "fragment_text": "\"P106-API-R5-B-001: Define or explicitly reuse a named versioned top-level command-summary artifact contract. Specify its schema_version, complete JSON shape and types, exactly-two-results cardinality, ordering, candidate binding, aggregate/pass computation, nullability and bounds, artifact owner/path, validation behavior, and exact-byte digest target.\""
+        },
+        {
+          "ref": "selected/api-contract.json#/issues/1",
+          "source_sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/1"
+          },
+          "fragment_sha256": "6a31f7516b264e0cd15b4e33d9ecbc1170d5215ba18e8b0e1412bd4f2de3dd73",
+          "fragment_base64": "IlAxMDYtQVBJLVI1LUItMDAyOiByZXZpZXdfaWRlbnRpdHlfY29udHJhY3Qgc3RhdGVzIHRoYXQgcHJvcG9zYWxfcmV2aWV3X3YxIG93bnMgZmluZGluZ3MgYW5kIHJlY29tbWVuZGF0aW9ucywgYnV0IHRoZSBhY3RpdmUgcHJvcG9zYWxfcmV2aWV3X3YxIGNvbnRyYWN0IG93bnMgc3VtbWFyeSwgaXNzdWVzLCBibG9ja2luZ19pc3N1ZXMsIG5vbl9ibG9ja2luZ19pc3N1ZXMsIHN1Z2dlc3Rpb25zLCBhbmQgYXNzdW1wdGlvbnMuIEl0IGFsc28gbGlzdHMgcHJvcG9zYWxfZGlnZXN0IGFuZCBvdGhlciByZXF1aXJlZCBiaW5kaW5ncyB3aXRob3V0IG1hcHBpbmcgZXZlcnkgZmllbGQgdG8gYW4gZXhhY3QgZXhpc3RpbmcgcGF5bG9hZCBvciBlbmdpbmUtZW52ZWxvcGUgY2FycmllciBhbmQgam9pbiBydWxlLiBUaGlzIHJpc2tzIGFuIGluY29tcGF0aWJsZSByZWludGVycHJldGF0aW9uIG9mIGEgdjEgcGF5bG9hZCBhbmQgbWFrZXMgYWdncmVnYXRpb24gY29uZm9ybWFuY2UgYW1iaWd1b3VzLiI=",
+          "fragment_text": "\"P106-API-R5-B-002: review_identity_contract states that proposal_review_v1 owns findings and recommendations, but the active proposal_review_v1 contract owns summary, issues, blocking_issues, non_blocking_issues, suggestions, and assumptions. It also lists proposal_digest and other required bindings without mapping every field to an exact existing payload or engine-envelope carrier and join rule. This risks an incompatible reinterpretation of a v1 payload and makes aggregation conformance ambiguous.\""
+        },
+        {
+          "ref": "selected/api-contract.json#/blocking_issues/1",
+          "source_sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/blocking_issues/1"
+          },
+          "fragment_sha256": "c3e482a946972861a27e15478f665ec8464d0b0b86a3ab59c685c0b4882f0c2f",
+          "fragment_base64": "IlAxMDYtQVBJLVI1LUItMDAyOiBBbGlnbiByZXZpZXdfaWRlbnRpdHlfY29udHJhY3Qgd2l0aCB0aGUgY2Fub25pY2FsIHByb3Bvc2FsX3Jldmlld192MSBmaWVsZHMgd2l0aG91dCBzaWxlbnRseSBjaGFuZ2luZyB2MS4gUHJvdmlkZSBhIGZpZWxkLWJ5LWZpZWxkIGNhcnJpZXIgYW5kIHZhbGlkYXRpb24gbWFwIGFjcm9zcyBwcm9wb3NhbF9yZXZpZXdfdjEsIHJldmlld19jb3JwdXNfYnVuZGxlX3YyLCBwcm9wb3NhbF9yZXZpZXdfc3VtbWFyeV92MiwgdGhlIHByb3Bvc2FsIGFydGlmYWN0IG1ldGFkYXRhLCBhbmQgcmV2aWV3IGFydGlmYWN0LWdlbmVyYXRpb24gbWV0YWRhdGEsIGluY2x1ZGluZyB0aGUgc291cmNlIG9mIHByb3Bvc2FsX2RpZ2VzdCBhbmQgdGhlIGpvaW5zIHVzZWQgYnkgYWdncmVnYXRpb24uIg==",
+          "fragment_text": "\"P106-API-R5-B-002: Align review_identity_contract with the canonical proposal_review_v1 fields without silently changing v1. Provide a field-by-field carrier and validation map across proposal_review_v1, review_corpus_bundle_v2, proposal_review_summary_v2, the proposal artifact metadata, and review artifact-generation metadata, including the source of proposal_digest and the joins used by aggregation.\""
+        },
+        {
+          "ref": "selected/observability-rollout.json#/issues/2",
+          "source_sha256": "53ee355f04de80045326a0f9bbbf08ef22a0db0f7cc34a05dd61ddf9f1bdfc5b",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/2"
+          },
+          "fragment_sha256": "b8a5c4224c4e1b409b9cba9c51a84f76b01430baa9ea5b482a8b25c649c48337",
+          "fragment_base64": "eyJpZCI6Ik9CUy1QMTA2LVI1LU5CLTAwMSIsInNldmVyaXR5Ijoibm9uX2Jsb2NraW5nIiwiY2F0ZWdvcnkiOiJzdXBwb3J0YWJpbGl0eSIsImZpbmRpbmciOiJUaGUgcm9sbGJhY2sgdHJpZ2dlciBuYW1lcyBydW50aW1lIHJlZ3Jlc3Npb25zLCBidXQgdGhlIHByb3Bvc2FsIGRvZXMgbm90IGlkZW50aWZ5IGEgY29uY2lzZSBleGlzdGluZy1zaWduYWwgY2hlY2tsaXN0IGJ5IHdoaWNoIHN1cHBvcnQgb3IgdGhlIHJlbGVhc2Ugb3duZXIgY29uZmlybXMgY29ycmVsYXRpb24sIHJvdXRpbmcsIGF1dGhlbnRpY2F0aW9uLCBkZW5pYWwtYXVkaXQsIG9yIGpvdXJuYWwgcmVncmVzc2lvbnMgYWZ0ZXIgbWVyZ2UuIiwiZXZpZGVuY2UiOiJUaGUgcHJvcG9zYWwgZGVsaWJlcmF0ZWx5IGFkZHMgbm8gcnVudGltZSB0ZWxlbWV0cnkgb3Igb2JzZXJ2YXRpb24gcGhhc2UuIEl0cyBmb2N1c2VkIGdhdGVzIHByb3ZlIGNhbmRpZGF0ZSBiZWhhdmlvciwgd2hpbGUgcm9sbG91dCByZWFkYmFjayBwcmltYXJpbHkgY29tbXVuaWNhdGVzIHJvbGxvdXQgc3RhdGUgcmF0aGVyIHRoYW4gZGV0ZWN0aW5nIEhUVFAgYmVoYXZpb3IgcmVncmVzc2lvbnMuIiwicmVjb21tZW5kZWRfY2hhbmdlIjoiRG9jdW1lbnQgYSBtaW5pbWFsIHBvc3QtbWVyZ2Ugc3VwcG9ydCBjaGVja2xpc3QgdXNpbmcgZXhpc3RpbmcgdHJhY2VzLCByZXNwb25zZSBvciBlcnJvciByZXF1ZXN0IElEcywgZGVuaWFsLWF1ZGl0IGFuZCBjb21tYW5kLWpvdXJuYWwgY29ycmVsYXRpb24sIGFuZCBjdXJyZW50IGdhdGUvcmVhZGJhY2sgZXZpZGVuY2UuIE5hbWUgdGhlIG9ic2VydmF0aW9uIHdpbmRvdyBhbmQgb3duZXIsIHdoaWxlIGtlZXBpbmcgbmV3IHRlbGVtZXRyeSwgY2FuYXJpZXMsIGFuZCBkYXNoYm9hcmRzIG91dCBvZiBzY29wZS4ifQ==",
+          "fragment_text": "{\"id\":\"OBS-P106-R5-NB-001\",\"severity\":\"non_blocking\",\"category\":\"supportability\",\"finding\":\"The rollback trigger names runtime regressions, but the proposal does not identify a concise existing-signal checklist by which support or the release owner confirms correlation, routing, authentication, denial-audit, or journal regressions after merge.\",\"evidence\":\"The proposal deliberately adds no runtime telemetry or observation phase. Its focused gates prove candidate behavior, while rollout readback primarily communicates rollout state rather than detecting HTTP behavior regressions.\",\"recommended_change\":\"Document a minimal post-merge support checklist using existing traces, response or error request IDs, denial-audit and command-journal correlation, and current gate/readback evidence. Name the observation window and owner, while keeping new telemetry, canaries, and dashboards out of scope.\"}"
+        },
+        {
+          "ref": "selected/reliability.json#/issues/0",
+          "source_sha256": "ce4a2fe1db02e68a161d3607a0a82fa49688e9903add93f6a3ef6a3537779443",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/0"
+          },
+          "fragment_sha256": "988dff30fe1f10cd018f88b5efd4247535843dfe74987aac8a7a34b3e933ac8a",
+          "fragment_base64": "eyJpZCI6IlJFTC1QMTA2LVI1LU5CLTAwMSIsInNldmVyaXR5IjoiYWR2aXNvcnkiLCJjYXRlZ29yeSI6InJldHJ5X2lkZW1wb3RlbmN5IiwiZmluZGluZyI6IlRoZSBwcm9wb3NhbCByZXF1aXJlcyBhIHdob2xlLWdhdGUgcmVydW4gYWZ0ZXIgZXZlcnkgbm9ucGFzcyBhbmQgcmVxdWlyZXMgZXhhY3RseSBvbmUgcmVzdWx0IHBlciBsb2dpY2FsIGNvbW1hbmQsIGJ1dCBpdCBkb2VzIG5vdCBleHBsaWNpdGx5IHN0YXRlIHdoZXRoZXIgYSByZXJ1biBjcmVhdGVzIGEgbmV3IGltbXV0YWJsZSBjb21tYW5kLXN1bW1hcnkgZ2VuZXJhdGlvbiB0aGF0IHN1cGVyc2VkZXMgdGhlIHByaW9yIGF0dGVtcHQuIEFwcGVuZGluZyBhdHRlbXB0cyB3b3VsZCBwZXJtYW5lbnRseSB2aW9sYXRlIHVuaXF1ZW5lc3MsIHdoaWxlIG92ZXJ3cml0aW5nIHdvdWxkIGVyYXNlIHVzZWZ1bCBmYWlsZWQtYXR0ZW1wdCBldmlkZW5jZS4iLCJldmlkZW5jZSI6ImltcGxlbWVudGF0aW9uX3BsYW4uY29tbWFuZF9saWZlY3ljbGVfYmluZGluZyByZXF1aXJlcyB3aG9sZS1nYXRlIHJlcnVuczsgY29tbWFuZF9ldmlkZW5jZV9jb250cmFjdC5ib3VuZGVkX2NvbW1hbmRfcmVzdWx0IHJlcXVpcmVzIGV4YWN0bHkgdHdvIHJlY29yZHMgd2l0aCBubyBkdXBsaWNhdGUgSURzOyByZXZpZXdfaWRlbnRpdHlfY29udHJhY3QgYmluZHMgaW1wbGVtZW50YXRpb24gcmV2aWV3IHRvIG9uZSBjb21tYW5kX3N1bW1hcnlfZGlnZXN0IGJ1dCBkb2VzIG5vdCBkZWZpbmUgcmV0cnktYXR0ZW1wdCBzZWxlY3Rpb24gb3Igc3VwZXJzZXNzaW9uLiIsInJlcXVpcmVkX2NoYW5nZSI6IkJlZm9yZSBpbXBsZW1lbnRhdGlvbiwgc3RhdGUgdGhhdCBlYWNoIHdob2xlLWdhdGUgcmVydW4gY3JlYXRlcyBhIGZyZXNoIGltbXV0YWJsZSB0d28tcmVjb3JkIHN1bW1hcnksIHRoYXQgdGhlIGVuZ2luZS1zZWxlY3RlZCBhY3RpdmUgZ2VuZXJhdGlvbiBzdXBlcnNlZGVzIHJhdGhlciB0aGFuIGFwcGVuZHMgdG8gdGhlIHByaW9yIHN1bW1hcnksIGFuZCB0aGF0IHByaW9yIG5vbnBhc3NpbmcgYXR0ZW1wdHMgcmVtYWluIGJvdW5kZWQgaGlzdG9yaWNhbCBldmlkZW5jZSBvdXRzaWRlIGN1cnJlbnQgbWV0cmljIG1lbWJlcnNoaXAuIn0=",
+          "fragment_text": "{\"id\":\"REL-P106-R5-NB-001\",\"severity\":\"advisory\",\"category\":\"retry_idempotency\",\"finding\":\"The proposal requires a whole-gate rerun after every nonpass and requires exactly one result per logical command, but it does not explicitly state whether a rerun creates a new immutable command-summary generation that supersedes the prior attempt. Appending attempts would permanently violate uniqueness, while overwriting would erase useful failed-attempt evidence.\",\"evidence\":\"implementation_plan.command_lifecycle_binding requires whole-gate reruns; command_evidence_contract.bounded_command_result requires exactly two records with no duplicate IDs; review_identity_contract binds implementation review to one command_summary_digest but does not define retry-attempt selection or supersession.\",\"required_change\":\"Before implementation, state that each whole-gate rerun creates a fresh immutable two-record summary, that the engine-selected active generation supersedes rather than appends to the prior summary, and that prior nonpassing attempts remain bounded historical evidence outside current metric membership.\"}"
+        },
+        {
+          "ref": "selected/reliability.json#/issues/1",
+          "source_sha256": "ce4a2fe1db02e68a161d3607a0a82fa49688e9903add93f6a3ef6a3537779443",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/1"
+          },
+          "fragment_sha256": "0990d2b2d0db91b3a75f2ee8e1a5d5c2a8d4c3ef7420079dfc6fe05c6079666f",
+          "fragment_base64": "eyJpZCI6IlJFTC1QMTA2LVI1LU5CLTAwMiIsInNldmVyaXR5IjoiYWR2aXNvcnkiLCJjYXRlZ29yeSI6InJvbGxiYWNrX3N0dWNrX3N0YXRlIiwiZmluZGluZyI6IlJvbGxiYWNrIHJlbWFpbnMgc2FmZWx5IGhlbGQgd2hlbiByZXN0b3JhdGlvbiBmYWlscywgYnV0IHRoZSBvbmUtd29ya2luZy1ob3VyIGVzY2FsYXRpb24gcnVsZSBjb3ZlcnMgaW5hYmlsaXR5IHRvIG9idGFpbiByZXZlcnQgcmV2aWV3IHJhdGhlciB0aGFuIHJlcGVhdGVkIHRpbWVvdXQgb3IgZmFpbHVyZSBhZnRlciB0aGUgcmV2ZXJ0IHN0YXJ0cy4gVGhpcyBjYW4gbGVhdmUgcmVzdG9yYXRpb24gaW5kZWZpbml0ZWx5IG5vbnRlcm1pbmFsIHdpdGhvdXQgYSB0aW1lLWJvdW5kZWQgZXNjYWxhdGlvbiBjaGVja3BvaW50LiIsImV2aWRlbmNlIjoicm9sbG91dC5yb2xsYmFjay5lc2NhbGF0aW9uIHRyaWdnZXJzIHdoZW4gcmV2ZXJ0IHJldmlldyBjYW5ub3QgYmUgb2J0YWluZWQ7IHRoZSBwcm9jZWR1cmUgcmVxdWlyZXMgc3Vydml2aW5nIGdhdGVzIGJ1dCBkb2VzIG5vdCBhc3NpZ24gYW4gZWxhcHNlZC10aW1lIGVzY2FsYXRpb24gd2hlbiB0aG9zZSBnYXRlcyByZXBlYXRlZGx5IGZhaWwsIHRpbWUgb3V0LCBvciBjYW5ub3Qgc2V0dGxlLiIsInJlcXVpcmVkX2NoYW5nZSI6IlVzZSB0aGUgZXhpc3RpbmcgcmVsZWFzZSBjaGFubmVsIGFuZCByZWFkYmFjayB0byBhZGQgYSBib3VuZGVkIGVzY2FsYXRpb24gY2hlY2twb2ludCBmb3IgYSBzdGFydGVkIHJldmVydCB3aG9zZSBzdXJ2aXZpbmcgZ2F0ZXMgcmVtYWluIG5vbnBhc3Npbmcgb3IgdW5zZXR0bGVkLCB3aGlsZSBwcmVzZXJ2aW5nIHRoZSBQMTA2L1AwNzAgaG9sZHMgYW5kIHByb2hpYml0aW5nIGF1dG9tYXRpYyBvciBwYXJ0aWFsIHJldHJpZXMuIn0=",
+          "fragment_text": "{\"id\":\"REL-P106-R5-NB-002\",\"severity\":\"advisory\",\"category\":\"rollback_stuck_state\",\"finding\":\"Rollback remains safely held when restoration fails, but the one-working-hour escalation rule covers inability to obtain revert review rather than repeated timeout or failure after the revert starts. This can leave restoration indefinitely nonterminal without a time-bounded escalation checkpoint.\",\"evidence\":\"rollout.rollback.escalation triggers when revert review cannot be obtained; the procedure requires surviving gates but does not assign an elapsed-time escalation when those gates repeatedly fail, time out, or cannot settle.\",\"required_change\":\"Use the existing release channel and readback to add a bounded escalation checkpoint for a started revert whose surviving gates remain nonpassing or unsettled, while preserving the P106/P070 holds and prohibiting automatic or partial retries.\"}"
+        },
+        {
+          "ref": "selected/api-contract.json#/issues/2",
+          "source_sha256": "6f162f01972b0babc10b085522e2967fb8b9bc41736e75b2173ab0c70ea70c14",
+          "selector": {
+            "type": "json_pointer",
+            "pointer": "/issues/2"
+          },
+          "fragment_sha256": "861e021ab0c7f41ba0775b43e8118cb1bf2e703e963ac8c59c29e7984359bca7",
+          "fragment_base64": "IlAxMDYtQVBJLVI1LU5CLTAwMTogVGhlIGNsaWVudC1vYnNlcnZhYmxlIHByb21pc2UgdXNlcyBsaXRlcmFsIGJ5dGUtZm9yLWJ5dGUgY29tcGF0aWJpbGl0eSBldmVuIGZvciBnZW5lcmF0ZWQgVVVJRCBjYXNlcy4gVGhlIHBhcml0eSBjb250cmFjdCBzaG91bGQgZGlzdGluZ3Vpc2ggZXhhY3QgY29tcGFyaXNvbiBmb3IgY2FsbGVyLXN1cHBsaWVkIElEcyBmcm9tIHN0cnVjdHVyYWwgY29tcGFyaXNvbiBmb3IgbmV3bHkgZ2VuZXJhdGVkIElEcywgd2hpbGUgcmVxdWlyaW5nIHRoZSBzYW1lIGdlbmVyYXRlZCB2YWx1ZSBhY3Jvc3MgdGhlIHJlc3BvbnNlIGhlYWRlciwgdHlwZWQgZXh0ZW5zaW9uLCBHcmFwaFFML01DUCBlcnJvciBmaWVsZCwgYW5kIGFwcGxpY2FibGUgcHJvcGFnYXRpb24gc2l0ZXMuIg==",
+          "fragment_text": "\"P106-API-R5-NB-001: The client-observable promise uses literal byte-for-byte compatibility even for generated UUID cases. The parity contract should distinguish exact comparison for caller-supplied IDs from structural comparison for newly generated IDs, while requiring the same generated value across the response header, typed extension, GraphQL/MCP error field, and applicable propagation sites.\""
+        }
+      ]
+    }
+  ],
+  "initial_input_tokens": 20361,
+  "total_input_tokens": 110083,
+  "output_tokens": 12500,
+  "prefill_ms": 72666.64450000001,
+  "generation_ms": 279021.541667,
+  "coverage_by_id": {
+    "OBS-P106-R5-B-001": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "OBS-P106-R5-B-002": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-API-R5-B-001": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-API-R5-B-002": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "OBS-P106-R5-NB-001": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "REL-P106-R5-NB-001": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "REL-P106-R5-NB-002": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "P106-API-R5-NB-001": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    },
+    "APPLE-P106-R5-ADV-001": {
+      "answered": true,
+      "author_category": "backlog_items_addressed",
+      "independent_correction_verification": "not_measured"
+    }
+  }
+}

@@ -34,6 +34,8 @@
 //! executor, steward runtime, and GraphQL/MCP mutations are never
 //! constructed in that path.
 
+mod history_serve;
+
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -216,6 +218,31 @@ async fn stop_startup_probe_server(server: StartupProbeServer) -> tokio::net::Tc
 }
 
 fn main() -> Result<()> {
+    if std::env::args_os().skip(1).eq(["--review-context-build-identity"]) {
+        let build = db::repos::review_context_admission::NativeBuild::capture(cfg!(debug_assertions))?;
+        println!("{}", serde_json::to_string(&build)?);
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--review-storage-provider-connection-probe") {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        anyhow::ensure!(args.len() == 1, "review_storage_probe_arguments_invalid");
+        let output = tokio::runtime::Builder::new_multi_thread().enable_all().build()?
+            .block_on(daemon::review_storage::provider_connection_probe(std::path::Path::new(&args[0])));
+        println!("{output}");
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--review-storage-provider-keychain-probe") {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        anyhow::ensure!(args.len() == 2, "review_storage_probe_arguments_invalid");
+        let service = args[1].to_str().ok_or_else(|| anyhow::anyhow!("review_storage_probe_arguments_invalid"))?;
+        println!("{}", daemon::review_storage::provider_keychain_probe(std::path::Path::new(&args[0]), service));
+        return Ok(());
+    }
+    if std::env::args().any(|arg| arg == "--review-storage-credential-probe") {
+        let mode = DaemonMode::from_env_var(&std::env::var("MODE").unwrap_or_else(|_| "dev".into()));
+        println!("{}", serde_json::to_string(&daemon::review_storage::credential_probe(mode))?);
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--xcode-admin") {
         return tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -291,6 +318,19 @@ async fn run_xcode_admin() -> Result<()> {
                 .foreign_keys(true),
         )
         .await?;
+    // This stopped-daemon CLI intentionally opens the existing database without
+    // migrating it. EffectsGet/List use a read-only connection and never open
+    // journal authority or project trust files. Other operations can change
+    // external authority even when their SQLite queries are read-only.
+    use daemon::xcode_admin::XcodeAdminCommand;
+    if !matches!(&command, XcodeAdminCommand::EffectsGet { .. } | XcodeAdminCommand::EffectsList { .. }) {
+        let marker_installed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_source_quarantine')",
+        ).fetch_one(&pool).await?;
+        if marker_installed {
+            require_production_enabled(&pool).await?;
+        }
+    }
     if matches!(
         &command,
         daemon::xcode_admin::XcodeAdminCommand::BootstrapAuthority { .. }
@@ -328,6 +368,12 @@ async fn run_xcode_admin() -> Result<()> {
     Ok(())
 }
 
+async fn require_production_enabled(pool: &SqlitePool) -> Result<()> {
+    use db::repos::review_source_access::{store_quarantined, UNCONFINED_PROVIDER_SOURCE_CONFLICT};
+    anyhow::ensure!(!store_quarantined(pool).await?, UNCONFINED_PROVIDER_SOURCE_CONFLICT);
+    Ok(())
+}
+
 /// One-shot P080 rollout-control seeding subcommand.
 ///
 /// Runs migration preflight, then calls `seed_rollout_control_if_absent` (no-op if
@@ -345,6 +391,7 @@ async fn run_p080_rollout_control_seed() -> Result<()> {
 
     let pool = db::pool::create_pool(&paths.database_url).await?;
 
+    require_production_enabled(&pool).await?;
     let n = db::repos::p080::seed_rollout_control_if_absent(&pool).await?;
     if n == 0 {
         anyhow::bail!(
@@ -766,64 +813,6 @@ async fn run_daemon() -> Result<()> {
         "SQLite pool opened"
     );
 
-    reporter.set_startup_phase("http_probe_bind");
-    let mut startup_probe_server = if mode == DaemonMode::Mcp {
-        None
-    } else {
-        Some(start_startup_probe_server(&paths, reporter.clone(), build_sha).await?)
-    };
-
-    let db_writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, db_writer.clone()).await?;
-
-    reporter.set_startup_phase("continuation_recovery");
-    db::repos::run_continuations::recover_preparations(&pool)
-        .await
-        .context("P039 recovery failed before runtime admission")?;
-    let continuation_setting = std::env::var("CHAINWORKS_RUN_CARRY_FORWARD_ENABLED")
-        .map(Some)
-        .or_else(|error| match error {
-            std::env::VarError::NotPresent => Ok(None),
-            other => Err(other),
-        })?;
-    let continuation_service = Arc::new(engine::run_carry_forward::CarryForwardService::new(
-        pool.clone(),
-        continuation_config(
-            continuation_setting.as_deref(),
-            paths.app_support_dir.join("run-carry-forward"),
-        )?,
-    ));
-    let continuation_readback = engine::run_carry_forward::readback::ReadbackConfig {
-        enabled: continuation_service.enabled(),
-        reconcile_available: true,
-    };
-
-    // P080: seed rollout control matrix (first-run only, all-or-nothing).
-    // Fail-closed: if seeding fails (including partial-row-set detection) the
-    // daemon refuses to start so tool registration and the reconciliation loop
-    // cannot proceed with an unknown rollout state (HIGH-001 fix).
-    match db::repos::p080::seed_rollout_control_if_absent(&pool).await {
-        Ok(n) if n > 0 => info!(seeded = n, "P080 rollout control matrix seeded (first run)"),
-        Ok(_) => {}
-        Err(e) => {
-            error!(
-                err = %e,
-                "P080 rollout control seeding failed; refusing to start (fail-closed)"
-            );
-            return Err(e);
-        }
-    }
-    // HIGH-001: validate that the complete set of required rollout-control rows
-    // is present after seeding.  Refuses daemon startup if any class is missing
-    // (e.g. a deleted or corrupted live_disable row must not be silently skipped).
-    if let Err(e) = db::repos::p080::validate_rollout_control_completeness(&pool).await {
-        error!(
-            err = %e,
-            "P080 rollout control validation failed; refusing to start (fail-closed)"
-        );
-        return Err(e);
-    }
-
     // SEC-M-004: Verify the latest audit checkpoint window before constructing
     // request-serving components. If tamper_suspected, replace boundary_policy
     // with a read_only_safe_mode instance so state-changing calls are denied
@@ -873,6 +862,74 @@ async fn run_daemon() -> Result<()> {
             }
         }
     };
+
+    if db::repos::review_source_access::store_quarantined(&pool).await? {
+        return history_serve::serve(pool, &paths, principal_table, boundary_policy,
+            reporter, events, build_sha).await;
+    }
+
+    let _review_storage_initializer = daemon::review_storage::spawn_backend_initializer(pool.clone(), mode);
+
+    reporter.set_startup_phase("http_probe_bind");
+    let mut startup_probe_server = if mode == DaemonMode::Mcp {
+        None
+    } else {
+        Some(start_startup_probe_server(&paths, reporter.clone(), build_sha).await?)
+    };
+
+    let db_writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, db_writer.clone()).await?;
+
+    reporter.set_startup_phase("continuation_recovery");
+    db::repos::run_continuations::recover_preparations(&pool)
+        .await
+        .context("P039 recovery failed before runtime admission")?;
+    let continuation_setting = std::env::var("CHAINWORKS_RUN_CARRY_FORWARD_ENABLED")
+        .map(Some)
+        .or_else(|error| match error {
+            std::env::VarError::NotPresent => Ok(None),
+            other => Err(other),
+        })?;
+    let continuation_service = Arc::new(engine::run_carry_forward::CarryForwardService::new(
+        pool.clone(),
+        continuation_config(
+            continuation_setting.as_deref(),
+            paths.app_support_dir.join("run-carry-forward"),
+        )?,
+    ));
+    let continuation_readback = engine::run_carry_forward::readback::ReadbackConfig {
+        enabled: continuation_service.enabled(),
+        reconcile_available: true,
+    };
+
+    let (review_storage_projector_shutdown, review_storage_projector_rx) = tokio::sync::watch::channel(false);
+    let _review_storage_projector = tokio::spawn(db::review_storage::search::run_projector(pool.clone(), review_storage_projector_rx));
+
+    // P080: seed rollout control matrix (first-run only, all-or-nothing).
+    // Fail-closed: if seeding fails (including partial-row-set detection) the
+    // daemon refuses to start so tool registration and the reconciliation loop
+    // cannot proceed with an unknown rollout state (HIGH-001 fix).
+    match db::repos::p080::seed_rollout_control_if_absent(&pool).await {
+        Ok(n) if n > 0 => info!(seeded = n, "P080 rollout control matrix seeded (first run)"),
+        Ok(_) => {}
+        Err(e) => {
+            error!(
+                err = %e,
+                "P080 rollout control seeding failed; refusing to start (fail-closed)"
+            );
+            return Err(e);
+        }
+    }
+    // HIGH-001: validate that the complete set of required rollout-control rows
+    // is present after seeding.  Refuses daemon startup if any class is missing
+    // (e.g. a deleted or corrupted live_disable row must not be silently skipped).
+    if let Err(e) = db::repos::p080::validate_rollout_control_completeness(&pool).await {
+        error!(
+            err = %e,
+            "P080 rollout control validation failed; refusing to start (fail-closed)"
+        );
+        return Err(e);
+    }
 
     // ── Steward runtime + control-plane wiring ─────────────────────────
     let steward_config_path = std::env::var("STEWARD_CONFIG_PATH")
@@ -1087,32 +1144,8 @@ async fn run_daemon() -> Result<()> {
             .with_acp_runtime(Arc::clone(&acp))
             .with_continuation_service(continuation_service.clone());
             let mcp_live_source = mcp.live_principal_source();
-            let principals_reload_secs: u64 = std::env::var("CHAINWORKS_PRINCIPALS_RELOAD_SECS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(2);
-            let principals_path_for_reload = paths.principals_path.clone();
-            tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(principals_reload_secs))
-                        .await;
-                    match auth::PrincipalTable::load_or_bootstrap(&principals_path_for_reload) {
-                        Ok(new_table) => {
-                            mcp_live_source.update(new_table);
-                            tracing::debug!(
-                                "MCP stdio principal table reloaded for live revocation"
-                            );
-                        }
-                        Err(e) => {
-                            mcp_live_source.mark_unavailable();
-                            tracing::warn!(
-                                "MCP stdio principal reload failed; auth source marked unavailable \
-                                 (requests will fail-closed): {e:#}"
-                            );
-                        }
-                    }
-                }
-            });
+            let _principal_reload = history_serve::reload_principals(
+                paths.principals_path.clone(), mcp_live_source, None);
             mcp.run_stdio().await?;
         }
         _ => {
@@ -1147,36 +1180,8 @@ async fn run_daemon() -> Result<()> {
             // P046: periodically reload principals.json so subscription auth rechecks
             // observe revocation promptly, without requiring a daemon restart.
             // Default interval is 2 seconds; override with CHAINWORKS_PRINCIPALS_RELOAD_SECS.
-            let principals_reload_secs: u64 = std::env::var("CHAINWORKS_PRINCIPALS_RELOAD_SECS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(2);
-            let principals_path_for_reload = paths.principals_path.clone();
-            tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(principals_reload_secs))
-                        .await;
-                    match auth::PrincipalTable::load_or_bootstrap(&principals_path_for_reload) {
-                        Ok(new_table) => {
-                            mcp_live_source.update(new_table.clone());
-                            p046_live_handle.update(new_table).await;
-                            tracing::debug!("principal table reloaded for live revocation");
-                        }
-                        Err(e) => {
-                            // Mark the auth source unavailable so running subscriptions
-                            // terminate fail-closed (authorization_recheck_failed) rather
-                            // than continuing under stale grants after a revocation write
-                            // that we could not observe.
-                            mcp_live_source.mark_unavailable();
-                            p046_live_handle.mark_unavailable().await;
-                            tracing::warn!(
-                                "principal reload failed; auth source marked unavailable \
-                                 (MCP requests and subscriptions will fail-closed): {e:#}"
-                            );
-                        }
-                    }
-                }
-            });
+            let _principal_reload = history_serve::reload_principals(
+                paths.principals_path.clone(), mcp_live_source, Some(p046_live_handle));
 
             // §7.3 port fallback: bind during startup and serve probe-only
             // `/health` + `/ready` while recovery runs. Now stop the probe
@@ -1325,6 +1330,7 @@ async fn run_daemon() -> Result<()> {
             let (drain_tx, drain_rx) = tokio::sync::oneshot::channel::<()>();
             let shutdown_signal = async move {
                 wait_for_shutdown_signal().await;
+                let _ = review_storage_projector_shutdown.send(true);
                 info!("shutdown signal received; transitioning to Shutdown");
                 shutdown_reporter.set_state(DaemonLifecycleState::Shutdown);
                 // Signal any in-progress temp-artifact inventory scans to stop cooperatively.

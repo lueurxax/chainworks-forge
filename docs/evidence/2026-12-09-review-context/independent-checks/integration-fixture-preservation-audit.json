@@ -1,0 +1,129 @@
+{
+  "provenance": "Generated after restoration. No raw pre-error source/diff file was saved. Earlier read-only git diff --unified=0 tool output showed only owned due insertions in four of these six functions; implementation_loop_budget_exhaustion and proposal_090 had no pre-error hunks. Current comparison below is independently reproducible and is not presented as an earlier raw snapshot.",
+  "pre_error_observed_owned_hunks": [
+    "@@ -14288,0 +14989 @@ sys.exit(0)",
+    "@@ -14545,0 +15247 @@ sys.exit(0)",
+    "@@ -15649,0 +16354 @@ sys.exit(0)",
+    "@@ -17793,0 +18500 @@ sys.exit(0)"
+  ],
+  "functions": [
+    {
+      "function": "test_invoke_agent_persists_budget_snapshot_and_next_policy_uses_it",
+      "HEAD_equals_index": true,
+      "head_sha256": "36fdebb2cfa36219460945bcb5a6d3a7f16eae73e5e260acbbb543653490c9fe",
+      "current_sha256": "923f3d1acf426c9bb0c450566af2413705c2af40b0aaf8e150407e995745c94d",
+      "current_delta_from_head": [
+        "--- HEAD\n",
+        "+++ current\n",
+        "@@ -164,6 +164,7 @@\n",
+        "         )",
+        "         .await",
+        "         .unwrap();",
+        "+    make_fixture_work_due(&pool, Some(run_id), WorkItemKind::InvokeAgent).await;",
+        "     let _ = executor.process_next_item().await;",
+        " ",
+        "     let lineage ="
+      ]
+    },
+    {
+      "function": "test_invoke_agent_persists_runtime_cost_and_next_policy_invalidates_on_cost_budget",
+      "HEAD_equals_index": true,
+      "head_sha256": "b5ddfcd86817d7714228e211d4ad2b2237a73ddc36ca27474bf902fc90bce687",
+      "current_sha256": "9306aa5ac02f4ab74733e2ff53dbbd43275cc5421ca17be931dd20434394e108",
+      "current_delta_from_head": [
+        "--- HEAD\n",
+        "+++ current\n",
+        "@@ -155,6 +155,8 @@\n",
+        "             serde_json::json!({",
+        "                 \"run_id\": run_id.to_string(),",
+        "                 \"stage_id\": \"budget_cost_stage\",",
+        "+                \"task_name\": \"budget_cost_stage\",",
+        "+                \"task_outputs\": [],",
+        "                 \"stage_execution_id\": stage_exec_id.to_string(),",
+        "                 \"agent_id\": \"budget-agent\",",
+        "                 \"provider\": \"claude\",",
+        "@@ -165,6 +167,9 @@\n",
+        "         )",
+        "         .await",
+        "         .unwrap();",
+        "+    freeze_empty_output_fixture_tasks(&pool, run_id, &[(\"budget_cost_stage\", \"budget-agent\")])",
+        "+        .await;",
+        "+    make_fixture_work_due(&pool, Some(run_id), WorkItemKind::InvokeAgent).await;",
+        "     assert!(executor.process_next_item().await.unwrap());",
+        " ",
+        "     let lineage ="
+      ]
+    },
+    {
+      "function": "implementation_loop_budget_exhaustion_still_allows_complete_exit",
+      "HEAD_equals_index": true,
+      "head_sha256": "dc246269cdefcce489c09e45198fca98a61dcbd8335ddbf377d7174bf10d78a5",
+      "current_sha256": "dc246269cdefcce489c09e45198fca98a61dcbd8335ddbf377d7174bf10d78a5",
+      "current_delta_from_head": []
+    },
+    {
+      "function": "test_invoke_agent_missing_live_handle_falls_back_to_fresh_generation",
+      "HEAD_equals_index": true,
+      "head_sha256": "aca6cc6ede4c29684c96dffe32502b3f027f554afa877941848d0427d6d582b5",
+      "current_sha256": "5ff78ba03ecc1f3609f66b6bf19db8053b0f82c196f6e12e5fb4700859a417f5",
+      "current_delta_from_head": [
+        "--- HEAD\n",
+        "+++ current\n",
+        "@@ -198,6 +198,8 @@\n",
+        "             serde_json::json!({",
+        "                 \"run_id\": run_id.to_string(),",
+        "                 \"stage_id\": \"reuse_stage\",",
+        "+                \"task_name\": \"reuse_stage\",",
+        "+                \"task_outputs\": [],",
+        "                 \"stage_execution_id\": stage_exec_id.to_string(),",
+        "                 \"agent_id\": \"reuse-agent\",",
+        "                 \"provider\": \"claude\",",
+        "@@ -210,6 +212,8 @@\n",
+        "         .await",
+        "         .unwrap();",
+        " ",
+        "+    freeze_empty_output_fixture_tasks(&pool, run_id, &[(\"reuse_stage\", \"reuse-agent\")]).await;",
+        "+    make_fixture_work_due(&pool, Some(run_id), WorkItemKind::InvokeAgent).await;",
+        "     assert!(executor.process_next_item().await.unwrap());",
+        " ",
+        "     let updated_lineage ="
+      ]
+    },
+    {
+      "function": "proposal_090_startup_repair_publishes_recovered_committed_active_pointer",
+      "HEAD_equals_index": true,
+      "head_sha256": "2d767bbdce9dfd5c8a7bdbc2b44cb6f0103777189352ed18c564b31970c4333b",
+      "current_sha256": "2d767bbdce9dfd5c8a7bdbc2b44cb6f0103777189352ed18c564b31970c4333b",
+      "current_delta_from_head": []
+    },
+    {
+      "function": "test_invoke_agent_rehydrates_from_checkpointed_generation_and_persists_checkpoint_artifact",
+      "HEAD_equals_index": true,
+      "head_sha256": "85ca98fc887d6119a77aa27e40241b1e6569585264662f0d80627e65d1d42c79",
+      "current_sha256": "679d73151c1e9bbf942b684a096ea83a08840934e59b31cb253f6cde50cada99",
+      "current_delta_from_head": [
+        "--- HEAD\n",
+        "+++ current\n",
+        "@@ -207,6 +207,8 @@\n",
+        "             serde_json::json!({",
+        "                 \"run_id\": run_id.to_string(),",
+        "                 \"stage_id\": \"resume_stage\",",
+        "+                \"task_name\": \"resume_stage\",",
+        "+                \"task_outputs\": [],",
+        "                 \"stage_execution_id\": stage_exec_id.to_string(),",
+        "                 \"agent_id\": \"resume-agent\",",
+        "                 \"provider\": \"claude\",",
+        "@@ -218,6 +220,8 @@\n",
+        "         .await",
+        "         .unwrap();",
+        " ",
+        "+    freeze_empty_output_fixture_tasks(&pool, run_id, &[(\"resume_stage\", \"resume-agent\")]).await;",
+        "+    make_fixture_work_due(&pool, Some(run_id), WorkItemKind::InvokeAgent).await;",
+        "     assert!(executor.process_next_item().await.unwrap());",
+        " ",
+        "     let updated_lineage ="
+      ]
+    }
+  ],
+  "pre_error_hunk_context": "These four headers were observed in the earlier read-only tool result before the final empty-output helper/payload additions. The represented changes were only make_fixture_work_due insertions. New-line offsets naturally differ from the final file."
+}

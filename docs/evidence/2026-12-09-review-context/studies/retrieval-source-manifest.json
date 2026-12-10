@@ -1,0 +1,212 @@
+[
+  {
+    "run_id": "07c0635c-da69-45c7-b0c4-85b261c8b834",
+    "source_path": ".chainworks/runs/07c0635c-da69-45c7-b0c4-85b261c8b834/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/07c0635c-da69-45c7-b0c4-85b261c8b834.json",
+    "sha256": "8a314b0b177e9c13f6006a4b62416ad7bc7b83f9789b6bc12aa8943add070dc3",
+    "items": 13
+  },
+  {
+    "run_id": "0d3908d4-b551-47f3-bbb4-eb881ffebac4",
+    "source_path": ".chainworks/runs/0d3908d4-b551-47f3-bbb4-eb881ffebac4/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/0d3908d4-b551-47f3-bbb4-eb881ffebac4.json",
+    "sha256": "e9e9dbfbc7d1c1f50961e64868c4f3e730ce21833a7864b8d2500aa9e1b896ec",
+    "items": 3
+  },
+  {
+    "run_id": "0e6e657a-a11a-4fef-aee5-e4452c697ca3",
+    "source_path": ".chainworks/runs/0e6e657a-a11a-4fef-aee5-e4452c697ca3/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/0e6e657a-a11a-4fef-aee5-e4452c697ca3.json",
+    "sha256": "83dce28869be8b6481492f168d30f1bbc646b9a7dd3504e6af647f6f4de86b94",
+    "items": 8
+  },
+  {
+    "run_id": "0edb8156-f269-4920-bb26-543ceadde858",
+    "source_path": ".chainworks/runs/0edb8156-f269-4920-bb26-543ceadde858/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/0edb8156-f269-4920-bb26-543ceadde858.json",
+    "sha256": "7cf4e24a42fea943f6e06489f939caec554bf3426502b5dbf3d9bc5fce3e959c",
+    "items": 5
+  },
+  {
+    "run_id": "108e6cdc-533b-45d6-84ed-459ea7d992e4",
+    "source_path": ".chainworks/runs/108e6cdc-533b-45d6-84ed-459ea7d992e4/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/108e6cdc-533b-45d6-84ed-459ea7d992e4.json",
+    "sha256": "6a3bfbb85d79bef9421cb2bcd85c7787bcb18e6aed03f3884cb24ff593a37e14",
+    "items": 3
+  },
+  {
+    "run_id": "1517fe8b-15f7-4d51-b108-5552cfe37c0f",
+    "source_path": ".chainworks/runs/1517fe8b-15f7-4d51-b108-5552cfe37c0f/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/1517fe8b-15f7-4d51-b108-5552cfe37c0f.json",
+    "sha256": "2163cd634681a3bcab728815c2294707a48f0143b682cb75877c64ac6b13bc38",
+    "items": 21
+  },
+  {
+    "run_id": "2478fbf5-3eb8-4e9d-b805-8b463edf5345",
+    "source_path": ".chainworks/runs/2478fbf5-3eb8-4e9d-b805-8b463edf5345/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/2478fbf5-3eb8-4e9d-b805-8b463edf5345.json",
+    "sha256": "ed1017e4995cf4f56e6f99818ecc6be7aff997bd10af7844ebf22752f6e11059",
+    "items": 6
+  },
+  {
+    "run_id": "260ec20f-549a-487c-9bbe-698166801218",
+    "source_path": ".chainworks/runs/260ec20f-549a-487c-9bbe-698166801218/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/260ec20f-549a-487c-9bbe-698166801218.json",
+    "sha256": "1018f756540017fdfd5f2f767e8b5520aac753befe05ef4f1aac802d6a3a420d",
+    "items": 20
+  },
+  {
+    "run_id": "2c74aef7-739c-4ac6-baa0-f67ca36cc7ef",
+    "source_path": ".chainworks/runs/2c74aef7-739c-4ac6-baa0-f67ca36cc7ef/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/2c74aef7-739c-4ac6-baa0-f67ca36cc7ef.json",
+    "sha256": "ef64202a2f3d2dba1595f468024e5bbf7b64cbb01e3513e987419e3179362b2e",
+    "items": 14
+  },
+  {
+    "run_id": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+    "source_path": ".chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770.json",
+    "sha256": "48b691bb7b6750ae811e10f96df01c781d042b2e5b37816fde0e1368cce4cd23",
+    "items": 5
+  },
+  {
+    "run_id": "4520fcf0-373b-4a4a-9654-9aefffea8630",
+    "source_path": ".chainworks/runs/4520fcf0-373b-4a4a-9654-9aefffea8630/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/4520fcf0-373b-4a4a-9654-9aefffea8630.json",
+    "sha256": "3017e338a4dd6868390f75d1aee282cca4759e39ae020b5130a0f06dc3115ba3",
+    "items": 4
+  },
+  {
+    "run_id": "4dd7c886-e7b4-4f6d-8afe-f76d63bf268d",
+    "source_path": ".chainworks/runs/4dd7c886-e7b4-4f6d-8afe-f76d63bf268d/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/4dd7c886-e7b4-4f6d-8afe-f76d63bf268d.json",
+    "sha256": "a6ec93198392fc2eb6d00c70ad70998b0e06f35a0f9c69b42b4bd15fcf3554b9",
+    "items": 32
+  },
+  {
+    "run_id": "5130f641-768f-45e9-8562-015367637657",
+    "source_path": ".chainworks/runs/5130f641-768f-45e9-8562-015367637657/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/5130f641-768f-45e9-8562-015367637657.json",
+    "sha256": "ad0b149d5613d4308531cdc29075f6abe2cc0a99185aee653c590a5736fb4515",
+    "items": 5
+  },
+  {
+    "run_id": "52ff25b2-cb59-48c5-b5d9-71b7266f7af6",
+    "source_path": ".chainworks/runs/52ff25b2-cb59-48c5-b5d9-71b7266f7af6/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/52ff25b2-cb59-48c5-b5d9-71b7266f7af6.json",
+    "sha256": "9051570be44d5c6f3033ae3d77633c3f2ab3365a8c1cf3e026cdfaf8947aa0d4",
+    "items": 0
+  },
+  {
+    "run_id": "667fcf4e-fc60-4f34-a136-2b52f291aeb4",
+    "source_path": ".chainworks/runs/667fcf4e-fc60-4f34-a136-2b52f291aeb4/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/667fcf4e-fc60-4f34-a136-2b52f291aeb4.json",
+    "sha256": "f96661cedd03c4196f572ed1588476349a9b3cd15281233c3fe566a962b2d27b",
+    "items": 15
+  },
+  {
+    "run_id": "6764a0c2-456c-4643-95da-06e213a6dc91",
+    "source_path": ".chainworks/runs/6764a0c2-456c-4643-95da-06e213a6dc91/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/6764a0c2-456c-4643-95da-06e213a6dc91.json",
+    "sha256": "7d45a1ee4aad4d4cc97a210eea1e2589e7f545057957a7c809fcdff5508f2279",
+    "items": 5
+  },
+  {
+    "run_id": "6ad4e80a-8341-42a5-9809-849f98d79779",
+    "source_path": ".chainworks/runs/6ad4e80a-8341-42a5-9809-849f98d79779/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/6ad4e80a-8341-42a5-9809-849f98d79779.json",
+    "sha256": "1851f96acbc0e19299d073bd13c3cdd14abc34f58c64f85c3943220a208c8003",
+    "items": 1
+  },
+  {
+    "run_id": "6b36bf79-50fc-40c4-9736-68100eea8ab7",
+    "source_path": ".chainworks/runs/6b36bf79-50fc-40c4-9736-68100eea8ab7/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/6b36bf79-50fc-40c4-9736-68100eea8ab7.json",
+    "sha256": "ea39ecf2c72d15b5e34c254ff12c35b45bb06cb219bbf8b5bfa0020d1082d94b",
+    "items": 28
+  },
+  {
+    "run_id": "8456e930-8a67-42f1-a5fe-83e34597857b",
+    "source_path": ".chainworks/runs/8456e930-8a67-42f1-a5fe-83e34597857b/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/8456e930-8a67-42f1-a5fe-83e34597857b.json",
+    "sha256": "939c9bbe4ad19ff5288962d8d9a4813b7868124af0d2faa061a19cbd00e7140e",
+    "items": 13
+  },
+  {
+    "run_id": "976f3d1b-31d8-43ef-a3d7-c9940c7086ab",
+    "source_path": ".chainworks/runs/976f3d1b-31d8-43ef-a3d7-c9940c7086ab/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/976f3d1b-31d8-43ef-a3d7-c9940c7086ab.json",
+    "sha256": "4ff523c0c1704094e41e5f66f713b1b34669f931be5cf4f0c8392e644e52146b",
+    "items": 3
+  },
+  {
+    "run_id": "a09a1918-d091-43eb-b01c-fab43271ec22",
+    "source_path": ".chainworks/runs/a09a1918-d091-43eb-b01c-fab43271ec22/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/a09a1918-d091-43eb-b01c-fab43271ec22.json",
+    "sha256": "21406009482a416141f7e5aa6b7528b4be74914931743bbabf3d5301acfef99d",
+    "items": 15
+  },
+  {
+    "run_id": "b0e74a3e-877e-4b6a-8b46-d0c0b587d094",
+    "source_path": ".chainworks/runs/b0e74a3e-877e-4b6a-8b46-d0c0b587d094/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/b0e74a3e-877e-4b6a-8b46-d0c0b587d094.json",
+    "sha256": "21fada69aa10b094097a8faa07a6445ff1d8479616d012448f0e52490b59d6eb",
+    "items": 5
+  },
+  {
+    "run_id": "b4edcf82-0d3f-4281-83b7-f8fe94721721",
+    "source_path": ".chainworks/runs/b4edcf82-0d3f-4281-83b7-f8fe94721721/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/b4edcf82-0d3f-4281-83b7-f8fe94721721.json",
+    "sha256": "185770946160085d500b641dfe3bfd6609c5e188f47203cafc10a1d427bd76c1",
+    "items": 16
+  },
+  {
+    "run_id": "b4f4b41c-b1a1-4d1a-a89b-6d54e1500c0c",
+    "source_path": ".chainworks/runs/b4f4b41c-b1a1-4d1a-a89b-6d54e1500c0c/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/b4f4b41c-b1a1-4d1a-a89b-6d54e1500c0c.json",
+    "sha256": "199ea9c646db0bc67a909fbf08d1a29af8d9ca1d219d8d79a0bc7c21e5972904",
+    "items": 9
+  },
+  {
+    "run_id": "bd83a310-360f-4d45-b4c6-a94873de3733",
+    "source_path": ".chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/bd83a310-360f-4d45-b4c6-a94873de3733.json",
+    "sha256": "e8505fdd0fec1fb20eb9c193a7416bd6fd0fc7c6b015ecc09221542ecf0d0ed9",
+    "items": 4
+  },
+  {
+    "run_id": "d9cdaa6f-07fb-4d07-afaf-0889823c416c",
+    "source_path": ".chainworks/runs/d9cdaa6f-07fb-4d07-afaf-0889823c416c/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/d9cdaa6f-07fb-4d07-afaf-0889823c416c.json",
+    "sha256": "71bae0fc4c4b391061ecc151a5f7deb034106ab721eb481cc217037e08c5c16b",
+    "items": 14
+  },
+  {
+    "run_id": "dc8a088d-3f95-434d-be41-13b55e100a44",
+    "source_path": ".chainworks/runs/dc8a088d-3f95-434d-be41-13b55e100a44/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/dc8a088d-3f95-434d-be41-13b55e100a44.json",
+    "sha256": "d4b3e0989bffd1bdfd7677f809ead73a65d0c4442ed7822bb795955d11e9072a",
+    "items": 10
+  },
+  {
+    "run_id": "e2f7c47c-ae4c-44fd-9b80-13a473623767",
+    "source_path": ".chainworks/runs/e2f7c47c-ae4c-44fd-9b80-13a473623767/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/e2f7c47c-ae4c-44fd-9b80-13a473623767.json",
+    "sha256": "956e65719814c06567a69514fe554eb793f98aafbc7e161e5c7b999ec963a22e",
+    "items": 11
+  },
+  {
+    "run_id": "e49976db-8995-495a-901c-beb0ef545cc5",
+    "source_path": ".chainworks/runs/e49976db-8995-495a-901c-beb0ef545cc5/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/e49976db-8995-495a-901c-beb0ef545cc5.json",
+    "sha256": "459af459975d530c36b0fb0ebeeb63214f0f425868d7e155f20b389d5a1e0bd7",
+    "items": 23
+  },
+  {
+    "run_id": "f5d0824f-9086-4d1f-99b7-f6e42b5cb945",
+    "source_path": ".chainworks/runs/f5d0824f-9086-4d1f-99b7-f6e42b5cb945/reviews/proposal/score-lift-backlog.json",
+    "snapshot_path": "retrieval-sources/f5d0824f-9086-4d1f-99b7-f6e42b5cb945.json",
+    "sha256": "444c501808a76f245adc0bd71d94acf918099fae6ba4e4f2297b2a818baecaee",
+    "items": 0
+  }
+]

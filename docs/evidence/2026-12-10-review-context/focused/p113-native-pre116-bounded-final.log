@@ -1,0 +1,59 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1709:21
+     |
+1709 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+warning: `mcp-server` (lib) generated 2 warnings
+warning: function `publish` is never used
+ --> crates/mcp-server/tests/../../engine/tests/support/versioned_release_pairs.rs:9:14
+  |
+9 | pub async fn publish(
+  |              ^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (test "proposal_078_effects_tools") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 46.72s
+     Running tests/release.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/release-72232a165e1561a4)
+
+running 1 test
+Initialized empty Git repository in /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-al4ts1_k/tmp/.tmpqCyJog/origin.git/
+Initialized empty Git repository in /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-al4ts1_k/tmp/.tmpqCyJog/repo/.git/
+Switched to a new branch 'release/test'
+[release/test (root-commit) 6ef25fe] initial
+ 1 file changed, 1 insertion(+)
+ create mode 100644 README.md
+test review_context_native_versioned_receipt_settles_with_immutable_system_snapshot ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 5.86s
+
+     Running tests/proposal_078_effects_tools.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_078_effects_tools-d57dab1e8bfc4074)
+
+running 9 tests
+test native_git_recovery_holds_an_unverifiable_receiver ... ok
+test native_git_recovery_force_reconcile_preserves_original_effect ... ok
+test native_git_recovery_publishes_once_and_advances_original_invoke ... ok
+test native_git_recovery_reuses_manifest_from_bound_prior_execution ... ok
+pre116 original inputs=10 intervening=10 VM baseline=2518, with 5000 unrelated claims and versions=2269
+pre116 original inputs=34 intervening=34 VM baseline=7481, with 5000 unrelated claims and versions=7232
+test pre116::native_git_recovery_pre116_original_inputs_survive_upgrade ... ok
+test paired_manifest::native_git_recovery_published_manifests_hold_on_index_loss ... ok
+test paired_manifest::native_git_recovery_paired_manifests_follow_exact_output_policy ... ok
+test paired_manifest::native_git_recovery_reused_archive_retains_original_ancestry ... ok
+test paired_manifest::native_git_recovery_unpublished_archive_records_original_inputs ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 24.16s
+

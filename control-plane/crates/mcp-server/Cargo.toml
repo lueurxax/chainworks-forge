@@ -20,6 +20,7 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 sha2 = { workspace = true }
 base64 = { workspace = true }
+percent-encoding = "2"
 tracing = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
@@ -30,5 +31,7 @@ libc = "0.2"
 [dev-dependencies]
 frozen-fixtures = { path = "../../test-support/frozen-fixtures" }
 sqlite-fixture = { path = "../../test-support/sqlite-fixture" }
+workflow = { path = "../workflow" }
+async-graphql = { workspace = true }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

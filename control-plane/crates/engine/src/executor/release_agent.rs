@@ -376,7 +376,7 @@ impl ReleaseExecution<'_> {
 }
 
 impl BackgroundExecutor {
-    async fn mark_release_agent_outputs_valid_tx(
+    pub(crate) async fn mark_release_agent_outputs_valid_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         agent_exec_id: domain::ids::AgentExecutionId,
         now: chrono::DateTime<chrono::Utc>,
@@ -414,6 +414,11 @@ impl BackgroundExecutor {
         agent_id: String,
         provider: String,
         model: Option<String>,
+        _effort: Option<String>,
+        _worktree_write_enabled: bool,
+        _worktree_strategy: Option<String>,
+        payload: serde_json::Value,
+        record_generation: Option<i64>,
     ) -> Result<()> {
         let now = chrono::Utc::now();
         let mut delivery_config = match self.load_delivery_configuration(&run).await {
@@ -492,6 +497,12 @@ impl BackgroundExecutor {
         };
         release.runtime_status("session_started");
 
+        if let Some(generation) = record_generation {
+            return self.process_record_release(
+                &run, &stage_id, stage_execution_id, agent_exec_id, &agent_id, &provider,
+                &delivery_config, &worktree_root, &idea_title, &payload, generation, &coordinator,
+            ).await;
+        }
         if agent_id == "commit_and_push_to_github" {
             let commit_message = format!("[{}] {} :: {}", run_id, idea_title, stage_id);
             let git_service = GitReleaseService;
@@ -626,7 +637,7 @@ impl BackgroundExecutor {
         }
     }
 
-    async fn fail_release_agent_precondition(
+    pub(super) async fn fail_release_agent_precondition(
         &self,
         run_id: RunId,
         stage_execution_id: domain::ids::StageExecutionId,
@@ -666,7 +677,7 @@ impl BackgroundExecutor {
     }
 }
 
-fn sanitize_release_error(s: &str) -> String {
+pub(super) fn sanitize_release_error(s: &str) -> String {
     const MAX_BYTES: usize = 512;
     sanitize_error_for_storage(s, MAX_BYTES)
 }

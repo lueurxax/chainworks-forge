@@ -1,0 +1,10 @@
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.98s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/acp-79898ce6cbec4746)
+
+running 2 tests
+test input_context::review_context_tests::review_context_file_output_binding_preserves_record_transport_invariants ... ok
+test input_context::review_context_tests::review_context_writer_waits_are_a_separate_pinned_block_for_both_transports ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 266 filtered out; finished in 0.00s
+

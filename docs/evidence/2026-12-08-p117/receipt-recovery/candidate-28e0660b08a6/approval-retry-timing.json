@@ -1,0 +1,4465 @@
+{
+  "windows": [
+    {
+      "window": "load-1-A.json",
+      "raw_sha256": "186646fbdcb2b3f572f75821f67b1014c1266dacf74c4e9ae923690515a8fd82",
+      "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+      "mode": "api",
+      "rank_ordinals": {
+        "p95": 0,
+        "p99": 5
+      },
+      "first_send_ms": 1006.247,
+      "first_reply_ms": 1021.662,
+      "first_peer_initializations_ms": [
+        1010.16,
+        1012.61
+      ],
+      "first_provider_finish_ms": 1065.988,
+      "first_output_submit_writer_start_ms": 1059.867,
+      "rows": [
+        {
+          "ordinal": 0,
+          "request_id": "19e39850-5d5b-4847-b704-c9586939615e",
+          "run_id": "05ba7248-cde5-421c-8f4f-a2f88e529820",
+          "spans_ms": {
+            "request_to_journal": 3.947,
+            "journal_to_handler": 0.018,
+            "handler_to_writer": 3.23,
+            "writer_to_lock": 0.296,
+            "writer_to_lease": 0.623,
+            "lease_acquired_to_committed": 5.558,
+            "lease_committed_to_journal_completed": 0.553,
+            "journal_completed_to_writer_commit": 0.75,
+            "writer_execution": 7.484,
+            "postcommit_to_reply": 0.736,
+            "total": 15.415
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "8d1a741c-1f65-4d0b-8388-35b291cf0197",
+            "writer_id_hash": "5a3e9767ac0a999e",
+            "server_epoch_us": {
+              "journal_created": 1796757076199243,
+              "approval_handler": 1796757076199261,
+              "lease_acquired": 1796757076203114,
+              "lease_committed": 1796757076208672,
+              "journal_completed": 1796757076209225,
+              "writer_start": 1796757076202491,
+              "lock_acquired": 1796757076202787,
+              "writer_commit": 1796757076209975
+            }
+          }
+        },
+        {
+          "ordinal": 1,
+          "request_id": "b00a83c4-4696-4ca4-b7c3-4f0ce8bae6a2",
+          "run_id": "00c9f6e4-f60e-4765-a6dd-2032e50014b2",
+          "spans_ms": {
+            "request_to_journal": 3.052,
+            "journal_to_handler": 0.016,
+            "handler_to_writer": 4.428,
+            "writer_to_lock": 0.227,
+            "writer_to_lease": 0.469,
+            "lease_acquired_to_committed": 3.714,
+            "lease_committed_to_journal_completed": 0.418,
+            "journal_completed_to_writer_commit": 0.451,
+            "writer_execution": 5.052,
+            "postcommit_to_reply": 0.887,
+            "total": 13.435
+          },
+          "queue_wait_floor_ms": 1,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "66f451e7-20c0-4211-a160-27b790172f70",
+            "writer_id_hash": "36c68dae1f4a8055",
+            "server_epoch_us": {
+              "journal_created": 1796757076442173,
+              "approval_handler": 1796757076442189,
+              "lease_acquired": 1796757076447086,
+              "lease_committed": 1796757076450800,
+              "journal_completed": 1796757076451218,
+              "writer_start": 1796757076446617,
+              "lock_acquired": 1796757076446844,
+              "writer_commit": 1796757076451669
+            }
+          }
+        },
+        {
+          "ordinal": 2,
+          "request_id": "56938799-4d56-4406-b0cb-4979ad920a43",
+          "run_id": "a2946951-665d-4529-852f-cc7690ed7621",
+          "spans_ms": {
+            "request_to_journal": 3.029,
+            "journal_to_handler": 0.022,
+            "handler_to_writer": 3.216,
+            "writer_to_lock": 0.269,
+            "writer_to_lease": 0.644,
+            "lease_acquired_to_committed": 3.931,
+            "lease_committed_to_journal_completed": 0.484,
+            "journal_completed_to_writer_commit": 1.009,
+            "writer_execution": 6.068,
+            "postcommit_to_reply": 0.774,
+            "total": 13.109
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "4ccef96e-c255-4bd6-b5f8-72669a76c340",
+            "writer_id_hash": "3bb6a4d84817b8dc",
+            "server_epoch_us": {
+              "journal_created": 1796757076673423,
+              "approval_handler": 1796757076673445,
+              "lease_acquired": 1796757076677305,
+              "lease_committed": 1796757076681236,
+              "journal_completed": 1796757076681720,
+              "writer_start": 1796757076676661,
+              "lock_acquired": 1796757076676930,
+              "writer_commit": 1796757076682729
+            }
+          }
+        },
+        {
+          "ordinal": 3,
+          "request_id": "8352a8b5-d4f6-473d-81b9-5991c80b317b",
+          "run_id": "4009f104-8580-4c1c-ab9f-b3c996eb5716",
+          "spans_ms": {
+            "request_to_journal": 2.039,
+            "journal_to_handler": 0.012,
+            "handler_to_writer": 2.478,
+            "writer_to_lock": 0.265,
+            "writer_to_lease": 0.537,
+            "lease_acquired_to_committed": 3.432,
+            "lease_committed_to_journal_completed": 0.428,
+            "journal_completed_to_writer_commit": 0.999,
+            "writer_execution": 5.396,
+            "postcommit_to_reply": 0.884,
+            "total": 10.809
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "09672843-f768-49a4-b0b8-160359c9f9cc",
+            "writer_id_hash": "6f0dcbc4919f844c",
+            "server_epoch_us": {
+              "journal_created": 1796757076920072,
+              "approval_handler": 1796757076920084,
+              "lease_acquired": 1796757076923099,
+              "lease_committed": 1796757076926531,
+              "journal_completed": 1796757076926959,
+              "writer_start": 1796757076922562,
+              "lock_acquired": 1796757076922827,
+              "writer_commit": 1796757076927958
+            }
+          }
+        },
+        {
+          "ordinal": 4,
+          "request_id": "ab0f348d-eb56-40b3-b7a1-b259d74a02e8",
+          "run_id": "63297312-6789-4ea6-88fb-842c0fca0ab5",
+          "spans_ms": {
+            "request_to_journal": 2.526,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.59,
+            "writer_to_lock": 0.3,
+            "writer_to_lease": 0.533,
+            "lease_acquired_to_committed": 4.649,
+            "lease_committed_to_journal_completed": 0.295,
+            "journal_completed_to_writer_commit": 0.781,
+            "writer_execution": 6.258,
+            "postcommit_to_reply": 0.792,
+            "total": 12.172
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "72906e0f-0d9c-4d5d-87d0-d2a3b92f3106",
+            "writer_id_hash": "cee3f96820461bca",
+            "server_epoch_us": {
+              "journal_created": 1796757077157714,
+              "approval_handler": 1796757077157720,
+              "lease_acquired": 1796757077160843,
+              "lease_committed": 1796757077165492,
+              "journal_completed": 1796757077165787,
+              "writer_start": 1796757077160310,
+              "lock_acquired": 1796757077160610,
+              "writer_commit": 1796757077166568
+            }
+          }
+        },
+        {
+          "ordinal": 5,
+          "request_id": "e7b23d82-c39c-4a8c-a00e-398168080950",
+          "run_id": "3d0c30b6-f7d0-4e86-91be-4478b40c4710",
+          "spans_ms": {
+            "request_to_journal": 5.064,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 4.041,
+            "writer_to_lock": 0.456,
+            "writer_to_lease": 0.799,
+            "lease_acquired_to_committed": 5.641,
+            "lease_committed_to_journal_completed": 0.628,
+            "journal_completed_to_writer_commit": 0.835,
+            "writer_execution": 7.903,
+            "postcommit_to_reply": 0.907,
+            "total": 17.923
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "496ecb38-b000-407d-8218-c2fa732e2739",
+            "writer_id_hash": "6314c620405ab14d",
+            "server_epoch_us": {
+              "journal_created": 1796757077402386,
+              "approval_handler": 1796757077402394,
+              "lease_acquired": 1796757077407234,
+              "lease_committed": 1796757077412875,
+              "journal_completed": 1796757077413503,
+              "writer_start": 1796757077406435,
+              "lock_acquired": 1796757077406891,
+              "writer_commit": 1796757077414338
+            }
+          }
+        },
+        {
+          "ordinal": 6,
+          "request_id": "f55cf330-50ac-461b-b912-ef855659ee63",
+          "run_id": "0004b889-6fc8-4fb8-986f-856f24c6d45a",
+          "spans_ms": {
+            "request_to_journal": 2.028,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.727,
+            "writer_to_lock": 0.3,
+            "writer_to_lease": 0.545,
+            "lease_acquired_to_committed": 3.449,
+            "lease_committed_to_journal_completed": 0.352,
+            "journal_completed_to_writer_commit": 0.535,
+            "writer_execution": 4.881,
+            "postcommit_to_reply": 0.75,
+            "total": 10.391
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "ee3ee938-5c17-4a8b-b8a1-c22069d6094d",
+            "writer_id_hash": "40959c8dd081a8ab",
+            "server_epoch_us": {
+              "journal_created": 1796757077641098,
+              "approval_handler": 1796757077641103,
+              "lease_acquired": 1796757077644375,
+              "lease_committed": 1796757077647824,
+              "journal_completed": 1796757077648176,
+              "writer_start": 1796757077643830,
+              "lock_acquired": 1796757077644130,
+              "writer_commit": 1796757077648711
+            }
+          }
+        },
+        {
+          "ordinal": 7,
+          "request_id": "b588a978-96dc-46c5-9650-5262d224f3ea",
+          "run_id": "6bcd78ac-ebe8-4bee-9a54-7deecae35331",
+          "spans_ms": {
+            "request_to_journal": 2.7,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.945,
+            "writer_to_lock": 0.346,
+            "writer_to_lease": 0.611,
+            "lease_acquired_to_committed": 4.82,
+            "lease_committed_to_journal_completed": 0.791,
+            "journal_completed_to_writer_commit": 1.721,
+            "writer_execution": 7.943,
+            "postcommit_to_reply": 0.967,
+            "total": 14.561
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "df6e45ea-5e86-47f0-8e40-d019b2b2dba4",
+            "writer_id_hash": "38e270fcfa096494",
+            "server_epoch_us": {
+              "journal_created": 1796757077879562,
+              "approval_handler": 1796757077879568,
+              "lease_acquired": 1796757077883124,
+              "lease_committed": 1796757077887944,
+              "journal_completed": 1796757077888735,
+              "writer_start": 1796757077882513,
+              "lock_acquired": 1796757077882859,
+              "writer_commit": 1796757077890456
+            }
+          }
+        },
+        {
+          "ordinal": 8,
+          "request_id": "f1916105-1d74-45a5-9bb5-fd08ae1624b3",
+          "run_id": "4904c658-ede6-4450-8e3b-608a79be26c0",
+          "spans_ms": {
+            "request_to_journal": 2.427,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.375,
+            "writer_to_lock": 0.289,
+            "writer_to_lease": 0.509,
+            "lease_acquired_to_committed": 2.761,
+            "lease_committed_to_journal_completed": 0.273,
+            "journal_completed_to_writer_commit": 0.817,
+            "writer_execution": 4.36,
+            "postcommit_to_reply": 0.737,
+            "total": 9.905
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "dbb172c5-9ae9-4d36-a24c-f59d98cf47f0",
+            "writer_id_hash": "27fb771e365fb37a",
+            "server_epoch_us": {
+              "journal_created": 1796757078121504,
+              "approval_handler": 1796757078121510,
+              "lease_acquired": 1796757078124394,
+              "lease_committed": 1796757078127155,
+              "journal_completed": 1796757078127428,
+              "writer_start": 1796757078123885,
+              "lock_acquired": 1796757078124174,
+              "writer_commit": 1796757078128245
+            }
+          }
+        },
+        {
+          "ordinal": 9,
+          "request_id": "33ac307c-5718-4bd1-9a90-30da0e71aef4",
+          "run_id": "8b76f2e6-ff59-4a59-b55c-976bbf75fab3",
+          "spans_ms": {
+            "request_to_journal": 2.543,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.752,
+            "writer_to_lock": 0.342,
+            "writer_to_lease": 0.564,
+            "lease_acquired_to_committed": 2.981,
+            "lease_committed_to_journal_completed": 0.429,
+            "journal_completed_to_writer_commit": 0.905,
+            "writer_execution": 4.879,
+            "postcommit_to_reply": 0.821,
+            "total": 11.001
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "ce0c1213-2962-4276-ba5c-df981f3f0799",
+            "writer_id_hash": "67174fb0247b172d",
+            "server_epoch_us": {
+              "journal_created": 1796757078355602,
+              "approval_handler": 1796757078355608,
+              "lease_acquired": 1796757078358924,
+              "lease_committed": 1796757078361905,
+              "journal_completed": 1796757078362334,
+              "writer_start": 1796757078358360,
+              "lock_acquired": 1796757078358702,
+              "writer_commit": 1796757078363239
+            }
+          }
+        },
+        {
+          "ordinal": 10,
+          "request_id": "085686df-e8f7-4d88-a073-2e1660c05ff1",
+          "run_id": "56434b7a-9e82-44d6-bee6-d5be1c3da8bc",
+          "spans_ms": {
+            "request_to_journal": 2.314,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.796,
+            "writer_to_lock": 0.354,
+            "writer_to_lease": 0.619,
+            "lease_acquired_to_committed": 3.383,
+            "lease_committed_to_journal_completed": 0.444,
+            "journal_completed_to_writer_commit": 0.763,
+            "writer_execution": 5.209,
+            "postcommit_to_reply": 0.85,
+            "total": 11.175
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "294f22e7-a9cc-4c27-985f-cd11f4c960d4",
+            "writer_id_hash": "43f1400600619f11",
+            "server_epoch_us": {
+              "journal_created": 1796757078594209,
+              "approval_handler": 1796757078594215,
+              "lease_acquired": 1796757078597630,
+              "lease_committed": 1796757078601013,
+              "journal_completed": 1796757078601457,
+              "writer_start": 1796757078597011,
+              "lock_acquired": 1796757078597365,
+              "writer_commit": 1796757078602220
+            }
+          }
+        },
+        {
+          "ordinal": 11,
+          "request_id": "6d824c28-5e15-4fe0-add9-46b6ac26c288",
+          "run_id": "b07b359e-c755-4c6c-9561-df0e2492bd56",
+          "spans_ms": {
+            "request_to_journal": 2.322,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.84,
+            "writer_to_lock": 0.34,
+            "writer_to_lease": 0.588,
+            "lease_acquired_to_committed": 3.284,
+            "lease_committed_to_journal_completed": 0.314,
+            "journal_completed_to_writer_commit": 0.705,
+            "writer_execution": 4.891,
+            "postcommit_to_reply": 0.739,
+            "total": 10.798
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "046cc350-8c98-4a1d-b223-4fd4536da03f",
+            "writer_id_hash": "a2e9e84760fc2441",
+            "server_epoch_us": {
+              "journal_created": 1796757078839734,
+              "approval_handler": 1796757078839740,
+              "lease_acquired": 1796757078843168,
+              "lease_committed": 1796757078846452,
+              "journal_completed": 1796757078846766,
+              "writer_start": 1796757078842580,
+              "lock_acquired": 1796757078842920,
+              "writer_commit": 1796757078847471
+            }
+          }
+        },
+        {
+          "ordinal": 12,
+          "request_id": "4a57fe7c-b3ca-48c3-b742-204ae501c4f8",
+          "run_id": "9f893d69-43f0-4b18-8977-b3814952c700",
+          "spans_ms": {
+            "request_to_journal": 2.067,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.474,
+            "writer_to_lock": 0.306,
+            "writer_to_lease": 0.564,
+            "lease_acquired_to_committed": 3.007,
+            "lease_committed_to_journal_completed": 0.288,
+            "journal_completed_to_writer_commit": 0.796,
+            "writer_execution": 4.655,
+            "postcommit_to_reply": 0.794,
+            "total": 9.995
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "abff3ab2-0b14-4b31-ad00-7f5d9f441caf",
+            "writer_id_hash": "bc863aeacb9eb581",
+            "server_epoch_us": {
+              "journal_created": 1796757079076472,
+              "approval_handler": 1796757079076477,
+              "lease_acquired": 1796757079079515,
+              "lease_committed": 1796757079082522,
+              "journal_completed": 1796757079082810,
+              "writer_start": 1796757079078951,
+              "lock_acquired": 1796757079079257,
+              "writer_commit": 1796757079083606
+            }
+          }
+        },
+        {
+          "ordinal": 13,
+          "request_id": "84eb5948-2d78-47fa-a87c-4d4700c07327",
+          "run_id": "d6b6fe15-7d1b-49e8-b1fb-c10e855c1228",
+          "spans_ms": {
+            "request_to_journal": 2.086,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.529,
+            "writer_to_lock": 0.308,
+            "writer_to_lease": 0.519,
+            "lease_acquired_to_committed": 3.025,
+            "lease_committed_to_journal_completed": 0.307,
+            "journal_completed_to_writer_commit": 0.602,
+            "writer_execution": 4.453,
+            "postcommit_to_reply": 0.775,
+            "total": 9.849
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "7bb9379c-8260-4619-b9cf-f4d7e06cbc10",
+            "writer_id_hash": "b429d16298d8eb04",
+            "server_epoch_us": {
+              "journal_created": 1796757079321157,
+              "approval_handler": 1796757079321163,
+              "lease_acquired": 1796757079324211,
+              "lease_committed": 1796757079327236,
+              "journal_completed": 1796757079327543,
+              "writer_start": 1796757079323692,
+              "lock_acquired": 1796757079324000,
+              "writer_commit": 1796757079328145
+            }
+          }
+        },
+        {
+          "ordinal": 14,
+          "request_id": "c759b177-46eb-40f5-8b6e-df2b15bb25f9",
+          "run_id": "cfc1285e-0099-4200-9d7a-cb8dd1b76b2b",
+          "spans_ms": {
+            "request_to_journal": 2.259,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 3.786,
+            "writer_to_lock": 0.251,
+            "writer_to_lease": 0.458,
+            "lease_acquired_to_committed": 2.881,
+            "lease_committed_to_journal_completed": 0.263,
+            "journal_completed_to_writer_commit": 0.717,
+            "writer_execution": 4.319,
+            "postcommit_to_reply": 0.863,
+            "total": 11.232
+          },
+          "queue_wait_floor_ms": 1,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "69f33406-5d78-4372-a263-34a4a4dc2c64",
+            "writer_id_hash": "0ee026205e539a73",
+            "server_epoch_us": {
+              "journal_created": 1796757079561334,
+              "approval_handler": 1796757079561339,
+              "lease_acquired": 1796757079565583,
+              "lease_committed": 1796757079568464,
+              "journal_completed": 1796757079568727,
+              "writer_start": 1796757079565125,
+              "lock_acquired": 1796757079565376,
+              "writer_commit": 1796757079569444
+            }
+          }
+        },
+        {
+          "ordinal": 15,
+          "request_id": "0683a001-0bc5-4b4d-9b4a-4e101a4dd619",
+          "run_id": "0af3a12b-c3b9-4f10-9f13-7e6cf12bca98",
+          "spans_ms": {
+            "request_to_journal": 2.34,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.715,
+            "writer_to_lock": 0.292,
+            "writer_to_lease": 0.564,
+            "lease_acquired_to_committed": 2.97,
+            "lease_committed_to_journal_completed": 0.284,
+            "journal_completed_to_writer_commit": 0.928,
+            "writer_execution": 4.746,
+            "postcommit_to_reply": 0.747,
+            "total": 10.554
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "20317131-855e-4a6d-9629-803a9cb411be",
+            "writer_id_hash": "25b9cda6b223ca15",
+            "server_epoch_us": {
+              "journal_created": 1796757079801411,
+              "approval_handler": 1796757079801417,
+              "lease_acquired": 1796757079804696,
+              "lease_committed": 1796757079807666,
+              "journal_completed": 1796757079807950,
+              "writer_start": 1796757079804132,
+              "lock_acquired": 1796757079804424,
+              "writer_commit": 1796757079808878
+            }
+          }
+        },
+        {
+          "ordinal": 16,
+          "request_id": "8ef1781e-0a82-4214-8f93-2e9c6033a9fb",
+          "run_id": "3cea98ed-3c34-41c7-98e3-0f5bcef79dfd",
+          "spans_ms": {
+            "request_to_journal": 2.768,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.682,
+            "writer_to_lock": 0.259,
+            "writer_to_lease": 0.446,
+            "lease_acquired_to_committed": 3.337,
+            "lease_committed_to_journal_completed": 0.27,
+            "journal_completed_to_writer_commit": 0.707,
+            "writer_execution": 4.76,
+            "postcommit_to_reply": 0.858,
+            "total": 11.073
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "8cbe4d12-24a1-4f2b-8db5-1a229fadec11",
+            "writer_id_hash": "773058a867bdccfd",
+            "server_epoch_us": {
+              "journal_created": 1796757080034748,
+              "approval_handler": 1796757080034753,
+              "lease_acquired": 1796757080037881,
+              "lease_committed": 1796757080041218,
+              "journal_completed": 1796757080041488,
+              "writer_start": 1796757080037435,
+              "lock_acquired": 1796757080037694,
+              "writer_commit": 1796757080042195
+            }
+          }
+        },
+        {
+          "ordinal": 17,
+          "request_id": "55a586d7-cca8-407c-9e7c-b1f9a096ba6d",
+          "run_id": "78c3ff3c-616a-44d8-b069-4bdd566ddba3",
+          "spans_ms": {
+            "request_to_journal": 2.338,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 2.448,
+            "writer_to_lock": 0.313,
+            "writer_to_lease": 0.52,
+            "lease_acquired_to_committed": 2.803,
+            "lease_committed_to_journal_completed": 0.269,
+            "journal_completed_to_writer_commit": 0.609,
+            "writer_execution": 4.201,
+            "postcommit_to_reply": 0.797,
+            "total": 9.792
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "4443923a-7b21-4598-b0e3-9c228b11f8db",
+            "writer_id_hash": "416a2b06c282b31b",
+            "server_epoch_us": {
+              "journal_created": 1796757080277194,
+              "approval_handler": 1796757080277202,
+              "lease_acquired": 1796757080280170,
+              "lease_committed": 1796757080282973,
+              "journal_completed": 1796757080283242,
+              "writer_start": 1796757080279650,
+              "lock_acquired": 1796757080279963,
+              "writer_commit": 1796757080283851
+            }
+          }
+        },
+        {
+          "ordinal": 18,
+          "request_id": "ba280646-4ecc-4c1b-b54c-c7cf4c08b400",
+          "run_id": "fc10abaf-71c2-4540-a872-baa63f5e48a7",
+          "spans_ms": {
+            "request_to_journal": 2.242,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.436,
+            "writer_to_lock": 0.282,
+            "writer_to_lease": 0.514,
+            "lease_acquired_to_committed": 2.944,
+            "lease_committed_to_journal_completed": 0.408,
+            "journal_completed_to_writer_commit": 0.644,
+            "writer_execution": 4.51,
+            "postcommit_to_reply": 0.633,
+            "total": 9.826
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "9d830c27-1f24-4f98-88cb-fb219fd045f4",
+            "writer_id_hash": "a8185edff09eefaf",
+            "server_epoch_us": {
+              "journal_created": 1796757080513373,
+              "approval_handler": 1796757080513378,
+              "lease_acquired": 1796757080516328,
+              "lease_committed": 1796757080519272,
+              "journal_completed": 1796757080519680,
+              "writer_start": 1796757080515814,
+              "lock_acquired": 1796757080516096,
+              "writer_commit": 1796757080520324
+            }
+          }
+        },
+        {
+          "ordinal": 19,
+          "request_id": "3367eba8-512a-446f-9adb-caf725f5649c",
+          "run_id": "6c199218-2bf2-4ada-bf45-d95bdbd45c34",
+          "spans_ms": {
+            "request_to_journal": 1.695,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.555,
+            "writer_to_lock": 3.142,
+            "writer_to_lease": 3.349,
+            "lease_acquired_to_committed": 2.717,
+            "lease_committed_to_journal_completed": 0.291,
+            "journal_completed_to_writer_commit": 0.73,
+            "writer_execution": 7.087,
+            "postcommit_to_reply": 0.801,
+            "total": 12.143
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "adac2dc4-fceb-4d91-b18d-b96ed0e38306",
+            "writer_id_hash": "9b70d96deb393a93",
+            "server_epoch_us": {
+              "journal_created": 1796757080760771,
+              "approval_handler": 1796757080760776,
+              "lease_acquired": 1796757080766680,
+              "lease_committed": 1796757080769397,
+              "journal_completed": 1796757080769688,
+              "writer_start": 1796757080763331,
+              "lock_acquired": 1796757080766473,
+              "writer_commit": 1796757080770418
+            }
+          }
+        }
+      ],
+      "retry_p99": {
+        "n": 20,
+        "ordinal": 6,
+        "same_p99_ordinals": [
+          6
+        ],
+        "request_id": "4c9fc007-3f16-4573-a740-856d60bc58db",
+        "run_id": "d4163099-d144-4130-89b6-1785b01f301f",
+        "p99_ms": 30.483,
+        "journal_id": "dfdf839c-52e7-442c-a753-e8a2674e9d6f",
+        "writer_checkpoints_ms": {
+          "writer_to_lease": 3.695,
+          "lease_to_journal_complete": 17.129,
+          "journal_to_lease_commit": 0.227,
+          "lease_commit_to_writer_commit": 1.852
+        },
+        "spans_ms": {
+          "request_to_writer": 5.234,
+          "writer_execution": 22.903,
+          "postcommit_to_reply": 2.346
+        },
+        "queue_wait_floor_ms": 0,
+        "lock_wait_floor_ms": 0,
+        "busy_retries": 0
+      }
+    },
+    {
+      "window": "load-1-F.json",
+      "raw_sha256": "608a44d2ba26e16ae904468c3854a1c2aa29c8ed1f710163ca28df276ab17635",
+      "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+      "mode": "files",
+      "rank_ordinals": {
+        "p95": 6,
+        "p99": 2
+      },
+      "first_send_ms": 1008.582,
+      "first_reply_ms": 1025.441,
+      "first_peer_initializations_ms": [],
+      "first_provider_finish_ms": 1009.719,
+      "first_output_submit_writer_start_ms": null,
+      "rows": [
+        {
+          "ordinal": 0,
+          "request_id": "afd52e91-b8f7-4317-a941-3f46ee4583ca",
+          "run_id": "513dbc2d-1e97-416b-bf4e-669bf891e9cc",
+          "spans_ms": {
+            "request_to_journal": 3.73,
+            "journal_to_handler": 0.012,
+            "handler_to_writer": 5.799,
+            "writer_to_lock": 0.334,
+            "writer_to_lease": 0.665,
+            "lease_acquired_to_committed": 4.289,
+            "lease_committed_to_journal_completed": 0.479,
+            "journal_completed_to_writer_commit": 0.658,
+            "writer_execution": 6.091,
+            "postcommit_to_reply": 1.227,
+            "total": 16.859
+          },
+          "queue_wait_floor_ms": 1,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "3b8cc048-4682-4b7a-9d53-e89ba3fa9425",
+            "writer_id_hash": "24c90c0b13d5bfb7",
+            "server_epoch_us": {
+              "journal_created": 1796757477986313,
+              "approval_handler": 1796757477986325,
+              "lease_acquired": 1796757477992789,
+              "lease_committed": 1796757477997078,
+              "journal_completed": 1796757477997557,
+              "writer_start": 1796757477992124,
+              "lock_acquired": 1796757477992458,
+              "writer_commit": 1796757477998215
+            }
+          }
+        },
+        {
+          "ordinal": 1,
+          "request_id": "4db5bce2-0a64-4922-89cb-288c7a2a4476",
+          "run_id": "cc7341ef-7eaf-4c04-bc49-168c7b28468c",
+          "spans_ms": {
+            "request_to_journal": 2.64,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 4.561,
+            "writer_to_lock": 0.323,
+            "writer_to_lease": 0.639,
+            "lease_acquired_to_committed": 3.299,
+            "lease_committed_to_journal_completed": 0.523,
+            "journal_completed_to_writer_commit": 0.762,
+            "writer_execution": 5.223,
+            "postcommit_to_reply": 0.949,
+            "total": 13.383
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "f56e0a77-78c8-4946-a6f9-e7a5fb3dd181",
+            "writer_id_hash": "f6148a65f3bfc25e",
+            "server_epoch_us": {
+              "journal_created": 1796757478221943,
+              "approval_handler": 1796757478221953,
+              "lease_acquired": 1796757478227153,
+              "lease_committed": 1796757478230452,
+              "journal_completed": 1796757478230975,
+              "writer_start": 1796757478226514,
+              "lock_acquired": 1796757478226837,
+              "writer_commit": 1796757478231737
+            }
+          }
+        },
+        {
+          "ordinal": 2,
+          "request_id": "29faa754-2e17-4254-af13-f29457f222e4",
+          "run_id": "0ec8c760-a841-40a9-8280-4cc638d01d3a",
+          "spans_ms": {
+            "request_to_journal": 4.589,
+            "journal_to_handler": 0.016,
+            "handler_to_writer": 6.562,
+            "writer_to_lock": 0.402,
+            "writer_to_lease": 0.812,
+            "lease_acquired_to_committed": 5.166,
+            "lease_committed_to_journal_completed": 0.358,
+            "journal_completed_to_writer_commit": 0.914,
+            "writer_execution": 7.25,
+            "postcommit_to_reply": 1.648,
+            "total": 20.065
+          },
+          "queue_wait_floor_ms": 1,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "4240bb19-8e76-4d7b-9c22-9d9f9c69deab",
+            "writer_id_hash": "4ffe29c30c281963",
+            "server_epoch_us": {
+              "journal_created": 1796757478458859,
+              "approval_handler": 1796757478458875,
+              "lease_acquired": 1796757478466249,
+              "lease_committed": 1796757478471415,
+              "journal_completed": 1796757478471773,
+              "writer_start": 1796757478465437,
+              "lock_acquired": 1796757478465839,
+              "writer_commit": 1796757478472687
+            }
+          }
+        },
+        {
+          "ordinal": 3,
+          "request_id": "5617b4a1-b90e-48ef-9bb4-130dee50f2b9",
+          "run_id": "1f207c12-66f1-471d-bd3d-f3136ccf5144",
+          "spans_ms": {
+            "request_to_journal": 3.507,
+            "journal_to_handler": 0.024,
+            "handler_to_writer": 4.697,
+            "writer_to_lock": 0.494,
+            "writer_to_lease": 0.912,
+            "lease_acquired_to_committed": 4.831,
+            "lease_committed_to_journal_completed": 0.35,
+            "journal_completed_to_writer_commit": 1.046,
+            "writer_execution": 7.139,
+            "postcommit_to_reply": 1.403,
+            "total": 16.77
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "bf4a87f2-de76-4b55-90a8-ea36e15baf4b",
+            "writer_id_hash": "f269b7a39e5d09e0",
+            "server_epoch_us": {
+              "journal_created": 1796757478700516,
+              "approval_handler": 1796757478700540,
+              "lease_acquired": 1796757478706149,
+              "lease_committed": 1796757478710980,
+              "journal_completed": 1796757478711330,
+              "writer_start": 1796757478705237,
+              "lock_acquired": 1796757478705731,
+              "writer_commit": 1796757478712376
+            }
+          }
+        },
+        {
+          "ordinal": 4,
+          "request_id": "69c657c6-b26b-4bb0-bef4-a0a7174b651c",
+          "run_id": "7e9c5b7f-2058-4782-a682-06882038758c",
+          "spans_ms": {
+            "request_to_journal": 2.671,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 3.677,
+            "writer_to_lock": 0.375,
+            "writer_to_lease": 0.644,
+            "lease_acquired_to_committed": 4.067,
+            "lease_committed_to_journal_completed": 0.486,
+            "journal_completed_to_writer_commit": 1.276,
+            "writer_execution": 6.473,
+            "postcommit_to_reply": 1.12,
+            "total": 13.951
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "78ee1770-9426-43cf-b330-4d71d11924b4",
+            "writer_id_hash": "c10fb707568b89ee",
+            "server_epoch_us": {
+              "journal_created": 1796757478942924,
+              "approval_handler": 1796757478942934,
+              "lease_acquired": 1796757478947255,
+              "lease_committed": 1796757478951322,
+              "journal_completed": 1796757478951808,
+              "writer_start": 1796757478946611,
+              "lock_acquired": 1796757478946986,
+              "writer_commit": 1796757478953084
+            }
+          }
+        },
+        {
+          "ordinal": 5,
+          "request_id": "b92d0ca5-c8ae-42ce-9f5a-027de02b4280",
+          "run_id": "2e520ba2-363b-45f9-978d-88cdebd6b5b3",
+          "spans_ms": {
+            "request_to_journal": 3.567,
+            "journal_to_handler": 0.012,
+            "handler_to_writer": 4.565,
+            "writer_to_lock": 0.254,
+            "writer_to_lease": 0.515,
+            "lease_acquired_to_committed": 2.86,
+            "lease_committed_to_journal_completed": 0.336,
+            "journal_completed_to_writer_commit": 0.726,
+            "writer_execution": 4.437,
+            "postcommit_to_reply": 0.786,
+            "total": 13.367
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "a4018651-d8c5-4e7f-bdcc-d459ebff982b",
+            "writer_id_hash": "5eada9204c34ef79",
+            "server_epoch_us": {
+              "journal_created": 1796757479187482,
+              "approval_handler": 1796757479187494,
+              "lease_acquired": 1796757479192574,
+              "lease_committed": 1796757479195434,
+              "journal_completed": 1796757479195770,
+              "writer_start": 1796757479192059,
+              "lock_acquired": 1796757479192313,
+              "writer_commit": 1796757479196496
+            }
+          }
+        },
+        {
+          "ordinal": 6,
+          "request_id": "da33ecf0-90a4-49d2-98ed-658a17c2203b",
+          "run_id": "da0c4cb9-bad7-4f87-aa8b-751cd201c15b",
+          "spans_ms": {
+            "request_to_journal": 4.307,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 4.453,
+            "writer_to_lock": 0.47,
+            "writer_to_lease": 0.833,
+            "lease_acquired_to_committed": 4.492,
+            "lease_committed_to_journal_completed": 0.397,
+            "journal_completed_to_writer_commit": 1.397,
+            "writer_execution": 7.119,
+            "postcommit_to_reply": 1.135,
+            "total": 17.024
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "1c33c313-9a39-4a30-bd52-3696446bf659",
+            "writer_id_hash": "2f374926232ac4ab",
+            "server_epoch_us": {
+              "journal_created": 1796757479425597,
+              "approval_handler": 1796757479425607,
+              "lease_acquired": 1796757479430893,
+              "lease_committed": 1796757479435385,
+              "journal_completed": 1796757479435782,
+              "writer_start": 1796757479430060,
+              "lock_acquired": 1796757479430530,
+              "writer_commit": 1796757479437179
+            }
+          }
+        },
+        {
+          "ordinal": 7,
+          "request_id": "776c4a9a-1033-49f7-9444-8218af5d3951",
+          "run_id": "0f3404a7-43d4-4e9d-973e-69dbc5ca3297",
+          "spans_ms": {
+            "request_to_journal": 2.259,
+            "journal_to_handler": 0.009,
+            "handler_to_writer": 3.677,
+            "writer_to_lock": 0.367,
+            "writer_to_lease": 0.667,
+            "lease_acquired_to_committed": 3.647,
+            "lease_committed_to_journal_completed": 0.282,
+            "journal_completed_to_writer_commit": 1.406,
+            "writer_execution": 6.002,
+            "postcommit_to_reply": 0.984,
+            "total": 12.931
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "29b45779-2e02-4853-83d1-a1109b09a605",
+            "writer_id_hash": "ba2a707f94a56389",
+            "server_epoch_us": {
+              "journal_created": 1796757479663248,
+              "approval_handler": 1796757479663257,
+              "lease_acquired": 1796757479667601,
+              "lease_committed": 1796757479671248,
+              "journal_completed": 1796757479671530,
+              "writer_start": 1796757479666934,
+              "lock_acquired": 1796757479667301,
+              "writer_commit": 1796757479672936
+            }
+          }
+        },
+        {
+          "ordinal": 8,
+          "request_id": "dc9869be-f853-47ce-903d-e08c04775bc5",
+          "run_id": "7fc6a52a-ff9f-423c-b967-d2e951600340",
+          "spans_ms": {
+            "request_to_journal": 3.396,
+            "journal_to_handler": 0.011,
+            "handler_to_writer": 4.384,
+            "writer_to_lock": 0.577,
+            "writer_to_lease": 1.016,
+            "lease_acquired_to_committed": 4.741,
+            "lease_committed_to_journal_completed": 0.336,
+            "journal_completed_to_writer_commit": 1.429,
+            "writer_execution": 7.522,
+            "postcommit_to_reply": 1.251,
+            "total": 16.564
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "c8f34d8d-2475-4e62-a439-f433aa2abcc5",
+            "writer_id_hash": "a8eb0e4c3a92bb8c",
+            "server_epoch_us": {
+              "journal_created": 1796757479903615,
+              "approval_handler": 1796757479903626,
+              "lease_acquired": 1796757479909026,
+              "lease_committed": 1796757479913767,
+              "journal_completed": 1796757479914103,
+              "writer_start": 1796757479908010,
+              "lock_acquired": 1796757479908587,
+              "writer_commit": 1796757479915532
+            }
+          }
+        },
+        {
+          "ordinal": 9,
+          "request_id": "cc4b315b-e00a-4823-b83a-ac4266d3f2b3",
+          "run_id": "69a8fe08-f23c-4c25-b241-74262626b6ea",
+          "spans_ms": {
+            "request_to_journal": 2.638,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 3.397,
+            "writer_to_lock": 0.371,
+            "writer_to_lease": 0.637,
+            "lease_acquired_to_committed": 3.609,
+            "lease_committed_to_journal_completed": 0.309,
+            "journal_completed_to_writer_commit": 1.036,
+            "writer_execution": 5.591,
+            "postcommit_to_reply": 0.886,
+            "total": 12.522
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "3413e373-8d16-496b-8901-bcda8b47d342",
+            "writer_id_hash": "78fcf088e61453e8",
+            "server_epoch_us": {
+              "journal_created": 1796757480142923,
+              "approval_handler": 1796757480142933,
+              "lease_acquired": 1796757480146967,
+              "lease_committed": 1796757480150576,
+              "journal_completed": 1796757480150885,
+              "writer_start": 1796757480146330,
+              "lock_acquired": 1796757480146701,
+              "writer_commit": 1796757480151921
+            }
+          }
+        },
+        {
+          "ordinal": 10,
+          "request_id": "df7b8be6-519c-4f54-be79-68d35723fef1",
+          "run_id": "6a961ce6-e435-4172-acc2-cb599acbdf21",
+          "spans_ms": {
+            "request_to_journal": 2.048,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 3.231,
+            "writer_to_lock": 0.294,
+            "writer_to_lease": 0.519,
+            "lease_acquired_to_committed": 3.308,
+            "lease_committed_to_journal_completed": 0.412,
+            "journal_completed_to_writer_commit": 0.749,
+            "writer_execution": 4.988,
+            "postcommit_to_reply": 1.117,
+            "total": 11.392
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "d9174ad4-4c20-45a4-8f6e-936d0b28ebd7",
+            "writer_id_hash": "fb304d5102570ea8",
+            "server_epoch_us": {
+              "journal_created": 1796757480384080,
+              "approval_handler": 1796757480384088,
+              "lease_acquired": 1796757480387838,
+              "lease_committed": 1796757480391146,
+              "journal_completed": 1796757480391558,
+              "writer_start": 1796757480387319,
+              "lock_acquired": 1796757480387613,
+              "writer_commit": 1796757480392307
+            }
+          }
+        },
+        {
+          "ordinal": 11,
+          "request_id": "3dfcdc49-298a-4dab-a828-9a972bf3c5f7",
+          "run_id": "d7d01b0e-0bb6-4ca8-a66a-60a4dd38ef8e",
+          "spans_ms": {
+            "request_to_journal": 2.04,
+            "journal_to_handler": 0.009,
+            "handler_to_writer": 3.556,
+            "writer_to_lock": 0.363,
+            "writer_to_lease": 0.644,
+            "lease_acquired_to_committed": 3.291,
+            "lease_committed_to_journal_completed": 0.277,
+            "journal_completed_to_writer_commit": 1.041,
+            "writer_execution": 5.253,
+            "postcommit_to_reply": 0.857,
+            "total": 11.715
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "c109aaf3-3e2b-4f1b-9d80-54780f2e8f51",
+            "writer_id_hash": "56e2faa0f29d6b37",
+            "server_epoch_us": {
+              "journal_created": 1796757480617168,
+              "approval_handler": 1796757480617177,
+              "lease_acquired": 1796757480621377,
+              "lease_committed": 1796757480624668,
+              "journal_completed": 1796757480624945,
+              "writer_start": 1796757480620733,
+              "lock_acquired": 1796757480621096,
+              "writer_commit": 1796757480625986
+            }
+          }
+        },
+        {
+          "ordinal": 12,
+          "request_id": "ca790c1c-9c9e-4f49-861e-19adb1316fae",
+          "run_id": "6495ebd2-165c-49ff-870c-9288c101b091",
+          "spans_ms": {
+            "request_to_journal": 2.898,
+            "journal_to_handler": 0.012,
+            "handler_to_writer": 4.724,
+            "writer_to_lock": 0.389,
+            "writer_to_lease": 0.706,
+            "lease_acquired_to_committed": 3.878,
+            "lease_committed_to_journal_completed": 0.483,
+            "journal_completed_to_writer_commit": 0.96,
+            "writer_execution": 6.027,
+            "postcommit_to_reply": 1.175,
+            "total": 14.836
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "6ab3659d-617c-416f-8ecb-e497553b5ba3",
+            "writer_id_hash": "93dbe6ba8e482462",
+            "server_epoch_us": {
+              "journal_created": 1796757480860333,
+              "approval_handler": 1796757480860345,
+              "lease_acquired": 1796757480865775,
+              "lease_committed": 1796757480869653,
+              "journal_completed": 1796757480870136,
+              "writer_start": 1796757480865069,
+              "lock_acquired": 1796757480865458,
+              "writer_commit": 1796757480871096
+            }
+          }
+        },
+        {
+          "ordinal": 13,
+          "request_id": "a50b91bd-5e8f-4c32-8a22-18789fa7ab86",
+          "run_id": "cf7faef8-54d8-4fd1-aafd-7c1789bbe421",
+          "spans_ms": {
+            "request_to_journal": 1.396,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.117,
+            "writer_to_lock": 0.202,
+            "writer_to_lease": 0.349,
+            "lease_acquired_to_committed": 1.776,
+            "lease_committed_to_journal_completed": 0.162,
+            "journal_completed_to_writer_commit": 0.409,
+            "writer_execution": 2.696,
+            "postcommit_to_reply": 0.662,
+            "total": 6.876
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "5c9b5121-b06f-4133-b6ef-eb7283d1b208",
+            "writer_id_hash": "9a53ff8086be9b58",
+            "server_epoch_us": {
+              "journal_created": 1796757481100421,
+              "approval_handler": 1796757481100426,
+              "lease_acquired": 1796757481102892,
+              "lease_committed": 1796757481104668,
+              "journal_completed": 1796757481104830,
+              "writer_start": 1796757481102543,
+              "lock_acquired": 1796757481102745,
+              "writer_commit": 1796757481105239
+            }
+          }
+        },
+        {
+          "ordinal": 14,
+          "request_id": "3294d418-3517-4b6b-8df5-e66dd4f2bda1",
+          "run_id": "9d456945-f452-49eb-9e19-2271ebf0f93f",
+          "spans_ms": {
+            "request_to_journal": 3.594,
+            "journal_to_handler": 0.014,
+            "handler_to_writer": 4.319,
+            "writer_to_lock": 0.555,
+            "writer_to_lease": 0.943,
+            "lease_acquired_to_committed": 3.566,
+            "lease_committed_to_journal_completed": 0.383,
+            "journal_completed_to_writer_commit": 0.913,
+            "writer_execution": 5.805,
+            "postcommit_to_reply": 1.207,
+            "total": 14.939
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "4b3410cb-a8b6-4681-a047-588150c520a6",
+            "writer_id_hash": "e7d6ece3d1e3cb1b",
+            "server_epoch_us": {
+              "journal_created": 1796757481345771,
+              "approval_handler": 1796757481345785,
+              "lease_acquired": 1796757481351047,
+              "lease_committed": 1796757481354613,
+              "journal_completed": 1796757481354996,
+              "writer_start": 1796757481350104,
+              "lock_acquired": 1796757481350659,
+              "writer_commit": 1796757481355909
+            }
+          }
+        },
+        {
+          "ordinal": 15,
+          "request_id": "5326e37f-a799-4d11-ae78-5300c6133cb8",
+          "run_id": "e9766717-7c58-4777-b71f-24ca1c34a808",
+          "spans_ms": {
+            "request_to_journal": 2.691,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 2.958,
+            "writer_to_lock": 0.311,
+            "writer_to_lease": 0.55,
+            "lease_acquired_to_committed": 3.116,
+            "lease_committed_to_journal_completed": 0.355,
+            "journal_completed_to_writer_commit": 0.643,
+            "writer_execution": 4.664,
+            "postcommit_to_reply": 0.99,
+            "total": 11.313
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "6ffbb9fd-b676-4aa4-8ca4-1954ceb0914d",
+            "writer_id_hash": "8f867a33385a24e3",
+            "server_epoch_us": {
+              "journal_created": 1796757481585176,
+              "approval_handler": 1796757481585186,
+              "lease_acquired": 1796757481588694,
+              "lease_committed": 1796757481591810,
+              "journal_completed": 1796757481592165,
+              "writer_start": 1796757481588144,
+              "lock_acquired": 1796757481588455,
+              "writer_commit": 1796757481592808
+            }
+          }
+        },
+        {
+          "ordinal": 16,
+          "request_id": "f37cb2ea-62d3-4240-8602-4efd0b4b0ee4",
+          "run_id": "f3fcdfad-4bf3-48e8-b011-42518fb8921e",
+          "spans_ms": {
+            "request_to_journal": 1.809,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.283,
+            "writer_to_lock": 0.225,
+            "writer_to_lease": 0.405,
+            "lease_acquired_to_committed": 2.219,
+            "lease_committed_to_journal_completed": 0.21,
+            "journal_completed_to_writer_commit": 0.506,
+            "writer_execution": 3.34,
+            "postcommit_to_reply": 0.692,
+            "total": 8.13
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "27f169f7-6826-47e3-978d-a2671a39bc2d",
+            "writer_id_hash": "136e4ecf0f9a7c6c",
+            "server_epoch_us": {
+              "journal_created": 1796757481820942,
+              "approval_handler": 1796757481820948,
+              "lease_acquired": 1796757481823636,
+              "lease_committed": 1796757481825855,
+              "journal_completed": 1796757481826065,
+              "writer_start": 1796757481823231,
+              "lock_acquired": 1796757481823456,
+              "writer_commit": 1796757481826571
+            }
+          }
+        },
+        {
+          "ordinal": 17,
+          "request_id": "bf8aaad8-0234-48d6-a0ab-973c69571b60",
+          "run_id": "39bcecbd-b840-40b7-a0a4-e397ea942b6e",
+          "spans_ms": {
+            "request_to_journal": 2.141,
+            "journal_to_handler": 0.007,
+            "handler_to_writer": 3.282,
+            "writer_to_lock": 0.333,
+            "writer_to_lease": 0.577,
+            "lease_acquired_to_committed": 2.537,
+            "lease_committed_to_journal_completed": 0.264,
+            "journal_completed_to_writer_commit": 0.902,
+            "writer_execution": 4.28,
+            "postcommit_to_reply": 0.876,
+            "total": 10.586
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "461eed54-a818-49f0-aedf-11199f910c61",
+            "writer_id_hash": "704e8150e3854944",
+            "server_epoch_us": {
+              "journal_created": 1796757482059240,
+              "approval_handler": 1796757482059247,
+              "lease_acquired": 1796757482063106,
+              "lease_committed": 1796757482065643,
+              "journal_completed": 1796757482065907,
+              "writer_start": 1796757482062529,
+              "lock_acquired": 1796757482062862,
+              "writer_commit": 1796757482066809
+            }
+          }
+        },
+        {
+          "ordinal": 18,
+          "request_id": "af078bb6-b478-4874-a6a2-ed2fe836736c",
+          "run_id": "c0d1a95d-8808-4d38-8977-33925cf75dd1",
+          "spans_ms": {
+            "request_to_journal": 3.348,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 4.164,
+            "writer_to_lock": 0.543,
+            "writer_to_lease": 0.9,
+            "lease_acquired_to_committed": 3.909,
+            "lease_committed_to_journal_completed": 0.437,
+            "journal_completed_to_writer_commit": 1.473,
+            "writer_execution": 6.719,
+            "postcommit_to_reply": 1.427,
+            "total": 15.668
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "e482243d-b92f-4a40-bd5f-b12b7d828b97",
+            "writer_id_hash": "ccb3dad1e9aeff6f",
+            "server_epoch_us": {
+              "journal_created": 1796757482305787,
+              "approval_handler": 1796757482305797,
+              "lease_acquired": 1796757482310861,
+              "lease_committed": 1796757482314770,
+              "journal_completed": 1796757482315207,
+              "writer_start": 1796757482309961,
+              "lock_acquired": 1796757482310504,
+              "writer_commit": 1796757482316680
+            }
+          }
+        },
+        {
+          "ordinal": 19,
+          "request_id": "570951f7-dfc4-4ba5-84e1-e060f42cc95c",
+          "run_id": "6d06850a-ece6-4f14-9296-ece2ebaa9de5",
+          "spans_ms": {
+            "request_to_journal": 1.677,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.422,
+            "writer_to_lock": 0.235,
+            "writer_to_lease": 0.427,
+            "lease_acquired_to_committed": 2.103,
+            "lease_committed_to_journal_completed": 0.216,
+            "journal_completed_to_writer_commit": 1.953,
+            "writer_execution": 4.699,
+            "postcommit_to_reply": 0.88,
+            "total": 9.683
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "b28d4ab6-eb1a-4647-a16e-341681a4d91a",
+            "writer_id_hash": "018d28c72f8f6b7c",
+            "server_epoch_us": {
+              "journal_created": 1796757482539755,
+              "approval_handler": 1796757482539760,
+              "lease_acquired": 1796757482542609,
+              "lease_committed": 1796757482544712,
+              "journal_completed": 1796757482544928,
+              "writer_start": 1796757482542182,
+              "lock_acquired": 1796757482542417,
+              "writer_commit": 1796757482546881
+            }
+          }
+        }
+      ],
+      "retry_p99": {
+        "n": 20,
+        "ordinal": 7,
+        "same_p99_ordinals": [
+          7
+        ],
+        "request_id": "615c8be7-8f94-47e6-9723-de443cb1d095",
+        "run_id": "0fb6b05f-2302-4c3f-936b-069661c35dbd",
+        "p99_ms": 18.328,
+        "journal_id": "52ff3be7-c71b-4d7c-a66c-4b5a4956cda0",
+        "writer_checkpoints_ms": {
+          "writer_to_lease": 0.92,
+          "lease_to_journal_complete": 9.121,
+          "journal_to_lease_commit": 0.055,
+          "lease_commit_to_writer_commit": 0.841
+        },
+        "spans_ms": {
+          "request_to_writer": 5.981,
+          "writer_execution": 10.937,
+          "postcommit_to_reply": 1.41
+        },
+        "queue_wait_floor_ms": 1,
+        "lock_wait_floor_ms": 0,
+        "busy_retries": 0
+      }
+    },
+    {
+      "window": "load-2-A.json",
+      "raw_sha256": "1ca373dc9c8961edde424a39f3ae261fd26faf7ed89b9a87947997f23573f7b9",
+      "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+      "mode": "api",
+      "rank_ordinals": {
+        "p95": 6,
+        "p99": 3
+      },
+      "first_send_ms": 1007.996,
+      "first_reply_ms": 1024.155,
+      "first_peer_initializations_ms": [
+        1018.541,
+        1031.379
+      ],
+      "first_provider_finish_ms": 1059.133,
+      "first_output_submit_writer_start_ms": 1053.409,
+      "rows": [
+        {
+          "ordinal": 0,
+          "request_id": "bae53091-0be5-428c-b426-d761013c57d3",
+          "run_id": "312ee818-c5b6-44db-a4bf-20b86d6194ee",
+          "spans_ms": {
+            "request_to_journal": 4.567,
+            "journal_to_handler": 0.014,
+            "handler_to_writer": 3.684,
+            "writer_to_lock": 0.242,
+            "writer_to_lease": 0.488,
+            "lease_acquired_to_committed": 5.305,
+            "lease_committed_to_journal_completed": 0.594,
+            "journal_completed_to_writer_commit": 0.733,
+            "writer_execution": 7.12,
+            "postcommit_to_reply": 0.774,
+            "total": 16.159
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "43eed720-dfce-433c-bf0d-0da46bb00f36",
+            "writer_id_hash": "f489a59fbff16dea",
+            "server_epoch_us": {
+              "journal_created": 1796758274098962,
+              "approval_handler": 1796758274098976,
+              "lease_acquired": 1796758274103148,
+              "lease_committed": 1796758274108453,
+              "journal_completed": 1796758274109047,
+              "writer_start": 1796758274102660,
+              "lock_acquired": 1796758274102902,
+              "writer_commit": 1796758274109780
+            }
+          }
+        },
+        {
+          "ordinal": 1,
+          "request_id": "9ff243f9-6b43-4d2a-ae2b-3d16df341535",
+          "run_id": "2ff94024-01a8-40ad-9f9c-47620d49d17a",
+          "spans_ms": {
+            "request_to_journal": 2.449,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 3.786,
+            "writer_to_lock": 0.352,
+            "writer_to_lease": 0.627,
+            "lease_acquired_to_committed": 3.828,
+            "lease_committed_to_journal_completed": 0.418,
+            "journal_completed_to_writer_commit": 0.948,
+            "writer_execution": 5.821,
+            "postcommit_to_reply": 1.315,
+            "total": 13.381
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "7028deb1-601b-4e47-b871-3aa8423e1e8e",
+            "writer_id_hash": "7b2d70c008921c44",
+            "server_epoch_us": {
+              "journal_created": 1796758274338376,
+              "approval_handler": 1796758274338386,
+              "lease_acquired": 1796758274342799,
+              "lease_committed": 1796758274346627,
+              "journal_completed": 1796758274347045,
+              "writer_start": 1796758274342172,
+              "lock_acquired": 1796758274342524,
+              "writer_commit": 1796758274347993
+            }
+          }
+        },
+        {
+          "ordinal": 2,
+          "request_id": "cfa9a12a-98e6-4e22-acec-f44f1d7e9981",
+          "run_id": "954e0dd6-1dc7-4be8-af30-3ee59c5443bb",
+          "spans_ms": {
+            "request_to_journal": 2.521,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 3.525,
+            "writer_to_lock": 0.357,
+            "writer_to_lease": 0.626,
+            "lease_acquired_to_committed": 3.483,
+            "lease_committed_to_journal_completed": 0.633,
+            "journal_completed_to_writer_commit": 0.727,
+            "writer_execution": 5.469,
+            "postcommit_to_reply": 0.977,
+            "total": 12.5
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "00703f91-4fe8-4b08-b60e-94cfd4363c7b",
+            "writer_id_hash": "e593828958a88c54",
+            "server_epoch_us": {
+              "journal_created": 1796758274578753,
+              "approval_handler": 1796758274578761,
+              "lease_acquired": 1796758274582912,
+              "lease_committed": 1796758274586395,
+              "journal_completed": 1796758274587028,
+              "writer_start": 1796758274582286,
+              "lock_acquired": 1796758274582643,
+              "writer_commit": 1796758274587755
+            }
+          }
+        },
+        {
+          "ordinal": 3,
+          "request_id": "91595c0c-602b-4d46-9016-4f2e38b93396",
+          "run_id": "eff560cd-f37a-4e42-b367-744b95372a31",
+          "spans_ms": {
+            "request_to_journal": 4.734,
+            "journal_to_handler": 0.013,
+            "handler_to_writer": 4.868,
+            "writer_to_lock": 0.603,
+            "writer_to_lease": 1.081,
+            "lease_acquired_to_committed": 5.045,
+            "lease_committed_to_journal_completed": 0.407,
+            "journal_completed_to_writer_commit": 1.568,
+            "writer_execution": 8.101,
+            "postcommit_to_reply": 1.724,
+            "total": 19.44
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "d4a9dc53-65d5-4c4c-b3f2-27332dad290d",
+            "writer_id_hash": "ff82698c005a88da",
+            "server_epoch_us": {
+              "journal_created": 1796758274820138,
+              "approval_handler": 1796758274820151,
+              "lease_acquired": 1796758274826100,
+              "lease_committed": 1796758274831145,
+              "journal_completed": 1796758274831552,
+              "writer_start": 1796758274825019,
+              "lock_acquired": 1796758274825622,
+              "writer_commit": 1796758274833120
+            }
+          }
+        },
+        {
+          "ordinal": 4,
+          "request_id": "a467fd7e-0ce3-4162-b1bc-766f04d4beea",
+          "run_id": "713bd74e-c2d9-4d60-8150-0fcca5d9d9cf",
+          "spans_ms": {
+            "request_to_journal": 1.533,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.369,
+            "writer_to_lock": 0.221,
+            "writer_to_lease": 0.4,
+            "lease_acquired_to_committed": 2.457,
+            "lease_committed_to_journal_completed": 0.225,
+            "journal_completed_to_writer_commit": 0.546,
+            "writer_execution": 3.628,
+            "postcommit_to_reply": 0.672,
+            "total": 8.208
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "b7706e02-81c8-4592-b8a6-8f601a0f218c",
+            "writer_id_hash": "874fab635d647d7d",
+            "server_epoch_us": {
+              "journal_created": 1796758275057982,
+              "approval_handler": 1796758275057988,
+              "lease_acquired": 1796758275060757,
+              "lease_committed": 1796758275063214,
+              "journal_completed": 1796758275063439,
+              "writer_start": 1796758275060357,
+              "lock_acquired": 1796758275060578,
+              "writer_commit": 1796758275063985
+            }
+          }
+        },
+        {
+          "ordinal": 5,
+          "request_id": "60c5e463-ff17-49c5-a816-3722bc4b465e",
+          "run_id": "ce3f69bd-1406-487e-a57f-9e1dfcf1351f",
+          "spans_ms": {
+            "request_to_journal": 3.184,
+            "journal_to_handler": 0.014,
+            "handler_to_writer": 3.306,
+            "writer_to_lock": 0.336,
+            "writer_to_lease": 0.602,
+            "lease_acquired_to_committed": 3.357,
+            "lease_committed_to_journal_completed": 0.411,
+            "journal_completed_to_writer_commit": 1.181,
+            "writer_execution": 5.551,
+            "postcommit_to_reply": 0.926,
+            "total": 12.981
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "e6162f9f-da2a-469d-a997-0bf392356a01",
+            "writer_id_hash": "e3cac38176fa7758",
+            "server_epoch_us": {
+              "journal_created": 1796758275299377,
+              "approval_handler": 1796758275299391,
+              "lease_acquired": 1796758275303299,
+              "lease_committed": 1796758275306656,
+              "journal_completed": 1796758275307067,
+              "writer_start": 1796758275302697,
+              "lock_acquired": 1796758275303033,
+              "writer_commit": 1796758275308248
+            }
+          }
+        },
+        {
+          "ordinal": 6,
+          "request_id": "bbdf7e9e-f2d4-4720-8202-8296da1a2a5f",
+          "run_id": "8c928d5e-bee6-4c3e-92b0-a93ffa2f4544",
+          "spans_ms": {
+            "request_to_journal": 2.278,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 9.537,
+            "writer_to_lock": 0.299,
+            "writer_to_lease": 0.556,
+            "lease_acquired_to_committed": 3.363,
+            "lease_committed_to_journal_completed": 0.406,
+            "journal_completed_to_writer_commit": 0.75,
+            "writer_execution": 5.075,
+            "postcommit_to_reply": 1.03,
+            "total": 17.93
+          },
+          "queue_wait_floor_ms": 5,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "954a8312-b9ab-4426-99b5-edb54186d8f1",
+            "writer_id_hash": "e629eee2920546e1",
+            "server_epoch_us": {
+              "journal_created": 1796758275537792,
+              "approval_handler": 1796758275537802,
+              "lease_acquired": 1796758275547895,
+              "lease_committed": 1796758275551258,
+              "journal_completed": 1796758275551664,
+              "writer_start": 1796758275547339,
+              "lock_acquired": 1796758275547638,
+              "writer_commit": 1796758275552414
+            }
+          }
+        },
+        {
+          "ordinal": 7,
+          "request_id": "8daa5444-7fbd-41f0-8a2a-45e575f0edb1",
+          "run_id": "980d8adb-3e5a-4e82-9cdf-76d74c0bd8eb",
+          "spans_ms": {
+            "request_to_journal": 1.655,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.651,
+            "writer_to_lock": 0.319,
+            "writer_to_lease": 0.517,
+            "lease_acquired_to_committed": 2.825,
+            "lease_committed_to_journal_completed": 0.241,
+            "journal_completed_to_writer_commit": 0.586,
+            "writer_execution": 4.169,
+            "postcommit_to_reply": 0.69,
+            "total": 9.171
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "99c41f21-dbc1-4dfc-bc66-b5934b7b1ad6",
+            "writer_id_hash": "05a0726e453505d2",
+            "server_epoch_us": {
+              "journal_created": 1796758275772387,
+              "approval_handler": 1796758275772393,
+              "lease_acquired": 1796758275775561,
+              "lease_committed": 1796758275778386,
+              "journal_completed": 1796758275778627,
+              "writer_start": 1796758275775044,
+              "lock_acquired": 1796758275775363,
+              "writer_commit": 1796758275779213
+            }
+          }
+        },
+        {
+          "ordinal": 8,
+          "request_id": "ec1681ab-9ef0-4fa8-b939-574a4664cfba",
+          "run_id": "3b8bc046-bd67-4f34-8735-846a1c264053",
+          "spans_ms": {
+            "request_to_journal": 2.277,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 3.984,
+            "writer_to_lock": 0.429,
+            "writer_to_lease": 0.804,
+            "lease_acquired_to_committed": 4.791,
+            "lease_committed_to_journal_completed": 0.479,
+            "journal_completed_to_writer_commit": 1.182,
+            "writer_execution": 7.256,
+            "postcommit_to_reply": 1.693,
+            "total": 15.218
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "16d06d24-b7de-455c-8235-b3c8eecf8bdd",
+            "writer_id_hash": "460cf3e23f1e8f5b",
+            "server_epoch_us": {
+              "journal_created": 1796758276014846,
+              "approval_handler": 1796758276014854,
+              "lease_acquired": 1796758276019642,
+              "lease_committed": 1796758276024433,
+              "journal_completed": 1796758276024912,
+              "writer_start": 1796758276018838,
+              "lock_acquired": 1796758276019267,
+              "writer_commit": 1796758276026094
+            }
+          }
+        },
+        {
+          "ordinal": 9,
+          "request_id": "1a4b1677-9513-4e51-b054-407e277af157",
+          "run_id": "486a2e2d-cef7-4289-80eb-edaba4028c0a",
+          "spans_ms": {
+            "request_to_journal": 3.21,
+            "journal_to_handler": 0.012,
+            "handler_to_writer": 4.449,
+            "writer_to_lock": 0.431,
+            "writer_to_lease": 0.748,
+            "lease_acquired_to_committed": 4.82,
+            "lease_committed_to_journal_completed": 0.415,
+            "journal_completed_to_writer_commit": 1.416,
+            "writer_execution": 7.399,
+            "postcommit_to_reply": 1.292,
+            "total": 16.362
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "65facf7b-f9f0-4155-af44-7ad6e1701c57",
+            "writer_id_hash": "b5cdb94fc231a6e9",
+            "server_epoch_us": {
+              "journal_created": 1796758276259343,
+              "approval_handler": 1796758276259355,
+              "lease_acquired": 1796758276264552,
+              "lease_committed": 1796758276269372,
+              "journal_completed": 1796758276269787,
+              "writer_start": 1796758276263804,
+              "lock_acquired": 1796758276264235,
+              "writer_commit": 1796758276271203
+            }
+          }
+        },
+        {
+          "ordinal": 10,
+          "request_id": "baa8ec14-f1d8-4223-9b86-dbc308d73b7d",
+          "run_id": "ed7dd8c9-b971-4bcc-abf5-8b44898dfded",
+          "spans_ms": {
+            "request_to_journal": 1.662,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 3.005,
+            "writer_to_lock": 0.279,
+            "writer_to_lease": 0.502,
+            "lease_acquired_to_committed": 2.885,
+            "lease_committed_to_journal_completed": 0.275,
+            "journal_completed_to_writer_commit": 0.746,
+            "writer_execution": 4.408,
+            "postcommit_to_reply": 1.035,
+            "total": 10.116
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "9f9b583f-0b58-4619-9e29-1b30855321e0",
+            "writer_id_hash": "e3c5cf5a250996ac",
+            "server_epoch_us": {
+              "journal_created": 1796758276497288,
+              "approval_handler": 1796758276497294,
+              "lease_acquired": 1796758276500801,
+              "lease_committed": 1796758276503686,
+              "journal_completed": 1796758276503961,
+              "writer_start": 1796758276500299,
+              "lock_acquired": 1796758276500578,
+              "writer_commit": 1796758276504707
+            }
+          }
+        },
+        {
+          "ordinal": 11,
+          "request_id": "ff0056cb-3534-42f2-ae5f-c5a5811c7c76",
+          "run_id": "6e4146f8-8fae-4ab5-a4b0-aacd6a8ac145",
+          "spans_ms": {
+            "request_to_journal": 2.31,
+            "journal_to_handler": 0.011,
+            "handler_to_writer": 4.352,
+            "writer_to_lock": 0.397,
+            "writer_to_lease": 0.674,
+            "lease_acquired_to_committed": 3.418,
+            "lease_committed_to_journal_completed": 0.324,
+            "journal_completed_to_writer_commit": 0.998,
+            "writer_execution": 5.414,
+            "postcommit_to_reply": 0.983,
+            "total": 13.07
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "4c22d2e2-df0a-4e9d-8fc5-e207c700a341",
+            "writer_id_hash": "4ad6051abc3f9890",
+            "server_epoch_us": {
+              "journal_created": 1796758276731696,
+              "approval_handler": 1796758276731707,
+              "lease_acquired": 1796758276736733,
+              "lease_committed": 1796758276740151,
+              "journal_completed": 1796758276740475,
+              "writer_start": 1796758276736059,
+              "lock_acquired": 1796758276736456,
+              "writer_commit": 1796758276741473
+            }
+          }
+        },
+        {
+          "ordinal": 12,
+          "request_id": "d937a3f7-8490-4b7a-8af8-f11a3d07cebd",
+          "run_id": "57352d0f-bae2-46f1-bf9f-a1c3c152c1f5",
+          "spans_ms": {
+            "request_to_journal": 3.102,
+            "journal_to_handler": 0.012,
+            "handler_to_writer": 4.021,
+            "writer_to_lock": 0.447,
+            "writer_to_lease": 0.819,
+            "lease_acquired_to_committed": 4.68,
+            "lease_committed_to_journal_completed": 0.413,
+            "journal_completed_to_writer_commit": 1.246,
+            "writer_execution": 7.158,
+            "postcommit_to_reply": 1.37,
+            "total": 15.663
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "89a60d70-476c-41cd-a4ac-9fe5e1f43c64",
+            "writer_id_hash": "493201926f373d11",
+            "server_epoch_us": {
+              "journal_created": 1796758276975819,
+              "approval_handler": 1796758276975831,
+              "lease_acquired": 1796758276980671,
+              "lease_committed": 1796758276985351,
+              "journal_completed": 1796758276985764,
+              "writer_start": 1796758276979852,
+              "lock_acquired": 1796758276980299,
+              "writer_commit": 1796758276987010
+            }
+          }
+        },
+        {
+          "ordinal": 13,
+          "request_id": "d11d2447-9423-47c8-a177-38590e114195",
+          "run_id": "b6fee172-613c-4a43-930c-e7916e5a07bb",
+          "spans_ms": {
+            "request_to_journal": 1.68,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.648,
+            "writer_to_lock": 0.249,
+            "writer_to_lease": 0.444,
+            "lease_acquired_to_committed": 2.325,
+            "lease_committed_to_journal_completed": 0.223,
+            "journal_completed_to_writer_commit": 0.559,
+            "writer_execution": 3.551,
+            "postcommit_to_reply": 0.771,
+            "total": 8.656
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "dacaa83d-d426-4046-aeb7-cfd208a40ef6",
+            "writer_id_hash": "b82c7e430a2839a2",
+            "server_epoch_us": {
+              "journal_created": 1796758277216721,
+              "approval_handler": 1796758277216727,
+              "lease_acquired": 1796758277219819,
+              "lease_committed": 1796758277222144,
+              "journal_completed": 1796758277222367,
+              "writer_start": 1796758277219375,
+              "lock_acquired": 1796758277219624,
+              "writer_commit": 1796758277222926
+            }
+          }
+        },
+        {
+          "ordinal": 14,
+          "request_id": "8870f901-1a05-40f2-917b-e2b6a5ac0189",
+          "run_id": "83ff1d88-8b26-4e26-a0af-e5b56b88f554",
+          "spans_ms": {
+            "request_to_journal": 3.009,
+            "journal_to_handler": 0.012,
+            "handler_to_writer": 4.846,
+            "writer_to_lock": 0.511,
+            "writer_to_lease": 0.949,
+            "lease_acquired_to_committed": 3.925,
+            "lease_committed_to_journal_completed": 0.331,
+            "journal_completed_to_writer_commit": 0.866,
+            "writer_execution": 6.071,
+            "postcommit_to_reply": 1.042,
+            "total": 14.98
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "9ca76d5a-f7bb-4356-8fac-09f903fd95da",
+            "writer_id_hash": "6bc6510ed9b8ce88",
+            "server_epoch_us": {
+              "journal_created": 1796758277457463,
+              "approval_handler": 1796758277457475,
+              "lease_acquired": 1796758277463270,
+              "lease_committed": 1796758277467195,
+              "journal_completed": 1796758277467526,
+              "writer_start": 1796758277462321,
+              "lock_acquired": 1796758277462832,
+              "writer_commit": 1796758277468392
+            }
+          }
+        },
+        {
+          "ordinal": 15,
+          "request_id": "6f16e481-f20a-4cb5-a607-f5ff015f3579",
+          "run_id": "c06d5e15-026c-49bd-abe2-ee3982601f28",
+          "spans_ms": {
+            "request_to_journal": 3.728,
+            "journal_to_handler": 0.009,
+            "handler_to_writer": 4.525,
+            "writer_to_lock": 0.406,
+            "writer_to_lease": 0.72,
+            "lease_acquired_to_committed": 3.28,
+            "lease_committed_to_journal_completed": 0.294,
+            "journal_completed_to_writer_commit": 0.727,
+            "writer_execution": 5.021,
+            "postcommit_to_reply": 1.034,
+            "total": 14.317
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "76f2ae90-964e-47cf-9184-845774b66009",
+            "writer_id_hash": "f6df940ea12c07d9",
+            "server_epoch_us": {
+              "journal_created": 1796758277696596,
+              "approval_handler": 1796758277696605,
+              "lease_acquired": 1796758277701850,
+              "lease_committed": 1796758277705130,
+              "journal_completed": 1796758277705424,
+              "writer_start": 1796758277701130,
+              "lock_acquired": 1796758277701536,
+              "writer_commit": 1796758277706151
+            }
+          }
+        },
+        {
+          "ordinal": 16,
+          "request_id": "6db6e0c0-f250-4efe-a2ed-0427e1c3aa21",
+          "run_id": "0b56308a-6b71-44d8-a462-56319f4b1e0f",
+          "spans_ms": {
+            "request_to_journal": 1.415,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.589,
+            "writer_to_lock": 0.25,
+            "writer_to_lease": 0.447,
+            "lease_acquired_to_committed": 2.25,
+            "lease_committed_to_journal_completed": 0.239,
+            "journal_completed_to_writer_commit": 0.635,
+            "writer_execution": 3.571,
+            "postcommit_to_reply": 0.745,
+            "total": 8.325
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "e13d60f5-6485-46c2-bbde-e450d95cba3f",
+            "writer_id_hash": "3bbcc8a31050196e",
+            "server_epoch_us": {
+              "journal_created": 1796758277934835,
+              "approval_handler": 1796758277934840,
+              "lease_acquired": 1796758277937876,
+              "lease_committed": 1796758277940126,
+              "journal_completed": 1796758277940365,
+              "writer_start": 1796758277937429,
+              "lock_acquired": 1796758277937679,
+              "writer_commit": 1796758277941000
+            }
+          }
+        },
+        {
+          "ordinal": 17,
+          "request_id": "ca96eb5f-72a5-4aeb-bdf0-6e2cea75078f",
+          "run_id": "ad653483-2eb6-4f96-bbec-f9999a8adbff",
+          "spans_ms": {
+            "request_to_journal": 2.108,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 3.659,
+            "writer_to_lock": 0.335,
+            "writer_to_lease": 0.61,
+            "lease_acquired_to_committed": 2.713,
+            "lease_committed_to_journal_completed": 0.287,
+            "journal_completed_to_writer_commit": 0.703,
+            "writer_execution": 4.313,
+            "postcommit_to_reply": 0.939,
+            "total": 11.029
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "a3c30b8c-6071-454b-8076-b1824d241c0f",
+            "writer_id_hash": "de7e5cb1e0b3f653",
+            "server_epoch_us": {
+              "journal_created": 1796758278176594,
+              "approval_handler": 1796758278176604,
+              "lease_acquired": 1796758278180873,
+              "lease_committed": 1796758278183586,
+              "journal_completed": 1796758278183873,
+              "writer_start": 1796758278180263,
+              "lock_acquired": 1796758278180598,
+              "writer_commit": 1796758278184576
+            }
+          }
+        },
+        {
+          "ordinal": 18,
+          "request_id": "5eb3f16a-2b7c-455d-8f9f-5690b4788564",
+          "run_id": "3cca2a49-67d5-4247-b91a-a7447e1f8d81",
+          "spans_ms": {
+            "request_to_journal": 3.37,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 3.9,
+            "writer_to_lock": 0.333,
+            "writer_to_lease": 0.614,
+            "lease_acquired_to_committed": 2.482,
+            "lease_committed_to_journal_completed": 0.274,
+            "journal_completed_to_writer_commit": 0.673,
+            "writer_execution": 4.043,
+            "postcommit_to_reply": 0.864,
+            "total": 12.185
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "5bfeb2dd-5131-4604-a6b5-145f52e1f9d8",
+            "writer_id_hash": "19f6cf290094e310",
+            "server_epoch_us": {
+              "journal_created": 1796758278411894,
+              "approval_handler": 1796758278411902,
+              "lease_acquired": 1796758278416416,
+              "lease_committed": 1796758278418898,
+              "journal_completed": 1796758278419172,
+              "writer_start": 1796758278415802,
+              "lock_acquired": 1796758278416135,
+              "writer_commit": 1796758278419845
+            }
+          }
+        },
+        {
+          "ordinal": 19,
+          "request_id": "5da93b21-1cce-48df-a241-f89c16b77c70",
+          "run_id": "e89b7f42-9bde-4bbb-84c2-97636749dbc9",
+          "spans_ms": {
+            "request_to_journal": 1.264,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 4.512,
+            "writer_to_lock": 0.246,
+            "writer_to_lease": 0.443,
+            "lease_acquired_to_committed": 2.095,
+            "lease_committed_to_journal_completed": 0.222,
+            "journal_completed_to_writer_commit": 0.503,
+            "writer_execution": 3.263,
+            "postcommit_to_reply": 0.822,
+            "total": 9.867
+          },
+          "queue_wait_floor_ms": 1,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "815f412c-879b-447a-a371-7a24f921ffc8",
+            "writer_id_hash": "34effcd4f3fb27d8",
+            "server_epoch_us": {
+              "journal_created": 1796758278656637,
+              "approval_handler": 1796758278656643,
+              "lease_acquired": 1796758278661598,
+              "lease_committed": 1796758278663693,
+              "journal_completed": 1796758278663915,
+              "writer_start": 1796758278661155,
+              "lock_acquired": 1796758278661401,
+              "writer_commit": 1796758278664418
+            }
+          }
+        }
+      ],
+      "retry_p99": {
+        "n": 20,
+        "ordinal": 9,
+        "same_p99_ordinals": [
+          9
+        ],
+        "request_id": "0a2e4d21-78f8-441e-8c2b-18d9bdbc1afe",
+        "run_id": "49eb2656-8413-44f4-8efc-b587ea6d96d1",
+        "p99_ms": 19.263,
+        "journal_id": "766f2be0-0840-4c78-a3c8-2cb7caeef489",
+        "writer_checkpoints_ms": {
+          "writer_to_lease": 1.065,
+          "lease_to_journal_complete": 10.799,
+          "journal_to_lease_commit": 0.059,
+          "lease_commit_to_writer_commit": 1.267
+        },
+        "spans_ms": {
+          "request_to_writer": 4.852,
+          "writer_execution": 13.19,
+          "postcommit_to_reply": 1.221
+        },
+        "queue_wait_floor_ms": 0,
+        "lock_wait_floor_ms": 0,
+        "busy_retries": 0
+      }
+    },
+    {
+      "window": "load-2-F.json",
+      "raw_sha256": "8a1745ca6ae4f1951972845e690bdd5ca2f3fd82ef92b14fc6bf2f90f342b410",
+      "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+      "mode": "files",
+      "rank_ordinals": {
+        "p95": 0,
+        "p99": 19
+      },
+      "first_send_ms": 1002.061,
+      "first_reply_ms": 1010.696,
+      "first_peer_initializations_ms": [],
+      "first_provider_finish_ms": 1024.906,
+      "first_output_submit_writer_start_ms": null,
+      "rows": [
+        {
+          "ordinal": 0,
+          "request_id": "7091b11e-df18-48d1-8daa-17b7e7d10e95",
+          "run_id": "ff06a3cf-42e0-4c5e-a466-8874f614ec22",
+          "spans_ms": {
+            "request_to_journal": 1.785,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 2.214,
+            "writer_to_lock": 0.221,
+            "writer_to_lease": 0.404,
+            "lease_acquired_to_committed": 2.783,
+            "lease_committed_to_journal_completed": 0.301,
+            "journal_completed_to_writer_commit": 0.464,
+            "writer_execution": 3.952,
+            "postcommit_to_reply": 0.674,
+            "total": 8.635
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "8a97fdd4-8fc2-4062-bd5f-286eed6202e1",
+            "writer_id_hash": "8d3b66e02a7ba99c",
+            "server_epoch_us": {
+              "journal_created": 1796757876844709,
+              "approval_handler": 1796757876844719,
+              "lease_acquired": 1796757876847337,
+              "lease_committed": 1796757876850120,
+              "journal_completed": 1796757876850421,
+              "writer_start": 1796757876846933,
+              "lock_acquired": 1796757876847154,
+              "writer_commit": 1796757876850885
+            }
+          }
+        },
+        {
+          "ordinal": 1,
+          "request_id": "72e97cd0-3d4d-46bc-83cf-aef75ca9e54f",
+          "run_id": "2b915a6c-e7d6-46ca-b348-60221a14593f",
+          "spans_ms": {
+            "request_to_journal": 1.631,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.032,
+            "writer_to_lock": 0.209,
+            "writer_to_lease": 0.357,
+            "lease_acquired_to_committed": 2.479,
+            "lease_committed_to_journal_completed": 0.268,
+            "journal_completed_to_writer_commit": 0.428,
+            "writer_execution": 3.532,
+            "postcommit_to_reply": 0.613,
+            "total": 7.813
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "846699cf-2067-4c7f-b39e-c8b292b1c06d",
+            "writer_id_hash": "1e75ecb482d8f0db",
+            "server_epoch_us": {
+              "journal_created": 1796757877090842,
+              "approval_handler": 1796757877090847,
+              "lease_acquired": 1796757877093236,
+              "lease_committed": 1796757877095715,
+              "journal_completed": 1796757877095983,
+              "writer_start": 1796757877092879,
+              "lock_acquired": 1796757877093088,
+              "writer_commit": 1796757877096411
+            }
+          }
+        },
+        {
+          "ordinal": 2,
+          "request_id": "d6ee4604-513f-4de9-9fe8-2c94b8ebcf4a",
+          "run_id": "7c5db90b-a4b9-4edc-86b5-47a644a144e5",
+          "spans_ms": {
+            "request_to_journal": 1.664,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 2.125,
+            "writer_to_lock": 0.211,
+            "writer_to_lease": 0.396,
+            "lease_acquired_to_committed": 2.336,
+            "lease_committed_to_journal_completed": 0.29,
+            "journal_completed_to_writer_commit": 0.905,
+            "writer_execution": 3.927,
+            "postcommit_to_reply": 0.615,
+            "total": 8.341
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "ec03e104-ba0b-4a12-a043-0dd3027b7cbf",
+            "writer_id_hash": "d930b61e05d00309",
+            "server_epoch_us": {
+              "journal_created": 1796757877328584,
+              "approval_handler": 1796757877328594,
+              "lease_acquired": 1796757877331115,
+              "lease_committed": 1796757877333451,
+              "journal_completed": 1796757877333741,
+              "writer_start": 1796757877330719,
+              "lock_acquired": 1796757877330930,
+              "writer_commit": 1796757877334646
+            }
+          }
+        },
+        {
+          "ordinal": 3,
+          "request_id": "27404a32-c5d7-4f36-b817-66c230e2d450",
+          "run_id": "aae0aa0b-f6b4-4688-9a0c-af0d5b09f17a",
+          "spans_ms": {
+            "request_to_journal": 1.623,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.009,
+            "writer_to_lock": 0.213,
+            "writer_to_lease": 0.368,
+            "lease_acquired_to_committed": 2.385,
+            "lease_committed_to_journal_completed": 0.26,
+            "journal_completed_to_writer_commit": 0.74,
+            "writer_execution": 3.753,
+            "postcommit_to_reply": 0.6,
+            "total": 7.99
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "3db09163-dde5-4944-8e4b-86a57c4ea9aa",
+            "writer_id_hash": "d5dcc0f7313d3ef0",
+            "server_epoch_us": {
+              "journal_created": 1796757877564397,
+              "approval_handler": 1796757877564402,
+              "lease_acquired": 1796757877566779,
+              "lease_committed": 1796757877569164,
+              "journal_completed": 1796757877569424,
+              "writer_start": 1796757877566411,
+              "lock_acquired": 1796757877566624,
+              "writer_commit": 1796757877570164
+            }
+          }
+        },
+        {
+          "ordinal": 4,
+          "request_id": "8b3aaabc-73ec-4bd4-b1b1-55e7e339c9f0",
+          "run_id": "1335dc06-d41c-43bc-abfb-0c71aeecfcf2",
+          "spans_ms": {
+            "request_to_journal": 1.598,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.027,
+            "writer_to_lock": 0.213,
+            "writer_to_lease": 0.362,
+            "lease_acquired_to_committed": 2.221,
+            "lease_committed_to_journal_completed": 0.195,
+            "journal_completed_to_writer_commit": 0.764,
+            "writer_execution": 3.542,
+            "postcommit_to_reply": 0.596,
+            "total": 7.768
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "c5075dcc-6281-4bd3-8b90-32e36527ddbe",
+            "writer_id_hash": "b7d72ecaa7cc0a09",
+            "server_epoch_us": {
+              "journal_created": 1796757877803632,
+              "approval_handler": 1796757877803637,
+              "lease_acquired": 1796757877806026,
+              "lease_committed": 1796757877808247,
+              "journal_completed": 1796757877808442,
+              "writer_start": 1796757877805664,
+              "lock_acquired": 1796757877805877,
+              "writer_commit": 1796757877809206
+            }
+          }
+        },
+        {
+          "ordinal": 5,
+          "request_id": "fd1b5db9-96c5-4b1a-83d1-64fb6c513538",
+          "run_id": "bad6e1a4-d2d4-4d3b-a889-d43acef56ca5",
+          "spans_ms": {
+            "request_to_journal": 1.576,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.04,
+            "writer_to_lock": 0.219,
+            "writer_to_lease": 0.378,
+            "lease_acquired_to_committed": 2.312,
+            "lease_committed_to_journal_completed": 0.181,
+            "journal_completed_to_writer_commit": 0.529,
+            "writer_execution": 3.4,
+            "postcommit_to_reply": 0.621,
+            "total": 7.642
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "2eb9f140-3129-4ae7-8a03-7cb38cdb1f63",
+            "writer_id_hash": "a0903acb56e8e00e",
+            "server_epoch_us": {
+              "journal_created": 1796757878050610,
+              "approval_handler": 1796757878050615,
+              "lease_acquired": 1796757878053033,
+              "lease_committed": 1796757878055345,
+              "journal_completed": 1796757878055526,
+              "writer_start": 1796757878052655,
+              "lock_acquired": 1796757878052874,
+              "writer_commit": 1796757878056055
+            }
+          }
+        },
+        {
+          "ordinal": 6,
+          "request_id": "12feb998-3759-48d2-9902-4624df79d4f4",
+          "run_id": "1fe8b9e3-0bd2-4b43-bdfa-e66e4445adbb",
+          "spans_ms": {
+            "request_to_journal": 1.559,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.054,
+            "writer_to_lock": 0.224,
+            "writer_to_lease": 0.386,
+            "lease_acquired_to_committed": 2.515,
+            "lease_committed_to_journal_completed": 0.298,
+            "journal_completed_to_writer_commit": 0.739,
+            "writer_execution": 3.938,
+            "postcommit_to_reply": 0.595,
+            "total": 8.151
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "89cc649d-0abb-4281-b52a-9e70e42e1c5b",
+            "writer_id_hash": "0b23bfcb6508a7e6",
+            "server_epoch_us": {
+              "journal_created": 1796757878292434,
+              "approval_handler": 1796757878292439,
+              "lease_acquired": 1796757878294879,
+              "lease_committed": 1796757878297394,
+              "journal_completed": 1796757878297692,
+              "writer_start": 1796757878294493,
+              "lock_acquired": 1796757878294717,
+              "writer_commit": 1796757878298431
+            }
+          }
+        },
+        {
+          "ordinal": 7,
+          "request_id": "e7988be8-73e5-4008-b981-0f5874275bef",
+          "run_id": "ed882394-1506-4e76-881f-2452a2d4db78",
+          "spans_ms": {
+            "request_to_journal": 1.637,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.082,
+            "writer_to_lock": 0.208,
+            "writer_to_lease": 0.356,
+            "lease_acquired_to_committed": 2.069,
+            "lease_committed_to_journal_completed": 0.2,
+            "journal_completed_to_writer_commit": 0.7,
+            "writer_execution": 3.325,
+            "postcommit_to_reply": 0.614,
+            "total": 7.664
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "11e13fab-fe2c-45a2-882b-f51f0252e83c",
+            "writer_id_hash": "43dd5be9b6f17d88",
+            "server_epoch_us": {
+              "journal_created": 1796757878532339,
+              "approval_handler": 1796757878532345,
+              "lease_acquired": 1796757878534783,
+              "lease_committed": 1796757878536852,
+              "journal_completed": 1796757878537052,
+              "writer_start": 1796757878534427,
+              "lock_acquired": 1796757878534635,
+              "writer_commit": 1796757878537752
+            }
+          }
+        },
+        {
+          "ordinal": 8,
+          "request_id": "7a7db856-ae44-48fd-b606-45f47280ef95",
+          "run_id": "3442543e-6a4c-429f-b20a-da55502710f9",
+          "spans_ms": {
+            "request_to_journal": 1.634,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.053,
+            "writer_to_lock": 0.213,
+            "writer_to_lease": 0.382,
+            "lease_acquired_to_committed": 2.166,
+            "lease_committed_to_journal_completed": 0.197,
+            "journal_completed_to_writer_commit": 0.474,
+            "writer_execution": 3.219,
+            "postcommit_to_reply": 0.59,
+            "total": 7.501
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "67b7103e-2743-47fe-8602-e40a1f525d93",
+            "writer_id_hash": "e6b94c1c33f3cb6d",
+            "server_epoch_us": {
+              "journal_created": 1796757878765979,
+              "approval_handler": 1796757878765984,
+              "lease_acquired": 1796757878768419,
+              "lease_committed": 1796757878770585,
+              "journal_completed": 1796757878770782,
+              "writer_start": 1796757878768037,
+              "lock_acquired": 1796757878768250,
+              "writer_commit": 1796757878771256
+            }
+          }
+        },
+        {
+          "ordinal": 9,
+          "request_id": "fbd7c76d-9102-44f7-855a-8c818de3664f",
+          "run_id": "c1e526eb-cd2a-4cfa-945c-c86774f44004",
+          "spans_ms": {
+            "request_to_journal": 1.6,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.013,
+            "writer_to_lock": 0.206,
+            "writer_to_lease": 0.355,
+            "lease_acquired_to_committed": 2.084,
+            "lease_committed_to_journal_completed": 0.2,
+            "journal_completed_to_writer_commit": 0.74,
+            "writer_execution": 3.379,
+            "postcommit_to_reply": 0.622,
+            "total": 7.619
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "72c375f3-66f2-46cd-ad7d-eeef1c9cfb9d",
+            "writer_id_hash": "b64e943970b6e1bb",
+            "server_epoch_us": {
+              "journal_created": 1796757879008150,
+              "approval_handler": 1796757879008155,
+              "lease_acquired": 1796757879010523,
+              "lease_committed": 1796757879012607,
+              "journal_completed": 1796757879012807,
+              "writer_start": 1796757879010168,
+              "lock_acquired": 1796757879010374,
+              "writer_commit": 1796757879013547
+            }
+          }
+        },
+        {
+          "ordinal": 10,
+          "request_id": "133d5420-b42d-43e5-8109-383570ed7ae8",
+          "run_id": "22babe41-0fb5-4d45-86a4-d934592127b4",
+          "spans_ms": {
+            "request_to_journal": 2.329,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.098,
+            "writer_to_lock": 0.207,
+            "writer_to_lease": 0.37,
+            "lease_acquired_to_committed": 2.085,
+            "lease_committed_to_journal_completed": 0.181,
+            "journal_completed_to_writer_commit": 0.644,
+            "writer_execution": 3.28,
+            "postcommit_to_reply": 0.629,
+            "total": 8.342
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "d56accd4-6427-4aee-b5f8-f675f29810e9",
+            "writer_id_hash": "4597652122414b8a",
+            "server_epoch_us": {
+              "journal_created": 1796757879249316,
+              "approval_handler": 1796757879249322,
+              "lease_acquired": 1796757879251790,
+              "lease_committed": 1796757879253875,
+              "journal_completed": 1796757879254056,
+              "writer_start": 1796757879251420,
+              "lock_acquired": 1796757879251627,
+              "writer_commit": 1796757879254700
+            }
+          }
+        },
+        {
+          "ordinal": 11,
+          "request_id": "5bc5a368-c491-48df-a7be-d7587d1acc80",
+          "run_id": "718f0c29-5bed-47c4-8ed3-937d0156c3a2",
+          "spans_ms": {
+            "request_to_journal": 1.567,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.052,
+            "writer_to_lock": 0.202,
+            "writer_to_lease": 0.355,
+            "lease_acquired_to_committed": 2.007,
+            "lease_committed_to_journal_completed": 0.198,
+            "journal_completed_to_writer_commit": 0.476,
+            "writer_execution": 3.036,
+            "postcommit_to_reply": 0.573,
+            "total": 7.233
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "286972c8-361a-4129-a49c-d5e4077a18fc",
+            "writer_id_hash": "b058822a485790cf",
+            "server_epoch_us": {
+              "journal_created": 1796757879492450,
+              "approval_handler": 1796757879492455,
+              "lease_acquired": 1796757879494862,
+              "lease_committed": 1796757879496869,
+              "journal_completed": 1796757879497067,
+              "writer_start": 1796757879494507,
+              "lock_acquired": 1796757879494709,
+              "writer_commit": 1796757879497543
+            }
+          }
+        },
+        {
+          "ordinal": 12,
+          "request_id": "769455ba-7e4b-429e-91d3-89ab4da6ef9c",
+          "run_id": "7dc9dfe7-c02d-4a8b-afb9-11b626bf133e",
+          "spans_ms": {
+            "request_to_journal": 1.473,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.048,
+            "writer_to_lock": 0.181,
+            "writer_to_lease": 0.333,
+            "lease_acquired_to_committed": 1.975,
+            "lease_committed_to_journal_completed": 0.183,
+            "journal_completed_to_writer_commit": 0.521,
+            "writer_execution": 3.012,
+            "postcommit_to_reply": 0.721,
+            "total": 7.259
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "dcbd7a6a-8ddd-45fb-9675-b97439695817",
+            "writer_id_hash": "994d54cfc41d6c6c",
+            "server_epoch_us": {
+              "journal_created": 1796757879727086,
+              "approval_handler": 1796757879727091,
+              "lease_acquired": 1796757879729472,
+              "lease_committed": 1796757879731447,
+              "journal_completed": 1796757879731630,
+              "writer_start": 1796757879729139,
+              "lock_acquired": 1796757879729320,
+              "writer_commit": 1796757879732151
+            }
+          }
+        },
+        {
+          "ordinal": 13,
+          "request_id": "43da726e-afff-47b7-bc15-9fa6fe47cdab",
+          "run_id": "8b16d507-da13-49bc-9171-3bd08c4f44d4",
+          "spans_ms": {
+            "request_to_journal": 1.511,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 1.957,
+            "writer_to_lock": 0.204,
+            "writer_to_lease": 0.35,
+            "lease_acquired_to_committed": 1.856,
+            "lease_committed_to_journal_completed": 0.179,
+            "journal_completed_to_writer_commit": 0.406,
+            "writer_execution": 2.791,
+            "postcommit_to_reply": 0.563,
+            "total": 6.827
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "51125041-06d9-4642-bcf4-4013d99ee955",
+            "writer_id_hash": "e067be7f1de5016f",
+            "server_epoch_us": {
+              "journal_created": 1796757879969672,
+              "approval_handler": 1796757879969677,
+              "lease_acquired": 1796757879971984,
+              "lease_committed": 1796757879973840,
+              "journal_completed": 1796757879974019,
+              "writer_start": 1796757879971634,
+              "lock_acquired": 1796757879971838,
+              "writer_commit": 1796757879974425
+            }
+          }
+        },
+        {
+          "ordinal": 14,
+          "request_id": "5f57bf9d-7682-4ecf-a0d1-24f759788ff8",
+          "run_id": "4eec4a32-063a-4358-bca7-68ff3c6603ac",
+          "spans_ms": {
+            "request_to_journal": 1.596,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.054,
+            "writer_to_lock": 0.192,
+            "writer_to_lease": 0.349,
+            "lease_acquired_to_committed": 2.006,
+            "lease_committed_to_journal_completed": 0.297,
+            "journal_completed_to_writer_commit": 0.436,
+            "writer_execution": 3.088,
+            "postcommit_to_reply": 0.554,
+            "total": 7.297
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "6c1cc0ff-6df3-407d-a9e0-8d5db830df0b",
+            "writer_id_hash": "13121f37761b7c08",
+            "server_epoch_us": {
+              "journal_created": 1796757880205926,
+              "approval_handler": 1796757880205931,
+              "lease_acquired": 1796757880208334,
+              "lease_committed": 1796757880210340,
+              "journal_completed": 1796757880210637,
+              "writer_start": 1796757880207985,
+              "lock_acquired": 1796757880208177,
+              "writer_commit": 1796757880211073
+            }
+          }
+        },
+        {
+          "ordinal": 15,
+          "request_id": "d209b185-d92c-4706-93d0-cc78b5d73bea",
+          "run_id": "0fe0a682-1f71-43c0-9f15-116db08533a7",
+          "spans_ms": {
+            "request_to_journal": 1.899,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.17,
+            "writer_to_lock": 0.247,
+            "writer_to_lease": 0.432,
+            "lease_acquired_to_committed": 2.089,
+            "lease_committed_to_journal_completed": 0.199,
+            "journal_completed_to_writer_commit": 0.506,
+            "writer_execution": 3.226,
+            "postcommit_to_reply": 1.125,
+            "total": 8.426
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "0d1bd278-79e5-4a97-b083-0ff14459127e",
+            "writer_id_hash": "7ba28a2e6c57c7d4",
+            "server_epoch_us": {
+              "journal_created": 1796757880444745,
+              "approval_handler": 1796757880444751,
+              "lease_acquired": 1796757880447353,
+              "lease_committed": 1796757880449442,
+              "journal_completed": 1796757880449641,
+              "writer_start": 1796757880446921,
+              "lock_acquired": 1796757880447168,
+              "writer_commit": 1796757880450147
+            }
+          }
+        },
+        {
+          "ordinal": 16,
+          "request_id": "4f919789-0496-4002-a40d-4554bfb356a3",
+          "run_id": "5bea3b38-7dfa-4454-adfb-c136da9bfa4b",
+          "spans_ms": {
+            "request_to_journal": 1.658,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.053,
+            "writer_to_lock": 0.213,
+            "writer_to_lease": 0.371,
+            "lease_acquired_to_committed": 1.865,
+            "lease_committed_to_journal_completed": 0.201,
+            "journal_completed_to_writer_commit": 0.467,
+            "writer_execution": 2.904,
+            "postcommit_to_reply": 0.575,
+            "total": 7.195
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "deeea23c-c405-4188-9a8b-e9ab4ffa116c",
+            "writer_id_hash": "0f278583c4b2c9d2",
+            "server_epoch_us": {
+              "journal_created": 1796757880692547,
+              "approval_handler": 1796757880692552,
+              "lease_acquired": 1796757880694976,
+              "lease_committed": 1796757880696841,
+              "journal_completed": 1796757880697042,
+              "writer_start": 1796757880694605,
+              "lock_acquired": 1796757880694818,
+              "writer_commit": 1796757880697509
+            }
+          }
+        },
+        {
+          "ordinal": 17,
+          "request_id": "f921d91e-71be-4ed3-883e-fe58d1ad966b",
+          "run_id": "9c58d8fc-f8d8-4050-a795-ea56d909cecb",
+          "spans_ms": {
+            "request_to_journal": 1.57,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.028,
+            "writer_to_lock": 0.225,
+            "writer_to_lease": 0.385,
+            "lease_acquired_to_committed": 1.835,
+            "lease_committed_to_journal_completed": 0.191,
+            "journal_completed_to_writer_commit": 0.496,
+            "writer_execution": 2.907,
+            "postcommit_to_reply": 0.566,
+            "total": 7.076
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "3b787887-78f4-4c97-8f5a-c40592ca3af0",
+            "writer_id_hash": "7b6435d1bd9a103b",
+            "server_epoch_us": {
+              "journal_created": 1796757880932450,
+              "approval_handler": 1796757880932455,
+              "lease_acquired": 1796757880934868,
+              "lease_committed": 1796757880936703,
+              "journal_completed": 1796757880936894,
+              "writer_start": 1796757880934483,
+              "lock_acquired": 1796757880934708,
+              "writer_commit": 1796757880937390
+            }
+          }
+        },
+        {
+          "ordinal": 18,
+          "request_id": "3382fb71-e70f-4ced-b35b-67abe92d9250",
+          "run_id": "d29301cb-d3e4-4d2d-a2b2-eb95078db84c",
+          "spans_ms": {
+            "request_to_journal": 1.605,
+            "journal_to_handler": 0.005,
+            "handler_to_writer": 2.034,
+            "writer_to_lock": 0.221,
+            "writer_to_lease": 0.375,
+            "lease_acquired_to_committed": 2.199,
+            "lease_committed_to_journal_completed": 0.18,
+            "journal_completed_to_writer_commit": 0.488,
+            "writer_execution": 3.242,
+            "postcommit_to_reply": 0.587,
+            "total": 7.473
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "68a5ef9b-fbe9-4c3c-98e2-5cb467f387ce",
+            "writer_id_hash": "9db1f9e9a8174940",
+            "server_epoch_us": {
+              "journal_created": 1796757881172483,
+              "approval_handler": 1796757881172488,
+              "lease_acquired": 1796757881174897,
+              "lease_committed": 1796757881177096,
+              "journal_completed": 1796757881177276,
+              "writer_start": 1796757881174522,
+              "lock_acquired": 1796757881174743,
+              "writer_commit": 1796757881177764
+            }
+          }
+        },
+        {
+          "ordinal": 19,
+          "request_id": "b3e074dc-c0f4-4c32-a7ef-05bdaf7917db",
+          "run_id": "c5f88a4c-40de-42b4-ad9b-49ef7eda2751",
+          "spans_ms": {
+            "request_to_journal": 1.739,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.156,
+            "writer_to_lock": 0.24,
+            "writer_to_lease": 0.47,
+            "lease_acquired_to_committed": 2.351,
+            "lease_committed_to_journal_completed": 0.213,
+            "journal_completed_to_writer_commit": 1.893,
+            "writer_execution": 4.927,
+            "postcommit_to_reply": 0.65,
+            "total": 9.478
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "3b72ecf8-0d65-4c05-ab48-2d8a30d373c9",
+            "writer_id_hash": "65c0cfbf5ea35139",
+            "server_epoch_us": {
+              "journal_created": 1796757881405003,
+              "approval_handler": 1796757881405009,
+              "lease_acquired": 1796757881407635,
+              "lease_committed": 1796757881409986,
+              "journal_completed": 1796757881410199,
+              "writer_start": 1796757881407165,
+              "lock_acquired": 1796757881407405,
+              "writer_commit": 1796757881412092
+            }
+          }
+        }
+      ],
+      "retry_p99": {
+        "n": 20,
+        "ordinal": 2,
+        "same_p99_ordinals": [
+          2
+        ],
+        "request_id": "dd8a1c0f-4735-4b4b-b5b2-bc869e4c2a1d",
+        "run_id": "9f904567-6eec-480d-92a6-790b2ecdd4b8",
+        "p99_ms": 8.823,
+        "journal_id": "9444fbf5-0fd0-451e-9e78-1dcc5475ea32",
+        "writer_checkpoints_ms": {
+          "writer_to_lease": 0.485,
+          "lease_to_journal_complete": 4.799,
+          "journal_to_lease_commit": 0.044,
+          "lease_commit_to_writer_commit": 0.515
+        },
+        "spans_ms": {
+          "request_to_writer": 2.198,
+          "writer_execution": 5.843,
+          "postcommit_to_reply": 0.782
+        },
+        "queue_wait_floor_ms": 0,
+        "lock_wait_floor_ms": 0,
+        "busy_retries": 0
+      }
+    },
+    {
+      "window": "load-3-A.json",
+      "raw_sha256": "45e4e5906772377623e745051f849f738d98b422947dda54c674a6fe405888bc",
+      "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+      "mode": "api",
+      "rank_ordinals": {
+        "p95": 0,
+        "p99": 2
+      },
+      "first_send_ms": 1006.995,
+      "first_reply_ms": 1025.494,
+      "first_peer_initializations_ms": [
+        1042.149,
+        1042.149
+      ],
+      "first_provider_finish_ms": 1098.921,
+      "first_output_submit_writer_start_ms": 1092.908,
+      "rows": [
+        {
+          "ordinal": 0,
+          "request_id": "1fc333ad-ca45-41ae-9d5f-de2b921d67a9",
+          "run_id": "42763515-17ff-4676-b3d8-e9628c8abd4b",
+          "spans_ms": {
+            "request_to_journal": 4.716,
+            "journal_to_handler": 0.029,
+            "handler_to_writer": 4.561,
+            "writer_to_lock": 0.454,
+            "writer_to_lease": 1.014,
+            "lease_acquired_to_committed": 5.062,
+            "lease_committed_to_journal_completed": 0.695,
+            "journal_completed_to_writer_commit": 1.256,
+            "writer_execution": 8.027,
+            "postcommit_to_reply": 1.166,
+            "total": 18.499
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "9c24d6e6-01c6-4ebc-a772-022c4d3b23ef",
+            "writer_id_hash": "3d12b2a978427d4f",
+            "server_epoch_us": {
+              "journal_created": 1796758674864001,
+              "approval_handler": 1796758674864030,
+              "lease_acquired": 1796758674869605,
+              "lease_committed": 1796758674874667,
+              "journal_completed": 1796758674875362,
+              "writer_start": 1796758674868591,
+              "lock_acquired": 1796758674869045,
+              "writer_commit": 1796758674876618
+            }
+          }
+        },
+        {
+          "ordinal": 1,
+          "request_id": "b20c121d-853d-4d27-8b54-b41d0d510ab4",
+          "run_id": "c7833f1f-d650-4beb-a33e-d420d5e54be2",
+          "spans_ms": {
+            "request_to_journal": 1.691,
+            "journal_to_handler": 0.007,
+            "handler_to_writer": 3.001,
+            "writer_to_lock": 0.26,
+            "writer_to_lease": 0.471,
+            "lease_acquired_to_committed": 3.585,
+            "lease_committed_to_journal_completed": 0.375,
+            "journal_completed_to_writer_commit": 0.531,
+            "writer_execution": 4.962,
+            "postcommit_to_reply": 1.001,
+            "total": 10.662
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "04de2c7e-c9ba-47bf-b9be-a89464b940b1",
+            "writer_id_hash": "f57148d045f60b29",
+            "server_epoch_us": {
+              "journal_created": 1796758675099623,
+              "approval_handler": 1796758675099630,
+              "lease_acquired": 1796758675103102,
+              "lease_committed": 1796758675106687,
+              "journal_completed": 1796758675107062,
+              "writer_start": 1796758675102631,
+              "lock_acquired": 1796758675102891,
+              "writer_commit": 1796758675107593
+            }
+          }
+        },
+        {
+          "ordinal": 2,
+          "request_id": "52f17daa-888e-40b1-858c-a85d6fe34228",
+          "run_id": "2c75f466-dd05-4f27-8c2f-be519c5fb6d3",
+          "spans_ms": {
+            "request_to_journal": 4.204,
+            "journal_to_handler": 0.012,
+            "handler_to_writer": 5.058,
+            "writer_to_lock": 0.607,
+            "writer_to_lease": 1.157,
+            "lease_acquired_to_committed": 5.319,
+            "lease_committed_to_journal_completed": 0.594,
+            "journal_completed_to_writer_commit": 0.909,
+            "writer_execution": 7.979,
+            "postcommit_to_reply": 1.395,
+            "total": 18.648
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "cd1e1b6d-ed05-4724-b7b6-f38535465323",
+            "writer_id_hash": "482d9aaebfb35019",
+            "server_epoch_us": {
+              "journal_created": 1796758675341871,
+              "approval_handler": 1796758675341883,
+              "lease_acquired": 1796758675348098,
+              "lease_committed": 1796758675353417,
+              "journal_completed": 1796758675354011,
+              "writer_start": 1796758675346941,
+              "lock_acquired": 1796758675347548,
+              "writer_commit": 1796758675354920
+            }
+          }
+        },
+        {
+          "ordinal": 3,
+          "request_id": "2ca801f5-16e7-40b4-89a3-0b94bdfcba37",
+          "run_id": "3bec3ace-906e-4ae9-988a-065dd89d92c4",
+          "spans_ms": {
+            "request_to_journal": 3.963,
+            "journal_to_handler": 0.014,
+            "handler_to_writer": 5.278,
+            "writer_to_lock": 0.487,
+            "writer_to_lease": 0.848,
+            "lease_acquired_to_committed": 4.525,
+            "lease_committed_to_journal_completed": 0.499,
+            "journal_completed_to_writer_commit": 1.503,
+            "writer_execution": 7.375,
+            "postcommit_to_reply": 1.271,
+            "total": 17.901
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "daee4234-ea0c-4f1a-bb91-f2ecda837f83",
+            "writer_id_hash": "99accc6ec60fbae7",
+            "server_epoch_us": {
+              "journal_created": 1796758675576790,
+              "approval_handler": 1796758675576804,
+              "lease_acquired": 1796758675582930,
+              "lease_committed": 1796758675587455,
+              "journal_completed": 1796758675587954,
+              "writer_start": 1796758675582082,
+              "lock_acquired": 1796758675582569,
+              "writer_commit": 1796758675589457
+            }
+          }
+        },
+        {
+          "ordinal": 4,
+          "request_id": "95a8c7e1-a5ea-4dc4-8a23-9ac015eafc95",
+          "run_id": "564b6c1b-102c-4075-8837-d8458535ab49",
+          "spans_ms": {
+            "request_to_journal": 2.268,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 3.449,
+            "writer_to_lock": 0.344,
+            "writer_to_lease": 0.607,
+            "lease_acquired_to_committed": 3.5,
+            "lease_committed_to_journal_completed": 0.282,
+            "journal_completed_to_writer_commit": 1.117,
+            "writer_execution": 5.506,
+            "postcommit_to_reply": 0.884,
+            "total": 12.115
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "b857d117-24df-49d3-a3b5-0028e52bd060",
+            "writer_id_hash": "2152d8d9ee403933",
+            "server_epoch_us": {
+              "journal_created": 1796758675814893,
+              "approval_handler": 1796758675814901,
+              "lease_acquired": 1796758675818957,
+              "lease_committed": 1796758675822457,
+              "journal_completed": 1796758675822739,
+              "writer_start": 1796758675818350,
+              "lock_acquired": 1796758675818694,
+              "writer_commit": 1796758675823856
+            }
+          }
+        },
+        {
+          "ordinal": 5,
+          "request_id": "ddfa9ea1-1cdf-42aa-905e-027a77c27ce3",
+          "run_id": "b9e71a38-755d-4d6d-9451-46337c6cacb2",
+          "spans_ms": {
+            "request_to_journal": 2.768,
+            "journal_to_handler": 0.01,
+            "handler_to_writer": 4.233,
+            "writer_to_lock": 0.459,
+            "writer_to_lease": 0.793,
+            "lease_acquired_to_committed": 3.892,
+            "lease_committed_to_journal_completed": 0.327,
+            "journal_completed_to_writer_commit": 1.452,
+            "writer_execution": 6.464,
+            "postcommit_to_reply": 1.149,
+            "total": 14.624
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "d1f9947e-8e82-4e7a-ba63-1debf2ad90b8",
+            "writer_id_hash": "8f196f28baab8cbe",
+            "server_epoch_us": {
+              "journal_created": 1796758676062053,
+              "approval_handler": 1796758676062063,
+              "lease_acquired": 1796758676067089,
+              "lease_committed": 1796758676070981,
+              "journal_completed": 1796758676071308,
+              "writer_start": 1796758676066296,
+              "lock_acquired": 1796758676066755,
+              "writer_commit": 1796758676072760
+            }
+          }
+        },
+        {
+          "ordinal": 6,
+          "request_id": "13926db0-b57a-490e-bfeb-368c6e81f0a7",
+          "run_id": "100ee062-c4d9-4286-86c5-e3079a780691",
+          "spans_ms": {
+            "request_to_journal": 2.317,
+            "journal_to_handler": 0.009,
+            "handler_to_writer": 3.68,
+            "writer_to_lock": 0.357,
+            "writer_to_lease": 0.658,
+            "lease_acquired_to_committed": 3.418,
+            "lease_committed_to_journal_completed": 0.315,
+            "journal_completed_to_writer_commit": 1.099,
+            "writer_execution": 5.49,
+            "postcommit_to_reply": 0.938,
+            "total": 12.434
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "29803919-e97d-4fb1-a759-4a033f1fa05c",
+            "writer_id_hash": "088aafd814fb67ef",
+            "server_epoch_us": {
+              "journal_created": 1796758676304638,
+              "approval_handler": 1796758676304647,
+              "lease_acquired": 1796758676308985,
+              "lease_committed": 1796758676312403,
+              "journal_completed": 1796758676312718,
+              "writer_start": 1796758676308327,
+              "lock_acquired": 1796758676308684,
+              "writer_commit": 1796758676313817
+            }
+          }
+        },
+        {
+          "ordinal": 7,
+          "request_id": "66a30b2b-1a7e-4593-b52c-2df0498c81b9",
+          "run_id": "c7648a4f-ee2c-4399-90ad-aa9ffa3b4744",
+          "spans_ms": {
+            "request_to_journal": 2.033,
+            "journal_to_handler": 0.007,
+            "handler_to_writer": 3.221,
+            "writer_to_lock": 0.305,
+            "writer_to_lease": 0.582,
+            "lease_acquired_to_committed": 3.333,
+            "lease_committed_to_journal_completed": 0.411,
+            "journal_completed_to_writer_commit": 1.06,
+            "writer_execution": 5.386,
+            "postcommit_to_reply": 0.786,
+            "total": 11.433
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "027a6eee-ea4c-4e8a-a3cd-ddb5f206192c",
+            "writer_id_hash": "792b9ea761aaf6bc",
+            "server_epoch_us": {
+              "journal_created": 1796758676541658,
+              "approval_handler": 1796758676541665,
+              "lease_acquired": 1796758676545468,
+              "lease_committed": 1796758676548801,
+              "journal_completed": 1796758676549212,
+              "writer_start": 1796758676544886,
+              "lock_acquired": 1796758676545191,
+              "writer_commit": 1796758676550272
+            }
+          }
+        },
+        {
+          "ordinal": 8,
+          "request_id": "1bce09e3-53b1-4663-aba1-9d60427ecaaa",
+          "run_id": "c8036b1c-d9e5-4910-9441-f2c17ca844a2",
+          "spans_ms": {
+            "request_to_journal": 3.305,
+            "journal_to_handler": 0.011,
+            "handler_to_writer": 4.769,
+            "writer_to_lock": 0.595,
+            "writer_to_lease": 1.039,
+            "lease_acquired_to_committed": 4.593,
+            "lease_committed_to_journal_completed": 0.345,
+            "journal_completed_to_writer_commit": 0.982,
+            "writer_execution": 6.959,
+            "postcommit_to_reply": 1.284,
+            "total": 16.328
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "8a395e9c-e53f-4238-a387-71ae002af8e7",
+            "writer_id_hash": "a6b4d725311c2052",
+            "server_epoch_us": {
+              "journal_created": 1796758676776074,
+              "approval_handler": 1796758676776085,
+              "lease_acquired": 1796758676781893,
+              "lease_committed": 1796758676786486,
+              "journal_completed": 1796758676786831,
+              "writer_start": 1796758676780854,
+              "lock_acquired": 1796758676781449,
+              "writer_commit": 1796758676787813
+            }
+          }
+        },
+        {
+          "ordinal": 9,
+          "request_id": "767178ac-4c7e-4bb2-9641-585ed8c0e4d5",
+          "run_id": "78bd0b8a-0a3d-42f7-aee9-cc29cf5470ba",
+          "spans_ms": {
+            "request_to_journal": 2.298,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 3.662,
+            "writer_to_lock": 0.363,
+            "writer_to_lease": 0.655,
+            "lease_acquired_to_committed": 3.605,
+            "lease_committed_to_journal_completed": 0.292,
+            "journal_completed_to_writer_commit": 0.848,
+            "writer_execution": 5.4,
+            "postcommit_to_reply": 0.928,
+            "total": 12.296
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "1bb17c4d-9464-40da-8ca3-03c3306186bd",
+            "writer_id_hash": "cd3bd08438cbbb23",
+            "server_epoch_us": {
+              "journal_created": 1796758677024122,
+              "approval_handler": 1796758677024130,
+              "lease_acquired": 1796758677028447,
+              "lease_committed": 1796758677032052,
+              "journal_completed": 1796758677032344,
+              "writer_start": 1796758677027792,
+              "lock_acquired": 1796758677028155,
+              "writer_commit": 1796758677033192
+            }
+          }
+        },
+        {
+          "ordinal": 10,
+          "request_id": "10d8f77a-1eba-4404-840c-d2c6a7a638de",
+          "run_id": "cfa445ff-23d1-45cf-9190-cdb145656ba6",
+          "spans_ms": {
+            "request_to_journal": 1.654,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.875,
+            "writer_to_lock": 0.272,
+            "writer_to_lease": 0.492,
+            "lease_acquired_to_committed": 2.629,
+            "lease_committed_to_journal_completed": 0.23,
+            "journal_completed_to_writer_commit": 0.669,
+            "writer_execution": 4.02,
+            "postcommit_to_reply": 0.742,
+            "total": 9.297
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "8fef9f06-bf4b-43b8-a63a-70d10ed6e0c6",
+            "writer_id_hash": "c0218385c04dd98f",
+            "server_epoch_us": {
+              "journal_created": 1796758677260917,
+              "approval_handler": 1796758677260923,
+              "lease_acquired": 1796758677264290,
+              "lease_committed": 1796758677266919,
+              "journal_completed": 1796758677267149,
+              "writer_start": 1796758677263798,
+              "lock_acquired": 1796758677264070,
+              "writer_commit": 1796758677267818
+            }
+          }
+        },
+        {
+          "ordinal": 11,
+          "request_id": "6b2a43f0-2c95-4320-a04b-b0aa1d5cffb3",
+          "run_id": "943ae068-abfb-437e-915f-f3e15251ef07",
+          "spans_ms": {
+            "request_to_journal": 2.375,
+            "journal_to_handler": 0.007,
+            "handler_to_writer": 3.269,
+            "writer_to_lock": 0.352,
+            "writer_to_lease": 0.608,
+            "lease_acquired_to_committed": 3.052,
+            "lease_committed_to_journal_completed": 0.287,
+            "journal_completed_to_writer_commit": 1.172,
+            "writer_execution": 5.119,
+            "postcommit_to_reply": 0.967,
+            "total": 11.737
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "60784e86-48a0-4c51-8794-e7415fdf0f4f",
+            "writer_id_hash": "18b3c35926848526",
+            "server_epoch_us": {
+              "journal_created": 1796758677500285,
+              "approval_handler": 1796758677500292,
+              "lease_acquired": 1796758677504169,
+              "lease_committed": 1796758677507221,
+              "journal_completed": 1796758677507508,
+              "writer_start": 1796758677503561,
+              "lock_acquired": 1796758677503913,
+              "writer_commit": 1796758677508680
+            }
+          }
+        },
+        {
+          "ordinal": 12,
+          "request_id": "2d741bb2-bf08-444b-a7bb-e9cd84cfa71d",
+          "run_id": "1c56bf5e-bc9f-49f7-afd9-db9bda1262d2",
+          "spans_ms": {
+            "request_to_journal": 3.558,
+            "journal_to_handler": 0.015,
+            "handler_to_writer": 4.37,
+            "writer_to_lock": 0.458,
+            "writer_to_lease": 0.813,
+            "lease_acquired_to_committed": 3.891,
+            "lease_committed_to_journal_completed": 0.357,
+            "journal_completed_to_writer_commit": 0.897,
+            "writer_execution": 5.958,
+            "postcommit_to_reply": 1.347,
+            "total": 15.248
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "933bc0d0-b0f1-4101-bdf2-0cc5cbf81e81",
+            "writer_id_hash": "0967c08e73b6e503",
+            "server_epoch_us": {
+              "journal_created": 1796758677737059,
+              "approval_handler": 1796758677737074,
+              "lease_acquired": 1796758677742257,
+              "lease_committed": 1796758677746148,
+              "journal_completed": 1796758677746505,
+              "writer_start": 1796758677741444,
+              "lock_acquired": 1796758677741902,
+              "writer_commit": 1796758677747402
+            }
+          }
+        },
+        {
+          "ordinal": 13,
+          "request_id": "3d5cff9e-3dd5-4c92-bc64-4bc49043dfcf",
+          "run_id": "7260d07f-09f2-47e3-9cca-d877fe37ee65",
+          "spans_ms": {
+            "request_to_journal": 1.81,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.771,
+            "writer_to_lock": 0.266,
+            "writer_to_lease": 0.474,
+            "lease_acquired_to_committed": 2.51,
+            "lease_committed_to_journal_completed": 0.348,
+            "journal_completed_to_writer_commit": 0.542,
+            "writer_execution": 3.874,
+            "postcommit_to_reply": 0.738,
+            "total": 9.199
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "d369d769-0d6b-41d8-bca5-122755f26f93",
+            "writer_id_hash": "37a86614fb12ac79",
+            "server_epoch_us": {
+              "journal_created": 1796758677983412,
+              "approval_handler": 1796758677983418,
+              "lease_acquired": 1796758677986663,
+              "lease_committed": 1796758677989173,
+              "journal_completed": 1796758677989521,
+              "writer_start": 1796758677986189,
+              "lock_acquired": 1796758677986455,
+              "writer_commit": 1796758677990063
+            }
+          }
+        },
+        {
+          "ordinal": 14,
+          "request_id": "b81404bb-d6ad-4840-ac93-446aa2f91b11",
+          "run_id": "9baa0da2-2f7b-40e9-847b-2db7965d0a32",
+          "spans_ms": {
+            "request_to_journal": 3.307,
+            "journal_to_handler": 0.012,
+            "handler_to_writer": 4.415,
+            "writer_to_lock": 0.451,
+            "writer_to_lease": 0.794,
+            "lease_acquired_to_committed": 4.586,
+            "lease_committed_to_journal_completed": 0.441,
+            "journal_completed_to_writer_commit": 1.048,
+            "writer_execution": 6.869,
+            "postcommit_to_reply": 1.622,
+            "total": 16.225
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "999577bf-ae9b-44c3-b81f-0d3b260da7a2",
+            "writer_id_hash": "f5a0d5b7c64b1f2d",
+            "server_epoch_us": {
+              "journal_created": 1796758678216534,
+              "approval_handler": 1796758678216546,
+              "lease_acquired": 1796758678221755,
+              "lease_committed": 1796758678226341,
+              "journal_completed": 1796758678226782,
+              "writer_start": 1796758678220961,
+              "lock_acquired": 1796758678221412,
+              "writer_commit": 1796758678227830
+            }
+          }
+        },
+        {
+          "ordinal": 15,
+          "request_id": "d0750fa9-1556-4772-b733-de8bd86b8d23",
+          "run_id": "36a62a4a-e3dc-4282-8c8f-455854b7af1a",
+          "spans_ms": {
+            "request_to_journal": 2.641,
+            "journal_to_handler": 0.013,
+            "handler_to_writer": 3.873,
+            "writer_to_lock": 0.353,
+            "writer_to_lease": 0.649,
+            "lease_acquired_to_committed": 3.027,
+            "lease_committed_to_journal_completed": 0.304,
+            "journal_completed_to_writer_commit": 1.016,
+            "writer_execution": 4.996,
+            "postcommit_to_reply": 1.108,
+            "total": 12.631
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "3607f886-436c-4b41-9f90-23e1878a6171",
+            "writer_id_hash": "891084f8f6140dde",
+            "server_epoch_us": {
+              "journal_created": 1796758678460659,
+              "approval_handler": 1796758678460672,
+              "lease_acquired": 1796758678465194,
+              "lease_committed": 1796758678468221,
+              "journal_completed": 1796758678468525,
+              "writer_start": 1796758678464545,
+              "lock_acquired": 1796758678464898,
+              "writer_commit": 1796758678469541
+            }
+          }
+        },
+        {
+          "ordinal": 16,
+          "request_id": "255dbc3c-c26e-4a55-8068-a2b07aa9a5c0",
+          "run_id": "3c0ab1f8-e94d-4a98-9de1-b5611851a147",
+          "spans_ms": {
+            "request_to_journal": 1.37,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.155,
+            "writer_to_lock": 0.201,
+            "writer_to_lease": 0.357,
+            "lease_acquired_to_committed": 1.902,
+            "lease_committed_to_journal_completed": 0.194,
+            "journal_completed_to_writer_commit": 0.454,
+            "writer_execution": 2.907,
+            "postcommit_to_reply": 0.608,
+            "total": 7.046
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "6fce105c-c7a5-44aa-b1f2-4f4ce878d4cb",
+            "writer_id_hash": "d74168b7b909521d",
+            "server_epoch_us": {
+              "journal_created": 1796758678700454,
+              "approval_handler": 1796758678700460,
+              "lease_acquired": 1796758678702972,
+              "lease_committed": 1796758678704874,
+              "journal_completed": 1796758678705068,
+              "writer_start": 1796758678702615,
+              "lock_acquired": 1796758678702816,
+              "writer_commit": 1796758678705522
+            }
+          }
+        },
+        {
+          "ordinal": 17,
+          "request_id": "b27789a0-66d9-4a58-b7a1-76308bb17320",
+          "run_id": "18a70884-4f0b-428e-924b-df2a408c851d",
+          "spans_ms": {
+            "request_to_journal": 1.669,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.725,
+            "writer_to_lock": 0.245,
+            "writer_to_lease": 0.448,
+            "lease_acquired_to_committed": 2.128,
+            "lease_committed_to_journal_completed": 0.233,
+            "journal_completed_to_writer_commit": 0.582,
+            "writer_execution": 3.391,
+            "postcommit_to_reply": 0.742,
+            "total": 8.533
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "14c8fe51-6f1d-4415-9502-bca6c4527dfd",
+            "writer_id_hash": "80c615a0fb61d560",
+            "server_epoch_us": {
+              "journal_created": 1796758678943750,
+              "approval_handler": 1796758678943756,
+              "lease_acquired": 1796758678946929,
+              "lease_committed": 1796758678949057,
+              "journal_completed": 1796758678949290,
+              "writer_start": 1796758678946481,
+              "lock_acquired": 1796758678946726,
+              "writer_commit": 1796758678949872
+            }
+          }
+        },
+        {
+          "ordinal": 18,
+          "request_id": "79a800d0-4ce7-45f2-beb7-e850009beecf",
+          "run_id": "255d44d5-b8ae-4ea1-a866-def031e64058",
+          "spans_ms": {
+            "request_to_journal": 4.363,
+            "journal_to_handler": 0.013,
+            "handler_to_writer": 4.54,
+            "writer_to_lock": 0.424,
+            "writer_to_lease": 1.049,
+            "lease_acquired_to_committed": 4.681,
+            "lease_committed_to_journal_completed": 0.637,
+            "journal_completed_to_writer_commit": 1.716,
+            "writer_execution": 8.083,
+            "postcommit_to_reply": 1.468,
+            "total": 18.467
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "0c4a7b8b-a332-4617-bfbb-63d32ee3e0c5",
+            "writer_id_hash": "e9a2220a3f589974",
+            "server_epoch_us": {
+              "journal_created": 1796758679184541,
+              "approval_handler": 1796758679184554,
+              "lease_acquired": 1796758679190143,
+              "lease_committed": 1796758679194824,
+              "journal_completed": 1796758679195461,
+              "writer_start": 1796758679189094,
+              "lock_acquired": 1796758679189518,
+              "writer_commit": 1796758679197177
+            }
+          }
+        },
+        {
+          "ordinal": 19,
+          "request_id": "19eda166-3da6-47cc-9ebb-3ffca8f55ea4",
+          "run_id": "78db20cf-27f0-4f20-adf2-6ca9ce68fa35",
+          "spans_ms": {
+            "request_to_journal": 2.678,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 6.456,
+            "writer_to_lock": 0.243,
+            "writer_to_lease": 0.458,
+            "lease_acquired_to_committed": 2.408,
+            "lease_committed_to_journal_completed": 0.262,
+            "journal_completed_to_writer_commit": 0.617,
+            "writer_execution": 3.745,
+            "postcommit_to_reply": 0.907,
+            "total": 13.792
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "8ca137fb-7aa3-46c0-8e00-136e68171329",
+            "writer_id_hash": "3e91e9c5a61dc202",
+            "server_epoch_us": {
+              "journal_created": 1796758679420004,
+              "approval_handler": 1796758679420010,
+              "lease_acquired": 1796758679426924,
+              "lease_committed": 1796758679429332,
+              "journal_completed": 1796758679429594,
+              "writer_start": 1796758679426466,
+              "lock_acquired": 1796758679426709,
+              "writer_commit": 1796758679430211
+            }
+          }
+        }
+      ],
+      "retry_p99": {
+        "n": 20,
+        "ordinal": 8,
+        "same_p99_ordinals": [
+          8
+        ],
+        "request_id": "ab09f6a9-ca4d-4763-91e2-674a9c6b6b0e",
+        "run_id": "3461d9b0-dfcd-4d68-862b-01b75c13dc0a",
+        "p99_ms": 19.265,
+        "journal_id": "f6d5f525-f285-4026-bfec-1934f13d4ff0",
+        "writer_checkpoints_ms": {
+          "writer_to_lease": 0.803,
+          "lease_to_journal_complete": 10.178,
+          "journal_to_lease_commit": 0.062,
+          "lease_commit_to_writer_commit": 0.988
+        },
+        "spans_ms": {
+          "request_to_writer": 5.55,
+          "writer_execution": 12.031,
+          "postcommit_to_reply": 1.684
+        },
+        "queue_wait_floor_ms": 0,
+        "lock_wait_floor_ms": 0,
+        "busy_retries": 0
+      }
+    },
+    {
+      "window": "load-3-F.json",
+      "raw_sha256": "886132aff4fed306ce82b0ee83f15d9a1125dce3dbefff1f0c52b6298d90a3a6",
+      "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+      "mode": "files",
+      "rank_ordinals": {
+        "p95": 3,
+        "p99": 0
+      },
+      "first_send_ms": 1001.426,
+      "first_reply_ms": 1020.701,
+      "first_peer_initializations_ms": [],
+      "first_provider_finish_ms": 1009.506,
+      "first_output_submit_writer_start_ms": null,
+      "rows": [
+        {
+          "ordinal": 0,
+          "request_id": "8478a269-3af8-41ed-b030-538510c37a78",
+          "run_id": "c26c4766-f5a8-4a26-bef1-aba7968ef350",
+          "spans_ms": {
+            "request_to_journal": 4.951,
+            "journal_to_handler": 0.023,
+            "handler_to_writer": 5.132,
+            "writer_to_lock": 0.468,
+            "writer_to_lease": 1.003,
+            "lease_acquired_to_committed": 5.313,
+            "lease_committed_to_journal_completed": 0.517,
+            "journal_completed_to_writer_commit": 0.812,
+            "writer_execution": 7.645,
+            "postcommit_to_reply": 1.524,
+            "total": 19.275
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "b502d5d9-35fd-44c2-9b9b-0607f4f0b518",
+            "writer_id_hash": "d6d589f6456a7c87",
+            "server_epoch_us": {
+              "journal_created": 1796759072008181,
+              "approval_handler": 1796759072008204,
+              "lease_acquired": 1796759072014339,
+              "lease_committed": 1796759072019652,
+              "journal_completed": 1796759072020169,
+              "writer_start": 1796759072013336,
+              "lock_acquired": 1796759072013804,
+              "writer_commit": 1796759072020981
+            }
+          }
+        },
+        {
+          "ordinal": 1,
+          "request_id": "1eaf6a57-b6fd-4952-ab0c-d278f6c1d00e",
+          "run_id": "01c8353a-47cd-4202-af17-af90cde53651",
+          "spans_ms": {
+            "request_to_journal": 3.141,
+            "journal_to_handler": 0.013,
+            "handler_to_writer": 4.144,
+            "writer_to_lock": 0.329,
+            "writer_to_lease": 0.643,
+            "lease_acquired_to_committed": 4.819,
+            "lease_committed_to_journal_completed": 0.521,
+            "journal_completed_to_writer_commit": 0.746,
+            "writer_execution": 6.729,
+            "postcommit_to_reply": 1.321,
+            "total": 15.348
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "f39e6f23-aef8-40fd-9e53-76549a623226",
+            "writer_id_hash": "fac790250f2f64e1",
+            "server_epoch_us": {
+              "journal_created": 1796759072245715,
+              "approval_handler": 1796759072245728,
+              "lease_acquired": 1796759072250515,
+              "lease_committed": 1796759072255334,
+              "journal_completed": 1796759072255855,
+              "writer_start": 1796759072249872,
+              "lock_acquired": 1796759072250201,
+              "writer_commit": 1796759072256601
+            }
+          }
+        },
+        {
+          "ordinal": 2,
+          "request_id": "fc563083-4c20-4129-b8ca-838f79e7cc1b",
+          "run_id": "17783919-3624-4f6a-9a11-9106cdf3eb7c",
+          "spans_ms": {
+            "request_to_journal": 2.255,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 5.932,
+            "writer_to_lock": 0.323,
+            "writer_to_lease": 0.651,
+            "lease_acquired_to_committed": 4.306,
+            "lease_committed_to_journal_completed": 0.444,
+            "journal_completed_to_writer_commit": 0.936,
+            "writer_execution": 6.337,
+            "postcommit_to_reply": 1.282,
+            "total": 15.814
+          },
+          "queue_wait_floor_ms": 1,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "b5c1d72d-6057-48f3-a2cc-9acc67e85191",
+            "writer_id_hash": "e3424a78c2840f77",
+            "server_epoch_us": {
+              "journal_created": 1796759072486890,
+              "approval_handler": 1796759072486898,
+              "lease_acquired": 1796759072493481,
+              "lease_committed": 1796759072497787,
+              "journal_completed": 1796759072498231,
+              "writer_start": 1796759072492830,
+              "lock_acquired": 1796759072493153,
+              "writer_commit": 1796759072499167
+            }
+          }
+        },
+        {
+          "ordinal": 3,
+          "request_id": "131b6ddd-4afa-4703-bec5-396a0b9b7b7a",
+          "run_id": "16a7148d-fa88-49e9-89c1-f688506d456b",
+          "spans_ms": {
+            "request_to_journal": 3.738,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 3.976,
+            "writer_to_lock": 0.384,
+            "writer_to_lease": 0.666,
+            "lease_acquired_to_committed": 5.221,
+            "lease_committed_to_journal_completed": 0.383,
+            "journal_completed_to_writer_commit": 1.486,
+            "writer_execution": 7.756,
+            "postcommit_to_reply": 1.159,
+            "total": 16.637
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "163340d1-0506-4544-acd4-41cdb552a73c",
+            "writer_id_hash": "351614bd62f3018a",
+            "server_epoch_us": {
+              "journal_created": 1796759072726671,
+              "approval_handler": 1796759072726679,
+              "lease_acquired": 1796759072731321,
+              "lease_committed": 1796759072736542,
+              "journal_completed": 1796759072736925,
+              "writer_start": 1796759072730655,
+              "lock_acquired": 1796759072731039,
+              "writer_commit": 1796759072738411
+            }
+          }
+        },
+        {
+          "ordinal": 4,
+          "request_id": "857e59cc-529a-4fe3-a74b-8d86d82a3b90",
+          "run_id": "3b3ef3c0-8ff0-4214-9236-cb4343a78b9a",
+          "spans_ms": {
+            "request_to_journal": 2.275,
+            "journal_to_handler": 0.009,
+            "handler_to_writer": 3.667,
+            "writer_to_lock": 0.365,
+            "writer_to_lease": 0.608,
+            "lease_acquired_to_committed": 3.835,
+            "lease_committed_to_journal_completed": 0.339,
+            "journal_completed_to_writer_commit": 1.377,
+            "writer_execution": 6.159,
+            "postcommit_to_reply": 1.344,
+            "total": 13.454
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "c28bb2b5-b3c5-4efa-ab9e-db5f0ea9f0aa",
+            "writer_id_hash": "d76db05405b47eee",
+            "server_epoch_us": {
+              "journal_created": 1796759072973184,
+              "approval_handler": 1796759072973193,
+              "lease_acquired": 1796759072977468,
+              "lease_committed": 1796759072981303,
+              "journal_completed": 1796759072981642,
+              "writer_start": 1796759072976860,
+              "lock_acquired": 1796759072977225,
+              "writer_commit": 1796759072983019
+            }
+          }
+        },
+        {
+          "ordinal": 5,
+          "request_id": "51dbf5ab-62ff-49b0-8409-a4739e3d7fda",
+          "run_id": "d5bb4e37-e460-4649-9f4d-2e8ebfd23f85",
+          "spans_ms": {
+            "request_to_journal": 2.716,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 3.653,
+            "writer_to_lock": 0.376,
+            "writer_to_lease": 0.713,
+            "lease_acquired_to_committed": 4.44,
+            "lease_committed_to_journal_completed": 0.496,
+            "journal_completed_to_writer_commit": 1.305,
+            "writer_execution": 6.954,
+            "postcommit_to_reply": 1.072,
+            "total": 14.403
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "1ca3141a-2977-43a7-9b7a-13e56b2961de",
+            "writer_id_hash": "928c04d973b632c0",
+            "server_epoch_us": {
+              "journal_created": 1796759073209969,
+              "approval_handler": 1796759073209977,
+              "lease_acquired": 1796759073214343,
+              "lease_committed": 1796759073218783,
+              "journal_completed": 1796759073219279,
+              "writer_start": 1796759073213630,
+              "lock_acquired": 1796759073214006,
+              "writer_commit": 1796759073220584
+            }
+          }
+        },
+        {
+          "ordinal": 6,
+          "request_id": "5784e558-cf5e-4d36-8c1b-92e1d2a481aa",
+          "run_id": "80301abe-a76d-4d3c-b9f6-fa07cb7f4b90",
+          "spans_ms": {
+            "request_to_journal": 1.622,
+            "journal_to_handler": 0.007,
+            "handler_to_writer": 2.042,
+            "writer_to_lock": 0.219,
+            "writer_to_lease": 0.378,
+            "lease_acquired_to_committed": 2.274,
+            "lease_committed_to_journal_completed": 0.207,
+            "journal_completed_to_writer_commit": 0.53,
+            "writer_execution": 3.389,
+            "postcommit_to_reply": 0.649,
+            "total": 7.709
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "39181046-0db8-4c87-a926-19f72e19744b",
+            "writer_id_hash": "c4f25773ca67a1fa",
+            "server_epoch_us": {
+              "journal_created": 1796759073453448,
+              "approval_handler": 1796759073453455,
+              "lease_acquired": 1796759073455875,
+              "lease_committed": 1796759073458149,
+              "journal_completed": 1796759073458356,
+              "writer_start": 1796759073455497,
+              "lock_acquired": 1796759073455716,
+              "writer_commit": 1796759073458886
+            }
+          }
+        },
+        {
+          "ordinal": 7,
+          "request_id": "00da0992-bec1-4b82-967f-ac50fa1d3e4a",
+          "run_id": "70cb0d0b-07ce-4cfe-ac61-3e217547e25c",
+          "spans_ms": {
+            "request_to_journal": 2.216,
+            "journal_to_handler": 0.009,
+            "handler_to_writer": 3.418,
+            "writer_to_lock": 0.355,
+            "writer_to_lease": 0.613,
+            "lease_acquired_to_committed": 3.677,
+            "lease_committed_to_journal_completed": 0.417,
+            "journal_completed_to_writer_commit": 1.345,
+            "writer_execution": 6.052,
+            "postcommit_to_reply": 0.97,
+            "total": 12.665
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "40c18f32-d114-4964-8b92-4632813beb41",
+            "writer_id_hash": "f225e05b3beda3f5",
+            "server_epoch_us": {
+              "journal_created": 1796759073689719,
+              "approval_handler": 1796759073689728,
+              "lease_acquired": 1796759073693759,
+              "lease_committed": 1796759073697436,
+              "journal_completed": 1796759073697853,
+              "writer_start": 1796759073693146,
+              "lock_acquired": 1796759073693501,
+              "writer_commit": 1796759073699198
+            }
+          }
+        },
+        {
+          "ordinal": 8,
+          "request_id": "de190f1e-ff31-4136-874e-e6bc6089e15f",
+          "run_id": "384d3f19-e9d1-4fea-b01f-28c1c9952186",
+          "spans_ms": {
+            "request_to_journal": 3.409,
+            "journal_to_handler": 0.016,
+            "handler_to_writer": 4.366,
+            "writer_to_lock": 0.427,
+            "writer_to_lease": 0.761,
+            "lease_acquired_to_committed": 4.134,
+            "lease_committed_to_journal_completed": 0.323,
+            "journal_completed_to_writer_commit": 1.067,
+            "writer_execution": 6.285,
+            "postcommit_to_reply": 1.322,
+            "total": 15.398
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "05f00637-9b74-4726-a4e9-abf9e92c7f84",
+            "writer_id_hash": "41ed44de31c036e2",
+            "server_epoch_us": {
+              "journal_created": 1796759073929150,
+              "approval_handler": 1796759073929166,
+              "lease_acquired": 1796759073934293,
+              "lease_committed": 1796759073938427,
+              "journal_completed": 1796759073938750,
+              "writer_start": 1796759073933532,
+              "lock_acquired": 1796759073933959,
+              "writer_commit": 1796759073939817
+            }
+          }
+        },
+        {
+          "ordinal": 9,
+          "request_id": "d8c5d46d-4ed0-413b-85e5-d30318641491",
+          "run_id": "e0563f2f-95b9-4268-8484-cb031a27dbd3",
+          "spans_ms": {
+            "request_to_journal": 3.547,
+            "journal_to_handler": 0.014,
+            "handler_to_writer": 4.616,
+            "writer_to_lock": 0.445,
+            "writer_to_lease": 0.806,
+            "lease_acquired_to_committed": 4.445,
+            "lease_committed_to_journal_completed": 0.375,
+            "journal_completed_to_writer_commit": 0.943,
+            "writer_execution": 6.569,
+            "postcommit_to_reply": 1.088,
+            "total": 15.834
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "bd9b5177-f23e-4419-87d8-4b456268d4a2",
+            "writer_id_hash": "5524985829d50b71",
+            "server_epoch_us": {
+              "journal_created": 1796759074169897,
+              "approval_handler": 1796759074169911,
+              "lease_acquired": 1796759074175333,
+              "lease_committed": 1796759074179778,
+              "journal_completed": 1796759074180153,
+              "writer_start": 1796759074174527,
+              "lock_acquired": 1796759074174972,
+              "writer_commit": 1796759074181096
+            }
+          }
+        },
+        {
+          "ordinal": 10,
+          "request_id": "92b414a9-740f-40b1-aec3-1a2eab5c7446",
+          "run_id": "759d3c36-414c-41a1-8e8d-87d41e9037d7",
+          "spans_ms": {
+            "request_to_journal": 1.714,
+            "journal_to_handler": 0.007,
+            "handler_to_writer": 2.833,
+            "writer_to_lock": 0.261,
+            "writer_to_lease": 0.472,
+            "lease_acquired_to_committed": 3.07,
+            "lease_committed_to_journal_completed": 0.267,
+            "journal_completed_to_writer_commit": 0.642,
+            "writer_execution": 4.451,
+            "postcommit_to_reply": 0.76,
+            "total": 9.765
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "00b3d5a9-0bed-4424-bcd7-7471eb309bbe",
+            "writer_id_hash": "3ebc862536703ebf",
+            "server_epoch_us": {
+              "journal_created": 1796759074405223,
+              "approval_handler": 1796759074405230,
+              "lease_acquired": 1796759074408535,
+              "lease_committed": 1796759074411605,
+              "journal_completed": 1796759074411872,
+              "writer_start": 1796759074408063,
+              "lock_acquired": 1796759074408324,
+              "writer_commit": 1796759074412514
+            }
+          }
+        },
+        {
+          "ordinal": 11,
+          "request_id": "dabb6960-4f91-41d0-9ef5-ca86f3c71344",
+          "run_id": "ebf4f46b-b94d-44d1-9e4f-ce2a95ce35da",
+          "spans_ms": {
+            "request_to_journal": 2.604,
+            "journal_to_handler": 0.011,
+            "handler_to_writer": 4.28,
+            "writer_to_lock": 0.351,
+            "writer_to_lease": 0.624,
+            "lease_acquired_to_committed": 3.58,
+            "lease_committed_to_journal_completed": 0.326,
+            "journal_completed_to_writer_commit": 0.932,
+            "writer_execution": 5.462,
+            "postcommit_to_reply": 1.102,
+            "total": 13.459
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "4e1487b2-213d-45e4-ac08-8fd03d8c9c31",
+            "writer_id_hash": "ba668dce9033efb1",
+            "server_epoch_us": {
+              "journal_created": 1796759074649383,
+              "approval_handler": 1796759074649394,
+              "lease_acquired": 1796759074654298,
+              "lease_committed": 1796759074657878,
+              "journal_completed": 1796759074658204,
+              "writer_start": 1796759074653674,
+              "lock_acquired": 1796759074654025,
+              "writer_commit": 1796759074659136
+            }
+          }
+        },
+        {
+          "ordinal": 12,
+          "request_id": "bbccc6f5-b2cf-4b11-a7a4-02df3b1cee3c",
+          "run_id": "5ad56dc2-af84-41de-80e8-1f1fc7691d92",
+          "spans_ms": {
+            "request_to_journal": 3.48,
+            "journal_to_handler": 0.014,
+            "handler_to_writer": 4.802,
+            "writer_to_lock": 0.572,
+            "writer_to_lease": 1.02,
+            "lease_acquired_to_committed": 4.223,
+            "lease_committed_to_journal_completed": 0.352,
+            "journal_completed_to_writer_commit": 0.972,
+            "writer_execution": 6.567,
+            "postcommit_to_reply": 1.464,
+            "total": 16.327
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "4d93c3ab-5113-47c8-96a1-da721f2b4b4d",
+            "writer_id_hash": "2aa88de1627a81b7",
+            "server_epoch_us": {
+              "journal_created": 1796759074888847,
+              "approval_handler": 1796759074888861,
+              "lease_acquired": 1796759074894683,
+              "lease_committed": 1796759074898906,
+              "journal_completed": 1796759074899258,
+              "writer_start": 1796759074893663,
+              "lock_acquired": 1796759074894235,
+              "writer_commit": 1796759074900230
+            }
+          }
+        },
+        {
+          "ordinal": 13,
+          "request_id": "549bf0f6-7acb-4be0-94f3-5fca2a229cef",
+          "run_id": "18df099b-9e8c-45ac-aff4-928d824ecba1",
+          "spans_ms": {
+            "request_to_journal": 1.678,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.57,
+            "writer_to_lock": 0.244,
+            "writer_to_lease": 0.446,
+            "lease_acquired_to_committed": 2.506,
+            "lease_committed_to_journal_completed": 0.235,
+            "journal_completed_to_writer_commit": 0.556,
+            "writer_execution": 3.743,
+            "postcommit_to_reply": 0.73,
+            "total": 8.727
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "2d0e4632-b0cd-489e-8f7b-f4f82fbffbac",
+            "writer_id_hash": "4ad9ff02ca3b25fb",
+            "server_epoch_us": {
+              "journal_created": 1796759075128751,
+              "approval_handler": 1796759075128757,
+              "lease_acquired": 1796759075131773,
+              "lease_committed": 1796759075134279,
+              "journal_completed": 1796759075134514,
+              "writer_start": 1796759075131327,
+              "lock_acquired": 1796759075131571,
+              "writer_commit": 1796759075135070
+            }
+          }
+        },
+        {
+          "ordinal": 14,
+          "request_id": "64668f41-063d-4ccd-9701-14d83ed5d0e0",
+          "run_id": "53a4a77c-ee38-4065-8d15-7b5771b9d0e0",
+          "spans_ms": {
+            "request_to_journal": 3.596,
+            "journal_to_handler": 0.013,
+            "handler_to_writer": 4.276,
+            "writer_to_lock": 0.623,
+            "writer_to_lease": 1.203,
+            "lease_acquired_to_committed": 4.284,
+            "lease_committed_to_journal_completed": 0.402,
+            "journal_completed_to_writer_commit": 0.979,
+            "writer_execution": 6.868,
+            "postcommit_to_reply": 1.509,
+            "total": 16.262
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "b96dcd19-2f79-491f-944c-5b066f1917b0",
+            "writer_id_hash": "e9a430d7fc56961f",
+            "server_epoch_us": {
+              "journal_created": 1796759075374581,
+              "approval_handler": 1796759075374594,
+              "lease_acquired": 1796759075380073,
+              "lease_committed": 1796759075384357,
+              "journal_completed": 1796759075384759,
+              "writer_start": 1796759075378870,
+              "lock_acquired": 1796759075379493,
+              "writer_commit": 1796759075385738
+            }
+          }
+        },
+        {
+          "ordinal": 15,
+          "request_id": "01265f2a-14e4-471c-9f23-a6f11edfe108",
+          "run_id": "5e00b886-abb8-44ce-a18b-dade65caeb54",
+          "spans_ms": {
+            "request_to_journal": 2.962,
+            "journal_to_handler": 0.014,
+            "handler_to_writer": 4.512,
+            "writer_to_lock": 0.393,
+            "writer_to_lease": 0.686,
+            "lease_acquired_to_committed": 3.396,
+            "lease_committed_to_journal_completed": 0.352,
+            "journal_completed_to_writer_commit": 1.337,
+            "writer_execution": 5.771,
+            "postcommit_to_reply": 1.196,
+            "total": 14.455
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "e3d57048-4763-4549-9730-9b834afa768e",
+            "writer_id_hash": "7236494400f12858",
+            "server_epoch_us": {
+              "journal_created": 1796759075611656,
+              "approval_handler": 1796759075611670,
+              "lease_acquired": 1796759075616868,
+              "lease_committed": 1796759075620264,
+              "journal_completed": 1796759075620616,
+              "writer_start": 1796759075616182,
+              "lock_acquired": 1796759075616575,
+              "writer_commit": 1796759075621953
+            }
+          }
+        },
+        {
+          "ordinal": 16,
+          "request_id": "7c2cb36c-00d8-407d-a077-2bbd57b69e48",
+          "run_id": "a8926ff9-a50a-4fd2-9430-535cb575cd94",
+          "spans_ms": {
+            "request_to_journal": 1.605,
+            "journal_to_handler": 0.007,
+            "handler_to_writer": 2.413,
+            "writer_to_lock": 0.219,
+            "writer_to_lease": 0.404,
+            "lease_acquired_to_committed": 2.278,
+            "lease_committed_to_journal_completed": 0.229,
+            "journal_completed_to_writer_commit": 0.545,
+            "writer_execution": 3.456,
+            "postcommit_to_reply": 0.732,
+            "total": 8.213
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "f61901e8-8e0b-492a-a7f3-6fb32519d469",
+            "writer_id_hash": "15cfa24042ee5023",
+            "server_epoch_us": {
+              "journal_created": 1796759075845616,
+              "approval_handler": 1796759075845623,
+              "lease_acquired": 1796759075848440,
+              "lease_committed": 1796759075850718,
+              "journal_completed": 1796759075850947,
+              "writer_start": 1796759075848036,
+              "lock_acquired": 1796759075848255,
+              "writer_commit": 1796759075851492
+            }
+          }
+        },
+        {
+          "ordinal": 17,
+          "request_id": "44ddf42c-732b-4787-9739-49f51a623327",
+          "run_id": "a412a392-1e73-4adb-9826-98e4a89290c5",
+          "spans_ms": {
+            "request_to_journal": 1.994,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 3.188,
+            "writer_to_lock": 0.313,
+            "writer_to_lease": 0.573,
+            "lease_acquired_to_committed": 2.54,
+            "lease_committed_to_journal_completed": 0.274,
+            "journal_completed_to_writer_commit": 0.624,
+            "writer_execution": 4.011,
+            "postcommit_to_reply": 0.837,
+            "total": 10.038
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "dd065fe6-6075-4653-bb44-fbe27aaff278",
+            "writer_id_hash": "c6feaf31af59f54f",
+            "server_epoch_us": {
+              "journal_created": 1796759076091804,
+              "approval_handler": 1796759076091812,
+              "lease_acquired": 1796759076095573,
+              "lease_committed": 1796759076098113,
+              "journal_completed": 1796759076098387,
+              "writer_start": 1796759076095000,
+              "lock_acquired": 1796759076095313,
+              "writer_commit": 1796759076099011
+            }
+          }
+        },
+        {
+          "ordinal": 18,
+          "request_id": "9ff5586c-20ef-43b8-ae16-96b18509983d",
+          "run_id": "89e145bc-cb0b-4a37-9d9d-196116f144ab",
+          "spans_ms": {
+            "request_to_journal": 2.323,
+            "journal_to_handler": 0.008,
+            "handler_to_writer": 3.737,
+            "writer_to_lock": 0.399,
+            "writer_to_lease": 0.641,
+            "lease_acquired_to_committed": 2.644,
+            "lease_committed_to_journal_completed": 0.385,
+            "journal_completed_to_writer_commit": 0.924,
+            "writer_execution": 4.594,
+            "postcommit_to_reply": 1.206,
+            "total": 11.868
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "98d9a1f7-f338-4712-abf3-576b7185cea8",
+            "writer_id_hash": "50edc268b2b3b788",
+            "server_epoch_us": {
+              "journal_created": 1796759076333776,
+              "approval_handler": 1796759076333784,
+              "lease_acquired": 1796759076338162,
+              "lease_committed": 1796759076340806,
+              "journal_completed": 1796759076341191,
+              "writer_start": 1796759076337521,
+              "lock_acquired": 1796759076337920,
+              "writer_commit": 1796759076342115
+            }
+          }
+        },
+        {
+          "ordinal": 19,
+          "request_id": "ed615e9e-4546-445e-bc21-acd475064089",
+          "run_id": "c327d8af-8d91-4510-b4bc-d9a7c311c728",
+          "spans_ms": {
+            "request_to_journal": 1.462,
+            "journal_to_handler": 0.006,
+            "handler_to_writer": 2.282,
+            "writer_to_lock": 0.219,
+            "writer_to_lease": 0.396,
+            "lease_acquired_to_committed": 1.981,
+            "lease_committed_to_journal_completed": 0.216,
+            "journal_completed_to_writer_commit": 1.845,
+            "writer_execution": 4.438,
+            "postcommit_to_reply": 0.654,
+            "total": 8.842
+          },
+          "queue_wait_floor_ms": 0,
+          "lock_wait_floor_ms": 0,
+          "busy_retries": 0,
+          "native_evidence": {
+            "journal_id": "f33813ff-2fdf-4b0f-90f8-5525e0497a26",
+            "writer_id_hash": "dbdaa06d66354e6e",
+            "server_epoch_us": {
+              "journal_created": 1796759076565930,
+              "approval_handler": 1796759076565936,
+              "lease_acquired": 1796759076568614,
+              "lease_committed": 1796759076570595,
+              "journal_completed": 1796759076570811,
+              "writer_start": 1796759076568218,
+              "lock_acquired": 1796759076568437,
+              "writer_commit": 1796759076572656
+            }
+          }
+        }
+      ],
+      "retry_p99": {
+        "n": 20,
+        "ordinal": 17,
+        "same_p99_ordinals": [
+          17
+        ],
+        "request_id": "fa429968-6cd0-459a-9808-96c54ba33bf7",
+        "run_id": "b0f66191-1891-4868-b8d2-159f9ea4373d",
+        "p99_ms": 19.496,
+        "journal_id": "3ac9ab9d-e8cd-4a92-b0f0-559bcc5f40d2",
+        "writer_checkpoints_ms": {
+          "writer_to_lease": 1.023,
+          "lease_to_journal_complete": 9.612,
+          "journal_to_lease_commit": 0.077,
+          "lease_commit_to_writer_commit": 1.662
+        },
+        "spans_ms": {
+          "request_to_writer": 5.816,
+          "writer_execution": 12.374,
+          "postcommit_to_reply": 1.306
+        },
+        "queue_wait_floor_ms": 0,
+        "lock_wait_floor_ms": 0,
+        "busy_retries": 0
+      }
+    }
+  ]
+}

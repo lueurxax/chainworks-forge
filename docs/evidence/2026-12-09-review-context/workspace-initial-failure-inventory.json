@@ -1,0 +1,370 @@
+{
+  "schema_version": "review_context_workspace_failure_inventory_v1",
+  "scope": "Initial complete --no-fail-fast run before regression reconciliation; not final status",
+  "failures": [
+    {
+      "test": "repos::work_items::tests::p091_claim_next_quarantines_malformed_typed_advance_and_claims_next",
+      "detail": "\n\nthread 'repos::work_items::tests::p091_claim_next_quarantines_malformed_typed_advance_and_claims_next' (122245999) panicked at crates/db/src/repos/work_items.rs:5991:56:\ncalled `Option::unwrap()` on a `None` value\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+    },
+    {
+      "test": "repos::work_items::tests::p091_claim_next_quarantines_source_work_item_only_retry_advance",
+      "detail": "\n\nthread 'repos::work_items::tests::p091_claim_next_quarantines_source_work_item_only_retry_advance' (122246016) panicked at crates/db/src/repos/work_items.rs:6056:56:\ncalled `Option::unwrap()` on a `None` value\n\n\nfailures:\n    repos::work_items::tests::p091_claim_next_quarantines_malformed_typed_advance_and_claims_next\n    repos::work_items::tests::p091_claim_next_quarantines_source_work_item_only_retry_advance\n\ntest result: FAILED. 444 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 213.85s\n\nerror: test failed, to rerun pass `-p db --lib`\n     Running unittests src/bin/p054_v1_retirement_check.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/p054_v1_retirement_check-c5252e887ebe56e1)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running tests/integration.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-e4e9738515c93446)\n\nrunning 27 tests\ntest agent_execution_provenance_round_trips_without_lineage_joins ... ok\ntest cancelled_run_pending_approval_is_not_actionable_in_projection_or_inbox ... ok\ntest p017_mediation_owned_agent_execution_does_not_require_stage_execution ... ok\ntest p017_mediation_owned_retry_budget_and_artifact_claims_are_owner_keyed ... ok\ntest p075_projection_rebuild_uses_production_class_b_coalescing ... ok\ntest projection_rebuild_survives_small_runtime_stack ... ok\ntest proposal_048_persistence_fields_round_trip ... ok\ntest proposal_051_xcode_runtime_observation_append_enforces_event_and_byte_bounds ... ok\ntest proposal_051_xcode_runtime_observation_append_recovers_corrupt_json ... ok\ntest proposal_051_xcode_runtime_observation_append_serializes_parallel_writers ... ok\ntest rebuild_all_for_run_refreshes_run_state_projection_status ... ok\ntest run_projection_derives_cancellation_settlement_summary_from_canonical_log ... ok\ntest session_generation_usage_update_persists_budget_snapshot_fields ... ok\ntest session_lineage_migration_renames_legacy_table_and_creates_canonical_tables ... ok\ntest stage_projection_validation_flag_is_attempt_scoped ... ok\ntest steward_analysis_schema_roundtrips_p049_contract ... ok\ntest steward_run_metadata_and_project_key_roundtrip ... ok\ntest test_approval_inbox_projection_parity_vs_canonical ... ok\ntest test_file_backed_sqlite_durability_across_restart ... ok\ntest test_idea_insert_and_find ... ok\ntest test_projection_list_before_rebuild_returns_run_with_zero_counts ... ok\ntest test_projection_parity_after_rebuild ... ok\ntest test_projection_parity_matches_canonical_repo_values ... ok\ntest test_projection_pending_approvals_uses_canonical_approvals_when_summary_lags ... ok\ntest test_projection_status_uses_canonical_run_when_summary_lags ... ok\ntest test_run_insert_and_find ... ok\ntest test_run_status_update ... ok\n\ntest result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 42.81s\n\n     Running tests/p114_workflow_drafts.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/p114_workflow_drafts-e94ca3d435016a6d)\n\nrunning 21 tests\ntest adding_an_absent_required_input_cannot_reuse_old_manifest ... ok\ntest ambiguous_markdown_and_failed_test_operation_leave_private_tip_unchanged ... ok\ntest competing_amendments_cas_and_replay_after_execution_completion ... ok\ntest engine_retry_links_original_source_and_current_settling_execution ... ok\ntest exact_source_identity_and_input_hashes_are_required_for_private_readback ... ok\ntest invalid_second_operation_and_scope_escape_do_not_move_tip ... ok\ntest json_patch_preserves_explicit_null_values_from_wire ... ok\ntest json_test_compares_numbers_mathematically_without_large_integer_rounding ... ok\ntest logical_item_is_resolved_again_after_array_shift_and_protected_fields_stay_unchanged ... ok\ntest markdown_requires_one_exact_range_and_budget_is_reserved_at_grant_issue ... ok\ntest original_submission_import_survives_repinning_the_same_work_item ... ok\ntest pro"
+    },
+    {
+      "test": "executor::tests::proposal_053_settlement_boundary_records_idempotency_key",
+      "detail": "\n\nthread 'executor::tests::proposal_053_settlement_boundary_records_idempotency_key' (122313457) panicked at crates/engine/src/executor.rs:30627:51:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+    },
+    {
+      "test": "executor::tests::provider_quota_runtime_receipt_preserves_explicit_claude_reset_time",
+      "detail": "\n\nthread 'executor::tests::provider_quota_runtime_receipt_preserves_explicit_claude_reset_time' (122314288) panicked at crates/engine/src/executor.rs:27930:9:\nassertion `left == right` failed\n  left: Some(2026-12-09T11:10:00Z)\n right: Some(2026-08-30T10:10:00Z)\n"
+    },
+    {
+      "test": "executor::tests::targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger",
+      "detail": "\n\nthread 'executor::tests::targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger' (122314312) panicked at crates/engine/src/executor.rs:24846:10:\ncalled `Result::unwrap()` on an `Err` value: parse run idea_id\n\nCaused by:\n    invalid character: found `i` at 0\n"
+    },
+    {
+      "test": "orchestrator::tests::agent_context_dynamic_finalizer_failure_enqueues_and_materializes_zero_work",
+      "detail": "\n\nthread 'orchestrator::tests::agent_context_dynamic_finalizer_failure_enqueues_and_materializes_zero_work' (122315369) panicked at crates/engine/src/orchestrator.rs:13983:14:\ndynamic finalizer failure must settle durably: P060: no accepted selection for this stage attempt\n"
+    },
+    {
+      "test": "orchestrator::tests::agent_context_late_dynamic_finalizer_failure_rolls_back_the_entire_fanout",
+      "detail": "\n\nthread 'orchestrator::tests::agent_context_late_dynamic_finalizer_failure_rolls_back_the_entire_fanout' (122315399) panicked at crates/engine/src/orchestrator.rs:14313:14:\nlate finalizer failure must settle the complete fan-out: P060: no accepted selection for this stage attempt\n"
+    },
+    {
+      "test": "orchestrator::tests::persisted_dynamic_health_fallback_payload_uses_frozen_target_profile_authority",
+      "detail": "\n\nthread 'orchestrator::tests::persisted_dynamic_health_fallback_payload_uses_frozen_target_profile_authority' (122317554) panicked at crates/engine/src/orchestrator.rs:11480:10:\nattested health fallback must remain compatible with the frozen plan: frozen_snapshot_contract_incompatible: V1 retry payload field 'model' differs from frozen authority\n"
+    },
+    {
+      "test": "orchestrator::tests::versioned_boundary_outputs::p117_boundary_approval_uses_exact_versions_without_workflow_files",
+      "detail": "\n\nthread 'orchestrator::tests::versioned_boundary_outputs::p117_boundary_approval_uses_exact_versions_without_workflow_files' (122325141) panicked at crates/engine/src/orchestrator/tests/versioned_boundary_outputs.rs:181:10:\ncalled `Result::unwrap()` on an `Err` value: workflow output idempotency conflict\n\n\nfailures:\n    executor::tests::proposal_053_settlement_boundary_records_idempotency_key\n    executor::tests::provider_quota_runtime_receipt_preserves_explicit_claude_reset_time\n    executor::tests::targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger\n    orchestrator::tests::agent_context_dynamic_finalizer_failure_enqueues_and_materializes_zero_work\n    orchestrator::tests::agent_context_late_dynamic_finalizer_failure_rolls_back_the_entire_fanout\n    orchestrator::tests::persisted_dynamic_health_fallback_payload_uses_frozen_target_profile_authority\n    orchestrator::tests::versioned_boundary_outputs::p117_boundary_approval_uses_exact_versions_without_workflow_files\n\ntest result: FAILED. 640 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 245.23s\n\nerror: test failed, to rerun pass `-p engine --lib`\n     Running tests/agent_context_skills.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/agent_context_skills-f3808076f25b7aeb)\n\nrunning 27 tests\ntest active_catalog_preserves_procedure_kinds_and_does_not_duplicate_bundle_body_in_prompts ... ok\ntest active_review_tasks_cover_conditional_test_evidence_branches ... ok\ntest consumer_grammar_covers_multi_transition_owner_and_terminal_shapes ... ok\ntest ctx_001_through_ctx_006_have_exact_positive_and_mutation_negative_scores ... ok\ntest ctx_007_and_008_compile_active_tasks_and_reject_each_prompt_mutation ... ok\ntest dynamic_post_approval_and_mediation_assignments_use_the_common_finalizer ... ok\ntest implementation_auditor_uses_external_procedure_without_prompt_duplication ... ok\ntest invoke_agent_producer_manifest_is_closed_and_each_guard_is_mutation_sensitive ... ok\ntest legacy_flat_producer_rejects_workflow_or_snapshot_backed_runs ... ok\ntest legacy_prompt_validation_preserves_pre_v1_bytes_exactly ... ok\ntest mission_consumers_cover_next_phase_and_transitions ... ok\ntest owner_prompt_uses_state_owner_assignment_and_copy_validation_rejects_duplicates ... ok\ntest persisted_mediation_copy_validation_rejects_coordinated_frozen_authority_substitution ... ok\ntest persisted_snapshot_quartet_all_absent_uses_valid_mutable_live_paths ... ok\ntest persisted_snapshot_quartet_exhausts_all_presence_states_and_never_falls_back ... ok\ntest persisted_snapshot_quartet_fails_closed_on_hash_mismatch_or_partial_presence ... ok\ntest persisted_snapshot_quartet_replays_historical_generic_and_custom_tuples ... ok\ntest persisted_v1_parser_enforces_the_mission_bound_before_deserialization ... ok\ntest persisted_v1_validation_rejects_structural_and_authority_mutations_without_rewriting ... ok\ntest pre_migration_v2_inline_snapshot_survives_external_bundle_migration ... ok\ntest production_codex_variant_bridge_serializes_all_admitted_rows ... ok\ntest production_start_run_rejects_matrix_drift_before_any_run_stage_or_work_write ... ok\ntest production_start_run_rejects_missing_or_oversized_idea_before_run_and_work_insert ... ok\ntest regenerate_security_prepush_compatibility_fixtures ... ignored, fixture regeneration requires explicit historical source paths\ntest run_preflight_enforces_exact_idea_bound_without_writes ... ok\ntest security_and_prepush_external_procedures_inject_once_after_mission ... ok\ntest v1_task_prompt_orders_mission_before_skill_and_projects_authoritative_outputs ... ok\n\ntest result: ok. 26 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 42.31s\n\n     Running tests/blocked_run_diagnostic.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/blocked_run_diagnostic-05ef85233816044d)\n\nrunning 1 test\ntest diagnose_saved_p070_admission_and_escalation ... ignored, requires explicit CHAINWORKS_DIAGNOSTIC_DB and loc"
+    },
+    {
+      "test": "auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invoke",
+      "detail": "\n\nthread 'auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invoke' (122353499) panicked at crates/engine/tests/integration.rs:3533:5:\nassertion `left == right` failed\n  left: Pending\n right: Completed\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nthread 'projection-rebuild-all-for-run' (122353560) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:\nA Tokio 1.x context was found, but it is being shutdown.\n"
+    },
+    {
+      "test": "blocked_implementation_assessment_routes_back_to_refinement",
+      "detail": "\n\nthread 'blocked_implementation_assessment_routes_back_to_refinement' (122353561) panicked at crates/engine/tests/integration.rs:13991:44:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "governed_catalog_snapshot_retrofit_updates_blocked_run_escalation_policy_only",
+      "detail": "\n\nthread 'governed_catalog_snapshot_retrofit_updates_blocked_run_escalation_policy_only' (122354577) panicked at crates/engine/tests/integration.rs:421:5:\nassertion `left == right` failed\n  left: [\"lead_implementation_start_quota_escalation\", \"implementation_start_code_writer_escalation\"]\n right: [\"lead_implementation_start_quota_escalation\"]\n"
+    },
+    {
+      "test": "implementation_review_needs_code_fixes_blocks_manual_release_even_when_self_assessment_has_no_code_tasks",
+      "detail": "\n\nthread 'implementation_review_needs_code_fixes_blocks_manual_release_even_when_self_assessment_has_no_code_tasks' (122359843) panicked at crates/engine/tests/integration.rs:15699:44:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "invoke_agent_repairs_missing_required_output_in_same_live_session",
+      "detail": "\n\nthread 'invoke_agent_repairs_missing_required_output_in_same_live_session' (122360936) panicked at crates/engine/tests/integration.rs:14454:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "mcp_resolution_persistence_tests",
+      "detail": "\n\nthread 'mcp_resolution_persistence_tests' (122362420) panicked at crates/engine/tests/integration.rs:11695:5:\nexpected queued InvokeAgent work item to process\n"
+    },
+    {
+      "test": "p091_post_invoke_completion_failure_settle_exact_retry_target_end_to_end",
+      "detail": "\n\nthread 'p091_post_invoke_completion_failure_settle_exact_retry_target_end_to_end' (122381583) panicked at crates/engine/tests/integration.rs:4397:46:\ncalled `Result::unwrap()` on an `Err` value: refusing to complete running InvokeAgent work item invoke-full_stage_retry-false-45dc5235-6c9f-4549-b094-6dc410720cec: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs\n"
+    },
+    {
+      "test": "p092_live_helper_honors_configured_batch_limit",
+      "detail": "\n\nthread 'p092_live_helper_honors_configured_batch_limit' (122383344) panicked at crates/engine/tests/integration.rs:4803:10:\ncalled `Result::unwrap()` on an `Err` value: refusing to complete running InvokeAgent work item auto-contract-output-retry:dad78d0d-7a5e-4d1e-9da2-1017704e983f:old-agent: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs\n"
+    },
+    {
+      "test": "p092_live_helper_promotes_existing_diagnostic_row_idempotently",
+      "detail": "\n\nthread 'p092_live_helper_promotes_existing_diagnostic_row_idempotently' (122383386) panicked at crates/engine/tests/integration.rs:4754:10:\ncalled `Result::unwrap()` on an `Err` value: refusing to complete running InvokeAgent work item auto-contract-output-retry:76dacc65-11bf-4848-a173-25c0254ca242:old-agent: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs\n"
+    },
+    {
+      "test": "p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeue",
+      "detail": "\n\nthread 'p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeue' (122383579) panicked at crates/engine/tests/integration.rs:4554:5:\nassertion `left == right` failed\n  left: Pending\n right: Running\n\nthread 'projection-rebuild-all-for-run' (122383756) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:\nA Tokio 1.x context was found, but it is being shutdown.\n"
+    },
+    {
+      "test": "p092_startup_enforce_completes_stranded_retry_and_enqueues_targeted_advance",
+      "detail": "\n\nthread 'p092_startup_enforce_completes_stranded_retry_and_enqueues_targeted_advance' (122383757) panicked at crates/engine/tests/integration.rs:4699:5:\nassertion `left == right` failed\n  left: Pending\n right: Completed\n\nthread 'projection-rebuild-all-for-run' (122383860) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:\nA Tokio 1.x context was found, but it is being shutdown.\n"
+    },
+    {
+      "test": "p117_dynamic_review_rejects_an_earlier_attempts_output",
+      "detail": "\n\nthread 'p117_dynamic_review_rejects_an_earlier_attempts_output' (122383861) panicked at crates/engine/tests/integration.rs:10433:44:\ncalled `Result::unwrap()` on an `Err` value: Not a directory (os error 20)\n"
+    },
+    {
+      "test": "p117_dynamic_review_routes_and_aggregates_without_artifact_files",
+      "detail": "\n\nthread 'p117_dynamic_review_routes_and_aggregates_without_artifact_files' (122383914) panicked at crates/engine/tests/integration.rs:10433:44:\ncalled `Result::unwrap()` on an `Err` value: Not a directory (os error 20)\n"
+    },
+    {
+      "test": "proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_policy",
+      "detail": "\n\nthread 'proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_policy' (122386586) panicked at crates/engine/tests/integration.rs:13533:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "proposal_057_invoke_agent_imports_declared_contract_output_into_active_index",
+      "detail": "\n\nthread 'proposal_057_invoke_agent_imports_declared_contract_output_into_active_index' (122386979) panicked at crates/engine/tests/integration.rs:13321:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "proposal_087_projection_cache_rebuilds_after_restart",
+      "detail": "\n\nthread 'proposal_087_projection_cache_rebuilds_after_restart' (122387204) panicked at crates/engine/tests/integration.rs:853:5:\nassertion `left == right` failed\n  left: 0\n right: 2\n\nthread 'projection-rebuild-all-for-run' (122387457) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:\nA Tokio 1.x context was found, but it is being shutdown.\n"
+    },
+    {
+      "test": "startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_authority",
+      "detail": "\n\nthread 'startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_authority' (122394215) panicked at crates/engine/tests/integration.rs:3655:5:\nassertion `left == right` failed\n  left: Pending\n right: Completed\n\nthread 'projection-rebuild-all-for-run' (122394342) panicked at /Users/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/runtime/time/entry.rs:539:9:\nA Tokio 1.x context was found, but it is being shutdown.\n"
+    },
+    {
+      "test": "steward_executor_tests_work_item_runs_active_catalog_agents_through_acp",
+      "detail": "\n\nthread 'steward_executor_tests_work_item_runs_active_catalog_agents_through_acp' (122395301) panicked at crates/engine/tests/integration.rs:11233:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "steward_trigger_tests_completed_run_consumes_config_change_pending_first",
+      "detail": "\n\nthread 'steward_trigger_tests_completed_run_consumes_config_change_pending_first' (122395930) panicked at crates/engine/tests/integration.rs:11362:10:\ncompleted run should enqueue steward analysis\n"
+    },
+    {
+      "test": "steward_trigger_tests_manual_command_enqueues_shared_work_item",
+      "detail": "\n\nthread 'steward_trigger_tests_manual_command_enqueues_shared_work_item' (122396320) panicked at crates/engine/tests/integration.rs:11281:10:\nmanual trigger should enqueue a work item\n"
+    },
+    {
+      "test": "steward_trigger_tests_post_run_hook_honors_interval",
+      "detail": "\n\nthread 'steward_trigger_tests_post_run_hook_honors_interval' (122396347) panicked at crates/engine/tests/integration.rs:11450:29:\nsecond completed run should enqueue steward analysis\n"
+    },
+    {
+      "test": "targeted_blocked_review_synthesis_reuses_retry_stage",
+      "detail": "\n\nthread 'targeted_blocked_review_synthesis_reuses_retry_stage' (122396550) panicked at crates/engine/tests/integration.rs:3077:10:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "test_advance_run_rebuilds_projection_after_blocking_run",
+      "detail": "\n\nthread 'test_advance_run_rebuilds_projection_after_blocking_run' (122397457) panicked at crates/engine/tests/integration.rs:8437:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "test_cancel_run_finalize_closes_live_session_via_runtime_manager",
+      "detail": "\n\nthread 'test_cancel_run_finalize_closes_live_session_via_runtime_manager' (122398182) panicked at crates/engine/tests/integration.rs:15162:14:\nlineage should exist after priming session\n"
+    },
+    {
+      "test": "test_invoke_agent_end_to_end_with_fixture_binary",
+      "detail": "\n\nthread 'test_invoke_agent_end_to_end_with_fixture_binary' (122399688) panicked at crates/engine/tests/integration.rs:12179:5:\nprocess_next_item must return true when a work item is available\n"
+    },
+    {
+      "test": "test_invoke_agent_imports_implementation_self_assessment_summary",
+      "detail": "\n\nthread 'test_invoke_agent_imports_implementation_self_assessment_summary' (122399810) panicked at crates/engine/tests/integration.rs:13764:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "test_invoke_agent_missing_live_handle_falls_back_to_fresh_generation",
+      "detail": "\n\nthread 'test_invoke_agent_missing_live_handle_falls_back_to_fresh_generation' (122400066) panicked at crates/engine/tests/integration.rs:16041:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "test_invoke_agent_persists_budget_snapshot_and_next_policy_uses_it",
+      "detail": "\n\nthread 'test_invoke_agent_persists_budget_snapshot_and_next_policy_uses_it' (122400196) panicked at crates/engine/tests/integration.rs:14686:14:\nlineage should exist after first turn\n"
+    },
+    {
+      "test": "test_invoke_agent_persists_declared_machine_artifact_under_normalized_name",
+      "detail": "\n\nthread 'test_invoke_agent_persists_declared_machine_artifact_under_normalized_name' (122400380) panicked at crates/engine/tests/integration.rs:13133:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "test_invoke_agent_persists_runtime_cost_and_next_policy_invalidates_on_cost_budget",
+      "detail": "\n\nthread 'test_invoke_agent_persists_runtime_cost_and_next_policy_invalidates_on_cost_budget' (122400465) panicked at crates/engine/tests/integration.rs:14937:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifact",
+      "detail": "\n\nthread 'test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifact' (122400695) panicked at crates/engine/tests/integration.rs:12961:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "test_invoke_agent_rehydrates_from_checkpointed_generation_and_persists_checkpoint_artifact",
+      "detail": "\n\nthread 'test_invoke_agent_rehydrates_from_checkpointed_generation_and_persists_checkpoint_artifact' (122400937) panicked at crates/engine/tests/integration.rs:18185:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "test_invoke_agent_reuses_live_session_generation_end_to_end",
+      "detail": "\n\nthread 'test_invoke_agent_reuses_live_session_generation_end_to_end' (122401090) panicked at crates/engine/tests/integration.rs:14215:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "test_invoke_agent_startup_error_marks_agent_execution_failed",
+      "detail": "\n\nthread 'test_invoke_agent_startup_error_marks_agent_execution_failed' (122401307) panicked at crates/engine/tests/integration.rs:12299:10:\nmissing provider should fail ACP startup: false\n"
+    },
+    {
+      "test": "test_junie_post_preflight_capacity_requeues_without_failing_stage",
+      "detail": "\n\nthread 'test_junie_post_preflight_capacity_requeues_without_failing_stage' (122401751) panicked at crates/engine/tests/integration.rs:16286:5:\nassertion failed: executor.process_next_item().await.unwrap()\n"
+    },
+    {
+      "test": "test_n_phase_does_not_advance_after_failed_agent_execution",
+      "detail": "\n\nthread 'test_n_phase_does_not_advance_after_failed_agent_execution' (122402092) panicked at crates/engine/tests/integration.rs:18873:5:\nphase 1 must not be enqueued after phase 0 agent execution failed\n"
+    },
+    {
+      "test": "test_n_phase_sequence_ordering",
+      "detail": "\n\nthread 'test_n_phase_sequence_ordering' (122402620) panicked at crates/engine/tests/integration.rs:18791:5:\nphase 1 task (build_and_distribute) must NOT be enqueued before phase 0 completes\n"
+    },
+    {
+      "test": "test_retry_stage_on_blocked_implementation_review_targets_single_failed_agent_by_default",
+      "detail": "\n\nthread 'test_retry_stage_on_blocked_implementation_review_targets_single_failed_agent_by_default' (122406531) panicked at crates/engine/tests/integration.rs:6562:5:\nassertion `left == right` failed\n  left: Pending\n right: Running\n"
+    },
+    {
+      "test": "test_retry_stage_on_blocked_review_stage_retries_only_failed_reviewer",
+      "detail": "\n\nthread 'test_retry_stage_on_blocked_review_stage_retries_only_failed_reviewer' (122406733) panicked at crates/engine/tests/integration.rs:6722:5:\nassertion `left == right` failed\n  left: Pending\n right: Running\n"
+    },
+    {
+      "test": "test_state_11_to_state_12_happy_path",
+      "detail": "\n\nthread 'test_state_11_to_state_12_happy_path' (122407854) panicked at crates/engine/tests/integration.rs:19697:5:\nassertion `left == right` failed: state_11 must be Completed after both phases complete\n  left: Running\n right: Completed\n"
+    },
+    {
+      "test": "test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_backend",
+      "detail": "\n\nthread 'test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_backend' (122408015) panicked at crates/engine/tests/integration.rs:8352:10:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "test_targeted_retry_falls_back_from_claude_quota_proposal_reviewer_backend",
+      "detail": "\n\nthread 'test_targeted_retry_falls_back_from_claude_quota_proposal_reviewer_backend' (122408032) panicked at crates/engine/tests/integration.rs:7520:10:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "test_targeted_retry_falls_back_from_claude_security_checker_backend",
+      "detail": "\n\nthread 'test_targeted_retry_falls_back_from_claude_security_checker_backend' (122408115) panicked at crates/engine/tests/integration.rs:7393:10:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "test_targeted_retry_falls_back_from_codex_timeout_proposal_reviewer_backend",
+      "detail": "\n\nthread 'test_targeted_retry_falls_back_from_codex_timeout_proposal_reviewer_backend' (122408168) panicked at crates/engine/tests/integration.rs:7785:10:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "test_targeted_retry_falls_back_from_codex_timeout_proposal_writer_backend",
+      "detail": "\n\nthread 'test_targeted_retry_falls_back_from_codex_timeout_proposal_writer_backend' (122408530) panicked at crates/engine/tests/integration.rs:8227:10:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "test_targeted_retry_falls_back_from_gemini_docs_guardian_backend",
+      "detail": "\n\nthread 'test_targeted_retry_falls_back_from_gemini_docs_guardian_backend' (122408646) panicked at crates/engine/tests/integration.rs:7255:10:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "test_targeted_retry_falls_back_from_gemini_proposal_reviewer_backend",
+      "detail": "\n\nthread 'test_targeted_retry_falls_back_from_gemini_proposal_reviewer_backend' (122408693) panicked at crates/engine/tests/integration.rs:6984:10:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet",
+      "detail": "\n\nthread 'test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet' (122408876) panicked at crates/engine/tests/integration.rs:7653:10:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "test_targeted_retry_uses_current_catalog_binding_when_agent_profile_changed",
+      "detail": "\n\nthread 'test_targeted_retry_uses_current_catalog_binding_when_agent_profile_changed' (122409052) panicked at crates/engine/tests/integration.rs:7117:10:\ncalled `Result::unwrap()` on an `Err` value: frozen_snapshot_contract_incompatible: Run must store neither snapshot field nor the complete JSON/hash quartet\n"
+    },
+    {
+      "test": "xcode_broker_fail_closed_observation_is_persisted_from_acp_sink",
+      "detail": "\n\nthread 'xcode_broker_fail_closed_observation_is_persisted_from_acp_sink' (122409262) panicked at crates/engine/tests/integration.rs:11823:24:\nunsupported provider should fail closed: false\n\n\nfailures:\n    auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invoke\n    blocked_implementation_assessment_routes_back_to_refinement\n    governed_catalog_snapshot_retrofit_updates_blocked_run_escalation_policy_only\n    implementation_review_needs_code_fixes_blocks_manual_release_even_when_self_assessment_has_no_code_tasks\n    invoke_agent_repairs_missing_required_output_in_same_live_session\n    mcp_resolution_persistence_tests\n    p091_post_invoke_completion_failure_settle_exact_retry_target_end_to_end\n    p092_live_helper_honors_configured_batch_limit\n    p092_live_helper_promotes_existing_diagnostic_row_idempotently\n    p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeue\n    p092_startup_enforce_completes_stranded_retry_and_enqueues_targeted_advance\n    p117_dynamic_review_rejects_an_earlier_attempts_output\n    p117_dynamic_review_routes_and_aggregates_without_artifact_files\n    proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_policy\n    proposal_057_invoke_agent_imports_declared_contract_output_into_active_index\n    proposal_087_projection_cache_rebuilds_after_restart\n    startup_recovery_completes_normal_invoke_blocked_by_stale_targeted_authority\n    steward_executor_tests_work_item_runs_active_catalog_agents_through_acp\n    steward_trigger_tests_completed_run_consumes_config_change_pending_first\n    steward_trigger_tests_manual_command_enqueues_shared_work_item\n    steward_trigger_tests_post_run_hook_honors_interval\n    targeted_blocked_review_synthesis_reuses_retry_stage\n    test_advance_run_rebuilds_projection_after_blocking_run\n    test_cancel_run_finalize_closes_live_session_via_runtime_manager\n    test_invoke_agent_end_to_end_with_fixture_binary\n    test_invoke_agent_imports_implementation_self_assessment_summary\n    test_invoke_agent_missing_live_handle_falls_back_to_fresh_generation\n    test_invoke_agent_persists_budget_snapshot_and_next_policy_uses_it\n    test_invoke_agent_persists_declared_machine_artifact_under_normalized_name\n    test_invoke_agent_persists_runtime_cost_and_next_policy_invalidates_on_cost_budget\n    test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifact\n    test_invoke_agent_rehydrates_from_checkpointed_generation_and_persists_checkpoint_artifact\n    test_invoke_agent_reuses_live_session_generation_end_to_end\n    test_invoke_agent_startup_error_marks_agent_execution_failed\n    test_junie_post_preflight_capacity_requeues_without_failing_stage\n    test_n_phase_does_not_advance_after_failed_agent_execution\n    test_n_phase_sequence_ordering\n    test_retry_stage_on_blocked_implementation_review_targets_single_failed_agent_by_default\n    test_retry_stage_on_blocked_review_stage_retries_only_failed_reviewer\n    test_state_11_to_state_12_happy_path\n    test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_backend\n    test_targeted_retry_falls_back_from_claude_quota_proposal_reviewer_backend\n    test_targeted_retry_falls_back_from_claude_security_checker_backend\n    test_targeted_retry_falls_back_from_codex_timeout_proposal_reviewer_backend\n    test_targeted_retry_falls_back_from_codex_timeout_proposal_writer_backend\n    test_targeted_retry_falls_back_from_gemini_docs_guardian_backend\n    test_targeted_retry_falls_back_from_gemini_proposal_reviewer_backend\n    test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet\n    test_targeted_retry_uses_current_catalog_binding_when_agent_profile_changed\n    xcode_broker_fail_closed_observation_is_persisted_from_acp_sink\n\ntest result: FAILED. 168 passed; 50 failed; 0 ignored; 0 measured; 0 filtered out; finished in 441.82s\n\nerror: test failed, to rerun pass `-p engine --test integration`\n     Running tests/p077_closeout_loop_budget.rs (/Users/user/Library/Caches/Chain"
+    },
+    {
+      "test": "proposal_041_handoff_artifact_contract_is_ready",
+      "detail": "\nError: canonical StartRun command path\n\nCaused by:\n    0: reading codex model variant policy at '/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp/.tmp8U473o/codex-model-variant-matrix.v1.json'\n    1: No such file or directory (os error 2)\n"
+    },
+    {
+      "test": "proposal_041_offline_replay_emits_behavioral_diff_reports",
+      "detail": "\n\nthread 'proposal_041_offline_replay_emits_behavioral_diff_reports' (122435332) panicked at crates/engine/tests/proposal_041_parity.rs:582:5:\nP041 replay must sweep every fixture before failing:\nproposal-loop-basic: canonical StartRun command path: reading codex model variant policy at '/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp/.tmpafDAMU/codex-model-variant-matrix.v1.json': No such file or directory (os error 2)\nimplementation-refine-review: canonical StartRun command path: reading codex model variant policy at '/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp/.tmpfDAzCq/codex-model-variant-matrix.v1.json': No such file or directory (os error 2)\napproval-pause-resume: canonical StartRun command path: reading codex model variant policy at '/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp/.tmpCwxxwi/codex-model-variant-matrix.v1.json': No such file or directory (os error 2)\nretry-recovery-flow: canonical StartRun command path: reading codex model variant policy at '/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp/.tmpjXDWlN/codex-model-variant-matrix.v1.json': No such file or directory (os error 2)\ncancelled-or-blocked-run: canonical StartRun command path: reading codex model variant policy at '/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp/.tmpHWRltU/codex-model-variant-matrix.v1.json': No such file or directory (os error 2)\nterminal-report-evidence: canonical StartRun command path: reading codex model variant policy at '/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp/.tmpwJ0SnP/codex-model-variant-matrix.v1.json': No such file or directory (os error 2)\nprojection-readback-surface: canonical StartRun command path: reading codex model variant policy at '/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp/.tmpaytQvZ/codex-model-variant-matrix.v1.json': No such file or directory (os error 2)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+    },
+    {
+      "test": "proposal_041_shadow_side_effect_policy_is_fail_closed",
+      "detail": "\nError: canonical StartRun command path\n\nCaused by:\n    0: reading codex model variant policy at '/private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp/.tmpoQ94Gq/codex-model-variant-matrix.v1.json'\n    1: No such file or directory (os error 2)\n\n\nfailures:\n    proposal_041_handoff_artifact_contract_is_ready\n    proposal_041_offline_replay_emits_behavioral_diff_reports\n    proposal_041_shadow_side_effect_policy_is_fail_closed\n\ntest result: FAILED. 18 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.19s\n\nerror: test failed, to rerun pass `-p engine --test proposal_041_parity`\n     Running tests/proposal_058_claim_start.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_058_claim_start-b1d044518ed6129d)\n\nrunning 22 tests\ntest p058_claim_uses_quota_free_escalation_backend_before_provider_quota_wait ... ok\ntest p058_claim_writes_execution_metadata_row ... ok\ntest p058_high_001_claim_uses_payload_backend_profile_for_escalation ... ok\ntest p058_startup_recovery_force_detaches_running_escalation_execution ... ok\ntest proposal_058_claim_start_concurrent_claimers_leave_exactly_one_agent_execution ... ok\ntest proposal_058_claim_start_precreates_execution_and_active_artifact_claim ... ok\ntest proposal_058_claim_start_without_session_scope_does_not_fabricate_generation ... ok\ntest proposal_058_declared_output_claim_gets_durable_generation_without_reuse_scope ... ok\ntest proposal_058_explicit_null_session_reuse_scope_claims_as_no_reuse ... ok\ntest proposal_058_production_executor_fails_sessionless_invoke_before_processing ... ok\ntest proposal_058_production_loop_claims_pending_invoke_agent_items ... ok\ntest proposal_058_reclaimed_null_scope_payload_clears_legacy_fake_generation ... ok\ntest proposal_058_retry_stage_requires_explicit_quota_budget_before_reset ... ok\ntest proposal_058_retry_stage_supersedes_old_claim_before_retry_work_is_claimed ... ok\ntest proposal_058_sessionless_invoke_agent_fails_closed_before_execution_creation ... ok\ntest proposal_058_startup_recovery_requeues_preclaimed_invoke_with_fresh_execution ... ok\ntest proposal_058_startup_repair_settles_terminal_preclaimed_invoke_execution ... ok\ntest proposal_058_xcode_mcp_invoke_claim_respects_configured_xcode_capacity ... ok\ntest proposal_078_retry_manual_release_gate_checks_post_approval_release_tasks ... ok\ntest proposal_078_retry_release_stage_requires_effect_reconciliation_before_state_changes ... ok\ntest proposal_078_targeted_release_retry_records_failed_journal_entry ... ok\ntest proposal_090_junie_preflight_running_does_not_consume_provider_capacity_until_launch ... ok\n\ntest result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.96s\n\n     Running tests/proposal_058_deadline_resume.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_058_deadline_resume-45518683333e7d35)\n\nrunning 10 tests\ntest p058_exhausted_chain_resume_rejects_invalid_instruction_without_mutation ... ok\ntest p058_exhausted_chain_resume_rejects_invalid_tier_without_mutation ... ok\ntest p058_exhausted_chain_resume_requires_operator_at_engine_boundary ... ok\ntest p058_operator_resume_creates_linked_window_and_queues_gemini ... ok\ntest p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier ... ok\ntest p058_operator_resume_rejects_malformed_v1_source_prompt_without_mutation ... ok\ntest p058_resume_rejects_non_deadline_pause_without_mutation ... ok\ntest p058_resume_requires_operator_at_engine_boundary ... ok\ntest p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_profile ... ok\ntest p095_targeted_retry_rehydrates_current_proposal_backlog_before_enqueue ... ok\n\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 40.02s\n\n     Running tests/proposal_058_escalation_schema.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_058_escalation_schema-76ad1a8d56a1df7e)\n\nrunning 60"
+    },
+    {
+      "test": "schema::tests::p080_graphql_read_only_operator_surface_policy_query_denied",
+      "detail": "\n\nthread 'schema::tests::p080_graphql_read_only_operator_surface_policy_query_denied' (122605056) panicked at crates/graphql-server/src/schema.rs:16854:74:\ncalled `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+    },
+    {
+      "test": "schema::tests::proposal_085_approval_conflict_result_code_uses_real_failed_journal_id",
+      "detail": "\n\nthread 'schema::tests::proposal_085_approval_conflict_result_code_uses_real_failed_journal_id' (122608321) panicked at crates/graphql-server/src/schema.rs:14586:74:\ncalled `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp\")\n"
+    },
+    {
+      "test": "schema::tests::proposal_085_graphql_backend_projection_and_authorization_contract",
+      "detail": "\n\nthread 'schema::tests::proposal_085_graphql_backend_projection_and_authorization_contract' (122609088) panicked at crates/graphql-server/src/schema.rs:14586:74:\ncalled `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp\")\n"
+    },
+    {
+      "test": "schema::tests::proposal_085_reject_conflict_result_code_uses_real_failed_journal_id",
+      "detail": "\n\nthread 'schema::tests::proposal_085_reject_conflict_result_code_uses_real_failed_journal_id' (122609696) panicked at crates/graphql-server/src/schema.rs:14586:74:\ncalled `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp\")\n"
+    },
+    {
+      "test": "schema::tests::test_graphql_approve_approval_rejects_missing_or_resolved_approval",
+      "detail": "\n\nthread 'schema::tests::test_graphql_approve_approval_rejects_missing_or_resolved_approval' (122611446) panicked at crates/graphql-server/src/schema.rs:14586:74:\ncalled `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp\")\n"
+    },
+    {
+      "test": "schema::tests::test_graphql_approve_approval_uses_p072_ui_operator_policy",
+      "detail": "\n\nthread 'schema::tests::test_graphql_approve_approval_uses_p072_ui_operator_policy' (122611522) panicked at crates/graphql-server/src/schema.rs:14586:74:\ncalled `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp\")\n"
+    },
+    {
+      "test": "schema::tests::test_graphql_legacy_default_operator_denied_non_approval_mutations",
+      "detail": "\n\nthread 'schema::tests::test_graphql_legacy_default_operator_denied_non_approval_mutations' (122611562) panicked at crates/graphql-server/src/schema.rs:14611:74:\ncalled `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp\")\n"
+    },
+    {
+      "test": "schema::tests::test_graphql_missing_graphql_surface_policy_principals_denied_non_approval_mutations",
+      "detail": "\n\nthread 'schema::tests::test_graphql_missing_graphql_surface_policy_principals_denied_non_approval_mutations' (122611586) panicked at crates/graphql-server/src/schema.rs:14631:74:\ncalled `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp\")\n"
+    },
+    {
+      "test": "schema::tests::test_graphql_reject_approval_uses_p072_ui_operator_policy",
+      "detail": "\n\nthread 'schema::tests::test_graphql_reject_approval_uses_p072_ui_operator_policy' (122611798) panicked at crates/graphql-server/src/schema.rs:14586:74:\ncalled `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp\")\n"
+    },
+    {
+      "test": "schema::tests::test_graphql_ui_principals_denied_non_approval_mutations",
+      "detail": "\n\nthread 'schema::tests::test_graphql_ui_principals_denied_non_approval_mutations' (122611855) panicked at crates/graphql-server/src/schema.rs:14586:74:\ncalled `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp\")\n"
+    },
+    {
+      "test": "schema::tests::test_p072_ui_principals_allow_queries",
+      "detail": "\n\nthread 'schema::tests::test_p072_ui_principals_allow_queries' (122611864) panicked at crates/graphql-server/src/schema.rs:14586:74:\ncalled `Result::unwrap()` on an `Err` value: TableLoadFailed(\"principals.json parent directory must have mode 0700, found 0755: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-h7if2xdp/tmp\")\n\n\nfailures:\n    schema::tests::p080_graphql_read_only_operator_surface_policy_query_denied\n    schema::tests::proposal_085_approval_conflict_result_code_uses_real_failed_journal_id\n    schema::tests::proposal_085_graphql_backend_projection_and_authorization_contract\n    schema::tests::proposal_085_reject_conflict_result_code_uses_real_failed_journal_id\n    schema::tests::test_graphql_approve_approval_rejects_missing_or_resolved_approval\n    schema::tests::test_graphql_approve_approval_uses_p072_ui_operator_policy\n    schema::tests::test_graphql_legacy_default_operator_denied_non_approval_mutations\n    schema::tests::test_graphql_missing_graphql_surface_policy_principals_denied_non_approval_mutations\n    schema::tests::test_graphql_reject_approval_uses_p072_ui_operator_policy\n    schema::tests::test_graphql_ui_principals_denied_non_approval_mutations\n    schema::tests::test_p072_ui_principals_allow_queries\n\ntest result: FAILED. 171 passed; 11 failed; 0 ignored; 0 measured; 0 filtered out; finished in 92.51s\n\nerror: test failed, to rerun pass `-p graphql-server --lib`\n     Running tests/p082_ws_bearer_auth.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/p082_ws_bearer_auth-9b8bc314cfc0589d)\n\nrunning 9 tests\ntest ws_basic_auth_scheme_is_rejected ... ok\ntest ws_control_character_bearer_token_is_rejected ... ok\ntest ws_missing_authorization_field_is_rejected ... ok\ntest ws_non_visible_ascii_bearer_token_is_rejected ... ok\ntest ws_over_4096_byte_bearer_token_is_rejected ... ok\ntest ws_short_bearer_token_is_rejected ... ok\ntest ws_trailing_space_in_token_is_rejected ... ok\ntest ws_valid_bearer_token_is_accepted ... ok\ntest ws_whitespace_padded_bearer_token_is_rejected ... ok\n\ntest result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running tests/proposal_031_authorization.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_031_authorization-a790735a705ef9ab)\n\nrunning 5 tests\ntest proposal_031_idea_queries_require_operator_read ... ok\ntest proposal_031_queries_require_principal ... ok\ntest proposal_031_sensitive_subscriptions_require_operator_read ... ok\ntest proposal_031_stage_detail_queries_require_operator_read ... ok\ntest proposal_031_steward_queries_require_operator_read ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.09s\n\n     Running tests/proposal_046_session_graphql.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_046_session_graphql-d5d849a44ad5c5c0)\n\nrunning 82 tests\ntest proposal_046_agent_execution_schema_excludes_raw_sensitive_fields ... ok\ntest proposal_046_connection_types_have_required_fields ... ok\ntest proposal_046_derived_refs_are_not_raw_and_differ_across_salts ... ok\ntest proposal_046_emit_lag_metric_is_recorded_on_subscription_delivery ... ok\ntest proposal_046_file_backed_principal_revocation_observed_by_live_handle ... ok\ntest proposal_046_generation_and_event_connection_types_have_required_fields ... ok\ntest proposal_046_health_context_window_pressure ... ok\ntest proposal_046_health_evaluates_beyond_legacy_lineage_cap ... ok\ntest proposal_046_health_generation_without_lineage_detected ... ok\ntest proposal_046_health_invalidated_active_generation ... ok\ntest proposal_046_health_repair_failure_recent ... ok\ntest proposal_046_health_repeated_operator_reset ... ok\ntest proposal_046_health_stale_active_generation ... ok\ntest proposal_046_invalid_cursor_returns_sanitized_error ... ok\ntest proposal_046_kpi_summary_event_counts ... ok\ntest proposal_046_lineage_health_state_is_healthy_for_active_gen "
+    },
+    {
+      "test": "tools::reports::tests::failed_stage_evidence_outside_artifact_root_is_rejected",
+      "detail": "\n\nthread 'tools::reports::tests::failed_stage_evidence_outside_artifact_root_is_rejected' (122628377) panicked at crates/mcp-server/src/tools/reports.rs:3695:41:\nreports array\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+    },
+    {
+      "test": "tools::reports::tests::proposal_017_reports_get_exposes_refine_instruction_action_hint",
+      "detail": "\n\nthread 'tools::reports::tests::proposal_017_reports_get_exposes_refine_instruction_action_hint' (122628596) panicked at crates/mcp-server/src/tools/reports.rs:3000:41:\nreports array\n"
+    },
+    {
+      "test": "tools::reports::tests::proposal_017_reports_get_includes_current_workflow_conflict",
+      "detail": "\n\nthread 'tools::reports::tests::proposal_017_reports_get_includes_current_workflow_conflict' (122628831) panicked at crates/mcp-server/src/tools/reports.rs:2926:41:\nreports array\n"
+    },
+    {
+      "test": "tools::reports::tests::proposal_017_reports_get_includes_sanitized_lead_mediation_readback",
+      "detail": "\n\nthread 'tools::reports::tests::proposal_017_reports_get_includes_sanitized_lead_mediation_readback' (122628854) panicked at crates/mcp-server/src/tools/reports.rs:3047:41:\nreports array\n"
+    },
+    {
+      "test": "tools::reports::tests::proposal_017_workflow_conflict_lead_mediation_execution_attempts",
+      "detail": "\n\nthread 'tools::reports::tests::proposal_017_workflow_conflict_lead_mediation_execution_attempts' (122628981) panicked at crates/mcp-server/src/tools/reports.rs:3261:41:\nreports array\n"
+    },
+    {
+      "test": "tools::reports::tests::proposal_041_reports_get_readback_parity_surface",
+      "detail": "\n\nthread 'tools::reports::tests::proposal_041_reports_get_readback_parity_surface' (122628999) panicked at crates/mcp-server/src/tools/reports.rs:3530:41:\nreports array\n"
+    },
+    {
+      "test": "tools::reports::tests::reports_failed_stage_evidence_contract_tests",
+      "detail": "\n\nthread 'tools::reports::tests::reports_failed_stage_evidence_contract_tests' (122629015) panicked at crates/mcp-server/src/tools/reports.rs:3619:41:\nreports array\n"
+    },
+    {
+      "test": "tools::reports::tests::reports_get_decodes_validation_failure_payload",
+      "detail": "\n\nthread 'tools::reports::tests::reports_get_decodes_validation_failure_payload' (122629082) panicked at crates/mcp-server/src/tools/reports.rs:3420:41:\narray\n"
+    },
+    {
+      "test": "tools::reports::tests::reports_get_exposes_rollout_readback_on_run_and_release_reports",
+      "detail": "\n\nthread 'tools::reports::tests::reports_get_exposes_rollout_readback_on_run_and_release_reports' (122629108) panicked at crates/mcp-server/src/tools/reports.rs:2828:41:\nreports array\n"
+    },
+    {
+      "test": "tools::reports::tests::reports_get_includes_implementation_self_assessment_summary",
+      "detail": "\n\nthread 'tools::reports::tests::reports_get_includes_implementation_self_assessment_summary' (122629301) panicked at crates/mcp-server/src/tools/reports.rs:2882:41:\nreports array\n"
+    },
+    {
+      "test": "tools::reports::tests::reports_get_includes_release_artifacts_and_report_kind_entries",
+      "detail": "\n\nthread 'tools::reports::tests::reports_get_includes_release_artifacts_and_report_kind_entries' (122629314) panicked at crates/mcp-server/src/tools/reports.rs:2783:78:\ncalled `Result::unwrap()` on an `Err` value: Error(\"invalid type: map, expected a sequence\", line: 0, column: 0)\n"
+    },
+    {
+      "test": "tools::reports::tests::reports_mcp_resolution_truth_tests",
+      "detail": "\n\nthread 'tools::reports::tests::reports_mcp_resolution_truth_tests' (122629347) panicked at crates/mcp-server/src/tools/reports.rs:3467:41:\nreports array\n"
+    },
+    {
+      "test": "tools::runs::tests::p058_sec001_runs_get_non_operator_snapshot_fields_redacted",
+      "detail": "\n\nthread 'tools::runs::tests::p058_sec001_runs_get_non_operator_snapshot_fields_redacted' (122630488) panicked at crates/mcp-server/src/tools/runs.rs:4176:14:\ncalled `Result::unwrap()` on an `Err` value: not_found\n"
+    },
+    {
+      "test": "tools::runs::tests::runs_get_agent_principal_receives_summary_only_readback",
+      "detail": "\n\nthread 'tools::runs::tests::runs_get_agent_principal_receives_summary_only_readback' (122631465) panicked at crates/mcp-server/src/tools/runs.rs:3943:10:\ncalled `Result::unwrap()` on an `Err` value: not_found\n"
+    },
+    {
+      "test": "tools::steward::tests::steward_mcp_tools_tests_manual_trigger_enqueues_work_item",
+      "detail": "\n\nthread 'tools::steward::tests::steward_mcp_tools_tests_manual_trigger_enqueues_work_item' (122632647) panicked at crates/mcp-server/src/tools/steward.rs:185:14:\nsteward work item should be queued\n\n\nfailures:\n    tools::reports::tests::failed_stage_evidence_outside_artifact_root_is_rejected\n    tools::reports::tests::proposal_017_reports_get_exposes_refine_instruction_action_hint\n    tools::reports::tests::proposal_017_reports_get_includes_current_workflow_conflict\n    tools::reports::tests::proposal_017_reports_get_includes_sanitized_lead_mediation_readback\n    tools::reports::tests::proposal_017_workflow_conflict_lead_mediation_execution_attempts\n    tools::reports::tests::proposal_041_reports_get_readback_parity_surface\n    tools::reports::tests::reports_failed_stage_evidence_contract_tests\n    tools::reports::tests::reports_get_decodes_validation_failure_payload\n    tools::reports::tests::reports_get_exposes_rollout_readback_on_run_and_release_reports\n    tools::reports::tests::reports_get_includes_implementation_self_assessment_summary\n    tools::reports::tests::reports_get_includes_release_artifacts_and_report_kind_entries\n    tools::reports::tests::reports_mcp_resolution_truth_tests\n    tools::runs::tests::p058_sec001_runs_get_non_operator_snapshot_fields_redacted\n    tools::runs::tests::runs_get_agent_principal_receives_summary_only_readback\n    tools::steward::tests::steward_mcp_tools_tests_manual_trigger_enqueues_work_item\n\ntest result: FAILED. 370 passed; 15 failed; 0 ignored; 0 measured; 0 filtered out; finished in 169.31s\n\nerror: test failed, to rerun pass `-p mcp-server --lib`\n     Running tests/proposal_057_contracts.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_057_contracts-6bbe1778fc3a0f91)\n\nrunning 6 tests\ntest artifacts_override_contract_attaches_ambient_mcp_request_id_to_journal ... ok\ntest proposal_057_override_tool_is_operator_only ... ok\ntest proposal_057_reports_get_exposes_canonical_statuses_and_overrides ... ok\ntest proposal_057_runs_get_exposes_canonical_artifact_contract_parity ... ok\ntest proposal_094_mcp_surfaces_expose_boundary_readback_to_operator ... ok\ntest proposal_094_runtime_health_exposes_quality_gate_boundary_mode ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.13s\n\n     Running tests/proposal_058_runtime_facts.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_058_runtime_facts-78d01092087cc897)\n\nrunning 6 tests\ntest p058_sec001_run_resource_agent_cannot_see_snapshot_fields ... ok\ntest p058_sec004_non_operator_summary_excludes_dominant_pause_reason ... ok\ntest p079_sec_mcp001_runtime_receipt_sanitized_for_non_operator ... ok\ntest p079_sec_mcp_001_non_operator_reports_get_hides_invocation_owner_key ... ok\ntest proposal_053_reports_get_projects_discovery_reconciliation_pending ... ok\ntest proposal_058_reports_get_includes_runtime_facts_with_snake_case_fields ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.00s\n\n     Running tests/proposal_066_toolchain_mapping.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_066_toolchain_mapping-bb8ba413a630faee)\n\nrunning 3 tests\ntest p066_mcp_absolute_paths_not_exposed_in_reports ... ok\ntest p066_mcp_disabled_by_policy_diagnostics_exposed_correctly ... ok\ntest p066_mcp_null_toolchain_diagnostics_synthesizes_legacy_row_unavailable ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.57s\n\n     Running tests/proposal_077_closeout_readback_parity.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_077_closeout_readback_parity-621b2c79a6a9b319)\n\nrunning 3 tests\ntest reports_get_exposes_p077_documented_and_legacy_closeout_summary_names ... ok\ntest runs_get_and_list_expose_p077_documented_and_legacy_closeout_summary_names ... ok\ntest runs_list_uses_projected_p077_closeout_summary_without_detail"
+    },
+    {
+      "test": "p082_runs_get_agent_principal_receives_null_and_empty_readbacks",
+      "detail": "\n\nthread 'p082_runs_get_agent_principal_receives_null_and_empty_readbacks' (122638743) panicked at crates/mcp-server/tests/proposal_082_recovery_readback.rs:1247:6:\nruns.get must succeed for Agent principal: not_found\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+    },
+    {
+      "test": "sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator",
+      "detail": "\n\nthread 'sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator' (122639436) panicked at crates/mcp-server/tests/proposal_082_recovery_readback.rs:1998:10:\nruns.get must succeed: not_found\n\n\nfailures:\n    p082_runs_get_agent_principal_receives_null_and_empty_readbacks\n    sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator\n\ntest result: FAILED. 17 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 25.58s\n\nerror: test failed, to rerun pass `-p mcp-server --test proposal_082_recovery_readback`\n     Running tests/proposal_088_code_writer_completion_readback.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_088_code_writer_completion_readback-3ca673bcceb06913)\n\nrunning 3 tests\ntest proposal_088_mcp_report_exposes_code_writer_completion_receipts ... ok\ntest proposal_088_mcp_runs_get_and_list_expose_implementation_completion ... ok\ntest proposal_088_mcp_runs_list_uses_projected_implementation_completion_without_receipt_lookup ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.89s\n\n     Running tests/proposal_091_retry_authority_readback.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_091_retry_authority_readback-755fb1fe7b6016f3)\n\nrunning 1 test\ntest retry_authority_history_and_current_readback_include_active_authority ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.07s\n\n     Running tests/review_evidence.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_evidence-490019d316ec7f74)\n\nrunning 8 tests\ntest p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction ... ok\ntest p113_derived_review_wrappers_cannot_launder_denied_original_sources ... ok\ntest p113_exact_mcp_original_spans_generation_boundary_and_errors ... ok\ntest p113_file_and_api_clients_receive_identical_original_tokens ... ok\ntest p113_global_operator_admission_control_requires_canonical_proof ... ok\ntest p113_legacy_artifact_compatibility_closes_on_policy_or_frozen_v1 ... ok\ntest p113_mcp_operator_policy_configuration_same_run_recipient_denial_and_retry ... ok\ntest p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied_sources ... ok\n\ntest result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.19s\n\n     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/workflow-c255312d964cfea4)\n\nrunning 45 tests\ntest compiler::new_run_source_tests::new_run_source_reader_bounds_pinned_policy_before_loading ... ok\ntest compiler::new_run_source_tests::new_run_source_reader_enforces_exact_byte_limits_before_parse ... ok\ntest compiler::new_run_source_tests::new_run_source_reader_enforces_node_budget_during_map_decode ... ok\ntest compiler::new_run_source_tests::new_run_source_reader_enforces_node_budget_during_sequence_decode ... ok\ntest compiler::new_run_source_tests::new_run_source_reader_reads_workflow_and_catalog_exactly_once ... ok\ntest compiler::new_run_source_tests::new_run_source_reader_rejects_excessive_yaml_nesting ... ok\ntest direct_command::tests::allows_known_xcrun_run_find_and_show_modes ... ok\ntest direct_command::tests::canonical_test_gate_declarations_signal_shim_injection_without_granting_authority ... ok\ntest direct_command::tests::classifies_path_based_xcodebuild_as_shimmed_command ... ok\ntest direct_command::tests::rejects_absolute_xcrun_and_direct_mcpbridge ... ok\ntest direct_command::tests::rejects_unknown_xcrun_flags ... ok\ntest direct_command::tests::rejects_xcrun_find_for_guarded_tools ... ok\ntest escalation_policy::tests::compute_policy_hash_is_deterministic ... ok\ntest escalation_policy::tests::parse_full_proposal_example_policy ... ok\ntest escalation_policy::tests::parse_minimal_valid_policy ... ok\ntest escalation_policy::tests::parse_rejects_backend_profile_tier_without_profile_id ... ok\ntest escalation_policy::tests::parse_rejects"
+    },
+    {
+      "test": "implementation_agents_consume_control_plane_git_evidence_without_direct_git_tools",
+      "detail": "\n\nthread 'implementation_agents_consume_control_plane_git_evidence_without_direct_git_tools' (122641619) panicked at crates/workflow/tests/integration.rs:992:9:\nproposal_implementation_auditor prompt must prohibit direct Git access\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    implementation_agents_consume_control_plane_git_evidence_without_direct_git_tools\n\ntest result: FAILED. 52 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.07s\n\nerror: test failed, to rerun pass `-p workflow --test integration`\n     Running tests/p114_refinement_binding.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/p114_refinement_binding-0e1f64218bf7edd7)\n\nrunning 6 tests\ntest authored_variable_cannot_enable_targeted_repair ... ok\ntest legacy_snapshot_has_no_marker_and_keeps_writable_refinement_binding ... ok\ntest targeted_binding_resumes_from_unchanged_source_snapshots_and_hashes ... ok\ntest targeted_refinement_requires_explicit_versioned_api_transport ... ok\ntest targeted_stock_refinement_loses_direct_write_access_without_changing_initial_draft ... ok\ntest unknown_and_malformed_repair_modes_are_rejected ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.34s\n\n     Running tests/proposal_017_bundled_workflow_scan.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_017_bundled_workflow_scan-5573c87fdf40d560)\n\nrunning 1 test\ntest proposal_017_bundled_workflows_have_no_static_simultaneous_transition_matches ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\n\n     Running tests/proposal_017_evidence_gate.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/propos"
+    }
+  ]
+}

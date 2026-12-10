@@ -1,3 +1,8 @@
+use serde::ser::{SerializeMap, SerializeSeq};
+use serde::{Serialize, Serializer};
+use serde_json::Value;
+use std::io::{self, Write};
+
 /// Truncate `s` to at most `max_bytes` bytes without splitting UTF-8.
 pub fn truncate_utf8_safe(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
@@ -213,6 +218,83 @@ fn redact_sensitive_assignments(s: &str) -> String {
     }
 
     out
+}
+
+struct ErrorJson<'a>(&'a Value);
+
+impl Serialize for ErrorJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Object(object) => {
+                let mut out = serializer.serialize_map(Some(object.len()))?;
+                for (key, value) in object {
+                    let label = key.to_ascii_lowercase().replace('-', "_");
+                    let sanitized_key = strip_credentials_from_error(key);
+                    if is_sensitive_key(&label)
+                        || label.contains("private_key")
+                        || label.contains("credential")
+                    {
+                        out.serialize_entry(&sanitized_key, "[redacted]")?;
+                    } else {
+                        out.serialize_entry(&sanitized_key, &ErrorJson(value))?;
+                    }
+                }
+                out.end()
+            }
+            Value::Array(values) => {
+                let mut out = serializer.serialize_seq(Some(values.len()))?;
+                for value in values {
+                    out.serialize_element(&ErrorJson(value))?;
+                }
+                out.end()
+            }
+            Value::String(value) => serializer.serialize_str(&strip_credentials_from_error(value)),
+            value => value.serialize(serializer),
+        }
+    }
+}
+
+struct ErrorJsonPrefix {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for ErrorJsonPrefix {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        let count = input.len().min(self.limit - self.bytes.len());
+        if count == 0 && !input.is_empty() {
+            return Err(io::Error::other("diagnostic size limit"));
+        }
+        self.bytes.extend_from_slice(&input[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Redact decoded JSON fields as they are serialized and stop at a UTF-8 byte budget.
+/// A truncated fragment is diagnostic text and may end before a closing delimiter.
+pub fn redact_json_for_error(value: &Value, max_bytes: usize) -> String {
+    const MARKER: &str = "[truncated]";
+    let mut prefix = ErrorJsonPrefix {
+        bytes: Vec::new(),
+        limit: max_bytes,
+    };
+    if serde_json::to_writer(&mut prefix, &ErrorJson(value)).is_ok() {
+        return String::from_utf8(prefix.bytes).expect("JSON is UTF-8");
+    }
+    if max_bytes < MARKER.len() {
+        return MARKER[..max_bytes].into();
+    }
+    prefix.bytes.truncate(max_bytes - MARKER.len());
+    if let Err(error) = std::str::from_utf8(&prefix.bytes) {
+        prefix.bytes.truncate(error.valid_up_to());
+    }
+    let mut result = String::from_utf8(prefix.bytes).expect("JSON prefix is UTF-8");
+    result.push_str(MARKER);
+    result
 }
 
 pub fn sanitize_error_for_storage(s: &str, max_bytes: usize) -> String {

@@ -1,0 +1,50 @@
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-main-publish/chainworks-forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-main-publish/chainworks-forge/control-plane/crates/engine)
+warning: unused variable: `preclaimed_start`
+    --> crates/engine/src/executor.rs:9067:21
+     |
+9067 |                 let preclaimed_start = Some(claimed.clone());
+     |                     ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_preclaimed_start`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `admission`
+    --> crates/engine/src/executor.rs:9949:21
+     |
+9949 |                 let admission = match crate::run_carry_forward::launch::approve_metadata_root(
+     |                     ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_admission`
+
+warning: method `request_stage_approval` is never used
+    --> crates/engine/src/orchestrator.rs:1439:14
+     |
+ 289 | impl Orchestrator {
+     | ----------------- method in this implementation
+...
+1439 |     async fn request_stage_approval(
+     |              ^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `engine` (lib) generated 3 warnings (run `cargo fix --lib -p engine` to apply 2 suggestions)
+    Checking graphql-server v0.1.0 (/Users/user/.codex/worktrees/p114-main-publish/chainworks-forge/control-plane/crates/graphql-server)
+    Checking mcp-server v0.1.0 (/Users/user/.codex/worktrees/p114-main-publish/chainworks-forge/control-plane/crates/mcp-server)
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1648:21
+     |
+1648 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (lib) generated 1 warning
+    Checking daemon v0.1.0 (/Users/user/.codex/worktrees/p114-main-publish/chainworks-forge/control-plane/crates/daemon)
+warning: function `exclusive_access` is never used
+   --> crates/daemon/src/review_storage.rs:911:8
+    |
+911 |     fn exclusive_access(actual: Ref) -> Result<(), ReviewStorageError> {
+    |        ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `daemon` (lib) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 30.80s

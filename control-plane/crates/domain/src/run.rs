@@ -126,3 +126,18 @@ pub struct Run {
     /// Values: "advisory" | "enforcement"
     pub closeout_readiness_mode: Option<String>,
 }
+
+impl Run {
+    /// Select only from the snapshot stored with this run. An old run keeps its file transport.
+    pub fn uses_versioned_outputs(&self) -> bool {
+        self.workflow_snapshot_json
+            .as_deref()
+            .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+            .is_some_and(|snapshot| {
+                snapshot
+                    .pointer("/workflow/execution/artifact_transport")
+                    .and_then(|mode| mode.as_str())
+                    == Some("versioned_api")
+            })
+    }
+}

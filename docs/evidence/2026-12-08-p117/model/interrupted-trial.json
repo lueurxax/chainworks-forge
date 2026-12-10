@@ -1,0 +1,50 @@
+{
+  "case": "p070-r4",
+  "arm": "file",
+  "status": "harness_conflict_no_delivery",
+  "error": "Conflict: idempotency_key_reused",
+  "observation": "The draft-2 write was durable. A later byte-identical rejected submit reused its content-based idempotency key for a different turn-based store key. The transport correctly returned a conflict. The harness exited before saving its round audit.",
+  "begin_utc": "2026-12-08T12:08:21Z",
+  "last_http_reply_utc": "2026-12-08T12:11:34Z",
+  "clock_seconds_approx": 193,
+  "timestamp_resolution_seconds": 1,
+  "observed_http_responses": [
+    {
+      "utc": "2026-12-08T12:09:07Z",
+      "http_status": 200,
+      "server_log_elapsed": "46.11s"
+    },
+    {
+      "utc": "2026-12-08T12:10:22Z",
+      "http_status": 200,
+      "server_log_elapsed": "1m10s"
+    },
+    {
+      "utc": "2026-12-08T12:11:34Z",
+      "http_status": 200,
+      "server_log_elapsed": "1m10s"
+    }
+  ],
+  "draft_sha256": "bf83438aadca7ef61fa57aef8f2f0de5baf6816392d6a0d2d399dee177dc6234",
+  "draft_bytes": 18128,
+  "source_keys_reseeded": 43,
+  "tokens": null,
+  "accepted_bundles": 0,
+  "timing_source": "Trial begin marker and the three local Ollama HTTP completion lines after neutral warm-up. Readback of the retained file-store manifest.",
+  "recovery": "Use a content-derived logical draft key in both arms. Preserve the interrupted store, seed a fresh file case from identical inputs and take the first rerun outcome. Account for the 193 seconds separately and in total experimental cost.",
+  "fix_probe": {
+    "file": {
+      "same_receipt": true,
+      "conflict_for_other_destination": true,
+      "versions": 1,
+      "commands": 1
+    },
+    "api": {
+      "same_receipt": true,
+      "conflict_for_other_destination": true,
+      "commands": 1,
+      "versions": 1
+    }
+  },
+  "retained_draft_gzip": "interrupted-draft.json.gz"
+}

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "test": "p114_replay_exact_recorded_provider_outcome",
+  "current_binary_sha256": "fcad21b047239e49abe98e7a2826ba456a8c8db75b83e4e11dc8935e408e0030",
+  "replayed_native_sends": 2,
+  "inference_calls": 0,
+  "receipts": [
+    {
+      "case": "history-p070-r14",
+      "send": 1,
+      "provider_request_sha256": "5c22d66a30f8c7c768a0aad3c63d5ee4d50b4fa019b6428a8af0a90a78d4e2a7",
+      "replay_receipt_sha256": "26c5673024e7f42c229a60bc7bd9aa19dfd11ad5ddaa87b9638ce2604676a81b",
+      "generation": 2,
+      "grant_sha256": "0618f27409b2ad190842bf6a1e6613ad6700505c60fa550e1a13b76d4095dab9",
+      "output_hashes": {
+        "proposal_current": "c2afcd095cde4b294b92d5c27a3224e5b8744c7bd0819b486cefe74cae0d8f17",
+        "proposal_feedback_coverage": "dcb82356d6ade96b434c1507333098b2fd80987d6673e3095580bdab2c2ecbad",
+        "proposal_revision_summary": "f684660c8bd3dc8b36898e00781ceb6f2d033069f19a652e13e9aa9b06fde386"
+      },
+      "provider_result_sha256": "02999b911afec372cf1e64f898e1e0cfd7db5627a8f4b3b61d3d2887d7290e7d",
+      "reconciliation_outcome": "applied",
+      "schema_version": 1
+    },
+    {
+      "case": "history-p070-r14",
+      "send": 2,
+      "provider_request_sha256": "da28acb51c9e7603b5a3a4da34c47728515ee4c3a1778c249a7d9f830dffaecf",
+      "replay_receipt_sha256": "419111c0f035eefe9c29aab488dc41b8d44ab8718aa3dc6ff835255aae4357f5",
+      "generation": 2,
+      "grant_sha256": "b6abe487c2a216508b5047bf4dca4eb9494431ab7d519081a7a91ef4de9139fa",
+      "output_hashes": {
+        "proposal_current": "c2afcd095cde4b294b92d5c27a3224e5b8744c7bd0819b486cefe74cae0d8f17",
+        "proposal_feedback_coverage": "dcb82356d6ade96b434c1507333098b2fd80987d6673e3095580bdab2c2ecbad",
+        "proposal_revision_summary": "f684660c8bd3dc8b36898e00781ceb6f2d033069f19a652e13e9aa9b06fde386"
+      },
+      "provider_result_sha256": "50cbfd64a0dcc553614b90356215921d9cf51c5ccb8170bff5699ea66105fe67",
+      "reconciliation_outcome": "rejected",
+      "schema_version": 1
+    }
+  ],
+  "status": "PASS",
+  "candidate_source_sha256_from_cargo": "85cd08fdf8a3faebd353e0fc63f03034dd75a8e80c1752ef03e186cec347065d",
+  "cargo_receipt_sha256": "f4ebeeb2990e80261691966be8782e16e26d70477725c4d8cc4ec8da842e85ba",
+  "cargo_log_sha256": "df8d31e636bb609fc7cec34e64fc3d73c81cc022b22a87e06afbd170ab4bacf1",
+  "private_result_sha256": "ae4ff439d90dd7e82f31dd3cde125bc1afbdebbf67b31ceeed781063e8a8eb17",
+  "shared_working_tree_certification": "checked compatibility of this separately rebuilt candidate with the recorded P070-R14 native sends"
+}

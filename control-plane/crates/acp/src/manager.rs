@@ -17,6 +17,7 @@ use tracing::{info, warn};
 use crate::adapters::antigravity::AntigravityAdapter;
 use crate::adapters::claude::ClaudeAgentAdapter;
 use crate::adapters::codex::CodexAdapter;
+use crate::adapters::ollama_text::OllamaTextAdapter;
 use crate::adapters::{
     AcpAdapter, AcpLaunchObserver, AcpProviderLaunchGate, LaunchResourceGuard,
     NoopAcpProviderLaunchGate, ProviderCapabilityCache, ProviderSessionResurrectionCapability,
@@ -174,8 +175,7 @@ fn canonical_acp_provider(provider: &str) -> String {
 }
 
 impl AcpRuntimeManager {
-    /// Create a new manager with the supported live ACP adapters registered.
-    /// Each adapter resolves its configured executable before dispatch.
+    /// Create a manager with the supported live ACP and bounded local text adapters.
     pub fn new() -> Self {
         let mut adapters: HashMap<String, Arc<dyn AcpAdapter>> = HashMap::new();
 
@@ -186,6 +186,8 @@ impl AcpRuntimeManager {
         adapters.insert(claude.provider_name().to_string(), claude);
         adapters.insert(codex.provider_name().to_string(), codex);
         adapters.insert(antigravity.provider_name().to_string(), antigravity);
+        let ollama = Arc::new(OllamaTextAdapter::default()) as Arc<dyn AcpAdapter>;
+        adapters.insert(ollama.provider_name().to_string(), ollama);
 
         info!(
             registered_providers = ?adapters.keys().collect::<Vec<_>>(),
@@ -394,13 +396,27 @@ impl AcpRuntimeManager {
     }
 
     /// Start a fresh ACP session and keep it alive if requested.
-    pub async fn start_session(&self, mut req: ExecutionRequest) -> Result<ExecutionResult> {
+    pub async fn start_session(&self, req: ExecutionRequest) -> Result<ExecutionResult> {
+        self.start_session_with_launch_observer(req, None).await
+    }
+
+    async fn start_session_with_launch_observer(
+        &self,
+        mut req: ExecutionRequest,
+        launch_observer: Option<Arc<dyn AcpLaunchObserver>>,
+    ) -> Result<ExecutionResult> {
         ensure_request_xcode_admission_enabled(&req)?;
         req.execution_root()?;
         crate::input_context::bind_request_manifest(&mut req)?;
         req.provider = canonical_acp_provider(&req.provider);
         let provider = req.provider.clone();
         let adapter = self.adapter_for(&provider).await?;
+        if let Some(model) = adapter.bounded_ollama_text() {
+            let observer = launch_observer.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("provider_process_launch_unobservable: bounded model API requires an observer")
+            })?;
+            return model.execute_observed(req, observer).await;
+        }
         info!(
             provider = %provider,
             run_id = %req.run_id,
@@ -408,7 +424,10 @@ impl AcpRuntimeManager {
             "AcpRuntimeManager: starting session"
         );
 
-        let opened = match self.open_ordered_session(adapter.clone(), &req).await {
+        let opened = match self
+            .open_ordered_session_with_launch_observer(adapter.clone(), &req, launch_observer.clone())
+            .await
+        {
             Ok(opened) => opened,
             Err(err)
                 if req.brokered_xcode_intents().is_empty()
@@ -416,7 +435,34 @@ impl AcpRuntimeManager {
                         .to_string()
                         .contains("does not provide process launch specs") =>
             {
-                return adapter.execute(req).await;
+                if let Some(observer) = launch_observer {
+                    if !adapter.is_in_process_fixture() {
+                        return Err(err.context("provider_process_launch_unobservable"));
+                    }
+                    observer.in_process_fixture_admitted().await?;
+                }
+                crate::prompt_observation::sending();
+                let result = adapter.execute(req).await;
+                crate::prompt_observation::finished();
+                // Some direct adapters can restore an existing submission without
+                // issuing a new prompt. Only concrete provider observations can
+                // confirm an otherwise opaque adapter dispatch.
+                let receipt = match &result {
+                    Ok(response) => response.runtime_receipt.as_ref(),
+                    Err(error) => crate::runtime_receipt_from_error(error),
+                };
+                let send_on_receipt = receipt.is_some_and(|r| r.handshake.prompt_sent_at_ms.is_some());
+                let provider_usage = result.as_ref().is_ok_and(|response| {
+                    response.acp_prompt_duration_ms.is_some() ||
+                    response.usage.as_ref().is_some_and(|usage| {
+                        usage.input_tokens.is_some() || usage.output_tokens.is_some()
+                            || usage.cached_input_tokens.is_some() || usage.cost_cents.is_some()
+                    })
+                });
+                if send_on_receipt || provider_usage {
+                    crate::prompt_observation::sent(crate::prompt_observation::SendEvidence::AdapterResult).await;
+                }
+                return result;
             }
             Err(err) => return Err(err),
         };
@@ -642,15 +688,6 @@ impl AcpRuntimeManager {
             managed_child_pid,
             managed_process_group_id,
         })
-    }
-
-    async fn open_ordered_session(
-        &self,
-        adapter: Arc<dyn AcpAdapter>,
-        req: &ExecutionRequest,
-    ) -> Result<OpenedAcpSession> {
-        self.open_ordered_session_with_launch_observer(adapter, req, None)
-            .await
     }
 
     async fn open_ordered_session_with_launch_observer(
@@ -1050,7 +1087,38 @@ impl AcpRuntimeManager {
     }
 
     /// Route an execution request to the matching adapter or live session.
-    pub async fn execute(&self, mut req: ExecutionRequest) -> Result<ExecutionResult> {
+    pub async fn execute(&self, req: ExecutionRequest) -> Result<ExecutionResult> {
+        self.execute_inner(req, None).await
+    }
+
+    /// Persist the exact new process binding before the provider receives input.
+    pub async fn execute_with_launch_observer(
+        &self,
+        req: ExecutionRequest,
+        observer: Arc<dyn AcpLaunchObserver>,
+    ) -> Result<ExecutionResult> {
+        if req.reuse_existing_session {
+            bail!("provider_process_launch_unobservable: fresh session required");
+        }
+        self.execute_inner(req, Some(observer)).await
+    }
+
+    pub async fn supports_p114_enforced_permissions(&self, provider: &str) -> bool {
+        self.adapter_for(&canonical_acp_provider(provider))
+            .await
+            .is_ok_and(|adapter| {
+                adapter.is_in_process_fixture()
+                    || adapter
+                        .bounded_ollama_text()
+                        .is_some_and(AcpAdapter::p114_enforces_permissions)
+            })
+    }
+
+    async fn execute_inner(
+        &self,
+        mut req: ExecutionRequest,
+        launch_observer: Option<Arc<dyn AcpLaunchObserver>>,
+    ) -> Result<ExecutionResult> {
         ensure_request_xcode_admission_enabled(&req)?;
         req.execution_root()?;
         crate::input_context::bind_request_manifest(&mut req)?;
@@ -1074,7 +1142,7 @@ impl AcpRuntimeManager {
             self.prompt_session(&session_generation_id, req.clone())
                 .await
         } else {
-            self.start_session(req.clone()).await
+            self.start_session_with_launch_observer(req.clone(), launch_observer).await
         };
 
         if let Err(error) = &result {

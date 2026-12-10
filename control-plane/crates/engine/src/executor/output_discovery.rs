@@ -1605,3 +1605,24 @@ pub(super) fn bounded_meta_root_artifact_paths_with_filesystem(
     }
     discovery
 }
+
+/// Compatibility read for the retained-draft capture owner. The common discovery
+/// implementation still performs the filesystem, digest and baseline checks.
+pub(crate) fn read_direct_file_ref_output_for_retained_draft(
+    spec: &ExpectedOutputSpec,
+    artifact: &acp::DiscoveredArtifact,
+    pre_prompt_expected_outputs: &[PrePromptExpectedOutputMetadata],
+    filesystem: &dyn DiscoveryFilesystem,
+) -> Option<(
+    OutputDiscoveryReason, OutputDiscoveryProvenance,
+    Option<acp::DiscoveredArtifactSourceKind>, String, Vec<u8>,
+    Option<String>, Option<ExpectedPathBaselineStatus>,
+)> {
+    let candidate = read_direct_file_ref_output(spec, artifact, pre_prompt_expected_outputs, filesystem).ok()?;
+    let source_kind = match candidate.source {
+        OutputDiscoveryCandidateSource::File(kind) => kind,
+        OutputDiscoveryCandidateSource::Directory(_) => return None,
+    };
+    Some((candidate.reason, candidate.provenance, source_kind, candidate.payload_ref,
+        candidate.bytes, candidate.source_path, candidate.baseline_status))
+}

@@ -1,0 +1,20 @@
+{
+  "recorded_at_unix": 1796885956.1454,
+  "action": "stop_after_current_candidate",
+  "reason": "The first two completed local-grader assessments failed exact quote/pointer validation after both allowed attempts. Do not treat invalid responses as semantic grades.",
+  "registered_grader_completion": "incomplete_failed_measurement; original results retained",
+  "secondary_blind_audit": {
+    "unique_packets": 23,
+    "candidate_labels": 31,
+    "rubric": "Unchanged original source rubric; all3outputs; strict exact-ID and pointer/quote validator passed for every independent audit.",
+    "scope": "Supplementary independent agent audit, separately reported. It does not repair or replace registered local-model results or change writer-study outcomes."
+  },
+  "rollout_decision": "hold",
+  "future_resume": "Remove pause only for an explicitly reviewed continuation; existing completed assessments remain immutable.",
+  "completed_local_candidates": 3,
+  "valid_local_assessments": 0,
+  "local_grader_requests": 6,
+  "unknown_grader_outcomes": 0,
+  "primary_process_exit_code": 0,
+  "stop_scope": "Requested pause was honored after finishing the current third candidate; no in-flight request was cancelled."
+}

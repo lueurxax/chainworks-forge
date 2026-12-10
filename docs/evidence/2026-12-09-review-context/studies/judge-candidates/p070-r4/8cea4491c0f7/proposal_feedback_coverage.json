@@ -1,0 +1,45 @@
+{
+  "proposal_revision_id": "p070-phase0-r5-refined",
+  "source_review_pass_id": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+  "backlog_items_addressed": [
+    "P070-API-R4-001",
+    "P070-API-R4-002",
+    "P070-API-R4-003",
+    "P070-OBSROLL-R4-001",
+    "P070-OBSROLL-R4-002",
+    "P070-REL-R4-001",
+    "P070-REL-R4-002",
+    "P070-REL-R4-003"
+  ],
+  "backlog_items_unresolved": [
+    "P070-OBSROLL-R4-003"
+  ],
+  "backlog_items_deferred": [],
+  "backlog_items_disputed": [],
+  "sections_changed": [
+    "executive_summary",
+    "architecture/stable_input_binding/revision",
+    "architecture/metadata_parser_contract/declaration_coverage",
+    "architecture/dependency_render_budget/selection",
+    "architecture/rollout_readback/proposal_state_readback",
+    "architecture/terminal_linearization_and_delivery",
+    "architecture/subprocess_bounds/supervision",
+    "architecture/reason_mapping",
+    "architecture/metric_contract/families",
+    "metrics_and_acceptance/operator_actions",
+    "rollout_contract_v1/metrics/adoption_metric",
+    "proposal_feedback_resolution"
+  ],
+  "factual_claims_added_or_corrected": [
+    "workspace_revision now uses domain-separated phase-state encodings with canonical sentinels for early-terminal classes",
+    "Violation cardinality counts logical edges, not declarations, with deterministic representative selection",
+    "External prerequisite hold is bound to proposal/workflow state, not runtime preflight",
+    "P084 fixture is schema/parity evidence only, not P070 telemetry",
+    "p070_invocation_outcome_total is a per-invocation outcome metric, not an adoption metric",
+    "Terminal state machine has PREPARING/DELIVERY/COMMITTED states with atomic cancellation sampling",
+    "rustup and Cargo are under the same monotonic supervisor with bounded quiescence",
+    "P070_OUTPUT_DELIVERY_FAILURE is a distinct infrastructure reason for transport failures",
+    "SIGPIPE is explicitly ignored so EPIPE follows the mapped path"
+  ],
+  "notes": "All nine R4 blockers are addressed except P070-OBSROLL-R4-003 which remains an external prerequisite hold. The proposal contract is complete and ready for re-review, but implementation freeze remains held until the external prerequisite is cleared."
+}

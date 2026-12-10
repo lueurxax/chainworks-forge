@@ -1043,6 +1043,176 @@ async fn annotate_fixture_report_artifact_metadata(
     Ok(())
 }
 
+async fn process_due_replay_item(
+    executor: &engine::executor::BackgroundExecutor,
+    pool: &SqlitePool,
+    run: RunId,
+) -> Result<bool> {
+    // The scheduler admits through the previous whole UTC second. A newly
+    // queued task can be pending without being due on the first claim attempt.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if Box::pin(executor.process_next_item()).await? {
+            return Ok(true);
+        }
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM work_items WHERE run_id=? AND status='pending')",
+        )
+        .bind(run.to_string())
+        .fetch_one(pool)
+        .await?;
+        if !pending {
+            return Ok(false);
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "pending P041 replay work did not become due within the fixture deadline"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+}
+
+#[tokio::test]
+async fn proposal_041_explicit_empty_task_records_discovery_but_missing_output_still_fails(
+) -> Result<()> {
+    use acp::AcpRuntimeManager;
+    use engine::{executor::BackgroundExecutor, orchestrator::Orchestrator};
+    for required in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let outputs = if required {
+            vec!["required_result".to_owned()]
+        } else {
+            Vec::new()
+        };
+        let snapshot = WorkflowSnapshot {
+            schema_version: "workflow-snapshot.v1".into(),
+            workflow_id: "empty-output-proof".into(),
+            title: "Explicit empty output proof".into(),
+            initial_state: "execute".into(),
+            states: vec![WorkflowSnapshotState {
+                stage_id: "execute".into(),
+                label: "Execute".into(),
+                owner: "fixture_agent".into(),
+                outputs: outputs.clone(),
+                next_stage: None,
+                terminal: true,
+            }],
+        };
+        let catalog = AgentCatalogSnapshot {
+            schema_version: "agent-catalog-snapshot.v1".into(),
+            agents: vec![AgentCatalogSnapshotAgent {
+                id: "fixture_agent".into(),
+                provider: "claude".into(),
+            }],
+            artifact_templates: outputs
+                .iter()
+                .map(|name| {
+                    (
+                        name.clone(),
+                        format!("${{CHAINWORKS_META_ROOT:-.chainworks}}/{name}.json"),
+                    )
+                })
+                .collect(),
+        };
+        let runtime = RuntimeEvents {
+            schema_version: "runtime-events.v1".into(),
+            stages: vec![FixtureStage {
+                stage_id: "execute".into(),
+                label: "Execute".into(),
+                status: "completed".into(),
+                attempt_number: 1,
+            }],
+            artifacts: Vec::new(),
+        };
+        let (workflow_path, catalog_path) = write_replay_contracts_from_snapshots(
+            temp.path(),
+            "empty-output-proof",
+            &snapshot,
+            &catalog,
+            &runtime,
+        )?;
+        let pool = fixture_pool(&temp.path().join("parity.sqlite")).await?;
+        let idea = make_idea(IdeaId::new(), "empty-output-proof");
+        ideas::insert(&pool, &idea).await?;
+        let result = make_handler(pool.clone())
+            .handle(
+                make_start_cmd(
+                    idea.id,
+                    "empty-output-proof",
+                    temp.path(),
+                    &workflow_path,
+                    &catalog_path,
+                ),
+                CallerContext::mcp("p041-parity", &PrincipalClass::Operator, "runs.start"),
+            )
+            .await?;
+        let CommandResult::RunStarted { run_id } = result.result else {
+            panic!("fixture run did not start")
+        };
+        let events = event_bus::new_bus(8);
+        let queue = WorkQueue::new(pool.clone());
+        let orchestrator = Arc::new(Orchestrator::new(
+            pool.clone(),
+            events.clone(),
+            queue.clone(),
+        ));
+        let adapter = Arc::new(FixtureAcpAdapter {
+            artifacts: Vec::new(),
+        }) as Arc<dyn acp::adapters::AcpAdapter>;
+        let executor = BackgroundExecutor::new(
+            pool.clone(),
+            queue,
+            orchestrator,
+            Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter])),
+            events,
+        );
+        for _ in 0..20 {
+            if process_due_replay_item(&executor, &pool, run_id)
+                .await
+                .is_err()
+            {
+                break;
+            }
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM agent_executions WHERE status IN ('completed','failed')",
+            )
+            .fetch_one(&pool)
+            .await?;
+            if count > 0 {
+                break;
+            }
+        }
+        let (agent,status,valid):(String,String,bool)=sqlx::query_as("SELECT a.id,a.status,f.valid_required_outputs FROM agent_executions a JOIN agent_execution_runtime_facts f ON f.agent_execution_id=a.id")
+            .fetch_one(&pool).await?;
+        assert!(
+            !valid,
+            "an empty or missing output must not invent valid required outputs"
+        );
+        let work: String =
+            sqlx::query_scalar("SELECT status FROM work_items WHERE kind='invoke_agent'")
+                .fetch_one(&pool)
+                .await?;
+        let (missing,rejected,stale):(i64,i64,i64)=sqlx::query_as("SELECT missing_required_output_count,rejected_output_count,stale_output_count FROM agent_execution_discovery_diagnostics WHERE agent_execution_id=?")
+            .bind(&agent).fetch_one(&pool).await?;
+        if required {
+            assert_eq!(status, "failed");
+            assert_ne!(work, "completed");
+            assert!(missing > 0 || rejected > 0 || stale > 0);
+        } else {
+            assert_eq!(status, "completed");
+            assert_eq!(work, "completed");
+            assert_eq!((missing, rejected, stale), (0, 0, 0));
+            let matching:i64=sqlx::query_scalar("SELECT COUNT(*) FROM artifact_source_generation_claims c JOIN work_items w ON w.id=c.source_work_item_id WHERE c.agent_execution_id=? AND c.run_id=w.run_id AND c.claim_state IN ('active','closed')")
+                .bind(&agent).fetch_one(&pool).await?;
+            assert_eq!(
+                matching, 1,
+                "completion must retain its same-owner source claim"
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn drive_runtime_events_through_executor(
     pool: &SqlitePool,
     run_id: RunId,
@@ -1068,7 +1238,7 @@ async fn drive_runtime_events_through_executor(
     let mut processed = 0;
 
     for _ in 0..200 {
-        if !executor.process_next_item().await? {
+        if !process_due_replay_item(&executor, pool, run_id).await? {
             break;
         }
         processed += 1;
@@ -1122,7 +1292,7 @@ async fn drive_runtime_events_through_executor(
         }
     }
     for _ in 0..20 {
-        if !executor.process_next_item().await? {
+        if !process_due_replay_item(&executor, pool, run_id).await? {
             break;
         }
     }
@@ -1217,7 +1387,21 @@ fn write_replay_contracts_from_snapshots(
         fixture_agent["id"].as_str().unwrap(),
     );
     assert!(!catalog_yaml.contains("      read:\n        - \"**\""));
-    fs::write(&catalog_path, &catalog_yaml)?;
+    // StartRun validates the pinned production Codex policy even when this
+    // replay dispatches only its stub provider. Preserve that admission path
+    // by supplying its actual policy and unused reserved profile definitions.
+    let policy_file = domain::codex_model_variant_policy::CODEX_MODEL_VARIANT_POLICY_FILE_V1;
+    let policy_bytes = fs::read(workspace_root().join("examples/agents").join(policy_file))?;
+    let policy = domain::codex_model_variant_policy::load_pinned_policy_v1(&policy_bytes)?;
+    fs::write(root.join(policy_file), &policy_bytes)?;
+    let mut catalog: serde_yaml::Value = serde_yaml::from_str(&catalog_yaml)?;
+    for profile in policy.production_profiles {
+        catalog["backend_profiles"][profile.backend_profile_id.as_str()] =
+            serde_yaml::to_value(json!({
+                "provider":"codex_acp", "model":profile.model_id, "effort":profile.effort,
+            }))?;
+    }
+    fs::write(&catalog_path, serde_yaml::to_string(&catalog)?)?;
 
     let mut states = String::new();
     for state in wf_states {

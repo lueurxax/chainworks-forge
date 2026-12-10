@@ -1,0 +1,15 @@
+
+running 1 test
+test mcp_resolution_persistence_tests ... 
+thread 'mcp_resolution_persistence_tests' (122381587) panicked at crates/engine/tests/integration.rs:11695:5:
+expected queued InvokeAgent work item to process
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    mcp_resolution_persistence_tests
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 217 filtered out; finished in 2.02s
+

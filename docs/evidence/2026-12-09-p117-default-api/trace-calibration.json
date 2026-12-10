@@ -1,0 +1,76 @@
+{
+  "returncode": 0,
+  "tool_output": "Starting recording with the File Activity template. Attaching to: Python (55842). Time limit: 16.0 s\nCtrl-C to stop the recording\nTarget app exited, ending recording...\nRecording completed. Saving output file...\nOutput file saved as: private.trace\n",
+  "probe_exit": 0,
+  "parent_completed": true,
+  "child_completed": true,
+  "target": "one private Python process plus its child",
+  "trace": "/private/tmp/p117-file-activity-_5354nuz/private.trace",
+  "tables_checked": {
+    "FileDescriptorTimeSlices": {
+      "parent-present": true,
+      "parent-missing": false,
+      "parent-renamed": false,
+      "child-present": false,
+      "child-missing": false,
+      "child-renamed": false
+    },
+    "FsSyscall": {
+      "parent-present": true,
+      "parent-missing": true,
+      "parent-renamed": true,
+      "child-present": false,
+      "child-missing": false,
+      "child-renamed": false
+    },
+    "RawVirtualfilesystemCalls": {
+      "parent-present": false,
+      "parent-missing": false,
+      "parent-renamed": false,
+      "child-present": false,
+      "child-missing": false,
+      "child-renamed": false
+    },
+    "VnodeToPaths": {
+      "parent-present": true,
+      "parent-missing": true,
+      "parent-renamed": true,
+      "child-present": false,
+      "child-missing": false,
+      "child-renamed": false
+    },
+    "kdebug-strings": {
+      "parent-present": false,
+      "parent-missing": false,
+      "parent-renamed": false,
+      "child-present": false,
+      "child-missing": false,
+      "child-renamed": false
+    },
+    "syscall-name-map": {
+      "parent-present": false,
+      "parent-missing": false,
+      "parent-renamed": false,
+      "child-present": false,
+      "child-missing": false,
+      "child-renamed": false
+    }
+  },
+  "schemas": [
+    "DetectedFsAntipatterns",
+    "DiskIoLatencyAverages",
+    "DiskIoRoutines",
+    "FileDescriptorTimeSlices",
+    "FsSyscall",
+    "RawVirtualfilesystemCalls",
+    "VnodeToPaths",
+    "dyld-library-load",
+    "kdebug",
+    "kdebug-strings",
+    "process-info",
+    "syscall-name-map",
+    "thread-info",
+    "tick"
+  ],
+  "all_required_paths_observed": false
+}

@@ -1,0 +1,41 @@
+{
+  "proposal_revision_id": "p106-r6-refined-0e9db57e",
+  "source_review_pass_id": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852",
+  "backlog_items_addressed": [
+    "OBS-P106-R5-B-001",
+    "OBS-P106-R5-B-002",
+    "P106-API-R5-B-001",
+    "P106-API-R5-B-002",
+    "OBS-P106-R5-NB-001",
+    "REL-P106-R5-NB-001",
+    "REL-P106-R5-NB-002",
+    "P106-API-R5-NB-001",
+    "APPLE-P106-R5-ADV-001"
+  ],
+  "backlog_items_unresolved": [],
+  "backlog_items_deferred": [],
+  "backlog_items_disputed": [],
+  "sections_changed": [
+    "executive_summary",
+    "goals",
+    "ux_ui_notes",
+    "request_correlation_compatibility_contract",
+    "implementation_plan",
+    "command_evidence_contract",
+    "review_identity_contract",
+    "validation_and_acceptance",
+    "rollout",
+    "rollout_contract_v1",
+    "reviewer_feedback_resolution"
+  ],
+  "factual_claims_added_or_corrected": [
+    "P106 completion is bound to the exact reviewed candidate_commit with regeneration on any commit change.",
+    "One identical pre-enqueue action_id is required across all four lanes, bound to this run, revision, base, and post-review execution.",
+    "A named versioned top-level command-summary artifact contract p106_command_summary_v1 is defined with complete shape and validation.",
+    "Review identity is mapped field-by-field to canonical payloads and engine metadata without redefining proposal_review_v1.",
+    "Caller-supplied IDs use exact comparison; generated UUIDs use structural comparison with one value across propagation sites.",
+    "Each whole-gate rerun creates a fresh immutable two-record summary with engine-selected active generation supersession.",
+    "A time-bounded escalation checkpoint applies to started reverts with nonpassing or unsettled surviving gates."
+  ],
+  "notes": "All backlog items from the current score_lift_backlog are addressed. No items are unresolved, deferred, or disputed. The proposal remains not implementation-ready pending fresh review and entry prerequisites."
+}

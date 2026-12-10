@@ -33,10 +33,7 @@ pub(crate) fn task_reads_implementation_worktree(task: &workflow::plan::Compiled
     if task.agent.worktree_write_enabled || task.agent.worktree_strategy.is_some() {
         return false;
     }
-    matches!(
-        task.agent.agent_id.as_str(),
-        "security_checker" | "proposal_implementation_auditor" | "prepush_code_reviewer"
-    )
+    domain::execution_root::implicit_implementation_reader(&task.agent.agent_id)
 }
 
 /// Result of a successful worktree provisioning.

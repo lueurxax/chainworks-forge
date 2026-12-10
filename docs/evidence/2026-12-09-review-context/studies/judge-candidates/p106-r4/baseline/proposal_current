@@ -1,0 +1,474 @@
+{
+  "schema_version": "chainworks_proposal_v1",
+  "proposal_id": "P106",
+  "proposal_revision_id": "p106-r4-refined-b03962e6",
+  "source_review_pass_id": "p106-r3-aggregate-b03962e6-12537aaa",
+  "title": "P070 Prerequisite: Separate MCP and GraphQL Server Surfaces",
+  "status": "refined_pending_fresh_r4_review_and_entry_prerequisites",
+  "implementation_freeze_ready": false,
+  "date": "2026-09-01",
+  "run_id": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+  "change_class": "Behavior-preserving Rust workspace boundary correction",
+  "executive_summary": {
+    "decision": "After two separately owned compile-valid entry prerequisites remove the non-correlation uses of graphql-server from mcp-server, P106 will extract the existing RequestId API and middleware unchanged into a workspace-independent http-correlation crate, update both server consumers, delete the old GraphQL-owned module, and remove the final sibling-surface Cargo edge.",
+    "scope_correction": "P106 no longer proposes a rollout-generation platform, custom activation store, custom gate supervisor, diagnostic attachment service, northbound attachment API, or 24-hour observation program. Those mechanisms were disproportionate to the frozen mission and are not independently required by this boundary change.",
+    "freeze_posture": "The R3 review corpus is current for the superseded R3 text. This R4 revision requires a fresh nonblocking review bound to its exact revision and content digest, plus concrete evidence that both entry prerequisites are merged on the implementation base, before implementation may be scheduled.",
+    "p070_relationship": "P106 remains outside frozen P070 Phase 0. A later P070 reassessment may consume P106 evidence, but is neither part of P106 completion nor authority granted by P106."
+  },
+  "problem": {
+    "architectural_defect": "mcp-server declares graphql-server as a normal path dependency even though both are sibling northbound surfaces. This makes GraphQL an accidental owner of cross-surface contracts and prevents a strict sibling-surface dependency rule without a waiver.",
+    "current_dependency_consumers": [
+      {
+        "path": "control-plane/crates/mcp-server/src/http.rs",
+        "use": "graphql_server::request_id::RequestId",
+        "disposition": "P106 moves this genuinely shared HTTP request-correlation API to http-correlation."
+      },
+      {
+        "path": "control-plane/crates/mcp-server/src/tools/runs.rs",
+        "use": "GraphQL-owned rollback-disposition wrapping and validation",
+        "disposition": "A separately owned entry prerequisite moves the pure data-contract helpers to a neutral existing contract owner."
+      },
+      {
+        "path": "control-plane/crates/mcp-server/src/tools/reports.rs",
+        "use": "GraphQL-owned rollback-disposition validation",
+        "disposition": "The same separately owned data-contract prerequisite removes this use."
+      },
+      {
+        "path": "control-plane/crates/mcp-server/src/tools/temp_artifacts.rs",
+        "use": "Implementation of GraphQL-owned TempArtifactInventoryBackend",
+        "disposition": "A separately owned composition prerequisite places the adapter implementation in daemon, the existing composition root."
+      }
+    ],
+    "why_entry_prerequisites_are_required": "Moving only request correlation today would not compile after the Cargo edge is removed. P106 may start only when a locked-metadata and source census proves request correlation is the sole remaining use. The prerequisite implementations are not P106 changed paths.",
+    "operator_impact": "No user-visible defect is intended to change. The correction improves ownership and change isolation and enables an honest P070 architecture reassessment without an exception.",
+    "hard_constraint": "No waiver, allowlist, baseline, compatibility re-export, duplicated helper, feature flag, reverse sibling dependency, or permissive enforcement may conceal the edge."
+  },
+  "goals": [
+    "Remove the final direct dependency between mcp-server and graphql-server under every Cargo dependency kind after compile-valid entry prerequisites land.",
+    "Give the existing request-correlation type, predicate, middleware, and header constant one neutral owner with zero Chainworks workspace dependencies.",
+    "Preserve the complete RequestId Rust API and the current GraphQL, MCP HTTP, probes, tracing, error-correlation, command-journal, and MCP stdio behavior.",
+    "Add a reusable boundary check that rejects sibling-surface dependencies and neutral-crate capability growth without a waiver mechanism.",
+    "Produce candidate-bound parity evidence and fresh review evidence before P070 is reassessed."
+  ],
+  "non_goals": [
+    "No rollout-generation, activation, attestation, evidence-ingestion, lease, sandbox-supervisor, diagnostic-retention, or observation platform.",
+    "No implementation of the separately owned rollback-disposition or temporary-inventory prerequisites inside P106.",
+    "No GraphQL SDL, MCP tool/resource schema, HTTP route, JSON-RPC envelope, authorization policy, persistence schema, workflow, agent catalog, Swift product, macOS UI, accessibility, or entitlement change.",
+    "No attachment retrieval API on GraphQL, MCP, run report, or release receipt.",
+    "No generic HTTP utilities beyond the frozen request-correlation API and no second RequestId owner or compatibility re-export.",
+    "No edit to frozen P070 and no P070 approval or completion claim."
+  ],
+  "ux_ui_notes": {
+    "application_ui": "No macOS UI or accessibility behavior changes.",
+    "swift_operator_shell_boundary": "The canonical Swift shell decodes rollout readback through Chainworks Forge/Models/RolloutDecisionSummary.swift and GraphQL mapping in P031ThinGraphQLReadBoundary.swift. P106 does not change operator_readback_v1, GraphQL casing, field nullability, or the Swift DTO. The standard P106 rollout preflight may create an ordinary existing-schema decision row, but it creates no new field or lane behavior.",
+    "compatibility_ownership_rule": "Any prerequisite or future proposal that changes rollout readback must own focused snake_case and GraphQL lowerCamelCase decoder/mapping tests for RolloutDecisionSummary. P106 cannot absorb such a readback change; detection of one is a scope failure.",
+    "client_observable_result": "For representable HTTP header values, request-ID selection, generated UUID behavior, typed extension propagation, response echo, tracing fields, GraphQL and MCP error correlation, journal propagation, and stdio exclusion remain byte-for-byte and status-for-status compatible."
+  },
+  "entry_prerequisites": {
+    "ownership_rule": "Each prerequisite must have its own proposal/revision, changed-path scope, nonblocking review, merge commit, and parity evidence. P106 records only the resulting base commit and does not modify prerequisite-owned paths.",
+    "items": [
+      {
+        "entry_key": "rollback_disposition_neutral_owner",
+        "required_result": "The pure rollback_disposition_v1 wrapper, validator, error type, and focused tests have one neutral non-surface owner. GraphQL retains scalar and presentation adaptation; MCP imports only the neutral data-contract API.",
+        "scope_limit": "Move only the existing pure serde_json contract behavior. Do not change accepted fields, casing normalization, failure behavior, GraphQL schema, or MCP output.",
+        "proof": "Managed checks pass; valid and invalid fixtures are identical across GraphQL, MCP, run-report, and release-receipt paths; runs.rs and reports.rs contain no graphql_server token."
+      },
+      {
+        "entry_key": "temp_inventory_daemon_adapter",
+        "required_result": "mcp-server no longer implements a GraphQL-owned trait. daemon owns the adapter newtype and trait implementation and delegates to the unchanged MCP inventory function; GraphQL retains the trait and backend installation behavior.",
+        "scope_limit": "Move only composition wiring and the minimum delegate visibility. Do not change inventory scanning, validation, redaction, authorization, schemas, or process-static installation semantics.",
+        "proof": "Managed checks and existing temp-inventory parity tests pass; mcp-server contains no graphql_server token for the adapter; daemon installs the same effective backend once before serving."
+      }
+    ],
+    "freeze_entry_gate": [
+      "Concrete prerequisite proposal revisions, review pass IDs, merge commits, and evidence digests are recorded in the P106 freeze record.",
+      "Both prerequisites are present on the exact implementation base commit.",
+      "cargo metadata is generated with --locked and covers normal, build, development, optional, renamed, feature-selected, and target-specific dependency forms.",
+      "A source and manifest census finds only request-correlation imports/usages plus the graphql-server manifest edge in mcp-server.",
+      "Any other consumer fails the freeze gate; P106 scope is not expanded in place."
+    ]
+  },
+  "architecture": {
+    "neutral_crate": {
+      "path": "control-plane/crates/http-correlation",
+      "package_name": "http-correlation",
+      "rust_crate_name": "http_correlation",
+      "publish": false,
+      "owned_api": [
+        "pub const HEADER_NAME: &str = \"x-request-id\"",
+        "#[derive(Clone, Debug, PartialEq, Eq)] pub struct RequestId(pub String)",
+        "impl std::fmt::Display for RequestId",
+        "pub fn is_safe_request_id(value: &str) -> bool",
+        "pub async fn layer(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response"
+      ],
+      "external_dependencies": [
+        "axum from the workspace-pinned version",
+        "tracing from the workspace-pinned version",
+        "uuid from the workspace-pinned version"
+      ],
+      "workspace_dependencies": [],
+      "direct_consumers": [
+        "graphql-server",
+        "mcp-server"
+      ],
+      "forbidden_capabilities": [
+        "unsafe code",
+        "build.rs or native linking",
+        "proc macros",
+        "filesystem access",
+        "network clients",
+        "authentication or authorization",
+        "generic HTTP helpers",
+        "feature-selected alternate implementations"
+      ]
+    },
+    "dependency_shape": {
+      "before_p106": "graphql-server and mcp-server are siblings, but mcp-server depends directly on graphql-server.",
+      "p106_entry": "The two entry prerequisites have removed every non-correlation consumer of graphql-server from mcp-server.",
+      "after_p106": "graphql-server -> http-correlation and mcp-server -> http-correlation. Neither server surface depends on the other; daemon remains the composition root.",
+      "enforced_invariants": [
+        "No mcp-server to graphql-server or graphql-server to mcp-server edge under any Cargo dependency form.",
+        "http-correlation has no Chainworks workspace dependency.",
+        "mcp-server source contains no graphql_server token.",
+        "Exactly one RequestId type and middleware implementation exist."
+      ]
+    },
+    "move_rule": "Move the constant, newtype, Display implementation, predicate, middleware body, and focused tests from graphql-server/src/request_id.rs without semantic edits. Only paths, imports, ownership documentation, manifests, and test placement may change.",
+    "middleware_order_contract": {
+      "required_order": "In build_router_with_live_principal_source, merge all extra routes before applying one outer request-correlation layer. Preserve route-local GraphQL HTTP authentication, WebSocket connection_init authentication, body/error handling, extensions, and probe exposure exactly where they are today.",
+      "negative_case": "A fixture that applies the correlation layer before Router::merge(extra) must fail because merged MCP and diagnostic routes would not receive RequestId.",
+      "proof": "GraphQL HTTP, GraphQL WebSocket, MCP HTTP, health, ready, and one extra-route fixture each prove the current auth/status behavior and the same selected or generated correlation ID where HTTP middleware applies."
+    },
+    "changed_path_policy": {
+      "allowed_families": [
+        "control-plane/Cargo.toml",
+        "control-plane/Cargo.lock",
+        "control-plane/crates/http-correlation/**",
+        "control-plane/crates/graphql-server/Cargo.toml",
+        "control-plane/crates/graphql-server/src/request_id.rs deletion",
+        "control-plane/crates/graphql-server/src/lib.rs",
+        "control-plane/crates/graphql-server/src/server.rs request-correlation import only",
+        "control-plane/crates/graphql-server/tests/request_id_propagation.rs",
+        "control-plane/crates/mcp-server/Cargo.toml",
+        "control-plane/crates/mcp-server/src/http.rs request-correlation import only",
+        "request-correlation-only Rust tests",
+        "scripts/check-server-surface-boundaries",
+        "scripts/test-gate.sh",
+        "docs/evidence/proposal-106/**",
+        "existing generic rollout-contract fixtures referenced read-only",
+        "docs/reference/test-gates.md",
+        "docs/reference/rust-control-plane.md",
+        "docs/reference/mcp-northbound-control-plane-server.md"
+      ],
+      "forbidden": "Prerequisite-owned code, DB migrations, rollout stores, engine scheduling, auth policy, GraphQL SDL, MCP schemas, Swift product code, Xcode project files, entitlements, workflows, agent catalogs, or unrelated code fail the P106 scope gate."
+    }
+  },
+  "request_correlation_compatibility_contract": {
+    "type_and_api": [
+      "Both surfaces use http_correlation::RequestId, proving one type identity.",
+      "RequestId remains a public tuple newtype with String at .0 and derives Clone, Debug, PartialEq, and Eq.",
+      "Display remains byte-preserving f.write_str over .0.",
+      "HEADER_NAME remains the lowercase literal x-request-id.",
+      "A downstream compile test constructs the tuple, reads .0, formats Display, calls the predicate, and mounts layer with axum::middleware::from_fn."
+    ],
+    "header_selection": [
+      "HeaderMap::get selects the existing single value; duplicate values are not concatenated or newly inspected.",
+      "A selected value reaches is_safe_request_id only after HeaderValue::to_str succeeds.",
+      "Representable nonempty ASCII values of at most 128 bytes pass when they contain no ASCII whitespace and no byte in 0x00 through 0x1f.",
+      "Missing, non-UTF-8, empty, overlength, whitespace-bearing, control-bearing, or non-ASCII selected values produce a fresh lowercase UUIDv4.",
+      "The same accepted or generated value is placed in one typed extension, the http_request span, and the response x-request-id header when HeaderValue construction succeeds."
+    ],
+    "del_0x7f_correction": "The pure predicate currently evaluates a Rust string containing byte 0x7f as safe because its body rejects bytes below 0x20 but not DEL. P106 preserves that unit-level result because the body is moved unchanged. P106 makes no claim that DEL is accepted from an actual HTTP HeaderValue or can be echoed on wire; no DEL wire case is an acceptance criterion. Any change to the predicate or wire policy requires a separate semantic proposal.",
+    "surface_parity": [
+      "GraphQL HTTP success and error status, body, auth, authorization, and extensions.requestId behavior are unchanged except for the Rust import path.",
+      "GraphQL WebSocket upgrade and connection_init auth behavior are unchanged; correlation middleware remains outside the merged router without becoming WebSocket identity.",
+      "MCP HTTP JSON-RPC success and error shapes are unchanged; supported errors retain error.data.request_id.",
+      "Eligible command paths retain CallerContext.request_id and command_journal.request_id behavior; lifecycle CallerRequestId precedence remains unchanged.",
+      "MCP stdio never traverses HTTP middleware and receives no synthesized ambient HTTP request ID.",
+      "RequestId remains untrusted metadata and is never an authentication, authorization, idempotency, or audit-identity input."
+    ]
+  },
+  "implementation_plan": {
+    "sequence": [
+      "Record the exact base commit and verify both entry prerequisites and the correlation-only census.",
+      "Add http-correlation to the workspace and generate the lockfile through scripts/cargo-managed.",
+      "Move request_id.rs implementation and focused tests unchanged into http-correlation/src/lib.rs.",
+      "Update GraphQL imports and propagation tests, then delete the old request_id module and file.",
+      "Replace mcp-server's graphql-server dependency with http-correlation and update only HTTP correlation imports and tests.",
+      "Add the locked-metadata/source boundary checker and negative fixtures with no waiver input.",
+      "Run the focused P106 gate and fast gate; capture candidate-bound command results for fresh implementation review.",
+      "Update the implemented-system crate graph documentation only after all gates pass."
+    ],
+    "execution_model": "Use the repository's existing reviewed test-gate and scripts/cargo-managed paths. P106 defines no candidate-specified command manifest, background service, persistent lease, artifact parser, attachment stream, or activation transaction.",
+    "failure_model": "A failed, timed-out, cancelled, or interrupted command is nonpassing. Do not publish partial pass evidence; settle the local command, preserve ordinary sanitized gate logs under existing repository policy, and rerun the whole focused gate on the same reviewed candidate or a new candidate commit.",
+    "trusted_inputs": "The gate alias and command sequence are fixed in reviewed repository code. Fresh review binds the proposal revision and digest to the exact candidate commit and gate results. There is no custom ingestion of candidate-authored JSON and no northbound diagnostic attachment retrieval."
+  },
+  "validation_and_acceptance": {
+    "canonical_commands": [
+      "./scripts/test-gate.sh proposal-106",
+      "./scripts/test-gate.sh p106",
+      "./scripts/test-gate.sh fast"
+    ],
+    "focused_gate_contents": [
+      "Locked cargo metadata and source census before and after the move.",
+      "http-correlation unit and downstream compile-time API tests.",
+      "GraphQL request-ID propagation, auth/status/error, router-order, and command-journal tests already covering the touched path.",
+      "MCP HTTP request-ID success/error propagation and stdio exclusion tests already covering the touched path.",
+      "Negative boundary fixtures for normal, dev, build, optional/renamed, target-specific, reverse-surface, neutral-workspace, unsafe/build-script, missing-neutral-edge, source-token, and route-merge-order violations.",
+      "A changed-path check enforcing the declared scope."
+    ],
+    "acceptance_criteria": [
+      "AC-1: Both separately owned entry prerequisites are merged, nonblockingly reviewed, and proven on the exact P106 base; the entry census finds only request correlation plus the manifest edge.",
+      "AC-2: http-correlation owns the complete existing API, has zero Chainworks workspace dependencies, contains no unsafe/build/native/general-utility capability, and is directly consumed by both surfaces.",
+      "AC-3: Locked metadata and every negative fixture prove no sibling-surface edge under any dependency kind and no waiver, baseline, allowlist, or exception path.",
+      "AC-4: RequestId type identity, tuple-field access, traits, Display, constant, predicate, middleware mount, and existing semantic bodies are preserved.",
+      "AC-5: Representable header selection, invalid-header UUID fallback, extension, echo, trace, GraphQL/MCP error correlation, journal propagation, router coverage, and stdio exclusion pass the focused parity cases.",
+      "AC-6: DEL 0x7f is asserted only at the pure predicate unit boundary; the evidence makes no unsupported on-wire acceptance or echo claim.",
+      "AC-7: GraphQL HTTP and WebSocket authentication/authorization/status behavior and MCP JSON-RPC behavior remain unchanged on touched routes.",
+      "AC-8: Changed paths contain no prerequisite implementation, DB, rollout-store, activation, attachment API, auth-policy, GraphQL SDL, MCP schema, Swift product, workflow, entitlement, or unrelated change.",
+      "AC-9: The top-level rollout contract passes pre-enqueue validation in enforce mode with no waiver/permissive/disabled path, and existing four-lane readback remains compatible with the unchanged Swift RolloutDecisionSummary decoder.",
+      "AC-10: Fresh architecture, reliability, security, API-contract, and observability reviews bind this proposal revision and digest to the exact candidate commit and focused gate results and report no blockers."
+    ],
+    "freeze_criteria": "Before freeze, AC-1's prerequisite bindings and census must be available, this R4 proposal must have a fresh nonblocking proposal review, and the rollout contract preflight must pass in enforce mode. Implementation completion requires AC-1 through AC-10."
+  },
+  "evidence_and_review_contract": {
+    "candidate_identity": "A reviewed candidate is identified by proposal_id=P106, this proposal revision, SHA-256 of the canonical proposal JSON, the 40-lowercase-hex Git commit under review, and the SHA-256 digest of the focused gate summary. Colon-concatenated compound identifiers are not used as authority.",
+    "gate_summary_bounds": "The focused summary contains only fixed command IDs, argv arrays, exit code or null, pass/fail/timeout/cancelled status, bounded reason codes, start/end timestamps, and SHA-256 digests of bounded sanitized logs. JSON integers are restricted to the interoperable exact range 0 through 9007199254740991. Unknown fields, duplicate keys, unbounded strings/arrays, absolute paths, and attachment references are forbidden.",
+    "review_binding": "The existing Chainworks review corpus must bind proposal ID, proposal revision, proposal digest, candidate commit, focused gate-summary digest, review pass ID, reviewer ID, reviewer role, reviewer artifact digest, decision, and blocker list. Aggregation validates the exact required reviewer-role set, one artifact per reviewer ID, unique IDs/digests, and no provider self-review for its own implementation output.",
+    "authority_separation": "Repository gates produce technical results; independent reviewers make review decisions; the control plane schedules implementation only after its existing rollout preflight and proposal-review transition are nonblocking. P106 adds no mutable active pointer, activation record, reviewer-attestation schema, or scheduling capability.",
+    "publication": "Evidence uses existing Chainworks artifact materialization and repository review paths. P106 does not introduce filesystem publication, cleanup, descriptor traversal, diagnostic streaming, or attachment retention code, so the removed R3 crash and path-race contracts are not implementation obligations of this proposal."
+  },
+  "rollout": {
+    "strategy": "One compile-time cutover after the entry prerequisites. There is no canary, dual owner, feature flag, or runtime observation phase.",
+    "phases": [
+      {
+        "phase": "entry",
+        "entry": "This R4 proposal has fresh nonblocking review.",
+        "work": "Bind the two prerequisite results to one base and run the correlation-only census.",
+        "exit": "Only request correlation and the manifest edge remain."
+      },
+      {
+        "phase": "implementation",
+        "entry": "The rollout preflight is pass/enforce and scope census is clean.",
+        "work": "Move the unchanged API, update consumers, remove the old module and dependency, and add the boundary gate.",
+        "exit": "Focused and fast gates pass on one candidate commit."
+      },
+      {
+        "phase": "review_and_merge",
+        "entry": "Candidate-bound gate evidence is complete.",
+        "work": "Obtain fresh independent implementation reviews and merge atomically.",
+        "exit": "P106 is implemented and the sibling edge is absent."
+      },
+      {
+        "phase": "downstream_handoff",
+        "entry": "P106 implementation evidence is current.",
+        "work": "Make the evidence available to a separately initiated P070 reassessment.",
+        "exit": "No P070 outcome is asserted by P106."
+      }
+    ],
+    "pre_enqueue_no_waiver_rule": "Before implementation is enqueued, the existing rollout preflight must report pass, enforcement_mode=enforce, waiver_state=none, enabled_state=enabled, projection_integrity=valid, and no disabled or enforcement-mode reason. Any waived, not_applicable, permissive, disabled, stale, or tamper-suspect result is a hold even if the generic platform vocabulary can represent it.",
+    "completion_boundary": "P106 completes after atomic merge with current gates and nonblocking implementation reviews. P070 reassessment is a downstream consumer, not a P106 hold condition or acceptance criterion.",
+    "rollback": {
+      "trigger": "A correlation, authentication, routing, journal, build, or boundary regression attributable to P106 after merge.",
+      "objective": "Begin reviewed revert within one working hour of a confirmed release-blocking regression and restore the previously passing behavior as soon as the focused surviving gates allow.",
+      "procedure": [
+        "Mark P106 evidence nonpassing and keep P070 held before changing code.",
+        "Revert the complete P106 extraction as one reviewed unit; the old GraphQL module and sibling dependency return together.",
+        "Run locked metadata, GraphQL HTTP/WebSocket auth and correlation tests, MCP correlation tests, and the fast gate.",
+        "Record behavioral restoration as pass and architectural conformance as expected fail because the sibling edge has returned.",
+        "Require a new candidate, complete proof, and fresh reviews before attempting the cutover again."
+      ],
+      "data_loss_risk": "none"
+    }
+  },
+  "metrics": {
+    "scope": "Bounded gate evidence only; P106 adds no runtime telemetry or high-cardinality labels.",
+    "adoption_metric": {
+      "name": "p106_required_contract_checks_passing_ratio",
+      "membership": "The denominator is the exact count of required check IDs registered in the reviewed proposal-106 gate at candidate commit; the numerator counts those IDs with one terminal pass. Missing, duplicate, skipped, timed-out, or cancelled IDs do not count as pass.",
+      "target": "numerator equals denominator"
+    },
+    "operational_metrics": [
+      {
+        "name": "p106_surface_boundary_violation_total{rule}",
+        "source": "focused gate summary",
+        "target": 0,
+        "action": "Any positive value blocks merge and P070 handoff."
+      },
+      {
+        "name": "p106_parity_case_total{case,outcome}",
+        "source": "focused gate summary",
+        "target": "exactly one pass and zero nonpass for every registered case",
+        "action": "Any missing or nonpass case blocks merge."
+      }
+    ],
+    "label_guardrail": "Only bounded rule, case, and outcome enums are labels. Run IDs, request IDs, commits, digests, paths, principals, headers, and diagnostic text are not labels."
+  },
+  "risks": [
+    {
+      "risk": "A non-correlation consumer remains and the final dependency removal does not compile.",
+      "mitigation": "Hard entry census on locked metadata and source tokens; any remaining consumer returns work to its separately owned prerequisite."
+    },
+    {
+      "risk": "The neutral crate becomes a general utility layer.",
+      "mitigation": "Exact public API, zero workspace dependencies, forbidden-capability checks, and separate review for expansion."
+    },
+    {
+      "risk": "Moving middleware changes route coverage or auth order.",
+      "mitigation": "Move bodies unchanged; freeze merge-before-outer-layer order and test GraphQL HTTP, WebSocket, MCP, probes, and extra routes."
+    },
+    {
+      "risk": "An impossible DEL wire promise hides a compatibility failure.",
+      "mitigation": "Preserve DEL only as a pure predicate result and make no on-wire acceptance or echo claim."
+    },
+    {
+      "risk": "A readback or Swift change is smuggled into the boundary correction.",
+      "mitigation": "Forbid readback schema and Swift product changes; the owning proposal must supply decoder/mapping proof for any future change."
+    },
+    {
+      "risk": "Rollback is mistaken for architectural success.",
+      "mitigation": "Rollback restores behavior but explicitly returns P106 to nonconforming status and keeps P070 held."
+    }
+  ],
+  "open_questions": [
+    {
+      "question": "What exact proposal revisions will supply the two entry prerequisites?",
+      "disposition": "Blocking only for freeze-record completion. The required results and proof are fixed here; P106 must not invent or absorb their implementations."
+    },
+    {
+      "question": "Should a later proposal consolidate http-correlation into a broader neutral transport crate?",
+      "disposition": "Nonblocking and outside P106. Any consolidation must preserve the dependency and behavior gates."
+    }
+  ],
+  "reviewer_feedback_resolution": {
+    "source_review_pass_id": "p106-r3-aggregate-b03962e6-12537aaa",
+    "backlog_items_addressed": {
+      "P106-SL-R3-001": "Restored the frozen narrow scope and removed the unrelated rollout-generation, supervisor, diagnostic, and observation programs; retained entry prerequisites, neutral extraction, parity proof, and fresh review.",
+      "P106-SL-R3-002": "Named the unchanged Swift RolloutDecisionSummary and GraphQL mapping boundary, prohibited Swift/readback changes, and assigned decoder proof to any proposal that actually changes readback.",
+      "P106-SL-R3-003": "Corrected DEL 0x7f to a pure predicate preservation claim only and removed the unsupported wire acceptance/echo case.",
+      "P106-SL-R3-004": "Removed the custom activation and attestation system; defined explicit existing review bindings, exact reviewer-set validation, candidate identity, and separation of gate, review, and scheduling authority without a mutable P106 pointer.",
+      "P106-SL-R3-005": "Kept operator_readback_v1 unchanged, removed attachment APIs, bounded gate-summary numbers and cardinality, and prohibited attachment references and ambiguous compound identity.",
+      "P106-SL-R3-006": "Removed the custom DAG, lease, publication, rollback projection, and diagnostic stream. Standard gates are whole-run pass/fail/timeout/cancelled; partial results never pass and rollback marks P106 nonpassing before revert.",
+      "P106-SL-R3-007": "Removed candidate-authored command ingestion, evidence storage, and attachment serving. Commands are fixed in reviewed repository gates and no new parser, child-containment service, or filesystem publication boundary is introduced.",
+      "P106-SL-R3-008": "Removed the observation phase, made P070 a downstream consumer, and required pass/enforce/none/enabled/valid preflight state before enqueue with waived/not-applicable/permissive/disabled states held.",
+      "P106-SL-R3-NB-001": "Specified router/middleware order, whole-gate rerun classification, bounded evidence identity and numbers, threat boundaries, metric membership, rollback objective, and operator/P070 handoff actions."
+    },
+    "backlog_items_unresolved": {},
+    "backlog_items_deferred": {},
+    "backlog_items_disputed": {}
+  },
+  "rollout_contract_v1": {
+    "schema_version": "rollout_contract_v1",
+    "applicability": "required",
+    "gate_aliases": [
+      "proposal-106",
+      "p106"
+    ],
+    "commands": {
+      "allowlist": [
+        "./scripts/test-gate.sh proposal-106",
+        "./scripts/test-gate.sh p106"
+      ],
+      "commentary": "Both aliases run the same reviewed, fixed P106 boundary and parity gate; candidate input cannot add commands."
+    },
+    "migrations": {
+      "not_applicable": true,
+      "justification": "P106 changes Rust crate ownership, imports, manifests, tests, gate fixtures, and reference documentation only; it changes no database schema or stored data.",
+      "description": "No migration or backfill."
+    },
+    "metrics": {
+      "adoption_metric": "p106_required_contract_checks_passing_ratio",
+      "operational_metrics": [
+        "p106_surface_boundary_violation_total{rule}",
+        "p106_parity_case_total{case,outcome}"
+      ]
+    },
+    "readback_lanes": [
+      "run_report",
+      "mcp",
+      "release_receipt",
+      "graphql"
+    ],
+    "readback_fields": [
+      "rollout_contract_status",
+      "rollout_contract_decision",
+      "rollout_contract_failure_reasons",
+      "rollout_contract_waiver_state",
+      "rollout_contract_waiver_expires_at",
+      "rollout_contract_enforcement_mode",
+      "rollout_contract_enforcement_mode_reason",
+      "rollout_contract_hold_conditions",
+      "rollout_contract_rollback_disposition",
+      "rollout_contract_source_lane",
+      "rollout_contract_enabled_state",
+      "rollout_contract_disabled_reason_code",
+      "rollout_contract_action_id",
+      "rollout_contract_operator_message",
+      "rollout_contract_projection_integrity",
+      "rollout_contract_cutover_policy_revision",
+      "rollout_contract_diagnostic_redaction",
+      "rollout_contract_next_steps"
+    ],
+    "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json",
+    "operator_report_fields": [
+      "rollout_contract_status",
+      "rollout_contract_decision",
+      "rollout_contract_failure_reasons",
+      "rollout_contract_waiver_state",
+      "rollout_contract_waiver_expires_at",
+      "rollout_contract_enforcement_mode",
+      "rollout_contract_enforcement_mode_reason",
+      "rollout_contract_hold_conditions",
+      "rollout_contract_rollback_disposition",
+      "rollout_contract_source_lane",
+      "rollout_contract_enabled_state",
+      "rollout_contract_disabled_reason_code",
+      "rollout_contract_action_id",
+      "rollout_contract_operator_message",
+      "rollout_contract_projection_integrity",
+      "rollout_contract_cutover_policy_revision",
+      "rollout_contract_diagnostic_redaction",
+      "rollout_contract_next_steps"
+    ],
+    "hold_conditions": [
+      "An entry prerequisite is missing, stale, not reviewed, or absent from the exact implementation base.",
+      "The entry census finds a non-correlation graphql-server consumer in mcp-server.",
+      "A sibling-surface dependency exists under any Cargo dependency form.",
+      "http-correlation has a workspace dependency, forbidden capability, second owner, or incomplete API.",
+      "A required correlation, auth, router, error, journal, stdio, boundary, changed-path, or fast-gate check is missing or nonpassing.",
+      "The proposal preflight is waived, not_applicable, permissive, disabled, stale, tamper-suspect, or otherwise not pass/enforce/none/enabled/valid.",
+      "Fresh proposal or implementation review evidence is missing or blocking.",
+      "P106 is reverted or its candidate evidence no longer matches the merged code."
+    ],
+    "hold_conditions_detail": {
+      "scope": "Only the final request-correlation extraction may execute after the separately owned entry prerequisites.",
+      "behavior": "All touched HTTP, WebSocket, JSON-RPC, trace, journal, and stdio behavior must remain compatible.",
+      "architecture": "No sibling edge, reverse edge, compatibility owner, or exception mechanism is accepted.",
+      "operator": "The existing four-lane readback and Swift decoder shape remain unchanged.",
+      "downstream": "P070 remains held until a separate reassessment consumes current P106 evidence."
+    },
+    "rollback_disposition": {
+      "mode": "reviewed_code_revert_with_expected_dependency_nonconformance",
+      "data_loss_risk": "none",
+      "steps": [
+        "Mark P106 nonpassing and keep P070 held before reverting code.",
+        "Revert the complete extraction as one reviewed unit and run surviving correlation, auth, metadata, and fast gates.",
+        "Record behavior restored and sibling-surface architecture nonconforming; require a new candidate and fresh reviews."
+      ]
+    },
+    "decision_vocabulary": [
+      "pass",
+      "fail",
+      "timeout"
+    ],
+    "negative_fixtures": {
+      "missing_hold_and_rollback": "docs/evidence/rollout-contract/negative/missing-hold-and-rollback.json"
+    },
+    "cutover_policy": {
+      "revision": "p106-cutover-v2",
+      "enforcement_mode_at_cutover": "enforce",
+      "applicable_to": "post_ready_implementation_starts",
+      "grandfathered_rendering": "not_applicable"
+    }
+  }
+}

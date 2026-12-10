@@ -1,0 +1,19 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on artifact directory
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5m 05s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/engine-f08a766d981ce5ea)
+
+running 6 tests
+test executor::tests::provider_quota_observation_overrides_no_output_validation_failure ... ok
+test executor::tests::provider_quota_prompt_error_skips_output_contract_repair ... ok
+test executor::tests::provider_quota_runtime_receipt_overrides_no_output_validation_failure ... ok
+test executor::tests::provider_quota_runtime_receipt_preserves_explicit_claude_reset_time ... ok
+test failure_classifier::tests::provider_quota_parses_relative_reset_message ... ok
+test shadow_escalation::tests::p058_shadow_trigger_quota_maps_to_provider_quota_exhausted ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 641 filtered out; finished in 0.00s
+

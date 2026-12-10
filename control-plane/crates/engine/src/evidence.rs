@@ -153,6 +153,34 @@ pub async fn build_and_persist_failed_stage_evidence(
         "recovery_snapshot": recovery_snapshot,
     });
     let encoded = serde_json::to_string_pretty(&packet)?;
+    if input.run.uses_versioned_outputs() {
+        let mut artifact = Artifact {
+            id: domain::ids::ArtifactId::new(),
+            run_id: input.run.id,
+            stage_id: input.stage_id.into(),
+            agent_id: input.agent_id.into(),
+            name: format!("failed_stage_evidence_{}", input.stage_execution_id),
+            contract_id: "failed_stage_evidence".into(),
+            format: ArtifactFormat::Json,
+            file_path: String::new(),
+            checksum_sha256: None,
+            size_bytes: None,
+            provider: input.provider.into(),
+            model: input.model,
+            created_at: packet_timestamp,
+            is_pinned: false,
+            report_kind: Some("failed_stage_evidence".into()),
+            report_version: Some(1),
+            agent_execution_id: Some(input.agent_execution_id.to_string()),
+        };
+        db::repos::workflow_outputs::store_diagnostic(pool, &mut artifact, encoded).await?;
+        let pointer = serde_json::json!({"schema_version":2,"report_kind":"failed_stage_evidence",
+            "storage":"forge_record","packet_id":packet_id,"artifact_id":artifact.id,
+            "readback_ref":format!("artifact://{}",artifact.id),"failure_class":failure_class});
+        stages::update_evidence_packet_json(pool, input.stage_execution_id, &pointer.to_string())
+            .await?;
+        return Ok(artifact);
+    }
     let artifact_root = std::path::Path::new(&input.run.artifact_root);
     tokio::fs::create_dir_all(artifact_root).await?;
     let relative_path = format!(

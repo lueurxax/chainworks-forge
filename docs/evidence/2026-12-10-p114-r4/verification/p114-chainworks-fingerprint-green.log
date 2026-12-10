@@ -1,0 +1,12 @@
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 44.44s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/engine-149d4ff9c6483448)
+
+running 3 tests
+test review_storage_activation::fingerprint::p114_native_source_tests::source_fingerprint_covers_native_permission_code ... ok
+test review_storage_activation::fingerprint::p114_native_source_tests::source_fingerprint_ignores_generated_chainworks_files ... ok
+test review_storage_activation::fingerprint::p114_native_source_tests::source_fingerprint_covers_p114_declaration_and_gate_inputs ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 723 filtered out; finished in 0.01s
+

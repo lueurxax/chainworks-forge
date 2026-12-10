@@ -1,0 +1,24 @@
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (lib test) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.51s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/mcp_server-0a8d108b3e167959)
+
+running 7 tests
+test tools::agents::tests::attach_receipt_get_non_operator_wrong_run_uses_error_shape ... ok
+test tools::agents::tests::attach_receipt_get_observer_matches_reviewer_projection_shape ... ok
+test tools::agents::tests::attach_receipt_get_operator_matches_response_schema_shape ... ok
+test tools::agents::tests::attach_receipt_get_schema_requires_run_id ... ok
+test tools::agents::tests::attach_receipt_get_agent_matches_redacted_shape ... ok
+test tools::agents::tests::attach_receipt_get_rejects_operator_without_run_id_before_lookup ... ok
+test tools::agents::tests::attach_receipt_get_operator_wrong_run_uses_error_shape ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 388 filtered out; finished in 7.11s
+

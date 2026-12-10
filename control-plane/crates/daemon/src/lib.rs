@@ -3,6 +3,7 @@ pub mod host_interruption_sources;
 pub mod log_redaction;
 pub mod log_retention;
 pub mod packaging;
+pub mod review_storage;
 pub mod steward_runtime;
 pub mod storage_startup;
 pub mod supervisor;

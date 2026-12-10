@@ -1,0 +1,27 @@
+{
+  "e5fdde25fd74": {
+    "case": "p070-r14",
+    "arm": "records",
+    "metrics_path": "results/paired/p070-r14/records/metrics.json"
+  },
+  "54f6eee458f9": {
+    "case": "p070-r4",
+    "arm": "files",
+    "metrics_path": "results/paired/p070-r4/files/metrics.json"
+  },
+  "8cea4491c0f7": {
+    "case": "p070-r4",
+    "arm": "records",
+    "metrics_path": "results/paired/p070-r4/records/metrics.json"
+  },
+  "7a83b437544a": {
+    "case": "p106-r4",
+    "arm": "files",
+    "metrics_path": "results/paired/p106-r4/files/metrics.json"
+  },
+  "95897f3e8d58": {
+    "case": "p106-r5",
+    "arm": "files",
+    "metrics_path": "results/paired/p106-r5/files/metrics.json"
+  }
+}

@@ -1,0 +1,27 @@
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/.codex/worktrees/p114-final-proof/chainworks-forge/control-plane/crates/engine)
+warning: use of deprecated method `tempfile::Builder::<'a, 'b>::keep`: Use Builder::disable_cleanup
+   --> crates/engine/tests/support/p114_matched_native.rs:120:10
+    |
+120 |         .keep(true)
+    |          ^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `tempfile::Builder::<'a, 'b>::keep`: Use Builder::disable_cleanup
+   --> crates/engine/tests/support/p114_transport_cost.rs:183:10
+    |
+183 |         .keep(true)
+    |          ^^^^
+
+warning: `engine` (test "p114_executor") generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 43.33s
+     Running tests/p114_executor.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-root/debug/deps/p114_executor-1354ba6626101eee)
+
+running 1 test
+P114 real default-manager stock task file_control=false: generation=2, all three exact outputs
+P114 real default-manager stock task file_control=true: generation=2, all three exact outputs
+test p114_ollama_text_real_stock_task_api_and_native_file ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 30 filtered out; finished in 25.98s
+

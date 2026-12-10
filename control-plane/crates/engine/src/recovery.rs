@@ -872,6 +872,8 @@ impl RecoveryService {
             };
         }
 
+        // Restore accepted native pointers before any startup AdvanceRun catchup.
+        crate::workflow_bundle::recover_runtime_exports(&self.pool).await?;
         let cancelled_terminal_invariant_repairs =
             self.repair_cancelled_run_terminal_invariants().await?;
         if cancelled_terminal_invariant_repairs > 0 {
@@ -2270,6 +2272,13 @@ impl RecoveryService {
         for row in rows {
             let agent_execution_id_raw: String = row.try_get("agent_execution_id")?;
             let stage_execution_id_raw: String = row.try_get("stage_execution_id")?;
+            if crate::proposal_process::allows_startup_staged_recovery(
+                &self.pool, run.id, &stage_execution_id_raw, &agent_execution_id_raw,
+            ).await? {
+                // Only an accounted, stopped, read-only writer with durable
+                // staged bytes may use the ordinary same-item recovery below.
+                continue;
+            }
             let escalation_ledger_id: String = row.try_get("escalation_ledger_id")?;
             let tier_id: Option<String> = row.try_get("tier_id")?;
             let tier_kind_raw: Option<String> = row.try_get("tier_kind_raw")?;

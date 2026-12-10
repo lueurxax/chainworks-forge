@@ -202,6 +202,7 @@ fn dynamic_task(
         agent,
         task_name,
         inputs: dynamic.inputs.clone(),
+        conditional_inputs: Default::default(),
         outputs: vec![name.clone()],
         output_schemas: [(
             name,

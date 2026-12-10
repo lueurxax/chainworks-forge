@@ -1,0 +1,13 @@
+{
+  "categories": [
+    "auth",
+    "dos_resource_limits",
+    "filesystem_subprocess_boundary",
+    "parser_boundary",
+    "public_ingress",
+    "secrets_redaction_privacy",
+    "unsafe_crypto_dependency"
+  ],
+  "required_action": "Require an independent security pass before Ready/Ready with Risks.",
+  "triggered": true
+}

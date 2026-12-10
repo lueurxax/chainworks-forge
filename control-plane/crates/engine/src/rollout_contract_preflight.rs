@@ -88,9 +88,9 @@ pub async fn implementation_run_start_rollout_contract_preflight(
     run: &Run,
     approved_proposal: Option<&Artifact>,
 ) -> Result<RolloutContractPreflightEvaluation> {
-    let key = preflight_singleflight_key(run, approved_proposal)?;
-    let lock = preflight_singleflight_lock(&key);
-    let guard = lock.lock().await;
+    let singleflight_key = preflight_singleflight_key(pool, run, approved_proposal).await?;
+    let singleflight_lock = preflight_singleflight_lock(&singleflight_key);
+    let guard = singleflight_lock.lock().await;
 
     let result = match timeout(
         Duration::from_secs(PREFLIGHT_TIMEOUT_SECONDS as u64),
@@ -110,7 +110,7 @@ pub async fn implementation_run_start_rollout_contract_preflight(
         }
     };
 
-    cleanup_preflight_singleflight_lock(&key, &lock);
+    cleanup_preflight_singleflight_lock(&singleflight_key, &singleflight_lock);
     drop(guard);
     result
 }
@@ -162,7 +162,7 @@ async fn preflight_inner(
     let verified = verified_p039_approved_proposal(pool, run, approved_proposal).await?;
     let current_identity = match (&verified, approved_proposal) {
         (Some((path, data)), Some(artifact)) => contract_identity_from_data(run, artifact, path, data)?,
-        _ => current_contract_identity(run, approved_proposal)?,
+        _ => current_contract_identity(pool, run, approved_proposal).await?,
     };
     if let Some(check) =
         rollout_contract_checks::find_terminal_rollout_contract_check_for_run(pool, run.id.inner()).await?
@@ -294,13 +294,11 @@ fn should_retry_preflight_error(error: &anyhow::Error) -> bool {
 
 static PREFLIGHT_SINGLEFLIGHT: OnceLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
 
-fn preflight_singleflight_key(run: &Run, approved_proposal: Option<&Artifact>) -> Result<String> {
-    let rev = approved_proposal
-        .and_then(|a| proposal_metadata_from_artifact(run, a).transpose())
-        .transpose()?
-        .map(|m| m.proposal_revision_id)
+async fn preflight_singleflight_key(pool: &SqlitePool, run: &Run, approved_proposal: Option<&Artifact>) -> Result<String> {
+    let revision_id = proposal_metadata_from_artifact(pool,run,approved_proposal).await?
+        .map(|metadata| metadata.proposal_revision_id)
         .unwrap_or_else(|| DEFAULT_PROPOSAL_REVISION_ID.to_string());
-    Ok(format!("{}:{rev}", run.id.inner()))
+    Ok(format!("{}:{revision_id}", run.id.inner()))
 }
 
 fn preflight_singleflight_lock(key: &str) -> Arc<AsyncMutex<()>> {
@@ -615,7 +613,7 @@ async fn upsert_linted_contract_check(
     let verified = verified_p039_approved_proposal(pool, run, Some(approved_proposal)).await?;
     let path = match &verified {
         Some((p, _)) => p.clone(),
-        None => match safe_artifact_path(&approved_proposal.file_path, &run.workspace_root) {
+        None => match rollout_input_path(run, approved_proposal) {
             Ok(p) => p,
             Err(err) => {
                 return record_invalid_artifact_check(
@@ -628,7 +626,7 @@ async fn upsert_linted_contract_check(
     };
     let data = match verified {
         Some((_, d)) => d,
-        None => match read_bounded_rollout_contract_input(&path) {
+        None => match read_proposal_input(pool, run, approved_proposal, &path).await {
             Ok(d) => d,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => {
@@ -723,9 +721,7 @@ async fn record_preflight_outcome(
     retry_count: i64,
     outcome: PreflightOutcome<'_>,
 ) -> Result<StoredRolloutContractCheck> {
-    let metadata = approved_proposal
-        .and_then(|a| proposal_metadata_from_artifact(run, a).transpose())
-        .transpose()?
+    let metadata = proposal_metadata_from_artifact(pool,run,approved_proposal).await?
         .unwrap_or_else(ProposalMetadata::unknown);
     let mut waiver = None;
     let (status, failure_reasons, mut diagnostics) = match outcome {
@@ -843,41 +839,41 @@ pub(crate) async fn persist_proposal_current_rollout_contract_hold(
     proposal_current: &Artifact,
     retry_count: i64,
 ) -> Result<Option<StoredRolloutContractCheck>> {
-    let path = match safe_artifact_path(&proposal_current.file_path, &run.workspace_root) {
-        Ok(p) => p,
-        Err(err) => {
+    let proposal_path = match rollout_input_path(run, proposal_current) {
+        Ok(path) => path,
+        Err(error) => {
             let mode = terminal_failure_enforcement_mode(pool, run).await;
             let check = record_invalid_artifact_check(
                 pool, run, proposal_current, mode, retry_count,
                 "unsafe_proposal_current_artifact_path",
-                format!("proposal_current artifact path rejected before approved_proposal snapshot: {err}"),
+                format!("proposal_current artifact path rejected before approved_proposal snapshot: {error}"),
             ).await?;
             write_rollout_contract_check_projection(run, &check)?;
             return Ok(Some(check));
         }
     };
-    let data = match read_bounded_rollout_contract_input(&path) {
-        Ok(d) => d,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
+    let data = match read_proposal_input(pool, run, proposal_current, &proposal_path).await {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
             let mode = terminal_failure_enforcement_mode(pool, run).await;
             let check = record_invalid_artifact_check(
                 pool, run, proposal_current, mode, retry_count,
                 "invalid_proposal_current_artifact",
-                format!("read proposal_current artifact {} before approved_proposal snapshot: {err}", path.display()),
+                format!("read proposal_current artifact {} before approved_proposal snapshot: {error}", proposal_path.display()),
             ).await?;
             write_rollout_contract_check_projection(run, &check)?;
             return Ok(Some(check));
         }
     };
-    let failures = proposal_current_freeze_readiness_failures(&data, &path, &run.workspace_root)?;
+    let failures = proposal_current_freeze_readiness_failures(&data, &proposal_path, &run.workspace_root)?;
     if failures.is_empty() {
         return Ok(None);
     }
     let mode = terminal_failure_enforcement_mode(pool, run).await;
     let diag = bounded_diagnostic(format!(
         "proposal_current failed implementation freeze readiness before approved_proposal snapshot path={} failures={}",
-        path.display(), failures.join(",")
+        proposal_path.display(), failures.join(",")
     ));
     let check = record_preflight_outcome(
         pool, run, Some(proposal_current), mode, retry_count,
@@ -1166,6 +1162,22 @@ fn effective_cutover_decision(
     }
 }
 
+fn review_context_retired_sidecar_is_absent(workspace_root: &str) -> bool {
+    let mut candidate = std::path::Path::new(workspace_root).to_path_buf();
+    for component in std::path::Path::new("docs/proposals/113/rollout-contract.json").components() {
+        candidate.push(component);
+        match std::fs::symlink_metadata(&candidate) {
+            // An existing (including dangling) symlink must reach the original
+            // canonical-path validation rather than be hidden by fallback.
+            Ok(metadata) if metadata.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 fn extract_rollout_contract_source(
     proposal: &serde_json::Value,
     proposal_path: &Path,
@@ -1225,7 +1237,17 @@ fn extract_rollout_contract_source(
             "invalid_sidecar",
         )));
     };
-    let abs = match check_repo_path(sidecar_path, "rollout_contract_sidecar", workspace_root, SIDECAR_ROOTS, false) {
+    // Frozen approved payloads retain their original sidecar spelling after
+    // proposal closeout. An existing workspace-owned legacy asset retains its
+    // authority. Only genuine absence permits the exact compatibility fallback;
+    // filesystem errors and unsafe legacy paths keep the original validation.
+    let resolved_sidecar_path = match sidecar_path {
+        "docs/proposals/113/rollout-contract.json"
+            if review_context_retired_sidecar_is_absent(workspace_root) =>
+            "docs/evidence/rollout-contract/review-context/rollout-contract.json",
+        path => path,
+    };
+    let abs = match check_repo_path(resolved_sidecar_path, "rollout_contract_sidecar", workspace_root, SIDECAR_ROOTS, false) {
         Ok(p) => p,
         Err(failures) => return Ok(Some(extraction_failure_contract(failures, "unsafe_sidecar"))),
     };
@@ -1673,6 +1695,258 @@ fn check_repo_path(
     canonical_repo_path(value, context, workspace_root, allowed_roots)
 }
 
+pub const REVIEW_STORAGE_READBACK_FIELDS: &[&str] = &[
+    "storage_backend",
+    "route_epoch",
+    "route_admission_state",
+    "accepted_run_generation",
+    "accepted_receipt_id",
+    "new_postgresql_admission_enabled",
+    "history_search_admission_enabled",
+    "native_behavioral_gate_status",
+    "placement_trial_status",
+    "search_coverage",
+    "search_position",
+    "search_snapshot_expires_at",
+    "search_policy_revision",
+    "recovery_point_id",
+    "recovery_gap",
+];
+
+pub fn review_storage_readback_camel_key(snake: &str) -> &str {
+    match snake {
+        "storage_backend" => "storageBackend",
+        "route_epoch" => "routeEpoch",
+        "route_admission_state" => "routeAdmissionState",
+        "accepted_run_generation" => "acceptedRunGeneration",
+        "accepted_receipt_id" => "acceptedReceiptId",
+        "new_postgresql_admission_enabled" => "newPostgresqlAdmissionEnabled",
+        "history_search_admission_enabled" => "historySearchAdmissionEnabled",
+        "native_behavioral_gate_status" => "nativeBehavioralGateStatus",
+        "placement_trial_status" => "placementTrialStatus",
+        "search_coverage" => "searchCoverage",
+        "search_position" => "searchPosition",
+        "search_snapshot_expires_at" => "searchSnapshotExpiresAt",
+        "search_policy_revision" => "searchPolicyRevision",
+        "recovery_point_id" => "recoveryPointId",
+        "recovery_gap" => "recoveryGap",
+        other => other,
+    }
+}
+
+pub fn is_review_storage_rollout_contract(check: &StoredRolloutContractCheck) -> bool {
+    check.proposal_id == "review-storage"
+        || check.proposal_id == "proposal-115"
+        || check.cutover_policy_revision.as_deref() == Some("review-storage-placement-v1")
+}
+
+pub async fn review_storage_rollout_readback_fields(
+    pool: &SqlitePool,
+    run_id: domain::ids::RunId,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let run_id_str = run_id.to_string();
+    let route = db::review_storage::route(pool, run_id).await?;
+    let route_admission_state = match route.state.as_str() {
+        "active" => "open",
+        other => other,
+    };
+
+    let acceptance: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT generation, candidate_id, receipt_json FROM review_storage_acceptances WHERE run_id = ?1 ORDER BY generation DESC LIMIT 1",
+    )
+    .bind(&run_id_str)
+    .fetch_optional(pool)
+    .await?;
+
+    let (accepted_run_generation, accepted_receipt_id) = match acceptance {
+        Some((generation, candidate_id, receipt_json)) => {
+            let receipt_id = serde_json::from_str::<serde_json::Value>(&receipt_json)
+                .ok()
+                .and_then(|v| {
+                    v.get("receipt_id")
+                        .or_else(|| v.get("id"))
+                        .and_then(|id| id.as_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or(candidate_id);
+            (
+                serde_json::Value::from(generation),
+                serde_json::Value::String(receipt_id),
+            )
+        }
+        None => {
+            let generation: Option<i64> = sqlx::query_scalar(
+                "SELECT MAX(generation) FROM workflow_output_generations WHERE run_id = ?1",
+            )
+            .bind(&run_id_str)
+            .fetch_one(pool)
+            .await?;
+            (
+                generation
+                    .map(serde_json::Value::from)
+                    .unwrap_or(serde_json::Value::Null),
+                serde_json::Value::Null,
+            )
+        }
+    };
+
+    let admission = crate::review_storage_activation::readback(pool).await?;
+    let new_postgresql_admission_enabled = admission["new_postgresql_admission_enabled"]
+        .as_bool()
+        .unwrap_or(false);
+    let history_search_admission_enabled = admission["history_search_admission_enabled"]
+        .as_bool()
+        .unwrap_or(false);
+    let native_behavioral_gate_status = admission["native_behavioral_gate_status"]
+        .as_str()
+        .unwrap_or("not_run")
+        .to_owned();
+    let placement_trial_status = admission["placement_trial_status"]
+        .as_str()
+        .unwrap_or("not_run")
+        .to_owned();
+
+    let now_ms = Utc::now().timestamp_millis();
+    let snapshot: Option<(i64, String)> = sqlx::query_as(
+        "SELECT expires_at_ms, payload_json FROM review_storage_search_snapshots WHERE json_extract(recipient_json, '$.run_id') = ?1 AND expires_at_ms > ?2 AND policy_version = COALESCE((SELECT version FROM review_source_access_policies WHERE run_id = ?1), 0) ORDER BY expires_at_ms DESC, rowid DESC LIMIT 1",
+    )
+    .bind(&run_id_str)
+    .bind(now_ms)
+    .fetch_optional(pool)
+    .await?;
+
+    let (search_coverage, search_position, search_snapshot_expires_at) = match snapshot {
+        Some((expires_at_ms, payload_json)) => {
+            let payload: serde_json::Value =
+                serde_json::from_str(&payload_json).unwrap_or(serde_json::Value::Null);
+            let expires_iso = DateTime::<Utc>::from_timestamp_millis(expires_at_ms)
+                .map(|dt| serde_json::Value::String(dt.to_rfc3339()))
+                .unwrap_or(serde_json::Value::Null);
+            (
+                payload
+                    .get("coverage")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+                payload
+                    .get("position")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+                expires_iso,
+            )
+        }
+        None => (
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        ),
+    };
+
+    let search_policy_revision: Option<i64> = sqlx::query_scalar(
+        "SELECT version FROM review_source_access_policies WHERE run_id = ?1",
+    )
+    .bind(&run_id_str)
+    .fetch_optional(pool)
+    .await?;
+
+    let recovery_point_id: Option<String> = sqlx::query_scalar(
+        "SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    let recovery_gap: Option<(i64, String)> = sqlx::query_as(
+        "SELECT generation, reason FROM review_storage_restore_gaps WHERE run_id = ?1 ORDER BY generation DESC LIMIT 1",
+    )
+    .bind(&run_id_str)
+    .fetch_optional(pool)
+    .await?;
+
+    let mut fields = serde_json::Map::new();
+    fields.insert(
+        "storage_backend".to_string(),
+        serde_json::Value::String(route.backend),
+    );
+    fields.insert(
+        "route_epoch".to_string(),
+        serde_json::Value::from(route.epoch),
+    );
+    fields.insert(
+        "route_admission_state".to_string(),
+        serde_json::Value::String(route_admission_state.to_string()),
+    );
+    fields.insert("accepted_run_generation".to_string(), accepted_run_generation);
+    fields.insert("accepted_receipt_id".to_string(), accepted_receipt_id);
+    fields.insert(
+        "new_postgresql_admission_enabled".to_string(),
+        serde_json::Value::Bool(new_postgresql_admission_enabled),
+    );
+    fields.insert(
+        "history_search_admission_enabled".to_string(),
+        serde_json::Value::Bool(history_search_admission_enabled),
+    );
+    fields.insert(
+        "native_behavioral_gate_status".to_string(),
+        serde_json::Value::String(native_behavioral_gate_status),
+    );
+    fields.insert(
+        "placement_trial_status".to_string(),
+        serde_json::Value::String(placement_trial_status),
+    );
+    fields.insert("search_coverage".to_string(), search_coverage);
+    fields.insert("search_position".to_string(), search_position);
+    fields.insert(
+        "search_snapshot_expires_at".to_string(),
+        search_snapshot_expires_at,
+    );
+    fields.insert(
+        "search_policy_revision".to_string(),
+        search_policy_revision
+            .map(serde_json::Value::from)
+            .unwrap_or(serde_json::Value::Null),
+    );
+    fields.insert(
+        "recovery_point_id".to_string(),
+        recovery_point_id
+            .map(serde_json::Value::String)
+            .unwrap_or(serde_json::Value::Null),
+    );
+    fields.insert(
+        "recovery_gap".to_string(),
+        recovery_gap
+            .map(|(generation, reason)| {
+                serde_json::json!({
+                    "generation": generation,
+                    "reason": reason,
+                })
+            })
+            .unwrap_or(serde_json::Value::Null),
+    );
+    Ok(fields)
+}
+
+pub async fn rollout_contract_readback_for_lane(
+    pool: &SqlitePool,
+    run_id: domain::ids::RunId,
+    check: &StoredRolloutContractCheck,
+    source_lane: &str,
+) -> Result<serde_json::Value> {
+    let mut readback = check.operator_readback_json_for_lane(source_lane);
+    if is_review_storage_rollout_contract(check) {
+        let fields = review_storage_rollout_readback_fields(pool, run_id).await?;
+        if let Some(object) = readback.as_object_mut() {
+            for (key, value) in fields {
+                let target_key = if source_lane == "graphql" {
+                    review_storage_readback_camel_key(&key).to_string()
+                } else {
+                    key
+                };
+                object.insert(target_key, value);
+            }
+        }
+    }
+    Ok(readback)
+}
+
 fn canonical_repo_path(
     value: &str,
     context: &str,
@@ -1693,6 +1967,9 @@ fn canonical_repo_path(
     })?;
     let mut allowed = Vec::new();
     for root in allowed_roots {
+        if !relative.starts_with(root) {
+            continue;
+        }
         match workspace.join(root).canonicalize() {
             Ok(c) => allowed.push(c),
             Err(e) => return Err(vec![format!("unsafe_path: allowed root {root:?} could not be canonicalized for {context}: {e}")]),
@@ -1842,27 +2119,44 @@ impl ProposalMetadata {
     }
 }
 
-fn proposal_metadata_from_artifact(run: &Run, artifact: &Artifact) -> Result<Option<ProposalMetadata>> {
-    let Ok(path) = safe_artifact_path(&artifact.file_path, &run.workspace_root) else {
-        return Ok(Some(ProposalMetadata::unknown_for_artifact(artifact)));
+async fn proposal_metadata_from_artifact(
+    pool: &SqlitePool, run: &Run, artifact: Option<&Artifact>,
+) -> Result<Option<ProposalMetadata>> {
+    let Some(artifact) = artifact else { return Ok(None); };
+    let path = match rollout_input_path(run, artifact) {
+        Ok(path) => path,
+        Err(_) => return Ok(Some(ProposalMetadata::unknown_for_artifact(artifact))),
     };
-    if !path.exists() {
+    if !artifact.file_path.starts_with("chainworks://") && !path.exists() {
         return Ok(None);
     }
-    let Ok(data) = read_bounded_rollout_contract_input(&path) else {
-        return Ok(Some(ProposalMetadata::unknown_for_artifact(artifact)));
+    let data = match read_proposal_input(pool, run, artifact, &path).await {
+        Ok(data) => data,
+        Err(_) => return Ok(Some(ProposalMetadata::unknown_for_artifact(artifact))),
     };
     let value: serde_json::Value = serde_json::from_slice(&data).unwrap_or(serde_json::Value::Null);
     Ok(Some(proposal_metadata_from_value(artifact, &value)))
 }
 
-fn current_contract_identity(run: &Run, artifact: Option<&Artifact>) -> Result<Option<CurrentContractIdentity>> {
-    let Some(artifact) = artifact else { return Ok(None) };
-    let Ok(path) = safe_artifact_path(&artifact.file_path, &run.workspace_root) else { return Ok(None) };
-    if !path.exists() {
+async fn current_contract_identity(
+    pool: &SqlitePool,
+    run: &Run,
+    artifact: Option<&Artifact>,
+) -> Result<Option<CurrentContractIdentity>> {
+    let Some(artifact) = artifact else {
+        return Ok(None);
+    };
+    let path = match rollout_input_path(run, artifact) {
+        Ok(path) => path,
+        Err(_) => return Ok(None),
+    };
+    if !artifact.file_path.starts_with("chainworks://") && !path.exists() {
         return Ok(None);
     }
-    let Ok(data) = read_bounded_rollout_contract_input(&path) else { return Ok(None) };
+    let data = match read_proposal_input(pool, run, artifact, &path).await {
+        Ok(data) => data,
+        Err(_) => return Ok(None),
+    };
     contract_identity_from_data(run, artifact, &path, &data)
 }
 
@@ -1958,6 +2252,37 @@ fn proposal_content_hash(data: &[u8]) -> String {
     format!("sha256:{:x}", sha2::Sha256::digest(data))
 }
 
+fn rollout_input_path(run: &Run, artifact: &Artifact) -> Result<std::path::PathBuf> {
+    if artifact.file_path.starts_with("chainworks://") {
+        // Only used as the logical source for inline validation. The object store
+        // is private; the real bytes are obtained by the run-scoped API below.
+        return Ok(std::path::PathBuf::from(&artifact.name));
+    }
+    safe_artifact_path(&artifact.file_path, &run.workspace_root)
+}
+
+async fn read_proposal_input(
+    pool: &SqlitePool, run: &Run, artifact: &Artifact, path: &std::path::Path,
+) -> std::io::Result<Vec<u8>> {
+    if !artifact.file_path.starts_with("chainworks://") {
+        if let Some((_, bytes)) = verified_p039_approved_proposal(pool, run, Some(artifact))
+            .await.map_err(|error| std::io::Error::other(error.to_string()))? {
+            return Ok(bytes);
+        }
+        return read_bounded_rollout_contract_input(path);
+    }
+    let record = crate::workflow_bundle::read_artifact_uri(pool, run.id, &artifact.file_path)
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    if record.content.len() as u64 > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Forge proposal too large",
+        ));
+    }
+    Ok(record.content.into_bytes())
+}
+
 fn safe_artifact_path(file_path: &str, workspace_root: &str) -> Result<PathBuf> {
     let relative = Path::new(file_path);
     if relative.is_absolute() {
@@ -2014,6 +2339,7 @@ fn default_rollback_disposition() -> serde_json::Value {
 }
 
 fn write_rollout_contract_check_projection(run: &Run, check: &StoredRolloutContractCheck) -> Result<()> {
+    if run.uses_versioned_outputs() { return Ok(()); }
     let path = rollout_contract_check_projection_path(run);
     let projection = rollout_contract_check_projection_value(check);
     if let Err(error) = atomic_write_json(&path, &projection)
@@ -2031,6 +2357,7 @@ fn write_rollout_contract_check_projection(run: &Run, check: &StoredRolloutContr
 }
 
 fn classify_existing_projection(run: &Run, check: &StoredRolloutContractCheck) -> Result<Option<ProjectionDrift>> {
+    if run.uses_versioned_outputs() { return Ok(None); }
     let path = rollout_contract_check_projection_path(run);
     if !path.exists() {
         return Ok(None);

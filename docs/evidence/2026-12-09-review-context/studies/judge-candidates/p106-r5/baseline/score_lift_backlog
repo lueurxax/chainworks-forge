@@ -1,0 +1,80 @@
+{
+  "schema_version": "score_lift_backlog_v1",
+  "review_pass_id": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852",
+  "source_proposal_artifact": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/3ebb7bfd-200f-4b5a-bb09-bda6bf96c770/proposals/current/proposal.md",
+  "source_proposal_revision_id": "p106-r5-refined-0e9db57e",
+  "items": [
+    {
+      "id": "OBS-P106-R5-B-001",
+      "priority": "blocking",
+      "owner_class": "proposal_writer",
+      "summary": "Bind completion to the exact reviewed and merged candidate.",
+      "required_change": "Require the merged revision to equal candidate_commit, or require p106_focus, fast, and fresh candidate-bound implementation reviews on every changed commit before completion or P070 handoff.",
+      "source_issue_ids": ["OBS-P106-R5-B-001"]
+    },
+    {
+      "id": "OBS-P106-R5-B-002",
+      "priority": "blocking",
+      "owner_class": "proposal_writer",
+      "summary": "Bind one current pre-enqueue action across all four readback lanes.",
+      "required_change": "Require an identical action_id on run_report, MCP, release_receipt, and GraphQL, bound through existing metadata to this run, proposal revision, exact base commit, and a post-review pre-enqueue execution; reject unequal, stale, superseded, missing, or cross-run evidence.",
+      "source_issue_ids": ["OBS-P106-R5-B-002"]
+    },
+    {
+      "id": "P106-API-R5-B-001",
+      "priority": "blocking",
+      "owner_class": "proposal_writer",
+      "summary": "Define a complete versioned top-level command-summary contract.",
+      "required_change": "Define or reuse a named contract with schema version, full shape and types, exactly-two ordered results, candidate and aggregate computation, nullability and bounds, artifact owner and path, validation behavior, and exact-byte digest target.",
+      "source_issue_ids": ["P106-API-R5-B-001"]
+    },
+    {
+      "id": "P106-API-R5-B-002",
+      "priority": "blocking",
+      "owner_class": "proposal_writer",
+      "summary": "Align review identity with canonical proposal_review_v1 and map every carrier and join.",
+      "required_change": "Do not redefine v1 fields. Map each identity field across proposal_review_v1, review_corpus_bundle_v2, proposal_review_summary_v2, proposal metadata, and review artifact-generation metadata, including proposal_digest source and aggregation joins.",
+      "source_issue_ids": ["P106-API-R5-B-002"]
+    },
+    {
+      "id": "OBS-P106-R5-NB-001",
+      "priority": "advisory",
+      "owner_class": "release_planner",
+      "summary": "Document a small post-merge support checklist using existing signals.",
+      "required_change": "Name the owner and window for checking existing traces, response and error request IDs, denial-audit and command-journal correlation, gates, and rollout readback without new telemetry.",
+      "source_issue_ids": ["OBS-P106-R5-NB-001"]
+    },
+    {
+      "id": "REL-P106-R5-NB-001",
+      "priority": "advisory",
+      "owner_class": "proposal_writer",
+      "summary": "Clarify immutable whole-gate rerun generations and active supersession.",
+      "required_change": "Make each rerun a fresh immutable two-record summary, select one active generation for metrics and review, and retain prior bounded attempts as historical evidence.",
+      "source_issue_ids": ["REL-P106-R5-NB-001"]
+    },
+    {
+      "id": "REL-P106-R5-NB-002",
+      "priority": "advisory",
+      "owner_class": "release_planner",
+      "summary": "Bound escalation when a started revert remains nonpassing or unsettled.",
+      "required_change": "Add a time-bounded existing-channel escalation checkpoint while preserving P106 and P070 holds and prohibiting automatic or partial retries.",
+      "source_issue_ids": ["REL-P106-R5-NB-002"]
+    },
+    {
+      "id": "P106-API-R5-NB-001",
+      "priority": "advisory",
+      "owner_class": "proposal_writer",
+      "summary": "Distinguish exact and structural request-ID parity.",
+      "required_change": "Use exact comparison for supplied IDs and structural UUID comparison for generated IDs, requiring a single generated value across all applicable propagation sites.",
+      "source_issue_ids": ["P106-API-R5-NB-001"]
+    },
+    {
+      "id": "APPLE-P106-R5-ADV-001",
+      "priority": "advisory",
+      "owner_class": "implementation_reviewer",
+      "summary": "Keep Apple-client proof conditional on a real client or wire-contract change.",
+      "required_change": "Enforce the path scope and require Swift decoder or remote UI proof only if Swift, generated client contracts, operator readback, or the GraphQL request-ID wire boundary changes.",
+      "source_issue_ids": []
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.89s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/gates/p114-r4-lifetime/debug/deps/acp-79898ce6cbec4746)
+
+running 6 tests
+test adapters::ollama_text::tests::strict_envelope_accepts_one_canonical_amendment ... ok
+test adapters::ollama_text::tests::exact_frozen_catalog_rejects_retagging_or_duplicate_descriptors ... ok
+test adapters::ollama_text::tests::bounded_http_has_exact_admission_order_and_no_tool_authority ... ok
+test adapters::ollama_text::tests::bounded_http_rejects_noncanonical_output_envelopes_after_one_send ... ok
+test adapters::ollama_text::tests::bounded_http_does_not_dispatch_without_exact_model_catalog ... ok
+test adapters::ollama_text::tests::bounded_http_writes_only_precreated_private_bundle_and_returns_strict_refs ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 262 filtered out; finished in 0.12s
+

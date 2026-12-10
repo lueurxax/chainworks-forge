@@ -560,6 +560,26 @@ pub struct Commanded {
     pub journal_id: String,
 }
 
+/// Carries the existing journal ID through execute_command for an approval replay.
+#[derive(Debug)]
+struct CommittedApprovalReplay {
+    command_journal_id: String,
+    was_approved: bool,
+    approval_id: ApprovalId,
+}
+
+impl std::fmt::Display for CommittedApprovalReplay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "committed approval replay for journal {}",
+            self.command_journal_id
+        )
+    }
+}
+
+impl std::error::Error for CommittedApprovalReplay {}
+
 #[derive(Debug, ThisError)]
 pub enum ApprovalResolutionConflict {
     /// Same caller + approval_id + action + idempotency_key replay after committed success.
@@ -3075,6 +3095,25 @@ impl CommandHandler {
 
         let result = self.execute_command(cmd, &journal, &caller).await;
 
+        // P081/P083 replays reference the journal that actually committed the decision.
+        if let Err(ref e) = result {
+            if let Some(replay) = e.downcast_ref::<CommittedApprovalReplay>() {
+                let replay_result = if replay.was_approved {
+                    CommandResult::StageApproved {
+                        approval_id: replay.approval_id,
+                    }
+                } else {
+                    CommandResult::StageRejected {
+                        approval_id: replay.approval_id,
+                    }
+                };
+                return Ok(Commanded {
+                    result: replay_result,
+                    journal_id: replay.command_journal_id.clone(),
+                });
+            }
+        }
+
         // Completion/failure are best-effort — log errors but don't fail the command
         if policy.owner == JournalOwner::Handler {
             let completed_at = Utc::now();
@@ -3265,11 +3304,23 @@ impl CommandHandler {
                 )?;
                 let phase_b_dogfood_snapshot =
                     phase_b_dogfood_exit_metric_snapshot(&c.workspace_root);
+                let review_storage_revision = crate::review_storage_activation::enrollment_revision(&self.pool).await?;
                 let tx_started = Instant::now();
                 let mut tx = self
                     .begin_command_transaction("command.StartRun", journal.id.clone())
                     .await?;
                 record_command_journal_tx(&mut tx, journal).await?;
+                if crate::review_context_handoff::enabled(&plan) {
+                    let admission = async {
+                        db::repos::review_context_admission::check_admission_tx(&mut tx, Some(1)).await?;
+                        db::repos::review_source_access::require_protected_run_admission_tx(&mut tx, run_id).await
+                    }.await;
+                    if let Err(error) = admission {
+                        command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string()).await?;
+                        tx.commit().await?;
+                        return Err(error);
+                    }
+                }
                 let idea = if let Some(idea) = ideas::find_by_id_tx(&mut tx, c.idea_id).await? {
                     idea
                 } else {
@@ -3366,6 +3417,13 @@ impl CommandHandler {
                 };
                 ensure_run_meta_root_exists(&run)?;
                 runs::insert_tx(&mut tx, &run).await?;
+                let targeted_admission =
+                    crate::p114_rollout::freeze_admission_tx(&mut tx, &run, now).await?;
+                let p114_held = targeted_admission.as_ref().is_some_and(|admission| !admission.released());
+                if p114_held {
+                    runs::update_status_tx(&mut tx, run.id, RunStatus::Blocked).await?;
+                }
+                crate::review_storage_activation::enroll_new_run_tx(&mut tx, run.id, review_storage_revision).await?;
                 // OPS-001 (P017 R2 audit): the workflow compiler ran
                 // Phase C lead-validation as part of `compile()`. Reaching
                 // this point means it passed; record the outcome so the
@@ -3425,23 +3483,25 @@ impl CommandHandler {
                     domain::idea::IdeaStatus::Active,
                 )
                 .await?;
-                work_items::enqueue_tx(
-                    &mut tx,
-                    &WorkItem {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        kind: WorkItemKind::AdvanceRun,
-                        payload_json: serde_json::json!({ "run_id": run_id.to_string() })
-                            .to_string(),
-                        status: WorkItemStatus::Pending,
-                        run_id: Some(run_id),
-                        stage_id: None,
-                        created_at: now,
-                        scheduled_at: now,
-                        attempt_count: 0,
-                        last_error: None,
-                    },
-                )
-                .await?;
+                if !p114_held {
+                    work_items::enqueue_tx(
+                        &mut tx,
+                        &WorkItem {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            kind: WorkItemKind::AdvanceRun,
+                            payload_json: serde_json::json!({ "run_id": run_id.to_string() })
+                                .to_string(),
+                            status: WorkItemStatus::Pending,
+                            run_id: Some(run_id),
+                            stage_id: None,
+                            created_at: now,
+                            scheduled_at: now,
+                            attempt_count: 0,
+                            last_error: None,
+                        },
+                    )
+                    .await?;
+                }
                 let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
                     &mut tx,
                     &self.capacity_config,
@@ -5898,19 +5958,19 @@ impl CommandHandler {
                         }
                         if existing.lease_state == "committed" {
                             tracing::info!(request_id = %req_id, "ResolveApproval: replaying committed lease");
-                            let result = match c.decision {
-                                ApprovalResolutionDecision::Approved => {
-                                    CommandResult::StageApproved {
-                                        approval_id: c.approval_id,
-                                    }
-                                }
-                                ApprovalResolutionDecision::Rejected => {
-                                    CommandResult::StageRejected {
-                                        approval_id: c.approval_id,
-                                    }
-                                }
-                            };
-                            return Ok(result);
+                            let outcome: serde_json::Value =
+                                serde_json::from_str(existing.outcome_json.as_deref().context(
+                                    "IDEMPOTENCY_REPLAY_CORRUPT: committed approval has no outcome",
+                                )?)
+                                .context("IDEMPOTENCY_REPLAY_CORRUPT: invalid approval outcome")?;
+                            let journal_id = outcome["journal_id"].as_str().filter(|id| !id.is_empty())
+                                .context("IDEMPOTENCY_REPLAY_CORRUPT: approval outcome missing journal_id")?;
+                            return Err(CommittedApprovalReplay {
+                                command_journal_id: journal_id.to_owned(),
+                                was_approved: c.decision == ApprovalResolutionDecision::Approved,
+                                approval_id: c.approval_id,
+                            }
+                            .into());
                         } else if existing.lease_state == "failed" {
                             let failure_code = existing.failure_code.clone().unwrap_or_default();
                             anyhow::bail!(
@@ -6170,6 +6230,7 @@ impl CommandHandler {
                     .await?;
 
                 let mut stage_status_event = None;
+                let mut export_loopback_state = false;
                 let mut should_enqueue_advance = decision == ApprovalDecision::Granted;
                 let run_stages = stages::list_by_run_tx(&mut tx, authoritative_run_id).await?;
 
@@ -6234,6 +6295,12 @@ impl CommandHandler {
                                     &journal.id,
                                 )
                                 .await?;
+                                artifact_contracts::rebuild_run_state_projection_tx(
+                                    &mut tx,
+                                    authoritative_run_id,
+                                )
+                                .await?;
+                                export_loopback_state = true;
                             }
                         } else {
                             stages::update_status_tx(&mut tx, stage.id, StageStatus::Blocked)
@@ -6264,6 +6331,13 @@ impl CommandHandler {
                     )
                     .await?;
                 }
+                projections::refresh_approval_resolution_tx(
+                    &mut tx,
+                    authoritative_run_id,
+                    &authoritative_stage_id,
+                    now,
+                )
+                .await?;
                 let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
                     &mut tx,
                     &self.capacity_config,
@@ -6377,7 +6451,18 @@ impl CommandHandler {
                     approval_id: approval.id,
                     decision,
                 });
-                projections::rebuild_all_for_run(&self.pool, authoritative_run_id).await?;
+                if export_loopback_state {
+                    // The loopback and its AdvanceRun wake are durable. A failed
+                    // diagnostic file mirror cannot undo the committed decision.
+                    if let Err(error) = artifact_contracts::export_projection_files(
+                        &self.pool,
+                        authoritative_run_id,
+                    )
+                    .await
+                    {
+                        tracing::warn!(run_id = %authoritative_run_id, %error, "Failed to export manual release loopback state");
+                    }
+                }
 
                 let result = match c.decision {
                     ApprovalResolutionDecision::Approved => CommandResult::StageApproved {
@@ -8552,7 +8637,7 @@ impl CommandHandler {
         let (mut tx, lease) = lifecycle.begin(self, journal, now, tx_started).await?;
 
         let effect_id = domain::side_effect::SideEffectId::from_str(&c.effect_id);
-        let effect = match side_effects_repo::find_by_id(&self.pool, &effect_id).await? {
+        let effect = match side_effects_repo::find_by_id_conn(&mut tx, &effect_id).await? {
             Some(e) => e,
             None => {
                 let error = anyhow!(
@@ -8566,6 +8651,15 @@ impl CommandHandler {
             }
         };
 
+        if effect.effect_kind == domain::side_effect::EffectKind::GitPush
+            && runs::find_by_id_tx(&mut tx, effect.run_id)
+                .await?
+                .is_some_and(|run| run.uses_versioned_outputs())
+        {
+            let error = crate::release::git_recovery::GitReconciliationRequired;
+            lease.record_failure(tx, "side_effect_not_reconcilable", &error.to_string()).await?;
+            return Err(error.into());
+        }
         if !effect.status.is_unresolved() {
             let error = anyhow!(
                 "EFFECT_NOT_RECONCILABLE: side effect {} is already in terminal status '{}'",

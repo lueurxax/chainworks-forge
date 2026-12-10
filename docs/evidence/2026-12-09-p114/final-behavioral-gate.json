@@ -1,0 +1,33 @@
+{
+  "gate": "proposal-114",
+  "exit_code": 0,
+  "verification_date": "2026-12-10",
+  "scope": "Final P114 verification source copy with unchanged older adjacent dependencies; all listed feature/test files and complete P114 repair-dispatch block match the working tree exactly.",
+  "counts": {
+    "passed": 99,
+    "failed": 0,
+    "ignored": 2
+  },
+  "ignored_scope": "Both subprocess helpers are invoked by passing parent tests.",
+  "source_root": "/private/tmp/chainworks-p114-final-20261210",
+  "source_fingerprint": "297193d78dd89819f8a97522ea32f552f2107ce38abafcfb0628c66ea08d261d",
+  "feature_file_sha256": {
+    "control-plane/crates/db/migrations/112_p114_proposal_drafts.sql": "869e943c1434bdfcf7c777d6e73c09f2bbe4ef04663e53a4d9c20a88dbd72003",
+    "control-plane/crates/db/src/repos/workflow_outputs/drafts.rs": "7ed7ddd5ce9fc65b8399fb67be4e8fa4cc1242e1054b8f2b434877572aa7e679",
+    "control-plane/crates/db/src/repos/workflow_outputs/drafts/dispatch.rs": "78fe6cadb9e54371c3d2da63b4a172e753bd380f462f67c05c67e3a1c92ec0a6",
+    "control-plane/crates/db/src/repos/workflow_outputs/patch.rs": "948cd83db5ec2a1f8454a747913e163068a855fb6160780368cafde7d379ff22",
+    "control-plane/crates/db/tests/p114_workflow_drafts.rs": "a3bbece308c31989ee27ec1e2dd1166ccd498f15d4224fefe56a43c50f93d58e",
+    "control-plane/crates/engine/src/proposal_draft_repair.rs": "b1b85b661543185030355f60cccee6b7b428650801c4aab31479a3226d19648c",
+    "control-plane/crates/engine/src/proposal_refinement.rs": "4e03eec02033eae01d39d1492c93ba71339035fcb8580a6661114d51496bd4ba",
+    "control-plane/crates/engine/src/proposal_semantic_checks.rs": "708593b335ca0483c5fc744a87595f07d1ea80cd4c44ecdbe853576c5cbfe838",
+    "control-plane/crates/engine/src/workflow_bundle.rs": "4220947db4a268fb706c47852ff167d6c6033edcfb3422770a996983a83b3bd2",
+    "control-plane/crates/engine/tests/p114_executor.rs": "b7e61105215048f7f2c8c3226debd79e6168ca137efcc6613e59a6bd2a9322d0",
+    "control-plane/crates/engine/tests/p114_file_bundle.rs": "5963ccec41b606121b6e0feb47567147356a4bd6731aca8cffffa9500b73e12f",
+    "control-plane/crates/engine/tests/p114_file_control_crash.rs": "f9e8658db30d1f7aacc1837a0d9863fca9c791a9824ecfd97ff3f0187fb6fc5b",
+    "control-plane/crates/engine/tests/p114_acceptance_replay.rs": "69efc146d45f396a63bc9caa9d9fc4a82665a00a0669972dd020d7c83df46b70",
+    "control-plane/crates/workflow/tests/p114_refinement_binding.rs": "d5074b9ca9102ba0d59c2c9800aa596dbd63a371cef44e8173ef97b0c8aac183"
+  },
+  "repair_dispatch_block_sha256": "266a5f3f99ce99d0607158626ef9adc1aca389cb6831bc03b6b0f3c51c6285ff",
+  "log_sha256": "dd9e837f960f10cdab1c94a02f6614726924cfb8a929bff28271a29a6756de60",
+  "model_study_scope": "v5 used the separately retained older receipt/binary. New malformed-envelope diagnostics and transport-failure hold were verified after that study; its negative results were not retuned or rewritten."
+}

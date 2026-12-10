@@ -1,0 +1,10 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 57.05s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/engine-5ca6ee8c8323a166)
+
+running 1 test
+test review_context_settlement::tests::review_context_release_checks_copied_source_after_revocation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 660 filtered out; finished in 0.62s
+

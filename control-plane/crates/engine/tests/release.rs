@@ -1,6 +1,8 @@
 #[path = "fixtures/executor_queue.rs"]
 mod executor_queue;
 use executor_queue::process_due_item;
+#[path = "support/versioned_release_pairs.rs"]
+mod versioned_release_pairs;
 
 use std::path::Path;
 use std::process::Command;
@@ -32,6 +34,40 @@ async fn test_pool() -> sqlx::SqlitePool {
         .await
         .expect("register shared writer");
     pool
+}
+
+// The indexed scheduler admits pending work through the previous whole UTC second.
+// Exercise the real claim path without assuming a freshly enqueued item is due.
+async fn process_due_item(executor: &BackgroundExecutor) -> anyhow::Result<bool> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if Box::pin(executor.process_next_item()).await? {
+            return Ok(true);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+}
+
+async fn process_until_publish_failure(executor: &BackgroundExecutor) -> anyhow::Error {
+    // Projection and advance work may settle on either side of the publish claim.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match process_due_item(executor).await {
+                Err(error) => return error,
+                Ok(processed) => {
+                    assert!(
+                        processed,
+                        "queue emptied before the expected publish failure"
+                    );
+                }
+            }
+        }
+    })
+    .await
+    .expect("publish failure was never observed")
 }
 
 fn enable_release_side_effects() {
@@ -500,6 +536,134 @@ async fn background_executor_routes_release_agents_natively() {
 }
 
 #[tokio::test]
+async fn versioned_release_settles_receipts_and_native_bundle_with_one_local_receiver_update() {
+    Box::pin(versioned_release_receipts(false)).await;
+}
+
+#[tokio::test]
+async fn review_context_native_versioned_receipt_settles_with_immutable_system_snapshot() {
+    Box::pin(versioned_release_receipts(true)).await;
+}
+
+async fn versioned_release_receipts(review_context_v1: bool) {
+    use db::repos::workflow_outputs;
+    use std::os::unix::fs::PermissionsExt;
+
+    enable_release_side_effects();
+    let pool = test_pool().await;
+    let temp = tempfile::tempdir().unwrap();
+    let (repo, remote) = init_release_repo(temp.path());
+    let hook = Path::new(&remote).join("hooks/post-receive");
+    std::fs::write(&hook, "#!/bin/sh\ncat >> p117-received-updates\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let idea = make_idea(IdeaId::new());
+    let run_id = RunId::new();
+    let stage = StageExecutionId::new();
+    let artifact_root = temp.path().join("artifacts");
+    std::fs::create_dir(&artifact_root).unwrap();
+    let mut run = make_run(run_id, idea.id, &repo, artifact_root.to_str().unwrap());
+    configure_release_plan_paths(&mut run);
+    let delivery_generation = versioned_release_pairs::publish(
+        &pool, run, &make_stage(stage, run_id, "state_11_manual_release"), &idea, review_context_v1,
+    ).await;
+    let hash = git_output(
+        Path::new(&remote),
+        &["rev-parse", "refs/heads/release/test"],
+    )
+    .trim()
+    .to_owned();
+    let updates =
+        std::fs::read_to_string(Path::new(&remote).join("p117-received-updates")).unwrap();
+    assert_eq!(updates.lines().count(), 1);
+    assert!(updates.contains(&hash));
+    for (name, generation) in [
+        ("release_manifest", 1),
+        ("git_push_receipt", 1),
+        ("release_bundle_manifest", 2),
+        ("connect_upload_receipt", 2),
+        ("delivery_receipt", delivery_generation),
+    ] {
+        let record = workflow_outputs::read_at(&pool, run_id, name, delivery_generation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.generation, generation);
+        assert_eq!(
+            record.sha256,
+            db::evidence_spool::sha256_hex(record.content.as_bytes())
+        );
+        if name == "delivery_receipt" {
+            let body: serde_json::Value = serde_json::from_str(&record.content).unwrap();
+            assert_eq!(body["release_result"]["commit_sha"], hash);
+            if review_context_v1 {
+                assert!(record.agent_execution_id.is_none());
+                assert_eq!(
+                    body["review_context"],
+                    db::repos::review_context::readback_json(&pool, run_id)
+                        .await
+                        .unwrap()
+                );
+                let source = domain::review_context::SourceReference {
+                    run_id,
+                    name: name.into(),
+                    producing_generation: generation,
+                    source_sha256: record.sha256,
+                };
+                db::repos::review_source_access::authorize(
+                    &pool,
+                    &db::repos::review_source_access::Recipient::Principal {
+                        run_id,
+                        principal_id: "native-receipt-reader".into(),
+                    },
+                    &[source],
+                )
+                .await
+                .unwrap();
+            }
+        }
+    }
+    let states: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT status, evidence_root FROM side_effects WHERE run_id = ? ORDER BY created_at",
+    )
+    .bind(run_id.to_string())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(states, vec![("settled".into(), None); 4]);
+    let indexed_receipts: Vec<String> = sqlx::query_scalar(
+        "SELECT a.name FROM side_effect_settlements s JOIN artifacts a ON a.id=s.receipt_artifact_id
+         JOIN side_effects e ON e.id=s.side_effect_id AND e.run_id=a.run_id
+         WHERE a.run_id=? ORDER BY a.name",
+    )
+    .bind(run_id.to_string())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        indexed_receipts,
+        ["connect_upload_receipt", "git_push_receipt"]
+    );
+    let watchdog =
+        engine::side_effects::DurableEffectCoordinator::new(pool.clone(), "test-watchdog".into());
+    assert_eq!(watchdog.watchdog_pass().await.unwrap(), 0);
+    sqlx::query("UPDATE side_effects SET observed_evidence_summary_json=
+        json_set(observed_evidence_summary_json,'$.sha256','tampered')
+        WHERE run_id=? AND json_extract(observed_evidence_summary_json,'$.output_name')='git_push_receipt'")
+        .bind(run_id.to_string()).execute(&pool).await.unwrap();
+    assert_eq!(watchdog.watchdog_pass().await.unwrap(), 1);
+    let unresolved: String = sqlx::query_scalar("SELECT status FROM side_effects
+        WHERE run_id=? AND json_extract(observed_evidence_summary_json,'$.output_name')='git_push_receipt'")
+        .bind(run_id.to_string()).fetch_one(&pool).await.unwrap();
+    assert_eq!(unresolved, "needs_reconciliation");
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&remote).join("p117-received-updates")).unwrap(),
+        updates
+    );
+    assert!(!Path::new(&repo).join(".chainworks/release").exists());
+    assert!(!artifact_root.join("evidence").exists());
+}
+
+#[tokio::test]
 async fn background_executor_release_uses_provisioned_run_branch_over_stale_delivery_config() {
     enable_release_side_effects();
     let pool = test_pool().await;
@@ -717,13 +881,7 @@ async fn background_executor_persists_delivery_receipt_on_publish_failure() {
     )
     .await;
 
-    assert!(process_due_item(&executor).await.unwrap());
-    assert!(process_due_item(&executor).await.unwrap());
-    assert!(process_due_item(&executor).await.unwrap());
-
-    let err = process_due_item(&executor)
-        .await
-        .expect_err("publish step should fail with invalid release mode");
+    let err = process_until_publish_failure(&executor).await;
     assert!(err.to_string().contains("unsupported release mode"));
 
     let persisted = artifacts::list_by_run(&pool, run_id).await.unwrap();
@@ -1106,6 +1264,7 @@ async fn background_executor_preserves_existing_delivery_receipt_without_overwri
         }),
         rollout_contract_readback: None,
         p080_reconciliation: None,
+        review_context: None,
         implementation_review_status: Some("sentinel".into()),
         timestamp: Utc::now(),
     };
@@ -1126,12 +1285,7 @@ async fn background_executor_preserves_existing_delivery_receipt_without_overwri
     .await
     .unwrap();
 
-    assert!(process_due_item(&executor).await.unwrap());
-    assert!(process_due_item(&executor).await.unwrap());
-
-    let err = process_due_item(&executor)
-        .await
-        .expect_err("publish step should fail with invalid release mode");
+    let err = process_until_publish_failure(&executor).await;
     assert!(err.to_string().contains("unsupported release mode"));
 
     let persisted = artifacts::list_by_run(&pool, run_id).await.unwrap();

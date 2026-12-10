@@ -1,0 +1,25 @@
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 48.41s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/engine-149d4ff9c6483448)
+
+running 1 test
+test review_context_activation::tests::review_context_activation_fingerprint_covers_sources_and_excludes_generated_caches ... FAILED
+
+failures:
+
+---- review_context_activation::tests::review_context_activation_fingerprint_covers_sources_and_excludes_generated_caches stdout ----
+
+thread 'review_context_activation::tests::review_context_activation_fingerprint_covers_sources_and_excludes_generated_caches' (136286579) panicked at crates/engine/src/review_context_activation/tests.rs:297:13:
+assertion `left == right` failed: runtime file provider.rs
+  left: "6e20e3a94bddd72dd3c62c54b7433b31a3901add1b50a89789455ddc47e7d55e"
+ right: "6b9dbeb59a1a628174797bd1b376da1a0a6227d51d8c9c03b4a496e7e43d2327"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    review_context_activation::tests::review_context_activation_fingerprint_covers_sources_and_excludes_generated_caches
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 725 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p engine --lib`

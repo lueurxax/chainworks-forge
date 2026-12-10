@@ -21,6 +21,9 @@ pub struct DeliveryReceipt {
     /// Placement: top-level in the receipt JSON (not nested inside rollout_contract_readback).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p080_reconciliation: Option<serde_json::Value>,
+    /// Frozen P113 snapshot shared with the authorized API/report readback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_context: Option<serde_json::Value>,
     pub implementation_review_status: Option<String>,
     pub timestamp: DateTime<Utc>,
 }
@@ -109,6 +112,7 @@ impl DeliveryReceiptBuilder {
             release_result: release_summary,
             rollout_contract_readback,
             p080_reconciliation,
+            review_context: None,
             implementation_review_status: review_status.map(String::from),
             timestamp: Utc::now(),
         })

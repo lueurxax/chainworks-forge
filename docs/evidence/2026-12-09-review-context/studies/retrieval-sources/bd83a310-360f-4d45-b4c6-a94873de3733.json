@@ -1,0 +1,249 @@
+{
+  "schema_version": "score_lift_backlog_v1",
+  "review_pass_id": "p095-v16-aggregate-9cd24fd6-e382-46de-ae2e-739ffe1d3454",
+  "source_proposal_artifact": "/Users/user/Documents/Chainworks Forge/.chainworks/input-snapshots/bd83a310-360f-4d45-b4c6-a94873de3733/04ecdd50e44cbcae1d0f1ce1dab6cc31280cce615551cda0dd61c25ba4523d44.data",
+  "proposal_revision_id": "p095-refined-v16",
+  "source_proposal_binding": {
+    "path": "/Users/user/Documents/Chainworks Forge/.chainworks/input-snapshots/bd83a310-360f-4d45-b4c6-a94873de3733/04ecdd50e44cbcae1d0f1ce1dab6cc31280cce615551cda0dd61c25ba4523d44.data",
+    "sha256": "sha256:04ecdd50e44cbcae1d0f1ce1dab6cc31280cce615551cda0dd61c25ba4523d44",
+    "size_bytes": 861957
+  },
+  "items": [
+    {
+      "id": "P095-ADVISORY-V15-DECOMPOSITION",
+      "type": "advisory",
+      "blocking": false,
+      "status": "deferred_nonblocking",
+      "summary": "Keep the existing decomposition handoff before broader expansion and extract duplicated authorities into bounded owning documents.",
+      "required_change": null,
+      "implementation_note": "The authoritative JSON snapshot has 1501 physical lines, so the 2000-line hard stop is not triggered. Its large byte size remains a maintenance concern, not a new refinement gate.",
+      "owner_ids": [
+        "proposal_writer"
+      ],
+      "evidence_refs": [
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/apple-architect.json#/suggestions/0",
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/api-contract.json#/suggestions/0",
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/observability-rollout.json#/issues/0"
+      ]
+    },
+    {
+      "id": "P095-ADVISORY-V15-COMPOSED-FIXTURES",
+      "type": "advisory",
+      "blocking": false,
+      "status": "addressed_at_contract_level_carry_into_implementation",
+      "summary": "Carry the already-declared composed recovery, backward-clock and cancellation cases into the planned implementation gates.",
+      "required_change": null,
+      "implementation_note": "Preserve both proof orders, committed restart boundaries, P088-only ownership, slot reuse, cancellation mutation telemetry and receipt/readback parity. Keep reduced contract fixtures distinct from production provider, migration, DTO and UI qualification.",
+      "owner_ids": [
+        "code_writer",
+        "proposal_reviewer_reliability",
+        "proposal_reviewer_api_contract",
+        "proposal_reviewer_observability_rollout"
+      ],
+      "evidence_refs": [
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/api-contract.json#/suggestions/1",
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/reliability.json#/suggestions/0",
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/observability-rollout.json#/suggestions/0"
+      ]
+    },
+    {
+      "id": "P095-ADVISORY-V15-MACOS-MOTION",
+      "type": "advisory",
+      "blocking": false,
+      "status": "addressed_at_contract_level_carry_into_implementation",
+      "summary": "Use standard macOS disclosure behavior for the bounded evidence section.",
+      "required_change": null,
+      "implementation_note": "The current macOS review accepts this advisory and recommends standard SwiftUI primitives or native motion timing during implementation. Preserve the declared keyboard, wrapping and VoiceOver proof obligations.",
+      "owner_ids": [
+        "code_writer",
+        "proposal_reviewer_macos"
+      ],
+      "evidence_refs": [
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/macos.json#/summary",
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/macos.json#/suggestions/0"
+      ]
+    },
+    {
+      "id": "P095-APPLE-V16-IMPLEMENTATION-NOTE",
+      "type": "advisory",
+      "blocking": false,
+      "status": "implementation_follow_up",
+      "summary": "Connect the T-2 stop-only operation to the existing asynchronous app termination and child-process ownership paths.",
+      "required_change": null,
+      "implementation_note": "Keep blocking process waits off MainActor and prove the already-declared stop and replacement identity postconditions.",
+      "owner_ids": [
+        "code_writer",
+        "proposal_reviewer_apple_architect"
+      ],
+      "evidence_refs": [
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/apple-architect.json#/suggestions/1"
+      ]
+    }
+  ],
+  "blocking_item_count": 0,
+  "advisory_item_count": 4,
+  "deduplication": {
+    "selected_only": true,
+    "unique_selected_artifact_count": 5,
+    "method": "Canonical paths are deduplicated before score and issue aggregation; shared finding aliases are resolved once."
+  },
+  "score_accounting": {
+    "method": "Unweighted arithmetic mean over the five unique selected reviewer artifacts; repeated canonical paths are counted once.",
+    "scale": {
+      "minimum": 0,
+      "maximum": 10
+    },
+    "selected_reviewer_count": 5,
+    "scored_reviewer_count": 5,
+    "sum": 45.9,
+    "arithmetic": "(9.0 + 9.1 + 9.1 + 9.2 + 9.5) / 5 = 9.18",
+    "rows": [
+      {
+        "reviewer_id": "proposal_reviewer_apple_architect",
+        "artifact_path": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/apple-architect.json",
+        "artifact_sha256": "sha256:b409aac9a1287b5580dbd65c8d1faec6324aa078296f0b3869f40c468c59817c",
+        "artifact_size_bytes": 14218,
+        "raw_score": 9.0,
+        "score_on_0_to_10_scale": 9.0,
+        "conversion": "Numeric score retained on the explicitly declared 0–10 scale.",
+        "decision": "approve"
+      },
+      {
+        "reviewer_id": "proposal_reviewer_api_contract",
+        "artifact_path": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/api-contract.json",
+        "artifact_sha256": "sha256:80b1bb9cc8ab1eb11d51c446c134db0258c3a70cffc5a115463b7eb16223a466",
+        "artifact_size_bytes": 13138,
+        "raw_score": 9.1,
+        "score_on_0_to_10_scale": 9.1,
+        "conversion": "Numeric score retained on the explicitly declared 0–10 scale.",
+        "decision": "approve"
+      },
+      {
+        "reviewer_id": "proposal_reviewer_observability_rollout",
+        "artifact_path": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/observability-rollout.json",
+        "artifact_sha256": "sha256:4eef7d86fff126c694e3853bacec7e1dc1e03fbd10cc2df1a49da6c58ce0a934",
+        "artifact_size_bytes": 9654,
+        "raw_score": 9.1,
+        "score_on_0_to_10_scale": 9.1,
+        "conversion": "Numeric score retained on the explicitly declared 0–10 scale.",
+        "decision": "approve"
+      },
+      {
+        "reviewer_id": "proposal_reviewer_reliability",
+        "artifact_path": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/reliability.json",
+        "artifact_sha256": "sha256:ffcb0cbd5ab9bb20e023699229761587586c8ab31328aee76d7ece60e167ad61",
+        "artifact_size_bytes": 8710,
+        "raw_score": 9.2,
+        "score_on_0_to_10_scale": 9.2,
+        "conversion": "Numeric score retained on the explicitly declared 0–10 scale.",
+        "decision": "approve"
+      },
+      {
+        "reviewer_id": "proposal_reviewer_macos",
+        "artifact_path": "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/macos.json",
+        "artifact_sha256": "sha256:8c40f2d3173f264ef3cdbfe3565067bb0e764ea47ef3357e08b69099ce21a260",
+        "artifact_size_bytes": 1557,
+        "raw_score": "9.5/10.0",
+        "score_on_0_to_10_scale": 9.5,
+        "conversion": "Explicit ratio 9.5/10.0 parsed as 9.5 on the common 0–10 scale; no inferred scale or score uplift.",
+        "decision": "approve"
+      }
+    ],
+    "thresholds": {
+      "average_score": 8.5,
+      "min_individual_score": 8.0,
+      "source": "Authoritative run-frozen workflow readback; mutable repository workflow is not the routing authority."
+    },
+    "numeric_gate_pass": true
+  },
+  "prior_finding_dispositions": [
+    {
+      "id": "P095-REL-V10-006",
+      "aliases": [
+        "P095-API-V15-001"
+      ],
+      "status": "closed_at_proposal_contract_level",
+      "summary": "The API and reliability owners independently accept composable immutable member proofs across restart and qualified reboot.",
+      "evidence_refs": [
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/api-contract.json#/prior_finding_dispositions/0",
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/reliability.json#/prior_finding_dispositions/0"
+      ],
+      "limit": "Platform proof authenticity and production process qualification remain implementation obligations."
+    },
+    {
+      "id": "P095-API-V15-002",
+      "aliases": [
+        "OBS-095-V15-001"
+      ],
+      "status": "closed_at_proposal_contract_level",
+      "summary": "Both API and observability owners accept truthful cancellation-phase mutation persistence, retained holds and failed boundary projection independent of cancellation precedence.",
+      "evidence_refs": [
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/api-contract.json#/prior_finding_dispositions/1",
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/observability-rollout.json#/backlog_assessment/0"
+      ],
+      "limit": "Production telemetry, serializers and rendered Swift proof remain implementation obligations."
+    },
+    {
+      "id": "P095-API-V15-003",
+      "aliases": [],
+      "status": "closed_at_proposal_contract_level",
+      "summary": "The API owner accepts terminal selection nullability, matching occurrence constraints and immutable terminal replay.",
+      "evidence_refs": [
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/api-contract.json#/prior_finding_dispositions/2"
+      ],
+      "limit": "Literal contract checks do not establish a complete production migration result."
+    },
+    {
+      "id": "P095-REL-V15-001",
+      "aliases": [],
+      "status": "closed_at_proposal_contract_level",
+      "summary": "The reliability owner accepts durable causal event ordering instead of UTC prerequisites, preserving deadlines and immutable proof observations.",
+      "evidence_refs": [
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/reliability.json#/prior_finding_dispositions/1",
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/api-contract.json#/prior_finding_dispositions/3"
+      ],
+      "limit": "Real clock and process qualification remain separate."
+    },
+    {
+      "id": "P095-CORPUS-V14-APPLE-001",
+      "aliases": [],
+      "status": "superseded_by_current_selected_review",
+      "summary": "The selected fresh Apple review names the exact v16 snapshot and current review-stage execution, declares its score scale, and independently closes all four historical Apple findings.",
+      "evidence_refs": [
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/apple-architect.json#/review_binding",
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/apple-architect.json#/prior_finding_dispositions"
+      ],
+      "limit": "This aggregate does not claim to perform engine output settlement."
+    },
+    {
+      "id": "P095-CORPUS-V14-MACOS-001",
+      "aliases": [],
+      "status": "superseded_by_current_selected_review",
+      "summary": "The selected macOS review names v16 and its exact snapshot digest in its summary and explicitly scores 9.5/10.0. Engine metadata maps this selected artifact to a completed reviewer execution in the current stage. Structured review_binding and score_scale objects are not required by proposal_review_v1.",
+      "evidence_refs": [
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/macos.json#/summary",
+        "/Users/user/Documents/Chainworks Forge/.chainworks/runs/bd83a310-360f-4d45-b4c6-a94873de3733/reviews/proposal/macos.json#/score"
+      ],
+      "engine_mapping": {
+        "artifact_id": "64085599-2da2-4af9-bd0a-fa3898bee35f",
+        "agent_execution_id": "cab5a528-86f3-4cb9-abbf-b1f81d17f181",
+        "session_generation_id": "30384c52-83c4-4064-92a1-03d63aea6df3",
+        "stage_execution_id": "9cd24fd6-e382-46de-ae2e-739ffe1d3454",
+        "stored_checksum": null,
+        "local_sha256": "sha256:8c40f2d3173f264ef3cdbfe3565067bb0e764ea47ef3357e08b69099ce21a260"
+      },
+      "limit": "Engine metadata establishes current execution association. Its null stored checksum is not an engine attestation of the locally observed digest."
+    }
+  ],
+  "contradictions": [],
+  "closure_policy": "No refinement-blocking work remains. Advisory items do not require another proposal revision. Closed findings record owner proposal-contract acceptance; implementation qualification and human checkpoints remain separate.",
+  "execution_provenance": {
+    "run_id": "bd83a310-360f-4d45-b4c6-a94873de3733",
+    "stage_id": "state_4_proposal_reviewed",
+    "stage_execution_id": "9cd24fd6-e382-46de-ae2e-739ffe1d3454",
+    "agent_execution_id": "42251cd4-c618-4f5c-99c1-cdd2409ca986",
+    "work_item_id": "p058-invoke:9cd24fd6-e382-46de-ae2e-739ffe1d3454:0",
+    "session_generation_id": "c64cd76f-29d4-42ce-a940-34b02de19305",
+    "session_reuse_disposition": "fresh_session_required"
+  }
+}

@@ -54,6 +54,15 @@ impl ToolchainCachePolicySnapshot {
 /// A fully compiled run plan ready for execution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunPlan {
+    /// P113 contract frozen at compile time. Missing preserves legacy review semantics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_context_contract_version: Option<String>,
+    /// Missing on v1 runs frozen before normalized backlog obligations were introduced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_obligation_schema_version: Option<u32>,
+    /// Transport selected by this run's frozen workflow, including after restart.
+    #[serde(default)]
+    pub versioned_outputs: bool,
     pub initial_state: String,
     pub states: HashMap<String, CompiledState>,
     pub variables: HashMap<String, serde_json::Value>,
@@ -197,7 +206,7 @@ pub struct CompiledSystemTask {
 pub struct ResolvedAgent {
     pub agent_id: String,
     pub backend_profile_id: Option<String>,
-    /// Bare ACP provider name: "claude", "codex", "auggie", "junie".
+    /// Canonical provider name, including bounded `ollama_text` model transport.
     pub provider: String,
     pub model: Option<String>,
     /// Effort level from backend_profile (e.g. "high", "medium", "low").
@@ -261,9 +270,19 @@ pub struct ResolvedSkill {
     pub role: Option<String>,
 }
 
+/// A required input for one selected declarative transition only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConditionalInput {
+    pub name: String,
+    pub from_state: String,
+    pub when: String,
+}
+
 /// A compiled agent task invocation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompiledTask {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditional_inputs: Vec<ConditionalInput>,
     pub agent: ResolvedAgent,
     pub task_name: String,
     pub inputs: Vec<String>,

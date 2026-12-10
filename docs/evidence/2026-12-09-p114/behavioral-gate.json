@@ -1,0 +1,15 @@
+{
+  "gate": "proposal-114",
+  "exit_code": 0,
+  "source_fingerprint": "277d0407706caa1698086aa46de6830423658d35e80d1ea9d0bc9b65021cf7ad",
+  "protocol_sha256": "3578cf264ddd4fe0b98b1cf226d41e8237ffbb0356b120c11b7c9b224b94520b",
+  "log_sha256": "dd62be0fd7b9977baf5a9d8b70be4ca3ea8909dd8542f17d9fb3d911b0efb4f7",
+  "native_gate_seconds": 263.6635833750479,
+  "replay_binary": {
+    "path": "bin/p114_acceptance_replay",
+    "sha256": "966137174a4d6a6b377c9f7c7f681e18941e956e6efc2eec4ca15c44c7b6053d",
+    "source_fingerprint": "277d0407706caa1698086aa46de6830423658d35e80d1ea9d0bc9b65021cf7ad",
+    "build_and_preparation_seconds": 77.81121629080735,
+    "build_log_sha256": "de3b3f8c762806400c341b403eb799f10a634a1c625396aa303dbc965e2365a2"
+  }
+}

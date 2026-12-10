@@ -1,0 +1,2597 @@
+{
+  "files": [
+    "control-plane/crates/acp/src/input_context.rs",
+    "control-plane/crates/acp/src/manager.rs",
+    "control-plane/crates/acp/src/prompt_observation.rs",
+    "control-plane/crates/acp/src/session.rs",
+    "control-plane/crates/acp/src/transport.rs",
+    "control-plane/crates/acp/src/transport/usage.rs",
+    "control-plane/crates/auth/src/review_context.rs",
+    "control-plane/crates/daemon/src/history_serve.rs",
+    "control-plane/crates/daemon/src/main.rs",
+    "control-plane/crates/daemon/src/review_storage.rs",
+    "control-plane/crates/daemon/tests/review_context_quarantine.rs",
+    "control-plane/crates/db/migrations/110_review_context.sql",
+    "control-plane/crates/db/migrations/111_review_source_access.sql",
+    "control-plane/crates/db/migrations/113_review_context_admission.sql",
+    "control-plane/crates/db/migrations/115_review_context_gate_attestations.sql",
+    "control-plane/crates/db/migrations/121_review_context_snapshot_pages.sql",
+    "control-plane/crates/db/migrations/122_review_snapshot_integrity_and_audit.sql",
+    "control-plane/crates/db/migrations/130_unresolved_side_effect_pages.sql",
+    "control-plane/crates/db/migrations/131_native_release_effect_basis.sql",
+    "control-plane/crates/db/src/pool.rs",
+    "control-plane/crates/db/src/repos/ideas.rs",
+    "control-plane/crates/db/src/repos/mod.rs",
+    "control-plane/crates/db/src/repos/native_release_evidence.rs",
+    "control-plane/crates/db/src/repos/native_release_sources.rs",
+    "control-plane/crates/db/src/repos/native_release_sources/tests.rs",
+    "control-plane/crates/db/src/repos/review_context.rs",
+    "control-plane/crates/db/src/repos/review_context/capture.rs",
+    "control-plane/crates/db/src/repos/review_context/decisions.rs",
+    "control-plane/crates/db/src/repos/review_context/delivery.rs",
+    "control-plane/crates/db/src/repos/review_context/measurements.rs",
+    "control-plane/crates/db/src/repos/review_context/readback.rs",
+    "control-plane/crates/db/src/repos/review_context/snapshot.rs",
+    "control-plane/crates/db/src/repos/review_context/snapshot/legacy.rs",
+    "control-plane/crates/db/src/repos/review_context/validation.rs",
+    "control-plane/crates/db/src/repos/review_context_admission.rs",
+    "control-plane/crates/db/src/repos/review_context_admission/build.rs",
+    "control-plane/crates/db/src/repos/review_context_admission/gate.rs",
+    "control-plane/crates/db/src/repos/review_context_admission/parity.rs",
+    "control-plane/crates/db/src/repos/review_context_admission/proof.rs",
+    "control-plane/crates/db/src/repos/review_source_access.rs",
+    "control-plane/crates/db/src/repos/review_source_access/ideas.rs",
+    "control-plane/crates/db/src/repos/review_source_access/ideas/diagnostics.rs",
+    "control-plane/crates/db/src/repos/review_source_access/mission.rs",
+    "control-plane/crates/db/src/repos/review_source_access/producing_execution_admissions.sql",
+    "control-plane/crates/db/src/repos/review_source_access/producing_execution_frontier.sql",
+    "control-plane/crates/db/src/repos/review_source_access/quarantine.rs",
+    "control-plane/crates/db/src/repos/review_source_access/system_delivery.rs",
+    "control-plane/crates/db/src/repos/review_source_access/workspace.rs",
+    "control-plane/crates/db/src/repos/side_effects.rs",
+    "control-plane/crates/db/src/review_context_fingerprint.rs",
+    "control-plane/crates/db/tests/review_context.rs",
+    "control-plane/crates/db/tests/review_context_deployment.rs",
+    "control-plane/crates/db/tests/review_source_access.rs",
+    "control-plane/crates/db/tests/review_source_access/idea_paging.rs",
+    "control-plane/crates/db/tests/support/review_context_gate.rs",
+    "control-plane/crates/db/tests/workflow_outputs.rs",
+    "control-plane/crates/db/write-operation-registry.toml",
+    "control-plane/crates/domain/src/review_context.rs",
+    "control-plane/crates/domain/src/review_evidence.rs",
+    "control-plane/crates/domain/src/snapshot_integrity.rs",
+    "control-plane/crates/domain/tests/review_context.rs",
+    "control-plane/crates/engine/src/command_handler.rs",
+    "control-plane/crates/engine/src/executor.rs",
+    "control-plane/crates/engine/src/executor/record_release.rs",
+    "control-plane/crates/engine/src/executor/review_context_measurements.rs",
+    "control-plane/crates/engine/src/executor/review_context_receipt.rs",
+    "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs",
+    "control-plane/crates/engine/src/executor/review_context_usage_crash_tests.rs",
+    "control-plane/crates/engine/src/orchestrator/tests/review_context.rs",
+    "control-plane/crates/engine/src/orchestrator/tests/review_context_archives.rs",
+    "control-plane/crates/engine/src/release/connect.rs",
+    "control-plane/crates/engine/src/release/git_recovery.rs",
+    "control-plane/crates/engine/src/release/mod.rs",
+    "control-plane/crates/engine/src/release/receipt.rs",
+    "control-plane/crates/engine/src/release/record_evidence.rs",
+    "control-plane/crates/engine/src/review_context_activation.rs",
+    "control-plane/crates/engine/src/review_context_activation/tests.rs",
+    "control-plane/crates/engine/src/review_context_handoff.rs",
+    "control-plane/crates/engine/src/review_context_handoff/inventory.rs",
+    "control-plane/crates/engine/src/review_context_settlement.rs",
+    "control-plane/crates/engine/src/review_context_settlement/workspace_tests.rs",
+    "control-plane/crates/engine/src/review_context_shadow.rs",
+    "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json",
+    "control-plane/crates/engine/tests/fixtures/review-context-archives.json",
+    "control-plane/crates/engine/tests/review_context.rs",
+    "control-plane/crates/engine/tests/review_context/p070.rs",
+    "control-plane/crates/engine/tests/review_context/shared_token.rs",
+    "control-plane/crates/engine/tests/review_context/staged_aggregate.rs",
+    "control-plane/crates/engine/tests/support/versioned_release_pairs.rs",
+    "control-plane/crates/graphql-server/src/review_context.rs",
+    "control-plane/crates/graphql-server/src/review_context/diagnostics.rs",
+    "control-plane/crates/graphql-server/src/review_context/side_effects.rs",
+    "control-plane/crates/graphql-server/src/schema.rs",
+    "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs",
+    "control-plane/crates/mcp-server/src/server.rs",
+    "control-plane/crates/mcp-server/src/tools/agents.rs",
+    "control-plane/crates/mcp-server/src/tools/effects.rs",
+    "control-plane/crates/mcp-server/src/tools/effects/receipt_access.rs",
+    "control-plane/crates/mcp-server/src/tools/ideas.rs",
+    "control-plane/crates/mcp-server/src/tools/reports.rs",
+    "control-plane/crates/mcp-server/src/tools/review_context.rs",
+    "control-plane/crates/mcp-server/src/tools/review_context/file_fragment.rs",
+    "control-plane/crates/mcp-server/src/tools/runs.rs",
+    "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs",
+    "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/attach_receipt.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/idea_seed.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/legacy_artifact_seed.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/mission_seed.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/side_effects.rs",
+    "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs",
+    "control-plane/crates/workflow/src/compiler.rs",
+    "control-plane/crates/workflow/src/definition.rs",
+    "control-plane/crates/workflow/src/plan.rs",
+    "control-plane/crates/workflow/src/snapshot_integrity.rs",
+    "control-plane/crates/workflow/tests/review_context.rs",
+    "control-plane/crates/workflow/tests/snapshot_integrity.rs",
+    "docs/evidence/rollout-contract/p113/README.md",
+    "docs/evidence/rollout-contract/p113/failure-cases.fixture.json",
+    "docs/evidence/rollout-contract/p113/operator-readback.fixture.json",
+    "docs/proposals/113/rollout-contract.json",
+    "docs/reference/review-context.md",
+    "scripts/review-context-gate.sh",
+    "scripts/test-gate.sh",
+    "scripts/tests/review-context-deployment.sh"
+  ],
+  "matches": [
+    {
+      "file": "control-plane/crates/acp/src/input_context.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/acp/src/input_context.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/acp/src/input_context.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/acp/src/input_context.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/acp/src/manager.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/acp/src/manager.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/acp/src/manager.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/acp/src/manager.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/acp/src/prompt_observation.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/acp/src/prompt_observation.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/acp/src/prompt_observation.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/acp/src/prompt_observation.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/acp/src/prompt_observation.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/acp/src/session.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/acp/src/session.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/acp/src/session.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/acp/src/session.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/acp/src/transport.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/acp/src/transport.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/acp/src/transport.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/acp/src/transport.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/acp/src/transport.rs",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "control-plane/crates/acp/src/transport.rs",
+      "required_lens": "apple-ui-ux",
+      "surface": "apple_ui_ux"
+    },
+    {
+      "file": "control-plane/crates/acp/src/transport.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/acp/src/transport/usage.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/acp/src/transport/usage.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/acp/src/transport/usage.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/acp/src/transport/usage.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/auth/src/review_context.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/auth/src/review_context.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/history_serve.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/history_serve.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/history_serve.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/history_serve.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/history_serve.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/main.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/main.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/main.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/main.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/main.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/review_storage.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/review_storage.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/review_storage.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/review_storage.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/daemon/src/review_storage.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/daemon/tests/review_context_quarantine.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/daemon/tests/review_context_quarantine.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/daemon/tests/review_context_quarantine.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/daemon/tests/review_context_quarantine.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/daemon/tests/review_context_quarantine.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/110_review_context.sql",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/110_review_context.sql",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/111_review_source_access.sql",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/111_review_source_access.sql",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/111_review_source_access.sql",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/113_review_context_admission.sql",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/113_review_context_admission.sql",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/115_review_context_gate_attestations.sql",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/115_review_context_gate_attestations.sql",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/121_review_context_snapshot_pages.sql",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/121_review_context_snapshot_pages.sql",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/122_review_snapshot_integrity_and_audit.sql",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/122_review_snapshot_integrity_and_audit.sql",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/122_review_snapshot_integrity_and_audit.sql",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/122_review_snapshot_integrity_and_audit.sql",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/130_unresolved_side_effect_pages.sql",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/130_unresolved_side_effect_pages.sql",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/131_native_release_effect_basis.sql",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/131_native_release_effect_basis.sql",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/migrations/131_native_release_effect_basis.sql",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/pool.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/pool.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/pool.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/pool.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/ideas.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/ideas.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/mod.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/mod.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/native_release_evidence.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/native_release_evidence.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/native_release_evidence.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/native_release_evidence.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/native_release_sources.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/native_release_sources.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/native_release_sources.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/native_release_sources.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/native_release_sources/tests.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/native_release_sources/tests.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/capture.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/capture.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/decisions.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/decisions.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/decisions.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/delivery.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/delivery.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/measurements.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/measurements.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/measurements.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/measurements.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/readback.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/readback.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/readback.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/snapshot.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/snapshot.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/snapshot.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/snapshot.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/snapshot/legacy.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/snapshot/legacy.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/validation.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/validation.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context/validation.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission/build.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission/build.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission/build.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission/gate.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission/gate.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission/parity.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission/parity.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission/proof.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_context_admission/proof.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas/diagnostics.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas/diagnostics.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas/diagnostics.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/ideas/diagnostics.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/mission.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/mission.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/mission.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/mission.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/producing_execution_admissions.sql",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/producing_execution_frontier.sql",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/quarantine.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/quarantine.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/quarantine.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/quarantine.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/system_delivery.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/system_delivery.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/system_delivery.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/workspace.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/workspace.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/review_source_access/workspace.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/side_effects.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/side_effects.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/side_effects.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/repos/side_effects.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/src/review_context_fingerprint.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/src/review_context_fingerprint.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/src/review_context_fingerprint.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_context.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_context.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_context.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_context.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_context_deployment.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_context_deployment.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_context_deployment.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_source_access.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_source_access.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_source_access.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_source_access.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_source_access.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_source_access/idea_paging.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_source_access/idea_paging.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_source_access/idea_paging.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/tests/review_source_access/idea_paging.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/tests/support/review_context_gate.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/tests/workflow_outputs.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/db/tests/workflow_outputs.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/tests/workflow_outputs.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/tests/workflow_outputs.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/tests/workflow_outputs.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/db/write-operation-registry.toml",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/db/write-operation-registry.toml",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/db/write-operation-registry.toml",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/db/write-operation-registry.toml",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "control-plane/crates/db/write-operation-registry.toml",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/domain/src/review_context.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/domain/src/review_context.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/domain/src/review_context.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/domain/src/review_evidence.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/domain/src/review_evidence.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/domain/src/review_evidence.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/domain/src/review_evidence.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/domain/src/snapshot_integrity.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/domain/src/snapshot_integrity.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/domain/tests/review_context.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/domain/tests/review_context.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/command_handler.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/src/command_handler.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/command_handler.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/command_handler.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/command_handler.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor.rs",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor.rs",
+      "required_lens": "apple-ui-ux",
+      "surface": "apple_ui_ux"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/record_release.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/record_release.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/record_release.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/record_release.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_measurements.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_measurements.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_measurements.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_measurements.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_receipt_tests.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_usage_crash_tests.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_usage_crash_tests.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_usage_crash_tests.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/executor/review_context_usage_crash_tests.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context_archives.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context_archives.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context_archives.rs",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "control-plane/crates/engine/src/orchestrator/tests/review_context_archives.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/connect.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/connect.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/connect.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/connect.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/git_recovery.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/git_recovery.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/git_recovery.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/git_recovery.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/git_recovery.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/mod.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/receipt.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/receipt.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/record_evidence.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/record_evidence.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/record_evidence.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/release/record_evidence.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_activation.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_activation.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_activation.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_activation.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_activation.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_activation/tests.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_activation/tests.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_activation/tests.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_activation/tests.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_activation/tests.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_handoff.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_handoff.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_handoff.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_handoff.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_handoff.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_handoff/inventory.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_settlement.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_settlement.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_settlement.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_settlement.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_settlement.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_settlement/workspace_tests.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_settlement/workspace_tests.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_settlement/workspace_tests.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_settlement/workspace_tests.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_settlement/workspace_tests.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_shadow.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_shadow.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_shadow.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_shadow.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/src/review_context_shadow.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json",
+      "required_lens": "apple-ui-ux",
+      "surface": "apple_ui_ux"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archive-responses.json",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json",
+      "required_lens": "apple-ui-ux",
+      "surface": "apple_ui_ux"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/fixtures/review-context-archives.json",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context.rs",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/p070.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/p070.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/p070.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/p070.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/shared_token.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/shared_token.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/shared_token.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/shared_token.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/shared_token.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/staged_aggregate.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/staged_aggregate.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/review_context/staged_aggregate.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/support/versioned_release_pairs.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/engine/tests/support/versioned_release_pairs.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context/diagnostics.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context/diagnostics.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context/diagnostics.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context/diagnostics.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context/diagnostics.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context/side_effects.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context/side_effects.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context/side_effects.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/review_context/side_effects.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/schema.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/schema.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/schema.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/schema.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/schema.rs",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/schema.rs",
+      "required_lens": "apple-ui-ux",
+      "surface": "apple_ui_ux"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/src/schema.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/server.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/server.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/server.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/server.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/server.rs",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/server.rs",
+      "required_lens": "apple-ui-ux",
+      "surface": "apple_ui_ux"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/server.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/agents.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/effects.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/effects.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/effects.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/effects.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/effects.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/effects/receipt_access.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/effects/receipt_access.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/effects/receipt_access.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/ideas.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/ideas.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/ideas.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/ideas.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/reports.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/review_context.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/review_context.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/review_context.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/review_context.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/review_context.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/review_context/file_fragment.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/review_context/file_fragment.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/review_context/file_fragment.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/review_context/file_fragment.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/src/tools/runs.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/proposal_078_effects_tools/paired_manifest.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/attach_receipt.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/attach_receipt.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/attach_receipt.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/attach_receipt.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/idea_seed.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/idea_seed.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/idea_seed.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/idea_seed.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/legacy_artifact_seed.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/legacy_artifact_seed.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/legacy_artifact_seed.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/legacy_artifact_seed.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/mission_seed.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/mission_seed.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/mission_seed.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/mission_seed.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/report_handoff.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/side_effects.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/side_effects.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/side_effects.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/side_effects.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/mcp-server/tests/review_evidence/upgrade_quarantine.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/compiler.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/compiler.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/compiler.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/compiler.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/compiler.rs",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/compiler.rs",
+      "required_lens": "apple-ui-ux",
+      "surface": "apple_ui_ux"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/compiler.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/definition.rs",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/definition.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/definition.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/definition.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/plan.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/plan.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/plan.rs",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/plan.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/workflow/src/snapshot_integrity.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/workflow/tests/review_context.rs",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "control-plane/crates/workflow/tests/review_context.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/workflow/tests/review_context.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "control-plane/crates/workflow/tests/snapshot_integrity.rs",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "control-plane/crates/workflow/tests/snapshot_integrity.rs",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "docs/evidence/rollout-contract/p113/README.md",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "docs/evidence/rollout-contract/p113/README.md",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "docs/evidence/rollout-contract/p113/README.md",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "docs/evidence/rollout-contract/p113/README.md",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "docs/evidence/rollout-contract/p113/failure-cases.fixture.json",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "docs/evidence/rollout-contract/p113/failure-cases.fixture.json",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "docs/evidence/rollout-contract/p113/failure-cases.fixture.json",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "docs/evidence/rollout-contract/p113/operator-readback.fixture.json",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "docs/evidence/rollout-contract/p113/operator-readback.fixture.json",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "docs/evidence/rollout-contract/p113/operator-readback.fixture.json",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "docs/evidence/rollout-contract/p113/operator-readback.fixture.json",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "docs/proposals/113/rollout-contract.json",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "docs/proposals/113/rollout-contract.json",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "docs/proposals/113/rollout-contract.json",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "docs/proposals/113/rollout-contract.json",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "docs/proposals/113/rollout-contract.json",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "docs/reference/review-context.md",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "docs/reference/review-context.md",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "docs/reference/review-context.md",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "docs/reference/review-context.md",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "docs/reference/review-context.md",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "docs/reference/review-context.md",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "scripts/review-context-gate.sh",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "scripts/review-context-gate.sh",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "scripts/review-context-gate.sh",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "scripts/review-context-gate.sh",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "scripts/test-gate.sh",
+      "required_lens": "security",
+      "surface": "security"
+    },
+    {
+      "file": "scripts/test-gate.sh",
+      "required_lens": "reliability",
+      "surface": "reliability"
+    },
+    {
+      "file": "scripts/test-gate.sh",
+      "required_lens": "api-contract",
+      "surface": "api_contract"
+    },
+    {
+      "file": "scripts/test-gate.sh",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    },
+    {
+      "file": "scripts/test-gate.sh",
+      "required_lens": "performance",
+      "surface": "performance"
+    },
+    {
+      "file": "scripts/test-gate.sh",
+      "required_lens": "apple-ui-ux",
+      "surface": "apple_ui_ux"
+    },
+    {
+      "file": "scripts/test-gate.sh",
+      "required_lens": "architecture",
+      "surface": "architecture"
+    },
+    {
+      "file": "scripts/tests/review-context-deployment.sh",
+      "required_lens": "observability-rollout",
+      "surface": "observability_rollout"
+    }
+  ],
+  "readiness_rule": "Every required lens must be covered before Ready/Ready with Risks.",
+  "required_lenses": [
+    "api-contract",
+    "apple-ui-ux",
+    "architecture",
+    "observability-rollout",
+    "performance",
+    "reliability",
+    "security"
+  ],
+  "surfaces": [
+    "api_contract",
+    "apple_ui_ux",
+    "architecture",
+    "observability_rollout",
+    "performance",
+    "reliability",
+    "security"
+  ]
+}

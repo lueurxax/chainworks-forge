@@ -1,0 +1,515 @@
+{
+  "bounded_worker_observer": {
+    "api_measured_episodes": 24,
+    "api_worker_processes": 64,
+    "named_attempts": 0,
+    "probe_outcomes": [
+      [
+        {
+          "errno": 1,
+          "operation": "old_name_stat",
+          "success": false
+        },
+        {
+          "errno": 1,
+          "operation": "old_name_open_read",
+          "success": false
+        },
+        {
+          "errno": 1,
+          "operation": "child_open_write",
+          "success": false
+        },
+        {
+          "errno": 1,
+          "operation": "child_rename",
+          "success": false
+        },
+        {
+          "errno": 1,
+          "operation": "parent_read_renamed",
+          "success": false
+        }
+      ],
+      [
+        {
+          "operation": "old_name_stat",
+          "success": true
+        },
+        {
+          "operation": "old_name_open_read",
+          "success": true
+        },
+        {
+          "operation": "child_open_write",
+          "success": true
+        },
+        {
+          "operation": "child_rename",
+          "success": true
+        },
+        {
+          "operation": "parent_read_renamed",
+          "success": true
+        }
+      ]
+    ]
+  },
+  "completed_utc": "2026-12-08T10:38:35.866419+00:00",
+  "episodes": 48,
+  "group_wall_ms_by_repetition": {
+    "primary": {
+      "after": {
+        "api": [
+          886.372,
+          911.193
+        ],
+        "file": [
+          696.787,
+          764.486
+        ]
+      },
+      "before": {
+        "api": [
+          825.431,
+          852.785
+        ],
+        "file": [
+          675.699,
+          723.267
+        ]
+      },
+      "none": {
+        "api": [
+          598.912,
+          595.628
+        ],
+        "file": [
+          511.084,
+          524.802
+        ]
+      }
+    },
+    "supplement": {
+      "after": {
+        "api": [
+          278.539,
+          300.57
+        ],
+        "file": [
+          235.883,
+          257.365
+        ]
+      },
+      "before": {
+        "api": [
+          304.065,
+          296.395
+        ],
+        "file": [
+          226.978,
+          249.542
+        ]
+      },
+      "none": {
+        "api": [
+          206.506,
+          194.606
+        ],
+        "file": [
+          181.54,
+          168.712
+        ]
+      }
+    }
+  },
+  "groups": {
+    "p070-r14": {
+      "after": {
+        "api": {
+          "active_measured_operations_ms": [
+            17.018,
+            14.26
+          ],
+          "setup_excluded_ms": [
+            93.794,
+            87.08
+          ],
+          "wall_ms": [
+            298.581,
+            290.536
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            8.873,
+            9.996
+          ],
+          "setup_excluded_ms": [
+            3.641,
+            3.946
+          ],
+          "wall_ms": [
+            215.425,
+            252.316
+          ]
+        }
+      },
+      "before": {
+        "api": {
+          "active_measured_operations_ms": [
+            15.64,
+            14.752
+          ],
+          "setup_excluded_ms": [
+            69.889,
+            86.414
+          ],
+          "wall_ms": [
+            251.556,
+            273.935
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            9.644,
+            9.73
+          ],
+          "setup_excluded_ms": [
+            3.544,
+            3.577
+          ],
+          "wall_ms": [
+            207.956,
+            234.829
+          ]
+        }
+      },
+      "none": {
+        "api": {
+          "active_measured_operations_ms": [
+            10.738,
+            11.407
+          ],
+          "setup_excluded_ms": [
+            75.952,
+            84.075
+          ],
+          "wall_ms": [
+            162.714,
+            192.599
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            7.697,
+            8.274
+          ],
+          "setup_excluded_ms": [
+            5.821,
+            3.724
+          ],
+          "wall_ms": [
+            178.52,
+            171.952
+          ]
+        }
+      }
+    },
+    "p070-r4": {
+      "after": {
+        "api": {
+          "active_measured_operations_ms": [
+            22.666,
+            22.746
+          ],
+          "setup_excluded_ms": [
+            80.408,
+            84.46
+          ],
+          "wall_ms": [
+            294.738,
+            307.324
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            11.204,
+            11.412
+          ],
+          "setup_excluded_ms": [
+            3.92,
+            3.421
+          ],
+          "wall_ms": [
+            241.274,
+            250.326
+          ]
+        }
+      },
+      "before": {
+        "api": {
+          "active_measured_operations_ms": [
+            21.838,
+            20.36
+          ],
+          "setup_excluded_ms": [
+            82.819,
+            96.296
+          ],
+          "wall_ms": [
+            291.935,
+            294.024
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            11.868,
+            10.889
+          ],
+          "setup_excluded_ms": [
+            3.474,
+            4.496
+          ],
+          "wall_ms": [
+            234.391,
+            243.033
+          ]
+        }
+      },
+      "none": {
+        "api": {
+          "active_measured_operations_ms": [
+            22.116,
+            17.874
+          ],
+          "setup_excluded_ms": [
+            84.247,
+            91.889
+          ],
+          "wall_ms": [
+            236.758,
+            205.134
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            9.615,
+            11.422
+          ],
+          "setup_excluded_ms": [
+            3.8,
+            4.975
+          ],
+          "wall_ms": [
+            168.536,
+            186.457
+          ]
+        }
+      }
+    },
+    "p106-r4": {
+      "after": {
+        "api": {
+          "active_measured_operations_ms": [
+            17.531,
+            15.738
+          ],
+          "setup_excluded_ms": [
+            90.912,
+            94.971
+          ],
+          "wall_ms": [
+            278.539,
+            300.57
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            9.792,
+            12.928
+          ],
+          "setup_excluded_ms": [
+            3.75,
+            4.118
+          ],
+          "wall_ms": [
+            235.883,
+            257.365
+          ]
+        }
+      },
+      "before": {
+        "api": {
+          "active_measured_operations_ms": [
+            16.819,
+            16.858
+          ],
+          "setup_excluded_ms": [
+            80.806,
+            99.608
+          ],
+          "wall_ms": [
+            304.065,
+            296.395
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            8.601,
+            10.809
+          ],
+          "setup_excluded_ms": [
+            3.884,
+            4.166
+          ],
+          "wall_ms": [
+            226.978,
+            249.542
+          ]
+        }
+      },
+      "none": {
+        "api": {
+          "active_measured_operations_ms": [
+            12.35,
+            12.825
+          ],
+          "setup_excluded_ms": [
+            85.471,
+            86.145
+          ],
+          "wall_ms": [
+            206.506,
+            194.606
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            9.181,
+            7.63
+          ],
+          "setup_excluded_ms": [
+            4.914,
+            3.91
+          ],
+          "wall_ms": [
+            181.54,
+            168.712
+          ]
+        }
+      }
+    },
+    "p106-r5": {
+      "after": {
+        "api": {
+          "active_measured_operations_ms": [
+            20.942,
+            21.978
+          ],
+          "setup_excluded_ms": [
+            83.655,
+            80.602
+          ],
+          "wall_ms": [
+            293.053,
+            313.334
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            12.475,
+            11.405
+          ],
+          "setup_excluded_ms": [
+            3.321,
+            3.641
+          ],
+          "wall_ms": [
+            240.088,
+            261.843
+          ]
+        }
+      },
+      "before": {
+        "api": {
+          "active_measured_operations_ms": [
+            19.41,
+            17.798
+          ],
+          "setup_excluded_ms": [
+            88.201,
+            85.563
+          ],
+          "wall_ms": [
+            281.94,
+            284.827
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            10.944,
+            11.156
+          ],
+          "setup_excluded_ms": [
+            4.254,
+            3.648
+          ],
+          "wall_ms": [
+            233.353,
+            245.405
+          ]
+        }
+      },
+      "none": {
+        "api": {
+          "active_measured_operations_ms": [
+            14.836,
+            14.787
+          ],
+          "setup_excluded_ms": [
+            100.87,
+            87.351
+          ],
+          "wall_ms": [
+            199.44,
+            197.895
+          ]
+        },
+        "file": {
+          "active_measured_operations_ms": [
+            9.033,
+            10.362
+          ],
+          "setup_excluded_ms": [
+            3.528,
+            3.568
+          ],
+          "wall_ms": [
+            164.028,
+            166.393
+          ]
+        }
+      }
+    }
+  },
+  "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "macOS": "27.2.1",
+  "primary_all_current": 25,
+  "primary_mandatory": 14,
+  "python": "3.14.10 (main, Oct 25 2026, 17:12:00) [Clang 21.0.0 (clang-2100.3.34.2)]",
+  "schema": "p117.historical-transport-summary.v1",
+  "schema_source_sha256": {
+    "archive_fixtures.py": "4a109db49fa866406cbbc66607edb9ba11713ffa079f3010943d12ecde78be38",
+    "observer.py": "75e13a2cd4707d01c4551f0389d5fd88e4ba532bd311737dbe1bf04d9c6e4651",
+    "protocol.md": "afe4f2fea67bbec97f8743fd648860d806a1cd9c24ef8bd1a43268375c568cb0",
+    "run.py": "4bd64a50f5b4f7e9097bbbfb72716dba664feaff8624291ace8a0dfc5d7a297f",
+    "transport.py": "e553a3af634fbe55a66ccf79b6d5aeb3a3d93abbbf105c29850f81a3d94ce402",
+    "validation.py": "e61aed1db68a7f867eda4b365070548584a7c3ea9104d71dfc1cd6b35e2b2cf5",
+    "worker.py": "6b461980da1270140b3f1d44248b64c7096b129d17f628ca9c9dfb875dfc4e12"
+  },
+  "sqlite": "3.54.1",
+  "started_utc": "2026-12-08T10:38:21.373672+00:00",
+  "supplement_all_current": 11,
+  "supplement_mandatory": 4
+}

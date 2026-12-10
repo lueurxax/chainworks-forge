@@ -1,0 +1,9 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.38s
+     Running tests/integration.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-22ffbc3e4a3f1474)
+
+running 2 tests
+test review_context_start_run_checks_closed_admission_before_creating_run_or_workspace ... ok
+test review_context_start_run_fences_an_already_admitted_foreign_provider ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 219 filtered out; finished in 3.46s
+

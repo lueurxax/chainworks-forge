@@ -1,0 +1,40 @@
+{
+  "source": "release-suffix.json",
+  "source_sha256": "9d933ecfc02ab43a02b3f73bf1e5c27ed9652c0376e40ac86eb797f942542d60",
+  "binary_sha256": "0a65c41b6fc22497f2cf99e915d61fadb08c18695eee8f811bba9de7a8e20aa9",
+  "observation": "git cat-file commit and rev-parse against each independent bare receiver after both private daemons stopped. raw_commit includes its original terminal newline.",
+  "arms": {
+    "files": {
+      "run_id": "e48c1b8a-3a9a-4bac-bdc5-4a5a1d0eb6e4",
+      "ref": "refs/heads/cw/controlled-release/e48c1b8a",
+      "commit": "bc2b7027a88598c022ea3adb5aa84c2d0271f8e9",
+      "parent": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+      "tree": "e3c642d9c80e298e24bb0517a76b768049e3a7e5",
+      "raw_commit": "tree e3c642d9c80e298e24bb0517a76b768049e3a7e5\nparent f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc\nauthor Chainworks Forge <chainworks-forge@local> 1767398400 +0000\ncommitter Chainworks Forge <chainworks-forge@local> 1767398400 +0000\n\n[e48c1b8a-3a9a-4bac-bdc5-4a5a1d0eb6e4] controlled-release :: state_11_manual_release\n",
+      "rehash_matches": true,
+      "parent_equals_run_base": true,
+      "files": [
+        "release.txt"
+      ]
+    },
+    "api": {
+      "run_id": "2d672712-957b-40ce-95d1-d6272f80c8ce",
+      "ref": "refs/heads/cw/controlled-release/2d672712",
+      "commit": "591804f9d2ef9a371ecd1dfdccfac3b4ed292f86",
+      "parent": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+      "tree": "e3c642d9c80e298e24bb0517a76b768049e3a7e5",
+      "raw_commit": "tree e3c642d9c80e298e24bb0517a76b768049e3a7e5\nparent f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc\nauthor Chainworks Forge <chainworks-forge@local> 1767398400 +0000\ncommitter Chainworks Forge <chainworks-forge@local> 1767398400 +0000\n\n[2d672712-957b-40ce-95d1-d6272f80c8ce] controlled-release :: state_11_manual_release\n",
+      "rehash_matches": true,
+      "parent_equals_run_base": true,
+      "files": [
+        "release.txt"
+      ]
+    }
+  },
+  "comparison": {
+    "equal_commit": false,
+    "equal_parent": true,
+    "equal_tree": true,
+    "equal_raw_header": true
+  }
+}

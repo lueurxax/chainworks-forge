@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'orchestrator::tests::versioned_boundary_outputs::p117_boundary_approval_uses_exact_versions_without_workflow_files' (122334647) panicked at crates/engine/src/orchestrator/tests/versioned_boundary_outputs.rs:181:10:
+called `Result::unwrap()` on an `Err` value: workflow output idempotency conflict
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test orchestrator::tests::versioned_boundary_outputs::p117_boundary_approval_uses_exact_versions_without_workflow_files ... FAILED
+
+failures:
+
+failures:
+    orchestrator::tests::versioned_boundary_outputs::p117_boundary_approval_uses_exact_versions_without_workflow_files
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 646 filtered out; finished in 7.95s
+

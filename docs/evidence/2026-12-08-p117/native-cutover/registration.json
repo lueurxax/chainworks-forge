@@ -1,0 +1,58 @@
+{
+  "utc": "2026-12-08T14:22:05.281381+00:00",
+  "binary_sha256": "67845c47da38fb304cc029980a77994a1809b3f18dade9b6b63f74ca87751b83",
+  "binary_bytes": 144461088,
+  "workspace_head": "3993a954a89efd725868b79cc08999b01711721b",
+  "control_plane_worktree_diff_sha256": "d56db7c3b5cf62b04e2c6027d3b00f611ac2c434236d93172721855e8d7a7eac",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "hardware": "Mac17,8",
+  "machine": "arm64",
+  "python": "3.14.10",
+  "archive_sha256": {
+    "forge-refinement-replay-2026-12-07.zip": "fac5b37b736a9c18b0e482d31ed4af7d6854a0949b0d928391d0c471fc5f5822",
+    "forge-acceptance-replay.zip": "304687fca5a750fe8e3359836c7411975f8840f85d02f1bb6ff49ec72e3be47a"
+  },
+  "source_sha256": {
+    "docs/evidence/2026-12-08-p117/native-cutover/archive.py": "c743b794d0ea31313285b0dd5e0fa010779599241f2d7a01d47496acecc5b243",
+    "docs/evidence/2026-12-08-p117/native-cutover/archive_checks.py": "9e161f75912dea83a6c8a44784922382fd2d77dddd0b078068214bb08ecfac95",
+    "docs/evidence/2026-12-08-p117/native-cutover/common.py": "a268638b82b1b3e4f408e9d0f7036691eb57ee9f8db0ccabcd69c9c2894c9d5b",
+    "docs/evidence/2026-12-08-p117/native-cutover/db3.py": "ae41504c0a19034b03f2c64de735570b42e245a163cce3d18fc90b435e7ebe64",
+    "docs/evidence/2026-12-08-p117/native-cutover/legacy_control.py": "f4469c779ac69debd101db47843f0792512cab1bb86ed7f3c0ed3d16435eefd8",
+    "docs/evidence/2026-12-08-p117/native-cutover/load.py": "861fee5148cdefe3dc06dd517821c327e40caee912f7172e5369b46651599554",
+    "docs/evidence/2026-12-08-p117/native-cutover/peer.py": "aefbbc7d8a123c7ecb2501715bdcbccb371a7833cdc695492fa3afdbc97580fc",
+    "docs/evidence/2026-12-08-p117/native-cutover/race.py": "6b1d020f013c6ec6ddebfc484ec882fb8c62f80cf96313f0ace26694847dbce2",
+    "docs/evidence/2026-12-08-p117/native-cutover/register.py": "d914e1b1d797c8f5feaeb6b56d455cb1a8668dab82e8da08f053da46ad7ae442",
+    "docs/evidence/2026-12-08-p117/native-cutover/stale.py": "8747992ff30b3fef2313100d1e8ef3f515f63938e4c9412e062f839a374a087c",
+    "docs/evidence/2026-12-08-p117/native-cutover/summarize.py": "06a99764e5d90ca4e74c337adafe5e1f374300aec40204cdde0fc7243a0d3599",
+    "docs/evidence/2026-12-08-p117/native-cutover/protocol.md": "a5d034a91c97fad971488615f4714cfcc4893db9dfbdd02a40bc8782f787075a",
+    "docs/evidence/2026-12-08-p117/db/measure.py": "44fc8afa3171e7dbe5ef7b28d0296ee083539622d6f04a38040e7b167f2e8fd1",
+    "docs/evidence/2026-12-08-p117/db/forge_fixture.py": "81059a458f23b187380036fb3eeb9b9db1233fb8c5970ca2f59ba67bc4e0926e",
+    "docs/evidence/2026-12-08-p117/db/restart.py": "7a35e849ed3f0ef0a5eb70ad5a1195d3b6068e0338e581deea881a8f08dea34c",
+    "docs/evidence/2026-12-08-p117/db/native_control.py": "bd210c94b2fe67f996e4254e063cd85baf546f5f405e31dff4e7d13c25ee577d",
+    "docs/evidence/2026-12-08-p117/db/fixture_agent.py": "c1507083fbe4936ad347171e5a7c3d8d38c2e100a2fa6e649e69836b92175adc",
+    "examples/workflows/full-mvp-live.yaml": "efebf2dff1eb8a2da27ce7b39067a4477a91fbe75a17ede094e14c2127c47a56",
+    "examples/agents/agents.yaml": "7580331ab2df291042e396d00705d5a1d8860f061bc535f8a592de7211da81cd",
+    "examples/agents/codex-model-variant-matrix.v1.json": "e708303e1acf80e5efced00d4fdae0f07648fe50848c827a807cc8ffc4e10b56"
+  },
+  "pairs": [
+    "AF",
+    "FA",
+    "AF"
+  ],
+  "runs_per_window": 10,
+  "initial_acp_pids": 20,
+  "bundles_per_arm": 80,
+  "per_command_per_window": 20,
+  "supplemental_profiles": {
+    "one_run_two_agents": "FA",
+    "old_no_writer_ten_runs": "one window",
+    "DB3": "eight-command interlock"
+  },
+  "offered_operator_interval_ms": 120,
+  "held_reader_s": 4,
+  "thresholds": {
+    "p95_ms": 2000,
+    "main_wal_bytes": 134217728
+  },
+  "percentile": "nearest rank separately per command/window; max matching file percentile over three file windows"
+}

@@ -1,0 +1,14 @@
+{
+  "captured_utc": "2026-12-08T12:14:18.296515+00:00",
+  "original_block_sha256": {
+    "db-block-1.json": "ceb73edfb26398649470a1fe54a6368bbb04a59d92db8a321005451a80eca708",
+    "db-block-2.json": "ea056eaeb8638f2562ac592f5bfc527078e94ef31a864a1017e2d77807dfa9e1",
+    "db-block-3.json": "b4cf35283f8cbd9b2c832899631743988bda635e9300b8ca8d45c530a11c846b",
+    "db-block-4.json": "a31e31a496c350bd8610af6218d80aa147ac4bf6e388e7eb0531d57e201a084c",
+    "db-block-5.json": "4344c8647f7826c381c746d75033483c26c926b8fba91d1397d42dfc1dbe3a20",
+    "db-block-6.json": "8ac77f99e0bcda4566af26ceb03e57beccf8100a0597f7cb842d45cd055acd30"
+  },
+  "reproduction_folder": "db/confirm",
+  "inhibitor": "/usr/bin/caffeinate -i python3 -B .../db/measure.py --transport-bundle .../confirm/transport-snapshot.zip --out .../confirm",
+  "concurrency_window": "Other experimental workloads were held by the coordinator throughout the registered six-block repeat."
+}

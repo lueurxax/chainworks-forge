@@ -1,0 +1,16 @@
+{
+  "proposal_revision_id": "p070-phase0-r15-stderr-rollout-vocabulary",
+  "source_review_pass_id": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+  "changes": [
+    "Added stderr_emission_contract under architecture.diagnostics with monotonic 2-second deadline, nonblocking protocol, failure behavior, and full-pipe/absent-reader fixtures (P070-REL-R14-001).",
+    "Added stderr_write:2 to monotonic_deadlines_seconds.",
+    "Updated active_worker_slot to include top-level try/finally cleanup guard and SIGKILL/host-loss boundary (P070-REL-R14-ADV-001).",
+    "Updated ownership_handshake to pin 4096-byte frame sizes and concurrent draining (P070-REL-R14-ADV-002).",
+    "Renamed rollout_contract_v1.decision_vocabulary to status_vocabulary with pass/fail/waived/not_applicable/timeout and added separate decision_vocabulary with release/hold/waive/not_applicable (P070-OBS-R14-001).",
+    "Updated rollout_contract_v1.commands.commentary to limit P084 fixture to generic projection-shape evidence (P070-OBS-R14-ADV-002).",
+    "Recharacterized metrics_and_acceptance.metric as conformance/readiness, not adoption (P070-OBS-R14-ADV-001).",
+    "Replaced proposal_feedback_resolution with current review pass 0b43214a and all seven backlog items.",
+    "Added lifecycle_and_cancellation test cases for stderr backpressure, top-level cleanup, and worker-channel framing."
+  ],
+  "notes": "All seven backlog items from score_lift_backlog review_pass_id 0b43214a-b9f4-41ea-8bb4-3d09229a0acc are addressed. The two blockers (P070-REL-R14-001, P070-OBS-R14-001) are resolved with concrete architectural changes. The five advisories are resolved with explicit specification updates. Stale r13 feedback resolution has been replaced entirely."
+}

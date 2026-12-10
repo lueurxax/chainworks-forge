@@ -1,0 +1,262 @@
+error: failed to build archive at `/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/libdb-17bd3961a1ea958c.rlib`: failed to map object file: memory map must have a non-zero length
+
+error: failed to build archive at `/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/libengine-b84f70af323ca102.rlib`: failed to map object file: memory map must have a non-zero length
+
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1671:15
+     |
+1671 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 07s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/graphql_server-5909323d6e25371a)
+
+running 183 tests
+test auth_layer::tests::playground_skip_only_matches_plain_graphql_get ... ok
+test request_id::tests::is_safe_request_id_limits_length_and_charset ... ok
+test request_id::tests::middleware_generates_fresh_uuid_when_header_absent ... ok
+test request_id::tests::middleware_overrides_unsafe_header_with_fresh_id ... ok
+test request_id::tests::middleware_passes_through_safe_header_value ... ok
+test review_context::tests::graphql_rollout_readback_and_storage_readback_surface_p115_fields ... ok
+test schema::tests::active_agent_plan_enrichment_fails_closed_for_tampered_snapshot_quartet ... ok
+test schema::tests::active_agent_provider_normalization_is_codex_only_and_resolver_local ... ok
+test schema::tests::active_agent_provider_normalization_preserves_storage_and_frozen_snapshots ... ok
+test schema::tests::artifacts_query_decodes_validation_failure_record ... ok
+test schema::tests::daemon_status_changed_subscription_receives_transitions ... ok
+test schema::tests::daemon_status_query_is_operator_only ... ok
+test schema::tests::daemon_status_query_populates_failure_field_when_failed ... ok
+test schema::tests::delivery_preflight_graphql_readback_tests ... ok
+test schema::tests::execution_mcp_truth_contract_tests ... ok
+test schema::tests::graphql_mutation_root_exposes_only_approval_mutations ... ok
+test schema::tests::hash_valid_uncompileable_snapshot_fails_closed_in_both_public_plan_resolvers ... ok
+test schema::tests::mutation_name_converter_covers_approval_mutations ... ok
+test schema::tests::p036_run_stage_topology_fails_closed_without_frozen_snapshots ... ok
+test schema::tests::p036_run_stage_topology_query_is_available ... ok
+test schema::tests::p046_retry_db_exhaustion_returns_transient_db_unavailable ... ok
+test schema::tests::p046_retry_db_non_transient_error_propagates_immediately ... ok
+test schema::tests::p080_graphql_read_only_operator_surface_policy_query_denied ... ok
+test schema::tests::p083_graphql_sdl_exposes_caller_request_id_scalar_and_identity_hold_query ... ok
+test schema::tests::p083_identity_hold_sessions_query_returns_authoritative_redacted_readback ... ok
+test schema::tests::p089_datetime_nullability_parity_fixture_matches_shipped_graphql_schema ... ok
+test schema::tests::p089_enum_value_projection_matrix_fixture_matches_shipped_projection ... ok
+test schema::tests::p089_graphql_sdl_fixture_matches_shipped_schema ... ok
+test schema::tests::p089_temp_artifact_inventory_query_is_operator_only ... ok
+test schema::tests::planned_readback_fails_closed_for_tampered_snapshot_quartet ... ok
+test schema::tests::proposal_017_run_query_exposes_current_workflow_conflict ... ok
+test schema::tests::proposal_017_run_query_exposes_lead_mediation_execution_attempts ... ok
+test schema::tests::proposal_017_run_query_exposes_refine_instruction_action_hint ... ok
+test schema::tests::proposal_017_run_query_exposes_sanitized_lead_mediation_readback ... ok
+test schema::tests::proposal_017_runs_query_exposes_current_workflow_conflict_summary ... ok
+test schema::tests::proposal_031_approval_inbox_can_be_scoped_to_run ... ok
+test schema::tests::proposal_031_approval_inbox_is_diagnostic_read_only ... ok
+test schema::tests::proposal_031_artifact_metadata_query_does_not_consume_payload_budget ... ok
+test schema::tests::proposal_031_artifact_payload_text_has_bulk_response_budget ... ok
+test schema::tests::proposal_031_artifact_payload_text_is_capped_for_bulk_readback ... ok
+test schema::tests::proposal_031_artifact_payload_text_is_server_owned_readback ... ok
+test schema::tests::proposal_031_artifact_query_reads_selected_payload_only ... ok
+test schema::tests::proposal_031_diagnostic_metadata_is_operator_only ... ok
+test schema::tests::proposal_031_freshness_state_is_derived_from_server_projection ... ok
+test schema::tests::proposal_031_report_artifacts_are_metadata_only_payloads ... ok
+test schema::tests::proposal_031_schema_exposes_required_enum_values ... ok
+test schema::tests::proposal_041_graphql_readback_parity_surfaces ... ok
+test schema::tests::proposal_043_approval_resolved_subscription_is_available ... ok
+test schema::tests::proposal_043_graphql_reads_are_operator_only_v1 ... ok
+test schema::tests::proposal_043_missing_projection_rows_are_explicit_lag_state ... ok
+test schema::tests::proposal_043_run_query_uses_projection_summary_fields ... ok
+test schema::tests::proposal_043_run_subscription_uses_projection_summary_fields ... ok
+test schema::tests::proposal_043_stage_queries_expose_projection_decision_flags ... ok
+test schema::tests::proposal_043_stage_subscription_uses_projection_decision_flags ... ok
+test schema::tests::proposal_064_run_query_exposes_sync_and_capsule_readback ... ok
+test schema::tests::proposal_075_storage_health_is_typed_graphql_contract ... ok
+test schema::tests::proposal_075_storage_health_reads_live_dbwriter_heartbeat ... ok
+test schema::tests::proposal_081_audit_budget_safe_mode_denies_approval_mutation ... ok
+test schema::tests::proposal_081_boundary_runtime_graphql_readback_is_bounded ... ok
+test schema::tests::proposal_081_observer_operator_alerts_redact_fields_without_graphql_errors ... ok
+test schema::tests::proposal_081_operator_alerts_surface_safe_mode_without_raw_audit_rows ... ok
+test schema::tests::proposal_081_runtime_subscription_payload_carries_cursor_generation_and_gap ... ok
+test schema::tests::proposal_081_subscription_runtime_readback_exposes_cursor_gap_contract ... ok
+test schema::tests::proposal_085_approval_conflict_result_code_uses_real_failed_journal_id ... ok
+test schema::tests::proposal_085_backend_artifact_projection_state_matrix ... ok
+test schema::tests::proposal_085_conflict_enum_matches_backend_emitted_codes ... ok
+test schema::tests::proposal_085_graphql_backend_projection_and_authorization_contract ... ok
+test schema::tests::proposal_085_reject_conflict_result_code_uses_real_failed_journal_id ... ok
+test schema::tests::proposal_087_graphql_storage_health_circuit_open_returns_hot_read_circuit_open_error ... ok
+test schema::tests::proposal_087_graphql_storage_health_projections_type_is_projection_storage_health ... ok
+test schema::tests::proposal_087_graphql_storage_health_record_violation_wires_to_circuit_state ... ok
+test schema::tests::proposal_087_runs_query_is_projection_only_without_per_row_enrichment ... ok
+test schema::tests::proposal_087_swift_storage_diagnostics_query_matches_graphql_schema ... ok
+test schema::tests::run_query_exposes_cancellation_settlement_log ... ok
+test schema::tests::run_query_exposes_delivery_configuration_json ... ok
+test schema::tests::run_query_exposes_implementation_self_assessment_summary ... ok
+test schema::tests::run_query_exposes_p091_retry_authority_history_and_repair_readback ... ok
+test schema::tests::run_subscription_refreshes_on_runtime_progress_events ... ok
+test schema::tests::runs_include_terminal_returns_completed_history_without_changing_default ... ok
+test schema::tests::runs_query_exposes_cancellation_settlement_summary_only ... ok
+test schema::tests::runtime_timeline_p093_active_agent_selector_uses_backend_stage_order ... ok
+test schema::tests::runtime_timeline_p093_active_agent_selector_uses_receipts_start_time_and_agent_id_tiebreak ... ok
+test schema::tests::runtime_timeline_p093_event_synthesizes_metadata_without_swift_inference ... ok
+test schema::tests::runtime_timeline_p093_live_over_budget_event_persists_resolvable_raw_detail ... ok
+test schema::tests::runtime_timeline_p093_raw_detail_resolver_covers_status_matrix ... ok
+test schema::tests::runtime_timeline_p093_raw_detail_resolver_enforces_expiry_and_scope ... ok
+test schema::tests::runtime_timeline_p093_readback_fields_are_in_schema ... ok
+test schema::tests::steward_graphql_readback_tests_exposes_analysis_rows ... ok
+test schema::tests::test_daemon_status_changed_subscription_auth_required ... ok
+test schema::tests::test_daemon_status_changed_subscription_rejects_non_operator_principal ... ok
+test schema::tests::test_daemon_status_query_includes_build_sha_and_schema_versions ... ok
+test schema::tests::test_graphql_approve_approval_rejects_missing_or_resolved_approval ... ok
+test schema::tests::test_graphql_approve_approval_uses_p072_ui_operator_policy ... ok
+test schema::tests::test_graphql_boundary_allow_still_honors_live_query_denial ... ok
+test schema::tests::test_graphql_legacy_default_operator_denied_non_approval_mutations ... ok
+test schema::tests::test_graphql_missing_graphql_surface_policy_principals_denied_non_approval_mutations ... ok
+test schema::tests::test_graphql_observer_opt_in_still_honors_live_query_denial ... ok
+test schema::tests::test_graphql_reject_approval_uses_p072_ui_operator_policy ... ok
+test schema::tests::test_graphql_run_exposes_chainworks_meta_root ... ok
+test schema::tests::test_graphql_ui_principals_denied_non_approval_mutations ... ok
+test schema::tests::test_p072_ui_principals_allow_queries ... ok
+test server::tests::proposal_081_websocket_policy_reload_close_contract_is_explicit ... ok
+test server::tests::sec_high_001_graphql_http_observes_live_principal_updates ... ok
+test server::tests::sec_high_002_graphql_http_removed_graphql_policy_fails_closed ... ok
+test server::tests::test_daemon_status_failure_field_populated_only_when_failed ... ok
+test server::tests::test_graphql_mutation_reads_principal_from_context ... ok
+test server::tests::test_graphql_observer_class_cannot_invoke_approval_mutation ... ok
+test server::tests::test_graphql_rejects_missing_authorization_header ... ok
+test server::tests::test_graphql_rejects_unknown_bearer_token ... ok
+test server::tests::test_graphql_ws_accepts_valid_connection_init_token ... ok
+test server::tests::test_graphql_ws_connection_init_parser_requires_init_message ... ok
+test server::tests::test_graphql_ws_rejects_missing_connection_init_auth ... ok
+test server::tests::test_graphql_ws_rejects_non_ui_caller_with_forbidden_close ... ok
+test server::tests::test_graphql_ws_rejects_removed_or_disabled_subscription_policy ... ok
+test server::tests::test_graphql_ws_rejects_unknown_connection_init_token ... ok
+test server::tests::test_graphql_ws_uses_live_principal_source_after_reload ... ok
+test server::tests::test_health_endpoint_returns_200_in_degraded ... ok
+test server::tests::test_health_endpoint_returns_200_when_ready ... ok
+test server::tests::test_health_endpoint_returns_200_when_starting ... ok
+test server::tests::test_health_endpoint_returns_503_only_when_failed_or_shutdown ... ok
+test server::tests::test_ready_endpoint_returns_200_only_when_ready ... ok
+test server::tests::test_ready_endpoint_returns_503_in_degraded ... ok
+test types::p083::tests::extra_property_rejected_additional_properties_false ... ok
+test types::p083::tests::from_readback_json_rejects_invalid_disposition_not_fallback ... ok
+test types::p083::tests::from_readback_json_succeeds_with_no_disposition_field ... ok
+test types::p083::tests::from_readback_json_succeeds_with_valid_disposition ... ok
+test types::p083::tests::invalid_data_loss_risk_rejected ... ok
+test types::p083::tests::missing_schema_version_rejected ... ok
+test types::p083::tests::missing_steps_rejected ... ok
+test types::p083::tests::non_array_steps_rejected ... ok
+test types::p083::tests::non_string_mode_rejected ... ok
+test types::p083::tests::null_data_loss_risk_rejected ... ok
+test types::p083::tests::numeric_data_loss_risk_rejected ... ok
+test types::p083::tests::object_data_loss_risk_rejected ... ok
+test types::p083::tests::rollback_disposition_json_validated_rejects_missing_field ... ok
+test types::p083::tests::valid_rollback_disposition_passes ... ok
+test types::p083::tests::wrap_adds_schema_version_does_not_inject_steps ... ok
+test types::p083::tests::wrap_does_not_allow_inline_to_override_schema_version ... ok
+test types::p083::tests::wrap_preserves_existing_steps ... ok
+test types::p083::tests::wrap_strips_extra_properties_before_validation ... ok
+test types::p083::tests::wrong_schema_version_rejected ... ok
+test types::run::tests::saturating_i32_clamps_oversized_counts ... ok
+test types::run::tests::target_stage_summary_conversion_clamps_counts ... ok
+test types::session::tests::p046_created_generation_events_render_as_generation_started ... ok
+test types::session::tests::p046_resync_status_event_keeps_contract_identity_fields ... ok
+test types::session::tests::p080_auth_ok_for_subscription_operator_passes ... ok
+test types::session::tests::p080_auth_ok_for_subscription_read_only_operator_passes ... ok
+test types::session::tests::p080_auth_ok_for_subscription_revoked_fails_closed ... ok
+test types::session::tests::p080_auth_ok_for_subscription_run_scope_restricts_access ... ok
+test types::stage::tests::gql_agent_execution_redacts_raw_stored_xcode_runtime_observation ... ok
+test types::stage::tests::p079_lease_projection_excludes_sensitive_fields ... ok
+test types::stage::tests::p079_safe_relative_path_rejects_absolute_and_traversal ... ok
+test types::stage::tests::p079_safe_relative_path_rejects_mixed_encoded_traversal ... ok
+test types::stage::tests::p079_safe_relative_path_rejects_url_encoded_traversal ... ok
+test types::storage::tests::proposal_087_hot_read_guard_status_accepts_db_lowercase ... ok
+test types::storage::tests::proposal_087_storage_health_v1_preservation ... ok
+test types::storage::tests::sec003_absent_is_stale_defaults_to_true ... ok
+test types::storage::tests::sec003_explicit_false_is_stale_is_preserved ... ok
+test types::storage::tests::sec003_malformed_is_stale_defaults_to_true ... ok
+test types::temp_artifact_inventory::tests::p089_gql_byte_count_string_accepts_over_2gb ... ok
+test types::temp_artifact_inventory::tests::p089_gql_byte_count_string_accepts_positive ... ok
+test types::temp_artifact_inventory::tests::p089_gql_byte_count_string_accepts_zero ... ok
+test types::temp_artifact_inventory::tests::p089_gql_byte_count_string_rejects_empty ... ok
+test types::temp_artifact_inventory::tests::p089_gql_byte_count_string_rejects_leading_zero ... ok
+test types::temp_artifact_inventory::tests::p089_gql_byte_count_string_rejects_negative ... ok
+test types::temp_artifact_inventory::tests::p089_gql_byte_count_string_rejects_non_decimal ... ok
+test types::temp_artifact_inventory::tests::p089_gql_canonical_rows_and_errors_are_typed_losslessly ... ok
+test types::temp_artifact_inventory::tests::p089_gql_disabled_inventory_has_correct_status ... ok
+test types::temp_artifact_inventory::tests::p089_gql_disabled_inventory_mutation_guard_no_delete ... ok
+test types::temp_artifact_inventory::tests::p089_gql_from_canonical_json_fails_closed_on_malformed_row_byte_count ... ok
+test types::temp_artifact_inventory::tests::p089_gql_from_canonical_json_fails_closed_on_malformed_summary_byte_count ... ok
+test types::temp_artifact_inventory::tests::p089_gql_from_canonical_json_normalizes_output_datetimes_to_utc ... ok
+test types::temp_artifact_inventory::tests::p089_gql_from_canonical_json_rejects_malformed_required_datetime ... ok
+test types::temp_artifact_inventory::tests::p089_gql_from_canonical_json_rejects_missing_required_byte_count ... ok
+test types::temp_artifact_inventory::tests::p089_gql_include_dry_run_false_gives_null ... ok
+test types::temp_artifact_inventory::tests::p089_gql_include_dry_run_true_includes_dry_run ... ok
+test types::temp_artifact_inventory::tests::p089_gql_missing_dry_run_recommendation_is_none_not_unknown ... ok
+test types::temp_artifact_inventory::tests::p089_gql_missing_mode_field_defaults_to_disabled_fail_closed ... ok
+test types::temp_artifact_inventory::tests::p089_gql_mode_defaults_to_disabled ... ok
+test types::temp_artifact_inventory::tests::p089_gql_mode_is_distinct_from_enabled_state_for_hidden_readback ... ok
+test types::temp_artifact_inventory::tests::p089_gql_mode_operator_visible_decodes_distinctly_from_hidden_readback ... ok
+test types::temp_artifact_inventory::tests::p089_gql_summary_estimated_bytes_is_zero_string ... ok
+test types::temp_artifact_inventory::tests::p089_gql_unrecognized_root_kind_falls_back_to_unknown ... ok
+
+test result: ok. 183 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 154.23s
+
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/mcp_server-1c61b3ac50c51628)
+
+running 388 tests
+test hot_read_guard::tests::proposal_087_hot_read_tool_set_includes_storage_health ... ok
+test hot_read_guard::tests::proposal_087_observe_mode_records_would_open_without_opening_circuit ... ok
+test http::tests::duplicate_key_preflight_rejects_all_tool_calls_not_just_p080 ... ok
+test http::tests::p080_duplicate_key_scanner_canonicalizes_unicode_escaped_keys ... ok
+test http::tests::p080_gate_matches_codex_underscore_alias_names ... ok
+test http::tests::p080_http_rejects_duplicate_keys_before_auth_and_with_escaped_method ... ok
+test http::tests::p080_http_rejects_duplicate_keys_before_jsonrpc_last_wins_parse ... ok
+test http::tests::p081_known_tool_denied_by_capability_returns_32004 ... ok
+test http::tests::p081_mcp_initialize_default_constructor_exposes_shadow_boundary_capability ... ok
+test http::tests::p081_mcp_initialize_exposes_boundary_policy_capability ... ok
+test http::tests::p081_unknown_tool_returns_32601_not_32004 ... ok
+test http::tests::proposal_087_mcp_http_rejects_oversized_authenticated_body_before_parse ... ok
+test http::tests::proposal_087_mcp_http_rejects_oversized_unauthenticated_body_before_auth ... ok
+test http::tests::review_storage_native_arrival_matches_the_registered_submit_tool ... ok
+test http::tests::sec_high_001_mcp_http_observes_live_principal_revocation ... ok
+test http::tests::test_mcp_http_error_includes_request_id_in_error_data ... ok
+test http::tests::test_mcp_http_parse_error_includes_request_id ... ok
+test http::tests::test_mcp_http_rejects_missing_authorization_header ... ok
+test http::tests::test_mcp_http_rejects_unknown_bearer_token ... ok
+test request_context::tests::mcp_caller_is_unscoped_outside_request_body ... ok
+test request_context::tests::mcp_caller_picks_up_scoped_request_id ... ok
+test request_context::tests::mcp_caller_respects_caller_class_override ... ok
+test request_context::tests::mcp_caller_stamps_caller_class_from_principal_class ... ok
+test request_context::tests::scope_request_id_none_is_transparent ... ok
+test server::p029_capability_tests::p080_codex_alias_names_are_identified_for_rollout_fail_closed_filtering ... ok
+test server::p029_capability_tests::test_mcp_resources_list_excludes_steward_analysis_template_for_agent ... ok
+test server::p029_capability_tests::test_mcp_resources_list_includes_steward_analysis_template_for_operator_and_observer ... ok
+test server::p029_capability_tests::test_mcp_resources_list_is_capability_filtered ... ok
+test server::p029_capability_tests::test_mcp_resources_read_denied_returns_not_found ... ok
+test server::p029_capability_tests::test_mcp_resources_read_steward_analysis_denied_for_agent_returns_not_found ... ok
+test server::p029_capability_tests::test_mcp_tools_call_denied_returns_method_not_found ... ok
+test server::p029_capability_tests::test_mcp_tools_call_steward_run_analysis_denied_for_agent_returns_method_not_found ... ok
+test server::p029_capability_tests::test_mcp_tools_call_steward_run_analysis_denied_for_observer_returns_method_not_found ... ok
+test server::p029_capability_tests::test_mcp_tools_list_excludes_steward_entirely_for_agent ... ok
+test server::p029_capability_tests::test_mcp_tools_list_filtered_for_agent ... ok
+test server::p029_capability_tests::test_mcp_tools_list_filtered_for_observer ... ok
+test server::p029_capability_tests::test_mcp_tools_list_filtered_for_operator ... ok
+test server::p029_capability_tests::test_mcp_tools_list_includes_steward_readers_for_observer ... ok
+test server::p029_capability_tests::test_mcp_tools_list_includes_steward_trio_for_operator ... ok
+test server::resource_tests::p089_temp_artifact_inventory_resource_template_uses_mcp_uri_template_key ... ok
+test server::resource_tests::scheduler_backpressure_domain_event_maps_to_mcp_notification ... ok
+test server::resource_tests::test_mcp_resource_uri_parser_maps_templates_at_server_boundary ... ok
+test server::tests::p080_clear_permanent_hold_uses_p080_specific_dedup_not_generic_precheck ... ok
+test server::tests::p080_tools_list_omits_codex_aliases_when_rollout_control_unreadable ... ok
+test server::tests::p081_canonical_request_hash_sorts_nested_argument_objects ... ok
+test server::tests::p081_ideas_create_idempotency_replay_does_not_duplicate_command_commit ... 
+thread 'server::tests::p081_ideas_create_idempotency_replay_does_not_duplicate_command_commit' (130932670) has overflowed its stack
+fatal runtime error: stack overflow, aborting
+error: test failed, to rerun pass `-p mcp-server --lib`
+
+Caused by:
+  process didn't exit successfully: `/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/mcp_server-1c61b3ac50c51628` (signal: 6, SIGABRT: process abort signal)
+error: 1 target failed:
+    `-p mcp-server --lib`

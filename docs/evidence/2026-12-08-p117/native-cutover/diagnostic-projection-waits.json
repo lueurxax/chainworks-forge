@@ -1,0 +1,89 @@
+{
+  "binary_sha256": "67845c47da38fb304cc029980a77994a1809b3f18dade9b6b63f74ca87751b83",
+  "status": "diagnostic_before_background_projection_fix",
+  "source": "private isolated daemon.log",
+  "source_sha256": "5aa903126f2628772788d89bbf9a5252a37e760a1abbc858cda300f402465821",
+  "first_line": 11066,
+  "last_line": 11113,
+  "coalesced_commits": [
+    {
+      "line": 11068,
+      "utc": "2026-12-08T14:30:09.516122Z",
+      "operation": "projections.rebuild_run_summary",
+      "write_id_hash": "aeca0225e9961d35",
+      "queue_wait_ms": 497,
+      "tx_duration_ms": 1
+    },
+    {
+      "line": 11072,
+      "utc": "2026-12-08T14:30:10.016576Z",
+      "operation": "projections.rebuild_run_summary",
+      "write_id_hash": "4cabee9fdf1664db",
+      "queue_wait_ms": 498,
+      "tx_duration_ms": 0
+    },
+    {
+      "line": 11076,
+      "utc": "2026-12-08T14:30:10.516208Z",
+      "operation": "projections.refresh_run_list_readbacks",
+      "write_id_hash": "0093623bb93f07fa",
+      "queue_wait_ms": 497,
+      "tx_duration_ms": 0
+    },
+    {
+      "line": 11084,
+      "utc": "2026-12-08T14:30:11.015860Z",
+      "operation": "projections.rebuild_stage_summaries",
+      "write_id_hash": "cc230be5b141666e",
+      "queue_wait_ms": 496,
+      "tx_duration_ms": 0
+    },
+    {
+      "line": 11088,
+      "utc": "2026-12-08T14:30:11.516849Z",
+      "operation": "projections.rebuild_approval_inbox",
+      "write_id_hash": "8d14273b6474a593",
+      "queue_wait_ms": 499,
+      "tx_duration_ms": 0
+    },
+    {
+      "line": 11092,
+      "utc": "2026-12-08T14:30:12.016428Z",
+      "operation": "projections.upsert_artifact_index_entry",
+      "write_id_hash": "599072d926975be3",
+      "queue_wait_ms": 497,
+      "tx_duration_ms": 0
+    },
+    {
+      "line": 11099,
+      "utc": "2026-12-08T14:30:12.517056Z",
+      "operation": "projections.rebuild_artifact_noise_summary",
+      "write_id_hash": "116c9a0cfd203375",
+      "queue_wait_ms": 496,
+      "tx_duration_ms": 1
+    },
+    {
+      "line": 11107,
+      "utc": "2026-12-08T14:30:13.016286Z",
+      "operation": "projections.rebuild_runtime_health_summary",
+      "write_id_hash": "1d223ae838234633",
+      "queue_wait_ms": 497,
+      "tx_duration_ms": 0
+    },
+    {
+      "line": 11111,
+      "utc": "2026-12-08T14:30:13.515741Z",
+      "operation": "projections.refresh_run_list_readbacks",
+      "write_id_hash": "0093623bb93f07fa",
+      "queue_wait_ms": 497,
+      "tx_duration_ms": 0
+    }
+  ],
+  "rebuild_finished": {
+    "line": 11112,
+    "utc": "2026-12-08T14:30:13.516472Z",
+    "run_id": "582472ec-1454-4a46-8149-dcbace84822a"
+  },
+  "total_queue_wait_ms": 4474,
+  "total_tx_duration_ms": 2
+}

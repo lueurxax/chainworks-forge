@@ -165,6 +165,10 @@ pub async fn execute(
             let mediation_items = lead_mediation_confirmations::list_pending(pool).await?;
 
             let mut inbox: Vec<ApprovalInboxItem> = Vec::new();
+            let presented: std::collections::HashMap<String, i64> = sqlx::query_as(
+                "SELECT v.approval_id,v.generation FROM workflow_approval_versions v
+                 JOIN approvals a ON a.id=v.approval_id WHERE a.decision IN ('pending','requested')"
+            ).fetch_all(pool).await?.into_iter().collect();
 
             // Add stage approvals
             for approval in &stage_items {
@@ -175,7 +179,12 @@ pub async fn execute(
                     status: approval.decision.to_string(),
                     requested_at: approval.requested_at.to_rfc3339(),
                     deadline_at: approval.expires_at.map(|t| t.to_rfc3339()),
-                    readback_ref: None,
+                    readback_ref: presented.get(&approval.id.to_string()).map(|generation| {
+                        format!(
+                            "chainworks://runs/{}/workflow-outputs/{generation}/proposal_current",
+                            approval.run_id
+                        )
+                    }),
                     stage_id: Some(approval.stage_id.clone()),
                     decision: Some(approval.decision.to_string()),
                     conflict_id: None,

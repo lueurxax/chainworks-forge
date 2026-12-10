@@ -1,0 +1,528 @@
+{
+  "scope": "Shipped manual release and finalizer with synthetic release inputs; independent of P070/P106 archive replay.",
+  "binary_sha256": "0a65c41b6fc22497f2cf99e915d61fadb08c18695eee8f811bba9de7a8e20aa9",
+  "workflow_sha256": "6b864e8a382d405ad77b6cecd4f46f95494e76978ed630777c4e3a08585a1466",
+  "scenario_sha256": "d3a5b84f8730d5816b36337e0d4dfd609ba4392550ace8c8161d7112330c845f",
+  "receiver": "local bare Git post-receive; Connect is the existing local sandbox adapter",
+  "arms": {
+    "files": {
+      "fixture_root": "/private/tmp/p117-db-eyj08ecp",
+      "run_id": "e48c1b8a-3a9a-4bac-bdc5-4a5a1d0eb6e4",
+      "started": "2026-12-08T14:53:41.709589+00:00",
+      "frozen_transport": "files",
+      "frozen_snapshot_sha256": "95b21387dcfdfff547a50557b7e99f1f501b3cc68cc5156dbeea9e2d5bf19f9f",
+      "setup_approval": {
+        "request": {
+          "approval_id": "22fed572-5f89-4ae9-a33b-b3df627069b8",
+          "resolution": "approve",
+          "caller_request_id": "7140a35e-c2d2-48fd-9e9e-77007b37dac6"
+        },
+        "reply": {
+          "request_id": "7140a35e-c2d2-48fd-9e9e-77007b37dac6",
+          "schema_version": "p083_lifecycle_response_v1",
+          "status": "accepted"
+        }
+      },
+      "base": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+      "branch": "cw/controlled-release/e48c1b8a",
+      "worktree": "/private/tmp/p117-db-eyj08ecp/workspaces/controlled-release/.chainworks/worktrees/cw-controlled-release-e48c1b8a",
+      "approval": {
+        "request": {
+          "approval_id": "5d8ad210-dcf4-450a-9654-bf75c82735b1",
+          "resolution": "approve",
+          "caller_request_id": "c282191a-f752-4d03-9f71-07b890ce66e2"
+        },
+        "time": "2026-12-08T14:53:57.987982+00:00",
+        "reply": {
+          "request_id": "c282191a-f752-4d03-9f71-07b890ce66e2",
+          "schema_version": "p083_lifecycle_response_v1",
+          "status": "accepted"
+        }
+      },
+      "outcome": {
+        "id": "e48c1b8a-3a9a-4bac-bdc5-4a5a1d0eb6e4",
+        "state": "state_12_workflow_complete",
+        "status": "completed",
+        "workflow_snapshot_hash": "95b21387dcfdfff547a50557b7e99f1f501b3cc68cc5156dbeea9e2d5bf19f9f",
+        "stages": [
+          {
+            "id": "61c3ab01-e9c6-4d92-a166-75f41db5b739",
+            "stage_id": "fixture_release_handoff",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          },
+          {
+            "id": "12634de3-d825-457b-b20c-2bbba40c8d93",
+            "stage_id": "fixture_proposal_approval",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          },
+          {
+            "id": "d852ec32-c28f-4ebb-a1c4-7093fe73e1fd",
+            "stage_id": "fixture_freeze_preconditions",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          },
+          {
+            "id": "be58931b-c91c-4461-aff9-a2d0c0075648",
+            "stage_id": "state_11_manual_release",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          },
+          {
+            "id": "48d9f133-e15b-4833-b5bf-43a4b985288f",
+            "stage_id": "state_12_workflow_complete",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          }
+        ]
+      },
+      "finished": "2026-12-08T14:54:15.186144+00:00",
+      "agents": [
+        {
+          "agent_id": "lead_orchestrator",
+          "status": "completed",
+          "stage_id": "fixture_release_handoff"
+        },
+        {
+          "agent_id": "code_writer",
+          "status": "completed",
+          "stage_id": "fixture_freeze_preconditions"
+        },
+        {
+          "agent_id": "commit_and_push_to_github",
+          "status": "completed",
+          "stage_id": "state_11_manual_release"
+        },
+        {
+          "agent_id": "build_archive_and_push_connect",
+          "status": "completed",
+          "stage_id": "state_11_manual_release"
+        },
+        {
+          "agent_id": "lead_orchestrator",
+          "status": "completed",
+          "stage_id": "state_12_workflow_complete"
+        }
+      ],
+      "effects": [
+        {
+          "effect_kind": "git_commit",
+          "status": "settled"
+        },
+        {
+          "effect_kind": "git_push",
+          "status": "settled"
+        },
+        {
+          "effect_kind": "build_archive",
+          "status": "settled"
+        },
+        {
+          "effect_kind": "connect_upload",
+          "status": "settled"
+        }
+      ],
+      "decisions": [
+        {
+          "id": "22fed572-5f89-4ae9-a33b-b3df627069b8",
+          "stage_id": "fixture_proposal_approval",
+          "decision": "granted"
+        },
+        {
+          "id": "5d8ad210-dcf4-450a-9654-bf75c82735b1",
+          "stage_id": "state_11_manual_release",
+          "decision": "granted"
+        }
+      ],
+      "peer": [
+        {
+          "task": "supply_controlled_release_inputs",
+          "mode": "files",
+          "declared_names": [
+            "docs_report",
+            "implementation_review_summary",
+            "prepush_review_report",
+            "proposal_current"
+          ],
+          "output_hashes": {
+            "proposal_current": "30ac62d05105d50b8bee0dd47a08e4f0d0297c92f3aa09056e6ad16668b7d48d",
+            "docs_report": "d7589fca54746b0486e1f03ee717b4b431182bd9eae494a37eaa5807b1748441",
+            "implementation_review_summary": "50203157f1cc2a97f00653816b3fb9545eaeb72f836ed90dd91743d4276cf01c",
+            "prepush_review_report": "0e7554bf70b0ba461c4cebc12f1e3142781684cdfa52580b3bee0c14234cb9ce"
+          },
+          "inputs": {}
+        },
+        {
+          "task": "initial_implementation",
+          "mode": "files",
+          "declared_names": [
+            "tests_result"
+          ],
+          "output_hashes": {
+            "tests_result": "408f82935b435e07e2c1925c190ef6ec03b2d7009853b15d97335676f1778374"
+          },
+          "inputs": {}
+        },
+        {
+          "task": "finalize_run_and_produce_receipts",
+          "mode": "files",
+          "declared_names": [
+            "delivery_receipt",
+            "run_report",
+            "run_state"
+          ],
+          "output_hashes": {
+            "run_report": "8bfe600fc58b3d9eecf525aac715a0c7b05654800426d3697a22718f3159e23e",
+            "run_state": "9c8ea46be520e856d86a1647f115822ad08decb258ec43b64e0b4ade2bfcd19a",
+            "delivery_receipt": "1a1fe8fff286e0da384e47056adcfe3b04a5e390c171d9267610bc31b520dfec"
+          },
+          "inputs": {}
+        }
+      ],
+      "receiver_updates": [
+        "0000000000000000000000000000000000000000 bc2b7027a88598c022ea3adb5aa84c2d0271f8e9 refs/heads/cw/controlled-release/e48c1b8a"
+      ],
+      "queue_errors": [],
+      "provider_final_outputs": {
+        "run_report": "8bfe600fc58b3d9eecf525aac715a0c7b05654800426d3697a22718f3159e23e",
+        "run_state": "9c8ea46be520e856d86a1647f115822ad08decb258ec43b64e0b4ade2bfcd19a"
+      },
+      "file_run_state_projection": {
+        "schema_version": "run-state-projection.v1",
+        "run_id": "e48c1b8a-3a9a-4bac-bdc5-4a5a1d0eb6e4",
+        "current_state": "state_12_workflow_complete",
+        "status": "running"
+      },
+      "receiver_commit": "bc2b7027a88598c022ea3adb5aa84c2d0271f8e9",
+      "tree": "e3c642d9c80e298e24bb0517a76b768049e3a7e5",
+      "receipt": {
+        "run_id": "e48c1b8a-3a9a-4bac-bdc5-4a5a1d0eb6e4",
+        "base_revision": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+        "worktree_root": "/private/tmp/p117-db-eyj08ecp/workspaces/controlled-release/.chainworks/worktrees/cw-controlled-release-e48c1b8a",
+        "release_result": {
+          "branch": "cw/controlled-release/e48c1b8a",
+          "commit_sha": "bc2b7027a88598c022ea3adb5aa84c2d0271f8e9",
+          "failure_reason": null,
+          "failure_stage": null,
+          "files_changed": 1,
+          "remote": "origin",
+          "succeeded": true
+        },
+        "timestamp": "2026-12-08T14:54:08.846200Z"
+      },
+      "output_hashes": {
+        "approved_proposal": "30ac62d05105d50b8bee0dd47a08e4f0d0297c92f3aa09056e6ad16668b7d48d",
+        "git_push_receipt": "ff27d25793edbfeb643b5f6b84d304c25135040e4a94d2ceb9c6e75381037db4",
+        "delivery_receipt": "1a1fe8fff286e0da384e47056adcfe3b04a5e390c171d9267610bc31b520dfec",
+        "run_report": "8bfe600fc58b3d9eecf525aac715a0c7b05654800426d3697a22718f3159e23e",
+        "run_state": "8ed9745b174291ffb9536fc9dbc553a88da673e6cbd1c8ba5a9d5094275358de"
+      },
+      "checks": {
+        "one_received_ref_update": true,
+        "exact_receiver_sha": true,
+        "release_succeeded": true,
+        "base_and_worktree_match": true,
+        "one_granted_release_decision": true,
+        "approved_proposal_bytes": true,
+        "receipt_timestamp_in_release": true,
+        "run_id_matches": true,
+        "complete_stage": true,
+        "fixture_provider_final_outputs": true,
+        "final_report_matches_provider": true,
+        "state_readback": true
+      }
+    },
+    "api": {
+      "fixture_root": "/private/tmp/p117-db-8npbhdn4",
+      "run_id": "2d672712-957b-40ce-95d1-d6272f80c8ce",
+      "started": "2026-12-08T14:54:17.103940+00:00",
+      "frozen_transport": "versioned_api",
+      "frozen_snapshot_sha256": "d6c198b3acacb9edcf0ff0453d0442d474e0ff07254bb6a7691414f17f1f5dd0",
+      "setup_approval": {
+        "request": {
+          "approval_id": "b21bcae9-6cee-4e5c-8bc4-6e1e39b815bc",
+          "resolution": "approve",
+          "caller_request_id": "e037ce8a-e930-4928-8c7e-5d54d0561fea"
+        },
+        "reply": {
+          "request_id": "e037ce8a-e930-4928-8c7e-5d54d0561fea",
+          "schema_version": "p083_lifecycle_response_v1",
+          "status": "accepted"
+        }
+      },
+      "base": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+      "branch": "cw/controlled-release/2d672712",
+      "worktree": "/private/tmp/p117-db-8npbhdn4/workspaces/controlled-release/.chainworks/worktrees/cw-controlled-release-2d672712",
+      "approval": {
+        "request": {
+          "approval_id": "5de8fc6d-f2c6-48a7-9ed2-659a14271998",
+          "resolution": "approve",
+          "caller_request_id": "527a523e-6318-4e4c-8ad2-40c12df618e3"
+        },
+        "time": "2026-12-08T14:54:31.855150+00:00",
+        "reply": {
+          "request_id": "527a523e-6318-4e4c-8ad2-40c12df618e3",
+          "schema_version": "p083_lifecycle_response_v1",
+          "status": "accepted"
+        }
+      },
+      "outcome": {
+        "id": "2d672712-957b-40ce-95d1-d6272f80c8ce",
+        "state": "state_12_workflow_complete",
+        "status": "completed",
+        "workflow_snapshot_hash": "d6c198b3acacb9edcf0ff0453d0442d474e0ff07254bb6a7691414f17f1f5dd0",
+        "stages": [
+          {
+            "id": "eace8f0f-312d-45f8-a67c-d9b1b5ac6ab3",
+            "stage_id": "fixture_release_handoff",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          },
+          {
+            "id": "79825772-cb4e-45d1-b714-60709a4ba1d7",
+            "stage_id": "fixture_proposal_approval",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          },
+          {
+            "id": "511a4ca6-755c-4a64-8e72-bda2522d812c",
+            "stage_id": "fixture_freeze_preconditions",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          },
+          {
+            "id": "a0b49e71-794e-4d72-8a6c-40bb138a5aaf",
+            "stage_id": "state_11_manual_release",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          },
+          {
+            "id": "115e4564-314c-47fa-8052-450ee4f4cc07",
+            "stage_id": "state_12_workflow_complete",
+            "attempt_number": 1,
+            "status": "completed",
+            "settlement_kind": "completed",
+            "failure_reason": null
+          }
+        ]
+      },
+      "finished": "2026-12-08T14:54:47.311299+00:00",
+      "agents": [
+        {
+          "agent_id": "lead_orchestrator",
+          "status": "completed",
+          "stage_id": "fixture_release_handoff"
+        },
+        {
+          "agent_id": "code_writer",
+          "status": "completed",
+          "stage_id": "fixture_freeze_preconditions"
+        },
+        {
+          "agent_id": "commit_and_push_to_github",
+          "status": "completed",
+          "stage_id": "state_11_manual_release"
+        },
+        {
+          "agent_id": "build_archive_and_push_connect",
+          "status": "completed",
+          "stage_id": "state_11_manual_release"
+        },
+        {
+          "agent_id": "lead_orchestrator",
+          "status": "completed",
+          "stage_id": "state_12_workflow_complete"
+        }
+      ],
+      "effects": [
+        {
+          "effect_kind": "git_commit",
+          "status": "settled"
+        },
+        {
+          "effect_kind": "git_push",
+          "status": "settled"
+        },
+        {
+          "effect_kind": "build_archive",
+          "status": "settled"
+        },
+        {
+          "effect_kind": "connect_upload",
+          "status": "settled"
+        }
+      ],
+      "decisions": [
+        {
+          "id": "b21bcae9-6cee-4e5c-8bc4-6e1e39b815bc",
+          "stage_id": "fixture_proposal_approval",
+          "decision": "granted"
+        },
+        {
+          "id": "5de8fc6d-f2c6-48a7-9ed2-659a14271998",
+          "stage_id": "state_11_manual_release",
+          "decision": "granted"
+        }
+      ],
+      "peer": [
+        {
+          "task": "supply_controlled_release_inputs",
+          "mode": "api",
+          "declared_names": [
+            "proposal_current",
+            "docs_report",
+            "implementation_review_summary",
+            "prepush_review_report"
+          ],
+          "output_hashes": {
+            "proposal_current": "30ac62d05105d50b8bee0dd47a08e4f0d0297c92f3aa09056e6ad16668b7d48d",
+            "docs_report": "d7589fca54746b0486e1f03ee717b4b431182bd9eae494a37eaa5807b1748441",
+            "implementation_review_summary": "50203157f1cc2a97f00653816b3fb9545eaeb72f836ed90dd91743d4276cf01c",
+            "prepush_review_report": "0e7554bf70b0ba461c4cebc12f1e3142781684cdfa52580b3bee0c14234cb9ce"
+          },
+          "inputs": {}
+        },
+        {
+          "task": "initial_implementation",
+          "mode": "api",
+          "declared_names": [
+            "tests_result"
+          ],
+          "output_hashes": {
+            "tests_result": "408f82935b435e07e2c1925c190ef6ec03b2d7009853b15d97335676f1778374"
+          },
+          "inputs": {
+            "approved_proposal": {
+              "generation": 2,
+              "sha256": "30ac62d05105d50b8bee0dd47a08e4f0d0297c92f3aa09056e6ad16668b7d48d"
+            }
+          }
+        },
+        {
+          "task": "finalize_run_and_produce_receipts",
+          "mode": "api",
+          "declared_names": [
+            "run_report",
+            "run_state"
+          ],
+          "output_hashes": {
+            "run_report": "8bfe600fc58b3d9eecf525aac715a0c7b05654800426d3697a22718f3159e23e",
+            "run_state": "9c8ea46be520e856d86a1647f115822ad08decb258ec43b64e0b4ade2bfcd19a"
+          },
+          "inputs": {
+            "approved_proposal": {
+              "generation": 2,
+              "sha256": "30ac62d05105d50b8bee0dd47a08e4f0d0297c92f3aa09056e6ad16668b7d48d"
+            },
+            "implementation_review_summary": {
+              "generation": 1,
+              "sha256": "50203157f1cc2a97f00653816b3fb9545eaeb72f836ed90dd91743d4276cf01c"
+            },
+            "release_manifest": {
+              "generation": 4,
+              "sha256": "1edbc7740d710a82110c38d58c34d5abde28ca01125ba356dd8c9a4336503ad3"
+            },
+            "git_push_receipt": {
+              "generation": 4,
+              "sha256": "6669d6142236e9a58b257803d766f387ed7aefd8b9f8a2fad82b8d1f9b81d931"
+            },
+            "release_bundle_manifest": {
+              "generation": 5,
+              "sha256": "acbf179027d2baebcab9b2462d9c935bd81415e5308c391477511318dfb753f7"
+            },
+            "connect_upload_receipt": {
+              "generation": 5,
+              "sha256": "ae315d966814952349cc521e39ec2520d67769b11daee814159eddceace7c6f4"
+            },
+            "delivery_receipt": {
+              "generation": 5,
+              "sha256": "1e2f994b28d5fc2fa1ae624329b27ac247aedabc0d6f4c6befb15a0167cd1a39"
+            }
+          }
+        }
+      ],
+      "receiver_updates": [
+        "0000000000000000000000000000000000000000 591804f9d2ef9a371ecd1dfdccfac3b4ed292f86 refs/heads/cw/controlled-release/2d672712"
+      ],
+      "queue_errors": [],
+      "provider_final_outputs": {
+        "run_report": "8bfe600fc58b3d9eecf525aac715a0c7b05654800426d3697a22718f3159e23e",
+        "run_state": "9c8ea46be520e856d86a1647f115822ad08decb258ec43b64e0b4ade2bfcd19a"
+      },
+      "receipt_at_finalizer": {
+        "generation": 5,
+        "sha256": "1e2f994b28d5fc2fa1ae624329b27ac247aedabc0d6f4c6befb15a0167cd1a39"
+      },
+      "receipt_at_completion": {
+        "generation": 5,
+        "sha256": "1e2f994b28d5fc2fa1ae624329b27ac247aedabc0d6f4c6befb15a0167cd1a39"
+      },
+      "finalizer_approved_sha256": "30ac62d05105d50b8bee0dd47a08e4f0d0297c92f3aa09056e6ad16668b7d48d",
+      "receiver_commit": "591804f9d2ef9a371ecd1dfdccfac3b4ed292f86",
+      "tree": "e3c642d9c80e298e24bb0517a76b768049e3a7e5",
+      "receipt": {
+        "run_id": "2d672712-957b-40ce-95d1-d6272f80c8ce",
+        "base_revision": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+        "worktree_root": "/private/tmp/p117-db-8npbhdn4/workspaces/controlled-release/.chainworks/worktrees/cw-controlled-release-2d672712",
+        "release_result": {
+          "commit_sha": "591804f9d2ef9a371ecd1dfdccfac3b4ed292f86",
+          "branch": "cw/controlled-release/2d672712",
+          "remote": "origin",
+          "files_changed": 1,
+          "succeeded": true,
+          "failure_stage": null,
+          "failure_reason": null
+        },
+        "timestamp": "2026-12-08T14:54:41.534002Z"
+      },
+      "output_hashes": {
+        "approved_proposal": "30ac62d05105d50b8bee0dd47a08e4f0d0297c92f3aa09056e6ad16668b7d48d",
+        "git_push_receipt": "6669d6142236e9a58b257803d766f387ed7aefd8b9f8a2fad82b8d1f9b81d931",
+        "delivery_receipt": "1e2f994b28d5fc2fa1ae624329b27ac247aedabc0d6f4c6befb15a0167cd1a39",
+        "run_report": "8bfe600fc58b3d9eecf525aac715a0c7b05654800426d3697a22718f3159e23e",
+        "run_state": "9c8ea46be520e856d86a1647f115822ad08decb258ec43b64e0b4ade2bfcd19a"
+      },
+      "checks": {
+        "one_received_ref_update": true,
+        "exact_receiver_sha": true,
+        "release_succeeded": true,
+        "base_and_worktree_match": true,
+        "one_granted_release_decision": true,
+        "approved_proposal_bytes": true,
+        "receipt_timestamp_in_release": true,
+        "run_id_matches": true,
+        "complete_stage": true,
+        "fixture_provider_final_outputs": true,
+        "final_report_matches_provider": true,
+        "state_readback": true
+      }
+    }
+  },
+  "comparison": {
+    "equal_base": true,
+    "equal_target_tree": true,
+    "equal_reports": true,
+    "equal_provider_final_outputs": true,
+    "equal_target_sha": false,
+    "target_sha_basis": "Each native git commit includes its unique run ID in the commit message."
+  }
+}

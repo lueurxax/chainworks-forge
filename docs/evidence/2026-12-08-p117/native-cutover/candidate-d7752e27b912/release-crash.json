@@ -1,0 +1,161 @@
+{
+  "scope": "Separate synthetic API release crash after physical Git acceptance.",
+  "binary_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+  "workflow_sha256": "6b864e8a382d405ad77b6cecd4f46f95494e76978ed630777c4e3a08585a1466",
+  "release_setup_sha256": "28c200ed4928b3a43090cd26140808d45eeb90bd5ef62ee27eca199a48099dae",
+  "scenario_sha256": "74fbb398851fe3c577efea1780510bffa8d8247e4fc08fc275ce39cf4402aa64",
+  "fixture_root": "/private/tmp/p117-db-ddxrn5x7",
+  "run_id": "4a2fde7c-ce78-4eb6-8608-be01ad424150",
+  "started": "2026-12-08T15:03:41.766307+00:00",
+  "frozen_transport": "versioned_api",
+  "frozen_snapshot_sha256": "d6c198b3acacb9edcf0ff0453d0442d474e0ff07254bb6a7691414f17f1f5dd0",
+  "setup_approval": {
+    "request": {
+      "approval_id": "28f87cd8-fea1-4185-8b60-991ff54ed7d3",
+      "resolution": "approve",
+      "caller_request_id": "2ce45c9b-765c-4fa7-82b6-a121b2f14e8f"
+    },
+    "reply": {
+      "request_id": "2ce45c9b-765c-4fa7-82b6-a121b2f14e8f",
+      "schema_version": "p083_lifecycle_response_v1",
+      "status": "accepted"
+    }
+  },
+  "base": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+  "branch": "cw/controlled-release/4a2fde7c",
+  "worktree": "/private/tmp/p117-db-ddxrn5x7/workspaces/controlled-release/.chainworks/worktrees/cw-controlled-release-4a2fde7c",
+  "approval": {
+    "time": "2026-12-08T15:03:56.014186+00:00",
+    "request": {
+      "approval_id": "74f78338-409c-41bb-abbb-2c2b28748345",
+      "resolution": "approve",
+      "caller_request_id": "efc0d995-6626-4c6c-8b47-18014687a93a"
+    },
+    "reply": {
+      "request_id": "efc0d995-6626-4c6c-8b47-18014687a93a",
+      "schema_version": "p083_lifecycle_response_v1",
+      "status": "accepted"
+    }
+  },
+  "received_before_crash": "f794efc9dbca1835f38f57fde45d173d6e944440",
+  "before_crash": {
+    "id": "992a15cf-053e-4edc-ad1e-3eb427042f74",
+    "stage_execution_id": "cbabc5aa-a74e-48c0-aa7d-8e1dc2b447ae",
+    "agent_execution_id": "3f980f35-c2df-4b2e-99aa-631db76c664c",
+    "status": "executing",
+    "external_write_attempted": 1,
+    "lease_expires_at": "2026-12-08T15:04:31.075387+00:00",
+    "last_error_kind": null,
+    "settlement_txn_id": null
+  },
+  "receipts_before_crash": [],
+  "crash_time": "2026-12-08T15:04:02.184262+00:00",
+  "daemon_exit": -9,
+  "restarted_at": "2026-12-08T15:04:31.511134+00:00",
+  "approval_replay": {
+    "request_id": "efc0d995-6626-4c6c-8b47-18014687a93a",
+    "schema_version": "p083_lifecycle_response_v1",
+    "status": "accepted"
+  },
+  "retry": {
+    "request": {
+      "stage_execution_id": "cbabc5aa-a74e-48c0-aa7d-8e1dc2b447ae",
+      "caller_request_id": "d076abda-e278-4414-90e7-e7b39c8ab85a"
+    },
+    "error": "{'code': -32603, 'message': 'INTERNAL', 'data': {'code': 'INTERNAL', 'request_id': 'be31b643-0ef3-403c-8ed6-d61a62778016'}}"
+  },
+  "finished": "2026-12-08T15:04:37.525116+00:00",
+  "outcome": {
+    "id": "4a2fde7c-ce78-4eb6-8608-be01ad424150",
+    "state": "state_11_manual_release",
+    "status": "waiting_approval",
+    "workflow_snapshot_hash": "d6c198b3acacb9edcf0ff0453d0442d474e0ff07254bb6a7691414f17f1f5dd0",
+    "stages": [
+      {
+        "id": "01dbb7db-b559-4a2b-b27c-9bceb4a110df",
+        "stage_id": "fixture_release_handoff",
+        "attempt_number": 1,
+        "status": "completed",
+        "settlement_kind": "completed",
+        "failure_reason": null
+      },
+      {
+        "id": "e3e965ab-954a-4539-91e4-7ee9627b05a7",
+        "stage_id": "fixture_proposal_approval",
+        "attempt_number": 1,
+        "status": "completed",
+        "settlement_kind": "completed",
+        "failure_reason": null
+      },
+      {
+        "id": "04111bf2-22d5-4355-ae92-6574ae02e9d1",
+        "stage_id": "fixture_freeze_preconditions",
+        "attempt_number": 1,
+        "status": "completed",
+        "settlement_kind": "completed",
+        "failure_reason": null
+      },
+      {
+        "id": "cbabc5aa-a74e-48c0-aa7d-8e1dc2b447ae",
+        "stage_id": "state_11_manual_release",
+        "attempt_number": 1,
+        "status": "failed",
+        "settlement_kind": "failed",
+        "failure_reason": null
+      }
+    ]
+  },
+  "after_recovery": {
+    "id": "992a15cf-053e-4edc-ad1e-3eb427042f74",
+    "stage_execution_id": "cbabc5aa-a74e-48c0-aa7d-8e1dc2b447ae",
+    "agent_execution_id": "3f980f35-c2df-4b2e-99aa-631db76c664c",
+    "status": "executing",
+    "external_write_attempted": 1,
+    "lease_expires_at": "2026-12-08T15:04:31.075387+00:00",
+    "last_error_kind": null,
+    "settlement_txn_id": null
+  },
+  "all_effects": [
+    {
+      "effect_kind": "git_commit",
+      "status": "settled"
+    },
+    {
+      "effect_kind": "git_push",
+      "status": "executing"
+    }
+  ],
+  "queue_errors": [
+    {
+      "kind": "invoke_agent",
+      "last_error": "requires_effect_reconciliation: native release 992a15cf-053e-4edc-ad1e-3eb427042f74 cannot be dispatched again"
+    },
+    {
+      "kind": "advance_run",
+      "last_error": "requires_effect_reconciliation: {\"schema_version\":\"requires_effect_reconciliation_v1\",\"error\":\"requires_effect_reconciliation\",\"run_id\":\"4a2fde7c-ce78-4eb6-8608-be01ad424150\",\"stage_execution_id\":\"cbabc5aa-a74e-48c0-aa7d-8e1dc2b447ae\",\"agent_execution_id\":null,\"effect_ids\":[\"992a15cf-053e-4edc-ad1e-3eb427042f74\"],\"reason\":\"unresolved_executing\",\"retry_forbidden\":true,\"recommended_mcp_tool\":\"effects.inspect or effects.reconcile\",\"projection_updated_at\":null}"
+    }
+  ],
+  "receipts_after_recovery": [],
+  "receiver_updates": [
+    "0000000000000000000000000000000000000000 f794efc9dbca1835f38f57fde45d173d6e944440 refs/heads/cw/controlled-release/4a2fde7c"
+  ],
+  "received_after_recovery": "f794efc9dbca1835f38f57fde45d173d6e944440",
+  "git_push_invocations": [
+    [
+      "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+      "push",
+      "origin",
+      "f794efc9dbca1835f38f57fde45d173d6e944440:refs/heads/cw/controlled-release/4a2fde7c"
+    ]
+  ],
+  "checks": {
+    "accepted_ref_before_sigkill": true,
+    "one_bare_ref_update": true,
+    "one_git_push_invocation": true,
+    "same_unresolved_push": true,
+    "no_unverified_receipts": true,
+    "no_downstream_release": true,
+    "operator_retry_held": true,
+    "run_held": true
+  }
+}

@@ -1,0 +1,11 @@
+Chainworks gate reports: /Users/user/Documents/Chainworks Forge/docs/evidence/2026-12-09-review-context/gate-reports/gate-598krvt5
+==> No prior Chainworks Forge crash logs found
+==> Guard: Xcode Rust builds use shared Cargo cache policy
+cache lifecycle tests passed
+Chainworks gate reports: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-hkme1if7/tmp/cw-scratch-test.qXeA41/gate-reports/gate-_3n_2w9p
+Chainworks gate reports: /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-hkme1if7/tmp/cw-scratch-test.qXeA41/gate-reports/gate-4hlryu4y
+build scratch tests passed
+==> Guard: test-plan selectedTests match Swift Testing tags
+==> Guard: proposal number uniqueness and ROADMAP link integrity
+Proposal-number hygiene guard passed
+check-boundary-coverage: no in-scope boundary files changed; check passes

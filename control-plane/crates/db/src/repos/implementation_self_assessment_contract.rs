@@ -42,6 +42,27 @@ pub async fn persist_implementation_self_assessment_summary(
     let mut tx = begin_registered_immediate_transaction(pool, crate::writer::class_a_operation("artifact_contract_summaries.persist", crate::write_class::WriteLane::CriticalBarrier, "artifact_contract_summaries.persist"), "artifact_contract_summaries.persist")
         .await
         .context("begin artifact contract transaction")?;
+    persist_implementation_self_assessment_summary_tx(
+        &mut tx, run_id, artifact_id, source_contract_id, summary, created_at,
+    ).await?;
+    tx.commit()
+        .await
+        .context("commit artifact contract transaction")?;
+    log_write_transaction("artifact_contract_summaries.persist", tx_started);
+
+    find_active_implementation_self_assessment_summary(pool, run_id)
+        .await?
+        .context("active implementation self-assessment summary after persist")
+}
+
+pub async fn persist_implementation_self_assessment_summary_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    run_id: RunId,
+    artifact_id: ArtifactId,
+    source_contract_id: &str,
+    summary: &ImplementationSelfAssessmentSummary,
+    created_at: DateTime<Utc>,
+) -> Result<()> {
     let run_id_str = run_id.to_string();
     let artifact_id_str = artifact_id.to_string();
     let source_kind = classify_source_kind(source_contract_id, summary);
@@ -180,14 +201,7 @@ pub async fn persist_implementation_self_assessment_summary(
         .context("activate artifact contract summary")?;
     }
 
-    tx.commit()
-        .await
-        .context("commit artifact contract transaction")?;
-    log_write_transaction("artifact_contract_summaries.persist", tx_started);
-
-    find_active_implementation_self_assessment_summary(pool, run_id)
-        .await?
-        .context("active implementation self-assessment summary after persist")
+    Ok(())
 }
 
 pub async fn v1_fallback_retirement_check(pool: &SqlitePool) -> Result<V1FallbackRetirementCheck> {

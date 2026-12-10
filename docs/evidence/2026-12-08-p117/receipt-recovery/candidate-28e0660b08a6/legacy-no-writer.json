@@ -1,0 +1,2532 @@
+{
+  "candidate_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+  "original_runner_sha256": "bd210c94b2fe67f996e4254e063cd85baf546f5f405e31dff4e7d13c25ee577d",
+  "old_heartbeat_sha256": "c1507083fbe4936ad347171e5a7c3d8d38c2e100a2fa6e649e69836b92175adc",
+  "current": {
+    "background_runs": 10,
+    "operator": [
+      {
+        "command": "approve",
+        "ordinal": 0,
+        "scheduled_ms": 1000,
+        "send_ms": 1003.904,
+        "accepted": true,
+        "reply_ms": 1017.422,
+        "latency_ms": 13.518,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 1009.19
+      },
+      {
+        "command": "retry",
+        "ordinal": 0,
+        "scheduled_ms": 1120,
+        "send_ms": 1124.02,
+        "accepted": true,
+        "reply_ms": 1132.555,
+        "latency_ms": 8.535,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 1126.712
+      },
+      {
+        "command": "approve",
+        "ordinal": 1,
+        "scheduled_ms": 1240,
+        "send_ms": 1241.85,
+        "accepted": true,
+        "reply_ms": 1249.655,
+        "latency_ms": 7.805,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 1244.5
+      },
+      {
+        "command": "retry",
+        "ordinal": 1,
+        "scheduled_ms": 1360,
+        "send_ms": 1364.966,
+        "accepted": true,
+        "reply_ms": 1374.244,
+        "latency_ms": 9.278,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 1367.789
+      },
+      {
+        "command": "approve",
+        "ordinal": 2,
+        "scheduled_ms": 1480,
+        "send_ms": 1483.241,
+        "accepted": true,
+        "reply_ms": 1492.729,
+        "latency_ms": 9.488,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 1486.153
+      },
+      {
+        "command": "retry",
+        "ordinal": 2,
+        "scheduled_ms": 1600,
+        "send_ms": 1604.743,
+        "accepted": true,
+        "reply_ms": 1614.25,
+        "latency_ms": 9.507,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 1607.996
+      },
+      {
+        "command": "approve",
+        "ordinal": 3,
+        "scheduled_ms": 1720,
+        "send_ms": 1724.889,
+        "accepted": true,
+        "reply_ms": 1732.89,
+        "latency_ms": 8.001,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 1727.63
+      },
+      {
+        "command": "retry",
+        "ordinal": 3,
+        "scheduled_ms": 1840,
+        "send_ms": 1840.648,
+        "accepted": true,
+        "reply_ms": 1849.398,
+        "latency_ms": 8.75,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 1843.208
+      },
+      {
+        "command": "approve",
+        "ordinal": 4,
+        "scheduled_ms": 1960,
+        "send_ms": 1963.048,
+        "accepted": true,
+        "reply_ms": 1969.437,
+        "latency_ms": 6.389,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 1965.076
+      },
+      {
+        "command": "retry",
+        "ordinal": 4,
+        "scheduled_ms": 2080,
+        "send_ms": 2080.297,
+        "accepted": true,
+        "reply_ms": 2088.074,
+        "latency_ms": 7.777,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 2082.009
+      },
+      {
+        "command": "approve",
+        "ordinal": 5,
+        "scheduled_ms": 2200,
+        "send_ms": 2201.451,
+        "accepted": true,
+        "reply_ms": 2207.187,
+        "latency_ms": 5.736,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 2203.293
+      },
+      {
+        "command": "retry",
+        "ordinal": 5,
+        "scheduled_ms": 2320,
+        "send_ms": 2324.968,
+        "accepted": true,
+        "reply_ms": 2330.94,
+        "latency_ms": 5.972,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 2326.829
+      },
+      {
+        "command": "approve",
+        "ordinal": 6,
+        "scheduled_ms": 2440,
+        "send_ms": 2444.832,
+        "accepted": true,
+        "reply_ms": 2450.864,
+        "latency_ms": 6.032,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 2446.796
+      },
+      {
+        "command": "retry",
+        "ordinal": 6,
+        "scheduled_ms": 2560,
+        "send_ms": 2561.455,
+        "accepted": true,
+        "reply_ms": 2569.681,
+        "latency_ms": 8.226,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 2563.499
+      },
+      {
+        "command": "approve",
+        "ordinal": 7,
+        "scheduled_ms": 2680,
+        "send_ms": 2681.127,
+        "accepted": true,
+        "reply_ms": 2686.995,
+        "latency_ms": 5.868,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 2682.99
+      },
+      {
+        "command": "retry",
+        "ordinal": 7,
+        "scheduled_ms": 2800,
+        "send_ms": 2803.625,
+        "accepted": true,
+        "reply_ms": 2809.235,
+        "latency_ms": 5.61,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 2805.533
+      },
+      {
+        "command": "approve",
+        "ordinal": 8,
+        "scheduled_ms": 2920,
+        "send_ms": 2923.843,
+        "accepted": true,
+        "reply_ms": 2929.162,
+        "latency_ms": 5.319,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 2925.486
+      },
+      {
+        "command": "retry",
+        "ordinal": 8,
+        "scheduled_ms": 3040,
+        "send_ms": 3042.248,
+        "accepted": true,
+        "reply_ms": 3048.197,
+        "latency_ms": 5.949,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 3044.024
+      },
+      {
+        "command": "approve",
+        "ordinal": 9,
+        "scheduled_ms": 3160,
+        "send_ms": 3160.529,
+        "accepted": true,
+        "reply_ms": 3167.416,
+        "latency_ms": 6.887,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 3162.921
+      },
+      {
+        "command": "retry",
+        "ordinal": 9,
+        "scheduled_ms": 3280,
+        "send_ms": 3283.202,
+        "accepted": true,
+        "reply_ms": 3288.95,
+        "latency_ms": 5.748,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 3284.933
+      },
+      {
+        "command": "approve",
+        "ordinal": 10,
+        "scheduled_ms": 3400,
+        "send_ms": 3402.065,
+        "accepted": true,
+        "reply_ms": 3407.87,
+        "latency_ms": 5.805,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 3403.817
+      },
+      {
+        "command": "retry",
+        "ordinal": 10,
+        "scheduled_ms": 3520,
+        "send_ms": 3525.024,
+        "accepted": true,
+        "reply_ms": 3531.827,
+        "latency_ms": 6.803,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 3527.111
+      },
+      {
+        "command": "approve",
+        "ordinal": 11,
+        "scheduled_ms": 3640,
+        "send_ms": 3643.457,
+        "accepted": true,
+        "reply_ms": 3653.856,
+        "latency_ms": 10.399,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 3646.818
+      },
+      {
+        "command": "retry",
+        "ordinal": 11,
+        "scheduled_ms": 3760,
+        "send_ms": 3760.761,
+        "accepted": true,
+        "reply_ms": 3772.831,
+        "latency_ms": 12.07,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 3764.209
+      },
+      {
+        "command": "approve",
+        "ordinal": 12,
+        "scheduled_ms": 3880,
+        "send_ms": 3883.254,
+        "accepted": true,
+        "reply_ms": 3890.105,
+        "latency_ms": 6.851,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 3885.436
+      },
+      {
+        "command": "retry",
+        "ordinal": 12,
+        "scheduled_ms": 4000,
+        "send_ms": 4002.29,
+        "accepted": true,
+        "reply_ms": 4013.444,
+        "latency_ms": 11.154,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 4005.151
+      },
+      {
+        "command": "approve",
+        "ordinal": 13,
+        "scheduled_ms": 4120,
+        "send_ms": 4124.413,
+        "accepted": true,
+        "reply_ms": 4137.044,
+        "latency_ms": 12.631,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 4129.178
+      },
+      {
+        "command": "retry",
+        "ordinal": 13,
+        "scheduled_ms": 4240,
+        "send_ms": 4241.613,
+        "accepted": true,
+        "reply_ms": 4255.148,
+        "latency_ms": 13.535,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 4246.077
+      },
+      {
+        "command": "approve",
+        "ordinal": 14,
+        "scheduled_ms": 4360,
+        "send_ms": 4364.563,
+        "accepted": true,
+        "reply_ms": 4376.323,
+        "latency_ms": 11.76,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 4368.645
+      },
+      {
+        "command": "retry",
+        "ordinal": 14,
+        "scheduled_ms": 4480,
+        "send_ms": 4484.854,
+        "accepted": true,
+        "reply_ms": 4494.922,
+        "latency_ms": 10.068,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 4487.793
+      },
+      {
+        "command": "approve",
+        "ordinal": 15,
+        "scheduled_ms": 4600,
+        "send_ms": 4601.024,
+        "accepted": true,
+        "reply_ms": 4611.045,
+        "latency_ms": 10.021,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 4604.223
+      },
+      {
+        "command": "retry",
+        "ordinal": 15,
+        "scheduled_ms": 4720,
+        "send_ms": 4725.069,
+        "accepted": true,
+        "reply_ms": 4738.596,
+        "latency_ms": 13.527,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 4729.956
+      },
+      {
+        "command": "approve",
+        "ordinal": 16,
+        "scheduled_ms": 4840,
+        "send_ms": 4845.045,
+        "accepted": true,
+        "reply_ms": 4858.21,
+        "latency_ms": 13.165,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 1,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 4850.065
+      },
+      {
+        "command": "retry",
+        "ordinal": 16,
+        "scheduled_ms": 4960,
+        "send_ms": 4964.764,
+        "accepted": true,
+        "reply_ms": 4979.026,
+        "latency_ms": 14.262,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 4969.45
+      },
+      {
+        "command": "approve",
+        "ordinal": 17,
+        "scheduled_ms": 5080,
+        "send_ms": 5083.299,
+        "accepted": true,
+        "reply_ms": 5098.731,
+        "latency_ms": 15.432,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 5088.671
+      },
+      {
+        "command": "retry",
+        "ordinal": 17,
+        "scheduled_ms": 5200,
+        "send_ms": 5203.286,
+        "accepted": true,
+        "reply_ms": 5215.955,
+        "latency_ms": 12.669,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 5207.389
+      },
+      {
+        "command": "approve",
+        "ordinal": 18,
+        "scheduled_ms": 5320,
+        "send_ms": 5325.069,
+        "accepted": true,
+        "reply_ms": 5339.677,
+        "latency_ms": 14.608,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 5330.292
+      },
+      {
+        "command": "retry",
+        "ordinal": 18,
+        "scheduled_ms": 5440,
+        "send_ms": 5445.031,
+        "accepted": true,
+        "reply_ms": 5459.115,
+        "latency_ms": 14.084,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 5448.886
+      },
+      {
+        "command": "approve",
+        "ordinal": 19,
+        "scheduled_ms": 5560,
+        "send_ms": 5562.883,
+        "accepted": true,
+        "reply_ms": 5578.281,
+        "latency_ms": 15.398,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 5568.056
+      },
+      {
+        "command": "retry",
+        "ordinal": 19,
+        "scheduled_ms": 5680,
+        "send_ms": 5682.441,
+        "accepted": true,
+        "reply_ms": 5696.819,
+        "latency_ms": 14.378,
+        "journal_unique": true,
+        "state_verified": true,
+        "queue_wait_ms": 0,
+        "lock_wait_ms": 0,
+        "busy_retries": 0,
+        "writer_execution_start_ms": 5687.674
+      }
+    ],
+    "process_samples": [
+      [
+        3.661,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        500.215,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        1004.288,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        1505.06,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        2001.71,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        2501.176,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        3005.03,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        3504.998,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        4005.029,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        4505.028,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        5005.053,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        5505.092,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        6001.347,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        6505.041,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        7005.232,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        7501.939,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        8002.927,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        8503.653,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        9005.016,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        9503.217,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ],
+      [
+        10003.766,
+        {
+          "agents": 20,
+          "runs": 10,
+          "live_acp_pids": 20,
+          "workspaces_with_two_live_agents": 10
+        }
+      ]
+    ],
+    "wal_sample_ms_bytes": [
+      [
+        3.634,
+        4140632
+      ],
+      [
+        28.628,
+        4140632
+      ],
+      [
+        53.919,
+        4140632
+      ],
+      [
+        80.05,
+        4140632
+      ],
+      [
+        101.482,
+        4140632
+      ],
+      [
+        126.06,
+        4140632
+      ],
+      [
+        154.772,
+        4140632
+      ],
+      [
+        176.719,
+        4140632
+      ],
+      [
+        203.634,
+        4140632
+      ],
+      [
+        228.165,
+        4140632
+      ],
+      [
+        253.734,
+        4140632
+      ],
+      [
+        280.04,
+        4140632
+      ],
+      [
+        301.839,
+        4140632
+      ],
+      [
+        325.737,
+        4140632
+      ],
+      [
+        351.289,
+        4140632
+      ],
+      [
+        378.759,
+        4140632
+      ],
+      [
+        403.716,
+        4140632
+      ],
+      [
+        430.034,
+        4140632
+      ],
+      [
+        451.826,
+        4140632
+      ],
+      [
+        478.375,
+        4140632
+      ],
+      [
+        500.113,
+        4140632
+      ],
+      [
+        526.792,
+        4140632
+      ],
+      [
+        552.665,
+        4140632
+      ],
+      [
+        579.134,
+        4140632
+      ],
+      [
+        604.006,
+        4140632
+      ],
+      [
+        630.055,
+        4140632
+      ],
+      [
+        653.92,
+        4140632
+      ],
+      [
+        678.174,
+        4140632
+      ],
+      [
+        703.825,
+        4140632
+      ],
+      [
+        728.188,
+        4140632
+      ],
+      [
+        754.878,
+        4140632
+      ],
+      [
+        780.039,
+        4140632
+      ],
+      [
+        801.432,
+        4140632
+      ],
+      [
+        826.253,
+        4140632
+      ],
+      [
+        850.813,
+        4140632
+      ],
+      [
+        878.173,
+        4140632
+      ],
+      [
+        901.257,
+        4140632
+      ],
+      [
+        926.973,
+        4140632
+      ],
+      [
+        951.887,
+        4140632
+      ],
+      [
+        979.872,
+        4140632
+      ],
+      [
+        1004.208,
+        4140632
+      ],
+      [
+        1028.645,
+        4140632
+      ],
+      [
+        1053.629,
+        4140632
+      ],
+      [
+        1075.165,
+        4140632
+      ],
+      [
+        1105.024,
+        4140632
+      ],
+      [
+        1126.724,
+        4140632
+      ],
+      [
+        1152.682,
+        4140632
+      ],
+      [
+        1180.015,
+        4140632
+      ],
+      [
+        1205.0,
+        4140632
+      ],
+      [
+        1230.009,
+        4140632
+      ],
+      [
+        1250.165,
+        4185952
+      ],
+      [
+        1280.018,
+        4185952
+      ],
+      [
+        1302.428,
+        4185952
+      ],
+      [
+        1328.322,
+        4185952
+      ],
+      [
+        1352.107,
+        4223032
+      ],
+      [
+        1379.998,
+        4387832
+      ],
+      [
+        1402.6,
+        4387832
+      ],
+      [
+        1430.031,
+        4387832
+      ],
+      [
+        1455.024,
+        4387832
+      ],
+      [
+        1478.167,
+        4387832
+      ],
+      [
+        1505.018,
+        4544392
+      ],
+      [
+        1529.33,
+        4544392
+      ],
+      [
+        1554.69,
+        4544392
+      ],
+      [
+        1576.509,
+        4544392
+      ],
+      [
+        1605.019,
+        4544392
+      ],
+      [
+        1629.996,
+        4705072
+      ],
+      [
+        1655.012,
+        4705072
+      ],
+      [
+        1676.255,
+        4705072
+      ],
+      [
+        1705.019,
+        4705072
+      ],
+      [
+        1730.005,
+        4705072
+      ],
+      [
+        1753.327,
+        4861632
+      ],
+      [
+        1775.138,
+        4861632
+      ],
+      [
+        1800.121,
+        4861632
+      ],
+      [
+        1826.541,
+        4861632
+      ],
+      [
+        1855.02,
+        5059392
+      ],
+      [
+        1876.097,
+        5059392
+      ],
+      [
+        1905.023,
+        5059392
+      ],
+      [
+        1925.779,
+        5059392
+      ],
+      [
+        1952.235,
+        5059392
+      ],
+      [
+        1980.021,
+        5215952
+      ],
+      [
+        2001.687,
+        5215952
+      ],
+      [
+        2030.017,
+        5215952
+      ],
+      [
+        2054.896,
+        5285992
+      ],
+      [
+        2076.307,
+        5285992
+      ],
+      [
+        2102.468,
+        5446672
+      ],
+      [
+        2130.016,
+        5446672
+      ],
+      [
+        2154.289,
+        5446672
+      ],
+      [
+        2178.385,
+        5446672
+      ],
+      [
+        2203.059,
+        5446672
+      ],
+      [
+        2227.824,
+        5623832
+      ],
+      [
+        2250.299,
+        5623832
+      ],
+      [
+        2280.016,
+        5623832
+      ],
+      [
+        2305.005,
+        5623832
+      ],
+      [
+        2330.01,
+        5726856
+      ],
+      [
+        2355.006,
+        5825712
+      ],
+      [
+        2380.007,
+        5825712
+      ],
+      [
+        2404.9,
+        5825712
+      ],
+      [
+        2427.05,
+        5825712
+      ],
+      [
+        2455.013,
+        6006992
+      ],
+      [
+        2476.406,
+        6006992
+      ],
+      [
+        2501.152,
+        6006992
+      ],
+      [
+        2530.042,
+        6006992
+      ],
+      [
+        2554.998,
+        6006992
+      ],
+      [
+        2580.009,
+        6167672
+      ],
+      [
+        2605.008,
+        6167672
+      ],
+      [
+        2630.004,
+        6167672
+      ],
+      [
+        2654.918,
+        6167672
+      ],
+      [
+        2680.015,
+        6167672
+      ],
+      [
+        2705.008,
+        6324232
+      ],
+      [
+        2726.925,
+        6324232
+      ],
+      [
+        2755.013,
+        6324232
+      ],
+      [
+        2780.006,
+        6324232
+      ],
+      [
+        2804.999,
+        6324232
+      ],
+      [
+        2830.009,
+        6476672
+      ],
+      [
+        2853.784,
+        6592032
+      ],
+      [
+        2880.014,
+        6592032
+      ],
+      [
+        2904.776,
+        6592032
+      ],
+      [
+        2927.593,
+        6592032
+      ],
+      [
+        2955.012,
+        6748592
+      ],
+      [
+        2980.006,
+        6748592
+      ],
+      [
+        3005.008,
+        6748592
+      ],
+      [
+        3028.997,
+        6748592
+      ],
+      [
+        3052.78,
+        6909272
+      ],
+      [
+        3080.015,
+        6909272
+      ],
+      [
+        3100.57,
+        6909272
+      ],
+      [
+        3127.138,
+        6909272
+      ],
+      [
+        3150.017,
+        6909272
+      ],
+      [
+        3178.147,
+        7065832
+      ],
+      [
+        3205.017,
+        7065832
+      ],
+      [
+        3225.341,
+        7065832
+      ],
+      [
+        3254.984,
+        7065832
+      ],
+      [
+        3280.013,
+        7065832
+      ],
+      [
+        3305.03,
+        7218272
+      ],
+      [
+        3329.999,
+        7218272
+      ],
+      [
+        3352.233,
+        7255352
+      ],
+      [
+        3380.021,
+        7255352
+      ],
+      [
+        3403.733,
+        7255352
+      ],
+      [
+        3430.022,
+        7420152
+      ],
+      [
+        3453.635,
+        7420152
+      ],
+      [
+        3480.016,
+        7420152
+      ],
+      [
+        3504.929,
+        7420152
+      ],
+      [
+        3527.174,
+        7420152
+      ],
+      [
+        3554.751,
+        7580832
+      ],
+      [
+        3580.028,
+        7580832
+      ],
+      [
+        3605.019,
+        7580832
+      ],
+      [
+        3630.016,
+        7580832
+      ],
+      [
+        3655.005,
+        7737392
+      ],
+      [
+        3678.609,
+        7737392
+      ],
+      [
+        3705.017,
+        7737392
+      ],
+      [
+        3730.012,
+        7737392
+      ],
+      [
+        3755.005,
+        7737392
+      ],
+      [
+        3775.254,
+        7889832
+      ],
+      [
+        3804.013,
+        7889832
+      ],
+      [
+        3829.954,
+        7889832
+      ],
+      [
+        3855.02,
+        8038152
+      ],
+      [
+        3878.034,
+        8038152
+      ],
+      [
+        3904.919,
+        8202952
+      ],
+      [
+        3927.778,
+        8202952
+      ],
+      [
+        3955.03,
+        8202952
+      ],
+      [
+        3977.812,
+        8202952
+      ],
+      [
+        4005.014,
+        8202952
+      ],
+      [
+        4029.043,
+        8363632
+      ],
+      [
+        4054.183,
+        8363632
+      ],
+      [
+        4076.478,
+        8363632
+      ],
+      [
+        4104.652,
+        8363632
+      ],
+      [
+        4130.034,
+        8363632
+      ],
+      [
+        4150.56,
+        8363632
+      ],
+      [
+        4180.042,
+        8363632
+      ],
+      [
+        4205.014,
+        8363632
+      ],
+      [
+        4230.024,
+        8363632
+      ],
+      [
+        4255.107,
+        8363632
+      ],
+      [
+        4277.701,
+        8363632
+      ],
+      [
+        4302.476,
+        8363632
+      ],
+      [
+        4330.037,
+        8363632
+      ],
+      [
+        4353.378,
+        8363632
+      ],
+      [
+        4377.725,
+        8363632
+      ],
+      [
+        4405.035,
+        8363632
+      ],
+      [
+        4426.61,
+        8363632
+      ],
+      [
+        4455.021,
+        8363632
+      ],
+      [
+        4480.018,
+        8363632
+      ],
+      [
+        4505.002,
+        8363632
+      ],
+      [
+        4529.058,
+        8363632
+      ],
+      [
+        4555.032,
+        8363632
+      ],
+      [
+        4575.173,
+        8363632
+      ],
+      [
+        4604.285,
+        8363632
+      ],
+      [
+        4628.241,
+        8363632
+      ],
+      [
+        4655.208,
+        8363632
+      ],
+      [
+        4675.263,
+        8363632
+      ],
+      [
+        4705.04,
+        8363632
+      ],
+      [
+        4729.299,
+        8363632
+      ],
+      [
+        4752.895,
+        8363632
+      ],
+      [
+        4780.042,
+        8363632
+      ],
+      [
+        4802.29,
+        8363632
+      ],
+      [
+        4828.494,
+        8363632
+      ],
+      [
+        4855.046,
+        8363632
+      ],
+      [
+        4880.0,
+        8363632
+      ],
+      [
+        4905.019,
+        8363632
+      ],
+      [
+        4930.011,
+        8363632
+      ],
+      [
+        4955.023,
+        8363632
+      ],
+      [
+        4978.11,
+        8363632
+      ],
+      [
+        5005.022,
+        8363632
+      ],
+      [
+        5028.874,
+        8363632
+      ],
+      [
+        5055.024,
+        8363632
+      ],
+      [
+        5079.987,
+        8363632
+      ],
+      [
+        5105.023,
+        8363632
+      ],
+      [
+        5128.803,
+        8363632
+      ],
+      [
+        5152.865,
+        8363632
+      ],
+      [
+        5176.674,
+        8363632
+      ],
+      [
+        5205.023,
+        8363632
+      ],
+      [
+        5230.017,
+        8363632
+      ],
+      [
+        5254.895,
+        8363632
+      ],
+      [
+        5280.029,
+        8363632
+      ],
+      [
+        5305.017,
+        8363632
+      ],
+      [
+        5329.999,
+        8363632
+      ],
+      [
+        5355.068,
+        8363632
+      ],
+      [
+        5377.128,
+        8363632
+      ],
+      [
+        5405.03,
+        8363632
+      ],
+      [
+        5430.027,
+        8363632
+      ],
+      [
+        5451.187,
+        8363632
+      ],
+      [
+        5478.226,
+        8363632
+      ],
+      [
+        5505.042,
+        8363632
+      ],
+      [
+        5528.707,
+        8363632
+      ],
+      [
+        5554.755,
+        8363632
+      ],
+      [
+        5579.363,
+        8363632
+      ],
+      [
+        5602.235,
+        8363632
+      ],
+      [
+        5630.043,
+        8363632
+      ],
+      [
+        5655.008,
+        8363632
+      ],
+      [
+        5678.411,
+        8363632
+      ],
+      [
+        5702.039,
+        8363632
+      ],
+      [
+        5725.976,
+        8363632
+      ],
+      [
+        5753.833,
+        8363632
+      ],
+      [
+        5780.054,
+        8363632
+      ],
+      [
+        5803.346,
+        8363632
+      ],
+      [
+        5826.139,
+        8363632
+      ],
+      [
+        5852.998,
+        8363632
+      ],
+      [
+        5880.027,
+        8363632
+      ],
+      [
+        5905.006,
+        8363632
+      ],
+      [
+        5930.011,
+        8363632
+      ],
+      [
+        5955.018,
+        8363632
+      ],
+      [
+        5980.043,
+        8363632
+      ],
+      [
+        6001.306,
+        8363632
+      ],
+      [
+        6030.04,
+        8363632
+      ],
+      [
+        6052.97,
+        8363632
+      ],
+      [
+        6078.114,
+        8363632
+      ],
+      [
+        6103.617,
+        8363632
+      ],
+      [
+        6130.031,
+        8363632
+      ],
+      [
+        6155.066,
+        8363632
+      ],
+      [
+        6178.735,
+        8363632
+      ],
+      [
+        6200.67,
+        8363632
+      ],
+      [
+        6230.038,
+        8363632
+      ],
+      [
+        6254.83,
+        8363632
+      ],
+      [
+        6275.643,
+        8363632
+      ],
+      [
+        6305.048,
+        8363632
+      ],
+      [
+        6327.765,
+        8363632
+      ],
+      [
+        6353.624,
+        8363632
+      ],
+      [
+        6380.028,
+        8363632
+      ],
+      [
+        6405.002,
+        8363632
+      ],
+      [
+        6430.007,
+        8363632
+      ],
+      [
+        6455.011,
+        8363632
+      ],
+      [
+        6480.006,
+        8363632
+      ],
+      [
+        6505.01,
+        8363632
+      ],
+      [
+        6529.475,
+        8363632
+      ],
+      [
+        6555.026,
+        8363632
+      ],
+      [
+        6580.009,
+        8363632
+      ],
+      [
+        6605.027,
+        8363632
+      ],
+      [
+        6630.021,
+        8363632
+      ],
+      [
+        6655.004,
+        8363632
+      ],
+      [
+        6680.026,
+        8363632
+      ],
+      [
+        6704.998,
+        8363632
+      ],
+      [
+        6730.032,
+        8363632
+      ],
+      [
+        6755.006,
+        8363632
+      ],
+      [
+        6780.008,
+        8363632
+      ],
+      [
+        6805.012,
+        8363632
+      ],
+      [
+        6830.017,
+        8363632
+      ],
+      [
+        6855.003,
+        8363632
+      ],
+      [
+        6880.02,
+        8363632
+      ],
+      [
+        6905.015,
+        8363632
+      ],
+      [
+        6928.823,
+        8363632
+      ],
+      [
+        6955.022,
+        8363632
+      ],
+      [
+        6979.904,
+        8363632
+      ],
+      [
+        7005.159,
+        8363632
+      ],
+      [
+        7026.67,
+        8363632
+      ],
+      [
+        7055.028,
+        8363632
+      ],
+      [
+        7077.126,
+        8363632
+      ],
+      [
+        7103.616,
+        8363632
+      ],
+      [
+        7125.274,
+        8363632
+      ],
+      [
+        7155.032,
+        8363632
+      ],
+      [
+        7180.016,
+        8363632
+      ],
+      [
+        7205.024,
+        8363632
+      ],
+      [
+        7229.299,
+        8363632
+      ],
+      [
+        7254.535,
+        8363632
+      ],
+      [
+        7280.042,
+        8363632
+      ],
+      [
+        7302.863,
+        8363632
+      ],
+      [
+        7327.881,
+        8363632
+      ],
+      [
+        7354.717,
+        8363632
+      ],
+      [
+        7380.02,
+        8363632
+      ],
+      [
+        7404.618,
+        8363632
+      ],
+      [
+        7429.854,
+        8363632
+      ],
+      [
+        7453.097,
+        8363632
+      ],
+      [
+        7478.122,
+        8363632
+      ],
+      [
+        7501.865,
+        8363632
+      ],
+      [
+        7526.05,
+        8363632
+      ],
+      [
+        7551.957,
+        8363632
+      ],
+      [
+        7580.024,
+        8363632
+      ],
+      [
+        7600.78,
+        8363632
+      ],
+      [
+        7630.042,
+        8363632
+      ],
+      [
+        7651.007,
+        8363632
+      ],
+      [
+        7680.037,
+        8363632
+      ],
+      [
+        7702.728,
+        8363632
+      ],
+      [
+        7730.031,
+        8363632
+      ],
+      [
+        7754.469,
+        8363632
+      ],
+      [
+        7780.023,
+        8363632
+      ],
+      [
+        7805.0,
+        8363632
+      ],
+      [
+        7830.029,
+        8363632
+      ],
+      [
+        7855.016,
+        8363632
+      ],
+      [
+        7880.01,
+        8363632
+      ],
+      [
+        7901.739,
+        8363632
+      ],
+      [
+        7925.894,
+        8363632
+      ],
+      [
+        7952.078,
+        8363632
+      ],
+      [
+        7979.9,
+        8363632
+      ],
+      [
+        8002.881,
+        8363632
+      ],
+      [
+        8027.155,
+        8363632
+      ],
+      [
+        8053.732,
+        8363632
+      ],
+      [
+        8080.039,
+        8363632
+      ],
+      [
+        8101.862,
+        8363632
+      ],
+      [
+        8128.953,
+        8363632
+      ],
+      [
+        8152.092,
+        8363632
+      ],
+      [
+        8178.033,
+        8363632
+      ],
+      [
+        8204.653,
+        8363632
+      ],
+      [
+        8227.002,
+        8363632
+      ],
+      [
+        8255.03,
+        8363632
+      ],
+      [
+        8279.1,
+        8363632
+      ],
+      [
+        8300.903,
+        8363632
+      ],
+      [
+        8328.628,
+        8363632
+      ],
+      [
+        8354.309,
+        8363632
+      ],
+      [
+        8379.319,
+        8363632
+      ],
+      [
+        8400.57,
+        8363632
+      ],
+      [
+        8428.604,
+        8363632
+      ],
+      [
+        8450.33,
+        8363632
+      ],
+      [
+        8476.193,
+        8363632
+      ],
+      [
+        8503.622,
+        8363632
+      ],
+      [
+        8526.367,
+        8363632
+      ],
+      [
+        8553.605,
+        8363632
+      ],
+      [
+        8580.014,
+        8363632
+      ],
+      [
+        8604.144,
+        8363632
+      ],
+      [
+        8630.016,
+        8363632
+      ],
+      [
+        8655.007,
+        8363632
+      ],
+      [
+        8678.14,
+        8363632
+      ],
+      [
+        8705.01,
+        8363632
+      ],
+      [
+        8728.632,
+        8363632
+      ],
+      [
+        8750.6,
+        8363632
+      ],
+      [
+        8778.081,
+        8363632
+      ],
+      [
+        8801.564,
+        8363632
+      ],
+      [
+        8830.045,
+        8363632
+      ],
+      [
+        8854.319,
+        8363632
+      ],
+      [
+        8880.023,
+        8363632
+      ],
+      [
+        8905.002,
+        8363632
+      ],
+      [
+        8930.029,
+        8363632
+      ],
+      [
+        8955.001,
+        8363632
+      ],
+      [
+        8980.022,
+        8363632
+      ],
+      [
+        9005.003,
+        8363632
+      ],
+      [
+        9028.095,
+        8363632
+      ],
+      [
+        9055.039,
+        8363632
+      ],
+      [
+        9079.929,
+        8363632
+      ],
+      [
+        9102.136,
+        8363632
+      ],
+      [
+        9130.038,
+        8363632
+      ],
+      [
+        9151.631,
+        8363632
+      ],
+      [
+        9178.609,
+        8363632
+      ],
+      [
+        9202.271,
+        8363632
+      ],
+      [
+        9226.765,
+        8363632
+      ],
+      [
+        9255.033,
+        8363632
+      ],
+      [
+        9276.583,
+        8363632
+      ],
+      [
+        9301.536,
+        8363632
+      ],
+      [
+        9326.792,
+        8363632
+      ],
+      [
+        9355.031,
+        8363632
+      ],
+      [
+        9380.03,
+        8363632
+      ],
+      [
+        9405.006,
+        8363632
+      ],
+      [
+        9428.317,
+        8363632
+      ],
+      [
+        9455.029,
+        8363632
+      ],
+      [
+        9479.672,
+        8363632
+      ],
+      [
+        9503.099,
+        8363632
+      ],
+      [
+        9525.063,
+        8363632
+      ],
+      [
+        9552.373,
+        8363632
+      ],
+      [
+        9576.284,
+        8363632
+      ],
+      [
+        9601.025,
+        8363632
+      ],
+      [
+        9629.951,
+        8363632
+      ],
+      [
+        9651.498,
+        8363632
+      ],
+      [
+        9677.062,
+        8363632
+      ],
+      [
+        9700.976,
+        8363632
+      ],
+      [
+        9728.668,
+        8363632
+      ],
+      [
+        9754.975,
+        8363632
+      ],
+      [
+        9779.982,
+        8363632
+      ],
+      [
+        9805.032,
+        8363632
+      ],
+      [
+        9828.072,
+        8363632
+      ],
+      [
+        9855.027,
+        8363632
+      ],
+      [
+        9880.001,
+        8363632
+      ],
+      [
+        9905.023,
+        8363632
+      ],
+      [
+        9930.002,
+        8363632
+      ],
+      [
+        9955.02,
+        8363632
+      ],
+      [
+        9978.113,
+        8363632
+      ],
+      [
+        10003.643,
+        8363632
+      ]
+    ],
+    "wal": {
+      "baseline_bytes": 4140632,
+      "pinned_peak_bytes": 8202952,
+      "release_bytes": 8202952,
+      "post_release_1s_bytes": 8363632,
+      "end_stream_bytes": 8363632,
+      "peak_window_bytes": 8363632
+    },
+    "reader_release": {
+      "relative_ms": 4002.452,
+      "network_requests_outstanding": 1,
+      "last_outstanding_reply_after_release_ms": 10.991999999999734,
+      "operator_write_transactions_in_queue_lower_bound": 0,
+      "operator_write_transactions_in_queue_upper_bound": 0
+    }
+  },
+  "historical_latency": {
+    "approve": {
+      "sent": 20,
+      "verified": 20,
+      "p95_ms": 4459.599,
+      "p99_ms": 4499.628
+    },
+    "retry": {
+      "sent": 20,
+      "verified": 20,
+      "p95_ms": 8.374,
+      "p99_ms": 8.568
+    }
+  },
+  "current_latency": {
+    "approve": {
+      "sent": 20,
+      "verified": 20,
+      "p95_ms": 15.398,
+      "p99_ms": 15.432
+    },
+    "retry": {
+      "sent": 20,
+      "verified": 20,
+      "p95_ms": 14.262,
+      "p99_ms": 14.378
+    }
+  },
+  "frozen_transport": [
+    {
+      "run_id": "3acb1b26-1c56-4926-a431-f80d029063f3",
+      "expected": "files",
+      "stored_value": null,
+      "effective": "files",
+      "workflow_snapshot_hash": "e0c1cf72b536ac7b7a875af5800dd2c09ff9fbab825c89ade9890ffde1d45269"
+    },
+    {
+      "run_id": "8df6c9ba-3e91-46ba-9d0d-ea41bc9ba996",
+      "expected": "files",
+      "stored_value": null,
+      "effective": "files",
+      "workflow_snapshot_hash": "e0c1cf72b536ac7b7a875af5800dd2c09ff9fbab825c89ade9890ffde1d45269"
+    },
+    {
+      "run_id": "a6453eba-c97e-4cb8-b93f-58fb1f71c5be",
+      "expected": "files",
+      "stored_value": null,
+      "effective": "files",
+      "workflow_snapshot_hash": "e0c1cf72b536ac7b7a875af5800dd2c09ff9fbab825c89ade9890ffde1d45269"
+    },
+    {
+      "run_id": "8a41a957-9591-4532-bd85-c1273d1f23ed",
+      "expected": "files",
+      "stored_value": null,
+      "effective": "files",
+      "workflow_snapshot_hash": "e0c1cf72b536ac7b7a875af5800dd2c09ff9fbab825c89ade9890ffde1d45269"
+    },
+    {
+      "run_id": "f3e9097a-494c-4f5d-a985-7065fd8f54d1",
+      "expected": "files",
+      "stored_value": null,
+      "effective": "files",
+      "workflow_snapshot_hash": "e0c1cf72b536ac7b7a875af5800dd2c09ff9fbab825c89ade9890ffde1d45269"
+    },
+    {
+      "run_id": "30cf72f2-f652-4a0d-96de-fbd88de1fea1",
+      "expected": "files",
+      "stored_value": null,
+      "effective": "files",
+      "workflow_snapshot_hash": "e0c1cf72b536ac7b7a875af5800dd2c09ff9fbab825c89ade9890ffde1d45269"
+    },
+    {
+      "run_id": "583b22f3-1403-4f67-8245-d992d1050bc5",
+      "expected": "files",
+      "stored_value": null,
+      "effective": "files",
+      "workflow_snapshot_hash": "e0c1cf72b536ac7b7a875af5800dd2c09ff9fbab825c89ade9890ffde1d45269"
+    },
+    {
+      "run_id": "087eee8e-182b-44bd-8c07-d2edfa21b3e8",
+      "expected": "files",
+      "stored_value": null,
+      "effective": "files",
+      "workflow_snapshot_hash": "e0c1cf72b536ac7b7a875af5800dd2c09ff9fbab825c89ade9890ffde1d45269"
+    },
+    {
+      "run_id": "bc3ec911-9ab9-42f4-8bbc-8b12081543d3",
+      "expected": "files",
+      "stored_value": null,
+      "effective": "files",
+      "workflow_snapshot_hash": "e0c1cf72b536ac7b7a875af5800dd2c09ff9fbab825c89ade9890ffde1d45269"
+    },
+    {
+      "run_id": "c0692286-d5a1-4e86-ad40-d6a5177dc962",
+      "expected": "files",
+      "stored_value": null,
+      "effective": "files",
+      "workflow_snapshot_hash": "e0c1cf72b536ac7b7a875af5800dd2c09ff9fbab825c89ade9890ffde1d45269"
+    }
+  ],
+  "provider_mix": {
+    "codex": 10,
+    "claude": 8,
+    "gemini": 2
+  },
+  "historical_provider_mix": {
+    "auggie": 20
+  },
+  "companion_writers": 0,
+  "operator_target": "original snapshotless P061 fixture"
+}

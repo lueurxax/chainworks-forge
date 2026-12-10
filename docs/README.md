@@ -102,6 +102,12 @@ Design intent and work-in-progress lives under [`proposals/`](proposals). When a
 
 - [Proposal 110: Agent Evidence Automation](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/proposals/110-agent-evidence-automation/README.md) - Draft design only (`PASS_DESIGN_COHERENCE_ONLY`, not implementation-ready); implementation, owner decisions (`OPEN D1–D6`), and 38 `NOT_RUN_PROPOSED` acceptance cases remain open.
 
+- [P112 — Enforce role permissions for ACP execution](proposals/112-acp-role-permission-enforcement.md) — Deferred security work extracted from P111; independent of the Antigravity replacement.
+
+- [P115 — PostgreSQL for review history and search](proposals/115-postgresql-review-storage-and-search.md) has an opt-in implementation documented in [review storage](reference/review-storage.md); PostgreSQL admission and search quality acceptance remain pending. [P116 — Immutable human approval presentations](proposals/116-immutable-human-approval-presentations.md) covers the version shown to an operator. The proposals share the [December replay and storage measurements](evidence/2026-12-07-agent-data/README.md); implementation evidence and live admission remain separate.
+
+- [P117 — Replace intermediate workflow files with versioned data through the Forge API](proposals/117-versioned-forge-api-without-intermediate-files.md) combines the implemented [review-context contract](reference/review-context.md), retained drafts, review storage and approval presentations. New `full-mvp-live` runs use the versioned transport from `idea_brief`. P116 and P117 propose a Files view for materials published for people, with a scoped list and on-demand opening. The [default-preset replay and ten-run measurements](evidence/2026-12-09-p117-default-api/README.md) cover retry, crash recovery, the Connect receiver, command latency and SQLite WAL growth.
+
 The durable thin UI boundary lives in [`reference/query-projections-and-client-consumption-contract.md`](reference/query-projections-and-client-consumption-contract.md). New macOS UI proposals should depend on that reference contract and the UI action boundary, not on retired proposal text.
 
 ## Examples
@@ -122,3 +128,5 @@ Runnable agent catalogs and workflow presets live under [`../examples`](../examp
 ## Brand
 
 - [brand/](brand) — brand assets and guidelines
+
+- [retained-proposal-drafts-and-repair.md](reference/retained-proposal-drafts-and-repair.md) — Opt-in private refinement history, bounded amendments and atomic accepted bundle publication

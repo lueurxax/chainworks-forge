@@ -1,0 +1,176 @@
+{
+  "schema_version": "rollout_contract_v1",
+  "applicability": "required",
+  "gate_aliases": [
+    "review-storage"
+  ],
+  "commands": {
+    "allowlist": [
+      "./scripts/lint-rollout-contract docs/evidence/rollout-contract/review-storage/rollout-contract.json",
+      "./scripts/test-gate.sh review-storage"
+    ],
+    "commentary": "Проектная декларация. Регистрация alias review-storage в scripts/test-gate.sh и behavioral proof выполняются во время реализации P115. Линтер не запускает команды; эта декларация и design_expectation fixtures не утверждают регистрацию gate, наблюдённое исполнение или рабочий допуск PostgreSQL."
+  },
+  "migrations": {
+    "not_applicable": false,
+    "description": "SQLite сохраняет durable accepted receipts, operation fingerprints, публичные run generations, acceptance journal/event и terminal task settlement. Добавить принадлежащую SQLite запись storage_routes на run: storage_backend=sqlite_indexed_v1|postgresql_v1, route_epoch и admission_state; для legacy детерминированно sqlite_indexed_v1, epoch 1. Приватный candidate_id не является публичным поколением. Локально сохраняются URI, длина, SHA-256, producing/snapshot generations, MIME, locator и метаданные для artifact index и repair. PostgreSQL хранит подготовленную историю и поисковую проекцию с source bindings; принятие полного P113-прохода делает штатный DbWriter в транзакции settlement. Контракт совместимости daemon — review_storage_v1 и обе схемы маршрута; номера миграций выделить из реестра при реализации."
+  },
+  "metrics": {
+    "operational_metrics": [
+      "fresh_publication_ms",
+      "review_storage_replay_receipt_latency_ms",
+      "review_storage_postgresql_prepare_commit_ms",
+      "review_storage_dbwriter_queue_and_lock_wait_ms",
+      "review_storage_operator_response_ms{command,concurrency}",
+      "review_storage_operator_effect_ms{command,concurrency}",
+      "review_storage_search_contiguous_visibility_lag_ms",
+      "review_storage_authorized_source_top3_and_citation_rate{language}",
+      "review_storage_sqlite_wal_peak_bytes",
+      "review_storage_postgresql_wal_dead_rows_and_vacuum",
+      "review_storage_restore_rpo_and_rto_ms",
+      "review_storage_backup_pause_ms",
+      "review_storage_disk_bytes{bodies,index,history,backup}",
+      "review_storage_cpu_memory_and_recurring_cost",
+      "review_storage_admission_hold_total{reason}"
+    ]
+  },
+  "readback_lanes": [
+    "run_report",
+    "mcp",
+    "release_receipt",
+    "graphql"
+  ],
+  "readback_fields": [
+    "rollout_contract_status",
+    "rollout_contract_decision",
+    "rollout_contract_failure_reasons",
+    "rollout_contract_waiver_state",
+    "rollout_contract_waiver_expires_at",
+    "rollout_contract_enforcement_mode",
+    "rollout_contract_enforcement_mode_reason",
+    "rollout_contract_hold_conditions",
+    "rollout_contract_rollback_disposition",
+    "rollout_contract_source_lane",
+    "rollout_contract_enabled_state",
+    "rollout_contract_disabled_reason_code",
+    "rollout_contract_action_id",
+    "rollout_contract_operator_message",
+    "rollout_contract_projection_integrity",
+    "rollout_contract_cutover_policy_revision",
+    "rollout_contract_diagnostic_redaction",
+    "rollout_contract_next_steps",
+    "storage_backend",
+    "route_epoch",
+    "route_admission_state",
+    "accepted_run_generation",
+    "accepted_receipt_id",
+    "new_postgresql_admission_enabled",
+    "history_search_admission_enabled",
+    "native_behavioral_gate_status",
+    "placement_trial_status",
+    "search_coverage",
+    "search_position",
+    "search_snapshot_expires_at",
+    "search_policy_revision",
+    "recovery_point_id",
+    "recovery_gap"
+  ],
+  "readback_fixture": "docs/evidence/rollout-contract/review-storage/operator-readback.fixture.json",
+  "operator_report_fields": [
+    "rollout_contract_status",
+    "rollout_contract_decision",
+    "rollout_contract_failure_reasons",
+    "rollout_contract_waiver_state",
+    "rollout_contract_waiver_expires_at",
+    "rollout_contract_enforcement_mode",
+    "rollout_contract_enforcement_mode_reason",
+    "rollout_contract_hold_conditions",
+    "rollout_contract_rollback_disposition",
+    "rollout_contract_source_lane",
+    "rollout_contract_enabled_state",
+    "rollout_contract_disabled_reason_code",
+    "rollout_contract_action_id",
+    "rollout_contract_operator_message",
+    "rollout_contract_projection_integrity",
+    "rollout_contract_cutover_policy_revision",
+    "rollout_contract_diagnostic_redaction",
+    "rollout_contract_next_steps",
+    "storage_backend",
+    "route_epoch",
+    "route_admission_state",
+    "accepted_run_generation",
+    "accepted_receipt_id",
+    "new_postgresql_admission_enabled",
+    "history_search_admission_enabled",
+    "native_behavioral_gate_status",
+    "placement_trial_status",
+    "search_coverage",
+    "search_position",
+    "search_snapshot_expires_at",
+    "search_policy_revision",
+    "recovery_point_id",
+    "recovery_gap"
+  ],
+  "hold_conditions": [
+    "native_behavioral_proof_missing",
+    "acceptance_or_replay_mismatch",
+    "storage_unavailable",
+    "integrity_mismatch",
+    "source_authorization_mismatch",
+    "search_checkpoint_gap",
+    "backup_not_verified_or_recovery_gap",
+    "route_epoch_or_candidate_lease_mismatch",
+    "placement_metric_regression",
+    "credential_boundary_violation",
+    "incompatible_runtime",
+    "operating_budget_missing",
+    "operating_budget_exceeded",
+    "accepted_data_missing"
+  ],
+  "hold_conditions_detail": {
+    "native_behavioral_proof_missing": "Не допускать новые PostgreSQL-запуски до регистрации review-storage и успешного исполнения нативных behavioral cases. Наличие design fixtures и PASS статического lint этого не заменяет.",
+    "acceptance_or_replay_mismatch": "Удержать затронутую публикацию при несовпадении полного комплекта, receipt, operation fingerprint или check_base; не публиковать частичный проход и не создавать второе принятие.",
+    "storage_unavailable": "Для авторизованного чтения принятого поколения вернуть типизированный retryable storage_unavailable, удержать зависимый шаг и сохранить исходные поколение и маршрут. Независимые SQLite-запуски продолжаются.",
+    "integrity_mismatch": "При несовпадении закреплённого поколения, манифеста или байтов вернуть integrity_mismatch и hold; не подменять отсутствие доступностью и не переходить к иному backend автоматически.",
+    "source_authorization_mismatch": "Закрыть допуск поиска и затронутую доставку при расхождении эффективных прав; запрещённые source fragments не участвуют в match, rank, excerpt, count, pagination или публичном progress.",
+    "search_checkpoint_gap": "Внутренний checkpoint должен быть непрерывным. Публичный coverage=complete означает применение всего разрешённого снимка; при разрыве вернуть lagging. Публичная позиция непрозрачна и не раскрывает глобальный checkpoint. Нарушение контракта или DB2 удерживает допуск поиска.",
+    "backup_not_verified_or_recovery_gap": "Не заменять last-good marker до offline-проверки полной копии и не возобновлять поколение с известным разрывом. Неполная копия и отсутствующий архив не дают права на более раннюю тихую подмену.",
+    "route_epoch_or_candidate_lease_mismatch": "После freeze отклонить кандидата с прежней эпохой или недействующей lease; route CAS разрешён только после полной сверки истории, current source permissions и approval pins.",
+    "placement_metric_regression": "Оставить новые допуски выключенными при провале primary publication interval, DB1, DB2, целостности, command effect или эксплуатационных порогов; быстрый metadata commit решение не меняет.",
+    "credential_boundary_violation": "Отключить PostgreSQL-допуск при доступе provider task, probe, argv, env, лога или диагностики к пригодным данным подключения; runtime, migrate и backup роли должны быть разделены.",
+    "incompatible_runtime": "Удержать запуск и transfer при daemon без review_storage_v1, обеих схем маршрута и readback; откат пакета не обходит newer-schema guard.",
+    "operating_budget_missing": "Численные RPO, RTO, предел постоянных затрат, резерв диска и предел паузы backup фиксируются владельцем до испытания и допуска. Без любого из бюджетов испытание и включение удерживаются.",
+    "operating_budget_exceeded": "Превышение заранее записанного RPO, RTO, постоянных затрат, минимального свободного диска или окна backup удерживает включение.",
+    "accepted_data_missing": "Для авторизованного чтения принятого, но утраченного тела или строки вернуть accepted_data_missing, retryable=false, и удержать зависимое поколение с известным разрывом восстановления."
+  },
+  "rollback_disposition": {
+    "mode": "stop_new_admissions_preserve_routes_and_accepted_history",
+    "data_loss_risk": "none",
+    "steps": [
+      "Отключить новые допуски PostgreSQL и пользовательского поиска; новые запуски оставить на sqlite_indexed_v1.",
+      "Сохранить SQLite-квитанции, публичные поколения, маршруты, всю принятую историю, ссылки, явные отсутствия optional-выходов и approval pins.",
+      "Существующие запуски обслуживать совместимым daemon по их сохранённому маршруту; при недоступности или нарушении целостности зависимый шаг удержать с указанием закреплённого поколения.",
+      "Обратный перенос выполнять только через freezing, новый route_epoch, fence кандидатов, полную копию и проверку истории и прав перед route CAS; до CAS владельцем остаётся исходный маршрут.",
+      "Старый daemon, не поддерживающий сохранённый маршрут или схему, не допускается; повторное включение требует устранения причины и нового behavioral и placement proof."
+    ]
+  },
+  "decision_vocabulary": [
+    "pass",
+    "fail",
+    "release",
+    "hold",
+    "missing_contract",
+    "tamper_detected",
+    "stale"
+  ],
+  "negative_fixtures": {
+    "native_storage_and_admission_cases": "docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json"
+  },
+  "cutover_policy": {
+    "revision": "review-storage-placement-v1",
+    "enforcement_mode_at_cutover": "enforce",
+    "applicable_to": "post_ready_implementation_starts",
+    "grandfathered_rendering": "not_applicable"
+  },
+  "operator_message": "Декларация P115 обязательна до планирования реализации. Новые PostgreSQL-запуски и пользовательский поиск по умолчанию выключены; допуск требует отдельного нативного behavioral proof, успешного сравнения размещения и заранее заданных эксплуатационных бюджетов."
+}

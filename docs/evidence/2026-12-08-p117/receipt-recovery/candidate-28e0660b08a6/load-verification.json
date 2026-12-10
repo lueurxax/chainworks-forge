@@ -1,0 +1,455 @@
+{
+  "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+  "source_archive_sha256": "fac5b37b736a9c18b0e482d31ed4af7d6854a0949b0d928391d0c471fc5f5822",
+  "posthoc_verifier_sha256": "4ed361ca6daf17f5c3e1ae58380e90dd2d486609b391ec9fbe878e50cc70a50a",
+  "profiles": {
+    "10": {
+      "workload": {
+        "records": 80,
+        "logical_bytes": 872448,
+        "size_distribution": {
+          "32768": 19,
+          "4096": 61
+        },
+        "unique_objects": 50,
+        "unique_bytes": 548864
+      },
+      "windows": {
+        "load-1-A.json": {
+          "sha256": "186646fbdcb2b3f572f75821f67b1014c1266dacf74c4e9ae923690515a8fd82",
+          "native_source_bytes_matched": 80,
+          "actual_frozen_workload_runs": 10,
+          "actual_frozen_operator_targets": 40,
+          "complete_followthrough": 40,
+          "distinct_accepted_command_ids": 40,
+          "agent_concurrency_at_barrier": 20,
+          "provider_mix": [
+            {
+              "provider": "claude",
+              "live": 8
+            },
+            {
+              "provider": "codex",
+              "live": 10
+            },
+            {
+              "provider": "gemini",
+              "live": 2
+            }
+          ],
+          "received_within_first_ten_seconds": 20,
+          "all_source_records_observed_by_s": 327.208,
+          "initial_average_records_per_s": 2.0,
+          "host_loadavg_at_start": [
+            27.68017578125,
+            27.91162109375,
+            22.857421875
+          ],
+          "host_loadavg_after_drain": [
+            4.31591796875,
+            11.486328125,
+            16.548828125
+          ],
+          "operator_send_schedule_lateness_ms": {
+            "p95": 10.027,
+            "max": 10.072
+          },
+          "main_interval_wal_sample_gap_ms": {
+            "p95": 35.154,
+            "max": 46.556
+          },
+          "average_records_per_s_until_last": 0.2445,
+          "exact_generations_per_run": 8,
+          "native_object_placement": {
+            "unique_objects": 50,
+            "unique_bytes": 548864,
+            "inline_objects": 0,
+            "external_objects": 50
+          },
+          "exact_file_execution_hashes": null,
+          "post_registration_file_samples_matching_own_execution": null,
+          "http_outstanding_at_reader_release": 1,
+          "last_outstanding_reply_after_release_ms": 6.511
+        },
+        "load-1-F.json": {
+          "sha256": "608a44d2ba26e16ae904468c3854a1c2aa29c8ed1f710163ca28df276ab17635",
+          "native_source_bytes_matched": 80,
+          "actual_frozen_workload_runs": 10,
+          "actual_frozen_operator_targets": 40,
+          "complete_followthrough": 40,
+          "distinct_accepted_command_ids": 40,
+          "agent_concurrency_at_barrier": 20,
+          "provider_mix": [
+            {
+              "provider": "claude",
+              "live": 8
+            },
+            {
+              "provider": "codex",
+              "live": 10
+            },
+            {
+              "provider": "gemini",
+              "live": 2
+            }
+          ],
+          "received_within_first_ten_seconds": 20,
+          "all_source_records_observed_by_s": 324.908,
+          "initial_average_records_per_s": 2.0,
+          "host_loadavg_at_start": [
+            3.7158203125,
+            11.00390625,
+            16.2880859375
+          ],
+          "host_loadavg_after_drain": [
+            3.9921875,
+            5.71533203125,
+            11.669921875
+          ],
+          "operator_send_schedule_lateness_ms": {
+            "p95": 9.967,
+            "max": 10.026
+          },
+          "main_interval_wal_sample_gap_ms": {
+            "p95": 35.128,
+            "max": 49.342
+          },
+          "average_records_per_s_until_last": 0.2462,
+          "exact_generations_per_run": null,
+          "native_object_placement": null,
+          "exact_file_execution_hashes": 80,
+          "post_registration_file_samples_matching_own_execution": 80,
+          "http_outstanding_at_reader_release": 0,
+          "last_outstanding_reply_after_release_ms": 0
+        },
+        "load-2-F.json": {
+          "sha256": "8a1745ca6ae4f1951972845e690bdd5ca2f3fd82ef92b14fc6bf2f90f342b410",
+          "native_source_bytes_matched": 80,
+          "actual_frozen_workload_runs": 10,
+          "actual_frozen_operator_targets": 40,
+          "complete_followthrough": 40,
+          "distinct_accepted_command_ids": 40,
+          "agent_concurrency_at_barrier": 20,
+          "provider_mix": [
+            {
+              "provider": "claude",
+              "live": 8
+            },
+            {
+              "provider": "codex",
+              "live": 10
+            },
+            {
+              "provider": "gemini",
+              "live": 2
+            }
+          ],
+          "received_within_first_ten_seconds": 20,
+          "all_source_records_observed_by_s": 324.011,
+          "initial_average_records_per_s": 2.0,
+          "host_loadavg_at_start": [
+            4.234375,
+            5.6806640625,
+            11.552734375
+          ],
+          "host_loadavg_after_drain": [
+            3.0625,
+            4.11474609375,
+            8.6591796875
+          ],
+          "operator_send_schedule_lateness_ms": {
+            "p95": 10.02,
+            "max": 10.026
+          },
+          "main_interval_wal_sample_gap_ms": {
+            "p95": 35.064,
+            "max": 39.383
+          },
+          "average_records_per_s_until_last": 0.2469,
+          "exact_generations_per_run": null,
+          "native_object_placement": null,
+          "exact_file_execution_hashes": 80,
+          "post_registration_file_samples_matching_own_execution": 80,
+          "http_outstanding_at_reader_release": 0,
+          "last_outstanding_reply_after_release_ms": 0
+        },
+        "load-2-A.json": {
+          "sha256": "1ca373dc9c8961edde424a39f3ae261fd26faf7ed89b9a87947997f23573f7b9",
+          "native_source_bytes_matched": 80,
+          "actual_frozen_workload_runs": 10,
+          "actual_frozen_operator_targets": 40,
+          "complete_followthrough": 40,
+          "distinct_accepted_command_ids": 40,
+          "agent_concurrency_at_barrier": 20,
+          "provider_mix": [
+            {
+              "provider": "claude",
+              "live": 8
+            },
+            {
+              "provider": "codex",
+              "live": 10
+            },
+            {
+              "provider": "gemini",
+              "live": 2
+            }
+          ],
+          "received_within_first_ten_seconds": 20,
+          "all_source_records_observed_by_s": 326.882,
+          "initial_average_records_per_s": 2.0,
+          "host_loadavg_at_start": [
+            3.11962890625,
+            4.09375,
+            8.5986328125
+          ],
+          "host_loadavg_after_drain": [
+            3.4013671875,
+            3.23974609375,
+            6.484375
+          ],
+          "operator_send_schedule_lateness_ms": {
+            "p95": 9.833,
+            "max": 10.05
+          },
+          "main_interval_wal_sample_gap_ms": {
+            "p95": 35.148,
+            "max": 46.94
+          },
+          "average_records_per_s_until_last": 0.2447,
+          "exact_generations_per_run": 8,
+          "native_object_placement": {
+            "unique_objects": 50,
+            "unique_bytes": 548864,
+            "inline_objects": 0,
+            "external_objects": 50
+          },
+          "exact_file_execution_hashes": null,
+          "post_registration_file_samples_matching_own_execution": null,
+          "http_outstanding_at_reader_release": 1,
+          "last_outstanding_reply_after_release_ms": 3.91
+        },
+        "load-3-A.json": {
+          "sha256": "45e4e5906772377623e745051f849f738d98b422947dda54c674a6fe405888bc",
+          "native_source_bytes_matched": 80,
+          "actual_frozen_workload_runs": 10,
+          "actual_frozen_operator_targets": 40,
+          "complete_followthrough": 40,
+          "distinct_accepted_command_ids": 40,
+          "agent_concurrency_at_barrier": 20,
+          "provider_mix": [
+            {
+              "provider": "claude",
+              "live": 8
+            },
+            {
+              "provider": "codex",
+              "live": 10
+            },
+            {
+              "provider": "gemini",
+              "live": 2
+            }
+          ],
+          "received_within_first_ten_seconds": 20,
+          "all_source_records_observed_by_s": 324.059,
+          "initial_average_records_per_s": 2.0,
+          "host_loadavg_at_start": [
+            3.11181640625,
+            3.18212890625,
+            6.42578125
+          ],
+          "host_loadavg_after_drain": [
+            2.822265625,
+            2.92919921875,
+            5.1064453125
+          ],
+          "operator_send_schedule_lateness_ms": {
+            "p95": 10.031,
+            "max": 10.172
+          },
+          "main_interval_wal_sample_gap_ms": {
+            "p95": 35.156,
+            "max": 42.545
+          },
+          "average_records_per_s_until_last": 0.2469,
+          "exact_generations_per_run": 8,
+          "native_object_placement": {
+            "unique_objects": 50,
+            "unique_bytes": 548864,
+            "inline_objects": 0,
+            "external_objects": 50
+          },
+          "exact_file_execution_hashes": null,
+          "post_registration_file_samples_matching_own_execution": null,
+          "http_outstanding_at_reader_release": 0,
+          "last_outstanding_reply_after_release_ms": 0
+        },
+        "load-3-F.json": {
+          "sha256": "886132aff4fed306ce82b0ee83f15d9a1125dce3dbefff1f0c52b6298d90a3a6",
+          "native_source_bytes_matched": 80,
+          "actual_frozen_workload_runs": 10,
+          "actual_frozen_operator_targets": 40,
+          "complete_followthrough": 40,
+          "distinct_accepted_command_ids": 40,
+          "agent_concurrency_at_barrier": 20,
+          "provider_mix": [
+            {
+              "provider": "claude",
+              "live": 8
+            },
+            {
+              "provider": "codex",
+              "live": 10
+            },
+            {
+              "provider": "gemini",
+              "live": 2
+            }
+          ],
+          "received_within_first_ten_seconds": 20,
+          "all_source_records_observed_by_s": 324.898,
+          "initial_average_records_per_s": 2.0,
+          "host_loadavg_at_start": [
+            2.6826171875,
+            2.8974609375,
+            5.0693359375
+          ],
+          "host_loadavg_after_drain": [
+            1.90673828125,
+            2.48681640625,
+            4.07421875
+          ],
+          "operator_send_schedule_lateness_ms": {
+            "p95": 9.407,
+            "max": 10.022
+          },
+          "main_interval_wal_sample_gap_ms": {
+            "p95": 36.683,
+            "max": 45.894
+          },
+          "average_records_per_s_until_last": 0.2462,
+          "exact_generations_per_run": null,
+          "native_object_placement": null,
+          "exact_file_execution_hashes": 80,
+          "post_registration_file_samples_matching_own_execution": 80,
+          "http_outstanding_at_reader_release": 0,
+          "last_outstanding_reply_after_release_ms": 0
+        }
+      }
+    },
+    "1": {
+      "workload": {
+        "records": 8,
+        "logical_bytes": 90112,
+        "size_distribution": {
+          "32768": 2,
+          "4096": 6
+        },
+        "unique_objects": 5,
+        "unique_bytes": 49152
+      },
+      "windows": {
+        "load-1-F.json": {
+          "sha256": "8ae5a6cc5f11ced8cc1301603f1e679fd7cb2a2c6198cf5461c6156f8291a1b4",
+          "native_source_bytes_matched": 8,
+          "actual_frozen_workload_runs": 1,
+          "actual_frozen_operator_targets": 40,
+          "complete_followthrough": 40,
+          "distinct_accepted_command_ids": 40,
+          "agent_concurrency_at_barrier": 2,
+          "provider_mix": [
+            {
+              "provider": "claude",
+              "live": 1
+            },
+            {
+              "provider": "codex",
+              "live": 1
+            }
+          ],
+          "received_within_first_ten_seconds": 2,
+          "all_source_records_observed_by_s": 162.289,
+          "initial_average_records_per_s": 0.2,
+          "host_loadavg_at_start": [
+            1.994140625,
+            2.4951171875,
+            4.06787109375
+          ],
+          "host_loadavg_after_drain": [
+            3.5390625,
+            3.00927734375,
+            3.994140625
+          ],
+          "operator_send_schedule_lateness_ms": {
+            "p95": 9.973,
+            "max": 10.062
+          },
+          "main_interval_wal_sample_gap_ms": {
+            "p95": 38.36,
+            "max": 95.14
+          },
+          "average_records_per_s_until_last": 0.0493,
+          "exact_generations_per_run": null,
+          "native_object_placement": null,
+          "exact_file_execution_hashes": 8,
+          "post_registration_file_samples_matching_own_execution": 8,
+          "http_outstanding_at_reader_release": 1,
+          "last_outstanding_reply_after_release_ms": 5.942
+        },
+        "load-1-A.json": {
+          "sha256": "f70740cb483247b2345f1767ceefb037ba7a39c0c93c11987a8e74079f52fb47",
+          "native_source_bytes_matched": 8,
+          "actual_frozen_workload_runs": 1,
+          "actual_frozen_operator_targets": 40,
+          "complete_followthrough": 40,
+          "distinct_accepted_command_ids": 40,
+          "agent_concurrency_at_barrier": 2,
+          "provider_mix": [
+            {
+              "provider": "claude",
+              "live": 1
+            },
+            {
+              "provider": "codex",
+              "live": 1
+            }
+          ],
+          "received_within_first_ten_seconds": 2,
+          "all_source_records_observed_by_s": 162.06,
+          "initial_average_records_per_s": 0.2,
+          "host_loadavg_at_start": [
+            3.5390625,
+            3.00927734375,
+            3.994140625
+          ],
+          "host_loadavg_after_drain": [
+            4.46630859375,
+            3.609375,
+            4.0546875
+          ],
+          "operator_send_schedule_lateness_ms": {
+            "p95": 4.873,
+            "max": 5.031
+          },
+          "main_interval_wal_sample_gap_ms": {
+            "p95": 32.769,
+            "max": 42.928
+          },
+          "average_records_per_s_until_last": 0.0494,
+          "exact_generations_per_run": 8,
+          "native_object_placement": {
+            "unique_objects": 5,
+            "unique_bytes": 49152,
+            "inline_objects": 0,
+            "external_objects": 5
+          },
+          "exact_file_execution_hashes": null,
+          "post_registration_file_samples_matching_own_execution": null,
+          "http_outstanding_at_reader_release": 0,
+          "last_outstanding_reply_after_release_ms": 0
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "retired": [
+    "docs/proposals/113-versioned-review-findings-and-agent-context.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context_IMPLEMENTATION_AUDIT_R1.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context_IMPLEMENTATION_AUDIT_R2.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context_IMPLEMENTATION_AUDIT_R3.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context.review/evidence-pack-r1.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context.review/evidence-pack.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context.review/proposal-readiness-review-r1.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context.review/proposal-readiness-review.md"
+  ],
+  "canonical_owner": "docs/reference/review-context.md",
+  "archive": "retired-proposal.zip",
+  "retained_acceptance": "docs/reviews/113-versioned-review-findings-and-agent-context_IMPLEMENTATION_AUDIT_R3.md"
+}

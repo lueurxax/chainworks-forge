@@ -1,0 +1,15 @@
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.10s
+     Running tests/release.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/release-6498fc5efc39c513)
+
+running 1 test
+test review_context_native_versioned_receipt_settles_with_immutable_system_snapshot ... Initialized empty Git repository in /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-jwd4204z/tmp/.tmp3Ro5pJ/origin.git/
+Initialized empty Git repository in /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-jwd4204z/tmp/.tmp3Ro5pJ/repo/.git/
+Switched to a new branch 'release/test'
+[release/test (root-commit) b0c647e] initial
+ 1 file changed, 1 insertion(+)
+ create mode 100644 README.md
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 6.86s
+

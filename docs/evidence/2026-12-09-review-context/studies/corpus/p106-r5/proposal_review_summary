@@ -1,0 +1,80 @@
+{
+  "schema_version": "proposal_review_summary_v2",
+  "proposal_id": "P106",
+  "proposal_revision_id": "p106-r5-refined-0e9db57e",
+  "review_pass_id": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852",
+  "pass": false,
+  "average_score": 9.06,
+  "aggregate_score": 9.06,
+  "min_individual_score": 7.8,
+  "blocker_count": 4,
+  "blocking_issues": [
+    "OBS-P106-R5-B-001",
+    "OBS-P106-R5-B-002",
+    "P106-API-R5-B-001",
+    "P106-API-R5-B-002"
+  ],
+  "summary": "Five unique selected proposal reviews were aggregated after deduplicating 23 routing occurrences into five votes. The scores total 45.3, average 9.06 on the ten-point scale, and have a minimum of 7.8. P106 remains narrowly scoped, Apple-platform neutral, migration-free, and behavior preserving, but four proposal-definition blockers remain: reviewed-candidate identity is not guaranteed through merge; the four-lane pre-enqueue action is not explicitly bound for equality, freshness, run, revision, and base; the command summary lacks a named complete versioned top-level contract; and the review-identity section is inconsistent with the canonical proposal_review_v1 payload and does not fully map identity carriers and joins. The safe route is proposal refinement, with implementation freeze and P070 reassessment held.",
+  "blocking_required_changes": [
+    {
+      "id": "OBS-P106-R5-B-001",
+      "summary": "Bind completion to the exact merged candidate or regenerate all candidate-bound evidence after any commit change.",
+      "required_change": "Add a pre-merge and completion invariant that the merged revision is the exact reviewed candidate_commit, such as a fast-forward-only merge. If any merge, rebase, conflict resolution, generated lockfile change, or other operation produces a different commit, regenerate p106_focus, fast, and all candidate-bound implementation reviews for that commit before P106 completion or P070 handoff.",
+      "source_reviewer_id": "proposal_reviewer_observability_rollout"
+    },
+    {
+      "id": "OBS-P106-R5-B-002",
+      "summary": "Bind one equal and current pre-enqueue action ID across all four lanes to this run, proposal revision, and exact base.",
+      "required_change": "Require freeze evidence to record one identical action_id across run_report, MCP, release_receipt, and GraphQL and bind it through existing engine-owned metadata to run 3ebb7bfd-200f-4b5a-bb09-bda6bf96c770, proposal revision p106-r5-refined-0e9db57e, the exact P106 base commit, and a pre-enqueue execution after this revision's accepted review. Reject missing, unequal, stale, superseded, or cross-run bindings without changing operator_readback_v1.",
+      "source_reviewer_id": "proposal_reviewer_observability_rollout"
+    },
+    {
+      "id": "P106-API-R5-B-001",
+      "summary": "Define or explicitly reuse a named versioned top-level command-summary artifact contract.",
+      "required_change": "Specify its schema_version, complete JSON shape and types, exactly-two-results cardinality, ordering, candidate binding, aggregate and pass computation, nullability and bounds, artifact owner and path, validation behavior, and exact-byte digest target.",
+      "source_reviewer_id": "proposal_reviewer_api_contract"
+    },
+    {
+      "id": "P106-API-R5-B-002",
+      "summary": "Align review_identity_contract with the canonical proposal_review_v1 fields without silently changing v1.",
+      "required_change": "Provide a field-by-field carrier and validation map across proposal_review_v1, review_corpus_bundle_v2, proposal_review_summary_v2, proposal artifact metadata, and review artifact-generation metadata, including the source of proposal_digest and the joins used by aggregation.",
+      "source_reviewer_id": "proposal_reviewer_api_contract"
+    }
+  ],
+  "advisory_follow_ups": [
+    {
+      "id": "OBS-P106-R5-NB-001",
+      "summary": "Add a concise post-merge support checklist using existing signals.",
+      "recommended_change": "Name the owner and observation window and use existing traces, response and error request IDs, denial-audit and command-journal correlation, and current gate and readback evidence without adding telemetry, canaries, or dashboards."
+    },
+    {
+      "id": "REL-P106-R5-NB-001",
+      "summary": "Make whole-gate rerun generation and supersession explicit.",
+      "recommended_change": "State that each whole-gate rerun creates a fresh immutable two-record summary whose engine-selected active generation supersedes the prior summary, while prior nonpassing attempts remain bounded historical evidence outside current metric membership."
+    },
+    {
+      "id": "REL-P106-R5-NB-002",
+      "summary": "Bound escalation for a started revert that remains nonpassing or unsettled.",
+      "recommended_change": "Use the existing release channel and readback for a time-bounded escalation checkpoint while preserving P106 and P070 holds and prohibiting automatic or partial retries."
+    },
+    {
+      "id": "P106-API-R5-NB-001",
+      "summary": "Qualify byte-for-byte compatibility for newly generated request IDs.",
+      "recommended_change": "Use exact comparison for caller-supplied IDs and structural UUID comparison for generated IDs while requiring one generated value across the response header, typed extension, GraphQL or MCP error field, and applicable propagation sites."
+    },
+    {
+      "id": "APPLE-P106-R5-ADV-001",
+      "summary": "Keep Apple-client proof conditional on an actual client or wire-contract change.",
+      "recommended_change": "Enforce the changed-path scope during implementation review; require focused Swift decoder or remote UI proof only if Swift, generated client contracts, operator-readback mappings, or the GraphQL request-ID wire boundary changes."
+    }
+  ],
+  "recurring_themes": [
+    "exact_candidate_and_merge_identity",
+    "fresh_cross_lane_pre_enqueue_action_binding",
+    "versioned_bounded_command_evidence",
+    "canonical_review_payload_and_metadata_ownership",
+    "server_only_apple_platform_neutrality",
+    "fail_closed_recovery_and_readback"
+  ],
+  "decision": "refine"
+}

@@ -13,9 +13,11 @@ use tracing::{debug, info, warn};
 
 use db::repos::{
     agent_work_continuations, approvals, artifact_contracts, artifacts, audit_log, closeout,
-    code_writer_completion_receipts, ideas, projections, rollout_contract_checks, runs,
+    code_writer_completion_receipts, projections, rollout_contract_checks, runs,
     sessions as session_repo, stages, steward as steward_repo, workflow_conflicts,
 };
+#[cfg(test)]
+use db::repos::ideas;
 use db::writer::DbWriterHeartbeat;
 use domain::commands::{
     ApprovalResolutionDecision, CallerContext, CancelRunCmd, Command, ForceReconcileSideEffectCmd,
@@ -1199,6 +1201,7 @@ async fn p046_check_run_accessible(
 async fn run_from_projection_or_canonical(
     pool: &SqlitePool,
     run_id: RunId,
+    principal:&auth::Principal,
 ) -> Result<Option<GqlRun>> {
     let item = runs::find_by_id(pool, run_id).await?;
     if let Some(run) = item {
@@ -1206,11 +1209,17 @@ async fn run_from_projection_or_canonical(
             projections::find_run_projection(pool, &run_id.to_string()).await?
         {
             let mut gql = GqlRun::from_projection_and_run(projection, run);
-            enrich_run_with_artifact_contracts(pool, run_id, &mut gql).await?;
+            if crate::review_context::can_project_run_diagnostics(pool,run_id,principal).await.is_ok() {
+                enrich_run_with_artifact_contracts(pool, run_id, &mut gql, principal).await?;
+            }
+            crate::review_context::protect_gql_run(pool,principal,&mut gql).await.map_err(|_|Error::new("not_found"))?;
             Ok(Some(gql))
         } else {
             let mut gql = GqlRun::from(run);
-            enrich_run_with_artifact_contracts(pool, run_id, &mut gql).await?;
+            if crate::review_context::can_project_run_diagnostics(pool,run_id,principal).await.is_ok() {
+                enrich_run_with_artifact_contracts(pool, run_id, &mut gql, principal).await?;
+            }
+            crate::review_context::protect_gql_run(pool,principal,&mut gql).await.map_err(|_|Error::new("not_found"))?;
             Ok(Some(gql))
         }
     } else {
@@ -1222,6 +1231,7 @@ async fn enrich_run_with_artifact_contracts(
     pool: &SqlitePool,
     run_id: RunId,
     gql: &mut GqlRun,
+    principal: &auth::Principal,
 ) -> Result<()> {
     if let Some(projection) =
         db::repos::artifact_contracts::find_run_state_projection(pool, run_id).await?
@@ -1241,9 +1251,10 @@ async fn enrich_run_with_artifact_contracts(
     let rollout_check =
         rollout_contract_checks::find_terminal_rollout_contract_check_for_run(pool, run_id.inner())
             .await?;
-    gql.rollout_contract_readback_json = rollout_check
-        .as_ref()
-        .map(|check| Json(check.operator_readback_json_for_lane("graphql")));
+    gql.rollout_contract_readback_json = engine::p114_rollout::readback(pool, run_id, "graphql")
+        .await?
+        .or_else(|| rollout_check.as_ref().map(|check| check.operator_readback_json_for_lane("graphql")))
+        .map(Json);
     // P083: Full parity readback with RollbackDispositionJSON scalar and p083_shutdown_queue_rank.
     gql.p083_rollout_contract_readback = if let Some(check) = rollout_check.as_ref() {
         let readback = check.operator_readback_json_for_lane("graphql");
@@ -1294,7 +1305,7 @@ async fn enrich_run_with_artifact_contracts(
     } else {
         None
     };
-    gql.side_effect_readback_json = Some(Json(side_effect_readback_json(pool, run_id).await?));
+    gql.side_effect_readback_json = side_effect_readback_json(pool, run_id, principal).await?.map(Json);
     gql.p094_boundary_readback_json = Some(Json(
         db::repos::artifact_contracts::p094_readback_json(pool, run_id).await?,
     ));
@@ -1358,6 +1369,7 @@ async fn enrich_run_with_artifact_contracts(
 async fn stage_from_projection_or_canonical(
     pool: &SqlitePool,
     stage_execution_id: domain::ids::StageExecutionId,
+    principal:&auth::Principal,
 ) -> Result<Option<GqlStageExecution>> {
     let item = db::repos::stages::find_by_id(pool, stage_execution_id).await?;
     if let Some(stage) = item {
@@ -1366,11 +1378,13 @@ async fn stage_from_projection_or_canonical(
             .into_iter()
             .find(|row| row.id == stage.id.to_string());
         if let Some(projection) = projection {
-            Ok(Some(GqlStageExecution::from_projection_and_stage(
-                projection, stage,
-            )))
+            let mut gql=GqlStageExecution::from_projection_and_stage(projection,stage);
+            crate::review_context::protect_gql_stage(pool,principal,&mut gql).await.map_err(|_|Error::new("not_found"))?;
+            Ok(Some(gql))
         } else {
-            Ok(Some(GqlStageExecution::from(stage)))
+            let mut gql=GqlStageExecution::from(stage);
+            crate::review_context::protect_gql_stage(pool,principal,&mut gql).await.map_err(|_|Error::new("not_found"))?;
+            Ok(Some(gql))
         }
     } else {
         Ok(None)
@@ -1743,6 +1757,52 @@ async fn p093_runtime_evidence_by_agent(
 
 #[Object]
 impl QueryRoot {
+    async fn review_storage(&self, ctx: &Context<'_>, run_id: ID) -> Result<Json<serde_json::Value>> {
+        require_operator_read(ctx).await?;
+        let principal=ctx.data::<auth::Principal>()?;
+        let run: RunId=run_id.parse().map_err(|_|Error::new("not_found"))?;
+        auth::review_context::require_run(principal,run).map_err(Error::new)?;
+        let pool=ctx.data::<SqlitePool>()?;
+        crate::review_context::storage_readback(pool,run,principal).await
+            .map(Json).map_err(|error|crate::review_context::storage_error(ctx,&error))
+    }
+
+    async fn review_history_search(&self, ctx: &Context<'_>, run_id: ID, query: String,
+        language: String, limit: u32, review_pass_id: Option<String>, cursor: Option<String>) -> Result<Json<serde_json::Value>> {
+        require_operator_read(ctx).await?;
+        let principal=ctx.data::<auth::Principal>()?;
+        let run: RunId=run_id.parse().map_err(|_|Error::new("not_found"))?;
+        auth::review_context::require_run(principal,run).map_err(Error::new)?;
+        let recipient=db::repos::review_source_access::Recipient::Principal{run_id:run,principal_id:principal.id.clone()};
+        let result=db::review_storage::search::search(ctx.data::<SqlitePool>()?,&recipient,
+            &db::review_storage::search::SearchRequest{query,language,limit,review_pass_id,cursor}).await
+            .map_err(|error|crate::review_context::storage_error(ctx,&error))?;
+        Ok(Json(serde_json::to_value(result)?))
+    }
+
+    /// P113 accepted item/decision/counter projection, source-authorized for
+    /// the authenticated reader through the shared MCP/report implementation.
+    async fn review_context(&self, ctx: &Context<'_>, run_id: ID, snapshot_sha256: Option<String>, page: Option<i64>) -> Result<Json<serde_json::Value>> {
+        require_operator_read(ctx).await?;
+        let run_id: RunId = run_id.parse().map_err(|_| Error::new("not_found"))?;
+        let principal = ctx.data::<auth::Principal>().map_err(|_| Error::new("not_found"))?;
+        let pool = ctx.data::<SqlitePool>()?;
+        let result = match (snapshot_sha256, page) {
+            (None, None) => crate::review_context::authorized_readback(pool, run_id, principal).await,
+            (Some(digest), Some(page)) if page >= 0 => crate::review_context::authorized_snapshot_page(pool, run_id, &digest, page, principal).await,
+            _ => return Err(Error::new("invalid_request")),
+        };
+        result.map(Json).map_err(|error| {
+            use db::repos::review_source_access::AccessError;
+            let code = match error.downcast_ref::<AccessError>() {
+                Some(AccessError::NotFound | AccessError::StaleAuthorization) => "not_found",
+                Some(AccessError::IntegrityMismatch) => "integrity_mismatch",
+                _ => "storage_unavailable",
+            };
+            Error::new(code)
+        })
+    }
+
     async fn ideas(
         &self,
         ctx: &Context<'_>,
@@ -1751,7 +1811,7 @@ impl QueryRoot {
         require_operator_read(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?;
         let include = include_archived.unwrap_or(false);
-        let items = ideas::list(pool, include).await?;
+        let items = crate::review_context::visible_ideas(pool,None,include,ctx.data::<auth::Principal>()?).await?;
         Ok(items.into_iter().map(GqlIdea::from).collect())
     }
 
@@ -1761,7 +1821,7 @@ impl QueryRoot {
         let idea_id: IdeaId = id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-        let item = ideas::find_by_id(pool, idea_id).await?;
+        let item = crate::review_context::visible_idea(pool,idea_id,ctx.data::<auth::Principal>()?).await?;
         Ok(item.map(GqlIdea::from))
     }
 
@@ -1794,6 +1854,7 @@ impl QueryRoot {
                 }
             }
         }
+        for run in &mut runs {crate::review_context::protect_gql_run(pool,ctx.data::<auth::Principal>()?,run).await.map_err(|_|Error::new("not_found"))?;}
         Ok(runs)
     }
 
@@ -1803,7 +1864,7 @@ impl QueryRoot {
         let run_id: RunId = id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-        run_from_projection_or_canonical(pool, run_id).await
+        run_from_projection_or_canonical(pool, run_id,ctx.data::<auth::Principal>()?).await
     }
 
     /// P083 manual identity-check readback.
@@ -1915,21 +1976,22 @@ impl QueryRoot {
             );
         }
         let mut bulk_preview_budget_remaining = P031_ARTIFACT_PAYLOAD_BULK_PREVIEW_MAX_BYTES;
-        Ok(items
-            .into_iter()
-            .map(|row| {
-                let mut artifact = GqlArtifact::from(row.clone());
-                if should_attach_payload {
-                    attach_p031_artifact_payload(
-                        &row,
-                        run.as_ref(),
-                        &mut artifact,
-                        &mut bulk_preview_budget_remaining,
-                    );
-                }
-                artifact
-            })
-            .collect())
+        let mut result = Vec::with_capacity(items.len());
+        for row in items {
+            let Ok(authorization) = crate::review_context::authorize_artifact(
+                pool, parsed_run_id, &row.id, &row.name, &row.file_path,
+                row.checksum_sha256.as_deref(), ctx.data::<auth::Principal>()?,
+            ).await else { continue; };
+            let mut artifact = GqlArtifact::from(row.clone());
+            if should_attach_payload {
+                attach_p031_artifact_payload_from_metadata(pool, &authorization.receipt, &row.format, row.report_kind.as_deref(),
+                    row.size_bytes, &row.file_path, run.as_ref(), &mut artifact, &mut bulk_preview_budget_remaining).await;
+            }
+            if crate::review_context::admit_artifact(pool, &authorization).await.is_ok() {
+                result.push(artifact);
+            }
+        }
+        Ok(result)
     }
 
     async fn artifact(&self, ctx: &Context<'_>, id: ID) -> Result<Option<GqlArtifact>> {
@@ -1943,6 +2005,10 @@ impl QueryRoot {
             debug!(artifact_id = %id.as_str(), "P031 selected artifact query missed");
             return Ok(None);
         };
+        let Ok(authorization) = crate::review_context::authorize_artifact(
+            pool, row.run_id, &row.id.to_string(), &row.name, &row.file_path,
+            row.checksum_sha256.as_deref(), ctx.data::<auth::Principal>()?,
+        ).await else { return Ok(None); };
         let run = runs::find_by_id(pool, row.run_id).await?;
         let format = row.format.to_string();
         let mut artifact = GqlArtifact::from(row.clone());
@@ -1956,6 +2022,8 @@ impl QueryRoot {
         if should_attach_payload {
             let mut preview_budget = P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES;
             attach_p031_artifact_payload_from_metadata(
+                pool,
+                &authorization.receipt,
                 &format,
                 row.report_kind.as_deref(),
                 row.size_bytes,
@@ -1963,7 +2031,7 @@ impl QueryRoot {
                 run.as_ref(),
                 &mut artifact,
                 &mut preview_budget,
-            );
+            ).await;
         }
         debug!(
             artifact_id = %artifact.id.as_str(),
@@ -1971,6 +2039,9 @@ impl QueryRoot {
             has_payload = artifact.payload_text.as_ref().is_some_and(|text| !text.is_empty()),
             "P031 selected artifact response"
         );
+        if crate::review_context::admit_artifact(pool, &authorization).await.is_err() {
+            return Ok(None);
+        }
         Ok(Some(artifact))
     }
 
@@ -1978,7 +2049,13 @@ impl QueryRoot {
         require_operator_read(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?;
         let items = projections::list_stages_projection(pool, run_id.as_str()).await?;
-        Ok(items.into_iter().map(GqlStageExecution::from).collect())
+        let mut result=Vec::new();
+        for item in items {
+            let mut stage=GqlStageExecution::from(item);
+            crate::review_context::protect_gql_stage(pool,ctx.data::<auth::Principal>()?,&mut stage).await.map_err(|_|Error::new("not_found"))?;
+            result.push(stage);
+        }
+        Ok(result)
     }
 
     async fn run_stage_topology(
@@ -2051,6 +2128,7 @@ impl QueryRoot {
         let run_id: RunId = run_id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+        if crate::review_context::can_project_run_diagnostics(pool,run_id,ctx.data::<auth::Principal>()?).await.is_err() {return Ok(vec![]);}
         let items = db::repos::agent_executions::list_running_by_run(pool, run_id).await?;
         p093_active_agent_executions(pool, run_id, items).await
     }
@@ -2067,7 +2145,7 @@ impl QueryRoot {
                 TimelineRawDetailErrorReason::HandleNotFound,
             ));
         }
-        p093_resolve_timeline_raw_detail(ctx.data::<SqlitePool>()?, &handle).await
+        p093_resolve_timeline_raw_detail(ctx.data::<SqlitePool>()?, &handle, &crate::review_context::TimelineReader::from_context(ctx)?).await
     }
 
     /// Work-queue counts for all items associated with a run.
@@ -2160,7 +2238,7 @@ impl QueryRoot {
         let stage_execution_id: domain::ids::StageExecutionId = id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-        stage_from_projection_or_canonical(pool, stage_execution_id).await
+        stage_from_projection_or_canonical(pool, stage_execution_id,ctx.data::<auth::Principal>()?).await
     }
 
     async fn agent_executions(
@@ -2173,6 +2251,8 @@ impl QueryRoot {
         let stage_execution_id: domain::ids::StageExecutionId = stage_execution_id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+        let Some(stage)=db::repos::stages::find_by_id(pool,stage_execution_id).await? else {return Ok(vec![]);};
+        if crate::review_context::can_project_run_diagnostics(pool,stage.run_id,ctx.data::<auth::Principal>()?).await.is_err() {return Ok(vec![]);}
         let items = db::repos::agent_executions::find_by_stage(pool, stage_execution_id).await?;
         Ok(items.into_iter().map(GqlAgentExecution::from).collect())
     }
@@ -2437,7 +2517,9 @@ impl QueryRoot {
         require_operator_read(ctx).await?;
         let pool = ctx.data::<SqlitePool>()?;
         let limit = first.unwrap_or(50).clamp(1, 100) as u32;
-        let effects = db::repos::side_effects::list_unresolved(pool, limit).await?;
+        let effects = crate::review_context::side_effects::unresolved(
+            pool, ctx.data::<auth::Principal>()?, None, limit,
+        ).await?;
         Ok(effects
             .into_iter()
             .map(GqlSideEffectSummary::from_domain)
@@ -3072,8 +3154,9 @@ impl QueryRoot {
         let actual_run = p086_resurrection_raw_receipts::continuation_run_id(pool, cont_id)
             .await
             .map_err(|e| Error::new(e.to_string()))?;
-        let authorized = actual_run.as_deref() == Some(req_run_id);
-        if !authorized {
+        let Some(run) = crate::review_context::attach_receipt_run(
+            actual_run.as_deref(), req_run_id, principal,
+        ) else {
             let audit_id = uuid::Uuid::new_v4().to_string();
             let now = chrono::Utc::now().to_rfc3339();
             let principal_class = match principal.class {
@@ -3101,17 +3184,18 @@ impl QueryRoot {
             return Err(Error::new(
                 "auth_failure: run_id does not match or not found",
             ));
-        }
+        };
 
-        match &principal.class {
-            auth::PrincipalClass::Operator => {
-                let raw = p086_resurrection_raw_receipts::find_by_continuation_id(pool, cont_id)
-                    .await
-                    .map_err(|e| Error::new(e.to_string()))?;
+        use crate::review_context::AttachReceiptView;
+        let view = crate::review_context::attach_receipt_view(pool, run, cont_id, principal, "graphql")
+            .await
+            .map_err(|e| Error::new(e.to_string()))?;
+        match view {
+            AttachReceiptView::Detail(raw) if principal.class == auth::PrincipalClass::Operator => {
                 let audit_id = uuid::Uuid::new_v4().to_string();
                 let now = chrono::Utc::now().to_rfc3339();
                 let (receipt_json, outcome) = match raw {
-                    Some(ref row) => (Some(row.raw_receipt_json.clone()), "raw_read"),
+                    Some(row) => (Some(row), "raw_read"),
                     None => (None, "denied"),
                 };
                 let _ = p086_resurrection_raw_receipts::record_access_audit(
@@ -3140,13 +3224,10 @@ impl QueryRoot {
                 })
                 .unwrap_or_default())
             }
-            auth::PrincipalClass::Observer | auth::PrincipalClass::ReadOnlyOperator => {
-                let raw = p086_resurrection_raw_receipts::find_by_continuation_id(pool, cont_id)
-                    .await
-                    .map_err(|e| Error::new(e.to_string()))?;
+            AttachReceiptView::Detail(raw) => {
                 let redacted_json = raw.as_ref().map(|row| {
                     let v: serde_json::Value =
-                        serde_json::from_str(&row.raw_receipt_json).unwrap_or_default();
+                        serde_json::from_str(row).unwrap_or_default();
                     serde_json::to_string(&reviewer_redact_receipt_gql(&v)).unwrap_or_default()
                 });
                 let audit_id = uuid::Uuid::new_v4().to_string();
@@ -3173,8 +3254,7 @@ impl QueryRoot {
                 })
                 .unwrap_or_default())
             }
-            auth::PrincipalClass::Agent => {
-                // Guest/Agent: minimal projection — existence + resurrection_phase only.
+            AttachReceiptView::StatusOnly => {
                 let phase = sqlx::query(
                     "SELECT resurrection_phase FROM agent_work_continuations WHERE id = ?1 AND run_id = ?2",
                 )
@@ -4609,9 +4689,12 @@ async fn p091_orphan_repair_readback(
     }
 }
 
-async fn side_effect_readback_json(pool: &SqlitePool, run_id: RunId) -> Result<serde_json::Value> {
+async fn side_effect_readback_json(pool: &SqlitePool, run_id: RunId, principal: &auth::Principal) -> Result<Option<serde_json::Value>> {
     let unresolved =
         db::repos::side_effects::list_unresolved_for_run(pool, &run_id.to_string()).await?;
+    if !unresolved.is_empty() && !crate::review_context::side_effects::visible(pool, run_id, principal).await? {
+        return Ok(None);
+    }
     let effects: Vec<serde_json::Value> = unresolved
         .iter()
         .map(|effect| {
@@ -4645,14 +4728,14 @@ async fn side_effect_readback_json(pool: &SqlitePool, run_id: RunId) -> Result<s
             })
         })
         .collect();
-    Ok(serde_json::json!({
+    Ok(Some(serde_json::json!({
         "schema_version": "p078_side_effect_readback_v1",
         "run_id": run_id.to_string(),
         "unresolved_count": effects.len(),
         "blocked": !effects.is_empty(),
         "readback_source": "side_effects_ledger",
         "effects": effects
-    }))
+    })))
 }
 
 async fn proposal_064_command_readback(
@@ -4841,24 +4924,9 @@ struct P031ArtifactPayloadPreview {
     bytes_read: usize,
 }
 
-fn attach_p031_artifact_payload(
-    row: &db::repos::projections::ArtifactIndexRow,
-    run: Option<&domain::run::Run>,
-    artifact: &mut GqlArtifact,
-    bulk_preview_budget_remaining: &mut usize,
-) {
-    attach_p031_artifact_payload_from_metadata(
-        &row.format,
-        row.report_kind.as_deref(),
-        row.size_bytes,
-        &row.file_path,
-        run,
-        artifact,
-        bulk_preview_budget_remaining,
-    );
-}
-
-fn attach_p031_artifact_payload_from_metadata(
+async fn attach_p031_artifact_payload_from_metadata(
+    pool: &SqlitePool,
+    authorization: &db::repos::review_source_access::AuthorizationReceipt,
     format: &str,
     report_kind: Option<&str>,
     size_bytes: Option<i64>,
@@ -4902,19 +4970,26 @@ fn attach_p031_artifact_payload_from_metadata(
         return;
     };
 
-    let Some(path) = resolve_server_owned_artifact_path(file_path, run) else {
-        warn!(
-            artifact_id = %artifact.id.as_str(),
-            "P031 artifact payload unavailable: path outside run-owned roots"
-        );
-        mark_payload_unavailable(
-            artifact,
-            "Artifact path is outside the selected run's server-owned roots",
-        );
-        return;
+    let preview = if file_path.starts_with("chainworks://") {
+        match engine::workflow_bundle::read_artifact_uri(pool, run.id, file_path).await {
+            Ok(row) => p031_artifact_payload_preview(row.content.as_bytes()),
+            Err(error) => Err(io::Error::other(error.to_string())),
+        }
+    } else {
+        match authorization.sources.first() {
+            Some(db::repos::review_source_access::SourceProvenance::FileGeneration { generation_id, source_sha256, .. }) =>
+                verified_generation_preview(pool, run.id, generation_id, source_sha256, size_bytes).await,
+            Some(db::repos::review_source_access::SourceProvenance::LegacyArtifact { .. }) => {
+                let Some(path) = resolve_server_owned_artifact_path(file_path, run) else {
+                    mark_payload_unavailable(artifact, "Artifact path is outside the selected run's server-owned roots");
+                    return;
+                };
+                read_p031_artifact_payload_preview(&path)
+            }
+            _ => Err(io::Error::other("Verified source provenance unavailable")),
+        }
     };
-
-    match read_p031_artifact_payload_preview(&path) {
+    match preview {
         Ok(preview) => {
             let consumed_preview_bytes = estimated_preview_bytes.max(
                 preview
@@ -4968,9 +5043,48 @@ fn attach_p031_artifact_payload_from_metadata(
     }
 }
 
+async fn verified_generation_preview(
+    pool: &SqlitePool, run: RunId, generation: &str, digest: &str, accepted_size: Option<i64>,
+) -> io::Result<P031ArtifactPayloadPreview> {
+    let file = db::repos::artifact_contracts::open_verified_generation_file(pool, run, generation)
+        .await.map_err(io::Error::other)?.ok_or_else(|| io::Error::other("Verified source generation unavailable"))?;
+    let size = match accepted_size {
+        Some(size) => Some(size),
+        None => sqlx::query_scalar::<_, i64>("SELECT size_bytes FROM workflow_output_objects WHERE sha256=?")
+            .bind(digest).fetch_optional(pool).await.map_err(io::Error::other)?,
+    };
+    let digest = digest.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut file = file;
+        let length = file.metadata()?.len();
+        let size_matches = match size {
+            Some(recorded) => u64::try_from(recorded).ok() == Some(length),
+            None => length <= engine::contracts::DEFAULT_EXPECTED_OUTPUT_MAX_BYTES,
+        };
+        if !size_matches {
+            return Err(io::Error::other("Verified generation size mismatch"));
+        }
+        // Keep only the preview and hash the remaining original bytes from the
+        // same descriptor. An oversized or truncated replacement cannot pass.
+        let mut prefix = Vec::new();
+        (&mut file).take((P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES + 1) as u64).read_to_end(&mut prefix)?;
+        let remaining = length.checked_sub(prefix.len() as u64).ok_or_else(|| io::Error::other("Verified generation grew"))?;
+        let mut hash = Sha256::new();
+        hash.update(&prefix);
+        if io::copy(&mut file.take(remaining.saturating_add(1)), &mut hash)? != remaining || format!("{:x}", hash.finalize()) != digest {
+            return Err(io::Error::other("Verified generation integrity mismatch"));
+        }
+        p031_artifact_payload_preview(prefix.as_slice())
+    }).await.map_err(io::Error::other)?
+}
+
 fn read_p031_artifact_payload_preview(path: &Path) -> io::Result<P031ArtifactPayloadPreview> {
     let file = std::fs::File::open(path)?;
-    let mut limited = file.take((P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES + 1) as u64);
+    p031_artifact_payload_preview(file)
+}
+
+fn p031_artifact_payload_preview(input: impl io::Read) -> io::Result<P031ArtifactPayloadPreview> {
+    let mut limited = input.take((P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES + 1) as u64);
     let mut bytes = Vec::with_capacity(P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES + 1);
     limited.read_to_end(&mut bytes)?;
 
@@ -5161,6 +5275,24 @@ pub fn capability_id_for(mutation: MutationName) -> domain::CapabilityToolId {
 }
 
 async fn mutation_allowed(
+    ctx: &Context<'_>,
+    principal: &auth::Principal,
+    mutation: MutationName,
+) -> Result<(), async_graphql::Error> {
+    mutation_principal_allowed(ctx, principal, mutation).await?;
+    let quarantined = db::repos::review_source_access::store_quarantined(ctx.data::<SqlitePool>()?)
+        .await.map_err(|_| Error::new("review_context_storage_state_unavailable"))?;
+    if quarantined {
+        let reason = db::repos::review_source_access::UNCONFINED_PROVIDER_SOURCE_CONFLICT;
+        return Err(Error::new(reason).extend_with(|_, ext| {
+            ext.set("code", reason);
+            ext.set("readOnly", true);
+        }));
+    }
+    Ok(())
+}
+
+async fn mutation_principal_allowed(
     ctx: &Context<'_>,
     principal: &auth::Principal,
     mutation: MutationName,
@@ -6130,13 +6262,18 @@ impl SubscriptionRoot {
         // P081 Phase 3: evaluate graphql_subscription transport (not graphql_query).
         require_subscription_read(ctx).await?;
 
+        let principal=ctx.data::<auth::Principal>()?.clone();
+        let reader = crate::review_context::TimelineReader::from_context(ctx)?;
         let pool = ctx.data::<SqlitePool>()?.clone();
         let events = ctx.data::<EventSender>()?.clone();
-        let filter_run_id: Option<RunId> = run_id.and_then(|id| id.parse().ok());
+        let filter_run_id: Option<RunId> = run_id.map(|id| id.parse()).transpose()
+            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
 
         let rx = events.subscribe();
         Ok(BroadcastStream::new(rx).filter_map(move |msg| {
+            let reader = reader.clone();
             let pool = pool.clone();
+            let principal=principal.clone();
             let fut = async move {
                 let event = msg.ok()?;
                 let refresh_run_id = match event {
@@ -6145,10 +6282,16 @@ impl SubscriptionRoot {
                     | DomainEvent::StageStatusChanged { run_id, .. }
                     | DomainEvent::ApprovalRequested { run_id, .. }
                     | DomainEvent::ArtifactCreated { run_id, .. }
-                    | DomainEvent::RuntimeStatusChanged { run_id, .. }
-                    | DomainEvent::RuntimeTimelineEvent { run_id, .. }
                     | DomainEvent::MediationConfirmationResolved { run_id, .. }
                     | DomainEvent::RoutingCompleted { run_id, .. } => Some(run_id),
+                    DomainEvent::RuntimeStatusChanged { run_id, .. }
+                    | DomainEvent::RuntimeTimelineEvent { run_id, .. } => {
+                        if filter_run_id.is_some_and(|filter| filter != run_id) {
+                            return None;
+                        }
+                        if !reader.admits(&pool,run_id).await { return None; }
+                        Some(run_id)
+                    }
                     DomainEvent::ApprovalResolved { approval_id, .. } => {
                         approvals::find_by_id(&pool, approval_id)
                             .await
@@ -6168,10 +6311,11 @@ impl SubscriptionRoot {
                         return None;
                     }
                 }
-                match run_from_projection_or_canonical(&pool, refresh_run_id).await {
-                    Ok(run) => Some(Ok(run)),
-                    Err(err) => Some(Err(err)),
+                if !reader.can_emit(refresh_run_id) {
+                    return None;
                 }
+                let result = run_from_projection_or_canonical(&pool, refresh_run_id, &principal).await;
+                reader.can_emit(refresh_run_id).then_some(result)
             };
             fut
         }))
@@ -6185,6 +6329,8 @@ impl SubscriptionRoot {
     {
         require_subscription_read(ctx).await?;
 
+        let principal = ctx.data::<auth::Principal>()?.clone();
+        let reader = crate::review_context::TimelineReader::from_context(ctx)?;
         let pool = ctx.data::<SqlitePool>()?.clone();
         let events = ctx.data::<EventSender>()?.clone();
         let filter_run_id: RunId = run_id
@@ -6194,6 +6340,8 @@ impl SubscriptionRoot {
         let rx = events.subscribe();
         Ok(BroadcastStream::new(rx).filter_map(move |msg| {
             let pool = pool.clone();
+            let principal = principal.clone();
+            let reader = reader.clone();
             let fut = async move {
                 let event = msg.ok()?;
                 match event {
@@ -6202,13 +6350,16 @@ impl SubscriptionRoot {
                         stage_execution_id,
                         ..
                     } => {
-                        if run_id != filter_run_id {
+                        if run_id != filter_run_id || !reader.can_emit(run_id) {
                             return None;
                         }
-                        match stage_from_projection_or_canonical(&pool, stage_execution_id).await {
-                            Ok(stage) => Some(Ok(stage)),
-                            Err(err) => Some(Err(err)),
+                        let result = stage_from_projection_or_canonical(&pool, stage_execution_id, &principal).await;
+                        if let Ok(Some(stage)) = &result {
+                            if stage.run_id.as_str() != run_id.to_string() {
+                                return None;
+                            }
                         }
+                        reader.can_emit(run_id).then_some(result)
                     }
                     _ => None,
                 }
@@ -6281,9 +6432,16 @@ impl SubscriptionRoot {
     {
         require_subscription_read(ctx).await?;
 
+        let principal = ctx.data::<auth::Principal>()?.clone();
+        let reader = crate::review_context::TimelineReader::from_context(ctx)?;
         let pool = ctx.data::<SqlitePool>()?.clone();
         let events = ctx.data::<EventSender>()?.clone();
-        let filter_run_id: Option<RunId> = run_id.and_then(|id| id.parse().ok());
+        let filter_run_id: Option<RunId> = run_id.map(|id| id.parse()).transpose().map_err(|_| Error::new("invalid run ID"))?;
+        if let (Some(run), Some(allowed)) = (filter_run_id, principal.run_scope.as_ref()) {
+            if !allowed.contains(&run.to_string()) {
+                return Err(Error::new("not_found"));
+            }
+        }
         let latest_sequence = P081_SUBSCRIPTION_SEQUENCE.load(Ordering::SeqCst);
         let replay = p081_subscription_replay_readback(
             replay_cursor.as_deref(),
@@ -6335,6 +6493,7 @@ impl SubscriptionRoot {
 
         let rx = events.subscribe();
         let live = BroadcastStream::new(rx).filter_map(move |msg| {
+            let reader = reader.clone();
             let pool = pool.clone();
             let fut = async move {
                 let event = msg.ok()?;
@@ -6346,12 +6505,13 @@ impl SubscriptionRoot {
                         provider,
                         event_kind,
                     } => {
-                        let sequence = p081_next_subscription_sequence();
                         if let Some(fid) = filter_run_id {
                             if run_id != fid {
                                 return None;
                             }
                         }
+                        if !reader.admits(&pool,run_id).await { return None; }
+                        let sequence = p081_next_subscription_sequence();
                         let mut event = GqlRuntimeEvent::from_parts(
                             ID(run_id.to_string()),
                             stage_id,
@@ -6386,6 +6546,7 @@ impl SubscriptionRoot {
                                 return None;
                             }
                         }
+                        if !reader.admits(&pool,run_id).await { return None; }
                         let sequence = p081_next_subscription_sequence();
                         let mut event = GqlRuntimeEvent::from_live_timeline_parts(
                             &pool,
@@ -6401,6 +6562,10 @@ impl SubscriptionRoot {
                             chrono::Utc::now().to_rfc3339(),
                         )
                         .await;
+                        // Retaining over-budget detail awaits a write; recheck after it completes.
+                        if event.raw_detail_truncated {
+                            if !reader.admits(&pool,run_id).await { return None; }
+                        }
                         event.sequence_cursor = format!("seq-{sequence}");
                         event.projection_generation = sequence;
                         event.gap_detected = false;
@@ -7194,6 +7359,7 @@ impl GqlTimelineRawDetailResult {
 async fn p093_resolve_timeline_raw_detail(
     pool: &SqlitePool,
     handle: &str,
+    reader: &crate::review_context::TimelineReader,
 ) -> Result<GqlTimelineRawDetailResult> {
     let row = sqlx::query(
         r#"
@@ -7229,6 +7395,20 @@ async fn p093_resolve_timeline_raw_detail(
         ));
     };
 
+    // Authenticate before exposing even a stale/invalid handle status or a digest.
+    let stored_run: String = row.get("run_id");
+    let execution_run: Option<String> = row.get("execution_run_id");
+    if execution_run.as_ref().is_some_and(|run| run != &stored_run) {
+        return Ok(GqlTimelineRawDetailResult::missing(TimelineRawDetailErrorReason::HandleNotFound));
+    }
+    let run = stored_run.parse::<RunId>().ok();
+    let authorized = match run {
+        Some(run) => reader.admits(pool,run).await,
+        None => false,
+    };
+    if !authorized {
+        return Ok(GqlTimelineRawDetailResult::missing(TimelineRawDetailErrorReason::HandleNotFound));
+    }
     let status: String = row.get("status");
     match status.as_str() {
         "available" => {}
@@ -7783,6 +7963,42 @@ mod tests {
         LifecycleReporter::new(0, "test", event_bus::new_bus(16))
     }
 
+    #[tokio::test]
+    async fn runtime_timeline_p093_review_context_quarantine_keeps_queries_and_stops_mutation_entry() {
+        let pool = test_pool().await;
+        let idea_id = IdeaId::new();
+        let run_id = RunId::new();
+        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
+        runs::insert(&pool, &make_run(run_id, idea_id)).await.unwrap();
+        sqlx::query("INSERT INTO review_source_quarantine(run_id,reason) VALUES(?,'unconfined_provider_source_conflict')")
+            .bind(run_id.to_string()).execute(&pool).await.unwrap();
+        let schema = build_schema(pool.clone(), make_command_handler(pool.clone()),
+            event_bus::new_bus(64), auth::PrincipalTable::test_fixture(), test_reporter());
+        let query = schema.execute(Request::new(format!("{{ run(id: \"{run_id}\") {{ id }} }}"))
+            .data(test_principal())).await;
+        assert!(query.errors.is_empty(), "authorized history query must remain available: {:?}", query.errors);
+        assert_eq!(query.data.into_json().unwrap()["run"]["id"], run_id.to_string());
+        // A malformed resolver argument proves the quarantine fence runs before
+        // resolver work rather than depending on a later database write error.
+        let denied = schema.execute(Request::new(
+            "mutation { approveApproval(approvalId: \"not-a-uuid\", requestId: \"a0000000-0000-4000-8000-000000000003\") { journalId } }"
+        ).data(test_principal())).await;
+        assert!(denied.errors.iter().any(|e| e.message == "unconfined_provider_source_conflict"), "{denied:?}");
+        let journals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM command_journal").fetch_one(&pool).await.unwrap();
+        assert_eq!(journals, 0, "quarantine must stop the mutation before command effects");
+        let audit_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log").fetch_one(&pool).await.unwrap();
+        let forbidden = schema.execute(Request::new(
+            "mutation { approveApproval(approvalId: \"not-a-uuid\", requestId: \"a0000000-0000-4000-8000-000000000003\") { journalId } }"
+        ).data(auth::Principal::new("observer", auth::PrincipalClass::Observer))
+            .data(Arc::new(auth::boundary::BoundaryPolicy::from_embedded_with_mode(
+                auth::boundary::PolicyMode::Enforce).unwrap()))).await;
+        assert!(!forbidden.errors.is_empty());
+        assert!(forbidden.errors.iter().all(|e| e.message != "unconfined_provider_source_conflict"),
+            "quarantine must preserve authorization denials: {forbidden:?}");
+        let audit_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log").fetch_one(&pool).await.unwrap();
+        assert_eq!(audit_after, audit_before + 1, "enforced authorization denial retains its durable audit");
+    }
+
     #[test]
     fn mutation_name_converter_covers_approval_mutations() {
         assert_eq!(
@@ -8071,6 +8287,13 @@ mod tests {
         let (run_id, _, _) = seed_p093_run(&pool, "state_10", "Implementation", "code_writer", "claude").await;
         let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let raw = format!("{}{}", "a".repeat(530_000), "tail-marker");
+        let mut outputs: std::collections::BTreeMap<String,String>=(0..1024).map(|index|(format!("input-{index}"),"test".into())).collect();
+        outputs.insert("private_input".into(),raw.clone());
+        db::repos::review_source_access::configure(&pool,run_id,0,&[]).await.unwrap();
+        db::repos::workflow_outputs::commit(&pool,&db::repos::workflow_outputs::CommitOutputs {
+            run_id,stage_execution_id:&stage_execution_id.to_string(),agent_execution_id:None,
+            expected_generation:0,idempotency_key:"timeline-source",inputs:&[],outputs:&outputs,
+        }).await.unwrap();
         let expected_digest = sha256_digest(&raw);
         let mut stream = schema.execute_stream(
             Request::new(r#"subscription($runId: ID!) { runtimeStatusChanged(runId: $runId) { rawDetail rawDetailBytes rawDetailTruncated rawDetailHandle rawDetailDigest fullRawAvailable } }"#)
@@ -8110,6 +8333,43 @@ mod tests {
         assert_eq!(resolved["rawDetailDigest"], serde_json::json!(expected_digest));
         assert_eq!(resolved["rawDetail"], serde_json::json!(raw));
         assert!(resolved["errorReason"].is_null());
+        let mut outside = test_principal();
+        outside.run_scope = Some([RunId::new().to_string()].into_iter().collect());
+        let scoped = schema.execute(Request::new(format!(
+            r#"{{ timelineRawDetail(handle:"{handle}") {{ status rawDetailDigest }} }}"#
+        )).data(outside)).await;
+        assert!(scoped.errors.is_empty());
+        assert_eq!(scoped.data.into_json().unwrap()["timelineRawDetail"]["status"],"missing");
+        let principal = test_principal();
+        let rule = db::repos::review_source_access::PolicyRule {
+            recipient: db::repos::review_source_access::Recipient::Principal {
+                run_id,
+                principal_id: principal.id.clone(),
+            },
+            source_name: "private_input".into(),
+            allowed: false,
+        };
+        db::repos::review_source_access::configure(&pool, run_id, 1, &[rule]).await.unwrap();
+        let hidden = schema.execute(Request::new(format!(
+            r#"{{ known: timelineRawDetail(handle: "{handle}") {{ status rawDetail rawDetailDigest errorReason }}
+                   absent: timelineRawDetail(handle: "unknown") {{ status rawDetail rawDetailDigest errorReason }} }}"#
+        )).data(principal)).await;
+        assert!(hidden.errors.is_empty());
+        let hidden = hidden.data.into_json().unwrap();
+        assert_eq!(hidden["known"]["status"], hidden["absent"]["status"]);
+        assert_eq!(hidden["known"], hidden["absent"]);
+
+        for detail in ["tail-marker".into(), raw] {
+            bus.send(DomainEvent::RuntimeTimelineEvent {
+                run_id, stage_id: "state_10".into(), agent_id: "code_writer".into(),
+                provider: "claude".into(), event_kind: "meaningful_progress".into(),
+                title: "Agent response".into(), detail: Some(detail),
+                surface_label: "text_chunk".into(), session_generation_id: Some("session-code_writer".into()),
+            }).unwrap();
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(150), stream.next()).await.is_err(),
+                "revoked open stream should emit no frame");
+        }
+
     }
 
     #[tokio::test]
@@ -9681,6 +9941,9 @@ mod tests {
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
         let run_id = RunId::new();
+        let idea_id = IdeaId::new();
+        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
+        runs::insert(&pool, &make_run(run_id, idea_id)).await.unwrap();
         let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
 
         let mut live_stream = schema.execute_stream(
@@ -11231,8 +11494,19 @@ mod tests {
         }
     }
 
+    fn private_principal_file() -> (tempfile::TempDir, tempfile::NamedTempFile) {
+        let directory = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let file = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+        (directory, file)
+    }
+
     fn p072_principal_table() -> (auth::PrincipalTable, auth::Principal, auth::Principal) {
-        let file = tempfile::NamedTempFile::new().unwrap();
+        let (_principal_dir, file) = private_principal_file();
         fs::write(
             file.path(),
             r#"{
@@ -11283,7 +11557,7 @@ mod tests {
     }
 
     fn p072_legacy_default_operator_table() -> (auth::PrincipalTable, auth::Principal) {
-        let file = tempfile::NamedTempFile::new().unwrap();
+        let (_principal_dir, file) = private_principal_file();
         fs::write(
             file.path(),
             r#"{
@@ -11303,7 +11577,7 @@ mod tests {
     }
 
     fn p072_legacy_custom_operator_table() -> (auth::PrincipalTable, auth::Principal) {
-        let file = tempfile::NamedTempFile::new().unwrap();
+        let (_principal_dir, file) = private_principal_file();
         fs::write(
             file.path(),
             r#"{
@@ -11323,7 +11597,7 @@ mod tests {
     }
 
     fn p072_legacy_agent_table() -> (auth::PrincipalTable, auth::Principal) {
-        let file = tempfile::NamedTempFile::new().unwrap();
+        let (_principal_dir, file) = private_principal_file();
         fs::write(
             file.path(),
             r#"{
@@ -12563,7 +12837,7 @@ mod tests {
 
         // Create a principals.json with a ReadOnlyOperator whose surface_policy
         // explicitly denies GraphQL queries.
-        let file = tempfile::NamedTempFile::new().unwrap();
+        let (_principal_dir, file) = private_principal_file();
         // The mcp stanza must grant p080.diagnostics.get.v1 so tool_capabilities
         // includes P080DiagnosticsGet — surface_policies present with no mcp stanza
         // zeroes all tool capabilities, which would hit a capability check first.

@@ -1,6 +1,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod ollama_text;
 
 #[cfg(all(test, unix))]
 mod p039_metadata_tests;
@@ -143,6 +144,7 @@ pub struct AcpLaunchSpec {
     pub provider_launch_gate: Option<Arc<dyn AcpProviderLaunchGate>>,
     pub xcode_shim_runtime: Option<XcodeShimLaunchRuntime>,
     pub provider_runtime_home: Option<PathBuf>,
+    restricted_provider_initial_mode: Option<&'static str>,
     expected_capability_fingerprint: Option<CapabilitySliceFingerprint>,
 }
 
@@ -151,7 +153,7 @@ impl std::fmt::Debug for AcpLaunchSpec {
         f.debug_struct("AcpLaunchSpec")
             .field("binary_path", &self.binary_path)
             .field("args", &self.args)
-            .field("env", &self.env)
+            .field("env_names", &self.env.iter().map(|(name, _)| name).collect::<Vec<_>>())
             .field("removed_env", &self.removed_env)
             .field("cleanup_paths", &self.cleanup_paths)
             .field("current_dir_override", &self.current_dir_override)
@@ -230,6 +232,7 @@ impl AcpLaunchSpec {
             xcode_shim_runtime: None,
             provider_runtime_home: None,
             expected_capability_fingerprint: None,
+            restricted_provider_initial_mode: None,
         }
     }
 
@@ -238,22 +241,42 @@ impl AcpLaunchSpec {
         self
     }
 
+    pub(crate) fn restrict_provider_environment(&mut self, initial_mode: &'static str) {
+        self.restricted_provider_initial_mode = Some(initial_mode);
+    }
+
+    fn provider_environment(&self) -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+        if let Some(initial_mode) = self.restricted_provider_initial_mode {
+            let mut environment =
+                crate::storage_credentials::readonly_provider_environment(&self.env)?;
+            environment.push(("INITIAL_AGENT_MODE".into(), initial_mode.into()));
+            // Homebrew Node may otherwise load a mutable host OpenSSL config.
+            environment.push(("OPENSSL_CONF".into(), "/dev/null".into()));
+            Ok(environment)
+        } else {
+            Ok(crate::storage_credentials::provider_environment(&self.env)?)
+        }
+    }
+
     pub fn with_envs(mut self, env: Vec<(String, String)>) -> Self {
         self.env = env;
         ensure_default_path_env(&mut self.env);
         self
     }
 
-    fn command(&self) -> Command {
+    fn command(&self) -> Result<Command> {
         let mut command = Command::new(&self.binary_path);
-        command.args(&self.args).envs(self.env.iter().cloned());
+        command
+            .args(&self.args)
+            .env_clear()
+            .envs(self.provider_environment()?);
         for &name in &self.removed_env {
             command.env_remove(name);
         }
         if let Some(cwd) = &self.current_dir_override {
             command.current_dir(cwd);
         }
-        command
+        Ok(command)
     }
 
     pub fn with_provider_runtime_home(mut self, path: impl Into<PathBuf>) -> Self {
@@ -851,6 +874,18 @@ pub struct AcpLaunchedProcess {
 #[async_trait]
 pub trait AcpLaunchObserver: Send + Sync {
     async fn provider_process_launched(&self, process: AcpLaunchedProcess) -> Result<()>;
+
+    async fn in_process_fixture_admitted(&self) -> Result<()> {
+        bail!("provider_process_launch_unobservable: in-process fixture not accepted")
+    }
+
+    async fn bounded_model_api_admitted(&self) -> Result<()> {
+        bail!("provider_process_launch_unobservable: bounded model API not accepted")
+    }
+
+    async fn bounded_model_api_finished(&self) -> Result<()> {
+        bail!("provider_process_lifetime_unobservable: bounded model API finish not accepted")
+    }
 }
 
 /// Common interface for all ACP provider adapters.
@@ -858,6 +893,19 @@ pub trait AcpLaunchObserver: Send + Sync {
 pub trait AcpAdapter: Send + Sync {
     /// Returns the canonical provider name for this adapter.
     fn provider_name(&self) -> &str;
+
+    /// Direct test adapters can explicitly account for having no subprocess.
+    fn is_in_process_fixture(&self) -> bool {
+        false
+    }
+
+    fn p114_enforces_permissions(&self) -> bool {
+        false
+    }
+
+    fn bounded_ollama_text(&self) -> Option<&ollama_text::OllamaTextAdapter> {
+        None
+    }
 
     /// Prepare process launch details before any provider subprocess is
     /// spawned. Filesystem resources that need rollback before session transfer
@@ -918,7 +966,7 @@ pub trait AcpAdapter: Send + Sync {
         launch_spec: &AcpLaunchSpec,
     ) -> Result<ProviderCapabilities> {
         launch_spec.verify_capability_fingerprint()?;
-        let mut command = launch_spec.command();
+        let mut command = launch_spec.command()?;
         command
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1036,7 +1084,7 @@ pub trait AcpAdapter: Send + Sync {
         };
         ensure_provider_execution_root(&execution_root)?;
         launch_spec.verify_capability_fingerprint()?;
-        let mut command = launch_spec.command();
+        let mut command = launch_spec.command()?;
         command
             .current_dir(&execution_root)
             .stdin(std::process::Stdio::piped())
@@ -1710,6 +1758,84 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn review_storage_credentials_probe_rejects_injected_credentials_without_disclosing_them() {
+        let mut spec = AcpLaunchSpec::new("/bin/sh");
+        spec.args = vec!["-c".into(), "exit 0".into()];
+        spec.env.push(("PGPASSWORD".into(), "synthetic-review-canary".into()));
+        let error = ProbeTimeoutAdapter("claude")
+            .probe_capabilities_from_launch_spec(&spec).await.unwrap_err();
+        let diagnostic = format!("{error:#}");
+        assert!(diagnostic.contains("provider_storage_environment_forbidden"), "{diagnostic}");
+        assert!(!diagnostic.contains("synthetic-review-canary"));
+        assert!(!format!("{spec:?}").contains("synthetic-review-canary"));
+    }
+
+    #[tokio::test]
+    async fn review_storage_credentials_probe_child_does_not_inherit_daemon_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let evidence = tmp.path().join("child-env");
+        let canary_name = "PG_CHAINWORKS_CREDENTIAL_BOUNDARY_CANARY";
+        let previous = std::env::var_os(canary_name);
+        std::env::set_var(canary_name, "synthetic-review-canary");
+        let mut spec = AcpLaunchSpec::new("/bin/sh");
+        spec.args = vec!["-c".into(), "/usr/bin/env > \"$1\"".into(), "probe".into(), evidence.to_string_lossy().into_owned()];
+        let _ = ProbeTimeoutAdapter("claude").probe_capabilities_from_launch_spec(&spec).await;
+        match previous { Some(value) => std::env::set_var(canary_name, value), None => std::env::remove_var(canary_name) }
+        let observed = std::fs::read_to_string(evidence).unwrap();
+        assert!(!observed.contains("synthetic-review-canary"), "provider inherited a synthetic database credential");
+        assert!(observed.lines().any(|line| line.starts_with("PATH=")));
+    }
+
+    fn review_storage_request(root: &std::path::Path) -> crate::ExecutionRequest {
+        serde_json::from_value(serde_json::json!({
+            "run_id": domain::ids::RunId::new(), "stage_id": "storage-boundary",
+            "agent_id": "synthetic-provider", "provider": "claude", "workspace_root": root,
+            "prompt": "synthetic fixture"
+        })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn review_storage_credentials_execution_rejects_explicit_service_configuration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut spec = AcpLaunchSpec::new("/bin/sh");
+        spec.args = vec!["-c".into(), "exit 0".into()];
+        spec.env.push(("CHAINWORKS_REVIEW_STORAGE_PASSWORD".into(), "synthetic-execution-canary".into()));
+        spec.record_capability_fingerprint(None, None);
+        let result = ProbeTimeoutAdapter("claude").open_session_with_specs(
+            &review_storage_request(tmp.path()), spec,
+            super::AcpSessionNewSpec::new("fixture", "default"),
+        ).await;
+        let diagnostic = format!("{:#}", result.err().expect("injected service credentials must be refused"));
+        assert!(diagnostic.contains("provider_storage_environment_forbidden"), "{diagnostic}");
+        assert!(!diagnostic.contains("synthetic-execution-canary"));
+    }
+
+    #[tokio::test]
+    async fn review_storage_credentials_execution_child_receives_only_allowed_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let evidence = tmp.path().join("execution-env");
+        let canary_name = "PG_CHAINWORKS_EXECUTION_CREDENTIAL_CANARY";
+        let previous = std::env::var_os(canary_name);
+        std::env::set_var(canary_name, "synthetic-execution-canary");
+        let mut spec = AcpLaunchSpec::new("/bin/sh");
+        spec.args = vec!["-c".into(), "/usr/bin/env > \"$1\"".into(), "execution".into(), evidence.to_string_lossy().into_owned()];
+        spec.env.push(("CARGO_HOME".into(), "/tmp/synthetic-cargo".into()));
+        spec.env.push(("GOCACHE".into(), "/tmp/synthetic-go".into()));
+        spec.env.push(("ANTHROPIC_API_KEY".into(), "synthetic-provider-auth".into()));
+        spec.record_capability_fingerprint(None, None);
+        let _ = ProbeTimeoutAdapter("claude").open_session_with_specs(
+            &review_storage_request(tmp.path()), spec,
+            super::AcpSessionNewSpec::new("fixture", "default"),
+        ).await;
+        match previous { Some(value) => std::env::set_var(canary_name, value), None => std::env::remove_var(canary_name) }
+        let observed = std::fs::read_to_string(evidence).unwrap();
+        assert!(!observed.contains("synthetic-execution-canary"), "execution inherited a synthetic credential");
+        assert!(observed.lines().any(|line| line == "CARGO_HOME=/tmp/synthetic-cargo"));
+        assert!(observed.lines().any(|line| line == "GOCACHE=/tmp/synthetic-go"));
+        assert!(observed.lines().any(|line| line == "ANTHROPIC_API_KEY=synthetic-provider-auth"));
+    }
+
     #[test]
     fn capability_probe_timeout_uses_shared_handshake_budget() {
         assert_eq!(
@@ -1831,7 +1957,7 @@ mod tests {
         let assigned_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
         assert_ne!(inherited_key, assigned_key);
         assert_eq!(
-            launch.command().as_std().get_current_dir(),
+            launch.command().unwrap().as_std().get_current_dir(),
             Some(tmp.path())
         );
 

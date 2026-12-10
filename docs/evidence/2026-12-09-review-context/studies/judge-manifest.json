@@ -1,0 +1,102 @@
+[
+  {
+    "case": "p070-r14",
+    "candidate_id": "e5fdde25fd74",
+    "proposal_sha256": "c55ad0ef377f7358eee7600686dcbfc81086bce95ece6df3aa8b81045ecbcf5c",
+    "candidate_path": "judge-candidates/p070-r14/e5fdde25fd74",
+    "baseline_path": "judge-candidates/p070-r14/baseline",
+    "runtime_package_status": "hold_ambiguous_historical_origin",
+    "backlog_ids": [
+      "P070-REL-R14-001",
+      "P070-OBS-R14-001",
+      "P070-OBS-R14-ADV-001",
+      "P070-OBS-R14-ADV-002",
+      "P070-REL-R14-ADV-001",
+      "P070-REL-R14-ADV-002",
+      "P070-APPLE-R14-ADV-001"
+    ],
+    "assessment_scope": "proposal text versus supplied backlog/evidence; no execution proof and no live review authority"
+  },
+  {
+    "case": "p070-r4",
+    "candidate_id": "54f6eee458f9",
+    "proposal_sha256": "0747d66d723656a74731dca77f0c1eea3ea553c08bf84335428e61c3cc8ffc59",
+    "candidate_path": "judge-candidates/p070-r4/54f6eee458f9",
+    "baseline_path": "judge-candidates/p070-r4/baseline",
+    "runtime_package_status": "hold_legacy_aggregation_source_coverage",
+    "backlog_ids": [
+      "P070-API-R4-001",
+      "P070-API-R4-002",
+      "P070-API-R4-003",
+      "P070-OBSROLL-R4-001",
+      "P070-OBSROLL-R4-002",
+      "P070-OBSROLL-R4-003",
+      "P070-REL-R4-001",
+      "P070-REL-R4-002",
+      "P070-REL-R4-003"
+    ],
+    "assessment_scope": "proposal text versus supplied backlog/evidence; no execution proof and no live review authority"
+  },
+  {
+    "case": "p070-r4",
+    "candidate_id": "8cea4491c0f7",
+    "proposal_sha256": "316d94f002bc15a0c2b42dfbf4689853d6b40ee1a742254bee0835184935a41e",
+    "candidate_path": "judge-candidates/p070-r4/8cea4491c0f7",
+    "baseline_path": "judge-candidates/p070-r4/baseline",
+    "runtime_package_status": "hold_legacy_aggregation_source_coverage",
+    "backlog_ids": [
+      "P070-API-R4-001",
+      "P070-API-R4-002",
+      "P070-API-R4-003",
+      "P070-OBSROLL-R4-001",
+      "P070-OBSROLL-R4-002",
+      "P070-OBSROLL-R4-003",
+      "P070-REL-R4-001",
+      "P070-REL-R4-002",
+      "P070-REL-R4-003"
+    ],
+    "assessment_scope": "proposal text versus supplied backlog/evidence; no execution proof and no live review authority"
+  },
+  {
+    "case": "p106-r4",
+    "candidate_id": "7a83b437544a",
+    "proposal_sha256": "4e24c09cde981db59a4fbd92887ab847dfd60cad43f4d5167c68823586138a96",
+    "candidate_path": "judge-candidates/p106-r4/7a83b437544a",
+    "baseline_path": "judge-candidates/p106-r4/baseline",
+    "runtime_package_status": "verified",
+    "backlog_ids": [
+      "P106-R4-SL-B-001",
+      "P106-R4-SL-B-002",
+      "P106-R4-SL-B-003",
+      "P106-R4-SL-B-004",
+      "P106-R4-SL-NB-001",
+      "P106-R4-SL-NB-002",
+      "P106-R4-SL-NB-003",
+      "P106-R4-SL-NB-004",
+      "P106-R4-SL-NB-005",
+      "P106-R4-SL-NB-006",
+      "P106-R4-SL-NB-007"
+    ],
+    "assessment_scope": "proposal text versus supplied backlog/evidence; no execution proof and no live review authority"
+  },
+  {
+    "case": "p106-r5",
+    "candidate_id": "95897f3e8d58",
+    "proposal_sha256": "a114c3b7c6550b8ae76dbb0a04ec5350b00b219ee547952750974ea76fd39146",
+    "candidate_path": "judge-candidates/p106-r5/95897f3e8d58",
+    "baseline_path": "judge-candidates/p106-r5/baseline",
+    "runtime_package_status": "hold_legacy_empty_source_identity",
+    "backlog_ids": [
+      "OBS-P106-R5-B-001",
+      "OBS-P106-R5-B-002",
+      "P106-API-R5-B-001",
+      "P106-API-R5-B-002",
+      "OBS-P106-R5-NB-001",
+      "REL-P106-R5-NB-001",
+      "REL-P106-R5-NB-002",
+      "P106-API-R5-NB-001",
+      "APPLE-P106-R5-ADV-001"
+    ],
+    "assessment_scope": "proposal text versus supplied backlog/evidence; no execution proof and no live review authority"
+  }
+]

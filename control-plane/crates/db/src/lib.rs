@@ -7,6 +7,7 @@ pub mod operation_registry;
 pub mod p046_retry;
 pub mod pool;
 pub mod repos;
+pub mod review_storage;
 pub mod work_item;
 pub mod write_class;
 pub mod writer;
@@ -22,3 +23,5 @@ extern crate self as db;
 #[cfg(test)]
 #[path = "../tests/fixtures/registered_pool.rs"]
 mod pool_fixture;
+
+mod review_context_fingerprint;

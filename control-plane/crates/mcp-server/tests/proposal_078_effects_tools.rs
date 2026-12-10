@@ -305,6 +305,48 @@ async fn proposal_078_effects_mark_conflict_applies_operator_disposition() {
 }
 
 #[tokio::test]
+async fn native_git_recovery_holds_an_unverifiable_receiver() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let (pool, effect_id) = seed_effect(&tempdir, EffectKind::GitPush, None).await;
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=?")
+        .bind(r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let params = serde_json::json!({
+        "effect_id": effect_id, "disposition_id": uuid::Uuid::new_v4(),
+        "decision_json": serde_json::json!({
+            "schema_version": "side_effect_decision_v1", "decision": "manual_verified",
+            "effect_id": effect_id, "verified_ref": "refs/heads/release/test",
+            "verified_commit": "a".repeat(40), "operator_notes": "Verified separately."
+        }).to_string()
+    });
+    let disposition = tools::effects::handle_effects_clear_after_manual_verification(
+        &pool,
+        &params,
+        &Principal::new("operator", PrincipalClass::Operator),
+    )
+    .await;
+    assert!(
+        disposition.is_err(),
+        "operator text alone cleared an unverified push"
+    );
+    let effect = side_effects::find_by_id(&pool, &effect_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.status, SideEffectStatus::NeedsReconciliation);
+    let read = tools::effects::handle_effects_reconcile(&pool, &params, &Principal::new("operator", PrincipalClass::Operator))
+        .await
+        .unwrap();
+    assert_eq!(
+        read["report_details"]["receiver_verification"]["status"],
+        "unavailable"
+    );
+    assert!(read["report_details"]["receipt"].is_null());
+}
+
+#[tokio::test]
 async fn proposal_081_effects_mark_conflict_claims_mcp_idempotency_in_write_unit() {
     let tempdir = tempfile::tempdir().unwrap();
     let (pool, effect_id) = seed_effect(&tempdir, EffectKind::GitPush, None).await;
@@ -396,6 +438,32 @@ fn proposal_078_graphql_does_not_expose_effects_mutation() {
 }
 
 #[tokio::test]
+async fn versioned_reconciliation_ignores_stale_files_and_returns_its_report_over_mcp() {
+    let tempdir = TempDir::new().unwrap();
+    let (pool, effect_id) = seed_effect(&tempdir, EffectKind::GitPush, None).await;
+    let artifact_root = tempdir.path().join("run-artifacts");
+    let stale = artifact_root.join("git-push.json");
+    std::fs::write(&stale, b"{\"commit_sha\":\"stale\"}").unwrap();
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=?")
+        .bind(r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let result = tools::effects::handle_effects_reconcile(
+        &pool,
+        &serde_json::json!({"effect_id":effect_id.to_string()}),
+        &Principal::new("operator", PrincipalClass::Operator),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["readback_source"], "side_effects_ledger");
+    assert!(result["report_details"]["receipt"].is_null());
+    assert!(result["report_path"].is_null());
+    assert_eq!(std::fs::read_dir(artifact_root).unwrap().count(), 1);
+}
+
+#[tokio::test]
 async fn proposal_078_effects_reconcile_returns_file_backed_report_under_evidence_root() {
     let tempdir = tempfile::tempdir().unwrap();
     let evidence_root = tempdir.path().join("run-artifacts").join("effect-evidence");
@@ -422,6 +490,7 @@ async fn proposal_078_effects_reconcile_returns_file_backed_report_under_evidenc
     let payload = tools::effects::handle_effects_reconcile(
         &pool,
         &serde_json::json!({ "effect_id": effect_id.to_string() }),
+        &Principal::new("operator", PrincipalClass::Operator),
     )
     .await
     .unwrap();
@@ -483,6 +552,7 @@ async fn proposal_078_effects_reconcile_uses_effect_scoped_fallback_report_path(
     let payload = tools::effects::handle_effects_reconcile(
         &pool,
         &serde_json::json!({ "effect_id": effect_id.to_string() }),
+        &Principal::new("operator", PrincipalClass::Operator),
     )
     .await
     .unwrap();
@@ -515,3 +585,387 @@ async fn proposal_078_effects_reconcile_uses_effect_scoped_fallback_report_path(
         receipt_path.to_string_lossy().to_string()
     );
 }
+
+#[tokio::test]
+async fn native_git_recovery_force_reconcile_preserves_original_effect() -> anyhow::Result<()> {
+    use serde_json::json;
+    let tempdir = TempDir::new()?;
+    let (pool, effect) = seed_effect(&tempdir, EffectKind::GitPush, None).await;
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=?")
+        .bind(r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#)
+        .execute(&pool)
+        .await?;
+    let handler = engine::command_handler::CommandHandler::new(
+        pool.clone(),
+        engine::event_bus::new_bus(8),
+        engine::work_queue::WorkQueue::new(pool.clone()),
+    );
+    let server = mcp_server::server::McpServer::new(
+        pool.clone(),
+        Arc::new(handler),
+        auth::PrincipalTable::test_fixture(),
+    );
+    let request = serde_json::from_value(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+    "params":{"name":"side_effects.force_reconcile","arguments":{
+        "side_effect_id":effect,"caller_request_id":uuid::Uuid::new_v4(),
+        "decision_json":json!({"schema_version":"side_effect_decision_v1","decision":"manual_verified",
+            "operator_notes":"Operator independently checked the remote."}).to_string()
+    }}}))?;
+    let error = server
+        .handle_request(
+            request,
+            &Principal::new("test-operator", PrincipalClass::Operator),
+        )
+        .await
+        .error
+        .expect("generic force must defer to receiver verification");
+    assert_eq!(
+        error.data.unwrap()["code"],
+        "GIT_PUSH_RECONCILIATION_REQUIRED"
+    );
+    let denied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM command_journal WHERE command_type='ForceReconcileSideEffect' AND result_status='failed'").fetch_one(&pool).await?;
+    assert_eq!(
+        denied, 1,
+        "the public endpoint must reach the durable operation"
+    );
+    assert_eq!(
+        side_effects::find_by_id(&pool, &effect)
+            .await?
+            .unwrap()
+            .status,
+        SideEffectStatus::NeedsReconciliation
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM side_effect_settlements")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count, 0);
+    Ok(())
+}
+
+async fn clear_through_mcp(
+    server: &mcp_server::server::McpServer,
+    principal: &Principal,
+    params: &serde_json::Value,
+    key: &str,
+) -> anyhow::Result<mcp_server::protocol::JsonRpcResponse> {
+    let mut args = params.clone();
+    args["idempotency_key"] = serde_json::json!(key);
+    let request = serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":1,
+        "method":"tools/call","params":{"name":"effects.clear_after_manual_verification","arguments":args}}))?;
+    Ok(server.handle_request(request, principal).await)
+}
+
+#[tokio::test]
+async fn native_git_recovery_publishes_once_and_advances_original_invoke() -> anyhow::Result<()> {
+    verify_native_git_recovery(false).await
+}
+
+#[tokio::test]
+async fn native_git_recovery_reuses_manifest_from_bound_prior_execution() -> anyhow::Result<()> {
+    verify_native_git_recovery(true).await
+}
+
+async fn verify_native_git_recovery(reused: bool) -> anyhow::Result<()> {
+    use db::evidence_spool::sha256_hex;
+    use serde_json::json;
+    use std::process::Command;
+
+    let tempdir = TempDir::new()?;
+    let root = tempdir.path().canonicalize()?;
+    let git = |args: &[&str]| -> anyhow::Result<String> {
+        let o = Command::new("git").current_dir(&root).args(args).output()?;
+        anyhow::ensure!(o.status.success(), "Git fixture setup failed");
+        Ok(String::from_utf8(o.stdout)?.trim().to_owned())
+    };
+    git(&["init", "-q", "-b", "release/test"])?;
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@local",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "release",
+    ])?;
+    git(&["init", "--bare", "-q", "receiver.git"])?;
+    git(&["remote", "add", "origin", "receiver.git"])?;
+    git(&["push", "-q", "origin", "release/test"])?;
+    let commit = git(&["rev-parse", "HEAD"])?;
+    let (pool, effect_id) = seed_effect(&tempdir, EffectKind::GitPush, None).await;
+    let original = side_effects::find_by_id(&pool, &effect_id).await?.unwrap();
+    let run = original.run_id.to_string();
+    let stage = original.stage_execution_id.to_string();
+    let agent = uuid::Uuid::new_v4().to_string();
+    let grant = uuid::Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("UPDATE runs SET status='waiting_approval',worktree_root=?,target_branch='release/test',workflow_snapshot_json=?")
+       .bind(root.to_str()).bind(r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#).execute(&pool).await?;
+    sqlx::query("UPDATE stage_executions SET stage_type='manual_gate',status='waiting_approval'")
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_1','granted',?,?)")
+        .bind(&grant).bind(&run).bind(&now).bind(&now).execute(&pool).await?;
+    sqlx::query("UPDATE stage_executions SET status='running'")
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,started_at) VALUES (?,?,?,'commit_and_push_to_github','native',?)")
+        .bind(&agent).bind(&stage).bind(&stage).bind(&now).execute(&pool).await?;
+    let payload = json!({"run_id":run,"stage_execution_id":stage,"agent_id":"commit_and_push_to_github","task_name":"commit_and_push",
+        "workflow_data_plane":"forge_api_v1","workflow_output_generation":0,"workflow_output_execution":agent,"p058_claimed":{"agent_execution_id":agent},
+        "task_inputs":[],"task_outputs":["release_manifest","git_push_receipt"],"task_index":0,"total_tasks":2});
+    sqlx::query("INSERT INTO work_items(id,kind,status,run_id,stage_id,payload_json,scheduled_at,created_at) VALUES ('invoke','invoke_agent','running',?,'state_1',?,?,?)")
+        .bind(&run).bind(payload.to_string()).bind(&now).bind(&now).execute(&pool).await?;
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES (?,?,?,?,'invoke',?,?)")
+        .bind(&run).bind(&stage).bind(&stage).bind(&agent).bind(&now).bind(&now).execute(&pool).await?;
+
+    let manifest_id = SideEffectId::new();
+    let manifest=json!({"commit_sha":commit,"branch":"release/test","remote":"origin","commit_message":"release",
+        "files_changed":1,"insertions":1,"deletions":0,"timestamp":now}).to_string();
+    let mut first = original.clone();
+    first.id = manifest_id.clone();
+    first.effect_kind = EffectKind::GitCommit;
+    first.target_key = "private-commit".into();
+    first.idempotency_key = "private-commit".into();
+    let commit_request = json!([root, "release/test", "release", null]);
+    first.request_fingerprint = sha256_hex(&serde_json::to_vec(&json!([commit_request, {}]))?);
+    first.expected_evidence_json = Some(json!({"schema_version":"forge_release_effect_v1",
+        "output_name":"release_manifest","request":commit_request}).to_string());
+    first.agent_execution_id = Some(agent.parse()?);
+    if reused {
+        let mut prior_stage = make_stage(StageExecutionId::new(), original.run_id);
+        prior_stage.status=StageStatus::Failed;
+        prior_stage.completed_at=Some(Utc::now());
+        stages::insert(&pool, &prior_stage).await?;
+        // This retained attempt predates the active, approved push stage.
+        sqlx::query("UPDATE stage_executions SET rowid=(SELECT MIN(rowid)-1 FROM stage_executions) WHERE id=?")
+            .bind(prior_stage.id.to_string()).execute(&pool).await?;
+        let prior_agent=domain::ids::AgentExecutionId::new();
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,'commit_and_push_to_github','native','completed',?)")
+            .bind(prior_agent.to_string()).bind(prior_stage.id.to_string()).bind(prior_stage.id.to_string()).bind(&now).execute(&pool).await?;
+        first.stage_execution_id=prior_stage.id;
+        first.agent_execution_id=Some(prior_agent);
+    }
+    first.status = SideEffectStatus::Settled;
+    first.observed_evidence_summary_json=Some(json!({"schema_version":"forge_release_effect_v1","run_id":run,
+        "stage_execution_id":first.stage_execution_id,"agent_execution_id":first.agent_execution_id,"effect_id":manifest_id,"effect_kind":"git_commit",
+        "fingerprint":first.request_fingerprint,"output_name":"release_manifest","content":manifest,"sha256":sha256_hex(manifest.as_bytes()),"accepted_generation":null}).to_string());
+    side_effects::insert(&pool, &first).await?;
+    if reused {
+        sqlx::query("INSERT INTO native_release_effect_basis(effect_id,original_inputs_json,first_effect_id) VALUES (?,'[]',NULL),(?,'[]',?)")
+            .bind(manifest_id.as_ref()).bind(effect_id.as_ref()).bind(manifest_id.as_ref()).execute(&pool).await?;
+    }
+    let target = "refs/heads/release/test";
+    let request = json!({"root":root,"branch":"release/test","commit_sha":commit,"approval_id":grant,"generation":0,
+        "receiver_sha256":sha256_hex(root.join("receiver.git").to_str().unwrap().as_bytes()),"manifest_effect_id":manifest_id});
+    let key = format!(
+        "forge-release-v1:{}",
+        sha256_hex(&serde_json::to_vec(&json!([
+            run, "state_1", "git_push", target
+        ]))?)
+    );
+    let fingerprint = sha256_hex(&serde_json::to_vec(&json!([request, {}]))?);
+    let intent = json!({"schema_version":"forge_release_effect_v1","output_name":"git_push_receipt","request":request});
+    sqlx::query("UPDATE side_effects SET status='executing',target_key=?,idempotency_key=?,request_fingerprint=?,expected_evidence_json=?,
+        agent_execution_id=?,external_write_started_at=?,owner_instance_id='crashed',lease_expires_at='2000-01-01T00:00:00Z',observed_evidence_summary_json=NULL WHERE id=?")
+        .bind(target).bind(key).bind(fingerprint).bind(intent.to_string()).bind(&agent).bind(&now).bind(effect_id.as_ref()).execute(&pool).await?;
+    sqlx::query("INSERT INTO side_effect_attempts(id,side_effect_id,attempt_number,attempt_kind,owner_instance_id,started_at) VALUES (?, ?,1,'initial','crashed',?)")
+        .bind(uuid::Uuid::new_v4().to_string()).bind(effect_id.as_ref()).bind(&now).execute(&pool).await?;
+    assert_eq!(
+        db::repos::work_items::requeue_running_invoke_agent_on_startup(
+            &pool,
+            Utc::now(),
+            "test restart"
+        )
+        .await?,
+        0
+    );
+    let params = json!({"effect_id":effect_id,"disposition_id":uuid::Uuid::new_v4(),"decision_json":json!({
+        "schema_version":"side_effect_decision_v1","decision":"manual_verified","effect_id":effect_id,"operator_notes":"Confirmed exact Git ref",
+        "verified_commit":commit,"verified_ref":target
+    }).to_string()});
+    let principal = Principal::new("operator", PrincipalClass::Operator);
+    // Before the push publishes this private step, an authorized reader can
+    // see its observed result but cannot acquire an invented generation.
+    let first_params = json!({"effect_id":manifest_id});
+    let provisional = tools::effects::handle_effects_reconcile(&pool, &first_params, &principal).await?;
+    assert_eq!(provisional["report_details"]["receipt"]["sha256"],sha256_hex(manifest.as_bytes()));
+    assert!(provisional["report_details"]["receipt"]["generation"].is_null());
+    let accepted: i64 = sqlx::query_scalar("SELECT count(*) FROM review_source_release_admissions a,json_each(a.sources_json) s WHERE a.run_id=? AND s.value->>'$.source.name'='release_manifest'")
+        .bind(&run).fetch_one(&pool).await?;
+    assert_eq!(accepted,0);
+    let read = tools::effects::handle_effects_reconcile(&pool, &params, &Principal::new("operator", PrincipalClass::Operator)).await?;
+    assert_eq!(
+        read["report_details"]["receiver_verification"]["status"],
+        "verified"
+    );
+    // Simulate persistence failure after output/index writes but before command commit.
+    sqlx::query("CREATE TRIGGER reject_test_settlement BEFORE INSERT ON side_effect_settlements BEGIN SELECT RAISE(ABORT,'test rollback'); END").execute(&pool).await?;
+    assert!(
+        tools::effects::handle_effects_clear_after_manual_verification(&pool, &params, &principal)
+            .await
+            .is_err()
+    );
+    let partial: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_output_versions")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(partial, 0);
+    assert_eq!(
+        side_effects::find_by_id(&pool, &effect_id)
+            .await?
+            .unwrap()
+            .status,
+        SideEffectStatus::Executing
+    );
+    sqlx::query("DROP TRIGGER reject_test_settlement")
+        .execute(&pool)
+        .await?;
+    let mut principal = principal;
+    principal
+        .tool_capabilities
+        .insert(CapabilityToolId::EffectsClearAfterManualVerification);
+    let server = mcp_server::server::McpServer::new(
+        pool.clone(),
+        Arc::new(engine::command_handler::CommandHandler::new(
+            pool.clone(),
+            engine::event_bus::new_bus(8),
+            engine::work_queue::WorkQueue::new(pool.clone()),
+        )),
+        auth::PrincipalTable::test_fixture(),
+    )
+    .with_boundary_policy(Arc::new(
+        auth::boundary::BoundaryPolicy::from_embedded_with_mode(
+            auth::boundary::PolicyMode::Enforce,
+        )
+        .map_err(anyhow::Error::msg)?,
+    ));
+    let deny = |name: &str| db::repos::review_source_access::PolicyRule {
+        recipient: db::repos::review_source_access::Recipient::Principal {
+            run_id: original.run_id,
+            principal_id: principal.id.clone(),
+        },
+        source_name: name.into(),
+        allowed: false,
+    };
+    let key = uuid::Uuid::now_v7().to_string();
+    let mut revision = 0;
+    for name in ["git_push_receipt", "input.idea"] {
+        revision = db::repos::review_source_access::configure(
+            &pool,
+            original.run_id,
+            revision,
+            &[deny(name)],
+        )
+        .await?;
+        let denied = clear_through_mcp(&server, &principal, &params, &key).await?;
+        assert_eq!(
+            denied
+                .error
+                .expect("fresh clear requires receipt authority")
+                .data
+                .unwrap()["code"],
+            "not_found"
+        );
+        for count in [
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM workflow_output_versions")
+                .fetch_one(&pool)
+                .await?,
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM side_effect_settlements")
+                .fetch_one(&pool)
+                .await?,
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM mcp_command_idempotency WHERE idempotency_key=?",
+            )
+            .bind(&key)
+            .fetch_one(&pool)
+            .await?,
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM command_journal WHERE mcp_idempotency_key=?",
+            )
+            .bind(&key)
+            .fetch_one(&pool)
+            .await?,
+        ] {
+            assert_eq!(count, 0);
+        }
+    }
+    revision =
+        db::repos::review_source_access::configure(&pool, original.run_id, revision, &[]).await?;
+    let clear = || {
+        tools::effects::handle_effects_clear_after_manual_verification(&pool, &params, &principal)
+    };
+    let (one, two) = tokio::try_join!(clear(), clear())?;
+    assert_eq!(one["receipt"], two["receipt"]);
+    assert_eq!(one["receipt"]["generation"], 1);
+    let versions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_output_versions")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(versions, 2);
+    let linked:i64=sqlx::query_scalar("SELECT COUNT(*) FROM side_effect_settlements s JOIN artifacts a ON a.id=s.receipt_artifact_id WHERE a.name='git_push_receipt' AND s.settlement_attempt_id IS NOT NULL")
+        .fetch_one(&pool).await?;
+    assert_eq!(linked, 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT status FROM work_items WHERE id='invoke'")
+            .fetch_one(&pool)
+            .await?,
+        "completed"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND status='pending'"
+        )
+        .fetch_one(&pool)
+        .await?,
+        1
+    );
+    // Replays read the originally accepted bytes even after the receiver disappears.
+    std::fs::rename(root.join("receiver.git"), root.join("offline.git"))?;
+    assert_eq!(clear().await?["receipt"], one["receipt"]);
+    let first = clear_through_mcp(&server, &principal, &params, &key).await?;
+    assert!(first.error.is_none(), "{:?}", first.error);
+    let result = first.result.unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(saved["receipt"], one["receipt"]);
+    let replay = clear_through_mcp(&server, &principal, &params, &key).await?;
+    let replay = replay.result.unwrap();
+    assert_eq!(replay["_idempotency"], "duplicate_ok");
+    assert_eq!(replay["content"], result["content"]);
+    for name in ["git_push_receipt", "input.idea"] {
+        revision = db::repos::review_source_access::configure(
+            &pool,
+            original.run_id,
+            revision,
+            &[deny(name)],
+        )
+        .await?;
+        for next_key in [key.clone(), uuid::Uuid::now_v7().to_string()] {
+            let response = clear_through_mcp(&server, &principal, &params, &next_key).await?;
+            assert!(response.result.is_none());
+            assert_eq!(response.error.unwrap().data.unwrap()["code"], "not_found");
+        }
+        assert!(
+            tools::effects::handle_effects_inspect(&pool, &params, &principal)
+                .await
+                .is_err()
+        );
+        assert!(
+            tools::effects::handle_effects_reconcile(&pool, &params, &principal)
+                .await
+                .is_err()
+        );
+    }
+    db::repos::review_source_access::configure(&pool, original.run_id, revision, &[]).await?;
+    let restored = clear_through_mcp(&server, &principal, &params, &key).await?;
+    assert_eq!(restored.result.unwrap()["content"], result["content"]);
+    Ok(())
+}
+
+#[path = "../../engine/tests/support/versioned_release_pairs.rs"]
+mod versioned_release_pairs;
+#[path = "proposal_078_effects_tools/paired_manifest.rs"]
+mod paired_manifest;
+
+#[path = "proposal_078_effects_tools/pre116.rs"]
+mod pre116;

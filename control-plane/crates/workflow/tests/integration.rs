@@ -177,6 +177,49 @@ fn compile_error_from_strings(workflow_yaml: &str, catalog_yaml: &str) -> String
 }
 
 #[test]
+fn p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract() {
+    let wf_path = format!("{}/workflows/full-mvp-live.yaml", fixtures_dir());
+    let cat_path = format!("{}/agents/agents.yaml", fixtures_dir());
+    let yaml = std::fs::read_to_string(wf_path).unwrap();
+    let mut definition: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let mut compile_transport = |transport: Option<&str>| {
+        let execution = definition["workflow"]["execution"]
+            .as_mapping_mut()
+            .unwrap();
+        let key = serde_yaml::Value::String("artifact_transport".into());
+        match transport {
+            Some(value) => {
+                execution.insert(key, serde_yaml::Value::String(value.into()));
+            }
+            None => {
+                execution.remove(&key);
+            }
+        }
+        let path = write_temp_fixture(
+            "workflow.yaml",
+            &serde_yaml::to_string(&definition).unwrap(),
+        );
+        compiler::compile(&path, &cat_path)
+    };
+    let api = compile_transport(Some("versioned_api")).unwrap();
+    assert!(api.versioned_outputs);
+    for stock in [None, Some("files")] {
+        assert!(!compile_transport(stock).unwrap().versioned_outputs);
+    }
+    assert!(compile_transport(Some("misspelled"))
+        .unwrap_err()
+        .to_string()
+        .contains("artifact_transport"));
+    let mut old = serde_json::to_value(api).unwrap();
+    old.as_object_mut().unwrap().remove("versioned_outputs");
+    assert!(
+        !serde_json::from_value::<workflow::plan::RunPlan>(old)
+            .unwrap()
+            .versioned_outputs
+    );
+}
+
+#[test]
 fn test_parse_full_mvp_live_workflow() {
     let wf_path = format!("{}/workflows/full-mvp-live.yaml", fixtures_dir());
     let wf = workflow::definition::load(&wf_path).expect("should parse workflow YAML");
@@ -924,6 +967,9 @@ fn implementation_agents_consume_control_plane_git_evidence_without_direct_git_t
         );
     }
 
+    let workflow_path = format!("{}/workflows/full-mvp-live.yaml", fixtures_dir());
+    let plan = compiler::compile(&workflow_path, &cat_path)
+        .expect("full production workflow should compile");
     for agent_id in [
         "proposal_implementation_auditor",
         "security_checker",
@@ -940,11 +986,27 @@ fn implementation_agents_consume_control_plane_git_evidence_without_direct_git_t
                 .is_some_and(|inputs| inputs.iter().any(|input| input == "changed_files_manifest")),
             "{agent_id} must consume the canonical changed_files_manifest"
         );
-        let prompt = agent.prompt.as_deref().unwrap_or_default();
+        let compiled = plan
+            .states
+            .values()
+            .flat_map(|state| state.tasks.iter())
+            .find(|task| task.agent.agent_id == agent_id)
+            .unwrap_or_else(|| panic!("missing compiled {agent_id} task"));
+        let procedure = compiled
+            .agent
+            .resolved_skill
+            .as_ref()
+            .unwrap_or_else(|| panic!("{agent_id} must retain its frozen review procedure"));
+        let prompt = format!(
+            "{}\n{}",
+            compiled.agent.prompt.as_deref().unwrap_or_default(),
+            procedure.injected_content
+        );
         assert!(
-            prompt.contains("Do not run `git status`, `git diff`, or `git rev-parse`")
-                && prompt.contains("do not read `.git`"),
-            "{agent_id} prompt must prohibit direct Git access"
+            (prompt.contains("Do not run `git status`, `git diff`, or `git rev-parse`")
+                || prompt.contains("Never invoke `git status`, `git diff`, or `git rev-parse`"))
+                && (prompt.contains("do not read `.git`") || prompt.contains("never read `.git`")),
+            "{agent_id} compiled prompt and frozen procedure must prohibit direct Git access"
         );
     }
 
@@ -994,9 +1056,6 @@ fn implementation_agents_consume_control_plane_git_evidence_without_direct_git_t
         );
     }
 
-    let workflow_path = format!("{}/workflows/full-mvp-live.yaml", fixtures_dir());
-    let plan = compiler::compile(&workflow_path, &cat_path)
-        .expect("full production workflow should compile");
     let code_writer_tasks = plan
         .states
         .values()

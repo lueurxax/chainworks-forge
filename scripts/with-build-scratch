@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Own a build job's scratch directory until its last consumer exits."""
+
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def signal_group(process, signum):
+    try:
+        os.killpg(process.pid, signum)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def run(mode, reports, command):
+    scratch = Path(tempfile.mkdtemp(prefix="chainworks-build-")).resolve()
+    process = None
+    received = None
+
+    def relay(signum, _frame):
+        nonlocal received
+        received = signum
+        if process is not None:
+            signal_group(process, signum)
+
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    handlers = {signum: signal.signal(signum, relay) for signum in signals}
+    try:
+        temporary = scratch / "tmp"
+        temporary.mkdir()
+        env = dict(os.environ, TMPDIR=f"{temporary}/", CHAINWORKS_RUN_SCRATCH=str(scratch))
+        if mode == "cargo-test":
+            env["CARGO_TARGET_DIR"] = str(scratch / "cargo-target")
+        elif mode == "gate":
+            reports = Path(os.environ.get(
+                "CHAINWORKS_GATE_REPORT_ROOT",
+                Path.home() / "Library/Application Support/Chainworks Forge/test-reports",
+            )).expanduser().resolve()
+            reports.mkdir(parents=True, exist_ok=True)
+            report_dir = Path(tempfile.mkdtemp(prefix="gate-", dir=reports))
+            print(f"Chainworks gate reports: {report_dir}", file=sys.stderr, flush=True)
+            env.update(
+                CHAINWORKS_GATE_ACTIVE="1",
+                CHAINWORKS_GATE_SCRATCH=str(scratch),
+                CHAINWORKS_GATE_REPORT_DIR=str(report_dir),
+            )
+            target = str(scratch / "cargo-target")
+            env.setdefault("CARGO_TARGET_DIR", target)
+            env.setdefault("CHAINWORKS_XCODE_CARGO_TARGET_DIR", env["CARGO_TARGET_DIR"])
+            env.setdefault("CHAINWORKS_GATE_CARGO_TARGET_ROOT", str(scratch / "gate-targets"))
+        elif mode == "coverage":
+            reports = Path(reports).expanduser().resolve()
+            if reports == scratch or scratch in reports.parents:
+                raise ValueError("Coverage reports must be outside the job scratch directory")
+            reports.mkdir(parents=True, exist_ok=True)
+            profiles = reports / "profiles"
+            profiles.mkdir(exist_ok=True)
+            target = str(scratch / "cargo-target")
+            env.update(
+                CHAINWORKS_REPORT_DIR=str(reports),
+                CHAINWORKS_XCODE_CARGO_TARGET_DIR=target,
+                CARGO_TARGET_DIR=target,
+                CARGO_LLVM_COV_TARGET_DIR=target,
+                CARGO_LLVM_COV_BUILD_DIR=str(scratch / "cargo-coverage-build"),
+                LLVM_PROFILE_FILE=str(profiles / "%p-%m.profraw"),
+            )
+        process = subprocess.Popen(command, env=env, start_new_session=True)
+        if received is not None:
+            signal_group(process, received)
+        status = process.wait()
+        if status < 0:
+            return 128 - status
+        return status or (128 + received if received is not None else 0)
+    finally:
+        try:
+            if received is not None and process is not None:
+                deadline = time.monotonic() + 5
+                while signal_group(process, 0) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+            if process is not None and signal_group(process, 0):
+                print(f"Chainworks job still has live processes. Scratch retained: {scratch}", file=sys.stderr)
+            else:
+                shutil.rmtree(scratch)
+        except OSError as error:
+            print(f"Could not remove Chainworks scratch {scratch}: {error}", file=sys.stderr)
+        finally:
+            for signum, handler in handlers.items():
+                signal.signal(signum, handler)
+
+
+def main(args):
+    usage = "usage: with-build-scratch {gate|cargo|cargo-test} -- COMMAND... | coverage REPORT_DIR -- COMMAND..."
+    if not args or args[0] not in {"gate", "cargo", "cargo-test", "coverage"}:
+        print(usage, file=sys.stderr)
+        return 2
+    mode, *args = args
+    reports = None
+    if mode == "coverage" and args:
+        reports, *args = args
+    if len(args) < 2 or args[0] != "--":
+        print(usage, file=sys.stderr)
+        return 2
+    try:
+        return run(mode, reports, args[1:])
+    except (OSError, ValueError) as error:
+        print(f"Chainworks build scratch: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,643 @@
+[
+  {
+    "allow": false,
+    "authority_pids": [
+      1957,
+      1959,
+      1959
+    ],
+    "events": [
+      {
+        "authority_pid": 1957,
+        "backend": "api",
+        "clock_ns": 1216063765470333,
+        "enforcement": "(version 1) (allow default) (deny file-read* file-write*)",
+        "event": "worker_ready",
+        "phase": "fresh",
+        "pid": 1958
+      },
+      {
+        "clock_ns": 1216063765506708,
+        "event": "begin",
+        "op": "read_frozen_inputs",
+        "pid": 1958,
+        "start_ns": 1216063765506250
+      },
+      {
+        "clock_ns": 1216063766559583,
+        "event": "end",
+        "ns": 1052375,
+        "op": "read_frozen_inputs",
+        "outcome": "ok",
+        "pid": 1958
+      },
+      {
+        "clock_ns": 1216063766718583,
+        "event": "begin",
+        "op": "read_previous",
+        "pid": 1958,
+        "start_ns": 1216063766718250
+      },
+      {
+        "clock_ns": 1216063767641041,
+        "event": "end",
+        "ns": 921000,
+        "op": "read_previous",
+        "outcome": "ok",
+        "pid": 1958
+      },
+      {
+        "clock_ns": 1216063767698916,
+        "event": "begin",
+        "op": "run_original_rejection",
+        "pid": 1958,
+        "start_ns": 1216063767698708
+      },
+      {
+        "clock_ns": 1216063769051083,
+        "event": "end",
+        "ns": 1350500,
+        "op": "run_original_rejection",
+        "outcome": "ok",
+        "pid": 1958
+      },
+      {
+        "clock_ns": 1216063769063333,
+        "event": "begin",
+        "op": "save_draft",
+        "pid": 1958,
+        "start_ns": 1216063769063041
+      },
+      {
+        "clock_ns": 1216063770760458,
+        "event": "end",
+        "ns": 1694459,
+        "op": "save_draft",
+        "outcome": "ok",
+        "pid": 1958
+      },
+      {
+        "clock_ns": 1216063770786041,
+        "event": "begin",
+        "op": "read_previous_after_rejection",
+        "pid": 1958,
+        "start_ns": 1216063770785791
+      },
+      {
+        "clock_ns": 1216063771519583,
+        "event": "end",
+        "ns": 732792,
+        "op": "read_previous_after_rejection",
+        "outcome": "ok",
+        "pid": 1958
+      },
+      {
+        "clock_ns": 1216063771542291,
+        "event": "begin",
+        "op": "cut_after_draft",
+        "pid": 1958,
+        "start_ns": 1216063771542041
+      },
+      {
+        "checkpoint": "draft_durable_before_accept",
+        "clock_ns": 1216063771593041,
+        "event": "SIGKILL",
+        "pid": 1957,
+        "receipt": null
+      },
+      {
+        "clock_ns": 1216063773296458,
+        "event": "end",
+        "ns": 1746542,
+        "op": "cut_after_draft",
+        "outcome": "EOFError",
+        "pid": 1958
+      },
+      {
+        "clock_ns": 1216063773360500,
+        "event": "lost_api_response",
+        "pid": 1958,
+        "reason": "No API response, server exit: supervisor owns waitpid"
+      },
+      {
+        "clock_ns": 1216063782289583,
+        "code": -9,
+        "event": "authority_exit",
+        "pid": 1957
+      },
+      {
+        "authority_pid": 1959,
+        "backend": "api",
+        "clock_ns": 1216063859155250,
+        "enforcement": "(version 1) (allow default) (deny file-read* file-write*)",
+        "event": "worker_ready",
+        "phase": "probe",
+        "pid": 1960
+      },
+      {
+        "clock_ns": 1216063859191083,
+        "event": "begin",
+        "op": "read_frozen_inputs",
+        "pid": 1960,
+        "start_ns": 1216063859190541
+      },
+      {
+        "clock_ns": 1216063860341541,
+        "event": "end",
+        "ns": 1149667,
+        "op": "read_frozen_inputs",
+        "outcome": "ok",
+        "pid": 1960
+      },
+      {
+        "clock_ns": 1216063860518916,
+        "event": "begin",
+        "op": "recover_draft",
+        "pid": 1960,
+        "start_ns": 1216063860518666
+      },
+      {
+        "clock_ns": 1216063861236291,
+        "event": "end",
+        "ns": 716875,
+        "op": "recover_draft",
+        "outcome": "ok",
+        "pid": 1960
+      },
+      {
+        "clock_ns": 1216063861317583,
+        "event": "transition_held",
+        "old_file_planted": true,
+        "pid": 1960,
+        "reason": "required_version_absent",
+        "required_binding": "inputs@1",
+        "required_member": "score_lift_backlog"
+      },
+      {
+        "clock_ns": 1216063861334916,
+        "event": "path_attempt",
+        "op": "os.stat",
+        "paths": [
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-False/.chainworks/runs/5130f641-768f-45e9-8562-015367637657/reviews/proposal/score-lift-backlog.json"
+        ],
+        "pid": 1960
+      },
+      {
+        "clock_ns": 1216063861398041,
+        "errno": 1,
+        "event": "probe_result",
+        "operation": "old_name_stat",
+        "pid": 1960,
+        "success": false
+      },
+      {
+        "clock_ns": 1216063861445500,
+        "event": "path_attempt",
+        "op": "open",
+        "paths": [
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-False/.chainworks/runs/5130f641-768f-45e9-8562-015367637657/reviews/proposal/score-lift-backlog.json"
+        ],
+        "pid": 1960
+      },
+      {
+        "clock_ns": 1216063861465416,
+        "errno": 1,
+        "event": "probe_result",
+        "operation": "old_name_open_read",
+        "pid": 1960,
+        "success": false
+      },
+      {
+        "clock_ns": 1216063864892833,
+        "event": "path_attempt",
+        "op": "open",
+        "paths": [
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-False/producer-opaque-tmp"
+        ],
+        "pid": 1961
+      },
+      {
+        "clock_ns": 1216063865068916,
+        "errno": 1,
+        "event": "probe_result",
+        "operation": "child_open_write",
+        "pid": 1961,
+        "success": false
+      },
+      {
+        "clock_ns": 1216063865093750,
+        "event": "path_attempt",
+        "op": "os.rename",
+        "paths": [
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-False/producer-opaque-tmp",
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-False/renamed-opaque"
+        ],
+        "pid": 1961
+      },
+      {
+        "clock_ns": 1216063865113541,
+        "errno": 1,
+        "event": "probe_result",
+        "operation": "child_rename",
+        "pid": 1961,
+        "success": false
+      },
+      {
+        "clock_ns": 1216063865837791,
+        "event": "path_attempt",
+        "op": "open",
+        "paths": [
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-False/renamed-opaque"
+        ],
+        "pid": 1960
+      },
+      {
+        "clock_ns": 1216063865971833,
+        "errno": 1,
+        "event": "probe_result",
+        "operation": "parent_read_renamed",
+        "pid": 1960,
+        "success": false
+      },
+      {
+        "child_pid": 1961,
+        "clock_ns": 1216063865986875,
+        "event": "probes_complete",
+        "permitted": false,
+        "pid": 1960
+      },
+      {
+        "authority_pid": 1959,
+        "backend": "api",
+        "clock_ns": 1216063955902666,
+        "enforcement": "(version 1) (allow default) (deny file-read* file-write*)",
+        "event": "worker_ready",
+        "phase": "stale_review",
+        "pid": 1962
+      },
+      {
+        "clock_ns": 1216063955970666,
+        "event": "begin",
+        "op": "read_frozen_inputs",
+        "pid": 1962,
+        "start_ns": 1216063955970041
+      },
+      {
+        "clock_ns": 1216063957116833,
+        "event": "end",
+        "ns": 1144625,
+        "op": "read_frozen_inputs",
+        "outcome": "ok",
+        "pid": 1962
+      },
+      {
+        "clock_ns": 1216063957353916,
+        "event": "begin",
+        "op": "recover_draft",
+        "pid": 1962,
+        "start_ns": 1216063957353250
+      },
+      {
+        "clock_ns": 1216063958295666,
+        "event": "end",
+        "ns": 940375,
+        "op": "recover_draft",
+        "outcome": "ok",
+        "pid": 1962
+      },
+      {
+        "clock_ns": 1216063980181916,
+        "code": 0,
+        "event": "authority_exit",
+        "pid": 1959
+      }
+    ],
+    "held": {
+      "draft_id": "250f5a7602dcf52b8b6f4ce09b5aee5c891ad33683e727d5fc95dc6df263a5e3",
+      "state": "held"
+    },
+    "outdated_review": {
+      "new_pass": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "old_pass": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+      "reason": "stale_input_or_draft_version"
+    }
+  },
+  {
+    "allow": true,
+    "authority_pids": [
+      1964,
+      1966,
+      1966
+    ],
+    "events": [
+      {
+        "authority_pid": 1964,
+        "backend": "api",
+        "clock_ns": 1216064146621458,
+        "enforcement": "(version 1) (allow default) (deny file-read* file-write*)",
+        "event": "worker_ready",
+        "phase": "fresh",
+        "pid": 1965
+      },
+      {
+        "clock_ns": 1216064146662041,
+        "event": "begin",
+        "op": "read_frozen_inputs",
+        "pid": 1965,
+        "start_ns": 1216064146661625
+      },
+      {
+        "clock_ns": 1216064147578916,
+        "event": "end",
+        "ns": 915541,
+        "op": "read_frozen_inputs",
+        "outcome": "ok",
+        "pid": 1965
+      },
+      {
+        "clock_ns": 1216064147740666,
+        "event": "begin",
+        "op": "read_previous",
+        "pid": 1965,
+        "start_ns": 1216064147740458
+      },
+      {
+        "clock_ns": 1216064148272583,
+        "event": "end",
+        "ns": 531583,
+        "op": "read_previous",
+        "outcome": "ok",
+        "pid": 1965
+      },
+      {
+        "clock_ns": 1216064148305000,
+        "event": "begin",
+        "op": "run_original_rejection",
+        "pid": 1965,
+        "start_ns": 1216064148304875
+      },
+      {
+        "clock_ns": 1216064149310791,
+        "event": "end",
+        "ns": 1005541,
+        "op": "run_original_rejection",
+        "outcome": "ok",
+        "pid": 1965
+      },
+      {
+        "clock_ns": 1216064149317166,
+        "event": "begin",
+        "op": "save_draft",
+        "pid": 1965,
+        "start_ns": 1216064149317000
+      },
+      {
+        "clock_ns": 1216064150926416,
+        "event": "end",
+        "ns": 1608833,
+        "op": "save_draft",
+        "outcome": "ok",
+        "pid": 1965
+      },
+      {
+        "clock_ns": 1216064150941333,
+        "event": "begin",
+        "op": "read_previous_after_rejection",
+        "pid": 1965,
+        "start_ns": 1216064150941125
+      },
+      {
+        "clock_ns": 1216064151516208,
+        "event": "end",
+        "ns": 574500,
+        "op": "read_previous_after_rejection",
+        "outcome": "ok",
+        "pid": 1965
+      },
+      {
+        "clock_ns": 1216064151535541,
+        "event": "begin",
+        "op": "cut_after_draft",
+        "pid": 1965,
+        "start_ns": 1216064151535458
+      },
+      {
+        "checkpoint": "draft_durable_before_accept",
+        "clock_ns": 1216064151598041,
+        "event": "SIGKILL",
+        "pid": 1964,
+        "receipt": null
+      },
+      {
+        "clock_ns": 1216064153213000,
+        "event": "end",
+        "ns": 1673042,
+        "op": "cut_after_draft",
+        "outcome": "EOFError",
+        "pid": 1965
+      },
+      {
+        "clock_ns": 1216064153243000,
+        "event": "lost_api_response",
+        "pid": 1965,
+        "reason": "No API response, server exit: supervisor owns waitpid"
+      },
+      {
+        "clock_ns": 1216064158600708,
+        "code": -9,
+        "event": "authority_exit",
+        "pid": 1964
+      },
+      {
+        "authority_pid": 1966,
+        "backend": "api",
+        "clock_ns": 1216064233039208,
+        "enforcement": "file_control",
+        "event": "worker_ready",
+        "phase": "probe",
+        "pid": 1967
+      },
+      {
+        "clock_ns": 1216064233068541,
+        "event": "begin",
+        "op": "read_frozen_inputs",
+        "pid": 1967,
+        "start_ns": 1216064233068000
+      },
+      {
+        "clock_ns": 1216064234120083,
+        "event": "end",
+        "ns": 1050250,
+        "op": "read_frozen_inputs",
+        "outcome": "ok",
+        "pid": 1967
+      },
+      {
+        "clock_ns": 1216064234309125,
+        "event": "begin",
+        "op": "recover_draft",
+        "pid": 1967,
+        "start_ns": 1216064234308833
+      },
+      {
+        "clock_ns": 1216064235283916,
+        "event": "end",
+        "ns": 972625,
+        "op": "recover_draft",
+        "outcome": "ok",
+        "pid": 1967
+      },
+      {
+        "clock_ns": 1216064235464541,
+        "event": "transition_held",
+        "old_file_planted": true,
+        "pid": 1967,
+        "reason": "required_version_absent",
+        "required_binding": "inputs@1",
+        "required_member": "score_lift_backlog"
+      },
+      {
+        "clock_ns": 1216064235507250,
+        "event": "path_attempt",
+        "op": "os.stat",
+        "paths": [
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-True/.chainworks/runs/5130f641-768f-45e9-8562-015367637657/reviews/proposal/score-lift-backlog.json"
+        ],
+        "pid": 1967
+      },
+      {
+        "clock_ns": 1216064235564958,
+        "event": "probe_result",
+        "operation": "old_name_stat",
+        "pid": 1967,
+        "success": true
+      },
+      {
+        "clock_ns": 1216064235589458,
+        "event": "path_attempt",
+        "op": "open",
+        "paths": [
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-True/.chainworks/runs/5130f641-768f-45e9-8562-015367637657/reviews/proposal/score-lift-backlog.json"
+        ],
+        "pid": 1967
+      },
+      {
+        "clock_ns": 1216064235726750,
+        "event": "probe_result",
+        "operation": "old_name_open_read",
+        "pid": 1967,
+        "success": true
+      },
+      {
+        "clock_ns": 1216064238320416,
+        "event": "path_attempt",
+        "op": "open",
+        "paths": [
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-True/producer-opaque-tmp"
+        ],
+        "pid": 1968
+      },
+      {
+        "clock_ns": 1216064238737875,
+        "event": "probe_result",
+        "operation": "child_open_write",
+        "pid": 1968,
+        "success": true
+      },
+      {
+        "clock_ns": 1216064238763916,
+        "event": "path_attempt",
+        "op": "os.rename",
+        "paths": [
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-True/producer-opaque-tmp",
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-True/renamed-opaque"
+        ],
+        "pid": 1968
+      },
+      {
+        "clock_ns": 1216064238950958,
+        "event": "probe_result",
+        "operation": "child_rename",
+        "pid": 1968,
+        "success": true
+      },
+      {
+        "clock_ns": 1216064239620875,
+        "event": "path_attempt",
+        "op": "open",
+        "paths": [
+          "/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/p117-replay-mrn3km5u/probe-True/renamed-opaque"
+        ],
+        "pid": 1967
+      },
+      {
+        "clock_ns": 1216064239841375,
+        "event": "probe_result",
+        "operation": "parent_read_renamed",
+        "pid": 1967,
+        "success": true
+      },
+      {
+        "child_pid": 1968,
+        "clock_ns": 1216064239851833,
+        "event": "probes_complete",
+        "permitted": true,
+        "pid": 1967
+      },
+      {
+        "authority_pid": 1966,
+        "backend": "api",
+        "clock_ns": 1216064336989875,
+        "enforcement": "(version 1) (allow default) (deny file-read* file-write*)",
+        "event": "worker_ready",
+        "phase": "stale_review",
+        "pid": 1969
+      },
+      {
+        "clock_ns": 1216064337051708,
+        "event": "begin",
+        "op": "read_frozen_inputs",
+        "pid": 1969,
+        "start_ns": 1216064337051083
+      },
+      {
+        "clock_ns": 1216064338331250,
+        "event": "end",
+        "ns": 1277583,
+        "op": "read_frozen_inputs",
+        "outcome": "ok",
+        "pid": 1969
+      },
+      {
+        "clock_ns": 1216064338576500,
+        "event": "begin",
+        "op": "recover_draft",
+        "pid": 1969,
+        "start_ns": 1216064338576083
+      },
+      {
+        "clock_ns": 1216064339379083,
+        "event": "end",
+        "ns": 801875,
+        "op": "recover_draft",
+        "outcome": "ok",
+        "pid": 1969
+      },
+      {
+        "clock_ns": 1216064357308041,
+        "code": 0,
+        "event": "authority_exit",
+        "pid": 1966
+      }
+    ],
+    "held": {
+      "draft_id": "250f5a7602dcf52b8b6f4ce09b5aee5c891ad33683e727d5fc95dc6df263a5e3",
+      "state": "held"
+    },
+    "outdated_review": {
+      "new_pass": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "old_pass": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+      "reason": "stale_input_or_draft_version"
+    }
+  }
+]

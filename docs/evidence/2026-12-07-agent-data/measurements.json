@@ -1,0 +1,589 @@
+{
+  "date": "2026-12-07",
+  "source_baseline": "3993a954a89efd725868b79cc08999b01711721b",
+  "format": "Each values key is a JSON Pointer into the named original archive member. Hashes cover exact file bytes.",
+  "archives": {
+    "forge-retrieval-research.zip": {
+      "sha256": "259d0e50f4570da65d28eb3c90893d5ebf7e320fb410762dd87121c9624d0f25",
+      "members": {
+        "exact.json": {
+          "sha256": "1f3ae8ead11525429062b7a553154b7308d69e928b90df30e0306f1ab3c3fb1f",
+          "values": {
+            "/files": 30,
+            "/items": 311,
+            "/explicit_status": 58,
+            "/unique_raw_identifiers": 308,
+            "/exact_queries_per_mode": 1555,
+            "/median_us": {
+              "known_path_json": 39.25,
+              "warm_sql": 7.666,
+              "already_parsed_json": 0.75
+            }
+          }
+        },
+        "reader.json": {
+          "sha256": "4d9c3a61659e9988b97e8cc982a2be228c37593677ded23c6ef04a4559776196",
+          "values": {
+            "/model": "qwen3.8:27b-dflash2-nvfp4",
+            "/metrics": {
+              "full": {
+                "correct": 7,
+                "n": 8,
+                "median_seconds": 3.7725,
+                "median_input_tokens": 1270.5,
+                "median_output_tokens": 23.5
+              },
+              "one": {
+                "correct": 8,
+                "n": 8,
+                "median_seconds": 0.8471,
+                "median_input_tokens": 174.5,
+                "median_output_tokens": 23.5
+              }
+            }
+          }
+        },
+        "search.json": {
+          "sha256": "1b342ff8659853ca47fd3dff8e4e1c2ac91b587809e3813746948893232359b1",
+          "values": {
+            "/metrics/en/fts/top3": 11,
+            "/metrics/ru/fts/top3": 2,
+            "/metrics/ru/rrf/top3": 8
+          }
+        },
+        "pipeline.json": {
+          "sha256": "9377c077c1aa60193b328d48ddd0ec67dcaa6b4ef058e701fcc4cb84445226e4",
+          "values": {
+            "/metrics": {
+              "hybrid": {
+                "n": 12,
+                "in_top3": 8,
+                "source": 7,
+                "source_with_quote": 7,
+                "median_seconds": 4.251,
+                "median_seconds_correct": 3.9784
+              },
+              "translated_fts": {
+                "n": 12,
+                "in_top3": 9,
+                "source": 9,
+                "source_with_quote": 9,
+                "median_seconds": 7.2408,
+                "median_seconds_correct": 5.5784
+              }
+            }
+          }
+        }
+      }
+    },
+    "forge-presentation-replay.zip": {
+      "sha256": "c328b9ed15fbc2e9065533e4625352e67714dd55b5d0e33f29066aed2b5e8f0b",
+      "members": {
+        "historical-timing.json": {
+          "sha256": "9c3af72af750c5b94e2214aa7b8528653a0459ddb9fddbfee6611426fb327acf",
+          "values": {
+            "/full/total/wall_s": 1204.0894377089571,
+            "/full/total/initial_tokens": 89234,
+            "/full/total/prefill_s": 300.41973375,
+            "/full/total/tokens_out": 31536,
+            "/full/total/rejected_calls": 3,
+            "/full/total/rejected_call_s": 565.8829741659574,
+            "/full/total/outside_model_s": 0.09257633564993739,
+            "/full/total/valid_stages": 3,
+            "/stage/total/wall_s": 1314.0288469579536,
+            "/stage/total/initial_tokens": 55602,
+            "/stage/total/prefill_s": 194.295519789,
+            "/stage/total/tokens_out": 44367,
+            "/stage/total/rejected_calls": 8,
+            "/stage/total/rejected_call_s": 895.8082542910706,
+            "/stage/total/outside_model_s": 0.09166270750574768,
+            "/stage/total/valid_stages": 3
+          }
+        },
+        "comparison.json": {
+          "sha256": "85ac8857b41b6d2a25d07e6eb297faaa21531c73ef92af40becc5eeb80266612",
+          "values": {
+            "/scope": {
+              "four_passes_in_two_runs": [
+                "p106-r4",
+                "p070-r14",
+                "p070-r4",
+                "p106-r5"
+              ],
+              "models": "One local Qwen author, fixed options. Current links versus cards balanced order. Third arm in a subsequent block. Full comparator archived from earlier on same day."
+            },
+            "/paired/stage_to_cards/summary": {
+              "seconds_saved": 273.03466253960505,
+              "percent_wall_saved": 21.907471496043517,
+              "faster_cases": 2,
+              "jointly_completed": [
+                "p070-r14",
+                "p070-r4",
+                "p106-r5"
+              ],
+              "jointly_completed_seconds": {
+                "stage": 848.6172221656889,
+                "cards": 809.389858584851
+              },
+              "better_grades_on_available_proposals": [
+                [
+                  "p106-r5",
+                  "OBS-P106-R5-B-001",
+                  "P",
+                  "F"
+                ]
+              ],
+              "worse_grades_on_available_proposals": [],
+              "all_grade_changes": [
+                [
+                  "p106-r5",
+                  "OBS-P106-R5-B-001",
+                  "P",
+                  "F"
+                ]
+              ]
+            },
+            "/identity/p106-r5": {
+              "proposal_sha256": true,
+              "content_sha256": true,
+              "proposal_revision_summary_sha256": true,
+              "proposal_feedback_coverage_sha256": true,
+              "proposal_revision_summary_raw_sha256": true,
+              "proposal_feedback_coverage_raw_sha256": true,
+              "cards_historically_equal": {},
+              "control_historically_equal": {
+                "stage": "c03ac1"
+              },
+              "repair_historically_equal": {
+                "stage": "c03ac1"
+              },
+              "stage_file": "accepted",
+              "repair_file": "accepted"
+            },
+            "/summary/stage/seconds": 1246.308423082577,
+            "/summary/stage/accepted": 3,
+            "/summary/cards/seconds": 973.273760542972,
+            "/summary/cards/accepted": 4,
+            "/summary/repair/seconds": 981.2538175827358,
+            "/summary/repair/accepted": 4,
+            "/per_case/p106-r5/stage/seconds": 359.28829870792106,
+            "/per_case/p106-r5/repair/seconds": 206.40108395786956,
+            "/paired/stage_to_cards/p106-r4/seconds_saved": 233.8072989587672,
+            "/per_case/p070-r14/stage/scores": {
+              "P": 2
+            },
+            "/per_case/p070-r14/cards/scores": {
+              "P": 2
+            },
+            "/per_case/p070-r4/stage/scores": {
+              "P": 7,
+              "F": 1
+            },
+            "/per_case/p070-r4/cards/scores": {
+              "P": 7,
+              "F": 1
+            },
+            "/per_case/p106-r5/stage/scores": {
+              "P": 3,
+              "F": 1
+            },
+            "/per_case/p106-r5/cards/scores": {
+              "F": 2,
+              "P": 2
+            }
+          }
+        },
+        "paired-continuation/summary.json": {
+          "sha256": "ab0642b3c64bab9486e5fb27b54fa207f8724fa0c1c755bc0636336ac040900c",
+          "values": {
+            "/p070-r14/composed_s": 217.33921541809104,
+            "/p070-r14/control_wall_s": 212.64686620794237,
+            "/p070-r14/accepted": true,
+            "/p070-r14/control_accepted": true,
+            "/p070-r14/same_domain_content": true,
+            "/p070-r4/composed_s": 276.68205724982545,
+            "/p070-r4/control_wall_s": 276.68205724982545,
+            "/p070-r4/accepted": true,
+            "/p070-r4/control_accepted": true,
+            "/p070-r4/same_domain_content": true,
+            "/p106-r5/composed_s": 304.53577649919316,
+            "/p106-r5/control_wall_s": 359.28829870792106,
+            "/p106-r5/accepted": true,
+            "/p106-r5/control_accepted": true,
+            "/p106-r5/same_domain_content": true,
+            "/p106-r4/composed_s": 248.1322843749076,
+            "/p106-r4/control_wall_s": 397.6912009168882,
+            "/p106-r4/accepted": true,
+            "/p106-r4/control_accepted": false,
+            "/p106-r4/same_domain_content": true,
+            "/p070-r14/new_inference_tokens": 44,
+            "/p106-r5/new_inference_tokens": 64,
+            "/p106-r4/new_inference_tokens": 42
+          }
+        },
+        "coverage-probe/results.json": {
+          "sha256": "69f5a06bfdabdfab168b83e3b6d16c1c99f2a7348b728dd71c94b502de0bea66",
+          "values": {
+            "/0/case": "p070-r4",
+            "/0/mode": "cards",
+            "/0/seconds": 4.03619333403185,
+            "/0/coverage_count": 9,
+            "/0/source_hold_preserved": true,
+            "/0/proposal_sha256_unchanged": "3f61c4b9ceac95298c841e0c5c048ff2b454e74b963c8f239e6a9f43dee81799",
+            "/1/case": "p070-r4",
+            "/1/mode": "repair",
+            "/1/seconds": 4.357014167122543,
+            "/1/coverage_count": 9,
+            "/1/source_hold_preserved": true,
+            "/1/proposal_sha256_unchanged": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd"
+          }
+        }
+      }
+    },
+    "forge-acceptance-replay.zip": {
+      "sha256": "304687fca5a750fe8e3359836c7411975f8840f85d02f1bb6ff49ec72e3be47a",
+      "members": {
+        "protocol.json": {
+          "sha256": "89258fab1c11e04f514126c94acfc355bc14da1332236806306691af19425af3",
+          "values": {
+            "/primary": [
+              "p070-r14",
+              "p070-r4",
+              "p106-r5"
+            ],
+            "/supplement": "p106-r4 (old links control failed to deliver)",
+            "/sha256": {
+              "model": "101561134c0159bc01bccaa939fdea35c8e885bb16ad6654d3255fa0dd481c41",
+              "legacy_editor": "0bb4fca88e701d79983d09a34566492b9bf687586feeb790d0538d972118b354",
+              "rollout_validator": "ca117dfc6b5c366044f398baf2dc794798f961da73f37e3a61514a73fdc7119b"
+            },
+            "/timing": "Baseline first-stage wall is charged per branch. Active time includes packet building and reads, actual reviewer inference, original validator, author response and bounded correction for invalid edits, materialization and final validation. Offline comparative grading is common measurement, not an online routing step. Fast pays its own scan on all four. Balanced order only for the two full repeat arms. Single model warm, seed 713, original options."
+          }
+        },
+        "results.json": {
+          "sha256": "aad68c94ccfa430a47f4887b2c8ca6aadc12fa6a2099a0dc253da36ec75072b5",
+          "values": {
+            "/scope": {
+              "primary": [
+                "p070-r14",
+                "p070-r4",
+                "p106-r5"
+              ],
+              "supplement": "p106-r4",
+              "base": "links + correction of delivery format + 4.357s receipt correction for external hold in P070-R4"
+            },
+            "/paired/three/base/prior_links_s": 848.6172221656889,
+            "/paired/three/verified_status/partial_to_full": [
+              "P070-OBS-R14-001"
+            ],
+            "/paired/three/verified_status/saved_vs_links_s": 66.0095478319563,
+            "/paired/three/verified_status/lost_full_vs_blind_base": [],
+            "/paired/three/base/total_s": 762.4939808747731,
+            "/paired/three/base/scores": {
+              "P": 12,
+              "F": 1,
+              "U": 1
+            },
+            "/paired/three/ordinary/total_s": 904.2995907918084,
+            "/paired/three/ordinary/scores": {
+              "P": 12,
+              "F": 1,
+              "U": 1
+            },
+            "/paired/three/criterion/total_s": 901.7050101256464,
+            "/paired/three/criterion/scores": {
+              "P": 13,
+              "F": 1
+            },
+            "/paired/three/returned_full/total_s": 990.4598832910415,
+            "/paired/three/returned_full/scores": {
+              "P": 13,
+              "F": 1
+            },
+            "/paired/three/verified_status/total_s": 782.6076743337326,
+            "/paired/three/verified_status/scores": {
+              "P": 11,
+              "F": 2,
+              "U": 1
+            },
+            "/paired/three/verified_stderr/total_s": 816.7668271665461,
+            "/paired/three/verified_stderr/scores": {
+              "P": 11,
+              "F": 2,
+              "U": 1
+            }
+          }
+        },
+        "trials/p070-r14/verified_status/result.json": {
+          "sha256": "3014fff354249329c6ac51531af60b9d54998b61b7e2f9d8eefed645876f67cc",
+          "values": {
+            "/ids": [
+              "P070-OBS-R14-001"
+            ],
+            "/new_calls": 2,
+            "/author_and_checks_s": 20.11369345895946,
+            "/accepted_delta": true,
+            "/rollout_before": [
+              "FAIL: unknown_field: rollout_contract_v1.status_vocabulary is not allowed"
+            ],
+            "/rollout_after": [],
+            "/witness_after": []
+          }
+        },
+        "trials/p070-r14/verified_stderr/result.json": {
+          "sha256": "fcb5f609f24e15daedcef4e39ad59e3d905bb609b8cdb97058a372d1e2177c1c",
+          "values": {
+            "/ids": [
+              "P070-REL-R14-001"
+            ],
+            "/new_calls": 2,
+            "/author_and_checks_s": 34.15915283281356,
+            "/accepted_delta": false,
+            "/witness_after": [
+              "architecture lacks zero write outcome",
+              "architecture lacks selected terminal outcome",
+              "ux lacks zero write outcome",
+              "ux lacks selected terminal outcome",
+              "/proposal/ux_ui_notes/usage_failure lacks a conditional/best-effort diagnostic obligation",
+              "/proposal/ux_ui_notes/diagnostics/format lacks a conditional/best-effort diagnostic obligation",
+              "/proposal/architecture/diagnostics/format lacks a conditional/best-effort diagnostic obligation",
+              "/proposal/architecture/diagnostics/usage_error_contract lacks a conditional/best-effort diagnostic obligation",
+              "/proposal/architecture/result_commit/authority lacks a conditional/best-effort diagnostic obligation",
+              "/proposal/test_plan/inventory_and_output/4 lacks a conditional/best-effort diagnostic obligation",
+              "/proposal/metrics_and_acceptance/acceptance_criteria/8 lacks a conditional/best-effort diagnostic obligation"
+            ]
+          }
+        },
+        "blind/p070-r14/grades/fdef78277a.json": {
+          "sha256": "d6ac211b998aa5cf1f823d121591a3c0acc2c80f231ad2cc3746a47ef78e7ace",
+          "values": {
+            "/primary/0/id": "P070-REL-R14-001",
+            "/primary/0/grade": "P",
+            "/primary/1/id": "P070-OBS-R14-001",
+            "/primary/1/grade": "F"
+          }
+        }
+      }
+    },
+    "forge-refinement-replay-2026-12-07.zip": {
+      "sha256": "fac5b37b736a9c18b0e482d31ed4af7d6854a0949b0d928391d0c471fc5f5822",
+      "members": {
+        "db/ablation-results.json": {
+          "sha256": "78ac72940edc5da1d9decb2c0686763df31ca3895baabf2459f2f642f92071fd",
+          "values": {
+            "/git_head": "3993a954a89efd725868b79cc08999b01711721b",
+            "/sqlite": "3.51.3",
+            "/historical_payloads/issues": 584,
+            "/historical_payloads/source_fingerprint": "4ed5fe98bdfbf27154be6371494580ca6d21d34ad1661c6dbcd37e0b6bedcca2",
+            "/history_and_current_digests_match_all_arms": true,
+            "/groups/rows/revised_findings_per_replicate": 5055,
+            "/groups/rows/replicates/0/max_wal_MiB": 159.0004653930664,
+            "/groups/rows/replicates/1/max_wal_MiB": 159.36980438232422,
+            "/groups/hybrid/replicates/0/max_wal_MiB": 62.866241455078125,
+            "/groups/hybrid/replicates/1/max_wal_MiB": 62.866241455078125
+          }
+        },
+        "corpus/p106-r4/inputs/score-lift-backlog.json": {
+          "sha256": "7c39641cf0c02ed28b6fcad149928068ec590b564f0cc278c43c8a47c79985a0",
+          "values": {
+            "/review_pass_id": "p106-r4-aggregate-0e9db57e-18d98fc0",
+            "/items/4/id": "P106-R4-SL-NB-001",
+            "/items/4/source_issue_ids": [
+              "OBS-P106-R4-N-001",
+              "P106-API-R4-NB-001",
+              "REL-P106-R4-NB-001"
+            ],
+            "/items/6/id": "P106-R4-SL-NB-003",
+            "/items/6/source_issue_ids": [
+              "OBS-P106-R4-N-003",
+              "REL-P106-R4-NB-002"
+            ]
+          }
+        },
+        "corpus/p106-r4/inputs/summary.json": {
+          "sha256": "f624ee6c7b954c609bd83285a41a58e0c54e16b8d44feeaa4d076dacd0c75d1f",
+          "values": {
+            "/review_pass_id": "p106-r4-aggregate-0e9db57e-18d98fc0",
+            "/average_score": 8.7,
+            "/min_individual_score": 8.0,
+            "/blocker_count": 4
+          }
+        }
+      }
+    },
+    "forge-storage-choice.zip": {
+      "sha256": "e9e14de862dc63b3d58ebbca489e40109664109aa11e2141697271fd247b3cf1",
+      "members": {
+        "results/metadata.json": {
+          "sha256": "6dde93633e1754605d18948e0b6b1dff487ce11b649043551b868a314cc274a6",
+          "values": {
+            "/settings": {
+              "postgres": [
+                "17.10",
+                "on",
+                "on",
+                "on"
+              ],
+              "sqlite": [
+                "3.40.1",
+                2,
+                "wal"
+              ]
+            },
+            "/parity": {
+              "postgres": {
+                "heads": "34495d7eb3a30e1d26fa2e69ddc4934c8970c65e7192937df22546d1e4551916",
+                "history": "9c86a87bb089b9cf183020f70f2f9d6d33d7f02ef79bf0ba1dec81146745f449",
+                "history_count": 6566
+              },
+              "sqlite": {
+                "heads": "34495d7eb3a30e1d26fa2e69ddc4934c8970c65e7192937df22546d1e4551916",
+                "history": "9c86a87bb089b9cf183020f70f2f9d6d33d7f02ef79bf0ba1dec81146745f449",
+                "history_count": 6566
+              }
+            },
+            "/contention": {
+              "postgres": {
+                "other_run": {
+                  "n": 9,
+                  "p50": 2.1012,
+                  "p95": 3.3239,
+                  "p99": 3.3239
+                },
+                "same_finding": {
+                  "n": 9,
+                  "p50": 231.6097,
+                  "p95": 247.7623,
+                  "p99": 247.7623
+                }
+              },
+              "sqlite": {
+                "other_run": {
+                  "n": 9,
+                  "p50": 256.0194,
+                  "p95": 262.7799,
+                  "p99": 262.7799
+                },
+                "same_finding": {
+                  "n": 9,
+                  "p50": 250.2224,
+                  "p95": 261.816,
+                  "p99": 261.816
+                }
+              }
+            },
+            "/summary/postgres/1/read": {
+              "n": 80,
+              "p50": 0.076,
+              "p95": 0.2246,
+              "p99": 0.5045
+            },
+            "/summary/postgres/1/write": {
+              "n": 400,
+              "p50": 0.5937,
+              "p95": 2.2994,
+              "p99": 3.9426
+            },
+            "/summary/postgres/10/read": {
+              "n": 800,
+              "p50": 0.1219,
+              "p95": 0.3211,
+              "p99": 0.5767
+            },
+            "/summary/postgres/10/write": {
+              "n": 4000,
+              "p50": 1.1293,
+              "p95": 1.9157,
+              "p99": 3.2428
+            },
+            "/summary/sqlite/1/read": {
+              "n": 80,
+              "p50": 0.0437,
+              "p95": 0.0852,
+              "p99": 0.1101
+            },
+            "/summary/sqlite/1/write": {
+              "n": 400,
+              "p50": 1.049,
+              "p95": 3.578,
+              "p99": 4.6429
+            },
+            "/summary/sqlite/10/read": {
+              "n": 800,
+              "p50": 0.03,
+              "p95": 0.0603,
+              "p99": 0.098
+            },
+            "/summary/sqlite/10/write": {
+              "n": 4000,
+              "p50": 7.3931,
+              "p95": 22.9909,
+              "p99": 33.1036
+            }
+          }
+        },
+        "results/postgres-search.json": {
+          "sha256": "af5392efafd1b66dc1e916577dc448b6fc8683a19daa69b384a51415c436185e",
+          "values": {
+            "/version": "17.10",
+            "/clients": 10,
+            "/summary/fresh/search": {
+              "n": 400,
+              "p50": 1.0165,
+              "p95": 2.2768,
+              "p99": 3.7327
+            },
+            "/summary/fresh/write": {
+              "n": 1600,
+              "p50": 4.3995,
+              "p95": 9.1747,
+              "p99": 30.1053
+            }
+          }
+        },
+        "results/postgres-pinned.json": {
+          "sha256": "fd46ca9e659cdbd3d17842d11af0c3be51b071277f5db4fdef7bde0d41e0b39f",
+          "values": {
+            "/method": "Single controlled ten-writer run. Uninterrupted repeatable-read snapshot. Each commit creates a distinct searchable body, changes one head, and appends its revision. Checkpoint and vacuum forced only after writers finish; a second vacuum follows reader release. Archive and replication not in workload.",
+            "/active_runs": 10,
+            "/new_bodies": 5000,
+            "/write_latency_ms": {
+              "n": 5000,
+              "p50": 2.7156,
+              "p95": 6.5573,
+              "p99": 14.6821
+            },
+            "/wal_generated_bytes_over_writes": 25575856,
+            "/physical_wal_bytes/observed_peak": 50331648,
+            "/dead_heads_after_vacuum": {
+              "initial": 0,
+              "reader_held": 5000,
+              "reader_released": 0
+            }
+          }
+        },
+        "results/sqlite-layouts.json": {
+          "sha256": "270efc9b200962b53304ca0bb41d117f432e374f1c1ecb4557dbc7dbd7649b58",
+          "values": {
+            "/sqlite": "3.51.3",
+            "/corpus_fingerprint": "4ed5fe98bdfbf27154be6371494580ca6d21d34ad1661c6dbcd37e0b6bedcca2",
+            "/groups/unique_split/active_runs": 10,
+            "/groups/unique_split/changed_rows": 5055,
+            "/groups/unique_digest/primary_wal_mib": [
+              183.19609832763672,
+              183.2746810913086
+            ],
+            "/groups/unique_split/primary_wal_mib": [
+              62.866241455078125,
+              62.866241455078125
+            ],
+            "/groups/reuse_digest/primary_wal_mib": [
+              84.29576110839844,
+              84.29576110839844
+            ]
+          }
+        }
+      }
+    }
+  }
+}

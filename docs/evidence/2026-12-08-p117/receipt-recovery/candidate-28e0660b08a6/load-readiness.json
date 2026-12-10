@@ -1,0 +1,15 @@
+{
+  "utc": "2026-12-08T19:11:02.522128+00:00",
+  "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+  "active_daemons_at_exact_binary_path": 0,
+  "load_average_at_readiness": [
+    29.1240234375,
+    28.19677734375,
+    22.8671875
+  ],
+  "prerequisites": {
+    "archive-verification.json": "cd0a2f1565c858fed8eb9d8c1558debd4322eba82878d584330cae70eb95b1f9",
+    "functional-replays.json": "2d68f521d47c1fee6a1fa3f191ebefb0f38a469eff357b25bb743ab58397f329",
+    "receiver-recovery.json": "0dd91888dcc9a5760620c1178a40b18edac1ede15d527baa2e06819beece8899"
+  }
+}

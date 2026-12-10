@@ -1,0 +1,41 @@
+{
+  "observed_utc": "2026-12-08T12:03:21.434Z",
+  "result": {
+    "accepted_and_journal": 3,
+    "dead_after": {
+      "autovacuums": 0,
+      "estimated_dead": 0,
+      "estimated_live": 3,
+      "manual_vacuums": 1,
+      "physical_dead": 0,
+      "physical_live": 3
+    },
+    "dead_before": {
+      "autovacuums": 0,
+      "estimated_dead": 0,
+      "estimated_live": 0,
+      "manual_vacuums": 0,
+      "physical_dead": 0,
+      "physical_live": 3
+    },
+    "gin_plan": [
+      {
+        "index": null,
+        "node": "Bitmap Heap Scan"
+      },
+      {
+        "index": "p117_prepared_fts",
+        "node": "Bitmap Index Scan"
+      }
+    ],
+    "marked_version_search_ok": true,
+    "non_timing_smoke": true,
+    "same_snapshot": true,
+    "server": {
+      "image": "postgres:17.10-alpine",
+      "image_id": "sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193",
+      "pgstattuple": true,
+      "server": "17.10"
+    }
+  }
+}

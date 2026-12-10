@@ -1,0 +1,11 @@
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.47s
+     Running tests/integration.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-22ffbc3e4a3f1474)
+
+running 3 tests
+test steward_executor_tests_unowned_provider_holds_for_foreign_projections ... ok
+test steward_executor_tests_work_item_runs_active_catalog_agents_through_acp ... ok
+test p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_final_prompt_before_launch ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 218 filtered out; finished in 6.99s
+

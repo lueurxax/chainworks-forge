@@ -1,0 +1,140 @@
+{
+  "schema_version": "rollout_contract_v1",
+  "applicability": "required",
+  "gate_aliases": [
+    "review-context"
+  ],
+  "commands": {
+    "allowlist": [
+      "./scripts/lint-rollout-contract docs/evidence/rollout-contract/review-context/rollout-contract.json",
+      "./scripts/test-gate.sh review-context"
+    ],
+    "commentary": "The registered review-context gate runs deterministic implementation proofs. This declaration and its normative fixtures do not assert execution; observed logs, runtime lane receipts, archive replay and empirical studies are recorded separately."
+  },
+  "migrations": {
+    "not_applicable": false,
+    "description": "Add versioned review pass, finding source edge, writer response and independent decision records with run/pass/item scope and replay uniqueness. Preserve accepted legacy records and their unknown verification status; allocate migration filenames from the implementation registry."
+  },
+  "metrics": {
+    "operational_metrics": [
+      "p113_review_package_duration_ms",
+      "p113_review_package_hold_total{reason}",
+      "p113_answered_item_count",
+      "p113_verified_item_count",
+      "p113_reopened_item_count",
+      "p113_review_parity_mismatch_total{dimension}"
+    ]
+  },
+  "readback_lanes": [
+    "run_report",
+    "mcp",
+    "release_receipt",
+    "graphql"
+  ],
+  "readback_fields": [
+    "rollout_contract_status",
+    "rollout_contract_decision",
+    "rollout_contract_failure_reasons",
+    "rollout_contract_waiver_state",
+    "rollout_contract_waiver_expires_at",
+    "rollout_contract_enforcement_mode",
+    "rollout_contract_enforcement_mode_reason",
+    "rollout_contract_hold_conditions",
+    "rollout_contract_rollback_disposition",
+    "rollout_contract_source_lane",
+    "rollout_contract_enabled_state",
+    "rollout_contract_disabled_reason_code",
+    "rollout_contract_action_id",
+    "rollout_contract_operator_message",
+    "rollout_contract_projection_integrity",
+    "rollout_contract_cutover_policy_revision",
+    "rollout_contract_diagnostic_redaction",
+    "rollout_contract_next_steps",
+    "review_pass_id",
+    "accepted_review_generation",
+    "selection_manifest_generation",
+    "selection_manifest_sha256",
+    "writer_input_manifest_sha256",
+    "answered_item_count",
+    "verified_item_count",
+    "reopened_item_count",
+    "review_package_status",
+    "review_package_reason_code"
+  ],
+  "readback_fixture": "docs/evidence/rollout-contract/review-context/operator-readback.fixture.json",
+  "operator_report_fields": [
+    "rollout_contract_status",
+    "rollout_contract_decision",
+    "rollout_contract_failure_reasons",
+    "rollout_contract_waiver_state",
+    "rollout_contract_waiver_expires_at",
+    "rollout_contract_enforcement_mode",
+    "rollout_contract_enforcement_mode_reason",
+    "rollout_contract_hold_conditions",
+    "rollout_contract_rollback_disposition",
+    "rollout_contract_source_lane",
+    "rollout_contract_enabled_state",
+    "rollout_contract_disabled_reason_code",
+    "rollout_contract_action_id",
+    "rollout_contract_operator_message",
+    "rollout_contract_projection_integrity",
+    "rollout_contract_cutover_policy_revision",
+    "rollout_contract_diagnostic_redaction",
+    "rollout_contract_next_steps",
+    "review_pass_id",
+    "accepted_review_generation",
+    "selection_manifest_generation",
+    "selection_manifest_sha256",
+    "writer_input_manifest_sha256",
+    "answered_item_count",
+    "verified_item_count",
+    "reopened_item_count",
+    "review_package_status",
+    "review_package_reason_code"
+  ],
+  "hold_conditions": [
+    "selection_manifest_mismatch",
+    "required_source_unavailable",
+    "required_source_access_denied",
+    "writer_input_manifest_incomplete",
+    "review_transition_parity_mismatch",
+    "review_decision_projection_mismatch"
+  ],
+  "hold_conditions_detail": {
+    "selection_manifest_mismatch": "Stop new admission on a selection mismatch. Reconstruct from the pinned system selection manifest through the frozen transport. Hold the affected writer if required source membership or producing versions cannot be verified after reconstruction.",
+    "required_source_unavailable": "Hold before provider dispatch when required source bytes or their verified fragment cannot be served through the frozen transport.",
+    "required_source_access_denied": "Hold before provider dispatch when the bound recipient cannot read required evidence, including copied evidence and cached context.",
+    "writer_input_manifest_incomplete": "Hold when a frozen task input or branch-required decomposition plan is absent, stale or not bound to its producing version.",
+    "review_transition_parity_mismatch": "Stop new admission on differing accepted summary scores, blocker decision or decomposition transition.",
+    "review_decision_projection_mismatch": "Stop new admission when report and machine readback disagree about accepted revision-bound item decisions or replay-safe counts."
+  },
+  "rollback_disposition": {
+    "mode": "stop_new_admissions_preserve_frozen_runs",
+    "data_loss_risk": "none",
+    "steps": [
+      "Disable review-context admission for new runs and retain their prior default mode.",
+      "Keep accepted generations, source references, decisions and compatible readers for existing runs.",
+      "Hold an existing writer when its pinned package cannot be verified or authorized; persist the affected generation and reason before dispatch.",
+      "Resume an existing run through its frozen transport after validation and authorization succeed; do not convert it to another mode automatically."
+    ]
+  },
+  "decision_vocabulary": [
+    "pass",
+    "fail",
+    "release",
+    "hold",
+    "missing_contract",
+    "tamper_detected",
+    "stale"
+  ],
+  "negative_fixtures": {
+    "admission_delivery_and_decision_cases": "docs/evidence/rollout-contract/review-context/failure-cases.fixture.json"
+  },
+  "cutover_policy": {
+    "revision": "p113-review-records-v1",
+    "enforcement_mode_at_cutover": "enforce",
+    "applicable_to": "post_ready_implementation_starts",
+    "grandfathered_rendering": "not_applicable"
+  },
+  "operator_message": "Review-context admission requires passing manifest, authorization, transition and independent decision parity checks. Existing runs retain their frozen mode."
+}

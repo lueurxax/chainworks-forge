@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "state": "prepared_no_timed_inference",
+  "prepared_at_utc": "2026-12-09T08:45:15.949946+00:00",
+  "work_path": "/private/tmp/forge-p114-live-20261209-v3",
+  "registered_protocol_sha256": "487a06ff705b8541e05526cc6a8097c61860c9eb24e5bf65861e52ccaac345e3",
+  "model_calls_sent": 0,
+  "offline_registered_defects_verified": 6,
+  "rust_replay_adapter_tests": {
+    "passed": 2,
+    "failed": 0
+  },
+  "repair_prompt_tests_after_explicit_null_fix": {
+    "passed": 7,
+    "failed": 0
+  },
+  "blind_evaluator": "implemented; exact-ID/evidence/three-output self-tests passed; actual inference pending root gate",
+  "blind_evaluation_without_gate": "rejected before HTTP",
+  "gate_status": "registered_not_executed_by_this_subtask",
+  "live_acceptance_status": "not_run",
+  "semantic_rollout_decision": "hold",
+  "proof_limit": "The adapter invokes actual stock schemas and Rust coverage/grant/prompt helpers. Production DB amendments, runtime recovery and publication require the separate full P114 gate. Blind evaluation uses actual independent local-model calls after the gate; format-only acceptance does not prove semantic closure."
+}

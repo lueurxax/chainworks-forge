@@ -1,0 +1,20 @@
+{
+  "binary_sha256": "3315c7480571dc01ae458951d100f7adfdc1e626be928141f7afe09bc3ded7de",
+  "bundled_variant_policy_sha256": "954628a831f307e177be92f21970fc7b42cddded3619a5dc69cd66683a64fa5d",
+  "repo_head": "3993a954a89efd725868b79cc08999b01711721b",
+  "macos_version": "27.2.1",
+  "architecture": "arm64",
+  "model": "Mac17,8",
+  "cpu": "Apple M5 Pro",
+  "memory_bytes": 51539607552,
+  "cpu_count": 18,
+  "input_sha256": [
+    "1a59918866e1940c3b75862567b2ec1aa9d783c60a41d6039e19621b1bca9ffa",
+    "2ea37b5ad9ac88d498cf2abb7e59ea7513be88831188591c62711ad1b928a208",
+    "e53073a2dee9a83e5a14564feaa52cd85ac1b5ec66f177c9489f632f098e25ac",
+    "10fe1ddb9b7bcf2b3e95f37abbc06d149321815e909cfdca844fb49605801099"
+  ],
+  "recorded_on": "2026-12-08",
+  "operator_protocol": "MCP Streamable HTTP / loopback / P083 lifecycle UUIDv4",
+  "main_measurement_driver_before_optional_placement_sha256": "c1d7c9094563a0378121e2e1905535f11f419d5df588f8df8e2fb27d6e7f7161"
+}

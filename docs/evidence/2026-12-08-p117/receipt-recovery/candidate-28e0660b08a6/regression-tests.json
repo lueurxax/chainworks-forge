@@ -1,0 +1,92 @@
+{
+  "scope": "Bounded release, receiver, MCP disposition, and ledger regression checks.",
+  "workdir": "/Users/user/Documents/Chainworks Forge/control-plane",
+  "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+  "git_head": "3993a954a89efd725868b79cc08999b01711721b",
+  "checks": [
+    {
+      "name": "mcp-effects",
+      "args": [
+        "test",
+        "-p",
+        "mcp-server",
+        "--test",
+        "proposal_078_effects_tools"
+      ],
+      "log": "mcp-effects.log",
+      "passed": 16,
+      "command": "TMPDIR=/private/tmp CHAINWORKS_CARGO_SCCACHE=0 CHAINWORKS_SHARED_CARGO_TARGET_DIR='/Users/user/Library/Caches/Chainworks Forge/cargo-target' ../scripts/cargo-managed test -p mcp-server --test proposal_078_effects_tools"
+    },
+    {
+      "name": "git-pushurl",
+      "args": [
+        "test",
+        "-p",
+        "engine",
+        "--lib",
+        "native_push_verifies_the_push_receiver_when_fetch_url_differs"
+      ],
+      "log": "pushurl.log",
+      "passed": 1,
+      "command": "TMPDIR=/private/tmp CHAINWORKS_CARGO_SCCACHE=0 CHAINWORKS_SHARED_CARGO_TARGET_DIR='/Users/user/Library/Caches/Chainworks Forge/cargo-target' ../scripts/cargo-managed test -p engine --lib native_push_verifies_the_push_receiver_when_fetch_url_differs"
+    },
+    {
+      "name": "db-ledger",
+      "args": [
+        "test",
+        "-p",
+        "db",
+        "--test",
+        "proposal_078_side_effects"
+      ],
+      "log": "db-ledger.log",
+      "passed": 18,
+      "command": "TMPDIR=/private/tmp CHAINWORKS_CARGO_SCCACHE=0 CHAINWORKS_SHARED_CARGO_TARGET_DIR='/Users/user/Library/Caches/Chainworks Forge/cargo-target' RUST_MIN_STACK=16777216 ../scripts/cargo-managed test -p db --test proposal_078_side_effects"
+    },
+    {
+      "name": "engine-watchdog",
+      "args": [
+        "test",
+        "-p",
+        "engine",
+        "--lib",
+        "side_effects::tests::proposal_078",
+        "--",
+        "--test-threads=1"
+      ],
+      "log": "engine-watchdog.log",
+      "passed": 10,
+      "command": "TMPDIR=/private/tmp CHAINWORKS_CARGO_SCCACHE=0 CHAINWORKS_SHARED_CARGO_TARGET_DIR='/Users/user/Library/Caches/Chainworks Forge/cargo-target' RUST_MIN_STACK=16777216 ../scripts/cargo-managed test -p engine --lib side_effects::tests::proposal_078 -- --test-threads=1"
+    },
+    {
+      "name": "engine-release",
+      "args": [
+        "test",
+        "-p",
+        "engine",
+        "--test",
+        "release",
+        "--",
+        "--test-threads=1"
+      ],
+      "log": "engine-release.log",
+      "passed": 13,
+      "command": "TMPDIR=/private/tmp CHAINWORKS_CARGO_SCCACHE=0 CHAINWORKS_SHARED_CARGO_TARGET_DIR='/Users/user/Library/Caches/Chainworks Forge/cargo-target' RUST_MIN_STACK=16777216 ../scripts/cargo-managed test -p engine --test release -- --test-threads=1"
+    }
+  ],
+  "passed": 58,
+  "baseline_defects": [
+    "red-unverified-receiver.log",
+    "red-fetch-versus-pushurl.log"
+  ],
+  "registry_diff_basis": "Whole dirty checkout versus HEAD, including pre-existing P117 work. The Git recovery fix adds no registry operation or capability.",
+  "logs_source": "Raw captured Cargo stdout/stderr, including the two standalone tests extracted from their command sessions.",
+  "log_bundle_sha256": "39b085789bd6a2ac1707ff5301f93e280aaf1d2c392f5876ec4e0bcbf523cc31",
+  "log_bundle_path": "/private/tmp/p117-git-checks-39b085789bd6a2ac",
+  "guardrails": {
+    "command": "./scripts/test-gate.sh guardrails",
+    "exit_code": 0,
+    "gate_reports": "/Users/user/Library/Application Support/Chainworks Forge/test-reports/gate-dp4gpqb5",
+    "checked_after_final_load": true
+  }
+}

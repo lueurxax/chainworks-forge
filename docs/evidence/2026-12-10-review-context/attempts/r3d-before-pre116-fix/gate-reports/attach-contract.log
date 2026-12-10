@@ -1,0 +1,10 @@
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.41s
+     Running tests/proposal_086_continuation_readback.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_086_continuation_readback-4eecc14d61d32a77)
+
+running 2 tests
+test p086_graphql_attach_receipt_requires_run_id_for_raw_readback_scope ... ok
+test p086_graphql_attach_receipt_wrong_run_rejects_non_operator_projections ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 1.88s
+

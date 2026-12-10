@@ -588,7 +588,10 @@ fn recovered_orphan_id(relative_path: &str, checksum: &str) -> String {
 /// `mkdir`. If any intermediate component is a symlink, the function returns an
 /// error immediately — no directory has been created at that point, so filesystem
 /// state outside `canonical_root` is never mutated (P075-SEC-H001).
-async fn create_spool_parent_safe(canonical_root: &Path, parent_path: &Path) -> Result<()> {
+pub(crate) async fn create_spool_parent_safe(
+    canonical_root: &Path,
+    parent_path: &Path,
+) -> Result<()> {
     use std::path::Component;
 
     let rel = parent_path.strip_prefix(canonical_root).with_context(|| {
@@ -685,7 +688,7 @@ async fn create_spool_parent_safe(canonical_root: &Path, parent_path: &Path) -> 
 /// `link()` is POSIX-atomic and fails with `AlreadyExists` when `final_path` already
 /// exists as any entry (file, symlink, or directory), preventing silent overwrite of
 /// concurrently committed evidence and symlink-swap attacks.
-async fn write_and_commit(
+pub(crate) async fn write_and_commit(
     content: &[u8],
     temp_path: &Path,
     final_path: &Path,

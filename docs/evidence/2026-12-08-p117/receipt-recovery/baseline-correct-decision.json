@@ -1,0 +1,105 @@
+{
+  "binary_sha256": "d7752e27b912f6927389b43116ba9f58a4acba5260e657c35472a7b1384f6be8",
+  "workflow_sha256": "6b864e8a382d405ad77b6cecd4f46f95494e76978ed630777c4e3a08585a1466",
+  "scenario_sha256": "7077b1b37c527b0ff3aa8090fef8c6d8605a2a17123269135ac0eb0412bea92c",
+  "started_at": "2026-12-08T18:52:25.525361+00:00",
+  "fixture_root": "/private/tmp/p117-db-mjfabcuy",
+  "run_id": "f67776fb-ba2b-4967-bb34-75bd794e82e0",
+  "started": "2026-12-08T18:52:27.446500+00:00",
+  "frozen_transport": "versioned_api",
+  "frozen_snapshot_sha256": "d6c198b3acacb9edcf0ff0453d0442d474e0ff07254bb6a7691414f17f1f5dd0",
+  "setup_approval": {
+    "request": {
+      "approval_id": "dcc83d14-4a54-41d0-b6ee-3622b1c0f594",
+      "resolution": "approve",
+      "caller_request_id": "718d8066-0a3b-478b-bbbb-b8ebd6b34c55"
+    },
+    "reply": {
+      "request_id": "718d8066-0a3b-478b-bbbb-b8ebd6b34c55",
+      "schema_version": "p083_lifecycle_response_v1",
+      "status": "accepted"
+    }
+  },
+  "base": "f3b0e67b500963c13cc6a743d3b2c9b1dafbfcfc",
+  "branch": "cw/controlled-release/f67776fb",
+  "worktree": "/private/tmp/p117-db-mjfabcuy/workspaces/controlled-release/.chainworks/worktrees/cw-controlled-release-f67776fb",
+  "approval": {
+    "at": "2026-12-08T18:52:42.137181+00:00",
+    "request": {
+      "approval_id": "39870713-f9e5-4475-8a20-47e10e118e7b",
+      "resolution": "approve",
+      "caller_request_id": "e9e684ea-0f3d-4d1b-b3a3-9c20a5ec9d89"
+    },
+    "reply": {
+      "request_id": "e9e684ea-0f3d-4d1b-b3a3-9c20a5ec9d89",
+      "schema_version": "p083_lifecycle_response_v1",
+      "status": "accepted"
+    }
+  },
+  "initial_effect": {
+    "id": "60f4a2b5-2aac-46f9-8043-110bf6e68c8e",
+    "stage_execution_id": "fdf4aff0-c06f-49b0-8c05-071aaa483920",
+    "agent_execution_id": "d49da372-1b7b-44cd-87cc-a8eee052cf01",
+    "status": "executing",
+    "lease_expires_at": "2026-12-08T18:53:17.195442+00:00",
+    "external_write_attempted": 1
+  },
+  "received_commit": "801d4ed4565b0fa7745c78f9f06e9f75b99b5b5c",
+  "ref": "refs/heads/cw/controlled-release/f67776fb",
+  "kill_after_receive": {
+    "pid": 12481,
+    "exit": -9,
+    "at": "2026-12-08T18:52:47.551317+00:00"
+  },
+  "restarted_pid": 14096,
+  "approval_replay": {
+    "request_id": "e9e684ea-0f3d-4d1b-b3a3-9c20a5ec9d89",
+    "schema_version": "p083_lifecycle_response_v1",
+    "status": "accepted"
+  },
+  "stage_retry": {
+    "error": "{'code': -32603, 'message': 'INTERNAL', 'data': {'code': 'INTERNAL', 'request_id': '84afbc59-8e8c-4781-83de-d6217cbe7e69'}}"
+  },
+  "readback_before_clear": {
+    "effect_id": "60f4a2b5-2aac-46f9-8043-110bf6e68c8e",
+    "effect_kind": "git_push",
+    "evidence_root": null,
+    "external_write_attempted": true,
+    "last_error": null,
+    "last_error_kind": null,
+    "observed_evidence_summary": null,
+    "readback_source": "side_effects_ledger",
+    "readback_unavailable": false,
+    "recommended_action": "Use effects.inspect for current state",
+    "reconciliation_report_path": null,
+    "report_details": {
+      "effect_kind": "git_push",
+      "last_error_kind": null,
+      "receipt": null,
+      "report_scope": "versioned_api",
+      "schema_version": "p078_reconciliation_report_v1"
+    },
+    "report_path": null,
+    "retry_forbidden": true,
+    "status": "executing",
+    "status_raw": "executing",
+    "target_key": "refs/heads/cw/controlled-release/f67776fb",
+    "updated_at": "2026-12-08T18:52:47.197449+00:00"
+  },
+  "clear_request": {
+    "effect_id": "60f4a2b5-2aac-46f9-8043-110bf6e68c8e",
+    "disposition_id": "efe6bb5e-bb84-4115-97b5-fbf41140a4d6",
+    "idempotency_key": "01a25700-c3bd-7153-9bf4-515129796268",
+    "decision_json": "{\"decision\": \"manual_verified\", \"effect_id\": \"60f4a2b5-2aac-46f9-8043-110bf6e68c8e\", \"operator_notes\": \"Verified exact ref and commit against the private Git receiver.\", \"schema_version\": \"side_effect_decision_v1\", \"verified_commit\": \"801d4ed4565b0fa7745c78f9f06e9f75b99b5b5c\", \"verified_ref\": \"refs/heads/cw/controlled-release/f67776fb\"}"
+  },
+  "original_clear": {
+    "error": "{'code': -32603, 'message': 'INTERNAL', 'data': {'code': 'INTERNAL', 'request_id': '8d5be81c-1691-4a8d-becc-0d9753507d2a'}}"
+  },
+  "publications": [],
+  "settlements": [],
+  "receiver_updates": [
+    "0000000000000000000000000000000000000000 801d4ed4565b0fa7745c78f9f06e9f75b99b5b5c refs/heads/cw/controlled-release/f67776fb"
+  ],
+  "error": "RuntimeError: The correct receiver-verified decision returned an error; no Git receipt or settlement exists",
+  "finished_at": "2026-12-08T18:53:17.677212+00:00"
+}

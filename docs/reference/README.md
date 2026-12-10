@@ -34,6 +34,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 ## Control Plane
 
+- [review-storage.md](review-storage.md) — Opt-in review-history placement, accepted publication, source-authorized search, verified logical recovery, protected native credentials, and pending PostgreSQL admission acceptance
 - [rust-control-plane.md](rust-control-plane.md) — Rust + SQLite local control-plane daemon: architecture, crate layout, workflow engine, ACP transport, persistence model, side-effect ledger, targeted retry authority and retry payload recovery, boundary shape, configuration, capacity-aware scheduling, DbWriter gateway, write serialization, evidence spooling, provider toolchain homes, **mediation settlement**, and generated-state housekeeping
 - [escalation-policies.md](escalation-policies.md) — Configurable agent escalation chains, policy definition, runtime behavior, and operational controls
 - [local-daemon-lifecycle-supervision-and-packaging.md](local-daemon-lifecycle-supervision-and-packaging.md) — Local daemon lifecycle, supervision, health/readiness, packaged-mode paths, SQLite startup safety, failed-serve behavior, diagnostics, and packaging proof lanes
@@ -90,3 +91,6 @@ If you need a current-head orientation first, start with [current-system-baselin
 ## Risk Analysis
 
 - [workspace-isolation-risk.md](workspace-isolation-risk.md) — Workspace-bound execution risk, failure modes, guardrails
+
+- [retained-proposal-drafts-and-repair.md](retained-proposal-drafts-and-repair.md) — Opt-in private refinement history, bounded amendments and atomic accepted bundle publication
+- [review-context.md](review-context.md) — Frozen review sources, criterion decisions and controlled admission

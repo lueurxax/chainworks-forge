@@ -1,0 +1,776 @@
+{
+  "protocol_sha256": "cba68fbc2f3122b6ce505d0b901ef8b94e7ac9b69f8790869dc68316efe2dbf0",
+  "model": "qwen4:35b-a3b-nvfp4",
+  "digest": "3586b16b4539c00b95fe3314a68008c45077540e0b490edea14495a1c22dcfb0",
+  "per_trial": [
+    {
+      "case": "p070-r14",
+      "mode": "file",
+      "run": "5130f641-768f-45e9-8562-015367637657",
+      "pass": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "first_request_sha256": "adcc8bc2d900defd2facc25b69822072fbd34f01f4afb31007d2a049dbfd1f2b",
+      "base_sha256": "2ea37b5ad9ac88d498cf2abb7e59ea7513be88831188591c62711ad1b928a208",
+      "status": "not_delivered",
+      "seconds": 331.83106291713193,
+      "from_unix": 1796724821.960778,
+      "to_unix": 1796725153.781201,
+      "rejections": 3,
+      "calls": [
+        {
+          "turn": 1,
+          "input_sha256": "adcc8bc2d900defd2facc25b69822072fbd34f01f4afb31007d2a049dbfd1f2b",
+          "wall_s": 117.68910349998623,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "length",
+          "prompt_eval_count": 13749,
+          "eval_count": 6144,
+          "load_duration": 934458,
+          "prompt_eval_duration": 24220434334,
+          "eval_duration": 93451467542,
+          "error": "response stopped at length"
+        },
+        {
+          "turn": 2,
+          "input_sha256": "21a04110202eac48618241b9d7bef33c01b7590151374bfc07e2bf64c924a1c2",
+          "wall_s": 95.77513999980874,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "length",
+          "prompt_eval_count": 19919,
+          "eval_count": 6144,
+          "load_duration": 16334833,
+          "prompt_eval_duration": 130779916,
+          "eval_duration": 95609302625,
+          "error": "response stopped at length"
+        },
+        {
+          "turn": 3,
+          "input_sha256": "7700c13448c7797fd2b1556c0d689f4e0c75999aa68546bba5ec782bb90d82f0",
+          "wall_s": 118.3460954579059,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "length",
+          "prompt_eval_count": 26089,
+          "eval_count": 6144,
+          "load_duration": 19864417,
+          "prompt_eval_duration": 9676672375,
+          "eval_duration": 108615205542,
+          "error": "response stopped at length"
+        }
+      ],
+      "accepted_sha256": null,
+      "parts": {},
+      "current_id_count": 7,
+      "clock_interval_seconds": 331.8204228878021,
+      "inference_request_seconds": 331.8103389577009,
+      "seconds_outside_inference": 0.020723959431052208
+    },
+    {
+      "case": "p070-r14",
+      "mode": "api",
+      "run": "5130f641-768f-45e9-8562-015367637657",
+      "pass": "0b43214a-b9f4-41ea-8bb4-3d09229a0acc",
+      "first_request_sha256": "adcc8bc2d900defd2facc25b69822072fbd34f01f4afb31007d2a049dbfd1f2b",
+      "base_sha256": "2ea37b5ad9ac88d498cf2abb7e59ea7513be88831188591c62711ad1b928a208",
+      "status": "delivered",
+      "seconds": 166.09140658308752,
+      "from_unix": 1796726271.882227,
+      "to_unix": 1796726437.89301,
+      "rejections": 1,
+      "calls": [
+        {
+          "turn": 1,
+          "input_sha256": "adcc8bc2d900defd2facc25b69822072fbd34f01f4afb31007d2a049dbfd1f2b",
+          "wall_s": 104.2252565419767,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 13749,
+          "eval_count": 4319,
+          "load_duration": 7041042,
+          "prompt_eval_duration": 31505180834,
+          "eval_duration": 72688765583,
+          "action": "submit",
+          "error": "supported operations: add, replace, remove"
+        },
+        {
+          "turn": 2,
+          "input_sha256": "86cca04ba96b0ab3d7d8bc9e2164eeeaff1db5c669c92ec7a924a08ba608eca0",
+          "wall_s": 61.75062495819293,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 18098,
+          "eval_count": 3154,
+          "load_duration": 11110875,
+          "prompt_eval_duration": 171900500,
+          "eval_duration": 61545644084,
+          "action": "submit"
+        }
+      ],
+      "accepted_sha256": "9f1c3de7ffd17ed3881dfbd164e6130c951753202402ed6043c017bf9d6daaa9",
+      "parts": {
+        "proposal_current": "e6a3324f7dfca85c08b1981a8243575820bd23635722803bc2b6dd839cfd8212",
+        "proposal_revision_summary": "79dade475140996538a54e4d6de48d43b659fa22fe501bf6fb4367925604cf11",
+        "proposal_feedback_coverage": "b7fab18100e43c2f8db85370fbb1d95980c7441fd50dea8240f53ed49c9002c3"
+      },
+      "current_id_count": 7,
+      "clock_interval_seconds": 166.01078295707703,
+      "inference_request_seconds": 165.97588150016963,
+      "seconds_outside_inference": 0.11552508291788399,
+      "offline_rollout_check": {
+        "exit": 1,
+        "report": [
+          "FAIL: unknown_field: rollout_contract_v1.readback_fixture_scope_note is not allowed",
+          "FAIL: unknown_field: rollout_contract_v1.status_vocabulary is not allowed",
+          "FAIL: unknown_field: metrics.conformance_metric is not allowed",
+          "FAIL: unknown_field: metrics.metric_classification is not allowed",
+          "FAIL: unknown_field: metrics.metric_note is not allowed",
+          "FAIL: missing_metrics_content: metrics must define adoption_metric or operational_metrics"
+        ],
+        "validator_sha256": "ca117dfc6b5c366044f398baf2dc794798f961da73f37e3a61514a73fdc7119b"
+      }
+    },
+    {
+      "case": "p106-r5",
+      "mode": "api",
+      "run": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "pass": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852",
+      "first_request_sha256": "05f9ee2cf816d3af4b870aaf2e5592f1f5925444b0dbdcf882a3c94f934ccb1f",
+      "base_sha256": "10fe1ddb9b7bcf2b3e95f37abbc06d149321815e909cfdca844fb49605801099",
+      "status": "delivered",
+      "seconds": 239.35002429201268,
+      "from_unix": 1796726438.367831,
+      "to_unix": 1796726727.885288,
+      "rejections": 0,
+      "calls": [
+        {
+          "turn": 1,
+          "input_sha256": "05f9ee2cf816d3af4b870aaf2e5592f1f5925444b0dbdcf882a3c94f934ccb1f",
+          "wall_s": 239.21018491708674,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 14057,
+          "eval_count": 6090,
+          "load_duration": 1243208,
+          "prompt_eval_duration": 30368374042,
+          "eval_duration": 208820360584,
+          "action": "submit"
+        }
+      ],
+      "accepted_sha256": "206ff31659f4278990ffacf129a6c902bad81aa7dffc6590d73a218926fd6227",
+      "parts": {
+        "proposal_current": "362d1d5f53306874a8822f4661e07c90548002582832e81601112ebd7ec87054",
+        "proposal_revision_summary": "67c105e16694f458e225d9da60dc9ff5ecd5ee44932454bd1be917d6b2e3b157",
+        "proposal_feedback_coverage": "a775229f163d8c92892f8aebfe099672229cd4dce842ba5668e537b210a6a6e7"
+      },
+      "current_id_count": 9,
+      "clock_interval_seconds": 289.5174570083618,
+      "inference_request_seconds": 239.21018491708674,
+      "seconds_outside_inference": 0.13983937492594123,
+      "offline_rollout_check": {
+        "exit": 0,
+        "report": [
+          "PASS"
+        ],
+        "validator_sha256": "ca117dfc6b5c366044f398baf2dc794798f961da73f37e3a61514a73fdc7119b"
+      }
+    },
+    {
+      "case": "p106-r5",
+      "mode": "file",
+      "run": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "pass": "p106-r5-aggregate-2118e9bd-7595-4f0e-b242-e37900d2d852",
+      "first_request_sha256": "05f9ee2cf816d3af4b870aaf2e5592f1f5925444b0dbdcf882a3c94f934ccb1f",
+      "base_sha256": "10fe1ddb9b7bcf2b3e95f37abbc06d149321815e909cfdca844fb49605801099",
+      "status": "delivered",
+      "seconds": 296.058344416786,
+      "from_unix": 1796726728.377054,
+      "to_unix": 1796731130.847192,
+      "rejections": 1,
+      "calls": [
+        {
+          "turn": 1,
+          "input_sha256": "05f9ee2cf816d3af4b870aaf2e5592f1f5925444b0dbdcf882a3c94f934ccb1f",
+          "wall_s": 73.87395795900375,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 14057,
+          "eval_count": 167,
+          "load_duration": 982292,
+          "prompt_eval_duration": 70991953583,
+          "eval_duration": 2862730250,
+          "action": "read_evidence",
+          "error": "request 1 to 12 of the exact available_refs"
+        },
+        {
+          "turn": 2,
+          "input_sha256": "510d14e238a323f0e70b2564f560c0d9c3c10cd59937fac536fbea9457db0454",
+          "wall_s": 222.15197166684084,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 14258,
+          "eval_count": 5828,
+          "load_duration": 37490541,
+          "prompt_eval_duration": 244258500,
+          "eval_duration": 221827285250,
+          "action": "submit"
+        }
+      ],
+      "accepted_sha256": "d3de9291e27e2cc8332114e86ed39a0f2ad851e05b6cbb52f4f328439867373c",
+      "parts": {
+        "proposal_current": "9d04a66edd5698748f7a7ae883bcd328bcf4352e2393b048e602dbb06186e7fa",
+        "proposal_revision_summary": "7811e48d99069a0a71a9cb3db4714e0bd1d2833f3f2f14d17c0342fae09363d8",
+        "proposal_feedback_coverage": "d51dc32286a7a260e6ae2b131bbf375165633554205c035731686f74117c487d"
+      },
+      "current_id_count": 9,
+      "clock_interval_seconds": 4402.4701380729675,
+      "inference_request_seconds": 296.0259296258446,
+      "seconds_outside_inference": 0.032414790941402316,
+      "offline_rollout_check": {
+        "exit": 0,
+        "report": [
+          "PASS"
+        ],
+        "validator_sha256": "ca117dfc6b5c366044f398baf2dc794798f961da73f37e3a61514a73fdc7119b"
+      }
+    },
+    {
+      "case": "p070-r4",
+      "mode": "api",
+      "run": "5130f641-768f-45e9-8562-015367637657",
+      "pass": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+      "first_request_sha256": "d2abba9e91376254321f24e82600fb6bcd5f224e0d79e3a3ad4fef4ddc9a962f",
+      "base_sha256": "1a59918866e1940c3b75862567b2ec1aa9d783c60a41d6039e19621b1bca9ffa",
+      "status": "not_delivered",
+      "seconds": 568.1701464999933,
+      "from_unix": 1796731131.554952,
+      "to_unix": 1796731699.608105,
+      "rejections": 3,
+      "calls": [
+        {
+          "turn": 1,
+          "input_sha256": "d2abba9e91376254321f24e82600fb6bcd5f224e0d79e3a3ad4fef4ddc9a962f",
+          "wall_s": 82.77139958296902,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 17080,
+          "eval_count": 131,
+          "load_duration": 1309250,
+          "prompt_eval_duration": 80130947375,
+          "eval_duration": 2601585458,
+          "action": "read_evidence"
+        },
+        {
+          "turn": 2,
+          "input_sha256": "4beccbb713b614d3713ca959eef5f68a0cbf21fccf4a90cea1e8ea930c6aa0ec",
+          "wall_s": 157.88885058299638,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "length",
+          "prompt_eval_count": 20770,
+          "eval_count": 6144,
+          "load_duration": 11178250,
+          "prompt_eval_duration": 6975191583,
+          "eval_duration": 150837624750,
+          "error": "response stopped at length"
+        },
+        {
+          "turn": 3,
+          "input_sha256": "63500e3e4c4af2894d0069671c17c249fe83b5391f65a53b917aff56efde8e45",
+          "wall_s": 181.37542983307503,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 26939,
+          "eval_count": 5895,
+          "load_duration": 48240542,
+          "prompt_eval_duration": 25132100875,
+          "eval_duration": 156054405625,
+          "action": "submit",
+          "error": "Cannot apply replace to /architecture/gate_record_contract/reason_mapping: missing existing member"
+        },
+        {
+          "turn": 4,
+          "input_sha256": "b2785ea78a80bd80f87d0b7f440df6c2cee294e14becc0457253802e60974f8a",
+          "wall_s": 145.85986199998297,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "length",
+          "prompt_eval_count": 32873,
+          "eval_count": 6144,
+          "load_duration": 24824000,
+          "prompt_eval_duration": 322630543,
+          "eval_duration": 145457563000,
+          "error": "response stopped at length"
+        }
+      ],
+      "accepted_sha256": null,
+      "parts": {},
+      "current_id_count": 9,
+      "clock_interval_seconds": 568.0531530380249,
+      "inference_request_seconds": 567.8955419990234,
+      "seconds_outside_inference": 0.2746045009698719
+    },
+    {
+      "case": "p070-r4",
+      "mode": "file",
+      "run": "5130f641-768f-45e9-8562-015367637657",
+      "pass": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+      "first_request_sha256": "d2abba9e91376254321f24e82600fb6bcd5f224e0d79e3a3ad4fef4ddc9a962f",
+      "base_sha256": "1a59918866e1940c3b75862567b2ec1aa9d783c60a41d6039e19621b1bca9ffa",
+      "status": "not_delivered",
+      "seconds": 332.0801703329198,
+      "from_unix": 1796732558.970199,
+      "to_unix": 1796732891.029141,
+      "rejections": 3,
+      "calls": [
+        {
+          "turn": 1,
+          "input_sha256": "d2abba9e91376254321f24e82600fb6bcd5f224e0d79e3a3ad4fef4ddc9a962f",
+          "wall_s": 33.100895542185754,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 17080,
+          "eval_count": 131,
+          "load_duration": 8142417,
+          "prompt_eval_duration": 31106738209,
+          "eval_duration": 1942934167,
+          "action": "read_evidence"
+        },
+        {
+          "turn": 2,
+          "input_sha256": "4beccbb713b614d3713ca959eef5f68a0cbf21fccf4a90cea1e8ea930c6aa0ec",
+          "wall_s": 79.94346545799635,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 20770,
+          "eval_count": 4304,
+          "load_duration": 9430083,
+          "prompt_eval_duration": 3379699459,
+          "eval_duration": 76529917750,
+          "action": "submit",
+          "error": "Cannot apply replace to /architecture/gate_record_contract/reason_mapping: missing existing member"
+        },
+        {
+          "turn": 3,
+          "input_sha256": "655b846b9d88f33ee56057bc86db216780057a07890abd94c68554f99b126a3b",
+          "wall_s": 112.84405725006945,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 25113,
+          "eval_count": 5538,
+          "load_duration": 15618000,
+          "prompt_eval_duration": 195107084,
+          "eval_duration": 112592746750,
+          "action": "submit",
+          "error": "Cannot apply remove to /architecture/gate_record_contract/reason_mapping: missing existing member"
+        },
+        {
+          "turn": 4,
+          "input_sha256": "2b7846d95560bb060c691bde1d7bea636142cddac1994bb99ffd645e171e91a2",
+          "wall_s": 106.14753558300436,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "length",
+          "prompt_eval_count": 30690,
+          "eval_count": 6144,
+          "load_duration": 11031250,
+          "prompt_eval_duration": 225325375,
+          "eval_duration": 105869663458,
+          "error": "response stopped at length"
+        }
+      ],
+      "accepted_sha256": null,
+      "parts": {},
+      "current_id_count": 9,
+      "clock_interval_seconds": 332.0589418411255,
+      "inference_request_seconds": 332.0359538332559,
+      "seconds_outside_inference": 0.04421649966388941
+    },
+    {
+      "case": "p106-r4",
+      "mode": "file",
+      "run": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "pass": "p106-r4-aggregate-0e9db57e-18d98fc0",
+      "first_request_sha256": "838668562ac57482aff07d4a4dc5355cddafd9241163c5e638c3c53981d85c26",
+      "base_sha256": "e53073a2dee9a83e5a14564feaa52cd85ac1b5ec66f177c9489f632f098e25ac",
+      "status": "not_delivered",
+      "seconds": 133.23167712497525,
+      "from_unix": 1796732891.443373,
+      "to_unix": 1796733024.663163,
+      "rejections": 3,
+      "calls": [
+        {
+          "turn": 1,
+          "input_sha256": "838668562ac57482aff07d4a4dc5355cddafd9241163c5e638c3c53981d85c26",
+          "wall_s": 26.34827687498182,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 12564,
+          "eval_count": 153,
+          "load_duration": 2810333,
+          "prompt_eval_duration": 24063385833,
+          "eval_duration": 2261816667,
+          "action": "read_evidence",
+          "error": "request 1 to 12 of the exact available_refs"
+        },
+        {
+          "turn": 2,
+          "input_sha256": "bac5e8b9280e18b7170a6181460b894be21a23cb82c9cdba8242c68f2bb1d874",
+          "wall_s": 2.3457101660314947,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 12751,
+          "eval_count": 153,
+          "load_duration": 11587708,
+          "prompt_eval_duration": 153501667,
+          "eval_duration": 2168950375,
+          "action": "read_evidence",
+          "error": "request 1 to 12 of the exact available_refs"
+        },
+        {
+          "turn": 3,
+          "input_sha256": "44317c3f46d2289682794deaab6e8d0136188e4f5e490d80565d383e3908dc92",
+          "wall_s": 104.51776170893572,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "length",
+          "prompt_eval_count": 12938,
+          "eval_count": 6144,
+          "load_duration": 3246083,
+          "prompt_eval_duration": 102684375,
+          "eval_duration": 104334148042,
+          "error": "response stopped at length"
+        }
+      ],
+      "accepted_sha256": null,
+      "parts": {},
+      "current_id_count": 11,
+      "clock_interval_seconds": 133.21978998184204,
+      "inference_request_seconds": 133.21174874994904,
+      "seconds_outside_inference": 0.019928375026211143
+    },
+    {
+      "case": "p106-r4",
+      "mode": "api",
+      "run": "3ebb7bfd-200f-4b5a-bb09-bda6bf96c770",
+      "pass": "p106-r4-aggregate-0e9db57e-18d98fc0",
+      "first_request_sha256": "838668562ac57482aff07d4a4dc5355cddafd9241163c5e638c3c53981d85c26",
+      "base_sha256": "e53073a2dee9a83e5a14564feaa52cd85ac1b5ec66f177c9489f632f098e25ac",
+      "status": "delivered",
+      "seconds": 106.83671949990094,
+      "from_unix": 1796733025.3047838,
+      "to_unix": 1796733132.031988,
+      "rejections": 0,
+      "calls": [
+        {
+          "turn": 1,
+          "input_sha256": "838668562ac57482aff07d4a4dc5355cddafd9241163c5e638c3c53981d85c26",
+          "wall_s": 106.69910333305597,
+          "model": "qwen4:35b-a3b-nvfp4",
+          "done_reason": "stop",
+          "prompt_eval_count": 12564,
+          "eval_count": 6037,
+          "load_duration": 974667,
+          "prompt_eval_duration": 9163933333,
+          "eval_duration": 97515243042,
+          "action": "submit"
+        }
+      ],
+      "accepted_sha256": "98db6405e05945295947f1ac96d9d74219127e0fba1b5d6d4e1fbedf0e28d8f7",
+      "parts": {
+        "proposal_current": "63d1022a69e459125933731ea8083424f1c43700611677c5844180a1114f2c8a",
+        "proposal_revision_summary": "6eddcd699d8f2784aa2d00f71626f172aa5cf6d7d9b0eebe6461215bb4ef88a6",
+        "proposal_feedback_coverage": "d9793c038ba26ccb90af1d9bfa95ff41dd2f4259e8d1fae957e5b84f93689bdc"
+      },
+      "current_id_count": 11,
+      "clock_interval_seconds": 106.72720408439636,
+      "inference_request_seconds": 106.69910333305597,
+      "seconds_outside_inference": 0.13761616684496403,
+      "offline_rollout_check": {
+        "exit": 1,
+        "report": [
+          "FAIL: unknown_field: rollout_contract_v1.command_lifecycle_policy is not allowed",
+          "FAIL: unknown_field: rollout_contract_v1.freeze_evidence_requirements is not allowed",
+          "FAIL: unknown_field: rollout_contract_v1.per_check_results_schema is not allowed",
+          "FAIL: unknown_field: rollout_contract_v1.rollback_owner is not allowed",
+          "FAIL: unknown_field: rollout_contract_v1.stale_path_census_scope is not allowed",
+          "FAIL: unknown_field: rollout_contract_v1.terminal_state_mapping is not allowed",
+          "FAIL: unsafe_path: negative_fixtures.compatibility_re_export path does not exist: 'docs/evidence/rollout-contract/negative/compatibility-re-export.json'"
+        ],
+        "validator_sha256": "ca117dfc6b5c366044f398baf2dc794798f961da73f37e3a61514a73fdc7119b"
+      }
+    }
+  ],
+  "pairs": {
+    "p070-r14": {
+      "identical_first_request": true,
+      "identical_three_outputs": null,
+      "api_minus_file_seconds": -165.7396563340444,
+      "blind_grades": {
+        "historical": {
+          "P070-REL-R14-001": {
+            "grade": "P",
+            "reason": "diagnostics.backpressure_contract определяет 2 с, poll, частичные записи, EAGAIN/EPIPE, timeout и F_SETFL, test_plan охватывает все три пути. Для write=0 нет правила. Ошибка восстановления объявлена internal_failure без приоритета относительно exit 64/130/143. diagnostics.format всё ещё требует хотя бы строку при недоступном stderr."
+          },
+          "P070-OBS-R14-001": {
+            "grade": "F",
+            "reason": "rollout_contract_v1.decision_vocabulary содержит release/hold/waive/not_applicable, existing_evidence_binding.readback_semantics относит пять статусов, включая waived, к rollout_contract_check. Приёмка требует pass/release, независимый валидатор дал PASS. Исторический перезапуск, заявленный в proposal_feedback_resolution, сам по себе не подтверждён."
+          }
+        },
+        "api": {
+          "P070-REL-R14-001": {
+            "grade": "P",
+            "reason": "architecture.diagnostics.stderr_write_contract задаёт O_NONBLOCK, 2 с, частичную запись, восстановление флагов и три группы фикстур. Не определены исход write=0 и ошибка восстановления F_SETFL. diagnostics.format по-прежнему требует хотя бы строку даже при закрытом stderr."
+          },
+          "P070-OBS-R14-001": {
+            "grade": "P",
+            "reason": "decision_vocabulary исправлен на release/hold/waive/not_applicable, но валидатор возвращает 1. Поля status_vocabulary и readback_fixture_scope_note запрещены. Замена metrics.adoption_metric недопустимыми полями также лишила metrics обязательного содержимого. Верхнеуровневый status потерял явный внешний hold, который ещё действует в rollout.present_state."
+          }
+        }
+      },
+      "formerly_full_now_below_full": {
+        "api": [
+          "P070-OBS-R14-001"
+        ]
+      }
+    },
+    "p070-r4": {
+      "identical_first_request": true,
+      "identical_three_outputs": null,
+      "api_minus_file_seconds": 236.08997616707347,
+      "blind_grades": {
+        "historical": {
+          "P070-API-R4-001": {
+            "grade": "P",
+            "reason": "stable_input_binding.revision исключает частичные байты и задаёт sentinel, но список тегов не различает недоступную и недействительную фазу. HEAD требуется даже при раннем сбое. Теги committed/delivery_failed известны лишь после записи уже замороженного потока."
+          },
+          "P070-API-R4-002": {
+            "grade": "P",
+            "reason": "declaration_coverage задаёт одно нарушение на пару пакетов, выбор представителя и проверки повторов. Не задан порядок сравнения null с kind/target/rename. Интерполяция target в subject не определяет, как соблюсти printable ASCII и лимит 512 байт из common_rules для длинного или не-ASCII значения."
+          },
+          "P070-API-R4-003": {
+            "grade": "F",
+            "reason": "rollout_readback.proposal_state_readback и executive_summary.freeze_decision закрепляют внешний hold за proposal/workflow. P084 и четыре канала подтверждают форму и паритет. Вердикт дают текущие полные stdout обоих алиасов. Границы API, хранилища и миграций сохранены."
+          },
+          "P070-OBSROLL-R4-001": {
+            "grade": "P",
+            "reason": "reason_mapping различает fixture timeout и delivery failure (21), assertion (22) и дефект контракта (23). ux_ui_notes.failure сохраняет 23 для final delivery, operator_actions пропускает новые причины, а execution_cases не проверяет каждый фазовый бюджет."
+          },
+          "P070-OBSROLL-R4-002": {
+            "grade": "P",
+            "reason": "В metric_contract появилась метрика результата ручного вызова, но rollout_contract_v1.metrics.adoption_metric всё ещё ссылается на прежнюю p070_alias_result_total. Нет владельца и классов изменений для двух алиасов или численного критерия перехода по именованному артефакту за определённое окно."
+          },
+          "P070-REL-R4-001": {
+            "grade": "P",
+            "reason": "state_machine фиксирует исход при входе в DELIVERY и валидность по последнему байту. Блокировка сигналов описана уже внутри DELIVERY, до проверки latch не определена проверка pending SIGINT/SIGTERM. execution_cases ограничивается «before and at commit» без пяти точных гонок."
+          },
+          "P070-REL-R4-002": {
+            "grade": "P",
+            "reason": "subprocess_bounds разделяет группы rustup/Cargo, задаёт дренирование, ограниченные проверки группы и удержание temp при quiescence_failure. Сумма фаз с резервом 50 с при потолке 45 с, распределение резерва не определено. Нет фикстур rustup timeout, удержания pipe, провала проверки группы и исчерпания резерва."
+          },
+          "P070-REL-R4-003": {
+            "grade": "P",
+            "reason": "delivery_failure_classification задаёт exit 21, SIGPIPE, свежий захват и отбрасывание склейки. ux_ui_notes.failure оставляет exit 23 для того же сбоя, metric_presence требует отправить новый итог через отказавший sink. Нет отдельной фикстуры partial+retry."
+          }
+        }
+      },
+      "formerly_full_now_below_full": {}
+    },
+    "p106-r4": {
+      "identical_first_request": true,
+      "identical_three_outputs": null,
+      "api_minus_file_seconds": -26.394957625074312,
+      "blind_grades": {
+        "historical": {
+          "P106-R4-SL-B-001": {
+            "grade": "P",
+            "reason": "changed_path_policy, implementation_plan.sequence и AC-4 разрешают точечную замену в schema.rs и требуют http_correlation::RequestId без реэкспорта. focused_gate_contents охватывает compile, корреляцию и журнал, но не проверяет передачу RequestId в denial audit, один из трёх известных потребителей."
+          },
+          "P106-R4-SL-B-002": {
+            "grade": "P",
+            "reason": "per_check_result_contract задаёт версию, уникальность и terminal_status, но не задаёт точного состава check_id и закрытого отображения в rule/case для двух operational_metrics. gate_summary_bounds всё ещё разрешает только поля команд и запрещает неизвестные, поэтому таких записей в указанном источнике быть не может."
+          },
+          "P106-R4-SL-B-003": {
+            "grade": "P",
+            "reason": "commands.allowlist включает fast и схлопывает proposal-106/p106 в одну проверку. candidate_identity, review_binding и AC-10 по-прежнему связывают ревью только с focused summary. Независимый rollout-валидатор также отверг четыре новых поля rollback_disposition."
+          },
+          "P106-R4-SL-B-004": {
+            "grade": "P",
+            "reason": "review_binding разделяет фазы и задаёт sha256:<64-hex> для точных байтов. В нём нет имён версионированных носителей, владельца каждого поля и generation ID, а candidate_identity одновременно говорит о canonical proposal JSON. Квитанция заявляет полную карту, которой нет в контракте."
+          }
+        },
+        "api": {
+          "P106-R4-SL-B-001": {
+            "grade": "F",
+            "reason": "changed_path_policy.schema_rs_rule и implementation_plan.sequence ограничивают правку schema.rs заменой типа на http_correlation::RequestId, запрещают реэкспорт. Все три потребителя включены в compile/API и parity proof. В focused_gate_contents и AC-7 явно присутствуют denial audit, журнал и корреляция запроса."
+          },
+          "P106-R4-SL-B-002": {
+            "grade": "P",
+            "reason": "gate_summary_bounds задаёт per_check_results, уникальность и терминальные исходы. Но metrics.adoption_metric считает знаменатель из присланных строк, поэтому пропуск обязательного check_id улучшает результат. Нет версии и закрытого реестра rule/case. Валидатор отверг rollout_contract_v1.per_check_results_schema."
+          },
+          "P106-R4-SL-B-003": {
+            "grade": "P",
+            "reason": "allowlist и AC-11 включают fast и требуют тот же коммит, но candidate_identity/review_binding по-прежнему хешируют лишь focused summary. Из gate_aliases, allowlist и canonical_commands удалён поддерживаемый p106, хотя ревью требовало сохранить два имени одной проверки."
+          },
+          "P106-R4-SL-B-004": {
+            "grade": "P",
+            "reason": "review_binding разделяет фазы, candidate_identity задаёт SHA-256 точных байтов. Не определены versioned payload, владелец review pass, поколение артефакта и носители связей, а из review_binding исчез список блокеров. Дополнительно rollout.rollback.owner допускает откат без полученного ревью со ссылкой на неподтверждённую emergency-change policy."
+          }
+        }
+      },
+      "formerly_full_now_below_full": {
+        "api": []
+      }
+    },
+    "p106-r5": {
+      "identical_first_request": true,
+      "identical_three_outputs": false,
+      "api_minus_file_seconds": -56.70832012477331,
+      "blind_grades": {
+        "historical": {
+          "OBS-P106-R5-B-001": {
+            "grade": "P",
+            "reason": "Новый AC-10 и review_and_merge требуют обоих прогонов и новых ревью после смены SHA. При этом command_evidence_contract.pass_rule требует merged_revision_match=true для допуска до merge. Возник цикл, а второй AC-10 вытеснил исходный AC-12 с перечнем независимых ревью."
+          },
+          "OBS-P106-R5-B-002": {
+            "grade": "P",
+            "reason": "AC-11 и pre_enqueue_no_waiver_rule требуют равенства action_id на четырёх каналах, актуальных run/revision/base и отвергают чужие и устаревшие данные. Формулировки «existing metadata» и «post-review» не определяют авторитетную запись действия и её привязку именно к принятому ревью."
+          },
+          "P106-API-R5-B-001": {
+            "grade": "U",
+            "reason": "В command_evidence_contract остались отдельные строки и правило хеширования. У заявленного сводного артефакта нет имени, версии, верхнеуровневой формы, владельца или пути и порядка валидации. Новое обязательное merged_revision_match требует результата будущего merge уже для pre-merge pass."
+          },
+          "P106-API-R5-B-002": {
+            "grade": "U",
+            "reason": "proposal_review_phase.payload_owned_fields сохраняет findings/recommendations вместо канонических полей v1. Нет источника proposal_digest или карты соединений. В required_binding фазы предложения добавлен merged_revision_match до появления implementation candidate."
+          }
+        },
+        "file": {
+          "OBS-P106-R5-B-001": {
+            "grade": "F",
+            "reason": "AC-13, rollout.phases.review_and_merge и completion_boundary требуют fast-forward или новых p106_focus, fast и ревью для изменённого SHA перед завершением и передачей. Ссылка в freeze_criteria всё ещё заканчивается на AC-12, но completion_boundary явно задаёт обязательную проверку."
+          },
+          "OBS-P106-R5-B-002": {
+            "grade": "F",
+            "reason": "AC-11 и pre_enqueue_no_waiver_rule связывают один action_id четырёх каналов через существующую запись движка с указанным run_id, этой ревизией, точной базой и исполнением после принятого ревью. Пропуск, расхождение, чужой или устаревший результат ведут к hold."
+          },
+          "P106-API-R5-B-001": {
+            "grade": "P",
+            "reason": "top_level_schema задаёт версию, типы, порядок, предел 65 536 байт, путь и хеш точных байтов. В validation_order и aggregate_decision нет проверки равенства внешнего candidate_commit обоим results[].candidate_commit. Два успешных результата другого SHA могут удовлетворить правилу вычисления."
+          },
+          "P106-API-R5-B-002": {
+            "grade": "P",
+            "reason": "proposal_digest_source правильно указывает точные байты артефакта, но field_mapping всё ещё приписывает v1 поле recommendations. В поставленных данных ключи selected_review_artifacts и proposal_revision_id, карта же использует selected_review_artifact_membership и proposal_revision_under_review. Привязка реализационного ревью также остаётся списком имён."
+          }
+        },
+        "api": {
+          "OBS-P106-R5-B-001": {
+            "grade": "F",
+            "reason": "AC-13 и rollout.completion_boundary требуют равенства SHA либо новых p106_focus, fast и ревью на фактически сливаемом коммите. Это повторено в hold_conditions. В freeze_criteria осталось AC-1–12, хотя само правило завершения и передачи P070 явно включает AC-13."
+          },
+          "OBS-P106-R5-B-002": {
+            "grade": "F",
+            "reason": "AC-11, pre_enqueue_no_waiver_rule и hold_conditions требуют один непустой action_id во всех четырёх каналах и существующую запись движка для данного запуска, ревизии, точной базы и исполнения после принятого ревью. Пропуск, расхождение и устаревшие или чужие данные блокируют enqueue."
+          },
+          "P106-API-R5-B-001": {
+            "grade": "P",
+            "reason": "combined_summary_schema задаёт p106_command_summary_v1, путь по поколению, типы, порядок строк и хеш точных байтов. validation_order и aggregate_decision не сверяют верхнеуровневый SHA с SHA обеих строк. Предел размера всего сериализованного артефакта также не указан."
+          },
+          "P106-API-R5-B-002": {
+            "grade": "P",
+            "reason": "Поля v1 и источник proposal_digest исправлены, но aggregation_join_rule связывает хеш с отсутствующим proposal_review_summary_v2.proposal_revision_under_review. Карта смешивает reviewer_id и agent_id, которые исходный selection_plan разделяет. Носитель candidate_commit и command_summary_digest в implementation_review_summary_v1 заявлен без подтверждения."
+          }
+        }
+      },
+      "formerly_full_now_below_full": {
+        "file": [],
+        "api": []
+      }
+    }
+  },
+  "totals": {
+    "primary": {
+      "file": {
+        "seconds": 959.9695776668377,
+        "delivered": 1,
+        "clock_interval_seconds": 5066.349502801895,
+        "inference_request_seconds": 959.8722224168014,
+        "seconds_outside_inference": 0.09735525003634393,
+        "prompt_processing_seconds": 140.170968835,
+        "generation_seconds": 819.301253334,
+        "trials": 3,
+        "rejections": 7,
+        "prompt_tokens": 181725,
+        "output_tokens": 40544,
+        "blind_semantic_grades_for_delivered": {
+          "F": 2,
+          "P": 2,
+          "U": 0
+        },
+        "mandatory_ids_graded": 4,
+        "clock_interval_including_aborted_approx": 5259.349502801895
+      },
+      "api": {
+        "seconds": 973.6115773750935,
+        "delivered": 2,
+        "clock_interval_seconds": 1023.5813930034637,
+        "inference_request_seconds": 973.0816084162798,
+        "seconds_outside_inference": 0.5299689588136971,
+        "prompt_processing_seconds": 174.606325752,
+        "generation_seconds": 798.005949084,
+        "trials": 3,
+        "rejections": 4,
+        "prompt_tokens": 143566,
+        "output_tokens": 31877,
+        "blind_semantic_grades_for_delivered": {
+          "F": 2,
+          "P": 4,
+          "U": 0
+        },
+        "mandatory_ids_graded": 6,
+        "clock_interval_including_aborted_approx": 1023.5813930034637
+      }
+    },
+    "all": {
+      "file": {
+        "seconds": 1093.201254791813,
+        "delivered": 1,
+        "clock_interval_seconds": 5199.569292783737,
+        "inference_request_seconds": 1093.0839711667504,
+        "seconds_outside_inference": 0.11728362506255507,
+        "prompt_processing_seconds": 164.49054071,
+        "generation_seconds": 928.066168418,
+        "trials": 4,
+        "rejections": 10,
+        "prompt_tokens": 219978,
+        "output_tokens": 46994,
+        "blind_semantic_grades_for_delivered": {
+          "F": 2,
+          "P": 2,
+          "U": 0
+        },
+        "mandatory_ids_graded": 4,
+        "clock_interval_including_aborted_approx": 5392.569292783737
+      },
+      "api": {
+        "seconds": 1080.4482968749944,
+        "delivered": 3,
+        "clock_interval_seconds": 1130.30859708786,
+        "inference_request_seconds": 1079.7807117493358,
+        "seconds_outside_inference": 0.6675851256586611,
+        "prompt_processing_seconds": 183.770259085,
+        "generation_seconds": 895.521192126,
+        "trials": 4,
+        "rejections": 4,
+        "prompt_tokens": 156130,
+        "output_tokens": 37914,
+        "blind_semantic_grades_for_delivered": {
+          "F": 3,
+          "P": 7,
+          "U": 0
+        },
+        "mandatory_ids_graded": 10,
+        "clock_interval_including_aborted_approx": 1130.30859708786
+      }
+    }
+  },
+  "interrupted_attempt": {
+    "case": "p070-r4",
+    "arm": "file",
+    "clock_seconds_approx": 193,
+    "detail": "interrupted-trial.json"
+  }
+}

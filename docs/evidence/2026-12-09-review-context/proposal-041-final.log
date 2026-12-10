@@ -1,0 +1,34 @@
+    Blocking waiting for file lock on package cache
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 31.37s
+     Running tests/proposal_041_parity.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_041_parity-e310ff6b1a7545f5)
+
+running 22 tests
+test proposal_041_alive_but_stalled_owner_escalates_to_manual_recovery ... ok
+test proposal_041_reclaim_matrix_case_a_live_owner_blocks_reclaim ... ok
+test proposal_041_descendant_not_quiescent_blocks_ready_publication ... ok
+test proposal_041_cli_prefix_projection_matches_section_5_table ... ok
+test proposal_041_dirty_tree_proof_blocks_ready_publication ... ok
+test proposal_041_reclaim_matrix_case_b_parks_on_missing_pgid_metadata ... ok
+test proposal_041_reclaim_matrix_case_c_parks_on_observable_descendants ... ok
+test proposal_041_reclaim_matrix_case_d_proven_absent_allows_reclaim ... ok
+test proposal_041_p031_manifest_marks_parity_evidence_ready ... ok
+test proposal_041_stubborn_descendant_timeout_blocks_ready_publication ... ok
+test proposal_041_gate_script_implements_reclaim_matrix_cases ... ok
+test proposal_041_redacts_every_non_workspace_absolute_artifact_path ... ok
+test proposal_041_abandoned_sqlite_triple_removal ... ok
+test proposal_041_gate_script_enforces_process_group_deadline_and_boundary_contract ... ok
+test proposal_041_fixture_inventory_and_schema_contract ... ok
+test proposal_041_pre_cleanup_publication_revokes_stale_ready_evidence ... ok
+test proposal_041_runtime_publication_contract_is_valid ... ok
+test proposal_041_parity_control_directory_and_atomic_write_contract ... ok
+test proposal_041_explicit_empty_task_records_discovery_but_missing_output_still_fails ... ok
+test proposal_041_handoff_artifact_contract_is_ready has been running for over 60 seconds
+test proposal_041_offline_replay_emits_behavioral_diff_reports has been running for over 60 seconds
+test proposal_041_shadow_side_effect_policy_is_fail_closed has been running for over 60 seconds
+test proposal_041_shadow_side_effect_policy_is_fail_closed ... ok
+test proposal_041_handoff_artifact_contract_is_ready ... ok
+test proposal_041_offline_replay_emits_behavioral_diff_reports ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 119.38s
+
