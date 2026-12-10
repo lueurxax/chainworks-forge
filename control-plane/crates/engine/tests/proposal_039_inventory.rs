@@ -1,100 +1,70 @@
+#[path = "p039_fixture/repository.rs"]
+#[allow(dead_code)]
+mod repository;
+use engine::run_carry_forward::preview as preview_types;
+
 use engine::run_carry_forward::{InventoryLimits, PreviewOptions, WorkspacePlanner};
+use repository::{commit_fixture_base, git_output as git};
 use std::{
     fs,
     os::unix::fs::{symlink, PermissionsExt},
-    path::{Path, PathBuf},
-    process::Command,
+    path::PathBuf,
 };
-
-fn git(root: &Path, args: &[&str]) -> Vec<u8> {
-    let output = Command::new("git")
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{:?}: {}",
-        args,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
 
 fn fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    git(dir.path(), &["init", "-b", "main"]);
-    git(dir.path(), &["config", "user.name", "P039 Test"]);
-    git(
-        dir.path(),
-        &["config", "user.email", "p039@example.invalid"],
-    );
     fs::write(dir.path().join("code.txt"), b"committed\n").unwrap();
     fs::write(dir.path().join("deleted.txt"), b"old\n").unwrap();
-    git(dir.path(), &["add", "."]);
-    git(dir.path(), &["commit", "-m", "fixture"]);
+    commit_fixture_base(dir.path(), "fixture");
     dir
 }
 
 #[tokio::test]
 async fn preview_preserves_source_and_binds_staged_unstaged_untracked_modes_and_deletions() {
     let repo = fixture();
-    fs::write(repo.path().join("code.txt"), b"staged\n").unwrap();
-    git(repo.path(), &["add", "code.txt"]);
-    fs::write(repo.path().join("code.txt"), b"final\0binary\n").unwrap();
-    fs::set_permissions(
-        repo.path().join("code.txt"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    fs::remove_file(repo.path().join("deleted.txt")).unwrap();
-    fs::write(repo.path().join("untracked.txt"), b"untracked\n").unwrap();
-    let index = fs::read(repo.path().join(".git/index")).unwrap();
-    let status = git(repo.path(), &["status", "--porcelain=v1", "-z"]);
-    let first = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
+    let p = repo.path();
+    fs::write(p.join("code.txt"), b"staged\n").unwrap();
+    git(p, &["add", "code.txt"]);
+    fs::write(p.join("code.txt"), b"final\0binary\n").unwrap();
+    fs::set_permissions(p.join("code.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(p.join("deleted.txt")).unwrap();
+    fs::write(p.join("untracked.txt"), b"untracked\n").unwrap();
+    let index = fs::read(p.join(".git/index")).unwrap();
+    let status = git(p, &["status", "--porcelain=v1", "-z"]);
+    let first = WorkspacePlanner::preview(p, PreviewOptions::default())
         .await
         .unwrap();
-    let second = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
+    let second = WorkspacePlanner::preview(p, PreviewOptions::default())
         .await
         .unwrap();
     assert_eq!(first.digest(), second.digest());
-    assert_eq!(fs::read(repo.path().join(".git/index")).unwrap(), index);
-    assert_eq!(
-        git(repo.path(), &["status", "--porcelain=v1", "-z"]),
-        status
-    );
-    assert_eq!(
-        fs::read(repo.path().join("code.txt")).unwrap(),
-        b"final\0binary\n"
-    );
+    assert_eq!(fs::read(p.join(".git/index")).unwrap(), index);
+    assert_eq!(git(p, &["status", "--porcelain=v1", "-z"]), status);
+    assert_eq!(fs::read(p.join("code.txt")).unwrap(), b"final\0binary\n");
     assert_eq!(first.entry("code.txt").unwrap().mode, 0o755);
     assert!(first.entry("deleted.txt").unwrap().deleted);
     assert!(first.entry("untracked.txt").is_some());
-    assert!(!repo.path().join(".chainworks").exists());
-    assert!(!repo.path().join(".git/index.lock").exists());
-    fs::write(repo.path().join("code.txt"), b"another edit\n").unwrap();
-    let changed = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
-        .await
-        .unwrap();
-    assert_ne!(first.digest(), changed.digest());
+    assert!(!p.join(".chainworks").exists() && !p.join(".git/index.lock").exists());
+    fs::write(p.join("code.txt"), b"another edit\n").unwrap();
+    assert_ne!(
+        first.digest(),
+        WorkspacePlanner::preview(p, PreviewOptions::default())
+            .await
+            .unwrap()
+            .digest()
+    );
 }
 
 #[tokio::test]
 async fn index_only_change_invalidates_witness_even_when_working_bytes_are_identical() {
     let repo = fixture();
-    fs::write(repo.path().join("code.txt"), b"changed\n").unwrap();
-    let before = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
+    let p = repo.path();
+    fs::write(p.join("code.txt"), b"changed\n").unwrap();
+    let before = WorkspacePlanner::preview(p, PreviewOptions::default())
         .await
         .unwrap();
-    git(repo.path(), &["add", "code.txt"]);
-    let after = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
+    git(p, &["add", "code.txt"]);
+    let after = WorkspacePlanner::preview(p, PreviewOptions::default())
         .await
         .unwrap();
     assert_ne!(before.digest(), after.digest());
@@ -130,8 +100,7 @@ async fn external_symlink_is_rejected_without_reading_target_and_explicit_machin
         .await
         .unwrap();
     let excluded = preview.entry(".antigravitycli/config").unwrap();
-    assert!(excluded.excluded);
-    assert!(excluded.sha256.is_none());
+    assert!(excluded.excluded && excluded.sha256.is_none());
     assert_eq!(
         excluded.link_target,
         Some(outside.path().join("secret").to_string_lossy().into())
@@ -225,10 +194,10 @@ async fn symlink_targets_cannot_traverse_another_symlink() {
     fs::write(repo.path().join("nested/code.txt"), b"nested").unwrap();
     symlink("nested", repo.path().join("directory-link")).unwrap();
     symlink("directory-link/code.txt", repo.path().join("chained-link")).unwrap();
-    let error = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
+    let err = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("unsafe_path: chained link"));
+    assert!(err.to_string().contains("unsafe_path: chained link"));
 }
 
 #[tokio::test]
@@ -238,10 +207,10 @@ async fn sparse_and_assume_unchanged_entries_are_held_instead_of_treated_as_dele
         git(repo.path(), &["update-index", flag, "code.txt"]);
         fs::remove_file(repo.path().join("code.txt")).unwrap();
         let index = fs::read(repo.path().join(".git/index")).unwrap();
-        let error = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
+        let err = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
             .await
             .unwrap_err();
-        assert!(error
+        assert!(err
             .to_string()
             .contains("unsupported_frontier: sparse or hidden index"));
         assert_eq!(fs::read(repo.path().join(".git/index")).unwrap(), index);
@@ -256,10 +225,10 @@ async fn partial_clone_is_rejected_without_object_hydration() {
         repo.path(),
         &["config", "remote.origin.partialclonefilter", "blob:none"],
     );
-    let error = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
+    let err = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
         .await
         .unwrap_err();
-    assert!(error
+    assert!(err
         .to_string()
         .contains("unsupported_frontier: partial clone"));
 }
@@ -269,10 +238,10 @@ async fn split_index_is_rejected_instead_of_archiving_an_incomplete_index() {
     let repo = fixture();
     git(repo.path(), &["update-index", "--split-index"]);
     assert!(!git(repo.path(), &["rev-parse", "--shared-index-path"]).is_empty());
-    let error = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
+    let err = WorkspacePlanner::preview(repo.path(), PreviewOptions::default())
         .await
         .unwrap_err();
-    assert!(error
+    assert!(err
         .to_string()
         .contains("unsupported_frontier: split index"));
 }
@@ -289,11 +258,11 @@ async fn aggregate_budget_is_checked_before_hashing_the_next_file() {
         },
         ..Default::default()
     };
-    let error = WorkspacePlanner::preview(repo.path(), options)
+    let err = WorkspacePlanner::preview(repo.path(), options)
         .await
         .unwrap_err();
     assert_eq!(
-        error.to_string(),
+        err.to_string(),
         "continuation_budget_exceeded: preservation"
     );
 }

@@ -1,5 +1,5 @@
 use db::repos::run_continuations::{self as continuations, Continuation, Reservation};
-use domain::{ids::RunId, run::DeliveryConfiguration, run_carry_forward::ContentDigest};
+use domain::{ids::RunId, run_carry_forward::ContentDigest};
 use engine::run_carry_forward::{
     preview::{
         self as preview_types, preview, InputReference, PreparedPlan, PreviewInput, PreviewOutcome,
@@ -12,13 +12,12 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::Arc,
 };
 use uuid::Uuid;
 
 mod repository;
-pub(crate) use repository::git;
+pub(crate) use repository::{git, git_commit};
 
 pub(crate) struct Fixture {
     pub(crate) _temp: tempfile::TempDir,
@@ -82,18 +81,7 @@ impl Fixture {
             fs::copy(repository.join(path), target).unwrap();
         }
         git(&self.root, &["add", "docs"]);
-        git(
-            &self.root,
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "commit",
-                "-qm",
-                "canonical rollout evidence",
-            ],
-        );
+        git_commit(&self.root, "canonical rollout evidence");
         self.seed = serde_json::to_vec(&json!({"title":"Continue bounded implementation work", "rollout_contract_v1":contract})).unwrap();
         fs::write(
             self.metadata.join("proposals/current/proposal.md"),
@@ -234,65 +222,26 @@ impl Fixture {
         if let Some(destination) = source_rename {
             fs::rename(root.join("product.txt"), root.join(destination)).unwrap();
         }
-        let pool = if let Some((pool, _)) = storage {
-            pool
-        } else {
-            let pool = db::pool::create_pool(&format!(
-                "sqlite://{}?mode=rwc",
-                base.join("fixture.db").display()
-            ))
-            .await
-            .unwrap();
-            db::writer::register_shared_writer(
-                &pool,
-                Arc::new(db::writer::DbWriter::new(pool.clone())),
-            )
-            .await
-            .unwrap();
-            pool
+        let pool = match storage {
+            Some((pool, _)) => pool,
+            None => repository::open_pool(&base.join("fixture.db")).await.0,
         };
-        let idea = Uuid::new_v4().to_string();
-        let run = RunId::new();
+        let (idea, run) = (Uuid::new_v4().to_string(), RunId::new());
         let meta = format!(".chainworks/runs/{run}");
         let metadata = root.join(&meta);
         fs::create_dir_all(metadata.join("proposals/current")).unwrap();
         let seed = vec![b'x'; 2 * 1024 * 1024 + 17];
         fs::write(metadata.join("proposals/current/proposal.md"), &seed).unwrap();
-        let delivery = DeliveryConfiguration {
-            repo_identifier: "fixture-repository".into(),
-            repo_root: root.to_str().unwrap().into(),
-            base_branch: "HEAD".into(),
-            worktree_base_path: owned.to_str().unwrap().into(),
-            target_branch: "fixture-delivery".into(),
-            release_target_id: Some("fixture".into()),
-            release_mode: Some("sandbox".into()),
-        };
-        sqlx::query("INSERT INTO ideas(id,title,body,workspace_root_path,created_at) VALUES (?,'Source','Body',?,'2026-09-20T00:00:00Z')")
-            .bind(&idea).bind(root.to_str().unwrap()).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,worktree_root,chainworks_meta_root,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash,delivery_configuration_json,agent_catalog_yaml_path) VALUES (?,?,'blocked','proposal_to_release','Workflow',?,?,'2026-09-20T00:00:00Z','state_7_implementation_started',?,?,?,?,?,?,?,?)")
-            .bind(run.to_string()).bind(&idea).bind(root.to_str().unwrap()).bind(metadata.to_str().unwrap())
-            .bind(root.to_str().unwrap()).bind(&meta).bind(old.workflow_snapshot_json).bind(old.catalog_snapshot_json)
-            .bind(old.workflow_snapshot_hash).bind(old.catalog_snapshot_hash).bind(serde_json::to_string(&delivery).unwrap()).bind(catalog.to_str().unwrap())
-            .execute(&pool).await.unwrap();
-        let head = Command::new("/usr/bin/git")
-            .current_dir(&root)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .unwrap();
-        sqlx::query("UPDATE runs SET base_branch='HEAD',base_revision=? WHERE id=?")
-            .bind(String::from_utf8(head.stdout).unwrap().trim())
-            .bind(run.to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,'state_7_implementation_started','Implementation','blocked',0,1,'2026-09-20T00:00:00Z')")
-            .bind(Uuid::new_v4().to_string()).bind(run.to_string()).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_6_implementation_approval','granted','2026-09-19T00:00:00Z','2026-09-19T01:00:00Z')")
-            .bind(Uuid::new_v4().to_string()).bind(run.to_string()).execute(&pool).await.unwrap();
+        let deliv = repository::delivery_json("fixture-repository", &root, &owned);
+        let head = repository::git_head(&root);
+        repository::seed_blocked_run(
+            &pool, &idea, run, &root, &root, &metadata, &meta, &old, &catalog, &deliv, &head,
+        )
+        .await;
         let seed_id = Uuid::new_v4();
         let input = repository::preview_input(
             run,
-            serde_json::to_string(&delivery).unwrap(),
+            deliv,
             InputReference::Artifact { id: seed_id },
             Some(2),
         );
@@ -339,9 +288,34 @@ impl Fixture {
         path: &str,
         bytes: &[u8],
     ) {
-        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES (?,?,'historical','fixture',?,?,'markdown',?,?,?,'fixture','2026-09-20T00:00:00Z')")
-            .bind(id.to_string()).bind(self.input.source_run_id.to_string()).bind(name).bind(contract).bind(self.metadata.join(path).to_str().unwrap())
-            .bind(hex(&ContentDigest::of(bytes))).bind(bytes.len() as i64).execute(&self.pool).await.unwrap();
+        repository::insert_artifact(
+            &self.pool,
+            id,
+            self.input.source_run_id,
+            "historical",
+            "fixture",
+            name,
+            contract,
+            &self.metadata.join(path),
+            bytes,
+        )
+        .await;
+    }
+
+    pub(crate) async fn activate(
+        &self,
+        svc: &CarryForwardService,
+        p: &auth::Principal,
+        op: &Continuation,
+    ) -> Value {
+        let sha = ContentDigest::from_sha256_hex(op.manifest_sha256.as_deref().unwrap()).unwrap();
+        svc.call(
+            "runs.continuation_activate",
+            p,
+            json!({"operation_id": op.operation_id, "expected_version": op.version, "expected_manifest_sha256": sha, "caller_request_id": Uuid::new_v4()}),
+        )
+        .await
+        .unwrap()
     }
 
     pub(crate) async fn operation(&self, id: &str) -> Continuation {

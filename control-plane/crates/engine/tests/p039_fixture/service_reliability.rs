@@ -339,8 +339,7 @@ async fn service_reconcile_keeps_settled_unknown_abort_effects_fenced() {
             &f.pool,
             "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=? AND status='unknown'",
             &op.operation_id,
-        )
-            > 0
+        ) > 0
     );
     let root = f.owned.join(&op.operation_id);
     let files = fixture::private_file_digests(&root);

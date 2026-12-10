@@ -4,11 +4,14 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 use super::preview_types::{InputReference, PreviewInput, PreviewSelection, PreviewTarget};
-use domain::ids::RunId;
+use domain::{ids::RunId, run::DeliveryConfiguration, run_carry_forward::ContentDigest};
 use serde_json::{json, Value};
+use sqlx::SqlitePool;
+use uuid::Uuid;
 
 pub(crate) fn git_output(root: &Path, args: &[&str]) -> Vec<u8> {
     let out = Command::new("/usr/bin/git")
@@ -36,6 +39,33 @@ pub(crate) fn git(root: &Path, args: &[&str]) {
     git_output(root, args);
 }
 
+pub(crate) fn git_commit(root: &Path, msg: &str) {
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            msg,
+        ],
+    );
+}
+
+pub(crate) fn git_head(root: &Path) -> String {
+    String::from_utf8(git_output(root, &["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+pub(crate) fn write_mk(path: &Path, bytes: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
 pub(crate) fn copy_tree(source: &Path, target: &Path) {
     fs::create_dir_all(target).unwrap();
     for item in fs::read_dir(source).unwrap() {
@@ -51,18 +81,84 @@ pub(crate) fn copy_tree(source: &Path, target: &Path) {
 pub(crate) fn commit_fixture_base(root: &Path, message: &str) {
     git(root, &["init", "-q"]);
     git(root, &["add", "."]);
-    git(
-        root,
-        &[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "commit",
-            "-qm",
-            message,
-        ],
+    git_commit(root, message);
+}
+
+pub(crate) async fn open_pool(path: &Path) -> (SqlitePool, Arc<db::writer::DbWriter>) {
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let pool = db::pool::create_pool(&url).await.unwrap();
+    let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer.clone())
+        .await
+        .unwrap();
+    (pool, writer)
+}
+
+pub(crate) fn delivery_json(repo_id: &str, repo_root: &Path, wt_base: &Path) -> String {
+    serde_json::to_string(&DeliveryConfiguration {
+        repo_identifier: repo_id.into(),
+        repo_root: repo_root.to_str().unwrap().into(),
+        base_branch: "HEAD".into(),
+        worktree_base_path: wt_base.to_str().unwrap().into(),
+        target_branch: "fixture-delivery".into(),
+        release_target_id: Some("fixture".into()),
+        release_mode: Some("sandbox".into()),
+    })
+    .unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn seed_blocked_run(
+    pool: &SqlitePool,
+    idea: &str,
+    run: RunId,
+    ws_root: &Path,
+    wt_root: &Path,
+    meta_dir: &Path,
+    meta_val: &str,
+    plan: &workflow::plan::RunPlan,
+    catalog: &Path,
+    delivery: &str,
+    head: &str,
+) {
+    let (ws, wt, md, cat) = (
+        ws_root.to_str().unwrap(),
+        wt_root.to_str().unwrap(),
+        meta_dir.to_str().unwrap(),
+        catalog.to_str().unwrap(),
     );
+    let rid = run.to_string();
+    sqlx::query("INSERT INTO ideas(id,title,body,workspace_root_path,created_at) VALUES (?,'Source','Body',?,'2026-09-20T00:00:00Z')")
+        .bind(idea).bind(ws).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,worktree_root,chainworks_meta_root,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash,delivery_configuration_json,agent_catalog_yaml_path,base_branch,base_revision) VALUES (?,?,'blocked','proposal_to_release','Workflow',?,?,'2026-09-20T00:00:00Z','state_7_implementation_started',?,?,?,?,?,?,?,?,'HEAD',?)")
+        .bind(&rid).bind(idea).bind(ws).bind(md).bind(wt).bind(meta_val)
+        .bind(&plan.workflow_snapshot_json).bind(&plan.catalog_snapshot_json)
+        .bind(&plan.workflow_snapshot_hash).bind(&plan.catalog_snapshot_hash)
+        .bind(delivery).bind(cat).bind(head).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,'state_7_implementation_started','Implementation','blocked',0,1,'2026-09-20T00:00:00Z')")
+        .bind(Uuid::new_v4().to_string()).bind(&rid).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_6_implementation_approval','granted','2026-09-19T00:00:00Z','2026-09-19T01:00:00Z')")
+        .bind(Uuid::new_v4().to_string()).bind(&rid).execute(pool).await.unwrap();
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_artifact(
+    pool: &SqlitePool,
+    id: Uuid,
+    run: RunId,
+    stage: &str,
+    agent: &str,
+    name: &str,
+    contract: &str,
+    path: &Path,
+    bytes: &[u8],
+) {
+    let sha = ContentDigest::of(bytes);
+    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES (?,?,?,?,?,?,'markdown',?,?,?,'fixture','2026-09-20T00:00:00Z')")
+        .bind(id.to_string()).bind(run.to_string()).bind(stage).bind(agent)
+        .bind(name).bind(contract).bind(path.to_str().unwrap())
+        .bind(sha.as_str().strip_prefix("sha256:").unwrap()).bind(bytes.len() as i64)
+        .execute(pool).await.unwrap();
 }
 
 // Freeze the historical plan before adding the continuation profile to the live workflow.

@@ -1,5 +1,11 @@
 use db::repos::run_continuations::Continuation;
-use domain::run_carry_forward_api::{ContinuationNextAction, ProjectionFreshness};
+use domain::run_carry_forward_api::{
+    ContinuationNextAction, LinksSchema, ProjectionFreshness, RunCarryForwardLinksV1,
+    RunContinuationCompactReadbackV1,
+};
+use engine::run_carry_forward::readback::{
+    authorized_links, compact, compact_with_config, public_fields, report_fields, ReadbackConfig,
+};
 
 fn operation() -> Continuation {
     Continuation {
@@ -31,34 +37,36 @@ fn operation() -> Continuation {
 
 #[test]
 fn compact_readback_retains_holds_without_private_paths_or_principals() {
-    let value = engine::run_carry_forward::readback::compact(&operation(), false).unwrap();
+    let value = compact(&operation(), false).unwrap();
     let json = serde_json::to_string(&value).unwrap();
     assert!(!json.contains("/private") && !json.contains("private principal"));
-    assert!(json.contains("effect_outcome_unknown"));
-    assert!(!value.admission.enabled);
-    assert!(value.admission.fences_enforced);
+    assert!(
+        json.contains("effect_outcome_unknown")
+            && !value.admission.enabled
+            && value.admission.fences_enforced
+    );
     assert_eq!(value.projection_freshness, ProjectionFreshness::Fresh);
     assert!(value
         .next_actions
         .as_slice()
         .contains(&ContinuationNextAction::ExplicitReconcile));
-    let decoded: domain::run_carry_forward_api::RunContinuationCompactReadbackV1 =
-        serde_json::from_str(&json).unwrap();
-    assert_eq!(value, decoded);
+    assert_eq!(
+        value,
+        serde_json::from_str::<RunContinuationCompactReadbackV1>(&json).unwrap()
+    );
 }
 
 #[test]
 fn unknown_phase_is_readable_but_never_actionable() {
     let mut op = operation();
     op.phase = "future_hold".into();
-    let value = engine::run_carry_forward::readback::compact(&op, false).unwrap();
+    let value = compact(&op, false).unwrap();
     assert_eq!(value.phase.as_str(), "future_hold");
     assert!(value.actionable_next_actions().is_empty());
 }
 
 #[test]
 fn p039_readback_configuration_distinguishes_rollout_from_service_attachment() {
-    use engine::run_carry_forward::readback::{compact_with_config, ReadbackConfig};
     let attached = compact_with_config(
         &operation(),
         ReadbackConfig {
@@ -67,16 +75,17 @@ fn p039_readback_configuration_distinguishes_rollout_from_service_attachment() {
         },
     )
     .unwrap();
-    assert!(!attached.admission.enabled);
-    assert!(attached.admission.reconcile_available);
-    let detached = compact_with_config(&operation(), ReadbackConfig::default()).unwrap();
-    assert!(!detached.admission.reconcile_available);
+    assert!(!attached.admission.enabled && attached.admission.reconcile_available);
+    assert!(
+        !compact_with_config(&operation(), ReadbackConfig::default())
+            .unwrap()
+            .admission
+            .reconcile_available
+    );
 }
 
 #[test]
 fn p039_public_links_keep_both_directions_and_only_activated_ids() {
-    use domain::run_carry_forward_api::{LinksSchema, RunCarryForwardLinksV1};
-    use engine::run_carry_forward::readback::{compact, public_fields};
     let mut incoming = operation();
     incoming.phase = "activated".into();
     incoming.successor_run_id = Some(incoming.reserved_successor_run_id.clone());
@@ -123,18 +132,24 @@ fn p039_public_links_keep_both_directions_and_only_activated_ids() {
 #[tokio::test]
 async fn p039_receipt_retains_canonical_links_but_requires_actual_release_result() {
     use engine::release::{coordinator::ReleaseResult, receipt::DeliveryReceiptBuilder};
-    use engine::run_carry_forward::readback::{report_fields, ReadbackConfig};
     let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    let successor = uuid::Uuid::new_v4().to_string();
-    let op = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'P039','Body','2026-09-20T00:00:00Z')").bind(&id).execute(&pool).await.unwrap();
+    let (id, successor, op) = (
+        uuid::Uuid::new_v4().to_string(),
+        uuid::Uuid::new_v4().to_string(),
+        uuid::Uuid::new_v4().to_string(),
+    );
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'P039','Body','2026-09-20T00:00:00Z')")
+        .bind(&id).execute(&pool).await.unwrap();
     for run in [&id, &successor] {
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,worktree_root,started_at) VALUES (?,?,'completed','wf','Workflow','/private/ws','/private/meta','/private/tree','2026-09-20T00:00:00Z')").bind(run).bind(&id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,worktree_root,started_at) VALUES (?,?,'completed','wf','Workflow','/private/ws','/private/meta','/private/tree','2026-09-20T00:00:00Z')")
+            .bind(run).bind(&id).execute(&pool).await.unwrap();
     }
-    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2026-09-20T00:00:00Z')").bind(&op).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2026-09-20T00:00:00Z')")
+        .bind(&op).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,?,'private caller',?,?,'implementation_restart_v1','activated','/private/plan',?,'/private/target',?,'/private/missing-manifest',?,?,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
-        .bind(&op).bind(&id).bind(&id).bind(&successor).bind(&successor).bind(&op).bind("a".repeat(64)).bind("b".repeat(64)).bind("c".repeat(64)).bind("d".repeat(64)).bind(&op).execute(&pool).await.unwrap();
+        .bind(&op).bind(&id).bind(&id).bind(&successor).bind(&successor).bind(&op)
+        .bind("a".repeat(64)).bind("b".repeat(64)).bind("c".repeat(64)).bind("d".repeat(64)).bind(&op)
+        .execute(&pool).await.unwrap();
     let run = db::repos::runs::find_by_id(&pool, successor.parse().unwrap())
         .await
         .unwrap()
@@ -169,7 +184,6 @@ async fn p039_receipt_retains_canonical_links_but_requires_actual_release_result
         fields.clone()
     )
     .is_none());
-    // A failed result is still a real outcome, never represented as success.
     let failed = ReleaseResult {
         git_manifest: None,
         git_receipt: None,
@@ -209,7 +223,6 @@ async fn p039_receipt_retains_canonical_links_but_requires_actual_release_result
 
 #[tokio::test]
 async fn p039_compact_scope_check_precedes_lookup_for_every_scoped_class() {
-    use engine::run_carry_forward::readback::{authorized_links, ReadbackConfig};
     let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
     pool.close().await;
     for class in [
@@ -220,7 +233,7 @@ async fn p039_compact_scope_check_precedes_lookup_for_every_scoped_class() {
     ] {
         let mut principal = auth::Principal::new("scoped", class);
         principal.run_scope = Some(Vec::new());
-        let error = authorized_links(
+        let err = authorized_links(
             &pool,
             domain::ids::RunId::new(),
             &principal,
@@ -228,6 +241,6 @@ async fn p039_compact_scope_check_precedes_lookup_for_every_scoped_class() {
         )
         .await
         .unwrap_err();
-        assert_eq!(error.to_string(), "continuation access denied");
+        assert_eq!(err.to_string(), "continuation access denied");
     }
 }

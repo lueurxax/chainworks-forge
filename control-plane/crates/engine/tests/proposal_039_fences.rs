@@ -16,9 +16,9 @@ async fn source() -> (SqlitePool, RunId) {
     )
     .await
     .unwrap();
-    let idea = uuid::Uuid::new_v4().to_string();
-    let run = RunId::new();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Source','Body','2026-09-20T00:00:00Z')").bind(&idea).execute(&pool).await.unwrap();
+    let (idea, run) = (uuid::Uuid::new_v4().to_string(), RunId::new());
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Source','Body','2026-09-20T00:00:00Z')")
+        .bind(&idea).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow','/unused-p039-fixture','/unused-p039-fixture/meta','2026-09-20T00:00:00Z')")
         .bind(run.to_string()).bind(idea).execute(&pool).await.unwrap();
     reserve(
@@ -58,17 +58,15 @@ async fn source_commands_stop_before_journal_or_retry_idempotency_writes() {
             request_id: uuid::Uuid::new_v4().to_string(),
         }),
     ] {
-        let result = handler
+        let err = handler
             .handle(
                 command,
                 CallerContext::mcp("operator", &domain::PrincipalClass::Operator, "runs.cancel"),
             )
-            .await;
-        assert!(result
+            .await
             .err()
-            .expect("source mutation must be denied")
-            .to_string()
-            .contains("continuation_in_progress"));
+            .expect("source mutation must be denied");
+        assert!(err.to_string().contains("continuation_in_progress"));
         assert_eq!(
             sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
             1
@@ -157,15 +155,15 @@ async fn every_run_scoped_recovery_command_stops_before_business_admission() {
         ),
     ] {
         fields["run_id"] = json!(run);
-        let command: Command = serde_json::from_value(json!({name:fields})).unwrap();
-        let error = handler
+        let command: Command = serde_json::from_value(json!({ name: fields })).unwrap();
+        let err = handler
             .handle(command, CallerContext::test_fixture())
             .await
             .err()
             .expect("reserved source command must fail");
         assert!(
-            error.to_string().contains("continuation_in_progress"),
-            "{name}: {error}"
+            err.to_string().contains("continuation_in_progress"),
+            "{name}: {err}"
         );
     }
     assert_eq!(
@@ -203,14 +201,14 @@ async fn start_run_cannot_probe_files_or_create_a_sibling_for_a_reserved_idea() 
         rollout_contract_preflight_policy_json: None,
         closeout_readiness_mode: None,
     });
-    let error = handler
+    let err = handler
         .handle(command, CallerContext::test_fixture())
         .await
         .err()
         .expect("reserved idea must fail");
     assert!(
-        error.to_string().contains("continuation_in_progress"),
-        "{error}"
+        err.to_string().contains("continuation_in_progress"),
+        "{err}"
     );
     assert_eq!(
         sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
@@ -242,9 +240,14 @@ async fn actual_startup_recovery_keeps_reserved_source_historical_and_never_requ
         event_bus::new_bus(16),
     );
     let summary = service.run_startup_repair().await.unwrap();
-    assert_eq!(summary.runs_inspected, 0);
-    assert_eq!(summary.runs_repaired, 0);
-    assert_eq!(summary.work_items_requeued, 0);
+    assert_eq!(
+        (
+            summary.runs_inspected,
+            summary.runs_repaired,
+            summary.work_items_requeued
+        ),
+        (0, 0, 0)
+    );
     assert_eq!(
         service
             .run_p092_retry_payload_recovery_for_active_runs()

@@ -12,21 +12,18 @@ use std::fs;
 use uuid::Uuid;
 
 async fn request(f: &Fixture, run: &Run) -> ExecutionRequest {
-    let stage = Uuid::new_v4().to_string();
-    let execution = Uuid::new_v4().to_string();
+    let (stage, execution) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,iteration,attempt_number,status,started_at) VALUES (?,?,'review','Review',0,1,'running','2026-09-20T00:00:00Z')")
         .bind(&stage).bind(run.id.to_string()).execute(&f.pool).await.unwrap();
     sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,owner_kind,owner_id) VALUES (?,?,'reviewer','fixture','running','2026-09-20T00:00:00Z','stage_execution',?)")
         .bind(&execution).bind(&stage).bind(&stage).execute(&f.pool).await.unwrap();
     serde_json::from_value(json!({
-        "run_id":run.id, "agent_execution_id":execution,
-        "stage_execution_id":stage, "stage_id":"review",
+        "run_id":run.id, "agent_execution_id":execution, "stage_execution_id":stage, "stage_id":"review",
         "agent_id":"reviewer", "provider":"fixture", "prompt":"fixture",
         "workspace_root":run.workspace_root, "worktree_root":run.worktree_root,
-        "worktree_strategy":"shared_implementation_worktree",
-        "worktree_write_enabled":false, "chainworks_meta_root":run.chainworks_meta_root
-    }))
-    .unwrap()
+        "worktree_strategy":"shared_implementation_worktree", "worktree_write_enabled":false,
+        "chainworks_meta_root":run.chainworks_meta_root
+    })).unwrap()
 }
 
 #[tokio::test]
@@ -41,14 +38,11 @@ async fn p039_metadata_authority_requires_activated_manifest_and_owned_execution
     let (service, principal, _, _, prepared) = f.service_prepare().await;
     let manifest = read_manifest(&prepared).await.unwrap();
     let mut pending: ExecutionRequest = serde_json::from_value(json!({
-        "run_id":prepared.reserved_successor_run_id,
-        "agent_execution_id":Uuid::new_v4(), "stage_id":"review",
+        "run_id":prepared.reserved_successor_run_id, "agent_execution_id":Uuid::new_v4(), "stage_id":"review",
         "agent_id":"reviewer", "provider":"fixture", "prompt":"fixture",
-        "workspace_root":manifest.successor.workspace_root,
-        "worktree_root":manifest.workspace.checkout_root,
+        "workspace_root":manifest.successor.workspace_root, "worktree_root":manifest.workspace.checkout_root,
         "chainworks_meta_root":manifest.workspace.metadata_root
-    }))
-    .unwrap();
+    })).unwrap();
     approve_metadata_root(&f.pool, &mut pending).await.unwrap();
     assert!(
         pending.approved_metadata_root.is_none(),
