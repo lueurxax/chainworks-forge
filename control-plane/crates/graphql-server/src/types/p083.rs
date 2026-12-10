@@ -219,27 +219,12 @@ pub fn validate_rollback_disposition_v1(
 /// The canonical schema_version is always set by this function and is never
 /// overridden by an inline field.
 pub fn wrap_rollback_disposition_for_readback(inline: &serde_json::Value) -> serde_json::Value {
-    let mut out = serde_json::json!({
-        "schema_version": "rollback_disposition_v1"
-    });
+    let mut out = serde_json::json!({ "schema_version": "rollback_disposition_v1" });
     if let Some(obj) = inline.as_object() {
-        // Strict whitelist: only mode, data_loss_risk, steps pass through.
-        // camelCase variants (from prior graphql lane round-trips) are normalized to snake_case.
         for (k, v) in obj {
             match k.as_str() {
-                "schema_version" => {
-                    // Already set above; never let inline override canonical value.
-                }
-                "mode" => {
-                    out["mode"] = v.clone();
-                }
-                "data_loss_risk" | "dataLossRisk" => {
-                    out["data_loss_risk"] = v.clone();
-                }
-                "steps" => {
-                    out["steps"] = v.clone();
-                }
-                // All other keys are rejected — additionalProperties=false per rollback_disposition_v1.
+                "mode" | "steps" => out[k] = v.clone(),
+                "data_loss_risk" | "dataLossRisk" => out["data_loss_risk"] = v.clone(),
                 _ => {}
             }
         }
@@ -401,39 +386,21 @@ impl GqlP083RolloutContractReadback {
         readback: &serde_json::Value,
         queue_rank: Option<i64>,
     ) -> anyhow::Result<Self> {
-        let str_field = |camel: &str| -> Option<String> {
+        let str_field = |k: &str| readback.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let str_or = |k: &str, default: &str| str_field(k).unwrap_or_else(|| default.to_string());
+        let str_arr = |k: &str| -> Vec<String> {
             readback
-                .get(camel)
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-        };
-        let str_arr = |camel: &str| -> Vec<String> {
-            readback
-                .get(camel)
+                .get(k)
                 .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str())
-                        .map(|s| s.to_string())
-                        .collect()
-                })
+                .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
                 .unwrap_or_default()
         };
 
-        // Build and validate rollback_disposition.
-        // The graphql lane camelCases rollback_disposition → rollbackDisposition.
-        //
-        // Per rollback_disposition_json_v1.output_validation_rule: invalid outputs must be
-        // REJECTED before GraphQL serialization — return Err, never fall back to a default.
-        let raw_disposition = readback
+        let validated_disposition = match readback
             .get("rollbackDisposition")
-            .or_else(|| readback.get("rollback_disposition"));
-        let validated_disposition = match raw_disposition {
-            None => {
-                // No disposition in readback — use the not_applicable default only when
-                // the readback row genuinely has no rollback_disposition field.
-                default_rollback_disposition()
-            }
+            .or_else(|| readback.get("rollback_disposition"))
+        {
+            None => default_rollback_disposition(),
             Some(inline) => {
                 let wrapped = wrap_rollback_disposition_for_readback(inline);
                 RollbackDispositionJSON::validated(wrapped).map_err(|e| {
@@ -449,58 +416,63 @@ impl GqlP083RolloutContractReadback {
             }
         };
 
-        // The graphql lane camelCases most keys, but the p083_* and
-        // rollout_contract_*_config_state keys were not in the mapping and stay snake_case.
-        let shutdown_deadline_config = str_field("rollout_contract_shutdown_deadline_config_state");
-        let command_lease_ttl_config = str_field("rollout_contract_command_lease_ttl_config_state");
+        let hold_conditions = str_arr("holdConditions");
+        let enforcement_mode = str_field("enforcementMode");
+        let contract_decision = str_field("backendDecision");
+        let projection_integrity = str_field("projectionIntegrity");
 
         Ok(GqlP083RolloutContractReadback {
             schema_version: Self::SCHEMA_VERSION.to_string(),
-            // rollout_readback_api_parity_v1 fields — non-null String! fields use fallback defaults
-            rollout_contract_status: str_field("status")
-                .unwrap_or_else(|| "not_applicable".to_string()),
-            rollout_contract_decision: str_field("backendDecision")
+            rollout_contract_status: str_or("status", "not_applicable"),
+            rollout_contract_decision: contract_decision
+                .clone()
                 .unwrap_or_else(|| "not_applicable".to_string()),
             rollout_contract_failure_reasons: str_arr("failureReasons"),
-            rollout_contract_waiver_state: str_field("waiverState")
-                .unwrap_or_else(|| "none".to_string()),
+            rollout_contract_waiver_state: str_or("waiverState", "none"),
             rollout_contract_waiver_expires_at: str_field("waiverExpiresAt"),
-            rollout_contract_enforcement_mode: str_field("enforcementMode")
+            rollout_contract_enforcement_mode: enforcement_mode
+                .clone()
                 .unwrap_or_else(|| "disabled".to_string()),
-            rollout_contract_enforcement_mode_reason: str_field("enforcementModeReason")
-                .unwrap_or_else(|| "not_applicable".to_string()),
-            rollout_contract_hold_conditions: str_arr("holdConditions"),
+            rollout_contract_enforcement_mode_reason: str_or(
+                "enforcementModeReason",
+                "not_applicable",
+            ),
+            rollout_contract_hold_conditions: hold_conditions.clone(),
             rollout_contract_rollback_disposition: validated_disposition.clone(),
-            rollout_contract_source_lane: str_field("sourceLane")
-                .unwrap_or_else(|| "not_applicable".to_string()),
-            rollout_contract_enabled_state: str_field("enabledState")
-                .unwrap_or_else(|| "disabled".to_string()),
+            rollout_contract_source_lane: str_or("sourceLane", "not_applicable"),
+            rollout_contract_enabled_state: str_or("enabledState", "disabled"),
             rollout_contract_disabled_reason_code: str_field("disabledReasonCode"),
             rollout_contract_action_id: str_field("actionId"),
-            rollout_contract_operator_message: str_field("operatorMessage")
+            rollout_contract_operator_message: str_or("operatorMessage", "not_applicable"),
+            rollout_contract_projection_integrity: projection_integrity
+                .clone()
                 .unwrap_or_else(|| "not_applicable".to_string()),
-            rollout_contract_projection_integrity: str_field("projectionIntegrity")
-                .unwrap_or_else(|| "not_applicable".to_string()),
-            rollout_contract_cutover_policy_revision: str_field("cutoverPolicyRevision")
-                .unwrap_or_else(|| "not_applicable".to_string()),
-            rollout_contract_diagnostic_redaction: str_field("diagnosticRedaction")
-                .unwrap_or_else(|| "not_applicable".to_string()),
+            rollout_contract_cutover_policy_revision: str_or(
+                "cutoverPolicyRevision",
+                "not_applicable",
+            ),
+            rollout_contract_diagnostic_redaction: str_or(
+                "diagnosticRedaction",
+                "not_applicable",
+            ),
             rollout_contract_next_steps: str_arr("nextSteps"),
-            rollout_contract_shutdown_deadline_config_state: shutdown_deadline_config
-                .unwrap_or_else(|| "not_configured".to_string()),
-            rollout_contract_command_lease_ttl_config_state: command_lease_ttl_config
-                .unwrap_or_else(|| "not_configured".to_string()),
+            rollout_contract_shutdown_deadline_config_state: str_or(
+                "rollout_contract_shutdown_deadline_config_state",
+                "not_configured",
+            ),
+            rollout_contract_command_lease_ttl_config_state: str_or(
+                "rollout_contract_command_lease_ttl_config_state",
+                "not_configured",
+            ),
             p083_rollback_ttl_expires_at: str_field("p083_rollback_ttl_expires_at"),
             p083_last_preflight_hash: str_field("p083_last_preflight_hash"),
             p083_shutdown_queue_rank: queue_rank,
-            // applied_migrations: populated by the async resolver in schema.rs after DB query.
             applied_migrations: None,
-            // Legacy alias fields (same values, preserved for existing callers).
             rollback_disposition: Some(validated_disposition),
-            enforcement_mode: str_field("enforcementMode"),
-            contract_decision: str_field("backendDecision"),
-            hold_conditions: str_arr("holdConditions"),
-            projection_integrity: str_field("projectionIntegrity"),
+            enforcement_mode,
+            contract_decision,
+            hold_conditions,
+            projection_integrity,
         })
     }
 }
@@ -508,258 +480,131 @@ impl GqlP083RolloutContractReadback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use RollbackDispositionValidationError as ErrKind;
+
+    fn disp(mode: serde_json::Value, risk: serde_json::Value, steps: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "schema_version": "rollback_disposition_v1",
+            "mode": mode,
+            "data_loss_risk": risk,
+            "steps": steps,
+        })
+    }
 
     #[test]
     fn valid_rollback_disposition_passes() {
-        let v = serde_json::json!({
-            "schema_version": "rollback_disposition_v1",
-            "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-            "data_loss_risk": "none",
-            "steps": ["Move enforcement mode through an audited mutation."]
-        });
+        let v = disp(
+            serde_json::json!("feature_flag_disable_or_enforcement_mode_permissive"),
+            serde_json::json!("none"),
+            serde_json::json!(["Move enforcement mode through an audited mutation."]),
+        );
         assert!(validate_rollback_disposition_v1(&v).is_ok());
     }
 
     #[test]
     fn missing_schema_version_rejected() {
-        let v = serde_json::json!({
-            "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-            "data_loss_risk": "none",
-            "steps": []
-        });
-        let err = validate_rollback_disposition_v1(&v).unwrap_err();
-        assert!(matches!(
-            err,
-            RollbackDispositionValidationError::MissingField("schema_version")
-        ));
+        let v = serde_json::json!({ "mode": "feature_flag_disable_or_enforcement_mode_permissive", "data_loss_risk": "none", "steps": [] });
+        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::MissingField("schema_version"))));
     }
 
     #[test]
     fn wrong_schema_version_rejected() {
-        let v = serde_json::json!({
-            "schema_version": "rollback_disposition_v2",
-            "mode": "test",
-            "data_loss_risk": "none",
-            "steps": []
-        });
-        let err = validate_rollback_disposition_v1(&v).unwrap_err();
-        assert!(matches!(
-            err,
-            RollbackDispositionValidationError::InvalidSchemaVersion
-        ));
+        let v = serde_json::json!({ "schema_version": "rollback_disposition_v2", "mode": "test", "data_loss_risk": "none", "steps": [] });
+        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidSchemaVersion)));
     }
 
     #[test]
     fn non_string_mode_rejected() {
-        let v = serde_json::json!({
-            "schema_version": "rollback_disposition_v1",
-            "mode": 42,
-            "data_loss_risk": "none",
-            "steps": []
-        });
-        let err = validate_rollback_disposition_v1(&v).unwrap_err();
-        assert!(matches!(
-            err,
-            RollbackDispositionValidationError::InvalidModeType
-        ));
+        let v = disp(serde_json::json!(42), serde_json::json!("none"), serde_json::json!([]));
+        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidModeType)));
     }
 
     #[test]
     fn non_array_steps_rejected() {
-        let v = serde_json::json!({
-            "schema_version": "rollback_disposition_v1",
-            "mode": "test",
-            "data_loss_risk": "none",
-            "steps": "not_an_array"
-        });
-        let err = validate_rollback_disposition_v1(&v).unwrap_err();
-        assert!(matches!(
-            err,
-            RollbackDispositionValidationError::InvalidStepsType
-        ));
+        let v = disp(serde_json::json!("test"), serde_json::json!("none"), serde_json::json!("not_an_array"));
+        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidStepsType)));
     }
 
     #[test]
     fn missing_steps_rejected() {
-        let v = serde_json::json!({
-            "schema_version": "rollback_disposition_v1",
-            "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-            "data_loss_risk": "none"
-        });
-        let err = validate_rollback_disposition_v1(&v).unwrap_err();
-        assert!(matches!(
-            err,
-            RollbackDispositionValidationError::MissingField("steps")
-        ));
+        let v = serde_json::json!({ "schema_version": "rollback_disposition_v1", "mode": "feature_flag_disable_or_enforcement_mode_permissive", "data_loss_risk": "none" });
+        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::MissingField("steps"))));
     }
 
     #[test]
     fn invalid_data_loss_risk_rejected() {
-        let v = serde_json::json!({
-            "schema_version": "rollback_disposition_v1",
-            "mode": "test",
-            "data_loss_risk": "extreme",
-            "steps": []
-        });
-        let err = validate_rollback_disposition_v1(&v).unwrap_err();
-        assert!(matches!(
-            err,
-            RollbackDispositionValidationError::InvalidDataLossRisk(_)
-        ));
+        let v = disp(serde_json::json!("test"), serde_json::json!("extreme"), serde_json::json!([]));
+        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidDataLossRisk(_))));
     }
 
     #[test]
     fn numeric_data_loss_risk_rejected() {
-        let v = serde_json::json!({
-            "schema_version": "rollback_disposition_v1",
-            "mode": "test",
-            "data_loss_risk": 0,
-            "steps": []
-        });
-        let err = validate_rollback_disposition_v1(&v).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                RollbackDispositionValidationError::InvalidDataLossRiskType
-            ),
-            "numeric data_loss_risk must return InvalidDataLossRiskType, got: {err:?}"
-        );
+        let v = disp(serde_json::json!("test"), serde_json::json!(0), serde_json::json!([]));
+        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidDataLossRiskType)));
     }
 
     #[test]
     fn null_data_loss_risk_rejected() {
-        let v = serde_json::json!({
-            "schema_version": "rollback_disposition_v1",
-            "mode": "test",
-            "data_loss_risk": null,
-            "steps": []
-        });
-        let err = validate_rollback_disposition_v1(&v).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                RollbackDispositionValidationError::InvalidDataLossRiskType
-            ),
-            "null data_loss_risk must return InvalidDataLossRiskType, got: {err:?}"
-        );
+        let v = disp(serde_json::json!("test"), serde_json::Value::Null, serde_json::json!([]));
+        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidDataLossRiskType)));
     }
 
     #[test]
     fn object_data_loss_risk_rejected() {
-        let v = serde_json::json!({
-            "schema_version": "rollback_disposition_v1",
-            "mode": "test",
-            "data_loss_risk": {"level": "none"},
-            "steps": []
-        });
-        let err = validate_rollback_disposition_v1(&v).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                RollbackDispositionValidationError::InvalidDataLossRiskType
-            ),
-            "object data_loss_risk must return InvalidDataLossRiskType, got: {err:?}"
-        );
+        let v = disp(serde_json::json!("test"), serde_json::json!({"level": "none"}), serde_json::json!([]));
+        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidDataLossRiskType)));
     }
 
     #[test]
     fn wrap_adds_schema_version_does_not_inject_steps() {
-        let inline = serde_json::json!({
+        let wrapped = wrap_rollback_disposition_for_readback(&serde_json::json!({
             "mode": "feature_flag_disable_or_enforcement_mode_permissive",
             "data_loss_risk": "none"
-        });
-        let wrapped = wrap_rollback_disposition_for_readback(&inline);
-        assert_eq!(
-            wrapped.get("schema_version").and_then(|v| v.as_str()),
-            Some("rollback_disposition_v1")
-        );
-        // steps must NOT be injected — caller validates and treats failure as None.
+        }));
+        assert_eq!(wrapped["schema_version"], "rollback_disposition_v1");
         assert!(wrapped.get("steps").is_none());
         assert!(validate_rollback_disposition_v1(&wrapped).is_err());
     }
 
     #[test]
     fn wrap_does_not_allow_inline_to_override_schema_version() {
-        let inline = serde_json::json!({
-            "schema_version": "malicious_v99",
-            "mode": "test",
-            "data_loss_risk": "none",
-            "steps": []
-        });
-        let wrapped = wrap_rollback_disposition_for_readback(&inline);
-        assert_eq!(
-            wrapped.get("schema_version").and_then(|v| v.as_str()),
-            Some("rollback_disposition_v1"),
-            "inline schema_version must not override canonical value"
-        );
+        let wrapped = wrap_rollback_disposition_for_readback(&serde_json::json!({
+            "schema_version": "malicious_v99", "mode": "test", "data_loss_risk": "none", "steps": []
+        }));
+        assert_eq!(wrapped["schema_version"], "rollback_disposition_v1");
     }
 
     #[test]
     fn wrap_preserves_existing_steps() {
-        let inline = serde_json::json!({
+        let wrapped = wrap_rollback_disposition_for_readback(&serde_json::json!({
             "mode": "p083.rollback_execution_to_permissive_or_disabled",
             "data_loss_risk": "none",
             "steps": ["Call p083.rollback_execution with operator principal."]
-        });
-        let wrapped = wrap_rollback_disposition_for_readback(&inline);
-        let steps = wrapped.get("steps").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(steps.len(), 1);
+        }));
+        assert_eq!(wrapped["steps"].as_array().unwrap().len(), 1);
         assert!(validate_rollback_disposition_v1(&wrapped).is_ok());
     }
 
     #[test]
     fn rollback_disposition_json_validated_rejects_missing_field() {
-        let v = serde_json::json!({
-            "schema_version": "rollback_disposition_v1",
-            "data_loss_risk": "none",
-            "steps": []
-        });
+        let v = serde_json::json!({ "schema_version": "rollback_disposition_v1", "data_loss_risk": "none", "steps": [] });
         assert!(RollbackDispositionJSON::validated(v).is_err());
     }
 
     #[test]
     fn from_readback_json_rejects_invalid_disposition_not_fallback() {
-        // Per rollback_disposition_json_v1.output_validation_rule: from_readback_json
-        // must return Err for a readback that contains an invalid rollback_disposition,
-        // not silently substitute a default value.
         let readback = serde_json::json!({
-            "rollbackDisposition": {
-                "mode": "some_mode",
-                "data_loss_risk": "none"
-                // missing steps — invalid
-            },
-            "status": "pass",
-            "backendDecision": "release"
+            "rollbackDisposition": { "mode": "some_mode", "data_loss_risk": "none" },
+            "status": "pass", "backendDecision": "release"
         });
-        let result = GqlP083RolloutContractReadback::from_readback_json(&readback, None);
-        assert!(
-            result.is_err(),
-            "from_readback_json must return Err for invalid rollback_disposition, not a default"
-        );
+        assert!(GqlP083RolloutContractReadback::from_readback_json(&readback, None).is_err());
     }
 
     #[test]
     fn from_readback_json_succeeds_with_no_disposition_field() {
-        // When readback has no rollback_disposition field, from_readback_json
-        // uses the not_applicable default (legitimate absence, not validation failure).
-        let readback = serde_json::json!({
-            "status": "not_applicable",
-            "backendDecision": "not_applicable"
-        });
-        let result = GqlP083RolloutContractReadback::from_readback_json(&readback, None);
-        assert!(
-            result.is_ok(),
-            "from_readback_json must succeed when rollback_disposition is absent"
-        );
-        let obj = result.unwrap();
-        assert_eq!(
-            obj.rollout_contract_rollback_disposition
-                .inner()
-                .get("mode")
-                .and_then(|v| v.as_str()),
-            Some("not_applicable"),
-            "absent disposition must use not_applicable default"
-        );
+        let readback = serde_json::json!({ "status": "not_applicable", "backendDecision": "not_applicable" });
+        let obj = GqlP083RolloutContractReadback::from_readback_json(&readback, None).unwrap();
+        assert_eq!(obj.rollout_contract_rollback_disposition.inner()["mode"], "not_applicable");
     }
 
     #[test]
@@ -772,44 +617,27 @@ mod tests {
             },
             "status": "pass"
         });
-        let result = GqlP083RolloutContractReadback::from_readback_json(&readback, None);
-        assert!(result.is_ok());
+        assert!(GqlP083RolloutContractReadback::from_readback_json(&readback, None).is_ok());
     }
 
     #[test]
     fn extra_property_rejected_additional_properties_false() {
-        // Per rollback_disposition_json_v1.mcp_schema_rule: additionalProperties=false.
-        // Extra keys beyond the four schema-mandated fields must be rejected.
         let v = serde_json::json!({
             "schema_version": "rollback_disposition_v1",
             "mode": "p083.rollback_execution_to_permissive_or_disabled",
-            "data_loss_risk": "none",
-            "steps": [],
-            "extra_diagnostic": "leaked field"
+            "data_loss_risk": "none", "steps": [], "extra_diagnostic": "leaked field"
         });
         let err = validate_rollback_disposition_v1(&v).unwrap_err();
-        assert!(
-            matches!(err, RollbackDispositionValidationError::ExtraProperty(ref k) if k == "extra_diagnostic"),
-            "validate_rollback_disposition_v1 must reject extra property extra_diagnostic, got: {err:?}"
-        );
+        assert!(matches!(err, ErrKind::ExtraProperty(ref k) if k == "extra_diagnostic"));
     }
 
     #[test]
     fn wrap_strips_extra_properties_before_validation() {
-        // wrap_rollback_disposition_for_readback whitelists only 4 fields;
-        // extra keys in stored inline disposition are silently stripped.
-        let inline = serde_json::json!({
+        let wrapped = wrap_rollback_disposition_for_readback(&serde_json::json!({
             "mode": "p083.rollback_execution_to_permissive_or_disabled",
-            "data_loss_risk": "none",
-            "steps": ["Step"],
-            "extra_field": "should be stripped"
-        });
-        let wrapped = wrap_rollback_disposition_for_readback(&inline);
-        assert!(
-            wrapped.get("extra_field").is_none(),
-            "extra_field must be stripped by wrap"
-        );
-        // After wrapping, validation should pass (schema_version is added, extra removed).
+            "data_loss_risk": "none", "steps": ["Step"], "extra_field": "should be stripped"
+        }));
+        assert!(wrapped.get("extra_field").is_none());
         assert!(validate_rollback_disposition_v1(&wrapped).is_ok());
     }
 }

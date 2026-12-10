@@ -80,29 +80,31 @@ impl P046LivePrincipalHandle {
         }
     }
 
+    async fn verify_live_subscription_principal(
+        &self,
+        credential: &P046LiveCredential,
+    ) -> Option<(auth::Principal, bool)> {
+        let guard = self.0.read().await;
+        let table = guard.as_ref()?;
+        let current_fingerprint =
+            auth::principal_token_fingerprint_by_id(table, &credential.principal_id)?;
+        if current_fingerprint != credential.token_fingerprint {
+            return None;
+        }
+        let principal = auth::find_principal_by_id(table, &credential.principal_id)?;
+        let surface_ok =
+            auth::is_subscription_allowed_by_surface_policy(table, &credential.principal_id)
+                == Some(true);
+        Some((principal, surface_ok))
+    }
+
     /// Returns true iff the same principal id is still authorized and its bearer
     /// credential fingerprint still matches the live principal table.
     pub async fn auth_ok_for_credential(&self, credential: &P046LiveCredential) -> bool {
-        let guard = self.0.read().await;
-        let table = match guard.as_ref() {
-            Some(t) => t,
-            None => return false,
-        };
-        let Some(current_fingerprint) =
-            auth::principal_token_fingerprint_by_id(table, &credential.principal_id)
-        else {
-            return false;
-        };
-        if current_fingerprint != credential.token_fingerprint {
-            return false;
-        }
-        match auth::find_principal_by_id(table, &credential.principal_id) {
-            Some(p) if p.class == auth::PrincipalClass::Operator => matches!(
-                auth::is_subscription_allowed_by_surface_policy(table, &credential.principal_id),
-                Some(true)
-            ),
-            _ => false,
-        }
+        matches!(
+            self.verify_live_subscription_principal(credential).await,
+            Some((p, true)) if p.class == auth::PrincipalClass::Operator
+        )
     }
 
     /// Returns true iff the credential is still valid for a P080 GraphQL subscription.
@@ -115,39 +117,18 @@ impl P046LivePrincipalHandle {
         credential: &P046LiveCredential,
         filter_run_id: Option<&str>,
     ) -> bool {
-        let guard = self.0.read().await;
-        let table = match guard.as_ref() {
-            Some(t) => t,
-            None => return false,
-        };
-        let Some(current_fingerprint) =
-            auth::principal_token_fingerprint_by_id(table, &credential.principal_id)
+        let Some((principal, true)) = self.verify_live_subscription_principal(credential).await
         else {
             return false;
         };
-        if current_fingerprint != credential.token_fingerprint {
-            return false;
-        }
-        let Some(principal) = auth::find_principal_by_id(table, &credential.principal_id) else {
-            return false;
-        };
-        let surface_ok =
-            auth::is_subscription_allowed_by_surface_policy(table, &credential.principal_id)
-                == Some(true);
         let class_ok = match principal.class {
-            auth::PrincipalClass::Operator => surface_ok,
-            auth::PrincipalClass::ReadOnlyOperator => {
-                surface_ok
-                    && principal
-                        .tool_capabilities
-                        .contains(&auth::CapabilityToolId::P080DiagnosticsGet)
-            }
+            auth::PrincipalClass::Operator => true,
+            auth::PrincipalClass::ReadOnlyOperator => principal
+                .tool_capabilities
+                .contains(&auth::CapabilityToolId::P080DiagnosticsGet),
             _ => false,
         };
-        if !class_ok {
-            return false;
-        }
-        auth::check_p080_run_scope(&principal, filter_run_id).is_ok()
+        class_ok && auth::check_p080_run_scope(&principal, filter_run_id).is_ok()
     }
 }
 
@@ -279,14 +260,14 @@ pub enum GqlSessionEndReason {
 
 impl GqlSessionEndReason {
     pub fn from_str(s: &str) -> Self {
-        match s {
-            "COMPLETED" | "completed" => Self::Completed,
-            "FAILED" | "failed" => Self::Failed,
-            "OPERATOR_RESET" | "operator_reset" => Self::OperatorReset,
-            "INVALIDATED" | "invalidated" => Self::Invalidated,
-            "CONTEXT_PRESSURE" | "context_pressure" => Self::ContextPressure,
-            "TRANSPORT_ERROR" | "transport_error" => Self::TransportError,
-            "TIMEOUT" | "timeout" => Self::Timeout,
+        match s.to_ascii_lowercase().as_str() {
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            "operator_reset" => Self::OperatorReset,
+            "invalidated" => Self::Invalidated,
+            "context_pressure" => Self::ContextPressure,
+            "transport_error" => Self::TransportError,
+            "timeout" => Self::Timeout,
             _ => Self::Unknown,
         }
     }
@@ -659,19 +640,141 @@ pub struct GqlSessionEventDetailsRedacted {
     pub safe_diagnostic_code: Option<String>,
 }
 
+// Known bearer-like token prefixes blocked from safe session event detail strings.
+const CREDENTIAL_DENY_PREFIXES: &[&str] = &[
+    "ghp_", "ghs_", "gho_", "github_pat_", "sk-", "xoxb-", "xoxp-", "xoxa-", "xoxr-", "ya29.",
+    "eyJ", "AKIA", "ASIA", "ABIA", "ACCA", "AIza",
+];
+
+// Closed vocabularies for session detail string fields (blocks arbitrary high-entropy strings).
+const SUMMARY_CODE_VOCAB: &[&str] = &[
+    "created",
+    "active",
+    "reused",
+    "closed",
+    "reset",
+    "invalidated",
+    "failed",
+    "completed",
+    "context_pressure",
+    "checkpoint",
+    "repair",
+    "operator_reset",
+    "transport_error",
+    "timeout",
+    "unknown",
+];
+const MODEL_FAMILY_VOCAB: &[&str] = &[
+    "claude", "gpt", "gemini", "codex", "llama", "mistral", "palm", "unknown",
+];
+const PROVIDER_KIND_VOCAB: &[&str] = &[
+    "claude", "codex", "gemini", "antigravity", "auggie", "junie", "goose", "unknown",
+];
+const REUSE_DISPOSITION_VOCAB: &[&str] = &["new", "reused", "reset", "invalidated", "unknown"];
+const RESET_REASON_VOCAB: &[&str] = &[
+    "operator_reset",
+    "context_pressure",
+    "transport_error",
+    "timeout",
+    "invalidated",
+    "output_contract_repair",
+    "unknown",
+];
+const END_REASON_VOCAB: &[&str] = &[
+    "completed",
+    "failed",
+    "operator_reset",
+    "invalidated",
+    "context_pressure",
+    "transport_error",
+    "timeout",
+    "unknown",
+];
+const TOKEN_ESTIMATE_BUCKET_VOCAB: &[&str] = &[
+    "none",
+    "tiny",
+    "small",
+    "medium",
+    "large",
+    "very_large",
+    "unknown",
+];
+const CONTEXT_WINDOW_PRESSURE_BUCKET_VOCAB: &[&str] =
+    &["none", "low", "medium", "high", "critical", "unknown"];
+const SAFE_DIAGNOSTIC_CODE_VOCAB: &[&str] = &[
+    "stale_active_generation",
+    "active_generation_missing",
+    "generation_without_lineage",
+    "repeated_operator_reset",
+    "invalidated_active_generation",
+    "context_window_pressure",
+    "repair_failure_recent",
+    "no_session_data",
+    "transient_db_unavailable",
+    "redaction_unknown_event_type",
+    "redaction_unknown_schema_version",
+    "redaction_unknown_details_shape",
+    "redaction_size_limit_exceeded",
+    "subscription_resync_required",
+    "slow_consumer_disconnected",
+    "authorization_recheck_failed",
+    "sqlite_retry_exhausted",
+    "unknown",
+];
+
+fn vocab_for_detail_key(key: &str) -> Option<&'static [&'static str]> {
+    match key {
+        "providerKind" => Some(PROVIDER_KIND_VOCAB),
+        "reuseDisposition" => Some(REUSE_DISPOSITION_VOCAB),
+        "resetReason" => Some(RESET_REASON_VOCAB),
+        "endReason" => Some(END_REASON_VOCAB),
+        "tokenEstimateBucket" => Some(TOKEN_ESTIMATE_BUCKET_VOCAB),
+        "contextWindowPressureBucket" => Some(CONTEXT_WINDOW_PRESSURE_BUCKET_VOCAB),
+        "summaryCode" => Some(SUMMARY_CODE_VOCAB),
+        "modelFamily" => Some(MODEL_FAMILY_VOCAB),
+        "safeDiagnosticCode" => Some(SAFE_DIAGNOSTIC_CODE_VOCAB),
+        _ => None,
+    }
+}
+
+fn validate_safe_detail_str(s: &str) -> Result<(), &'static str> {
+    if s.len() > P046_REDACTION_VALUE_MAX_BYTES {
+        return Err("redaction_size_limit_exceeded");
+    }
+    if s.len() > P046_SAFE_STRING_CONTENT_MAX_BYTES
+        || !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+        || CREDENTIAL_DENY_PREFIXES.iter().any(|p| s.starts_with(p))
+        || (s.len() >= 16 && s.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err("redaction_unknown_details_shape");
+    }
+    Ok(())
+}
+
+fn validate_vocab_detail_str(key: &str, s: &str) -> Result<(), &'static str> {
+    validate_safe_detail_str(s)?;
+    if let Some(allowed) = vocab_for_detail_key(key) {
+        let lower = s.to_lowercase();
+        if !allowed.contains(&lower.as_str()) {
+            return Err("redaction_unknown_details_shape");
+        }
+    }
+    Ok(())
+}
+
 pub fn redact_event_details(
     details_json: Option<&str>,
 ) -> (Option<GqlSessionEventDetailsRedacted>, Vec<String>) {
     let Some(json) = details_json else {
         return (None, vec![]);
     };
-    let value: serde_json::Value = match serde_json::from_str(json) {
-        Ok(v) => v,
-        Err(_) => return (None, vec!["redaction_unknown_details_shape".to_string()]),
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return (None, vec!["redaction_unknown_details_shape".to_string()]);
     };
-    let obj = match &value {
-        serde_json::Value::Object(m) => m,
-        _ => return (None, vec!["redaction_unknown_details_shape".to_string()]),
+    let Some(obj) = value.as_object() else {
+        return (None, vec!["redaction_unknown_details_shape".to_string()]);
     };
     if obj
         .keys()
@@ -684,176 +787,20 @@ pub fn redact_event_details(
     {
         return (None, vec!["redaction_unknown_schema_version".to_string()]);
     }
-    // Known bearer-like token prefixes. Strings starting with these are rejected even
-    // if they pass the alphanumeric charset check — they are structurally credential-shaped.
-    const CREDENTIAL_DENY_PREFIXES: &[&str] = &[
-        "ghp_",
-        "ghs_",
-        "gho_",
-        "github_pat_", // GitHub
-        "sk-",         // OpenAI / Anthropic / generic secret keys
-        "xoxb-",
-        "xoxp-",
-        "xoxa-",
-        "xoxr-", // Slack
-        "ya29.", // Google OAuth access tokens
-        "eyJ",   // JWT (base64 header prefix)
-        // AWS IAM access key ID prefixes (access keys, session keys, batch operation,
-        // certificate, and credential group prefixes — all structurally credential-shaped).
-        "AKIA",
-        "ASIA",
-        "ABIA",
-        "ACCA",
-        // Google API key prefix.
-        "AIza",
-    ];
 
-    // Closed-vocabulary sets for enum-like fields. These fields have a finite expected
-    // value set; values outside the set fail closed rather than passing through
-    // as arbitrary identifier strings (which could carry high-entropy tokens).
-    const PROVIDER_KIND_VOCAB: &[&str] = &[
-        "claude", "codex", "gemini", "antigravity", "auggie", "junie", "goose", "unknown",
-    ];
-    const REUSE_DISPOSITION_VOCAB: &[&str] = &["new", "reused", "reset", "invalidated", "unknown"];
-    const RESET_REASON_VOCAB: &[&str] = &[
-        "operator_reset",
-        "context_pressure",
-        "transport_error",
-        "timeout",
-        "invalidated",
-        "output_contract_repair",
-        "unknown",
-    ];
-    const END_REASON_VOCAB: &[&str] = &[
-        "completed",
-        "failed",
-        "operator_reset",
-        "invalidated",
-        "context_pressure",
-        "transport_error",
-        "timeout",
-        "unknown",
-    ];
-    const TOKEN_ESTIMATE_BUCKET_VOCAB: &[&str] = &[
-        "none",
-        "tiny",
-        "small",
-        "medium",
-        "large",
-        "very_large",
-        "unknown",
-    ];
-    const CONTEXT_WINDOW_PRESSURE_BUCKET_VOCAB: &[&str] =
-        &["none", "low", "medium", "high", "critical", "unknown"];
-    // Closed vocabulary for summaryCode: lifecycle/outcome codes produced by control-plane
-    // session management. Secret-shaped tokens (AWS AKIA, Google AIza, high-entropy base64)
-    // cannot appear in this set, making the field safe even without prefix checks.
-    const SUMMARY_CODE_VOCAB: &[&str] = &[
-        "created",
-        "active",
-        "reused",
-        "closed",
-        "reset",
-        "invalidated",
-        "failed",
-        "completed",
-        "context_pressure",
-        "checkpoint",
-        "repair",
-        "operator_reset",
-        "transport_error",
-        "timeout",
-        "unknown",
-    ];
-    // Closed vocabulary for modelFamily: known provider model family identifiers.
-    const MODEL_FAMILY_VOCAB: &[&str] = &[
-        "claude", "gpt", "gemini", "codex", "llama", "mistral", "palm", "unknown",
-    ];
-    // Closed vocabulary for safeDiagnosticCode: bounded reason codes from
-    // p046_session_graphql_vocab_v1. Matches the proposal's reason_codes list exactly.
-    const SAFE_DIAGNOSTIC_CODE_VOCAB: &[&str] = &[
-        "stale_active_generation",
-        "active_generation_missing",
-        "generation_without_lineage",
-        "repeated_operator_reset",
-        "invalidated_active_generation",
-        "context_window_pressure",
-        "repair_failure_recent",
-        "no_session_data",
-        "transient_db_unavailable",
-        "redaction_unknown_event_type",
-        "redaction_unknown_schema_version",
-        "redaction_unknown_details_shape",
-        "redaction_size_limit_exceeded",
-        "subscription_resync_required",
-        "slow_consumer_disconnected",
-        "authorization_recheck_failed",
-        "sqlite_retry_exhausted",
-        "unknown",
-    ];
-
-    // Value-type safety: all values must be scalars (string, number, bool, null).
-    // Nested objects or arrays are forbidden even under allowed keys.
-    // String values must be bounded-length identifier/code-like content only:
-    // alphanumeric plus '_', '-', '.' — this blocks paths (slashes), prompt/transcript
-    // text (spaces, newlines), credentials (colons, quotes), and diagnostics.
     for (key, v) in obj.iter() {
         match v {
             serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
                 return (None, vec!["redaction_unknown_details_shape".to_string()]);
             }
-            serde_json::Value::String(s) if s.len() > P046_REDACTION_VALUE_MAX_BYTES => {
-                return (None, vec!["redaction_size_limit_exceeded".to_string()]);
-            }
-            serde_json::Value::String(s)
-                if s.len() > P046_SAFE_STRING_CONTENT_MAX_BYTES
-                    || !s
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') =>
-            {
-                return (None, vec!["redaction_unknown_details_shape".to_string()]);
-            }
-            serde_json::Value::String(s)
-                if CREDENTIAL_DENY_PREFIXES.iter().any(|p| s.starts_with(p)) =>
-            {
-                return (None, vec!["redaction_unknown_details_shape".to_string()]);
-            }
-            // Reject all-hex strings of >= 16 chars: these are UUID/SHA-shaped tokens
-            // that should not appear in the operator-safe enum/code fields.
-            serde_json::Value::String(s)
-                if s.len() >= 16 && s.chars().all(|c| c.is_ascii_hexdigit()) =>
-            {
-                return (None, vec!["redaction_unknown_details_shape".to_string()]);
-            }
-            // Per-field closed vocabulary for enum-like fields. All string-valued
-            // fields must have a closed vocabulary to prevent secret-shaped tokens
-            // (e.g. AWS AKIA keys, Google AIza keys, high-entropy base58/base64)
-            // from passing through alphanumeric charset checks.
             serde_json::Value::String(s) => {
-                let vocab: Option<&[&str]> = match key.as_str() {
-                    "providerKind" => Some(PROVIDER_KIND_VOCAB),
-                    "reuseDisposition" => Some(REUSE_DISPOSITION_VOCAB),
-                    "resetReason" => Some(RESET_REASON_VOCAB),
-                    "endReason" => Some(END_REASON_VOCAB),
-                    "tokenEstimateBucket" => Some(TOKEN_ESTIMATE_BUCKET_VOCAB),
-                    "contextWindowPressureBucket" => Some(CONTEXT_WINDOW_PRESSURE_BUCKET_VOCAB),
-                    "summaryCode" => Some(SUMMARY_CODE_VOCAB),
-                    "modelFamily" => Some(MODEL_FAMILY_VOCAB),
-                    "safeDiagnosticCode" => Some(SAFE_DIAGNOSTIC_CODE_VOCAB),
-                    // schemaVersion is checked above (must equal the pinned version string).
-                    _ => None,
-                };
-                if let Some(allowed) = vocab {
-                    let s_lower = s.to_lowercase();
-                    if !allowed.contains(&s_lower.as_str()) {
-                        return (None, vec!["redaction_unknown_details_shape".to_string()]);
-                    }
+                if let Err(code) = validate_vocab_detail_str(key, s) {
+                    return (None, vec![code.to_string()]);
                 }
             }
             _ => {}
         }
     }
-    // Total serialized size guard.
     let total_len = serde_json::to_string(&value)
         .map(|s| s.len())
         .unwrap_or(usize::MAX);
@@ -907,8 +854,7 @@ pub struct GqlSessionEventTypedDetails {
 /// Returns None when JSON is absent, unparseable, or non-object, or when no
 /// allowed key is present in the object.
 pub fn extract_typed_details(details_json: Option<&str>) -> Option<GqlSessionEventTypedDetails> {
-    let json_str = details_json?;
-    let value: serde_json::Value = serde_json::from_str(json_str).ok()?;
+    let value: serde_json::Value = serde_json::from_str(details_json?).ok()?;
     let obj = value.as_object()?;
     if obj.get("schemaVersion").and_then(|v| v.as_str())
         != Some(P046_EVENT_DETAILS_REDACTION_SCHEMA_VERSION)
@@ -916,172 +862,33 @@ pub fn extract_typed_details(details_json: Option<&str>) -> Option<GqlSessionEve
         return None;
     }
 
-    const CREDENTIAL_DENY_PREFIXES: &[&str] = &[
-        "ghp_",
-        "ghs_",
-        "gho_",
-        "github_pat_",
-        "sk-",
-        "xoxb-",
-        "xoxp-",
-        "xoxa-",
-        "xoxr-",
-        "ya29.",
-        "eyJ",
-        // AWS IAM access key ID prefixes.
-        "AKIA",
-        "ASIA",
-        "ABIA",
-        "ACCA",
-        // Google API key prefix.
-        "AIza",
-    ];
-    // Closed vocabularies for fields that are not already enum-restricted by redact_event_details.
-    // Applying them here ensures typedDetails also rejects secret-shaped tokens under these keys.
-    const SUMMARY_CODE_VOCAB: &[&str] = &[
-        "created",
-        "active",
-        "reused",
-        "closed",
-        "reset",
-        "invalidated",
-        "failed",
-        "completed",
-        "context_pressure",
-        "checkpoint",
-        "repair",
-        "operator_reset",
-        "transport_error",
-        "timeout",
-        "unknown",
-    ];
-    const MODEL_FAMILY_VOCAB: &[&str] = &[
-        "claude", "gpt", "gemini", "codex", "llama", "mistral", "palm", "unknown",
-    ];
-    const PROVIDER_KIND_VOCAB: &[&str] = &[
-        "claude", "codex", "gemini", "antigravity", "auggie", "junie", "goose", "unknown",
-    ];
-    const REUSE_DISPOSITION_VOCAB: &[&str] = &["new", "reused", "reset", "invalidated", "unknown"];
-    const RESET_REASON_VOCAB: &[&str] = &[
-        "operator_reset",
-        "context_pressure",
-        "transport_error",
-        "timeout",
-        "invalidated",
-        "output_contract_repair",
-        "unknown",
-    ];
-    const END_REASON_VOCAB: &[&str] = &[
-        "completed",
-        "failed",
-        "operator_reset",
-        "invalidated",
-        "context_pressure",
-        "transport_error",
-        "timeout",
-        "unknown",
-    ];
-    const TOKEN_ESTIMATE_BUCKET_VOCAB: &[&str] = &[
-        "none",
-        "tiny",
-        "small",
-        "medium",
-        "large",
-        "very_large",
-        "unknown",
-    ];
-    const CONTEXT_WINDOW_PRESSURE_BUCKET_VOCAB: &[&str] =
-        &["none", "low", "medium", "high", "critical", "unknown"];
-    const SAFE_DIAGNOSTIC_CODE_VOCAB: &[&str] = &[
-        "stale_active_generation",
-        "active_generation_missing",
-        "generation_without_lineage",
-        "repeated_operator_reset",
-        "invalidated_active_generation",
-        "context_window_pressure",
-        "repair_failure_recent",
-        "no_session_data",
-        "transient_db_unavailable",
-        "redaction_unknown_event_type",
-        "redaction_unknown_schema_version",
-        "redaction_unknown_details_shape",
-        "redaction_size_limit_exceeded",
-        "subscription_resync_required",
-        "slow_consumer_disconnected",
-        "authorization_recheck_failed",
-        "sqlite_retry_exhausted",
-        "unknown",
-    ];
-
-    // Helper: check if a string value is operator-safe per the same rules used by
-    // redact_event_details. Unsafe values are silently omitted rather than failing.
-    let safe_str = |v: &serde_json::Value| -> Option<String> {
-        let s = v.as_str()?;
-        if s.len() > P046_REDACTION_VALUE_MAX_BYTES {
-            return None;
-        }
-        if s.len() > P046_SAFE_STRING_CONTENT_MAX_BYTES {
-            return None;
-        }
-        if !s
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
-        {
-            return None;
-        }
-        if CREDENTIAL_DENY_PREFIXES.iter().any(|p| s.starts_with(p)) {
-            return None;
-        }
-        if s.len() >= 16 && s.chars().all(|c| c.is_ascii_hexdigit()) {
-            return None;
-        }
-        Some(s.to_string())
+    let safe_vocab_field = |key: &str| -> Option<String> {
+        let s = obj.get(key)?.as_str()?;
+        validate_vocab_detail_str(key, s)
+            .ok()
+            .map(|_| s.to_string())
     };
-    // Vocabulary-constrained helper: silently omits value when not in the closed set.
-    let safe_vocab = |v: &serde_json::Value, vocab: &[&str]| -> Option<String> {
-        let s = safe_str(v)?;
-        let s_lower = s.to_lowercase();
-        if vocab.contains(&s_lower.as_str()) {
-            Some(s)
-        } else {
-            None
-        }
-    };
+    let schema_version = obj
+        .get("schemaVersion")
+        .and_then(|v| v.as_str())
+        .filter(|s| validate_safe_detail_str(s).is_ok())
+        .map(str::to_string);
 
     let typed = GqlSessionEventTypedDetails {
-        schema_version: obj.get("schemaVersion").and_then(safe_str),
-        summary_code: obj
-            .get("summaryCode")
-            .and_then(|v| safe_vocab(v, SUMMARY_CODE_VOCAB)),
-        provider_kind: obj
-            .get("providerKind")
-            .and_then(|v| safe_vocab(v, PROVIDER_KIND_VOCAB)),
-        model_family: obj
-            .get("modelFamily")
-            .and_then(|v| safe_vocab(v, MODEL_FAMILY_VOCAB)),
-        reuse_disposition: obj
-            .get("reuseDisposition")
-            .and_then(|v| safe_vocab(v, REUSE_DISPOSITION_VOCAB)),
-        reset_reason: obj
-            .get("resetReason")
-            .and_then(|v| safe_vocab(v, RESET_REASON_VOCAB)),
-        end_reason: obj
-            .get("endReason")
-            .and_then(|v| safe_vocab(v, END_REASON_VOCAB)),
-        token_estimate_bucket: obj
-            .get("tokenEstimateBucket")
-            .and_then(|v| safe_vocab(v, TOKEN_ESTIMATE_BUCKET_VOCAB)),
-        context_window_pressure_bucket: obj
-            .get("contextWindowPressureBucket")
-            .and_then(|v| safe_vocab(v, CONTEXT_WINDOW_PRESSURE_BUCKET_VOCAB)),
+        schema_version,
+        summary_code: safe_vocab_field("summaryCode"),
+        provider_kind: safe_vocab_field("providerKind"),
+        model_family: safe_vocab_field("modelFamily"),
+        reuse_disposition: safe_vocab_field("reuseDisposition"),
+        reset_reason: safe_vocab_field("resetReason"),
+        end_reason: safe_vocab_field("endReason"),
+        token_estimate_bucket: safe_vocab_field("tokenEstimateBucket"),
+        context_window_pressure_bucket: safe_vocab_field("contextWindowPressureBucket"),
         checkpoint_present: obj.get("checkpointPresent").and_then(|v| v.as_bool()),
         repair_attempt_count: obj.get("repairAttemptCount").and_then(|v| v.as_i64()),
-        safe_diagnostic_code: obj
-            .get("safeDiagnosticCode")
-            .and_then(|v| safe_vocab(v, SAFE_DIAGNOSTIC_CODE_VOCAB)),
+        safe_diagnostic_code: safe_vocab_field("safeDiagnosticCode"),
     };
 
-    // Return None if no safe field was found (fully unknown/unsafe payload).
     let has_any = typed.schema_version.is_some()
         || typed.summary_code.is_some()
         || typed.provider_kind.is_some()
@@ -1095,11 +902,7 @@ pub fn extract_typed_details(details_json: Option<&str>) -> Option<GqlSessionEve
         || typed.repair_attempt_count.is_some()
         || typed.safe_diagnostic_code.is_some();
 
-    if has_any {
-        Some(typed)
-    } else {
-        None
-    }
+    has_any.then_some(typed)
 }
 
 #[derive(SimpleObject, Clone, Debug)]
@@ -1261,151 +1064,148 @@ pub const REPAIR_FAILURE_WINDOW_MINUTES: i64 = 30;
 pub const REPAIR_FAILURE_THRESHOLD: usize = 2;
 pub const CONTEXT_PRESSURE_THRESHOLD_PCT: f64 = 0.85;
 
+fn session_warning(
+    reason_code: &str,
+    severity: GqlSessionHealthSeverity,
+    lineage_id: Option<&str>,
+    generation_id: Option<&str>,
+    message: &str,
+    suggested_mcp_action: Option<&str>,
+) -> GqlSessionHealthWarning {
+    GqlSessionHealthWarning {
+        reason_code: reason_code.to_string(),
+        severity,
+        lineage_id: lineage_id.map(str::to_string),
+        generation_id: generation_id.map(str::to_string),
+        message: message.to_string(),
+        suggested_mcp_action: suggested_mcp_action.map(str::to_string),
+    }
+}
+
+fn emit_health_warning_metrics(warnings: &[GqlSessionHealthWarning]) {
+    for w in warnings {
+        let label = match w.severity {
+            GqlSessionHealthSeverity::Info => "INFO",
+            GqlSessionHealthSeverity::Warning => "WARNING",
+            GqlSessionHealthSeverity::Critical => "CRITICAL",
+        };
+        db::metrics::increment_counter_with_label(
+            "session_health_warning_total",
+            &format!("{}:{label}", w.reason_code),
+        );
+    }
+}
+
 pub fn compute_session_health(
     data: &db::repos::sessions::SessionHealthData,
     run_id: &str,
     run_is_terminal: bool,
 ) -> GqlSessionHealthReport {
+    const MCP_RESET: Option<&str> = Some("use the MCP session reset capability");
     let mut warnings: Vec<GqlSessionHealthWarning> = Vec::new();
     let now = Utc::now();
 
     if data.lineages.is_empty() {
-        // Orphan generations take precedence: if generation rows exist for this run but their
-        // lineage rows are absent, that is a CRITICAL integrity violation, not merely missing data.
-        if data.orphan_generation_count > 0 {
-            db::metrics::increment_counter_with_label(
-                "session_health_warning_total",
-                "generation_without_lineage:CRITICAL",
-            );
-            return GqlSessionHealthReport {
-                run_id: run_id.to_string(),
-                state: GqlSessionHealthState::Critical,
-                warnings: vec![GqlSessionHealthWarning {
-                    reason_code: "generation_without_lineage".to_string(),
-                    severity: GqlSessionHealthSeverity::Critical,
-                    lineage_id: None,
-                    generation_id: None,
-                    message: "One or more session generation rows reference a missing lineage."
-                        .to_string(),
-                    suggested_mcp_action: None,
-                }],
-                checked_at: now.to_rfc3339(),
-                thresholds_version: P046_HEALTH_THRESHOLDS_VERSION.to_string(),
-            };
-        }
-        db::metrics::increment_counter_with_label(
-            "session_health_warning_total",
-            "no_session_data:WARNING",
-        );
+        let (state, warning) = if data.orphan_generation_count > 0 {
+            (
+                GqlSessionHealthState::Critical,
+                session_warning(
+                    "generation_without_lineage",
+                    GqlSessionHealthSeverity::Critical,
+                    None,
+                    None,
+                    "One or more session generation rows reference a missing lineage.",
+                    None,
+                ),
+            )
+        } else {
+            (
+                GqlSessionHealthState::Unknown,
+                session_warning(
+                    "no_session_data",
+                    GqlSessionHealthSeverity::Warning,
+                    None,
+                    None,
+                    "No session data available for this run.",
+                    None,
+                ),
+            )
+        };
+        let warnings = vec![warning];
+        emit_health_warning_metrics(&warnings);
         return GqlSessionHealthReport {
             run_id: run_id.to_string(),
-            state: GqlSessionHealthState::Unknown,
-            warnings: vec![GqlSessionHealthWarning {
-                reason_code: "no_session_data".to_string(),
-                severity: GqlSessionHealthSeverity::Warning,
-                lineage_id: None,
-                generation_id: None,
-                message: "No session data available for this run.".to_string(),
-                suggested_mcp_action: None,
-            }],
+            state,
+            warnings,
             checked_at: now.to_rfc3339(),
             thresholds_version: P046_HEALTH_THRESHOLDS_VERSION.to_string(),
         };
     }
 
     for lineage in &data.lineages {
-        // Check for stale active generation
         if let Some(gen) = data
             .active_generations
             .iter()
             .find(|g| Some(&g.id) == lineage.active_generation_id.as_ref())
         {
-            // Check if active_generation_id points to an INVALIDATED or RESET generation.
             if matches!(
                 gen.status,
                 SessionGenerationStatus::Invalidated | SessionGenerationStatus::Reset
             ) {
-                warnings.push(GqlSessionHealthWarning {
-                    reason_code: "invalidated_active_generation".to_string(),
-                    severity: GqlSessionHealthSeverity::Warning,
-                    lineage_id: Some(lineage.id.clone()),
-                    generation_id: Some(gen.id.clone()),
-                    message: "Lineage active generation pointer is invalidated or reset."
-                        .to_string(),
-                    suggested_mcp_action: Some("use the MCP session reset capability".to_string()),
-                });
+                warnings.push(session_warning(
+                    "invalidated_active_generation",
+                    GqlSessionHealthSeverity::Warning,
+                    Some(&lineage.id),
+                    Some(&gen.id),
+                    "Lineage active generation pointer is invalidated or reset.",
+                    MCP_RESET,
+                ));
             } else {
-                // Only flag stale active generation while the run is non-terminal.
-                if !run_is_terminal {
-                    if let Some(last_activity) = gen.last_activity_at {
-                        let stale_threshold =
-                            now - chrono::Duration::minutes(STALE_ACTIVE_GENERATION_MINUTES);
-                        if last_activity < stale_threshold {
-                            warnings.push(GqlSessionHealthWarning {
-                                reason_code: "stale_active_generation".to_string(),
-                                severity: GqlSessionHealthSeverity::Warning,
-                                lineage_id: Some(lineage.id.clone()),
-                                generation_id: Some(gen.id.clone()),
-                                message:
-                                    "Active generation has had no activity for more than 15 minutes."
-                                        .to_string(),
-                                suggested_mcp_action: Some(
-                                    "use the MCP session reset capability".to_string(),
-                                ),
-                            });
-                        }
-                    }
-                }
-                // Check context window pressure
-                let pressure = if let (Some(latest_ctx), Some(latest_cached), Some(latest_out)) = (
-                    gen.latest_model_context_window,
-                    gen.latest_cached_input_tokens,
-                    gen.latest_output_tokens,
-                ) {
-                    if latest_ctx > 0 {
-                        Some((latest_cached + latest_out) as f64 / latest_ctx as f64)
-                    } else {
-                        None
-                    }
-                } else if gen
-                    .latest_model_context_window
-                    .map(|c| c > 0)
-                    .unwrap_or(false)
+                let stale_threshold =
+                    now - chrono::Duration::minutes(STALE_ACTIVE_GENERATION_MINUTES);
+                if !run_is_terminal
+                    && gen
+                        .last_activity_at
+                        .is_some_and(|last| last < stale_threshold)
                 {
-                    let ctx = gen.latest_model_context_window.unwrap();
-                    Some(gen.estimated_input_tokens as f64 / ctx as f64)
-                } else {
-                    None
-                };
-                if let Some(p) = pressure {
-                    if p >= CONTEXT_PRESSURE_THRESHOLD_PCT {
-                        warnings.push(GqlSessionHealthWarning {
-                            reason_code: "context_window_pressure".to_string(),
-                            severity: GqlSessionHealthSeverity::Warning,
-                            lineage_id: Some(lineage.id.clone()),
-                            generation_id: Some(gen.id.clone()),
-                            message: "Session context window usage is at or above 85%.".to_string(),
-                            suggested_mcp_action: Some(
-                                "use the MCP session reset capability".to_string(),
-                            ),
-                        });
-                    }
+                    warnings.push(session_warning(
+                        "stale_active_generation",
+                        GqlSessionHealthSeverity::Warning,
+                        Some(&lineage.id),
+                        Some(&gen.id),
+                        "Active generation has had no activity for more than 15 minutes.",
+                        MCP_RESET,
+                    ));
+                }
+                let pressure = gen
+                    .latest_model_context_window
+                    .filter(|&c| c > 0)
+                    .map(|ctx| match (gen.latest_cached_input_tokens, gen.latest_output_tokens) {
+                        (Some(cached), Some(out)) => (cached + out) as f64 / ctx as f64,
+                        _ => gen.estimated_input_tokens as f64 / ctx as f64,
+                    });
+                if pressure.is_some_and(|p| p >= CONTEXT_PRESSURE_THRESHOLD_PCT) {
+                    warnings.push(session_warning(
+                        "context_window_pressure",
+                        GqlSessionHealthSeverity::Warning,
+                        Some(&lineage.id),
+                        Some(&gen.id),
+                        "Session context window usage is at or above 85%.",
+                        MCP_RESET,
+                    ));
                 }
             }
         } else if lineage.active_generation_id.is_some() {
-            // active_generation_id points to a missing generation
-            warnings.push(GqlSessionHealthWarning {
-                reason_code: "active_generation_missing".to_string(),
-                severity: GqlSessionHealthSeverity::Critical,
-                lineage_id: Some(lineage.id.clone()),
-                generation_id: None,
-                message: "Lineage references an active generation that cannot be found."
-                    .to_string(),
-                suggested_mcp_action: Some("use the MCP session reset capability".to_string()),
-            });
+            warnings.push(session_warning(
+                "active_generation_missing",
+                GqlSessionHealthSeverity::Critical,
+                Some(&lineage.id),
+                None,
+                "Lineage references an active generation that cannot be found.",
+                MCP_RESET,
+            ));
         }
 
-        // Repeated operator reset: ≥2 in last 30 minutes OR ≥3 in last 24 hours.
         let reset_count_30m = data
             .recent_operator_reset_events
             .iter()
@@ -1417,44 +1217,42 @@ pub fn compute_session_health(
             .filter(|e| e.lineage_id == lineage.id)
             .count();
         if reset_count_30m >= REPEATED_RESET_THRESHOLD || reset_count_24h >= 3 {
-            warnings.push(GqlSessionHealthWarning {
-                reason_code: "repeated_operator_reset".to_string(),
-                severity: GqlSessionHealthSeverity::Warning,
-                lineage_id: Some(lineage.id.clone()),
-                generation_id: None,
-                message: "Multiple operator resets recorded in the last 30 minutes.".to_string(),
-                suggested_mcp_action: None,
-            });
+            warnings.push(session_warning(
+                "repeated_operator_reset",
+                GqlSessionHealthSeverity::Warning,
+                Some(&lineage.id),
+                None,
+                "Multiple operator resets recorded in the last 30 minutes.",
+                None,
+            ));
         }
 
-        // Repair failures
         let repair_fail_count = data
             .recent_repair_failed_events
             .iter()
             .filter(|e| e.lineage_id == lineage.id)
             .count();
         if repair_fail_count >= REPAIR_FAILURE_THRESHOLD {
-            warnings.push(GqlSessionHealthWarning {
-                reason_code: "repair_failure_recent".to_string(),
-                severity: GqlSessionHealthSeverity::Warning,
-                lineage_id: Some(lineage.id.clone()),
-                generation_id: None,
-                message: "Multiple repair failures recorded in the last 30 minutes.".to_string(),
-                suggested_mcp_action: None,
-            });
+            warnings.push(session_warning(
+                "repair_failure_recent",
+                GqlSessionHealthSeverity::Warning,
+                Some(&lineage.id),
+                None,
+                "Multiple repair failures recorded in the last 30 minutes.",
+                None,
+            ));
         }
     }
 
-    // generation_without_lineage: any generation row references a missing lineage (data integrity).
     if data.orphan_generation_count > 0 {
-        warnings.push(GqlSessionHealthWarning {
-            reason_code: "generation_without_lineage".to_string(),
-            severity: GqlSessionHealthSeverity::Critical,
-            lineage_id: None,
-            generation_id: None,
-            message: "One or more session generation rows reference a missing lineage.".to_string(),
-            suggested_mcp_action: None,
-        });
+        warnings.push(session_warning(
+            "generation_without_lineage",
+            GqlSessionHealthSeverity::Critical,
+            None,
+            None,
+            "One or more session generation rows reference a missing lineage.",
+            None,
+        ));
     }
 
     let state = if warnings
@@ -1468,18 +1266,7 @@ pub fn compute_session_health(
         GqlSessionHealthState::Warning
     };
 
-    // Emit bounded health warning metrics.
-    for w in &warnings {
-        let severity_label = match w.severity {
-            GqlSessionHealthSeverity::Info => "INFO",
-            GqlSessionHealthSeverity::Warning => "WARNING",
-            GqlSessionHealthSeverity::Critical => "CRITICAL",
-        };
-        db::metrics::increment_counter_with_label(
-            "session_health_warning_total",
-            &format!("{}:{severity_label}", w.reason_code),
-        );
-    }
+    emit_health_warning_metrics(&warnings);
 
     GqlSessionHealthReport {
         run_id: run_id.to_string(),
@@ -1592,6 +1379,19 @@ mod tests {
     use chrono::Utc;
     use domain::session::{SessionEvent, SessionEventType};
 
+    fn fixture_handle_and_cred(
+        table: auth::PrincipalTable,
+        principal_id: &str,
+    ) -> (P046LivePrincipalHandle, P046LiveCredential) {
+        let token_fingerprint =
+            auth::principal_token_fingerprint_by_id(&table, principal_id).unwrap();
+        let cred = P046LiveCredential {
+            principal_id: principal_id.to_string(),
+            token_fingerprint,
+        };
+        (P046LivePrincipalHandle::new(table), cred)
+    }
+
     #[test]
     fn p046_created_generation_events_render_as_generation_started() {
         let event = SessionEvent {
@@ -1602,26 +1402,20 @@ mod tests {
             recorded_at: Utc::now(),
             details_json: None,
         };
-
-        let gql_event = GqlSessionEvent::from(event.clone());
-        assert_eq!(gql_event.event_type, GqlSessionEventType::GenerationStarted);
-
-        let status_event = session_event_to_status_changed(&event, "run-1");
         assert_eq!(
-            status_event.event_type,
+            GqlSessionEvent::from(event.clone()).event_type,
+            GqlSessionEventType::GenerationStarted
+        );
+        assert_eq!(
+            session_event_to_status_changed(&event, "run-1").event_type,
             GqlSessionEventType::GenerationStarted
         );
     }
 
     #[tokio::test]
     async fn p080_auth_ok_for_subscription_operator_passes() {
-        let table = auth::PrincipalTable::test_fixture();
-        let handle = P046LivePrincipalHandle::new(table.clone());
-        let fingerprint = auth::principal_token_fingerprint_by_id(&table, "test-operator").unwrap();
-        let cred = P046LiveCredential {
-            principal_id: "test-operator".to_string(),
-            token_fingerprint: fingerprint,
-        };
+        let (handle, cred) =
+            fixture_handle_and_cred(auth::PrincipalTable::test_fixture(), "test-operator");
         assert!(
             handle.auth_ok_for_p080_subscription(&cred, None).await,
             "Operator with subscription policy must pass P080 subscription auth"
@@ -1630,18 +1424,10 @@ mod tests {
 
     #[tokio::test]
     async fn p080_auth_ok_for_subscription_read_only_operator_passes() {
-        // ReadOnlyOperator requires an explicit run_scope binding (fail-closed by design).
-        // Use a scope-bound fixture and provide the matching run_id filter.
         let table = auth::PrincipalTable::test_fixture_p080_read_only_operator_with_scope(vec![
             "run-test-123".to_string(),
         ]);
-        let handle = P046LivePrincipalHandle::new(table.clone());
-        let fp = auth::principal_token_fingerprint_by_id(&table, "test-p080-read-only-operator")
-            .unwrap();
-        let cred = P046LiveCredential {
-            principal_id: "test-p080-read-only-operator".to_string(),
-            token_fingerprint: fp,
-        };
+        let (handle, cred) = fixture_handle_and_cred(table, "test-p080-read-only-operator");
         assert!(
             handle
                 .auth_ok_for_p080_subscription(&cred, Some("run-test-123"))
@@ -1656,14 +1442,8 @@ mod tests {
 
     #[tokio::test]
     async fn p080_auth_ok_for_subscription_revoked_fails_closed() {
-        let table = auth::PrincipalTable::test_fixture();
-        let handle = P046LivePrincipalHandle::new(table.clone());
-        let fp = auth::principal_token_fingerprint_by_id(&table, "test-operator").unwrap();
-        let cred = P046LiveCredential {
-            principal_id: "test-operator".to_string(),
-            token_fingerprint: fp,
-        };
-        // Mark unavailable (simulates principals.json reload failure).
+        let (handle, cred) =
+            fixture_handle_and_cred(auth::PrincipalTable::test_fixture(), "test-operator");
         handle.mark_unavailable().await;
         assert!(
             !handle.auth_ok_for_p080_subscription(&cred, None).await,
@@ -1676,13 +1456,7 @@ mod tests {
         let table = auth::PrincipalTable::test_fixture_p080_read_only_operator_with_scope(vec![
             "run-allowed".to_string(),
         ]);
-        let handle = P046LivePrincipalHandle::new(table.clone());
-        let fp = auth::principal_token_fingerprint_by_id(&table, "test-p080-read-only-operator")
-            .unwrap();
-        let cred = P046LiveCredential {
-            principal_id: "test-p080-read-only-operator".to_string(),
-            token_fingerprint: fp,
-        };
+        let (handle, cred) = fixture_handle_and_cred(table, "test-p080-read-only-operator");
         assert!(
             handle
                 .auth_ok_for_p080_subscription(&cred, Some("run-allowed"))
@@ -1704,31 +1478,19 @@ mod tests {
     #[test]
     fn p046_resync_status_event_keeps_contract_identity_fields() {
         let event = resync_event("run-1");
-
         assert_eq!(event.run_id, "run-1");
         assert_eq!(event.status, GqlSessionStatusChangedStatus::ResyncRequired);
         assert!(event.resync_required);
-        assert!(
-            event
-                .event_id
-                .as_deref()
-                .is_some_and(|id| id.starts_with("resync:run-1:")),
-            "resync payload must carry a stable synthetic event identity: {event:?}"
-        );
-        assert!(
-            event
-                .lineage_id
-                .as_deref()
-                .is_some_and(|id| id.starts_with("resync:run-1:")),
-            "resync payload must carry a synthetic lineage identity: {event:?}"
-        );
-        assert!(
-            event
-                .generation_id
-                .as_deref()
-                .is_some_and(|id| id.starts_with("resync:run-1:")),
-            "resync payload must carry a synthetic generation identity: {event:?}"
-        );
+        for (name, field) in [
+            ("event_id", &event.event_id),
+            ("lineage_id", &event.lineage_id),
+            ("generation_id", &event.generation_id),
+        ] {
+            assert!(
+                field.as_deref().is_some_and(|id| id.starts_with("resync:run-1:")),
+                "resync payload must carry a stable synthetic {name}: {event:?}"
+            );
+        }
     }
 }
 
