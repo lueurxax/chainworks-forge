@@ -1,0 +1,167 @@
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling log v0.4.34
+   Compiling tracing-core v0.1.36
+   Compiling indexmap v2.14.2
+   Compiling smallvec v1.16.0
+   Compiling bytes v1.12.1
+   Compiling tracing v0.1.44
+   Compiling slab v0.4.12
+   Compiling num-traits v0.2.19
+   Compiling futures-util v0.3.34
+   Compiling serde_json v1.0.151
+   Compiling icu_normalizer v2.3.0
+   Compiling parking_lot_core v0.9.12
+   Compiling parking_lot v0.12.5
+   Compiling chrono v0.4.45
+   Compiling tokio v1.53.1
+   Compiling uuid v1.26.0
+   Compiling http v1.5.0
+   Compiling idna_adapter v1.2.2
+   Compiling ucd-trie v0.1.7
+   Compiling pest v2.9.1
+   Compiling idna v1.1.0
+   Compiling futures-channel v0.3.34
+   Compiling fnv v1.0.7
+   Compiling darling_core v0.20.11
+   Compiling tokio-util v0.7.19
+   Compiling url v2.5.8
+   Compiling tokio-stream v0.1.19
+   Compiling httparse v1.10.1
+   Compiling futures-intrusive v0.5.0
+   Compiling either v1.18.0
+   Compiling darling_macro v0.20.11
+   Compiling zerocopy v0.8.56
+   Compiling sqlx-core v0.9.0
+   Compiling getrandom v0.3.4
+   Compiling rustix v1.1.4
+   Compiling atoi v2.0.0
+   Compiling aho-corasick v1.1.5
+   Compiling regex-syntax v0.8.11
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_core v0.9.5
+   Compiling darling v0.20.11
+   Compiling futures-executor v0.3.34
+   Compiling http-body v1.1.0
+   Compiling regex-automata v0.4.18
+   Compiling sqlx-postgres v0.9.0
+   Compiling sqlx-sqlite v0.9.0
+   Compiling derive_builder_core v0.20.2
+   Compiling rand_chacha v0.9.0
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling pest_meta v2.9.1
+   Compiling mime v0.3.17
+   Compiling tower-service v0.3.3
+   Compiling tempfile v3.27.0
+   Compiling toml_edit v0.25.13+spec-1.1.0
+   Compiling pest_generator v2.9.1
+   Compiling rand v0.9.5
+   Compiling derive_builder_macro v0.20.2
+   Compiling sqlx-macros-core v0.9.0
+   Compiling async-graphql-value v7.2.1
+   Compiling serde_spanned v1.1.1
+   Compiling toml_datetime v1.1.1+spec-1.1.0
+   Compiling sha1 v0.10.7
+   Compiling sync_wrapper v1.0.2
+   Compiling data-encoding v2.11.1
+   Compiling tower-layer v0.3.3
+   Compiling num-modular v0.6.5
+   Compiling httpdate v1.0.3
+   Compiling atomic-waker v1.1.2
+   Compiling hyper v1.11.1
+   Compiling num-order v1.2.0
+   Compiling sqlx-macros v0.9.0
+   Compiling tungstenite v0.29.0
+   Compiling toml v1.1.5+spec-1.1.0
+   Compiling async-graphql-parser v7.2.1
+   Compiling derive_builder v0.20.2
+   Compiling pest_derive v2.9.1
+   Compiling proc-macro-crate v3.5.0
+   Compiling http-body-util v0.1.5
+   Compiling serde_urlencoded v0.7.1
+   Compiling polling v3.11.0
+   Compiling concurrent-queue v2.5.0
+   Compiling futures-lite v2.6.1
+   Compiling encoding_rs v0.8.35
+   Compiling ascii_utils v0.9.3
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling sqlx v0.9.0
+   Compiling multer v3.1.0
+   Compiling async-graphql-derive v7.2.1
+   Compiling fast_chemail v0.9.6
+   Compiling async-io v2.6.0
+   Compiling axum-core v0.5.6
+   Compiling handlebars v6.4.4
+   Compiling tokio-tungstenite v0.29.0
+   Compiling hyper-util v0.1.20
+   Compiling tower v0.5.3
+   Compiling regex v1.13.1
+   Compiling serde_path_to_error v0.1.20
+   Compiling asynk-strim v0.1.5
+   Compiling matchit v0.8.4
+   Compiling static_assertions_next v1.1.2
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+   Compiling axum v0.8.9
+   Compiling async-graphql v7.2.1
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+   Compiling workflow v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/workflow)
+   Compiling auth v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/auth)
+   Compiling lazy_static v1.5.0
+   Compiling sharded-slab v0.1.7
+   Compiling async-graphql-axum v7.2.1
+   Compiling matchers v0.2.0
+   Compiling tracing-serde v0.2.0
+   Compiling tracing-log v0.2.0
+   Compiling thread_local v1.1.10
+   Compiling time-core v0.1.9
+   Compiling deranged v0.5.8
+   Compiling num-conv v0.2.2
+   Compiling nu-ansi-term v0.50.3
+   Compiling powerfmt v0.2.0
+   Compiling time v0.3.55
+   Compiling tracing-subscriber v0.3.23
+   Compiling crossbeam-channel v0.5.17
+   Compiling symlink v0.1.0
+   Compiling tracing-appender v0.2.5
+   Compiling fs2 v0.4.3
+   Compiling filetime v0.2.29
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1709:21
+     |
+1709 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+   Compiling daemon v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/daemon)
+warning: function `exclusive_access` is never used
+   --> crates/daemon/src/review_storage.rs:911:8
+    |
+911 |     fn exclusive_access(actual: Ref) -> Result<(), ReviewStorageError> {
+    |        ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (lib) generated 2 warnings
+warning: `daemon` (lib) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 12s
+     Running tests/proposal_086_mcp_continuation_live_reuse.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_086_mcp_continuation_live_reuse-5e4b9e6b7fbcf130)
+
+running 4 tests
+test p086_mcp_continue_work_interrupted_preserves_received_usage ... ok
+test p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_prompt ... ok
+test p086_mcp_continue_work_resurrects_provider_session_and_records_v2_receipt ... ok
+test p086_mcp_continue_work_reuses_live_acp_session_and_materializes_terminal_artifacts ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 6.73s
+

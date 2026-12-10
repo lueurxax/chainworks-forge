@@ -1,0 +1,373 @@
+Chainworks gate reports: /Users/user/Library/Application Support/Chainworks Forge/test-reports/gate-r43faj2c
+PASS
+Review context declaration and normative fixture structure passed
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1674:15
+     |
+1674 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1709:21
+     |
+1709 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `exclusive_access` is never used
+   --> crates/daemon/src/review_storage.rs:911:8
+    |
+911 |     fn exclusive_access(actual: Ref) -> Result<(), ReviewStorageError> {
+    |        ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling cpufeatures v0.2.17
+   Compiling ryu-js v1.0.3
+   Compiling sha2 v0.10.9
+   Compiling uuid v1.26.0
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling chrono v0.4.45
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 10.07s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-cd49d683408802c1)
+
+running 2 tests
+test review_context_source_requires_exact_producing_identity ... ok
+test review_context_all_owners_must_verify_and_absence_remains_unknown ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.20s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/domain-446f91a285e57bcd)
+
+running 1 test
+test review_evidence::tests::p113_original_json_tokens_and_ambiguous_documents ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 301 filtered out; finished in 0.00s
+
+
+running 11 tests
+test review_context_admission_mismatch_closes_enrollment_preserving_frozen_data ... ok
+test review_context_duplicate_evidence_keys_roll_back_decision ... ok
+test review_context_claim_policy_evidence_and_event_transaction_are_enforced ... ok
+test review_context_admission_requires_fresh_system_release_proof ... ok
+test review_context_merged_criteria_cas_replay_reopen_and_restart ... ok
+test review_context_missing_evidence_pointer_rolls_back_decision ... ok
+test review_context_missing_owners_wrong_sources_and_changed_item_revision_fail_closed ... ok
+test review_context_old_proposal_decisions_do_not_change_current_counters ... ok
+test review_context_oversized_evidence_fragment_rolls_back_decision ... ok
+test review_context_same_issue_and_decision_ids_in_two_runs_remain_isolated ... ok
+test review_measurements_replay_preserves_calls_and_bounded_delivery_percentiles ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.25s
+
+     = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+     = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+     |
+2829 |         fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+     |                                                   +++
+
+warning: `db` (lib test) generated 1 warning (run `cargo fix --lib -p db --tests` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 16.46s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/db-4ba5cc4c594bae4c)
+
+running 1 test
+test repos::side_effects::side_effect_page_tests::side_effect_pages_seek_past_a_deep_equal_timestamp_prefix ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 456 filtered out; finished in 0.84s
+
+     = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+     = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+     |
+2829 |         fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+     |                                                   +++
+
+warning: `db` (lib test) generated 1 warning (run `cargo fix --lib -p db --tests` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.19s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/db-4ba5cc4c594bae4c)
+
+running 1 test
+test repos::native_release_sources::tests::native_release_partner_lookups_stay_bounded ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 456 filtered out; finished in 0.04s
+
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.97s
+     Running tests/workflow_outputs.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/workflow_outputs-31e5571d34273de0)
+
+running 1 test
+test native_release_prefix_on_provider_submit_remains_readable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.65s
+
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling workflow v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/workflow)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.99s
+     Running tests/review_context.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context-366693d9c8588386)
+
+running 6 tests
+test review_context_default_workflow_keeps_admission_closed ... ok
+test review_context_canonical_initial_task_declares_only_the_supported_idea_seed ... ok
+test review_context_legacy_frozen_plan_remains_readable ... ok
+test review_context_compiler_rejects_missing_input_and_unbound_split_transition ... ok
+test review_context_opt_in_freezes_system_ownership_and_split_input ... ok
+test review_context_obligation_revision_is_frozen_only_by_new_compiles ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+test review_context_settlement::workspace_tests::review_context_shared_workspace_holds_foreign_v1_projections ... ok
+test review_context_settlement::workspace_tests::review_context_shared_workspace_detects_unindexed_projection_without_a_database_file ... ok
+test review_context_settlement::workspace_tests::review_context_shared_workspace_protects_frozen_idea_before_first_generation ... ok
+test review_context_shadow::tests::review_context_historical_obligation_role_requires_unambiguous_backlog_fields ... ok
+test review_context_settlement::workspace_tests::review_context_upgrade_fences_preexisting_unconfined_execution_without_release_receipt ... ok
+test review_context_settlement::workspace_tests::review_context_provider_and_foreign_policy_serialize_in_both_orders ... ok
+test review_context_shadow::tests::review_context_pre_metadata_v1_writer_resumes_exact_accepted_pass ... ok
+test review_context_shadow::tests::review_context_internal_scope_consumers_do_not_read_historical_tables ... ok
+test review_context_shadow::tests::review_context_runtime_shadow_denial_and_missing_scope_hold_existing_frozen_run ... ok
+test rollout_contract_preflight::tests::review_context_retired_sidecar_alias_is_exact_and_preserves_safety ... ok
+test review_context_settlement::workspace_tests::review_context_upgrade_serves_existing_sources_and_holds_publication ... ok
+test rollout_contract_preflight::tests::review_context_approved_sidecar_passes_real_enforce_preflight ... ok
+test review_context_shadow::tests::review_context_runtime_shadow_pass_and_failure_are_real_observations ... ok
+
+test result: ok. 66 passed; 0 failed; 1 ignored; 0 measured; 660 filtered out; finished in 69.05s
+
+   Compiling tokio v1.53.1
+   Compiling async-trait v0.1.92
+   Compiling serde v1.0.229
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling chrono v0.4.45
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 13.06s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/acp-79898ce6cbec4746)
+
+running 2 tests
+test input_context::review_context_tests::review_context_file_output_binding_preserves_record_transport_invariants ... ok
+test input_context::review_context_tests::review_context_writer_waits_are_a_separate_pinned_block_for_both_transports ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 266 filtered out; finished in 0.00s
+
+running 8 tests
+test p070::review_context_p070_r4_accepted_next_review_in_both_transports has been running for over 60 seconds
+test rejected_and_retried_writer_calls_retain_actual_usage_after_restart has been running for over 60 seconds
+test review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes has been running for over 60 seconds
+test review_context_file_normal_flow_round_trips_three_reviews_and_both_refine_routes has been running for over 60 seconds
+test rejected_and_retried_writer_calls_retain_actual_usage_after_restart ... ok
+test review_storage_postgres_native_review_settlement_round_trips ... ignored, requires isolated PostgreSQL; executed by review-storage gate
+test review_context_api_normal_flow_round_trips_three_reviews_and_both_refine_routes ... ok
+test review_context_file_normal_flow_round_trips_three_reviews_and_both_refine_routes ... ok
+test staged_aggregate::review_context_restart_accepts_original_staged_aggregate_under_its_frozen_schema ... ok
+test shared_token::review_context_shared_token_files ... ok
+test shared_token::review_context_shared_token_versioned_api ... ok
+test p070::review_context_p070_r4_accepted_next_review_in_both_transports ... ok
+
+test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 202.48s
+
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (lib) generated 2 warnings
+warning: `daemon` (lib) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 12s
+     Running tests/proposal_086_mcp_continuation_live_reuse.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_086_mcp_continuation_live_reuse-5e4b9e6b7fbcf130)
+
+running 4 tests
+test p086_mcp_continue_work_interrupted_preserves_received_usage ... ok
+test p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_prompt ... ok
+test p086_mcp_continue_work_resurrects_provider_session_and_records_v2_receipt ... ok
+test p086_mcp_continue_work_reuses_live_acp_session_and_materializes_terminal_artifacts ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 6.73s
+
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.54s
+     Running tests/integration.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-22ffbc3e4a3f1474)
+
+running 3 tests
+test steward_executor_tests_unowned_provider_holds_for_foreign_projections ... ok
+test steward_executor_tests_work_item_runs_active_catalog_agents_through_acp ... ok
+test p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_final_prompt_before_launch ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 218 filtered out; finished in 6.62s
+
+    |
+911 |     fn exclusive_access(actual: Ref) -> Result<(), ReviewStorageError> {
+    |        ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `daemon` (lib) generated 1 warning
+   Compiling daemon v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/daemon)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.70s
+     Running tests/review_context_quarantine.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/review_context_quarantine-6d8351828c020a17)
+
+running 1 test
+test quarantined_upgrade_serves_authorized_history_without_running_producers ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.96s
+
+   Compiling engine v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/engine)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.51s
+     Running tests/release.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/release-41707f06c5083f73)
+
+running 1 test
+test review_context_native_versioned_receipt_settles_with_immutable_system_snapshot ... Initialized empty Git repository in /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-ayzd18oc/tmp/.tmpsOsc0g/origin.git/
+Initialized empty Git repository in /private/var/folders/43/6b8z356950q2rsbvnjmp8jd40000gn/T/chainworks-build-ayzd18oc/tmp/.tmpsOsc0g/repo/.git/
+Switched to a new branch 'release/test'
+[release/test (root-commit) 246baa5] initial
+ 1 file changed, 1 insertion(+)
+ create mode 100644 README.md
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 6.38s
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.16s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/engine-149d4ff9c6483448)
+
+running 1 test
+test review_context_activation::tests::validate_runtime_reports_from_environment ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 726 filtered out; finished in 0.03s
+
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+   Compiling db v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/db)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.44s
+
+running 1 test
+phase=replace final_debug_assertions=false source=63515afbc24fbc3f86548ceef3078595b6881a3511f30a473816963898965839 process_image=0eeaad36100666e8e2a1c05c4ad8767f9e3aefb0cdcc7d7e15927d4bcc474027
+test exercise_deployment ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.15s
+     Running tests/integration.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-22ffbc3e4a3f1474)
+
+running 2 tests
+test review_context_start_run_checks_closed_admission_before_creating_run_or_workspace ... ok
+test review_context_start_run_fences_an_already_admitted_foreign_provider ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 219 filtered out; finished in 2.57s
+
+running 12 tests
+test idea_paging::p113_idea_reader_captures_outside_writer_and_rechecks_interleaved_revocation ... ok
+test idea_paging::p113_idea_batch_deduplicates_shared_origins_and_rechecks_later_pages ... ok
+test idea_paging::p113_idea_keyset_keeps_public_order_for_tied_timestamps ... ok
+test idea_paging::p113_idea_pages_skip_payloads_for_denied_candidates ... ok
+test p113_claimed_lineage_proves_inline_and_first_review_absence_without_hiding_required_loss ... ok
+test p113_prompt_only_accepted_assignment_sources_remain_provenance_after_clean_proposal_replacement ... ok
+test p113_same_run_recipients_revocation_cache_provenance_and_policy_cas ... ok
+test p113_source_revocation_survives_database_reopen ... ok
+test p113_native_receipt_rechecks_over_a_thousand_accepted_sources ... ok
+test p113_system_delivery_binding_is_atomic_exact_and_fails_closed ... ok
+test p113_system_delivery_receipt_keeps_exact_snapshot_sources_without_tainting_other_outputs ... ok
+test p113_unproven_missing_input_is_never_inline_or_optional ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.30s
+
+test p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction ... ok
+test p113_global_operator_admission_control_requires_canonical_proof ... ok
+test p113_file_and_api_clients_receive_identical_original_tokens ... ok
+test p113_legacy_artifact_compatibility_closes_on_policy_or_frozen_v1 ... ok
+test p113_legacy_unscoped_summary_preserves_scope_and_protected_diagnostics ... ok
+test p113_live_status_subscriptions_revalidate_run_scope_and_credential_on_stage_changes ... ok
+test p113_mcp_operator_policy_configuration_same_run_recipient_denial_and_retry ... ok
+test p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied_sources ... ok
+test report_handoff::p113_complete_reports_admit_shared_idea_for_handoff ... ok
+test side_effects::p113_side_effects_admit_idea_seed_graphql ... ok
+test mission_seed::p113_provider_mission_seed_survives_history_and_sources_file_and_record_reads ... ok
+test side_effects::p113_side_effects_admit_idea_seed_mcp ... ok
+test upgrade_quarantine::p113_quarantined_upgrade_preserves_historical_public_readback ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 50.62s
+
+
+warning: `mcp-server` (lib test) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.31s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/mcp_server-0a8d108b3e167959)
+
+running 7 tests
+test tools::agents::tests::attach_receipt_get_agent_matches_redacted_shape ... ok
+test tools::agents::tests::attach_receipt_get_observer_matches_reviewer_projection_shape ... ok
+test tools::agents::tests::attach_receipt_get_operator_matches_response_schema_shape ... ok
+test tools::agents::tests::attach_receipt_get_schema_requires_run_id ... ok
+test tools::agents::tests::attach_receipt_get_non_operator_wrong_run_uses_error_shape ... ok
+test tools::agents::tests::attach_receipt_get_rejects_operator_without_run_id_before_lookup ... ok
+test tools::agents::tests::attach_receipt_get_operator_wrong_run_uses_error_shape ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 388 filtered out; finished in 7.36s
+
+   Compiling graphql-server v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/graphql-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.86s
+     Running tests/proposal_086_continuation_readback.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_086_continuation_readback-4eecc14d61d32a77)
+
+running 2 tests
+test p086_graphql_attach_receipt_requires_run_id_for_raw_readback_scope ... ok
+test p086_graphql_attach_receipt_wrong_run_rejects_non_operator_projections ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 1.88s
+
+  |
+9 | pub async fn publish(
+  |              ^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `mcp-server` (test "proposal_078_effects_tools") generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.37s
+     Running tests/proposal_078_effects_tools.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_078_effects_tools-4b5de916807de259)
+
+running 2 tests
+test proposal_078_effects_reconcile_returns_file_backed_report_under_evidence_root ... ok
+test proposal_078_effects_reconcile_uses_effect_scoped_fallback_report_path ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 1.97s
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running tests/proposal_078_effects_tools.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/proposal_078_effects_tools-4b5de916807de259)
+
+running 9 tests
+test native_git_recovery_holds_an_unverifiable_receiver ... ok
+test native_git_recovery_force_reconcile_preserves_original_effect ... ok
+test native_git_recovery_publishes_once_and_advances_original_invoke ... ok
+test native_git_recovery_reuses_manifest_from_bound_prior_execution ... ok
+test paired_manifest::native_git_recovery_published_manifests_hold_on_index_loss ... ok
+test paired_manifest::native_git_recovery_paired_manifests_follow_exact_output_policy ... ok
+test paired_manifest::native_git_recovery_reused_archive_retains_original_ancestry ... ok
+test pre116::native_git_recovery_pre116_original_inputs_survive_upgrade ... ok
+test paired_manifest::native_git_recovery_unpublished_archive_records_original_inputs ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 22.09s
+
+warning: `graphql-server` (lib test) generated 1 warning (run `cargo fix --lib -p graphql-server --tests` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 18.03s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/graphql_server-514495ba40355780)
+
+running 8 tests
+test schema::tests::runtime_timeline_p093_event_synthesizes_metadata_without_swift_inference ... ok
+test schema::tests::runtime_timeline_p093_raw_detail_resolver_covers_status_matrix ... ok
+test schema::tests::runtime_timeline_p093_raw_detail_resolver_enforces_expiry_and_scope ... ok
+test schema::tests::runtime_timeline_p093_live_over_budget_event_persists_resolvable_raw_detail ... ok
+test schema::tests::runtime_timeline_p093_active_agent_selector_uses_receipts_start_time_and_agent_id_tiebreak ... ok
+test schema::tests::runtime_timeline_p093_active_agent_selector_uses_backend_stage_order ... ok
+test schema::tests::runtime_timeline_p093_readback_fields_are_in_schema ... ok
+test schema::tests::runtime_timeline_p093_review_context_quarantine_keeps_queries_and_stops_mutation_entry ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 176 filtered out; finished in 7.74s
+
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.29s
+     Running tests/integration.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/integration-22ffbc3e4a3f1474)
+
+running 1 test
+test p060_legacy_and_shadow_modes_dispatch_fixed_quartet_on_dynamic_workflow ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 220 filtered out; finished in 2.92s
+
+Review context gate passed. Reports in /Users/user/Library/Application Support/Chainworks Forge/test-reports/gate-r43faj2c/review-context

@@ -51,6 +51,8 @@ UI smoke and full sign-off run on the approved remote macOS host. Prepare the ma
 
 ## Current status
 
+[Versioned review findings and agent context](docs/reference/review-context.md) provide immutable review sources, independent criterion decisions, complete refinement inputs, source-authorized readback and controlled v1 enrollment. The semantic proof gate is `review-context`.
+
 The [implemented baseline](docs/reference/current-system-baseline.md) links each subsystem to its contract. For an interrupted run, start with [execution truth and recovery](docs/reference/execution-truth-and-recovery.md). For missing or malformed agent output, see [output contracts and failure evidence](docs/reference/output-contracts-failure-evidence-and-recovery.md). For delivery and release, consult [MVP sign-off](docs/reference/mvp-sign-off.md). Planned work lives in the [roadmap](docs/ROADMAP.md).
 
 ## Brand assets

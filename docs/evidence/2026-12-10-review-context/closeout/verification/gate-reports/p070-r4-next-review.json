@@ -1,0 +1,1443 @@
+{
+  "cases": [
+    {
+      "accepted_next_review": "80b0436d-3302-4e43-8afc-436daaab3bd0",
+      "answered": 9,
+      "blocker_count": 0,
+      "coverage_archive_member": "trials/p070-r4/fast/proposal_feedback_coverage.json",
+      "coverage_archive_sha256": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+      "global_verdict": "approved",
+      "historical_origin": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+      "independent_decisions": [],
+      "items": [
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-001",
+                "item_id": "P070-API-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "f94dca9d-cd1d-417a-902e-50a9efa7c122",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "1bdd4731-16e5-4a4c-82e7-7297417aace6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "035cd02e-23a9-4656-91ca-96a3e8d08956",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "0031aeaf-e765-4d24-8883-89da8877c417",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "80b0436d-3302-4e43-8afc-436daaab3bd0"
+          },
+          "item_id": "P070-API-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-002",
+                "item_id": "P070-API-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "f94dca9d-cd1d-417a-902e-50a9efa7c122",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "1bdd4731-16e5-4a4c-82e7-7297417aace6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "035cd02e-23a9-4656-91ca-96a3e8d08956",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "0031aeaf-e765-4d24-8883-89da8877c417",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "80b0436d-3302-4e43-8afc-436daaab3bd0"
+          },
+          "item_id": "P070-API-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-003",
+                "item_id": "P070-API-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "f94dca9d-cd1d-417a-902e-50a9efa7c122",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "1bdd4731-16e5-4a4c-82e7-7297417aace6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "035cd02e-23a9-4656-91ca-96a3e8d08956",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "0031aeaf-e765-4d24-8883-89da8877c417",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "80b0436d-3302-4e43-8afc-436daaab3bd0"
+          },
+          "item_id": "P070-API-R4-003",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-001",
+                "item_id": "P070-OBSROLL-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "f94dca9d-cd1d-417a-902e-50a9efa7c122",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "1bdd4731-16e5-4a4c-82e7-7297417aace6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "035cd02e-23a9-4656-91ca-96a3e8d08956",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "0031aeaf-e765-4d24-8883-89da8877c417",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "80b0436d-3302-4e43-8afc-436daaab3bd0"
+          },
+          "item_id": "P070-OBSROLL-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-002",
+                "item_id": "P070-OBSROLL-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "f94dca9d-cd1d-417a-902e-50a9efa7c122",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "1bdd4731-16e5-4a4c-82e7-7297417aace6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "035cd02e-23a9-4656-91ca-96a3e8d08956",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "0031aeaf-e765-4d24-8883-89da8877c417",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "80b0436d-3302-4e43-8afc-436daaab3bd0"
+          },
+          "item_id": "P070-OBSROLL-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-003",
+                "item_id": "P070-OBSROLL-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "f94dca9d-cd1d-417a-902e-50a9efa7c122",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "1bdd4731-16e5-4a4c-82e7-7297417aace6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "035cd02e-23a9-4656-91ca-96a3e8d08956",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "0031aeaf-e765-4d24-8883-89da8877c417",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "80b0436d-3302-4e43-8afc-436daaab3bd0"
+          },
+          "item_id": "P070-OBSROLL-R4-003",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-001",
+                "item_id": "P070-REL-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "f94dca9d-cd1d-417a-902e-50a9efa7c122",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "1bdd4731-16e5-4a4c-82e7-7297417aace6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "035cd02e-23a9-4656-91ca-96a3e8d08956",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "0031aeaf-e765-4d24-8883-89da8877c417",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "80b0436d-3302-4e43-8afc-436daaab3bd0"
+          },
+          "item_id": "P070-REL-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-002",
+                "item_id": "P070-REL-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "f94dca9d-cd1d-417a-902e-50a9efa7c122",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "1bdd4731-16e5-4a4c-82e7-7297417aace6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "035cd02e-23a9-4656-91ca-96a3e8d08956",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "0031aeaf-e765-4d24-8883-89da8877c417",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "80b0436d-3302-4e43-8afc-436daaab3bd0"
+          },
+          "item_id": "P070-REL-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-003",
+                "item_id": "P070-REL-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "f94dca9d-cd1d-417a-902e-50a9efa7c122",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "1bdd4731-16e5-4a4c-82e7-7297417aace6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "035cd02e-23a9-4656-91ca-96a3e8d08956",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "0031aeaf-e765-4d24-8883-89da8877c417",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "80b0436d-3302-4e43-8afc-436daaab3bd0"
+          },
+          "item_id": "P070-REL-R4-003",
+          "item_revision": 1,
+          "status": "unverified"
+        }
+      ],
+      "reopened": 0,
+      "replay_run_id": "178e85d7-27e8-47fd-8b68-9864d9992a58",
+      "reviewed_proposal": {
+        "name": "proposal_current",
+        "producing_generation": 10,
+        "run_id": "178e85d7-27e8-47fd-8b68-9864d9992a58",
+        "source_sha256": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd"
+      },
+      "source_review_pass_id": "11ba8829-0066-4241-94cc-e7cc915802a6",
+      "transport": "files",
+      "verified": 0
+    },
+    {
+      "accepted_next_review": "19d3fe28-740e-4270-bb59-ee1a09544fbb",
+      "answered": 9,
+      "blocker_count": 0,
+      "coverage_archive_member": "trials/p070-r4/fast/proposal_feedback_coverage.json",
+      "coverage_archive_sha256": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+      "global_verdict": "approved",
+      "historical_origin": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+      "independent_decisions": [
+        {
+          "decision": {
+            "criterion_results": [
+              {
+                "basis": "The pinned draft still records the external prerequisite hold",
+                "criterion_id": "P070-OBSROLL-R4-003",
+                "evidence": [
+                  {
+                    "selector": {
+                      "pointer": "/status",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_current",
+                      "producing_generation": 10,
+                      "run_id": "342a984c-c3b5-4edf-89a2-5cc29da10015",
+                      "source_sha256": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd"
+                    }
+                  }
+                ],
+                "status": "open"
+              }
+            ],
+            "decision_id": "7af526fe-fde3-461d-9bab-e08f362e763b:deferred-item",
+            "expected_previous_decision_id": null,
+            "issuer": {
+              "agent_execution_id": "7af526fe-fde3-461d-9bab-e08f362e763b",
+              "type": "reviewer"
+            },
+            "item_id": "P070-OBSROLL-R4-003",
+            "item_revision": 1,
+            "review_pass_id": "19d3fe28-740e-4270-bb59-ee1a09544fbb",
+            "reviewed_proposal": {
+              "name": "proposal_current",
+              "producing_generation": 10,
+              "run_id": "342a984c-c3b5-4edf-89a2-5cc29da10015",
+              "source_sha256": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd"
+            },
+            "run_id": "342a984c-c3b5-4edf-89a2-5cc29da10015",
+            "schema_version": 1,
+            "source_review_pass_id": "0f74c4f1-f861-4b4b-b941-305923eb795a"
+          },
+          "publication": {
+            "name": "proposal_review_product_owner",
+            "producing_generation": 12,
+            "run_id": "342a984c-c3b5-4edf-89a2-5cc29da10015",
+            "source_sha256": "229fc2617490eab7f4529930b216295e744b9c0fd15d9833e547116201b029a2"
+          },
+          "receipt": {
+            "decision_id": "7af526fe-fde3-461d-9bab-e08f362e763b:deferred-item",
+            "is_current_revision": true,
+            "reopened": false,
+            "status": "open"
+          }
+        }
+      ],
+      "items": [
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-001",
+                "item_id": "P070-API-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "7af526fe-fde3-461d-9bab-e08f362e763b",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "67e123d0-7954-4759-b189-0dd6a52cfb07",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "cdb21478-b7bb-4c3b-b986-8f9e9ab959bc",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "8dcf95df-513e-4059-9a3e-fed8c8636ab0",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "19d3fe28-740e-4270-bb59-ee1a09544fbb"
+          },
+          "item_id": "P070-API-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-002",
+                "item_id": "P070-API-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "7af526fe-fde3-461d-9bab-e08f362e763b",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "67e123d0-7954-4759-b189-0dd6a52cfb07",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "cdb21478-b7bb-4c3b-b986-8f9e9ab959bc",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "8dcf95df-513e-4059-9a3e-fed8c8636ab0",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "19d3fe28-740e-4270-bb59-ee1a09544fbb"
+          },
+          "item_id": "P070-API-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-003",
+                "item_id": "P070-API-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "7af526fe-fde3-461d-9bab-e08f362e763b",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "67e123d0-7954-4759-b189-0dd6a52cfb07",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "cdb21478-b7bb-4c3b-b986-8f9e9ab959bc",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "8dcf95df-513e-4059-9a3e-fed8c8636ab0",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "19d3fe28-740e-4270-bb59-ee1a09544fbb"
+          },
+          "item_id": "P070-API-R4-003",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-001",
+                "item_id": "P070-OBSROLL-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "7af526fe-fde3-461d-9bab-e08f362e763b",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "67e123d0-7954-4759-b189-0dd6a52cfb07",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "cdb21478-b7bb-4c3b-b986-8f9e9ab959bc",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "8dcf95df-513e-4059-9a3e-fed8c8636ab0",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "19d3fe28-740e-4270-bb59-ee1a09544fbb"
+          },
+          "item_id": "P070-OBSROLL-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-002",
+                "item_id": "P070-OBSROLL-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "7af526fe-fde3-461d-9bab-e08f362e763b",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "67e123d0-7954-4759-b189-0dd6a52cfb07",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "cdb21478-b7bb-4c3b-b986-8f9e9ab959bc",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "8dcf95df-513e-4059-9a3e-fed8c8636ab0",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "19d3fe28-740e-4270-bb59-ee1a09544fbb"
+          },
+          "item_id": "P070-OBSROLL-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-003",
+                "item_id": "P070-OBSROLL-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "7af526fe-fde3-461d-9bab-e08f362e763b",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "67e123d0-7954-4759-b189-0dd6a52cfb07",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "cdb21478-b7bb-4c3b-b986-8f9e9ab959bc",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "8dcf95df-513e-4059-9a3e-fed8c8636ab0",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [
+              {
+                "decision_id": "7af526fe-fde3-461d-9bab-e08f362e763b:deferred-item",
+                "issuer_key": "reviewer:7af526fe-fde3-461d-9bab-e08f362e763b"
+              }
+            ],
+            "review_pass_id": "19d3fe28-740e-4270-bb59-ee1a09544fbb"
+          },
+          "item_id": "P070-OBSROLL-R4-003",
+          "item_revision": 1,
+          "status": "open"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-001",
+                "item_id": "P070-REL-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "7af526fe-fde3-461d-9bab-e08f362e763b",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "67e123d0-7954-4759-b189-0dd6a52cfb07",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "cdb21478-b7bb-4c3b-b986-8f9e9ab959bc",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "8dcf95df-513e-4059-9a3e-fed8c8636ab0",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "19d3fe28-740e-4270-bb59-ee1a09544fbb"
+          },
+          "item_id": "P070-REL-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-002",
+                "item_id": "P070-REL-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "7af526fe-fde3-461d-9bab-e08f362e763b",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "67e123d0-7954-4759-b189-0dd6a52cfb07",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "cdb21478-b7bb-4c3b-b986-8f9e9ab959bc",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "8dcf95df-513e-4059-9a3e-fed8c8636ab0",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "19d3fe28-740e-4270-bb59-ee1a09544fbb"
+          },
+          "item_id": "P070-REL-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-003",
+                "item_id": "P070-REL-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "7af526fe-fde3-461d-9bab-e08f362e763b",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "67e123d0-7954-4759-b189-0dd6a52cfb07",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "cdb21478-b7bb-4c3b-b986-8f9e9ab959bc",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "8dcf95df-513e-4059-9a3e-fed8c8636ab0",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "19d3fe28-740e-4270-bb59-ee1a09544fbb"
+          },
+          "item_id": "P070-REL-R4-003",
+          "item_revision": 1,
+          "status": "unverified"
+        }
+      ],
+      "reopened": 0,
+      "replay_run_id": "342a984c-c3b5-4edf-89a2-5cc29da10015",
+      "reviewed_proposal": {
+        "name": "proposal_current",
+        "producing_generation": 10,
+        "run_id": "342a984c-c3b5-4edf-89a2-5cc29da10015",
+        "source_sha256": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd"
+      },
+      "source_review_pass_id": "0f74c4f1-f861-4b4b-b941-305923eb795a",
+      "transport": "files",
+      "verified": 0
+    },
+    {
+      "accepted_next_review": "a278eb6b-9dbb-44d1-a60a-9c5f6dde38da",
+      "answered": 9,
+      "blocker_count": 0,
+      "coverage_archive_member": "trials/p070-r4/fast/proposal_feedback_coverage.json",
+      "coverage_archive_sha256": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+      "global_verdict": "approved",
+      "historical_origin": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+      "independent_decisions": [],
+      "items": [
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-001",
+                "item_id": "P070-API-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "262d5e25-5567-449e-886a-2baa1c5bd563",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b7685ec1-2f90-4846-a29e-bb4d076a06c7",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "a830edf0-6a58-4370-9ee0-9797544da1b4",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "570f8982-9759-4920-8106-6af1978213f4",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "a278eb6b-9dbb-44d1-a60a-9c5f6dde38da"
+          },
+          "item_id": "P070-API-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-002",
+                "item_id": "P070-API-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "262d5e25-5567-449e-886a-2baa1c5bd563",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b7685ec1-2f90-4846-a29e-bb4d076a06c7",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "a830edf0-6a58-4370-9ee0-9797544da1b4",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "570f8982-9759-4920-8106-6af1978213f4",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "a278eb6b-9dbb-44d1-a60a-9c5f6dde38da"
+          },
+          "item_id": "P070-API-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-003",
+                "item_id": "P070-API-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "262d5e25-5567-449e-886a-2baa1c5bd563",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b7685ec1-2f90-4846-a29e-bb4d076a06c7",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "a830edf0-6a58-4370-9ee0-9797544da1b4",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "570f8982-9759-4920-8106-6af1978213f4",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "a278eb6b-9dbb-44d1-a60a-9c5f6dde38da"
+          },
+          "item_id": "P070-API-R4-003",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-001",
+                "item_id": "P070-OBSROLL-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "262d5e25-5567-449e-886a-2baa1c5bd563",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b7685ec1-2f90-4846-a29e-bb4d076a06c7",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "a830edf0-6a58-4370-9ee0-9797544da1b4",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "570f8982-9759-4920-8106-6af1978213f4",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "a278eb6b-9dbb-44d1-a60a-9c5f6dde38da"
+          },
+          "item_id": "P070-OBSROLL-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-002",
+                "item_id": "P070-OBSROLL-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "262d5e25-5567-449e-886a-2baa1c5bd563",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b7685ec1-2f90-4846-a29e-bb4d076a06c7",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "a830edf0-6a58-4370-9ee0-9797544da1b4",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "570f8982-9759-4920-8106-6af1978213f4",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "a278eb6b-9dbb-44d1-a60a-9c5f6dde38da"
+          },
+          "item_id": "P070-OBSROLL-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-003",
+                "item_id": "P070-OBSROLL-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "262d5e25-5567-449e-886a-2baa1c5bd563",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b7685ec1-2f90-4846-a29e-bb4d076a06c7",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "a830edf0-6a58-4370-9ee0-9797544da1b4",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "570f8982-9759-4920-8106-6af1978213f4",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "a278eb6b-9dbb-44d1-a60a-9c5f6dde38da"
+          },
+          "item_id": "P070-OBSROLL-R4-003",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-001",
+                "item_id": "P070-REL-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "262d5e25-5567-449e-886a-2baa1c5bd563",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b7685ec1-2f90-4846-a29e-bb4d076a06c7",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "a830edf0-6a58-4370-9ee0-9797544da1b4",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "570f8982-9759-4920-8106-6af1978213f4",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "a278eb6b-9dbb-44d1-a60a-9c5f6dde38da"
+          },
+          "item_id": "P070-REL-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-002",
+                "item_id": "P070-REL-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "262d5e25-5567-449e-886a-2baa1c5bd563",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b7685ec1-2f90-4846-a29e-bb4d076a06c7",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "a830edf0-6a58-4370-9ee0-9797544da1b4",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "570f8982-9759-4920-8106-6af1978213f4",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "a278eb6b-9dbb-44d1-a60a-9c5f6dde38da"
+          },
+          "item_id": "P070-REL-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-003",
+                "item_id": "P070-REL-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "262d5e25-5567-449e-886a-2baa1c5bd563",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b7685ec1-2f90-4846-a29e-bb4d076a06c7",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "a830edf0-6a58-4370-9ee0-9797544da1b4",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "570f8982-9759-4920-8106-6af1978213f4",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "a278eb6b-9dbb-44d1-a60a-9c5f6dde38da"
+          },
+          "item_id": "P070-REL-R4-003",
+          "item_revision": 1,
+          "status": "unverified"
+        }
+      ],
+      "reopened": 0,
+      "replay_run_id": "a7cc7ada-934f-4892-ba2b-08d628ce49bb",
+      "reviewed_proposal": {
+        "name": "proposal_current",
+        "producing_generation": 10,
+        "run_id": "a7cc7ada-934f-4892-ba2b-08d628ce49bb",
+        "source_sha256": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd"
+      },
+      "source_review_pass_id": "6695e330-d2d6-40cd-9371-94f14fec334f",
+      "transport": "versioned_api",
+      "verified": 0
+    },
+    {
+      "accepted_next_review": "4ac12c56-2c2b-4212-b916-e9440ed93a54",
+      "answered": 9,
+      "blocker_count": 0,
+      "coverage_archive_member": "trials/p070-r4/fast/proposal_feedback_coverage.json",
+      "coverage_archive_sha256": "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+      "global_verdict": "approved",
+      "historical_origin": "f0050972-3c01-4fe8-b243-5b11a03f429a",
+      "independent_decisions": [
+        {
+          "decision": {
+            "criterion_results": [
+              {
+                "basis": "The pinned draft still records the external prerequisite hold",
+                "criterion_id": "P070-OBSROLL-R4-003",
+                "evidence": [
+                  {
+                    "selector": {
+                      "pointer": "/status",
+                      "type": "json_pointer"
+                    },
+                    "source": {
+                      "name": "proposal_current",
+                      "producing_generation": 10,
+                      "run_id": "e2634da3-146a-4b16-b5d2-83108912a049",
+                      "source_sha256": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd"
+                    }
+                  }
+                ],
+                "status": "open"
+              }
+            ],
+            "decision_id": "05db0524-ddce-4866-9d91-2cd6f7b50907:deferred-item",
+            "expected_previous_decision_id": null,
+            "issuer": {
+              "agent_execution_id": "05db0524-ddce-4866-9d91-2cd6f7b50907",
+              "type": "reviewer"
+            },
+            "item_id": "P070-OBSROLL-R4-003",
+            "item_revision": 1,
+            "review_pass_id": "4ac12c56-2c2b-4212-b916-e9440ed93a54",
+            "reviewed_proposal": {
+              "name": "proposal_current",
+              "producing_generation": 10,
+              "run_id": "e2634da3-146a-4b16-b5d2-83108912a049",
+              "source_sha256": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd"
+            },
+            "run_id": "e2634da3-146a-4b16-b5d2-83108912a049",
+            "schema_version": 1,
+            "source_review_pass_id": "be241ff8-d580-42b1-9df3-f8ceb14e8f2f"
+          },
+          "publication": {
+            "name": "proposal_review_product_owner",
+            "producing_generation": 12,
+            "run_id": "e2634da3-146a-4b16-b5d2-83108912a049",
+            "source_sha256": "11ae0000bbb232fe5ef6c1983936dd86cf3ddee95451169fb471577ddc3fdbd3"
+          },
+          "receipt": {
+            "decision_id": "05db0524-ddce-4866-9d91-2cd6f7b50907:deferred-item",
+            "is_current_revision": true,
+            "reopened": false,
+            "status": "open"
+          }
+        }
+      ],
+      "items": [
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-001",
+                "item_id": "P070-API-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "05db0524-ddce-4866-9d91-2cd6f7b50907",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b8ab89a2-36e8-455f-ac9b-a68863f4ca8e",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "aef4b277-56a1-4cb0-819e-fa36bff7c4c6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "38b3a0f8-045e-4fe4-89d7-8f356bdb833b",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "4ac12c56-2c2b-4212-b916-e9440ed93a54"
+          },
+          "item_id": "P070-API-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-002",
+                "item_id": "P070-API-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "05db0524-ddce-4866-9d91-2cd6f7b50907",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b8ab89a2-36e8-455f-ac9b-a68863f4ca8e",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "aef4b277-56a1-4cb0-819e-fa36bff7c4c6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "38b3a0f8-045e-4fe4-89d7-8f356bdb833b",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "4ac12c56-2c2b-4212-b916-e9440ed93a54"
+          },
+          "item_id": "P070-API-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-API-R4-003",
+                "item_id": "P070-API-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "05db0524-ddce-4866-9d91-2cd6f7b50907",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b8ab89a2-36e8-455f-ac9b-a68863f4ca8e",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "aef4b277-56a1-4cb0-819e-fa36bff7c4c6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "38b3a0f8-045e-4fe4-89d7-8f356bdb833b",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "4ac12c56-2c2b-4212-b916-e9440ed93a54"
+          },
+          "item_id": "P070-API-R4-003",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-001",
+                "item_id": "P070-OBSROLL-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "05db0524-ddce-4866-9d91-2cd6f7b50907",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b8ab89a2-36e8-455f-ac9b-a68863f4ca8e",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "aef4b277-56a1-4cb0-819e-fa36bff7c4c6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "38b3a0f8-045e-4fe4-89d7-8f356bdb833b",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "4ac12c56-2c2b-4212-b916-e9440ed93a54"
+          },
+          "item_id": "P070-OBSROLL-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-002",
+                "item_id": "P070-OBSROLL-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "05db0524-ddce-4866-9d91-2cd6f7b50907",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b8ab89a2-36e8-455f-ac9b-a68863f4ca8e",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "aef4b277-56a1-4cb0-819e-fa36bff7c4c6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "38b3a0f8-045e-4fe4-89d7-8f356bdb833b",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "4ac12c56-2c2b-4212-b916-e9440ed93a54"
+          },
+          "item_id": "P070-OBSROLL-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-OBSROLL-R4-003",
+                "item_id": "P070-OBSROLL-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "05db0524-ddce-4866-9d91-2cd6f7b50907",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b8ab89a2-36e8-455f-ac9b-a68863f4ca8e",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "aef4b277-56a1-4cb0-819e-fa36bff7c4c6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "38b3a0f8-045e-4fe4-89d7-8f356bdb833b",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [
+              {
+                "decision_id": "05db0524-ddce-4866-9d91-2cd6f7b50907:deferred-item",
+                "issuer_key": "reviewer:05db0524-ddce-4866-9d91-2cd6f7b50907"
+              }
+            ],
+            "review_pass_id": "4ac12c56-2c2b-4212-b916-e9440ed93a54"
+          },
+          "item_id": "P070-OBSROLL-R4-003",
+          "item_revision": 1,
+          "status": "open"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-001",
+                "item_id": "P070-REL-R4-001",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "05db0524-ddce-4866-9d91-2cd6f7b50907",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b8ab89a2-36e8-455f-ac9b-a68863f4ca8e",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "aef4b277-56a1-4cb0-819e-fa36bff7c4c6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "38b3a0f8-045e-4fe4-89d7-8f356bdb833b",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "4ac12c56-2c2b-4212-b916-e9440ed93a54"
+          },
+          "item_id": "P070-REL-R4-001",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-002",
+                "item_id": "P070-REL-R4-002",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "05db0524-ddce-4866-9d91-2cd6f7b50907",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b8ab89a2-36e8-455f-ac9b-a68863f4ca8e",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "aef4b277-56a1-4cb0-819e-fa36bff7c4c6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "38b3a0f8-045e-4fe4-89d7-8f356bdb833b",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "4ac12c56-2c2b-4212-b916-e9440ed93a54"
+          },
+          "item_id": "P070-REL-R4-002",
+          "item_revision": 1,
+          "status": "unverified"
+        },
+        {
+          "decision_authority": {
+            "assignments": [
+              {
+                "criterion_id": "P070-REL-R4-003",
+                "item_id": "P070-REL-R4-003",
+                "item_revision": 1,
+                "owners": [
+                  {
+                    "agent_execution_id": "05db0524-ddce-4866-9d91-2cd6f7b50907",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "b8ab89a2-36e8-455f-ac9b-a68863f4ca8e",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "aef4b277-56a1-4cb0-819e-fa36bff7c4c6",
+                    "type": "reviewer"
+                  },
+                  {
+                    "agent_execution_id": "38b3a0f8-045e-4fe4-89d7-8f356bdb833b",
+                    "type": "reviewer"
+                  }
+                ]
+              }
+            ],
+            "current_decisions": [],
+            "review_pass_id": "4ac12c56-2c2b-4212-b916-e9440ed93a54"
+          },
+          "item_id": "P070-REL-R4-003",
+          "item_revision": 1,
+          "status": "unverified"
+        }
+      ],
+      "reopened": 0,
+      "replay_run_id": "e2634da3-146a-4b16-b5d2-83108912a049",
+      "reviewed_proposal": {
+        "name": "proposal_current",
+        "producing_generation": 10,
+        "run_id": "e2634da3-146a-4b16-b5d2-83108912a049",
+        "source_sha256": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd"
+      },
+      "source_review_pass_id": "be241ff8-d580-42b1-9df3-f8ceb14e8f2f",
+      "transport": "versioned_api",
+      "verified": 0
+    }
+  ],
+  "scenario": "explicit_v1_adoption_of_nine_original_obligations"
+}

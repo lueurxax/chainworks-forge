@@ -1,0 +1,27 @@
+   Compiling serde_core v1.0.229
+   Compiling syn v3.0.5
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.20
+   Compiling tokio-macros v2.7.2
+   Compiling serde_json v1.0.151
+   Compiling serde_spanned v1.1.1
+   Compiling uuid v1.26.0
+   Compiling thiserror v2.0.20
+   Compiling toml_datetime v1.1.1+spec-1.1.0
+   Compiling toml v1.1.5+spec-1.1.0
+   Compiling tokio v1.53.1
+   Compiling async-trait v0.1.92
+   Compiling serde v1.0.229
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling chrono v0.4.45
+   Compiling domain v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/domain)
+   Compiling acp v0.1.0 (/Users/user/Documents/Chainworks Forge/control-plane/crates/acp)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 13.06s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/debug/deps/acp-79898ce6cbec4746)
+
+running 2 tests
+test input_context::review_context_tests::review_context_file_output_binding_preserves_record_transport_invariants ... ok
+test input_context::review_context_tests::review_context_writer_waits_are_a_separate_pinned_block_for_both_transports ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 266 filtered out; finished in 0.00s
+

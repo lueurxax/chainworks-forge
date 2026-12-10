@@ -1,0 +1,241 @@
+{
+  "purpose": "Full closeout verification after canonical documentation and runtime asset relocation, and proposal retirement",
+  "gate": "review-context",
+  "gate_exit_code": 0,
+  "timestamp": "2026-12-10T19:26:32.330971+02:00",
+  "original_report_directory": "/Users/user/Library/Application Support/Chainworks Forge/test-reports/gate-r43faj2c/review-context",
+  "head": "3993a954a89efd725868b79cc08999b01711721b",
+  "source_fingerprint": "63515afbc24fbc3f86548ceef3078595b6881a3511f30a473816963898965839",
+  "source_files": 1003,
+  "source_bytes": 25385098,
+  "canonical_sha256": "8185e90a58da08a34b029ef26ce2a4294f9a84c8798f0a51cfad0982bc28dd02",
+  "source_unchanged": true,
+  "suite_count": 25,
+  "totals": {
+    "passed": 178,
+    "failed": 0,
+    "ignored": 2
+  },
+  "suites": [
+    {
+      "suite": "domain",
+      "command": "-p domain --test review_context",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "fragment-selector",
+      "command": "-p domain --lib review_evidence",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "storage",
+      "command": "-p db --test review_context",
+      "passed": 11,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "side-effect-page",
+      "command": "-p db --lib side_effect_page",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "native-source-lookup",
+      "command": "-p db --lib native_release_partner_lookups_stay_bounded",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "native-provider-key",
+      "command": "-p db --test workflow_outputs native_release_prefix_on_provider_submit_remains_readable",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "workflow",
+      "command": "-p workflow --test review_context",
+      "passed": 6,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "engine",
+      "command": "-p engine --lib review_context",
+      "passed": 66,
+      "failed": 0,
+      "ignored": 1
+    },
+    {
+      "suite": "input-boundary",
+      "command": "-p acp --lib review_context_",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "execution-flow",
+      "command": "-p engine --test review_context",
+      "passed": 7,
+      "failed": 0,
+      "ignored": 1
+    },
+    {
+      "suite": "continuation",
+      "command": "-p daemon --test proposal_086_mcp_continuation_live_reuse p086_mcp_continue_work_ -- --test-threads=1",
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "provider-lifecycle",
+      "command": "-p engine --test integration -- p049_input_context_resurrection_rejects steward_executor_tests",
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "quarantine-daemon",
+      "command": "-p daemon --test review_context_quarantine",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "native-receipt",
+      "command": "-p engine --test release review_context_native_ -- --test-threads=1",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "runtime-proof",
+      "command": "-p engine --lib review_context_activation::tests::validate_runtime_reports_from_environment -- --exact",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "enrollment",
+      "command": "-p engine --test integration review_context_start_run -- --test-threads=1",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "access",
+      "command": "-p db --test review_source_access",
+      "passed": 12,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "evidence-api",
+      "command": "-p mcp-server --test review_evidence",
+      "passed": 24,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "attach-readback",
+      "command": "-p mcp-server --lib attach_receipt_get",
+      "passed": 7,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "attach-contract",
+      "command": "-p graphql-server --test proposal_086_continuation_readback p086_graphql_attach_receipt",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "side-effect-readback",
+      "command": "-p mcp-server --test proposal_078_effects_tools proposal_078_effects_reconcile",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "side-effect-receipt",
+      "command": "-p mcp-server --test proposal_078_effects_tools native_git_recovery",
+      "passed": 9,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "timeline",
+      "command": "-p graphql-server --lib runtime_timeline_p093",
+      "passed": 8,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "routing-regression",
+      "command": "-p engine --test integration p060 -- --test-threads=1",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "suite": "deployment-replacement",
+      "command": "scripts/tests/review-context-deployment.sh",
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0
+    }
+  ],
+  "ignored": [
+    "test executor::review_context_measurements::tests::crash::usage_child ... ignored, owned child process of the usage checkpoint SIGKILL test",
+    "test review_storage_postgres_native_review_settlement_round_trips ... ignored, requires isolated PostgreSQL; executed by review-storage gate"
+  ],
+  "daemon_identity": {
+    "source_tree_sha256": "63515afbc24fbc3f86548ceef3078595b6881a3511f30a473816963898965839",
+    "shared_build_sha256": "f3ea68f3e5a9274c83f6f894100abc07d57f0a90d0dd4cd7de533cf8e0a4597f",
+    "process_image": "f3956675401442d27a3b584265b48aa3caa9284be4b71a9a59c4d3ff57dc88a3",
+    "linked_program_sha256": "14ded1e7eb68f5714743e2f5a3e94647a4ac21cb29ccd19123b90c01d33b4f1f",
+    "debug_assertions": true
+  },
+  "runtime_identities": {
+    "files": {
+      "debug_assertions": true,
+      "linked_program_sha256": "bd64852fbeaf65bcad925f864b33a0eedefa895cb2130b0961e3bfdc36167963",
+      "process_image": "4a2fd15bf159ce9f291022c7a2e2cc6198ccdd3daf22ea9b113d7dd3e4d9c4e4",
+      "shared_build_sha256": "f3ea68f3e5a9274c83f6f894100abc07d57f0a90d0dd4cd7de533cf8e0a4597f",
+      "source_tree_sha256": "63515afbc24fbc3f86548ceef3078595b6881a3511f30a473816963898965839"
+    },
+    "versioned_api": {
+      "debug_assertions": true,
+      "linked_program_sha256": "bd64852fbeaf65bcad925f864b33a0eedefa895cb2130b0961e3bfdc36167963",
+      "process_image": "4a2fd15bf159ce9f291022c7a2e2cc6198ccdd3daf22ea9b113d7dd3e4d9c4e4",
+      "shared_build_sha256": "f3ea68f3e5a9274c83f6f894100abc07d57f0a90d0dd4cd7de533cf8e0a4597f",
+      "source_tree_sha256": "63515afbc24fbc3f86548ceef3078595b6881a3511f30a473816963898965839"
+    }
+  },
+  "runtime_inputs": {
+    "files": {
+      "ordinary": 7,
+      "split": 8,
+      "status": "pass"
+    },
+    "versioned_api": {
+      "ordinary": 7,
+      "split": 8,
+      "status": "pass"
+    }
+  },
+  "archive_verified_original_hashes": 48,
+  "cargo_profile": "dev",
+  "rust_test_threads": 4,
+  "cargo_build_jobs": 4,
+  "rust_min_stack": 8388608,
+  "prior_acceptance_evidence": "../../verification.json"
+}

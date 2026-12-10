@@ -1,0 +1,117 @@
+{
+  "decision": "CLOSED WITH RETAINED HISTORY",
+  "mode": "auto",
+  "timestamp": "2026-12-10T19:26:39.839270+02:00",
+  "retired_proposal": "docs/proposals/113-versioned-review-findings-and-agent-context.md",
+  "readiness": {
+    "source": "docs/reviews/113-versioned-review-findings-and-agent-context_IMPLEMENTATION_AUDIT_R3.md",
+    "verdict": "Implemented / Ready",
+    "accepted_implementation_gate": {
+      "passed": 177,
+      "failed": 0,
+      "ignored": 2
+    },
+    "originals_archive": "retired-proposal.zip"
+  },
+  "head": "3993a954a89efd725868b79cc08999b01711721b",
+  "worktree": "Existing shared dirty, staged and untracked work preserved; no commit, push or deployment performed by this closeout",
+  "canonical_owners_updated": [
+    "docs/reference/review-context.md",
+    "docs/reference/test-gates.md"
+  ],
+  "indexes_updated": [
+    "README.md",
+    "docs/README.md"
+  ],
+  "existing_navigation_verified": [
+    "docs/reference/README.md",
+    "docs/reference/current-system-baseline.md"
+  ],
+  "adjacent_reference_pointer_repaired": "docs/reference/review-storage.md",
+  "dependent_documents_repaired": [
+    "docs/proposals/115-postgresql-review-storage-and-search.md",
+    "docs/proposals/117-versioned-forge-api-without-intermediate-files.md",
+    "docs/proposals/115-postgresql-review-storage-and-search.review/evidence-pack.md",
+    "docs/proposals/115-postgresql-review-storage-and-search.review/proposal-readiness-review-2026-12-09.md",
+    "docs/proposals/115-postgresql-review-storage-and-search.review/proposal-readiness-review.md",
+    "docs/proposals/115-postgresql-review-storage-and-search.review/routing-record.md",
+    "docs/proposals/115-postgresql-review-storage-and-search.review/evidence-pack-2026-12-09.md",
+    "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md"
+  ],
+  "retired_markdown_paths": [
+    "docs/proposals/113-versioned-review-findings-and-agent-context.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context_IMPLEMENTATION_AUDIT_R1.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context_IMPLEMENTATION_AUDIT_R2.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context_IMPLEMENTATION_AUDIT_R3.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context.review/evidence-pack-r1.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context.review/evidence-pack.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context.review/proposal-readiness-review-r1.md",
+    "docs/proposals/113-versioned-review-findings-and-agent-context.review/proposal-readiness-review.md"
+  ],
+  "archive": {
+    "path": "retired-proposal.zip",
+    "entries_verified": 9,
+    "bytes": 205772,
+    "sha256": "286b8cef590c76c18a577b351fc2a26d60d59c969361148a94472002f1cffc1e"
+  },
+  "runtime_assets_owner": "docs/evidence/rollout-contract/review-context",
+  "runtime_assets": [
+    "docs/evidence/rollout-contract/review-context/README.md",
+    "docs/evidence/rollout-contract/review-context/failure-cases.fixture.json",
+    "docs/evidence/rollout-contract/review-context/operator-readback.fixture.json",
+    "docs/evidence/rollout-contract/review-context/rollout-contract.json"
+  ],
+  "source_roots": [
+    "control-plane/Cargo.toml",
+    "control-plane/Cargo.lock",
+    "control-plane/crates",
+    "scripts",
+    "examples",
+    "docs/reference",
+    "docs/evidence/rollout-contract/review-context"
+  ],
+  "closeout_verification": {
+    "gate": "review-context",
+    "gate_exit_code": 0,
+    "source_fingerprint": "63515afbc24fbc3f86548ceef3078595b6881a3511f30a473816963898965839",
+    "source_files": 1003,
+    "source_bytes": 25385098,
+    "canonical_sha256": "8185e90a58da08a34b029ef26ce2a4294f9a84c8798f0a51cfad0982bc28dd02",
+    "source_unchanged": true,
+    "suite_count": 25,
+    "totals": {
+      "passed": 178,
+      "failed": 0,
+      "ignored": 2
+    },
+    "runtime_inputs": {
+      "files": {
+        "ordinary": 7,
+        "split": 8,
+        "status": "pass"
+      },
+      "versioned_api": {
+        "ordinary": 7,
+        "split": 8,
+        "status": "pass"
+      }
+    }
+  },
+  "documentation_verification": {
+    "status": "PASS",
+    "active_errors": 0,
+    "p113_related_broken_links": 0,
+    "unrelated_existing_link_findings": 95,
+    "p114_originals_unchanged": 7,
+    "scope": "rg-visible repository source; runtime/backups excluded"
+  },
+  "intentional_history": [
+    "Byte-exact nine-entry proposal/review/audit/declaration ZIP with SHA-256 manifest",
+    "Relocated latest accepted audit R3; original bytes remain in ZIP",
+    "docs/reviews/113-versioned-review-findings-and-agent-context.md compatibility pointer for pinned historical P114 links",
+    "Historical p113 wire, metric, revision and test identifiers remain stable; review-context is the sole semantic gate",
+    "Exact docs/proposals/113/rollout-contract.json legacy runtime alias falls back only on confirmed safe absence; any existing legacy file retains authority",
+    "Dated implementation plans and evidence retain their historical labels; active operational dependencies use reference documentation"
+  ],
+  "rollout": "No admission enablement or deployment; new v1 enrollment remains closed pending its separate successful native attestation"
+}

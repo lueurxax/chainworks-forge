@@ -1,0 +1,103 @@
+{
+  "status": "passed_and_source_frozen",
+  "canonical_directory": "docs/evidence/rollout-contract/review-context",
+  "retired_sidecar_compatibility_alias": "docs/proposals/113/rollout-contract.json",
+  "source_roots": [
+    "control-plane/Cargo.toml",
+    "control-plane/Cargo.lock",
+    "control-plane/crates",
+    "scripts",
+    "examples",
+    "docs/reference",
+    "docs/evidence/rollout-contract/review-context"
+  ],
+  "files": [
+    {
+      "path": "control-plane/crates/db/build.rs",
+      "sha256": "b7153924a47ff30e8697b8a303a7011a7037d4b63a990ec0e7e6e5f39474fdb4",
+      "bytes": 2043
+    },
+    {
+      "path": "control-plane/crates/db/src/review_context_fingerprint.rs",
+      "sha256": "b520df114d78969ea21bbcc92b003c4335e33076975f9eb5af72d88398aa7eec",
+      "bytes": 2909
+    },
+    {
+      "path": "control-plane/crates/db/tests/review_context.rs",
+      "sha256": "ca0f312e405bc3a5bc3bb4252cb72b633e788d33e231e9eafe3a8be2cd6d1910",
+      "bytes": 38727
+    },
+    {
+      "path": "control-plane/crates/db/tests/review_source_access.rs",
+      "sha256": "ea30a8483bde62a51a9f1d8e281b6e6ac94d2f0a495eddb80144a88319e3307e",
+      "bytes": 37136
+    },
+    {
+      "path": "control-plane/crates/engine/src/orchestrator/tests/review_context.rs",
+      "sha256": "8ab174d970ed15c605e58eeafe240f16df84bd423ee7ab7f05d92ba2b5d56138",
+      "bytes": 46810
+    },
+    {
+      "path": "control-plane/crates/engine/src/review_context_activation/tests.rs",
+      "sha256": "cde7902476aa68bcff308d9768921b0c4b5005048a9df5f5ddebc54c14f1a714",
+      "bytes": 14836
+    },
+    {
+      "path": "control-plane/crates/engine/src/rollout_contract_preflight.rs",
+      "sha256": "8ecdf09c2b429b709272e7a6b254288473e271de4f1e8b1bb94ba3e1bd988ed8",
+      "bytes": 246170
+    },
+    {
+      "path": "docs/evidence/rollout-contract/review-context/README.md",
+      "sha256": "8c535498c1d2c447cd449f5dc47820e967a2b993eed409b7bcb8ee30576ddd4c",
+      "bytes": 1789
+    },
+    {
+      "path": "docs/evidence/rollout-contract/review-context/failure-cases.fixture.json",
+      "sha256": "bcf69e9d6cac86433558f9608fccb7407739bc98718ec2af04e3e6ffffacdc2e",
+      "bytes": 6343
+    },
+    {
+      "path": "docs/evidence/rollout-contract/review-context/operator-readback.fixture.json",
+      "sha256": "6e957b4a29b998ffc784e76cf71735ea01a76f207a9f2e2798a6c07a0d37c324",
+      "bytes": 10234
+    },
+    {
+      "path": "docs/evidence/rollout-contract/review-context/rollout-contract.json",
+      "sha256": "bac56823314f9cf1199d11a05b57ed5d31398c56db272c652bf42756580a12e8",
+      "bytes": 6303
+    },
+    {
+      "path": "scripts/review-context-gate.sh",
+      "sha256": "f3752639e5660453a986f21c42e1459b902735523a4f9d78fed52fc01c7fbeb1",
+      "bytes": 5322
+    }
+  ],
+  "static_log": "/private/tmp/p113-closeout-paths-static.log",
+  "focused_log": "/private/tmp/p113-closeout-paths-legacy-green.log",
+  "db_log": "/private/tmp/p113-closeout-paths-db.log",
+  "checks": {
+    "static_syntax_lint_wire_preservation_and_parity": "PASS",
+    "final_focused_engine": {
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0
+    },
+    "db_review_context": {
+      "passed": 11,
+      "failed": 0,
+      "ignored": 0
+    },
+    "db_review_source_access": {
+      "passed": 12,
+      "failed": 0,
+      "ignored": 0
+    },
+    "legacy_authority_red_control": {
+      "failed_as_expected": 1,
+      "reason": "unconditional alias replaced distinct present legacy contract"
+    }
+  },
+  "legacy_authority_red_log": "/private/tmp/p113-closeout-paths-legacy-red.log",
+  "legacy_fallback": "Only confirmed absence through ordinary ancestors; present legacy asset keeps original loader; symlinks and filesystem errors do not trigger fallback."
+}

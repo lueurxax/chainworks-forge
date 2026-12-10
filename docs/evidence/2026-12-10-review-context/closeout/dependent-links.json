@@ -1,0 +1,34 @@
+{
+  "docs/proposals/115-postgresql-review-storage-and-search.md": {
+    "before": "b457998dd9c9c80f7e8f64ca4e0e2db407e394bdfbd3ace6df457d666dae1d25",
+    "after": "63c56b625f01d2c33a3b20c757dd02b915d67765c7a73606de572bf320f81704"
+  },
+  "docs/proposals/117-versioned-forge-api-without-intermediate-files.md": {
+    "before": "8cfc330f5cd8c0e2e044fee213e675ecc8f281d03e176c45f0b6297f02955038",
+    "after": "d85ce37c85976f964676f13b415523e0344dcbf427527ebd1f2be2ba833673fd"
+  },
+  "docs/proposals/115-postgresql-review-storage-and-search.review/evidence-pack.md": {
+    "before": "d55142992eee89b5dd254863a2ffbc0c0b609b9cf9f6a5fb5c47bcd8f81a2f60",
+    "after": "fb994f84117e98a1f1dcb462890011278a58ea6fa46e7ae8a3497d6a489f428d"
+  },
+  "docs/proposals/115-postgresql-review-storage-and-search.review/proposal-readiness-review-2026-12-09.md": {
+    "before": "130cdfd8a88d0230ac0831d87696547bf6e95b1e787e3267ad0a687e48482a6b",
+    "after": "aee7c89d8a918d4c77853a4969bd390461552c1f1ecc46099ee4e9502542ec72"
+  },
+  "docs/proposals/115-postgresql-review-storage-and-search.review/proposal-readiness-review.md": {
+    "before": "fbc4541604676239cf1bf13fb1f6d334a45f57b2d9e2231cb9fc8f9f2a0f34d2",
+    "after": "f2e08084d7ac5214efa79036d23125d5eb5be5a84a209669e1a10cad50f1857c"
+  },
+  "docs/proposals/115-postgresql-review-storage-and-search.review/routing-record.md": {
+    "before": "d9f6390d4c581b71fa73b20932c32d6a7b656b4fcccf485a96f19a41129debde",
+    "after": "b3b65fbff8f39a3b1d3b61f7062d005380d237ea79ce342554e4f404c7d9545c"
+  },
+  "docs/proposals/115-postgresql-review-storage-and-search.review/evidence-pack-2026-12-09.md": {
+    "before": "0edc4b7258510172e775e72721c30b5073ff8c8bf1f683148e4c0f90f9ddf6cc",
+    "after": "071a11e2d60c4f4f331b1713b8ccb6335064707a25019092015ca03507ba57f5"
+  },
+  "docs/proposals/115-postgresql-review-storage-and-search_IMPLEMENTATION_AUDIT_R1.md": {
+    "before": "dcc1d88945ac0f108298ac2722e43fd349d6a66002fcdd74f1d62e12dfc887d9",
+    "after": "eae1591e847c4bc9186ba078e7fe56e27b466ad83537aae29c06546415d2699d"
+  }
+}
