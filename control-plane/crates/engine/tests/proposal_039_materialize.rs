@@ -1,45 +1,24 @@
+#[path = "p039_fixture/repository.rs"]
+#[allow(dead_code)]
+mod repository;
+use engine::run_carry_forward::preview as preview_types;
+
 use engine::run_carry_forward::{materialize, PreviewOptions, WorkspacePlanner};
+use repository::{commit_fixture_base, git_output as git};
 use std::{
     fs,
     os::unix::fs::{symlink, PermissionsExt},
-    path::Path,
-    process::Command,
+    path::{Path, PathBuf},
 };
 use uuid::Uuid;
 
-fn git(path: &Path, args: &[&str]) -> Vec<u8> {
-    let output = Command::new("git")
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(path)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{:?}: {}",
-        args,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-fn source(base: &Path) -> std::path::PathBuf {
+fn source(base: &Path) -> PathBuf {
     let source = base.join("source");
     fs::create_dir(&source).unwrap();
-    git(&source, &["init", "-b", "main"]);
-    git(&source, &["config", "user.name", "P039 Test"]);
-    git(&source, &["config", "user.email", "p039@example.invalid"]);
     fs::write(source.join("code.txt"), b"original\n").unwrap();
     fs::write(source.join("deleted.txt"), b"old\n").unwrap();
     fs::write(source.join("rename.txt"), b"renamed bytes\n").unwrap();
-    git(&source, &["add", "."]);
-    git(&source, &["commit", "-m", "initial"]);
+    commit_fixture_base(&source, "initial");
     source
 }
 
@@ -53,7 +32,7 @@ async fn first_preview_of_clean_materialized_checkout_never_refreshes_its_index(
     let receipt = materialize(&preview, base.path(), Uuid::new_v4())
         .await
         .unwrap();
-    let index_path = std::path::PathBuf::from(
+    let index_path = PathBuf::from(
         String::from_utf8(git(
             &receipt.checkout_root,
             &["rev-parse", "--git-path", "index"],
@@ -62,8 +41,7 @@ async fn first_preview_of_clean_materialized_checkout_never_refreshes_its_index(
         .trim(),
     );
     let before = fs::read(&index_path).unwrap();
-    // read-tree populated the index before the overlay created the clean files.
-    // The first inventory must not refresh the index it has just witnessed.
+    // read-tree populated the index before the overlay created the clean files; first inventory must not refresh it.
     let first = WorkspacePlanner::preview(&receipt.checkout_root, PreviewOptions::default())
         .await
         .unwrap();
@@ -115,15 +93,11 @@ async fn lfs_pointer_and_filter_are_rejected_without_hydration_or_filter_executi
             );
         }
         let index = fs::read(source.join(".git/index")).unwrap();
-        let error = WorkspacePlanner::preview(&source, PreviewOptions::default())
+        let err = WorkspacePlanner::preview(&source, PreviewOptions::default())
             .await
             .unwrap_err();
-        assert!(
-            error.to_string().contains("unsupported_frontier"),
-            "{error:#}"
-        );
-        assert!(!marker.exists());
-        assert!(!source.join(".git/lfs").exists());
+        assert!(err.to_string().contains("unsupported_frontier"), "{err:#}");
+        assert!(!marker.exists() && !source.join(".git/lfs").exists());
         assert_eq!(
             fs::read(source.join("asset.bin")).unwrap(),
             pointer.as_bytes()
@@ -158,12 +132,11 @@ async fn staged_and_committed_submodules_are_rejected_without_initializing_them(
             git(&source, &["commit", "-m", "fixture gitlink"]);
         }
         let index = fs::read(source.join(".git/index")).unwrap();
-        let error = WorkspacePlanner::preview(&source, PreviewOptions::default())
+        let err = WorkspacePlanner::preview(&source, PreviewOptions::default())
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("submodule"), "{error:#}");
-        assert!(!source.join("vendor").exists());
-        assert!(!source.join(".git/modules").exists());
+        assert!(err.to_string().contains("submodule"), "{err:#}");
+        assert!(!source.join("vendor").exists() && !source.join(".git/modules").exists());
         assert_eq!(fs::read(source.join(".git/index")).unwrap(), index);
         assert!(git(&source, &["branch", "--list", "carry-forward-*"]).is_empty());
     }
@@ -202,8 +175,10 @@ async fn materialized_checkout_is_independent_and_preserves_working_bytes_and_or
             fs::read(receipt.checkout_root.join("new.txt")).unwrap(),
             b"untracked\n"
         );
-        assert!(!receipt.checkout_root.join("deleted.txt").exists());
-        assert!(!receipt.checkout_root.join("rename.txt").exists());
+        assert!(
+            !receipt.checkout_root.join("deleted.txt").exists()
+                && !receipt.checkout_root.join("rename.txt").exists()
+        );
         assert_eq!(
             fs::read(receipt.checkout_root.join("renamed.txt")).unwrap(),
             b"renamed bytes\n"
@@ -316,10 +291,10 @@ async fn destination_cannot_be_inside_linked_worktree_git_metadata() {
         .unwrap();
     let operation = Uuid::new_v4();
     let metadata = main.join(".git");
-    let error = materialize(&preview, &metadata, operation)
+    let err = materialize(&preview, &metadata, operation)
         .await
         .unwrap_err();
-    assert!(error
+    assert!(err
         .to_string()
         .contains("unsafe_path: Git metadata destination"));
     assert!(!metadata.join(operation.to_string()).exists());
@@ -341,8 +316,10 @@ async fn file_and_directory_replacements_preserve_the_final_tree_and_historical_
     let preview = WorkspacePlanner::preview(&source, PreviewOptions::default())
         .await
         .unwrap();
-    assert!(preview.entry("code.txt").unwrap().deleted);
-    assert!(preview.entry("container/old.txt").unwrap().deleted);
+    assert!(
+        preview.entry("code.txt").unwrap().deleted
+            && preview.entry("container/old.txt").unwrap().deleted
+    );
     let receipt = materialize(&preview, base.path(), Uuid::new_v4())
         .await
         .unwrap();

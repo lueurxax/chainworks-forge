@@ -28,31 +28,32 @@ async fn witness(pool: &SqlitePool, run: RunId) -> ContentDigest {
         .unwrap()
 }
 
-// Snapshot fixture table rows without excluding source authority or audit tables.
 async fn database_rows(pool: &SqlitePool) -> BTreeMap<String, Vec<String>> {
-    fn identifier(name: &str) -> String {
+    fn ident(name: &str) -> String {
         format!("\"{}\"", name.replace('"', "\"\""))
     }
     let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
         .fetch_all(pool).await.unwrap();
     let mut result = BTreeMap::new();
     for table in tables {
-        let columns: Vec<String> =
+        let cols: Vec<String> =
             sqlx::query_scalar("SELECT name FROM pragma_table_info(?) ORDER BY cid")
                 .bind(&table)
                 .fetch_all(pool)
                 .await
                 .unwrap();
-        let expressions: Vec<_> = columns.iter().map(|column| {
-            let name = identifier(column);
-            format!("json_array(typeof({name}),CASE WHEN typeof({name})='blob' THEN hex({name}) ELSE {name} END)")
+        let exprs: Vec<_> = cols.iter().map(|c| {
+            let n = ident(c);
+            format!("json_array(typeof({n}),CASE WHEN typeof({n})='blob' THEN hex({n}) ELSE {n} END)")
         }).collect();
-        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT json_array(");
-        query
-            .push(expressions.join(","))
+        let mut rows: Vec<String> = sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT json_array(")
+            .push(exprs.join(","))
             .push(") FROM ")
-            .push(identifier(&table));
-        let mut rows: Vec<String> = query.build_query_scalar().fetch_all(pool).await.unwrap();
+            .push(ident(&table))
+            .build_query_scalar()
+            .fetch_all(pool)
+            .await
+            .unwrap();
         rows.sort();
         result.insert(table, rows);
     }
@@ -91,7 +92,6 @@ async fn target_without_explicit_headless_is_denied_without_rewriting_legacy_sou
     set_source_catalog(&f, &historical).await;
 
     let (service, principal) = f.service();
-    // A real eligible preview establishes that the legacy source itself is supported.
     let mut request = f.service_request(&service, &principal).await;
     let catalog_path = f.root.join("examples/agents/agents.yaml");
     let mut target: Value = serde_yaml::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
@@ -111,17 +111,20 @@ async fn target_without_explicit_headless_is_denied_without_rewriting_legacy_sou
         json!(format!("sha256:{}", current.workflow_snapshot_hash));
     request["target"]["expected_catalog_snapshot_hash"] =
         json!(format!("sha256:{}", current.catalog_snapshot_hash));
-    let policy_error = workflow::carry_forward::freeze_continuation_target_v1(
+    let policy_err = workflow::carry_forward::freeze_continuation_target_v1(
         current,
         catalog_path.to_str().unwrap(),
     )
     .unwrap_err();
-    assert!(format!("{policy_error:#}")
+    assert!(format!("{policy_err:#}")
         .contains("target_policy_incompatible: explicit headless capability required"));
-    let before_files = private_file_digests(&f.root);
-    let before_index = fs::read(f.root.join(".git/index")).unwrap();
-    let before_db = database_rows(&f.pool).await;
-    let before_witness = witness(&f.pool, f.input.source_run_id).await;
+
+    let (before_files, before_index, before_db, before_witness) = (
+        private_file_digests(&f.root),
+        fs::read(f.root.join(".git/index")).unwrap(),
+        database_rows(&f.pool).await,
+        witness(&f.pool, f.input.source_run_id).await,
+    );
     let mut preview_request = request.clone();
     for key in ["caller_request_id", "expected_plan_sha256", "reason"] {
         preview_request.as_object_mut().unwrap().remove(key);
@@ -131,7 +134,6 @@ async fn target_without_explicit_headless_is_denied_without_rewriting_legacy_sou
         .await
         .unwrap();
     assert_eq!(held["schema_version"], "run_carry_forward_preview_hold_v1");
-    // Preview classifies the compiler's outer target-profile context first.
     assert_eq!(
         held["holds"],
         json!([{"code":"target_profile_invalid","message":"target_profile_invalid"}])
@@ -150,26 +152,15 @@ async fn target_without_explicit_headless_is_denied_without_rewriting_legacy_sou
         .unwrap();
     assert_eq!(denied["status"], "denied");
     assert_eq!(denied["denial"]["code"], "target_profile_invalid");
-    assert!(denied["operation"].is_null());
-    assert!(denied["journal_id"].is_null());
+    assert!(denied["operation"].is_null() && denied["journal_id"].is_null());
     let mut after_db = database_rows(&f.pool).await;
     let receipts = after_db.get_mut("run_continuation_commands").unwrap();
-    assert!(before_db["run_continuation_commands"].is_empty());
-    assert_eq!(
-        receipts.len(),
-        1,
-        "exactly one durable denial receipt is permitted"
-    );
+    assert!(before_db["run_continuation_commands"].is_empty() && receipts.len() == 1);
     let receipt: String = sqlx::query_scalar("SELECT result_json FROM run_continuation_commands WHERE source_run_id=? AND caller_request_id=? AND command='runs.continue_blocked'")
-        .bind(f.input.source_run_id.to_string()).bind(request["caller_request_id"].as_str().unwrap())
-        .fetch_one(&f.pool).await.unwrap();
+        .bind(f.input.source_run_id.to_string()).bind(request["caller_request_id"].as_str().unwrap()).fetch_one(&f.pool).await.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&receipt).unwrap(), denied);
     receipts.clear();
-    assert_eq!(
-        after_db, before_db,
-        "no source row, reservation, fence, job, artifact or approval mutation"
-    );
-    // The raw canonical witness includes that audit receipt; do not call it unchanged.
+    assert_eq!(after_db, before_db);
     let denied_witness = witness(&f.pool, f.input.source_run_id).await;
     assert_ne!(denied_witness, before_witness);
     let replay = service
@@ -229,7 +220,7 @@ async fn structured_carried_reference_reopens_against_original_catalog_after_cur
         .await
         .unwrap()
         .into_iter()
-        .find(|input| input.original_artifact_id == original.to_string())
+        .find(|i| i.original_artifact_id == original.to_string())
         .unwrap();
     assert_eq!(installed.role, "reference_only");
     assert_eq!(installed.source_schema, HUMAN_SCHEMA);
@@ -239,7 +230,6 @@ async fn structured_carried_reference_reopens_against_original_catalog_after_cur
             .unwrap()
             .unwrap();
 
-    // Historical successor frontier setup only, not a claim of executed review/approval.
     sqlx::query("UPDATE work_items SET status='completed' WHERE run_id=? AND kind='advance_run'")
         .bind(successor.to_string())
         .execute(&f.pool)
@@ -284,7 +274,7 @@ async fn structured_carried_reference_reopens_against_original_catalog_after_cur
         prepared: before, ..
     } = preview(&f.pool, input.clone()).await.unwrap()
     else {
-        panic!("installed structured history must be eligible before target declaration removal");
+        panic!("installed structured history must be eligible before target declaration removal")
     };
     let catalog = f.root.join("examples/agents/agents.yaml");
     let mut current: Value = serde_yaml::from_slice(&fs::read(&catalog).unwrap()).unwrap();
@@ -302,17 +292,18 @@ async fn structured_carried_reference_reopens_against_original_catalog_after_cur
     ))
     .await
     .unwrap();
-    let before_witness = witness(&f.pool, successor).await;
-    let before_files = private_file_digests(&f.root);
-    let before_owned = private_file_digests(&f.owned);
-    let outcome = preview(&f.pool, input).await.unwrap();
-    let PreviewOutcome::Page { prepared, .. } = outcome else {
-        panic!("structured carried reopen held: {outcome:?}")
+    let (before_witness, before_files, before_owned) = (
+        witness(&f.pool, successor).await,
+        private_file_digests(&f.root),
+        private_file_digests(&f.owned),
+    );
+    let PreviewOutcome::Page { prepared, .. } = preview(&f.pool, input).await.unwrap() else {
+        panic!("structured carried reopen held")
     };
     let reference = prepared
         .inputs()
         .iter()
-        .find(|input| input.original_artifact_id == original)
+        .find(|i| i.original_artifact_id == original)
         .unwrap();
     assert_eq!(
         reference.reference,
@@ -320,10 +311,20 @@ async fn structured_carried_reference_reopens_against_original_catalog_after_cur
             id: installed.input_id.parse().unwrap()
         }
     );
-    assert_eq!(reference.original_run_id, f.input.source_run_id);
-    assert_eq!(reference.immediate_source_run_id, successor);
-    assert_eq!(reference.role, EntryRole::ReferenceOnly);
-    assert!(reference.mandatory);
+    assert_eq!(
+        (
+            reference.original_run_id,
+            reference.immediate_source_run_id,
+            reference.role,
+            reference.mandatory
+        ),
+        (
+            f.input.source_run_id,
+            successor,
+            EntryRole::ReferenceOnly,
+            true
+        )
+    );
     assert_eq!(reference.source_contract, HUMAN_SCHEMA);
     assert_eq!(reference.sha256, ContentDigest::of(HUMAN_BYTES));
     assert_eq!(
@@ -331,14 +332,16 @@ async fn structured_carried_reference_reopens_against_original_catalog_after_cur
         before
             .inputs()
             .iter()
-            .find(|input| input.original_artifact_id == original)
+            .find(|i| i.original_artifact_id == original)
             .unwrap()
             .sha256
     );
-    assert_eq!(reference.historical_approval_relation["authority"], "none");
     assert_eq!(
-        reference.historical_approval_relation["fresh_review_required"],
-        true
+        (
+            &reference.historical_approval_relation["authority"],
+            &reference.historical_approval_relation["fresh_review_required"]
+        ),
+        (&json!("none"), &json!(true))
     );
     assert_eq!(fs::read(reference.source_path()).unwrap(), HUMAN_BYTES);
     let target: Value =
@@ -349,12 +352,14 @@ async fn structured_carried_reference_reopens_against_original_catalog_after_cur
         .unwrap()
         .unwrap();
     assert_eq!(
-        retained.catalog_snapshot_json,
-        original_run.catalog_snapshot_json
-    );
-    assert_eq!(
-        retained.catalog_snapshot_hash,
-        original_run.catalog_snapshot_hash
+        (
+            &retained.catalog_snapshot_json,
+            &retained.catalog_snapshot_hash
+        ),
+        (
+            &original_run.catalog_snapshot_json,
+            &original_run.catalog_snapshot_hash
+        )
     );
     let frozen: Value =
         serde_json::from_str(retained.catalog_snapshot_json.as_deref().unwrap()).unwrap();
@@ -381,7 +386,7 @@ async fn legacy_external_skill_without_authenticated_bytes_holds_without_source_
         .as_object()
         .unwrap()
         .values()
-        .find(|skill| skill["type"] == "external_skill")
+        .find(|s| s["type"] == "external_skill")
         .unwrap();
     assert!(f
         .root
@@ -394,18 +399,19 @@ async fn legacy_external_skill_without_authenticated_bytes_holds_without_source_
         .remove("chainworks_compiled");
     historical["catalog_snapshot_format_version"] = json!(1);
     set_source_catalog(&f, &historical).await;
-    let error = workflow::compiler::compile_from_snapshot_json(
+    let err = workflow::compiler::compile_from_snapshot_json(
         source.workflow_snapshot_json.as_deref().unwrap(),
         &serde_json::to_string(&historical).unwrap(),
         source.agent_catalog_yaml_path.as_deref().unwrap(),
     )
     .unwrap_err();
-    assert!(format!("{error:#}").contains("legacy frozen catalog cannot reference external skill"));
-    let before_witness = witness(&f.pool, f.input.source_run_id).await;
-    let before_db = database_rows(&f.pool).await;
-    let before_files = private_file_digests(&f.root);
-    let outcome = preview(&f.pool, f.input.clone()).await.unwrap();
-    let PreviewOutcome::Held { holds } = outcome else {
+    assert!(format!("{err:#}").contains("legacy frozen catalog cannot reference external skill"));
+    let (before_witness, before_db, before_files) = (
+        witness(&f.pool, f.input.source_run_id).await,
+        database_rows(&f.pool).await,
+        private_file_digests(&f.root),
+    );
+    let PreviewOutcome::Held { holds } = preview(&f.pool, f.input.clone()).await.unwrap() else {
         panic!("expected legacy compatibility hold")
     };
     assert_eq!(holds.len(), 1);

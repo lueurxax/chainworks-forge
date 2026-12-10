@@ -2,6 +2,7 @@
 #[allow(dead_code)]
 mod continuation_fixture;
 use auth::{Principal, PrincipalClass};
+use db::repos::run_continuations as c;
 use domain::{ids::RunId, CapabilityToolId};
 use engine::run_carry_forward::{CarryForwardService, ServiceConfig, ServiceError};
 use serde_json::{json, Value};
@@ -12,14 +13,14 @@ async fn fixture() -> (sqlx::SqlitePool, RunId, Principal, tempfile::TempDir) {
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .unwrap();
-    let source = RunId::new();
-    let idea = uuid::Uuid::new_v4().to_string();
+    let (source, idea) = (RunId::new(), uuid::Uuid::new_v4().to_string());
     sqlite_fixture::execute!(
         &pool,
         "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'I','B','2026-09-20T00:00:00Z')",
-        &idea,
+        &idea
     );
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','w','W','/repo','/meta','2026-09-20T00:00:00Z')").bind(source.to_string()).bind(&idea).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','w','W','/repo','/meta','2026-09-20T00:00:00Z')")
+        .bind(source.to_string()).bind(&idea).execute(&pool).await.unwrap();
     let mut operator = Principal::new("p039-operator", PrincipalClass::Operator);
     operator.tool_capabilities.extend([
         CapabilityToolId::RunsContinuationPreview,
@@ -46,22 +47,50 @@ fn fixture_service(
     )
 }
 
+async fn reserve_default(pool: &sqlx::SqlitePool, source: RunId) -> c::Continuation {
+    c::reserve(
+        pool,
+        &c::Reservation {
+            source_run_id: source.to_string(),
+            caller_fingerprint: "fixture".into(),
+            caller_request_id: uuid::Uuid::new_v4().to_string(),
+            intent_sha256: "a".repeat(64),
+            plan_ref: "plan".into(),
+            plan_sha256: "b".repeat(64),
+            target_ref: "target".into(),
+            source_witness_sha256: "c".repeat(64),
+            reason: "fixture".into(),
+        },
+    )
+    .await
+    .unwrap()
+}
+
 fn request(source: RunId) -> Value {
-    json!({"run_id":source,"target":{
-    "workflow_yaml_path":"/repo/workflow.yaml","agent_catalog_yaml_path":"/repo/agents.yaml",
-    "expected_workflow_snapshot_hash":format!("sha256:{}","a".repeat(64)),"expected_catalog_snapshot_hash":format!("sha256:{}","b".repeat(64)),
-    "delivery_configuration_json":json!({"repo_identifier":"repo","repo_root":"/repo","base_branch":"main","worktree_base_path":"/worktrees","target_branch":"main"}).to_string()},
-    "selection":{"proposal_input":{"kind":"artifact","id":uuid::Uuid::new_v4()},"reference_inputs":[],"include_dirty_work":true,"excluded_workspace_paths":[]},
-    "profile":"implementation_restart_v1","expected_plan_sha256":format!("sha256:{}","c".repeat(64)),"caller_request_id":uuid::Uuid::new_v4(),"reason":"Continue reviewed work"})
+    json!({
+        "run_id": source,
+        "target": {
+            "workflow_yaml_path": "/repo/workflow.yaml",
+            "agent_catalog_yaml_path": "/repo/agents.yaml",
+            "expected_workflow_snapshot_hash": format!("sha256:{}", "a".repeat(64)),
+            "expected_catalog_snapshot_hash": format!("sha256:{}", "b".repeat(64)),
+            "delivery_configuration_json": json!({"repo_identifier":"repo","repo_root":"/repo","base_branch":"main","worktree_base_path":"/worktrees","target_branch":"main"}).to_string(),
+        },
+        "selection": {"proposal_input":{"kind":"artifact","id":uuid::Uuid::new_v4()},"reference_inputs":[],"include_dirty_work":true,"excluded_workspace_paths":[]},
+        "profile": "implementation_restart_v1",
+        "expected_plan_sha256": format!("sha256:{}", "c".repeat(64)),
+        "caller_request_id": uuid::Uuid::new_v4(),
+        "reason": "Continue reviewed work"
+    })
 }
 
 #[tokio::test]
 async fn disabled_admission_has_durable_original_denial_and_no_fence_or_files() {
     let (pool, source, operator, dir) = fixture().await;
     let service = fixture_service(&pool, &dir, false);
-    let request = request(source);
+    let req = request(source);
     let denied = service
-        .call("runs.continue_blocked", &operator, request.clone())
+        .call("runs.continue_blocked", &operator, req.clone())
         .await
         .unwrap();
     assert_eq!(denied["status"], "denied");
@@ -73,7 +102,7 @@ async fn disabled_admission_has_durable_original_denial_and_no_fence_or_files() 
         ) > 0
     );
     let replay = service
-        .call("runs.continue_blocked", &operator, request.clone())
+        .call("runs.continue_blocked", &operator, req.clone())
         .await
         .unwrap();
     assert_eq!(replay["status"], "replayed");
@@ -85,7 +114,7 @@ async fn disabled_admission_has_durable_original_denial_and_no_fence_or_files() 
             "result=replayed,reason=rollout_hold"
         ) > 0
     );
-    let mut changed = request.clone();
+    let mut changed = req.clone();
     changed["reason"] = json!("Different intent");
     let conflict = service
         .call("runs.continue_blocked", &operator, changed)
@@ -94,15 +123,16 @@ async fn disabled_admission_has_durable_original_denial_and_no_fence_or_files() 
     assert_eq!(conflict["denial"]["code"], "idempotency_conflict");
     let mut revoked = operator;
     revoked.tool_capabilities.clear();
-    let error = service
-        .call("runs.continue_blocked", &revoked, request)
+    let err = service
+        .call("runs.continue_blocked", &revoked, req)
         .await
         .unwrap_err();
     assert_eq!(
-        error.downcast_ref::<ServiceError>(),
+        err.downcast_ref::<ServiceError>(),
         Some(&ServiceError::Unauthorized)
     );
-    let rows:i64=sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM run_continuations)+(SELECT COUNT(*) FROM run_execution_fences)+(SELECT COUNT(*) FROM work_items)+(SELECT COUNT(*) FROM provider_sessions)").fetch_one(&pool).await.unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM run_continuations)+(SELECT COUNT(*) FROM run_execution_fences)+(SELECT COUNT(*) FROM work_items)+(SELECT COUNT(*) FROM provider_sessions)")
+        .fetch_one(&pool).await.unwrap();
     assert_eq!(rows, 0);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
@@ -111,13 +141,12 @@ async fn disabled_admission_has_durable_original_denial_and_no_fence_or_files() 
 async fn service_preview_returns_typed_hold_without_a_write_or_invented_plan() {
     let (pool, source, operator, dir) = fixture().await;
     let service = fixture_service(&pool, &dir, false);
-    let mut request = request(source);
-    let map = request.as_object_mut().unwrap();
+    let mut req = request(source);
     for key in ["expected_plan_sha256", "caller_request_id", "reason"] {
-        map.remove(key);
+        req.as_object_mut().unwrap().remove(key);
     }
     let result = service
-        .call("runs.continuation_preview", &operator, request)
+        .call("runs.continuation_preview", &operator, req)
         .await
         .unwrap();
     assert_eq!(
@@ -135,24 +164,8 @@ async fn service_preview_returns_typed_hold_without_a_write_or_invented_plan() {
 
 #[tokio::test]
 async fn missing_prepared_material_is_a_readback_hold_not_internal_or_repair() {
-    use db::repos::run_continuations as c;
     let (pool, source, operator, dir) = fixture().await;
-    let op = c::reserve(
-        &pool,
-        &c::Reservation {
-            source_run_id: source.to_string(),
-            caller_fingerprint: "fixture".into(),
-            caller_request_id: uuid::Uuid::new_v4().to_string(),
-            intent_sha256: "a".repeat(64),
-            plan_ref: "plan".into(),
-            plan_sha256: "b".repeat(64),
-            target_ref: "target".into(),
-            source_witness_sha256: "c".repeat(64),
-            reason: "fixture".into(),
-        },
-    )
-    .await
-    .unwrap();
+    let op = reserve_default(&pool, source).await;
     let claimed = c::claim_preparation_for(&pool, &op.operation_id)
         .await
         .unwrap()
@@ -191,8 +204,7 @@ async fn missing_prepared_material_is_a_readback_hold_not_internal_or_repair() {
         prepared.version
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-    let activation = json!({"operation_id":op.operation_id,"expected_version":prepared.version,
-        "expected_manifest_sha256":format!("sha256:{}", "d".repeat(64)),"caller_request_id":uuid::Uuid::new_v4()});
+    let activation = json!({"operation_id":op.operation_id,"expected_version":prepared.version,"expected_manifest_sha256":format!("sha256:{}","d".repeat(64)),"caller_request_id":uuid::Uuid::new_v4()});
     let denied = service
         .call("runs.continuation_activate", &operator, activation.clone())
         .await
@@ -212,15 +224,7 @@ async fn missing_prepared_material_is_a_readback_hold_not_internal_or_repair() {
             .version,
         prepared.version
     );
-    let reconciled = service
-        .call(
-            "runs.continuation_reconcile",
-            &operator,
-            json!({"operation_id":op.operation_id,"expected_version":prepared.version,
-            "caller_request_id":uuid::Uuid::new_v4(),"reason":"Inspect missing prepared evidence"}),
-        )
-        .await
-        .unwrap();
+    let reconciled = service.call("runs.continuation_reconcile", &operator, json!({"operation_id":op.operation_id,"expected_version":prepared.version,"caller_request_id":uuid::Uuid::new_v4(),"reason":"Inspect missing prepared evidence"})).await.unwrap();
     assert_eq!(reconciled["status"], "accepted");
     assert_eq!(reconciled["operation"]["phase"], "needs_reconciliation");
     assert!(c::check_source_guard(&pool, &source.to_string())
@@ -235,40 +239,24 @@ async fn missing_prepared_material_is_a_readback_hold_not_internal_or_repair() {
 
 #[tokio::test]
 async fn disabled_service_can_abort_queued_work_and_replay_after_fence_release() {
-    use db::repos::run_continuations as c;
     let (pool, source, operator, dir) = fixture().await;
-    let op = c::reserve(
-        &pool,
-        &c::Reservation {
-            source_run_id: source.to_string(),
-            caller_fingerprint: "fixture".into(),
-            caller_request_id: uuid::Uuid::new_v4().to_string(),
-            intent_sha256: "a".repeat(64),
-            plan_ref: "plan".into(),
-            plan_sha256: "b".repeat(64),
-            target_ref: "target".into(),
-            source_witness_sha256: "c".repeat(64),
-            reason: "fixture".into(),
-        },
-    )
-    .await
-    .unwrap();
+    let op = reserve_default(&pool, source).await;
     let service = fixture_service(&pool, &dir, false);
-    let request = json!({"operation_id":op.operation_id,"expected_version":op.version,"caller_request_id":uuid::Uuid::new_v4(),"reason":"Stop queued preparation"});
+    let req = json!({"operation_id":op.operation_id,"expected_version":op.version,"caller_request_id":uuid::Uuid::new_v4(),"reason":"Stop queued preparation"});
     let accepted = service
-        .call("runs.continuation_abort", &operator, request.clone())
+        .call("runs.continuation_abort", &operator, req.clone())
         .await
         .unwrap();
     assert_eq!(accepted["status"], "accepted");
     assert_eq!(accepted["operation"]["phase"], "aborted");
     let replay = service
-        .call("runs.continuation_abort", &operator, request.clone())
+        .call("runs.continuation_abort", &operator, req.clone())
         .await
         .unwrap();
     assert_eq!(replay["status"], "replayed");
     assert_eq!(replay["operation"], accepted["operation"]);
     assert_eq!(replay["journal_id"], accepted["journal_id"]);
-    let mut stale = request;
+    let mut stale = req;
     stale["caller_request_id"] = json!(uuid::Uuid::new_v4());
     let denial = service
         .call("runs.continuation_abort", &operator, stale)
@@ -287,11 +275,7 @@ async fn disabled_service_can_abort_queued_work_and_replay_after_fence_release()
         "blocked"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(
-            i64;
-            &pool,
-            "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')",
-        ),
+        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')"),
         0
     );
 }
@@ -307,26 +291,19 @@ async fn scoped_identity_cannot_read_foreign_operations_or_mutate_even_with_exac
     ] {
         let mut scoped = operator.clone();
         scoped.run_scope = Some(scope);
-        let error = service
-            .call("runs.continue_blocked", &scoped, request(source))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<ServiceError>(),
-            Some(&ServiceError::Unauthorized)
-        );
-        let error = service
-            .call(
+        for (tool, body) in [
+            ("runs.continue_blocked", request(source)),
+            (
                 "runs.continuation_get",
-                &scoped,
-                json!({"operation_id":uuid::Uuid::new_v4()}),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<ServiceError>(),
-            Some(&ServiceError::Unauthorized)
-        );
+                json!({"operation_id": uuid::Uuid::new_v4()}),
+            ),
+        ] {
+            let err = service.call(tool, &scoped, body).await.unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<ServiceError>(),
+                Some(&ServiceError::Unauthorized)
+            );
+        }
     }
     assert_eq!(
         sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuation_commands"),

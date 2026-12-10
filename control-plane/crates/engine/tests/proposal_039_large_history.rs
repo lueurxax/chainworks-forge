@@ -73,9 +73,8 @@ async fn roundtrip(count: usize) {
         count
     );
 
-    let mut cursor = Value::Null;
-    let mut references = BTreeSet::new();
-    loop {
+    let (mut cursor, mut references) = (Value::Null, BTreeSet::new());
+    while !cursor.is_null() || references.is_empty() {
         let page = service
             .call(
                 "runs.continuation_get",
@@ -147,8 +146,9 @@ async fn roundtrip(count: usize) {
         {
             continue;
         }
-        let bytes = std::fs::read(snapshot["path"].as_str().unwrap()).unwrap();
-        let bundle: Value = serde_json::from_slice(&bytes).unwrap();
+        let bundle: Value =
+            serde_json::from_slice(&std::fs::read(snapshot["path"].as_str().unwrap()).unwrap())
+                .unwrap();
         assert_eq!(bundle["authority"], "none");
         for record in bundle["references"].as_array().unwrap() {
             let expected = context
@@ -178,8 +178,7 @@ async fn roundtrip(count: usize) {
         count + 1
     );
 
-    // A disposable successor settled at a later blocked frontier must carry the
-    // complete installed history again. This fixture does not dispatch providers.
+    // Disposable successor at a later blocked frontier carries installed history again (no provider dispatch).
     sqlx::query("UPDATE work_items SET status='completed' WHERE run_id=?")
         .bind(successor.to_string())
         .execute(&f.pool)
@@ -207,9 +206,11 @@ async fn roundtrip(count: usize) {
                 .unwrap()
                 .input_id,
         };
-    let carried = match preview(&f.pool, again).await.unwrap() {
-        PreviewOutcome::Page { prepared, .. } => prepared,
-        other => panic!("expected complete second-fork preview: {other:?}"),
+    let PreviewOutcome::Page {
+        prepared: carried, ..
+    } = preview(&f.pool, again).await.unwrap()
+    else {
+        panic!("expected complete second-fork preview")
     };
     assert_eq!(carried.inputs().len(), count + 1);
     assert_eq!(

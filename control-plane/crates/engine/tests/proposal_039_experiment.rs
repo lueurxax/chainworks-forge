@@ -1,4 +1,11 @@
 //! I1 composition proof only. No successor Run, queue item, or successful review is fabricated.
+#[path = "p039_fixture/repository.rs"]
+#[allow(dead_code)]
+mod repository;
+use engine::run_carry_forward::preview as preview_types;
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
 use chrono::Utc;
 use db::repos::{approvals, ideas, runs};
 use domain::{
@@ -11,7 +18,7 @@ use domain::{
 use engine::run_carry_forward::{materialize, PreviewOptions, WorkspacePlanner};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{fs, path::PathBuf, process::Command, sync::Arc};
+use std::{fs, path::PathBuf, sync::Arc};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -19,41 +26,9 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");
     fs::create_dir(&source).unwrap();
-    for args in [
-        vec!["init", "-b", "main"],
-        vec!["config", "user.email", "p039@example.invalid"],
-        vec!["config", "user.name", "P039 Test"],
-    ] {
-        assert!(Command::new("git")
-            .args(args)
-            .current_dir(&source)
-            .output()
-            .unwrap()
-            .status
-            .success());
-    }
     fs::write(source.join("proposal.md"), "Approved historical proposal\n").unwrap();
     fs::write(source.join("code.txt"), "original\n").unwrap();
-    for args in [
-        vec!["add", "."],
-        vec![
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-m",
-            "fixture",
-        ],
-    ] {
-        assert!(Command::new("git")
-            .args(args)
-            .current_dir(&source)
-            .output()
-            .unwrap()
-            .status
-            .success());
-    }
+    repository::commit_fixture_base(&source, "fixture");
     fs::write(source.join("code.txt"), "preserved implementation\n").unwrap();
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let catalog = repo.join("examples/agents/agents.yaml");
@@ -106,7 +81,7 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
             title: "P039 disposable source".into(),
             body: "Fixture".into(),
             workspace_root_path: Some(source.display().to_string()),
-            ..crate::test_records::test_idea()
+            ..test_records::test_idea()
         },
     )
     .await
@@ -126,7 +101,7 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
         requested_at: Utc::now(),
         decided_at: Some(Utc::now()),
         expires_at: None,
-        ..crate::test_records::test_approval(source_id)
+        ..test_records::test_approval(source_id)
     };
     approvals::insert(&pool, &old_approval).await.unwrap();
     let before =
@@ -154,8 +129,7 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
         .unwrap(),
         unresolved_findings_sha256: canonical_digest(&json!([])).unwrap(),
     };
-    let new_approval_id = ApprovalId::new();
-    let stage = StageExecutionId::new();
+    let (new_approval_id, stage) = (ApprovalId::new(), StageExecutionId::new());
     let binding = ApprovalBindingV1::pending(new_approval_id, stage, evidence.clone()).unwrap();
     assert_ne!(new_approval_id, old_approval.id);
     assert!(!binding.authorizes(&evidence, stage));
@@ -180,6 +154,3 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
     );
     pool.close().await;
 }
-
-#[path = "../../domain/test-support/records.rs"]
-mod test_records;

@@ -22,8 +22,7 @@ use db::writer::DbWriter;
 use domain::{
     execution_root::ExecutionRootKind,
     ids::{AgentExecutionId, RunId},
-    run::{DeliveryConfiguration, Run},
-    run_carry_forward::ContentDigest,
+    run::Run,
 };
 use engine::{
     run_carry_forward::{
@@ -48,13 +47,6 @@ use workflow::plan::ResolvedAgent;
 const PROJECT: &str = "Fixture.xcodeproj";
 const SENTINEL: &str = "Sentinel.txt";
 
-fn git(root: &Path, args: &[&str]) -> String {
-    String::from_utf8(repository::git_output(root, args))
-        .unwrap()
-        .trim()
-        .to_owned()
-}
-
 #[derive(Default)]
 struct Calls {
     inspections: usize,
@@ -64,7 +56,6 @@ struct Calls {
     reads: Vec<Value>,
     consent_denied: bool,
 }
-
 struct FixtureHost {
     snapshot: Mutex<HostSnapshot>,
     calls: Mutex<Calls>,
@@ -125,9 +116,9 @@ impl HeadlessPeer for FixturePeer {
             .await
             .open_projects
             .push(path.into());
-        Ok(json!({"isError":false,"structuredContent":{
-            "workspaceIdentifier":"successor-fixture", "workspacePath":path
-        }}))
+        Ok(
+            json!({"isError":false,"structuredContent":{"workspaceIdentifier":"successor-fixture","workspacePath":path}}),
+        )
     }
 
     async fn read(&mut self, arguments: Value) -> Result<Value> {
@@ -137,13 +128,18 @@ impl HeadlessPeer for FixturePeer {
             "wrong_workspace"
         );
         ensure!(arguments["filePath"] == SENTINEL, "unexpected_fixture_read");
-        let project = self.opened.as_ref().expect("read follows open");
-        let bytes = fs::read(project.parent().unwrap().join(SENTINEL))?;
+        let bytes = fs::read(
+            self.opened
+                .as_ref()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(SENTINEL),
+        )?;
         let text = std::str::from_utf8(&bytes)?.trim_end();
-        Ok(json!({"isError":false,"structuredContent":{
-            "content":format!("1\t{text}"), "filePath":SENTINEL, "fileSize":bytes.len(),
-            "totalLines":1,"linesRead":1,"startLine":1
-        }}))
+        Ok(
+            json!({"isError":false,"structuredContent":{"content":format!("1\t{text}"),"filePath":SENTINEL,"fileSize":bytes.len(),"totalLines":1,"linesRead":1,"startLine":1}}),
+        )
     }
 }
 
@@ -170,19 +166,18 @@ impl Fixture {
     async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
-        let main = base.join("main");
-        let source = base.join("source");
-        let owned = base.join("operations");
+        let (main, source, owned) = (
+            base.join("main"),
+            base.join("source"),
+            base.join("operations"),
+        );
         fs::create_dir(&main).unwrap();
         fs::create_dir(&owned).unwrap();
-        let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        repository::copy_tree(
-            &repository.join("examples/agents"),
-            &main.join("examples/agents"),
-        );
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        repository::copy_tree(&repo.join("examples/agents"), &main.join("examples/agents"));
         fs::create_dir_all(main.join("examples/workflows")).unwrap();
         fs::copy(
-            repository.join("examples/workflows/workflow.yaml"),
+            repo.join("examples/workflows/workflow.yaml"),
             main.join("examples/workflows/current.yaml"),
         )
         .unwrap();
@@ -195,7 +190,7 @@ impl Fixture {
         fs::write(main.join(SENTINEL), "main checkout\n").unwrap();
         fs::write(main.join(".gitignore"), ".chainworks/\n").unwrap();
         repository::commit_fixture_base(&main, "fixture base");
-        git(
+        repository::git(
             &main,
             &[
                 "worktree",
@@ -207,7 +202,7 @@ impl Fixture {
             ],
         );
         fs::write(source.join(SENTINEL), "carried successor\n").unwrap();
-        let source_root = resolve_execution_root(
+        let src_root = resolve_execution_root(
             main.to_str().unwrap(),
             Some(source.to_str().unwrap()),
             false,
@@ -215,71 +210,67 @@ impl Fixture {
         )
         .unwrap();
         let source_project =
-            TrustedProject::resolve(source_root, Some(PROJECT), acp::current_process_uid())
-                .unwrap();
+            TrustedProject::resolve(src_root, Some(PROJECT), acp::current_process_uid()).unwrap();
         let trust = Arc::new(ProjectTrustStore::new(base.join("operator-trust")));
         let source_grant = trust.grant(&source_project, "source-operator").unwrap();
         let db_path = base.join("fixture.sqlite");
-        let pool = db::pool::create_pool(&format!("sqlite://{}?mode=rwc", db_path.display()))
-            .await
-            .unwrap();
-        let writer = Arc::new(DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer.clone())
-            .await
-            .unwrap();
-        let source_run = RunId::new();
-        let idea = Uuid::new_v4();
-        let metadata = source.join(format!(".chainworks/runs/{source_run}"));
-        fs::create_dir_all(metadata.join("proposals/current")).unwrap();
+        let (pool, writer) = repository::open_pool(&db_path).await;
+        let (source_run, idea) = (RunId::new(), Uuid::new_v4().to_string());
+        let meta = source.join(format!(".chainworks/runs/{source_run}"));
         let seed = b"Bounded offline headless admission proof\n";
-        fs::write(metadata.join("proposals/current/proposal.md"), seed).unwrap();
+        let seed_path = meta.join("proposals/current/proposal.md");
+        repository::write_mk(&seed_path, seed);
+        let cat = source.join("examples/agents/agents.yaml");
         let plan = workflow::compiler::compile_for_new_run_v1(
             source
                 .join("examples/workflows/current.yaml")
                 .to_str()
                 .unwrap(),
-            source.join("examples/agents/agents.yaml").to_str().unwrap(),
+            cat.to_str().unwrap(),
         )
         .unwrap()
         .into_plan();
-        let delivery = DeliveryConfiguration {
-            repo_identifier: "headless-fixture".into(),
-            repo_root: main.to_str().unwrap().into(),
-            base_branch: "HEAD".into(),
-            worktree_base_path: owned.to_str().unwrap().into(),
-            target_branch: "fixture-delivery".into(),
-            release_target_id: Some("fixture".into()),
-            release_mode: Some("sandbox".into()),
-        };
-        sqlx::query("INSERT INTO ideas(id,title,body,workspace_root_path,created_at) VALUES (?,'Fixture','Body',?,'2026-09-20T00:00:00Z')")
-            .bind(idea.to_string()).bind(main.to_str().unwrap()).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,worktree_root,chainworks_meta_root,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash,delivery_configuration_json,agent_catalog_yaml_path,base_branch,base_revision) VALUES (?,?,'blocked','proposal_to_release','Workflow',?,?,'2026-09-20T00:00:00Z','state_7_implementation_started',?,?,?,?,?,?,?,?,'HEAD',?)")
-            .bind(source_run.to_string()).bind(idea.to_string()).bind(main.to_str().unwrap()).bind(metadata.to_str().unwrap())
-            .bind(source.to_str().unwrap()).bind(metadata.to_str().unwrap()).bind(plan.workflow_snapshot_json).bind(plan.catalog_snapshot_json)
-            .bind(plan.workflow_snapshot_hash).bind(plan.catalog_snapshot_hash).bind(serde_json::to_string(&delivery).unwrap()).bind(source.join("examples/agents/agents.yaml").to_str().unwrap())
-            .bind(git(&source, &["rev-parse", "HEAD"])).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,'state_7_implementation_started','Implementation','blocked',0,1,'2026-09-20T00:00:00Z')")
-            .bind(Uuid::new_v4().to_string()).bind(source_run.to_string()).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_6_implementation_approval','granted','2026-09-19T00:00:00Z','2026-09-19T01:00:00Z')")
-            .bind(Uuid::new_v4().to_string()).bind(source_run.to_string()).execute(&pool).await.unwrap();
+        let deliv_s = repository::delivery_json("headless-fixture", &main, &owned);
+        let head = repository::git_head(&source);
+        repository::seed_blocked_run(
+            &pool,
+            &idea,
+            source_run,
+            &main,
+            &source,
+            &meta,
+            meta.to_str().unwrap(),
+            &plan,
+            &cat,
+            &deliv_s,
+            &head,
+        )
+        .await;
         let seed_id = Uuid::new_v4();
-        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES (?,?,'historical','fixture','proposal_current','proposal_current','markdown',?,?,?,'fixture','2026-09-20T00:00:00Z')")
-            .bind(seed_id.to_string()).bind(source_run.to_string()).bind(metadata.join("proposals/current/proposal.md").to_str().unwrap())
-            .bind(ContentDigest::of(seed).as_str().trim_start_matches("sha256:")).bind(seed.len() as i64).execute(&pool).await.unwrap();
-        let result = preview(
+        repository::insert_artifact(
+            &pool,
+            seed_id,
+            source_run,
+            "historical",
+            "fixture",
+            "proposal_current",
+            "proposal_current",
+            &seed_path,
+            seed,
+        )
+        .await;
+        let PreviewOutcome::Page { prepared, .. } = preview(
             &pool,
             repository::preview_input(
                 source_run,
-                serde_json::to_string(&delivery).unwrap(),
+                deliv_s,
                 InputReference::Artifact { id: seed_id },
                 None,
             ),
         )
         .await
-        .unwrap();
-        let prepared = match result {
-            PreviewOutcome::Page { prepared, .. } => prepared,
-            other => panic!("{other:?}"),
+        .unwrap() else {
+            panic!("expected Page preview")
         };
         let op = successor::prepare(
             &pool,
@@ -294,29 +285,24 @@ impl Fixture {
         let manifest = read_verified_manifest(&op).await.unwrap();
         assert_eq!(manifest.workspace.source_root, source);
         let checkout = manifest.workspace.checkout_root.clone();
-        assert_ne!(checkout, main);
-        assert_ne!(checkout, source);
+        assert!(checkout != main && checkout != source);
         assert_eq!(
             fs::read(checkout.join(SENTINEL)).unwrap(),
             b"carried successor\n"
         );
         let run = successor::activate(&pool, &op, &manifest).await;
         assert_ne!(run.id, source_run);
-        // Model the first headless invocation using an actual frozen dynamic
-        // reviewer, without running the router, provider, or background executor.
-        let binding = manifest
+        let b = manifest
             .target
             .plan
             .dynamic_candidate_bindings
             .iter()
-            .find(|binding| {
-                binding.enabled_for_proposal_review
-                    && binding.agent_id == "proposal_reviewer_apple_architect"
+            .find(|b| {
+                b.enabled_for_proposal_review && b.agent_id == "proposal_reviewer_apple_architect"
             })
-            .expect("frozen Apple reviewer binding");
-        let agent: ResolvedAgent =
-            serde_json::from_str(&binding.resolved_agent_snapshot_json).unwrap();
-        let successor_root = resolve_execution_root(
+            .unwrap();
+        let agent: ResolvedAgent = serde_json::from_str(&b.resolved_agent_snapshot_json).unwrap();
+        let succ_root = resolve_execution_root(
             &run.workspace_root,
             run.worktree_root.as_deref(),
             agent.worktree_write_enabled,
@@ -324,8 +310,7 @@ impl Fixture {
         )
         .unwrap();
         let successor_project =
-            TrustedProject::resolve(successor_root, Some(PROJECT), acp::current_process_uid())
-                .unwrap();
+            TrustedProject::resolve(succ_root, Some(PROJECT), acp::current_process_uid()).unwrap();
         let host = Arc::new(FixtureHost {
             snapshot: Mutex::new(HostSnapshot {
                 generation: ServiceGeneration {
@@ -352,7 +337,7 @@ impl Fixture {
             host.clone(),
             Arc::new(FixturePeers(host.clone())),
         ));
-        let coordinator = WorkspaceAccessCoordinator::new(
+        let coord = WorkspaceAccessCoordinator::new(
             CoordinatorLimits {
                 queue_capacity: 8,
                 queue_timeout: Duration::from_secs(1),
@@ -360,9 +345,8 @@ impl Fixture {
             Arc::new(DbXcodeProjectHoldCheck(pool.clone())),
         )
         .unwrap();
-        let authority = FixtureJournalAuthority::open(&base.join("authority"), &db_path).unwrap();
-        let runtime =
-            HeadlessRuntime::new_fixture(controller.clone(), coordinator, trust.clone(), authority);
+        let auth = FixtureJournalAuthority::open(&base.join("authority"), &db_path).unwrap();
+        let runtime = HeadlessRuntime::new_fixture(controller.clone(), coord, trust.clone(), auth);
         let journal = Arc::new(DbXcodeEffectJournal::new(
             pool.clone(),
             writer.clone(),
@@ -412,26 +396,17 @@ impl Fixture {
     }
 
     fn request(&self, invocation: AgentExecutionId) -> ExecutionRequest {
-        serde_json::from_value(json!({"run_id":self.run.id,"agent_execution_id":invocation,
-            "stage_id":self.run.current_state,"agent_id":self.agent.agent_id,"provider":"fixture",
-            "workspace_root":self.run.workspace_root,"worktree_root":self.run.worktree_root,
-            "worktree_write_enabled":self.agent.worktree_write_enabled,"worktree_strategy":self.agent.worktree_strategy,
-            "prompt":"Read carried sentinel", "session_generation_id":"successor-only-generation"})).unwrap()
+        serde_json::from_value(json!({"run_id":self.run.id,"agent_execution_id":invocation,"stage_id":self.run.current_state,"agent_id":self.agent.agent_id,"provider":"fixture","workspace_root":self.run.workspace_root,"worktree_root":self.run.worktree_root,"worktree_write_enabled":self.agent.worktree_write_enabled,"worktree_strategy":self.agent.worktree_strategy,"prompt":"Read carried sentinel","session_generation_id":"successor-only-generation"})).unwrap()
     }
 
     async fn assert_no_open_or_effect(&self) {
         let calls = self.host.calls.lock().await;
-        assert!(calls.opens.is_empty());
-        assert!(calls.reads.is_empty());
+        assert!(calls.opens.is_empty() && calls.reads.is_empty());
         drop(calls);
-        let effects: i64 = sqlx::query_scalar("SELECT count(*) FROM xcode_effect_attempts")
-            .fetch_one(&self.pool)
-            .await
-            .unwrap();
-        let holds: i64 = sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds")
-            .fetch_one(&self.pool)
-            .await
-            .unwrap();
+        let effects: i64 =
+            sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_effect_attempts");
+        let holds: i64 =
+            sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds");
         assert_eq!(
             (effects, holds),
             (0, 0),
@@ -455,13 +430,13 @@ async fn cf24_carried_project_does_not_inherit_source_trust_or_open() {
     );
     assert_ne!(f.successor_project.key(), f.source_project.key());
     assert!(f.trust.check(&f.successor_project).await.is_err());
-    let error = f
+    let err = f
         .runtime
         .prepare(f.input(), f.journal.clone())
         .await
         .err()
-        .expect("successor requires its own grant");
-    assert_eq!(error.to_string(), "project_trust_required");
+        .unwrap();
+    assert_eq!(err.to_string(), "project_trust_required");
     f.assert_no_open_or_effect().await;
     let calls = f.host.calls.lock().await;
     assert_eq!(
@@ -486,24 +461,24 @@ async fn cf24_native_consent_denial_holds_before_open_without_fallback() {
     // boundary-no-op: the fixture exercises the existing redacted pre-dispatch failure.
     f.host.calls.lock().await.consent_denied = true;
     let input = f.input();
-    let request = f.request(input.invocation_id);
-    let error = f
+    let req = f.request(input.invocation_id);
+    let err = f
         .runtime
         .prepare(input, f.journal.clone())
         .await
         .err()
-        .expect("external consent denial must stop preparation");
+        .unwrap();
     assert_eq!(
-        error.to_string(),
+        err.to_string(),
         "headless_preparation_failed: phase=peer_initialize reason=unavailable"
     );
-    assert!(f.runtime.begin_prompt(&request).is_err());
+    assert!(f.runtime.begin_prompt(&req).is_err());
     f.assert_no_open_or_effect().await;
     let calls = f.host.calls.lock().await;
     assert_eq!(
         (calls.connections, calls.initializations),
         (1, 1),
-        "no retry/fallback peer after denial"
+        "no retry/fallback peer"
     );
     drop(calls);
     f.close().await;
@@ -513,11 +488,11 @@ async fn cf24_native_consent_denial_holds_before_open_without_fallback() {
 async fn cf18_exact_successor_grant_admits_carried_root_and_read_not_source_or_main() {
     let f = Fixture::new().await;
     let input = f.input();
-    assert!(!f.agent.worktree_write_enabled);
-    assert_eq!(input.root.kind, ExecutionRootKind::Worktree);
+    assert!(!f.agent.worktree_write_enabled && input.root.kind == ExecutionRootKind::Worktree);
     assert_eq!(Path::new(&input.root.effective), f.checkout);
-    assert_ne!(Path::new(&input.root.effective), f.main);
-    assert_ne!(Path::new(&input.root.effective), f.source);
+    assert!(
+        Path::new(&input.root.effective) != f.main && Path::new(&input.root.effective) != f.source
+    );
     assert_eq!(
         Path::new(&f.successor_project.key().canonical_path),
         f.checkout.join(PROJECT)
@@ -528,30 +503,28 @@ async fn cf18_exact_successor_grant_admits_carried_root_and_read_not_source_or_m
         .unwrap();
     assert_ne!(grant, f.source_grant);
     assert_eq!(f.trust.check(&f.successor_project).await.unwrap(), grant);
-    // Diverge the historical source after verified activation so a wrong read root
-    // cannot pass merely because the carried files started with identical bytes.
     fs::write(f.source.join(SENTINEL), "historical source after carry\n").unwrap();
-    let request = f.request(input.invocation_id);
-    let prepared = f.runtime.prepare(input, f.journal.clone()).await.unwrap();
+    let req = f.request(input.invocation_id);
+    let prep = f.runtime.prepare(input, f.journal.clone()).await.unwrap();
     for wrong_root in [&f.source, &f.main] {
-        let mut wrong = request.clone();
+        let mut wrong = req.clone();
         wrong.worktree_root = Some(wrong_root.to_str().unwrap().into());
         assert!(
-            f.runtime.commit(&prepared, &wrong).is_err(),
-            "foreign checkout must not bind prepared authority"
+            f.runtime.commit(&prep, &wrong).is_err(),
+            "foreign checkout rejected"
         );
     }
-    f.runtime.commit(&prepared, &request).unwrap();
-    let active = f.runtime.begin_prompt(&request).unwrap();
+    f.runtime.commit(&prep, &req).unwrap();
+    let active = f.runtime.begin_prompt(&req).unwrap();
     let read = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"XcodeRead","arguments":{"filePath":SENTINEL}}});
-    let response = f
+    let resp = f
         .runtime
-        .forward(request.agent_execution_id.unwrap(), read.clone())
+        .forward(req.agent_execution_id.unwrap(), read.clone())
         .await
         .unwrap();
     assert_eq!(
-        response["result"]["structuredContent"]["content"], "1\tcarried successor",
-        "{response:#}"
+        resp["result"]["structuredContent"]["content"], "1\tcarried successor",
+        "{resp:#}"
     );
     assert_eq!(
         f.host.calls.lock().await.opens,
@@ -562,21 +535,22 @@ async fn cf18_exact_successor_grant_admits_carried_root_and_read_not_source_or_m
             .fetch_all(&f.pool)
             .await
             .unwrap();
-    assert_eq!(intents.len(), 1);
-    assert_eq!(intents[0].0, "succeeded");
+    assert_eq!((intents.len(), &*intents[0].0), (1, "succeeded"));
     let intent: Value = serde_json::from_str(&intents[0].1).unwrap();
     assert_eq!(intent["run_id"], f.run.id.to_string());
     assert_eq!(
         intent["invocation_id"],
-        request.agent_execution_id.unwrap().to_string()
+        req.agent_execution_id.unwrap().to_string()
     );
     assert_eq!(intent["operation"], "workspace_open");
     assert_eq!(
         intent["project_key"],
         serde_json::to_value(f.successor_project.key()).unwrap()
     );
-    let holds: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT count(*) FROM xcode_project_holds");
-    assert_eq!(holds, 0);
+    assert_eq!(
+        sqlite_fixture::scalar!(i64; &f.pool, "SELECT count(*) FROM xcode_project_holds"),
+        0
+    );
     assert_eq!(
         f.trust.check(&f.source_project).await.unwrap(),
         f.source_grant
@@ -586,11 +560,11 @@ async fn cf18_exact_successor_grant_admits_carried_root_and_read_not_source_or_m
         .unwrap();
     assert!(f
         .runtime
-        .forward(request.agent_execution_id.unwrap(), read)
+        .forward(req.agent_execution_id.unwrap(), read)
         .await
         .is_err());
     assert_eq!(f.host.calls.lock().await.reads.len(), 1);
-    drop((active, prepared));
+    drop((active, prep));
     f.close().await;
 }
 
@@ -598,21 +572,22 @@ async fn cf18_exact_successor_grant_admits_carried_root_and_read_not_source_or_m
 async fn cf18_missing_carried_checkout_never_falls_back_to_trusted_main() {
     let f = Fixture::new().await;
     let main_root = resolve_execution_root(f.main.to_str().unwrap(), None, false, None).unwrap();
-    let main_project =
+    let main_proj =
         TrustedProject::resolve(main_root, Some(PROJECT), acp::current_process_uid()).unwrap();
-    f.trust.grant(&main_project, "main-operator").unwrap();
+    f.trust.grant(&main_proj, "main-operator").unwrap();
     f.trust
         .grant(&f.successor_project, "successor-operator")
         .unwrap();
     let stale_input = f.input();
-    let error = resolve_execution_root(
+    assert!(resolve_execution_root(
         &f.run.workspace_root,
         None,
         f.agent.worktree_write_enabled,
-        f.agent.worktree_strategy.as_deref(),
+        f.agent.worktree_strategy.as_deref()
     )
-    .unwrap_err();
-    assert!(error.to_string().contains("missing_required_worktree"));
+    .unwrap_err()
+    .to_string()
+    .contains("missing_required_worktree"));
     fs::rename(&f.checkout, f.checkout.with_extension("unavailable")).unwrap();
     assert!(resolve_execution_root(
         &f.run.workspace_root,
@@ -626,7 +601,7 @@ async fn cf18_missing_carried_checkout_never_falls_back_to_trusted_main() {
             .prepare(stale_input, f.journal.clone())
             .await
             .is_err(),
-        "already-resolved input must revalidate the missing successor"
+        "missing successor rejected"
     );
     f.assert_no_open_or_effect().await;
     let calls = f.host.calls.lock().await;
