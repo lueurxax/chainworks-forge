@@ -11,21 +11,13 @@ import tempfile
 import time
 
 FIXTURES = (
-    "proposal-loop-basic",
-    "implementation-refine-review",
-    "approval-pause-resume",
-    "retry-recovery-flow",
-    "cancelled-or-blocked-run",
-    "terminal-report-evidence",
+    "proposal-loop-basic", "implementation-refine-review", "approval-pause-resume",
+    "retry-recovery-flow", "cancelled-or-blocked-run", "terminal-report-evidence",
     "projection-readback-surface",
 )
 SURFACES = (
-    "canonical_domain_state",
-    "projections",
-    "graphql_readback",
-    "mcp_report_readback",
-    "artifact_identity",
-    "operator_summary",
+    "canonical_domain_state", "projections", "graphql_readback",
+    "mcp_report_readback", "artifact_identity", "operator_summary",
 )
 RUNTIME_DETAIL = "control-plane/target/parity/publication/current/p031-p041-parity-evidence.json"
 REFERENCE_DETAIL = "docs/reference/p031-p041-parity-evidence.json"
@@ -39,6 +31,14 @@ def init_root(path):
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
     (path / ".metadata_never_index").touch(exist_ok=True)
+
+
+def _fullfsync(fd):
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        return libc.fcntl(fd, 51) == 0
+    except Exception:
+        return False
 
 
 def atomic_bytes(path, data):
@@ -67,14 +67,6 @@ def atomic_bytes(path, data):
             pass
 
 
-def _fullfsync(fd):
-    try:
-        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-        return libc.fcntl(fd, 51) == 0
-    except Exception:
-        return False
-
-
 def atomic_json(path, value):
     atomic_bytes(path, (json.dumps(value, indent=2) + "\n").encode())
 
@@ -82,30 +74,10 @@ def atomic_json(path, value):
 class _ProcBsdInfo(ctypes.Structure):
     # Darwin's struct proc_bsdinfo, matching libc::proc_bsdinfo and libproc.h.
     _fields_ = (
-        [
-            (name, ctypes.c_uint32)
-            for name in (
-                "flags",
-                "status",
-                "xstatus",
-                "pid",
-                "ppid",
-                "uid",
-                "gid",
-                "ruid",
-                "rgid",
-                "svuid",
-                "svgid",
-                "rfu_1",
-            )
-        ]
+        [(n, ctypes.c_uint32) for n in ("flags", "status", "xstatus", "pid", "ppid", "uid", "gid", "ruid", "rgid", "svuid", "svgid", "rfu_1")]
         + [("comm", ctypes.c_char * 16), ("name", ctypes.c_char * 32)]
-        + [(name, ctypes.c_uint32) for name in ("nfiles", "pgid", "pjobc", "dev", "tpgid")]
-        + [
-            ("nice", ctypes.c_int32),
-            ("start_sec", ctypes.c_uint64),
-            ("start_usec", ctypes.c_uint64),
-        ]
+        + [(n, ctypes.c_uint32) for n in ("nfiles", "pgid", "pjobc", "dev", "tpgid")]
+        + [("nice", ctypes.c_int32), ("start_sec", ctypes.c_uint64), ("start_usec", ctypes.c_uint64)]
     )
 
 
@@ -118,8 +90,7 @@ def process_birth(pid):
         size = ctypes.sizeof(info)
         if libc.proc_pidinfo(pid, 3, 0, ctypes.byref(info), size) < size:
             return None
-        birth = min(info.start_sec * 1000 + info.start_usec // 1000, (1 << 64) - 1)
-        return birth or None
+        return min(info.start_sec * 1000 + info.start_usec // 1000, (1 << 64) - 1) or None
     except Exception:
         return None
 
@@ -137,26 +108,14 @@ def owner_stalled(first_heartbeat, first_sequence, second_heartbeat, second_sequ
 def lease_record(pid, birth, hostname, commit, tree, generation):
     return {
         "schema_version": "parity-control-lease.v1",
-        "pid": pid,
-        "process_birth_unix_ms": birth,
-        "pgid": 0,
-        "hostname": hostname,
-        "commit_sha": commit,
-        "tree_id": tree,
-        "heartbeat_unix_ms": now_ms(),
-        "publication_generation_id": generation,
-        "control_sequence": 0,
+        "pid": pid, "process_birth_unix_ms": birth, "pgid": 0, "hostname": hostname,
+        "commit_sha": commit, "tree_id": tree, "heartbeat_unix_ms": now_ms(),
+        "publication_generation_id": generation, "control_sequence": 0,
     }
 
 
 def reclaim_marker(
-    lease,
-    status,
-    preserved=None,
-    observations=1,
-    window=120_000,
-    missing=False,
-    descendants=False,
+    lease, status, preserved=None, observations=1, window=120_000, missing=False, descendants=False,
     diagnostic="PID gone, pgid metadata present, descendant absence proven.",
 ):
     return {
@@ -183,11 +142,8 @@ def interruption_marker(generation, signal, pgid=None, absent=False):
     return {
         "schema_version": "parity-control-interruption-marker.v1",
         "overall_status": "blocked_interrupted",
-        "generation_id": generation,
-        "signal": signal,
-        "descendant_pgid": pgid,
-        "descendant_absent": absent,
-        "written_at_unix_ms": now_ms(),
+        "generation_id": generation, "signal": signal,
+        "descendant_pgid": pgid, "descendant_absent": absent, "written_at_unix_ms": now_ms(),
     }
 
 
@@ -195,12 +151,8 @@ def timeout_marker(generation, absent, fixture=None, surface=None, pgid=None):
     return {
         "schema_version": "parity-control-timeout-marker.v1",
         "overall_status": "blocked_timeout",
-        "generation_id": generation,
-        "active_fixture": fixture,
-        "active_surface": surface,
-        "descendant_pgid": pgid,
-        "descendant_absent": absent,
-        "written_at_unix_ms": now_ms(),
+        "generation_id": generation, "active_fixture": fixture, "active_surface": surface,
+        "descendant_pgid": pgid, "descendant_absent": absent, "written_at_unix_ms": now_ms(),
     }
 
 
@@ -208,9 +160,7 @@ def release_marker(generation):
     return {
         "schema_version": "parity-control-release-marker.v1",
         "overall_status": "ready_same_tree_verified",
-        "generation_id": generation,
-        "descendant_quiescent": True,
-        "written_at_unix_ms": now_ms(),
+        "generation_id": generation, "descendant_quiescent": True, "written_at_unix_ms": now_ms(),
     }
 
 
@@ -223,13 +173,13 @@ def pre_cleanup_publication(generation, provenance):
         "required_fixtures": list(FIXTURES),
         "required_surfaces": list(SURFACES),
         "fixtures": [
-            dict(
-                fixture_id=fid,
-                report_path=f"control-plane/target/parity/reports/{generation}/{fid}/behavioral-diff-report.json",
-                replay_path=f"control-plane/target/parity/work/{generation}/{fid}/server-replay.json",
-                shadow_report_path=f"control-plane/target/parity/shadow/{generation}/{fid}/live-shadow-report.json",
-                verdict="blocked_in_progress",
-            )
+            {
+                "fixture_id": fid,
+                "report_path": f"control-plane/target/parity/reports/{generation}/{fid}/behavioral-diff-report.json",
+                "replay_path": f"control-plane/target/parity/work/{generation}/{fid}/server-replay.json",
+                "shadow_report_path": f"control-plane/target/parity/shadow/{generation}/{fid}/live-shadow-report.json",
+                "verdict": "blocked_in_progress",
+            }
             for fid in FIXTURES
         ],
         "blocking_reasons": ["rerun_in_progress"],
@@ -253,9 +203,9 @@ def pre_cleanup_publication(generation, provenance):
 def _main():
     operation = sys.argv[1]
     arguments = json.load(sys.stdin)
+    value = None
     if operation == "atomic":
         atomic_bytes(os.fsdecode(bytes(arguments["path"])), bytes(arguments["bytes"]))
-        value = None
     elif operation == "birth":
         value = process_birth(arguments)
     elif operation == "decision":
@@ -270,12 +220,9 @@ def _main():
         detail, row = pre_cleanup_publication(generation, arguments)
         atomic_json(path / "p031-p041-parity-evidence.json", detail)
         atomic_json(path / "p031-phase-0-manifest-row.json", row)
-        value = None
     elif operation == "test":
         from p041_control_tests import check_case
-
         check_case(arguments)
-        value = None
     else:
         raise ValueError(f"Unknown control operation {operation!r}")
     print(json.dumps(value))
