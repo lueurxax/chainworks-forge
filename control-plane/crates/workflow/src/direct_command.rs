@@ -1,8 +1,7 @@
 //! P051 direct-command declaration scanner.
 //!
-//! The scanner is intentionally conservative in the scaffold phase: it detects
-//! declared Xcode command surfaces and fails only on direct bypass forms that
-//! cannot be routed through the later PATH shim boundary.
+//! Conservative in the scaffold phase: detects declared Xcode command surfaces
+//! and fails only on direct bypass forms that cannot route through the PATH shim.
 
 use crate::{catalog, definition};
 use serde::{Deserialize, Serialize};
@@ -18,13 +17,12 @@ pub struct DirectCommandScan {
 
 impl DirectCommandScan {
     pub fn ensure_no_errors(&self) -> anyhow::Result<()> {
-        if self.errors.is_empty() {
-            return Ok(());
-        }
-        anyhow::bail!(
+        anyhow::ensure!(
+            self.errors.is_empty(),
             "P051 direct-command catalog lint failed:\n{}",
             self.errors.join("\n")
-        )
+        );
+        Ok(())
     }
 
     pub fn signals_for_agent(
@@ -100,68 +98,109 @@ pub fn scan_catalog(
     scan_permission_profile_shell_allow(catalog, &mut scan);
     scan_agent_required_tools(catalog, &mut scan);
     scan_agent_prompt_text(catalog, &mut scan);
-    scan_raw_agent_command_like_values(catalog_raw, &mut scan);
+    if let Some(agents) = mapping_get(catalog_raw, "agents").and_then(|v| v.as_sequence()) {
+        for agent in agents {
+            if let Some(id) = mapping_get(agent, "id").and_then(|v| v.as_str()) {
+                scan_raw_strings(
+                    agent,
+                    format!("agents.{id}"),
+                    Some(id),
+                    "catalog",
+                    "adapter_raw_command",
+                    true,
+                    &mut scan,
+                );
+            }
+        }
+    }
     scan_workflow_run_blocks(workflow, &mut scan);
-    scan_raw_workflow_state_command_like_values(workflow_raw, &mut scan);
-    scan_raw_command_like_values("workflow", workflow_raw, &mut scan);
-    scan_raw_command_like_values("catalog", catalog_raw, &mut scan);
+    if let Some(states) = mapping_get(workflow_raw, "states").and_then(|v| v.as_mapping()) {
+        for (state_id, state) in states {
+            if let (Some(sid), Some(owner)) = (
+                state_id.as_str(),
+                mapping_get(state, "owner").and_then(|v| v.as_str()),
+            ) {
+                scan_raw_strings(
+                    state,
+                    format!("states.{sid}"),
+                    Some(owner),
+                    "workflow",
+                    "state_raw_command",
+                    false,
+                    &mut scan,
+                );
+            }
+        }
+    }
+    for (doc, raw) in [("workflow", workflow_raw), ("catalog", catalog_raw)] {
+        scan_raw_strings(
+            raw,
+            doc.to_string(),
+            None,
+            doc,
+            "raw_yaml_command",
+            false,
+            &mut scan,
+        );
+    }
     scan
+}
+
+fn scan_raw_strings(
+    value: &serde_yaml::Value,
+    prefix: String,
+    agent_id: Option<&str>,
+    source_document: &str,
+    declaration_kind: &str,
+    skip_typed_agent_fields: bool,
+    scan: &mut DirectCommandScan,
+) {
+    let mut strings = BTreeMap::new();
+    collect_yaml_strings(value, prefix, &mut strings);
+    for (source_path, raw) in strings {
+        if (skip_typed_agent_fields && source_path.contains(".required_tools"))
+            || !is_command_like_path(&source_path)
+            || !mentions_xcode_tool_or_path(&raw)
+        {
+            continue;
+        }
+        record_command(
+            scan,
+            agent_id,
+            None,
+            source_document,
+            source_path,
+            declaration_kind,
+            &raw,
+        );
+    }
 }
 
 fn scan_workflow_run_blocks(workflow: &definition::WorkflowFile, scan: &mut DirectCommandScan) {
     for (state_id, state) in &workflow.states {
-        if let Some(run) = state.run.as_ref() {
-            scan_run_block(state_id, "run", run, scan);
+        for (block_name, run) in [
+            ("run", state.run.as_ref()),
+            ("run_after_approval", state.run_after_approval.as_ref()),
+        ] {
+            let Some(run) = run else { continue };
+            for (collection, tasks) in [
+                ("sequence", run.sequence.as_deref()),
+                ("parallel", run.parallel.as_deref()),
+                ("then", run.then.as_deref()),
+            ] {
+                for (idx, task) in tasks.unwrap_or_default().iter().enumerate() {
+                    record_command(
+                        scan,
+                        Some(&task.agent),
+                        None,
+                        "workflow",
+                        format!("states.{state_id}.{block_name}.{collection}[{idx}].task"),
+                        "workflow_task",
+                        &task.task,
+                    );
+                }
+            }
         }
-        if let Some(run) = state.run_after_approval.as_ref() {
-            scan_run_block(state_id, "run_after_approval", run, scan);
-        }
-    }
-}
-
-fn scan_run_block(
-    state_id: &str,
-    block_name: &str,
-    run: &definition::RunBlock,
-    scan: &mut DirectCommandScan,
-) {
-    scan_agent_tasks(
-        state_id,
-        block_name,
-        "sequence",
-        run.sequence.as_deref(),
-        scan,
-    );
-    scan_agent_tasks(
-        state_id,
-        block_name,
-        "parallel",
-        run.parallel.as_deref(),
-        scan,
-    );
-    scan_agent_tasks(state_id, block_name, "then", run.then.as_deref(), scan);
-}
-
-fn scan_agent_tasks(
-    state_id: &str,
-    block_name: &str,
-    collection: &str,
-    tasks: Option<&[definition::AgentTask]>,
-    scan: &mut DirectCommandScan,
-) {
-    let Some(tasks) = tasks else {
-        return;
-    };
-    for (idx, task) in tasks.iter().enumerate() {
-        record_command(
-            scan,
-            Some(&task.agent),
-            None,
-            "workflow",
-            format!("states.{state_id}.{block_name}.{collection}[{idx}].task"),
-            "workflow_task",
-            &task.task,
-        );
     }
 }
 
@@ -169,27 +208,28 @@ fn scan_permission_profile_shell_allow(
     catalog: &catalog::AgentCatalogFile,
     scan: &mut DirectCommandScan,
 ) {
-    let Some(profiles) = catalog.permission_profiles.as_ref() else {
+    let Some(profile_map) = catalog
+        .permission_profiles
+        .as_ref()
+        .and_then(|v| v.as_mapping())
+    else {
         return;
     };
-    let Some(profile_map) = profiles.as_mapping() else {
-        return;
-    };
-
     for (profile_id, profile_value) in profile_map {
         let Some(profile_id) = profile_id.as_str() else {
             continue;
         };
-        let Some(shell) = mapping_get(profile_value, "shell") else {
+        let Some(allow) = mapping_get(profile_value, "shell")
+            .and_then(|s| mapping_get(s, "allow"))
+            .and_then(|v| v.as_sequence())
+        else {
             continue;
         };
-        let Some(allow) = mapping_get(shell, "allow").and_then(|v| v.as_sequence()) else {
-            continue;
-        };
-        for (idx, command) in allow.iter().enumerate() {
-            let Some(raw) = command.as_str() else {
-                continue;
-            };
+        for (idx, raw) in allow
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.as_str().map(|s| (i, s)))
+        {
             record_command(
                 scan,
                 None,
@@ -204,14 +244,14 @@ fn scan_permission_profile_shell_allow(
 }
 
 fn scan_agent_required_tools(catalog: &catalog::AgentCatalogFile, scan: &mut DirectCommandScan) {
-    let Some(agents) = catalog.agents.as_ref() else {
-        return;
-    };
-    for agent in agents {
-        let Some(required_tools) = agent.required_tools.as_ref() else {
-            continue;
-        };
-        for (idx, command) in required_tools.iter().enumerate() {
+    for agent in catalog.agents.as_deref().unwrap_or_default() {
+        for (idx, command) in agent
+            .required_tools
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
             record_command(
                 scan,
                 Some(&agent.id),
@@ -226,33 +266,26 @@ fn scan_agent_required_tools(catalog: &catalog::AgentCatalogFile, scan: &mut Dir
 }
 
 fn scan_agent_prompt_text(catalog: &catalog::AgentCatalogFile, scan: &mut DirectCommandScan) {
-    let Some(agents) = catalog.agents.as_ref() else {
-        return;
-    };
-    for agent in agents {
-        for (field, value) in [
+    for agent in catalog.agents.as_deref().unwrap_or_default() {
+        for (field, raw) in [
             ("prompt", agent.prompt.as_deref()),
             ("notes", agent.notes.as_deref()),
             ("title", agent.title.as_deref()),
-        ] {
-            let Some(raw) = value else {
-                continue;
-            };
-            if !mentions_xcode_tool_or_path(raw) {
-                continue;
-            }
-            let warning = format!(
-                "p051_prompt_mentions_xcode_command:{}:{}",
-                field,
-                compact_value(raw)
-            );
+        ]
+        .into_iter()
+        .filter_map(|(f, v)| v.map(|s| (f, s)))
+        .filter(|(_, s)| mentions_xcode_tool_or_path(s))
+        {
             let signals = scan.agent_signals.entry(agent.id.clone()).or_default();
-            signals.xcode_prompt_lint_warnings.push(warning.clone());
+            signals.xcode_prompt_lint_warnings.push(format!(
+                "p051_prompt_mentions_xcode_command:{field}:{}",
+                compact_value(raw)
+            ));
             signals.xcode_prompt_lint_warnings.sort();
             signals.xcode_prompt_lint_warnings.dedup();
             scan.declarations.push(DirectCommandDeclaration {
                 source_document: "catalog".to_string(),
-                source_path: format!("agents.{}.{}", agent.id, field),
+                source_path: format!("agents.{}.{field}", agent.id),
                 declaration_kind: "prompt_text".to_string(),
                 tokenization_mode: "plain_text".to_string(),
                 raw_value: raw.to_string(),
@@ -266,103 +299,6 @@ fn scan_agent_prompt_text(catalog: &catalog::AgentCatalogFile, scan: &mut Direct
     }
 }
 
-fn scan_raw_agent_command_like_values(
-    catalog_raw: &serde_yaml::Value,
-    scan: &mut DirectCommandScan,
-) {
-    let Some(agents) = mapping_get(catalog_raw, "agents").and_then(|v| v.as_sequence()) else {
-        return;
-    };
-
-    for agent in agents {
-        let Some(agent_id) = mapping_get(agent, "id").and_then(|v| v.as_str()) else {
-            continue;
-        };
-
-        let mut strings = BTreeMap::new();
-        collect_yaml_strings(agent, format!("agents.{agent_id}"), &mut strings);
-        for (source_path, value) in strings {
-            if is_typed_agent_command_field(&source_path)
-                || !is_command_like_path(&source_path)
-                || !mentions_xcode_tool_or_path(&value)
-            {
-                continue;
-            }
-            record_command(
-                scan,
-                Some(agent_id),
-                None,
-                "catalog",
-                source_path,
-                "adapter_raw_command",
-                &value,
-            );
-        }
-    }
-}
-
-fn scan_raw_command_like_values(
-    source_document: &str,
-    raw: &serde_yaml::Value,
-    scan: &mut DirectCommandScan,
-) {
-    let mut strings = BTreeMap::new();
-    collect_yaml_strings(raw, source_document.to_string(), &mut strings);
-    for (source_path, value) in strings {
-        if !is_command_like_path(&source_path) || !mentions_xcode_tool_or_path(&value) {
-            continue;
-        }
-        record_command(
-            scan,
-            None,
-            None,
-            source_document,
-            source_path,
-            "raw_yaml_command",
-            &value,
-        );
-    }
-}
-
-fn scan_raw_workflow_state_command_like_values(
-    workflow_raw: &serde_yaml::Value,
-    scan: &mut DirectCommandScan,
-) {
-    let Some(states) = mapping_get(workflow_raw, "states").and_then(|v| v.as_mapping()) else {
-        return;
-    };
-
-    for (state_id, state) in states {
-        let Some(state_id) = state_id.as_str() else {
-            continue;
-        };
-        let Some(owner) = mapping_get(state, "owner").and_then(|v| v.as_str()) else {
-            continue;
-        };
-
-        let mut strings = BTreeMap::new();
-        collect_yaml_strings(state, format!("states.{state_id}"), &mut strings);
-        for (source_path, value) in strings {
-            if !is_command_like_path(&source_path) || !mentions_xcode_tool_or_path(&value) {
-                continue;
-            }
-            record_command(
-                scan,
-                Some(owner),
-                None,
-                "workflow",
-                source_path,
-                "state_raw_command",
-                &value,
-            );
-        }
-    }
-}
-
-fn is_typed_agent_command_field(source_path: &str) -> bool {
-    source_path.contains(".required_tools")
-}
-
 fn record_command(
     scan: &mut DirectCommandScan,
     agent_id: Option<&str>,
@@ -373,32 +309,29 @@ fn record_command(
     raw: &str,
 ) {
     let classification = classify_command(raw);
-    let Some(matched_xcode_tool) = classification.matched_xcode_tool.clone() else {
+    let Some(matched_xcode_tool) = classification.matched_xcode_tool else {
         return;
     };
-
     if classification.contributes_to_xcode_shim_injection_signal {
-        if let Some(agent_id) = agent_id {
+        if let Some(id) = agent_id {
             scan.agent_signals
-                .entry(agent_id.to_string())
+                .entry(id.to_string())
                 .or_default()
                 .record_command_declaration();
         }
-        if let Some(profile_id) = permission_profile_id {
+        if let Some(id) = permission_profile_id {
             scan.permission_profile_signals
-                .entry(profile_id.to_string())
+                .entry(id.to_string())
                 .or_default()
                 .record_command_declaration();
         }
     }
-
     if let Some(error_code) = classification.error_code.as_ref() {
         scan.errors.push(format!(
             "{source_document}:{source_path}: {error_code}: {}",
             compact_value(raw)
         ));
     }
-
     scan.declarations.push(DirectCommandDeclaration {
         source_document: source_document.to_string(),
         source_path,
@@ -438,7 +371,6 @@ fn classify_command(raw: &str) -> CommandClassification {
         Some("xcodebuild" | "simctl" | "xcrun" | "chainworks-test-gate")
     );
     let error_code = hard_fail_code(raw, &argv_tokens);
-
     CommandClassification {
         argv_tokens,
         matched_xcode_tool,
@@ -459,95 +391,75 @@ fn is_canonical_gate_invocation(argv: &[String]) -> bool {
 }
 
 fn hard_fail_code(raw: &str, argv_tokens: &[String]) -> Option<String> {
-    if raw.contains("/usr/bin/xcrun")
-        || raw.contains("/usr/bin/xcodebuild")
-        || raw.contains("/usr/bin/simctl")
+    let code = if ["/usr/bin/xcrun", "/usr/bin/xcodebuild", "/usr/bin/simctl"]
+        .iter()
+        .any(|p| raw.contains(p))
     {
-        return Some("p051_absolute_xcode_tool_path".to_string());
-    }
-    if raw.contains("/Applications/Xcode") && raw.contains("/Contents/Developer/") {
-        return Some("p051_absolute_xcode_developer_path".to_string());
-    }
-    if raw.contains("DEVELOPER_DIR=")
+        "p051_absolute_xcode_tool_path"
+    } else if raw.contains("/Applications/Xcode") && raw.contains("/Contents/Developer/") {
+        "p051_absolute_xcode_developer_path"
+    } else if raw.contains("DEVELOPER_DIR=")
         && (contains_word(raw, "xcodebuild") || contains_word(raw, "simctl"))
     {
-        return Some("p051_developer_dir_direct_xcode_command".to_string());
-    }
-    if is_xcrun_find_guarded_tool(argv_tokens) {
-        return Some("p051_xcrun_find_guarded_tool".to_string());
-    }
-    if has_unknown_xcrun_flag(argv_tokens) {
-        return Some("p051_xcrun_unknown_flag".to_string());
-    }
-    if argv_tokens
+        "p051_developer_dir_direct_xcode_command"
+    } else if is_xcrun_find_guarded_tool(argv_tokens) {
+        "p051_xcrun_find_guarded_tool"
+    } else if has_unknown_xcrun_flag(argv_tokens) {
+        "p051_xcrun_unknown_flag"
+    } else if argv_tokens
         .iter()
-        .any(|token| basename(token).as_deref() == Some("mcpbridge"))
+        .any(|t| basename(t).as_deref() == Some("mcpbridge"))
     {
-        return Some("p051_direct_mcpbridge_command".to_string());
-    }
-    None
+        "p051_direct_mcpbridge_command"
+    } else {
+        return None;
+    };
+    Some(code.to_string())
+}
+
+fn is_xcrun(argv_tokens: &[String]) -> bool {
+    argv_tokens
+        .first()
+        .and_then(|t| basename(t))
+        .is_some_and(|tool| tool == "xcrun")
 }
 
 fn has_unknown_xcrun_flag(argv_tokens: &[String]) -> bool {
-    if !argv_tokens
-        .first()
-        .and_then(|token| basename(token))
-        .is_some_and(|tool| tool == "xcrun")
-    {
+    if !is_xcrun(argv_tokens) {
         return false;
     }
-
     let mut idx = 1;
     while idx < argv_tokens.len() {
         let token = argv_tokens[idx].as_str();
-        if token == "--" {
+        if matches!(token, "--" | "--find" | "-f" | "--run" | "-r") || !token.starts_with('-') {
             return false;
         }
         if matches!(token, "--sdk" | "-sdk" | "--toolchain" | "-toolchain") {
             idx += 2;
-            continue;
-        }
-        if token.starts_with("--sdk=") || token.starts_with("--toolchain=") {
+        } else if token.starts_with("--sdk=")
+            || token.starts_with("--toolchain=")
+            || token.starts_with("--show-sdk-")
+            || matches!(
+                token,
+                "-l" | "--log"
+                    | "--verbose"
+                    | "--no-cache"
+                    | "--kill-cache"
+                    | "--help"
+                    | "-h"
+                    | "--version"
+            )
+        {
             idx += 1;
-            continue;
-        }
-        if matches!(token, "--find" | "-f" | "--run" | "-r") {
-            return false;
-        }
-        if token.starts_with("--show-sdk-") {
-            idx += 1;
-            continue;
-        }
-        if is_xcrun_non_consuming_flag(token) {
-            idx += 1;
-            continue;
-        }
-        if token.starts_with('-') {
+        } else {
             return true;
         }
-        return false;
     }
     false
 }
 
-fn is_xcrun_non_consuming_flag(token: &str) -> bool {
-    matches!(
-        token,
-        "-l" | "--log"
-            | "--verbose"
-            | "--no-cache"
-            | "--kill-cache"
-            | "--help"
-            | "-h"
-            | "--version"
-    )
-}
-
 fn is_xcrun_find_guarded_tool(argv_tokens: &[String]) -> bool {
-    argv_tokens
-        .first()
-        .and_then(|token| basename(token))
-        .is_some_and(|tool| tool == "xcrun")
+    is_xcrun(argv_tokens)
         && argv_tokens.windows(2).any(|pair| {
             matches!(pair[0].as_str(), "--find" | "-f")
                 && matches!(
@@ -559,9 +471,9 @@ fn is_xcrun_find_guarded_tool(argv_tokens: &[String]) -> bool {
 
 fn matched_xcode_tool(raw: &str) -> Option<String> {
     ["mcpbridge", "xcodebuild", "simctl", "xcrun"]
-        .iter()
+        .into_iter()
         .find(|tool| contains_word(raw, tool))
-        .map(|tool| (*tool).to_string())
+        .map(str::to_string)
 }
 
 fn matched_xcode_tool_from_tokens(argv_tokens: &[String]) -> Option<String> {
@@ -585,14 +497,18 @@ fn mentions_xcode_tool_or_path(raw: &str) -> bool {
 
 fn is_command_like_path(source_path: &str) -> bool {
     let lower = source_path.to_ascii_lowercase();
-    lower.contains(".command")
-        || lower.contains(".commands")
-        || lower.contains(".cmd")
-        || lower.contains(".argv")
-        || lower.contains(".args")
-        || lower.contains(".shell.")
-        || lower.contains(".required_tools")
-        || lower.contains(".allowed_commands")
+    [
+        ".command",
+        ".commands",
+        ".cmd",
+        ".argv",
+        ".args",
+        ".shell.",
+        ".required_tools",
+        ".allowed_commands",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn collect_yaml_strings(
@@ -610,17 +526,15 @@ fn collect_yaml_strings(
             }
         }
         serde_yaml::Value::Mapping(map) => {
-            for (key, value) in map {
-                let key = key
+            for (k, v) in map {
+                let key = k
                     .as_str()
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| format!("{key:?}"));
-                collect_yaml_strings(value, format!("{source_path}.{key}"), strings);
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{k:?}"));
+                collect_yaml_strings(v, format!("{source_path}.{key}"), strings);
             }
         }
-        serde_yaml::Value::Tagged(tagged) => {
-            collect_yaml_strings(&tagged.value, source_path, strings);
-        }
+        serde_yaml::Value::Tagged(t) => collect_yaml_strings(&t.value, source_path, strings),
         serde_yaml::Value::Null | serde_yaml::Value::Bool(_) | serde_yaml::Value::Number(_) => {}
     }
 }
@@ -632,66 +546,58 @@ fn mapping_get<'a>(value: &'a serde_yaml::Value, key: &str) -> Option<&'a serde_
 }
 
 fn tokenize_shell_words(raw: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-
+    let (mut tokens, mut current, mut quote, mut escaped) =
+        (Vec::new(), String::new(), None, false);
     for ch in raw.chars() {
         if escaped {
             current.push(ch);
             escaped = false;
-            continue;
-        }
-        if ch == '\\' {
+        } else if ch == '\\' {
             escaped = true;
-            continue;
-        }
-        match quote {
-            Some(active) if ch == active => quote = None,
-            Some(_) => current.push(ch),
-            None if ch == '\'' || ch == '"' => quote = Some(ch),
-            None if ch.is_whitespace() => {
-                if !current.is_empty() {
-                    tokens.push(std::mem::take(&mut current));
+        } else {
+            match quote {
+                Some(active) if ch == active => quote = None,
+                Some(_) => current.push(ch),
+                None if ch == '\'' || ch == '"' => quote = Some(ch),
+                None if ch.is_whitespace() => {
+                    if !current.is_empty() {
+                        tokens.push(std::mem::take(&mut current));
+                    }
                 }
+                None => current.push(ch),
             }
-            None => current.push(ch),
         }
     }
     if !current.is_empty() {
         tokens.push(current);
     }
-
     tokens
 }
 
 fn basename(token: &str) -> Option<String> {
     let token = token.trim_matches('"').trim_matches('\'');
     let token = token.split('=').next_back().unwrap_or(token);
-    let basename = token.rsplit('/').next().unwrap_or(token);
-    (!basename.is_empty()).then_some(basename.to_string())
+    let base = token.rsplit('/').next().unwrap_or(token);
+    (!base.is_empty()).then_some(base.to_string())
 }
 
 fn contains_word(raw: &str, needle: &str) -> bool {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-');
     raw.match_indices(needle).any(|(idx, _)| {
-        let before = raw[..idx].chars().next_back();
-        let after = raw[idx + needle.len()..].chars().next();
-        !before.is_some_and(is_ident_char) && !after.is_some_and(is_ident_char)
+        !raw[..idx].chars().next_back().is_some_and(is_ident)
+            && !raw[idx + needle.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_ident)
     })
-}
-
-fn is_ident_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')
 }
 
 fn compact_value(raw: &str) -> String {
     let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    const MAX_LEN: usize = 160;
-    if compact.len() <= MAX_LEN {
+    if compact.len() <= 160 {
         compact
     } else {
-        format!("{}...", &compact[..MAX_LEN])
+        format!("{}...", &compact[..160])
     }
 }
 
@@ -701,25 +607,24 @@ mod tests {
 
     #[test]
     fn canonical_test_gate_declarations_signal_shim_injection_without_granting_authority() {
-        for command in [
+        for cmd in [
             "./scripts/test-gate.sh build",
             "scripts/test-gate.sh fast",
             "bash ./scripts/test-gate.sh guardrails",
             "/bin/bash scripts/test-gate.sh list",
         ] {
-            let classified = classify_command(command);
+            let c = classify_command(cmd);
             assert_eq!(
-                classified.matched_xcode_tool.as_deref(),
+                c.matched_xcode_tool.as_deref(),
                 Some("chainworks-test-gate"),
-                "{command}"
+                "{cmd}"
             );
             assert!(
-                classified.contributes_to_xcode_shim_injection_signal,
-                "{command}"
+                c.contributes_to_xcode_shim_injection_signal && c.error_code.is_none(),
+                "{cmd}"
             );
-            assert!(classified.error_code.is_none(), "{command}");
         }
-        for command in [
+        for cmd in [
             "echo ./scripts/test-gate.sh build",
             "cat scripts/test-gate.sh",
             "other/test-gate.sh build",
@@ -727,85 +632,83 @@ mod tests {
             "printf 'scripts/test-gate.sh build'",
         ] {
             assert!(
-                !classify_command(command).contributes_to_xcode_shim_injection_signal,
-                "{command}"
+                !classify_command(cmd).contributes_to_xcode_shim_injection_signal,
+                "{cmd}"
             );
         }
     }
 
     #[test]
     fn classifies_path_based_xcodebuild_as_shimmed_command() {
-        let classified = classify_command(
+        let c = classify_command(
             r#"xcodebuild -project "Chainworks Forge.xcodeproj" -scheme "Chainworks Forge" build"#,
         );
-
-        assert_eq!(classified.matched_xcode_tool.as_deref(), Some("xcodebuild"));
-        assert!(classified.contributes_to_xcode_shim_injection_signal);
-        assert!(classified.error_code.is_none());
-        assert!(classified
+        assert_eq!(c.matched_xcode_tool.as_deref(), Some("xcodebuild"));
+        assert!(c.contributes_to_xcode_shim_injection_signal && c.error_code.is_none());
+        assert!(c
             .argv_tokens
             .contains(&"Chainworks Forge.xcodeproj".to_string()));
     }
 
     #[test]
     fn rejects_absolute_xcrun_and_direct_mcpbridge() {
-        let xcrun = classify_command("/usr/bin/xcrun simctl list");
-        assert_eq!(
-            xcrun.error_code.as_deref(),
-            Some("p051_absolute_xcode_tool_path")
-        );
-
-        let simctl = classify_command("/usr/bin/simctl list devices");
-        assert_eq!(
-            simctl.error_code.as_deref(),
-            Some("p051_absolute_xcode_tool_path")
-        );
-
-        let mcpbridge = classify_command("xcrun mcpbridge");
-        assert_eq!(
-            mcpbridge.error_code.as_deref(),
-            Some("p051_direct_mcpbridge_command")
-        );
+        for (cmd, expected) in [
+            (
+                "/usr/bin/xcrun simctl list",
+                "p051_absolute_xcode_tool_path",
+            ),
+            (
+                "/usr/bin/simctl list devices",
+                "p051_absolute_xcode_tool_path",
+            ),
+            ("xcrun mcpbridge", "p051_direct_mcpbridge_command"),
+        ] {
+            assert_eq!(
+                classify_command(cmd).error_code.as_deref(),
+                Some(expected),
+                "{cmd}"
+            );
+        }
     }
 
     #[test]
     fn rejects_xcrun_find_for_guarded_tools() {
-        for command in [
+        for cmd in [
             "xcrun --find xcodebuild",
             "xcrun -f simctl",
             "xcrun --find /usr/local/bin/mcpbridge",
         ] {
-            let classified = classify_command(command);
             assert_eq!(
-                classified.error_code.as_deref(),
+                classify_command(cmd).error_code.as_deref(),
                 Some("p051_xcrun_find_guarded_tool"),
-                "{command}"
+                "{cmd}"
             );
         }
-
-        let sdk_path = classify_command("xcrun --show-sdk-path --sdk iphonesimulator");
-        assert!(sdk_path.error_code.is_none());
+        assert!(
+            classify_command("xcrun --show-sdk-path --sdk iphonesimulator")
+                .error_code
+                .is_none()
+        );
     }
 
     #[test]
     fn rejects_unknown_xcrun_flags() {
-        for command in [
+        for cmd in [
             "xcrun --diagnose simctl list devices",
             "xcrun --sdk iphonesimulator --unknown simctl list devices",
             "xcrun -unknown xcodebuild -version",
         ] {
-            let classified = classify_command(command);
             assert_eq!(
-                classified.error_code.as_deref(),
+                classify_command(cmd).error_code.as_deref(),
                 Some("p051_xcrun_unknown_flag"),
-                "{command}"
+                "{cmd}"
             );
         }
     }
 
     #[test]
     fn allows_known_xcrun_run_find_and_show_modes() {
-        for command in [
+        for cmd in [
             "xcrun --sdk iphonesimulator simctl list devices --json",
             "xcrun --toolchain default --run swift --version",
             "xcrun --show-sdk-version --sdk=iphoneos",
@@ -817,12 +720,8 @@ mod tests {
             "xcrun -h",
             "xcrun --version",
         ] {
-            let classified = classify_command(command);
-            assert!(
-                classified.error_code.is_none(),
-                "{command}: {:?}",
-                classified.error_code
-            );
+            let c = classify_command(cmd);
+            assert!(c.error_code.is_none(), "{cmd}: {:?}", c.error_code);
         }
     }
 }

@@ -40,13 +40,10 @@ fn is_state_machine_workflow_file(workflow_path: &Path) -> Result<bool> {
         .with_context(|| format!("read workflow {}", workflow_path.display()))?;
     let value: serde_yaml::Value = serde_yaml::from_str(&raw)
         .with_context(|| format!("parse workflow {}", workflow_path.display()))?;
-    let Some(mapping) = value.as_mapping() else {
-        return Ok(false);
-    };
-    Ok(
-        mapping.contains_key(serde_yaml::Value::String("initial_state".to_string()))
-            && mapping.contains_key(serde_yaml::Value::String("states".to_string())),
-    )
+    Ok(value.as_mapping().is_some_and(|m| {
+        m.contains_key(serde_yaml::Value::String("initial_state".into()))
+            && m.contains_key(serde_yaml::Value::String("states".into()))
+    }))
 }
 
 pub fn scan_workflow_definition_for_simultaneous_transitions(
@@ -56,20 +53,17 @@ pub fn scan_workflow_definition_for_simultaneous_transitions(
     let mut findings = Vec::new();
     let mut state_ids: Vec<_> = workflow.states.keys().cloned().collect();
     state_ids.sort();
-
     for state_id in state_ids {
         let Some(transitions) = workflow
             .states
             .get(&state_id)
-            .and_then(|state| state.transitions.as_ref())
+            .and_then(|s| s.transitions.as_ref())
         else {
             continue;
         };
-
         for left_index in 0..transitions.len() {
             for right_index in (left_index + 1)..transitions.len() {
-                let left = &transitions[left_index];
-                let right = &transitions[right_index];
+                let (left, right) = (&transitions[left_index], &transitions[right_index]);
                 if conditions_can_match_simultaneously(&left.when, &right.when) {
                     findings.push(SimultaneousTransitionFinding {
                         workflow_path: workflow_path.to_string(),
@@ -80,38 +74,19 @@ pub fn scan_workflow_definition_for_simultaneous_transitions(
                         right_transition_index: right_index,
                         right_to: right.to.clone(),
                         right_condition: right.when.clone(),
-                        diagnostic: "transition conditions can be true at the same time"
-                            .to_string(),
+                        diagnostic: "transition conditions can be true at the same time".into(),
                     });
                 }
             }
         }
     }
-
     findings
 }
 
 fn conditions_can_match_simultaneously(left: &str, right: &str) -> bool {
-    let left_dnf = parse_condition_dnf(left);
-    let right_dnf = parse_condition_dnf(right);
-    for left_clause in &left_dnf.clauses {
-        for right_clause in &right_dnf.clauses {
-            if clauses_can_match_simultaneously(left_clause, right_clause) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-#[derive(Clone, Debug)]
-struct Dnf {
-    clauses: Vec<Clause>,
-}
-
-#[derive(Clone, Debug)]
-struct Clause {
-    atoms: Vec<Atom>,
+    let (l, r) = (parse_condition_dnf(left), parse_condition_dnf(right));
+    l.iter()
+        .any(|lc| r.iter().any(|rc| clauses_can_match_simultaneously(lc, rc)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,152 +106,20 @@ enum Op {
     Le,
 }
 
-fn parse_condition_dnf(condition: &str) -> Dnf {
+fn parse_condition_dnf(condition: &str) -> Vec<Vec<Atom>> {
     let trimmed = condition.trim();
     if trimmed.eq_ignore_ascii_case("true") {
-        return Dnf {
-            clauses: vec![Clause { atoms: Vec::new() }],
-        };
+        return vec![Vec::new()];
     }
-
-    let clauses = split_bool_word(trimmed, "or")
+    split_bool_word(trimmed, "or")
         .into_iter()
-        .map(|or_part| {
-            let atoms = split_bool_word(&or_part, "and")
+        .map(|part| {
+            split_bool_word(&part, "and")
                 .into_iter()
-                .map(|atom| parse_atom(&atom))
-                .collect();
-            Clause { atoms }
+                .map(|a| parse_atom(&a))
+                .collect()
         })
-        .collect();
-    Dnf { clauses }
-}
-
-fn parse_atom(raw: &str) -> Atom {
-    let atom = raw.trim();
-    if let Some(name) = parse_exists_artifact(atom) {
-        return Atom {
-            field: format!("exists({name})"),
-            op: Op::Eq,
-            value: "true".to_string(),
-        };
-    }
-
-    if let Some((left, op, right)) = split_comparison(atom) {
-        return Atom {
-            field: left.trim().to_string(),
-            op,
-            value: normalize_value(right.trim()),
-        };
-    }
-
-    Atom {
-        field: format!("__unsupported__:{atom}"),
-        op: Op::Eq,
-        value: "true".to_string(),
-    }
-}
-
-fn parse_exists_artifact(atom: &str) -> Option<String> {
-    let inner = atom
-        .strip_prefix("exists(")?
-        .strip_suffix(')')?
-        .trim()
-        .trim_matches('"')
-        .trim_matches('\'')
-        .trim()
-        .to_string();
-    (!inner.is_empty()).then_some(inner)
-}
-
-fn split_comparison(atom: &str) -> Option<(&str, Op, &str)> {
-    for (needle, op) in [
-        ("==", Op::Eq),
-        ("!=", Op::Ne),
-        (">=", Op::Ge),
-        ("<=", Op::Le),
-        (">", Op::Gt),
-        ("<", Op::Lt),
-    ] {
-        if let Some(index) = find_outside_quotes(atom, needle) {
-            return Some((&atom[..index], op, &atom[index + needle.len()..]));
-        }
-    }
-    None
-}
-
-fn split_bool_word(input: &str, word: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut quote: Option<char> = None;
-    let bytes = input.as_bytes();
-    let word_bytes = word.as_bytes();
-    let mut index = 0;
-
-    while index < bytes.len() {
-        let ch = input[index..].chars().next().unwrap();
-        if matches!(ch, '\'' | '"') {
-            quote = match quote {
-                Some(current) if current == ch => None,
-                None => Some(ch),
-                other => other,
-            };
-            index += ch.len_utf8();
-            continue;
-        }
-
-        if quote.is_none()
-            && index + word_bytes.len() <= bytes.len()
-            && input[index..index + word_bytes.len()].eq_ignore_ascii_case(word)
-            && is_bool_word_start(bytes, index)
-            && is_bool_word_end(bytes, index + word_bytes.len())
-        {
-            parts.push(input[start..index].trim().to_string());
-            start = index + word_bytes.len();
-            index = start;
-            continue;
-        }
-
-        index += ch.len_utf8();
-    }
-
-    parts.push(input[start..].trim().to_string());
-    parts.retain(|part| !part.is_empty());
-    parts
-}
-
-fn find_outside_quotes(input: &str, needle: &str) -> Option<usize> {
-    let mut quote: Option<char> = None;
-    let mut index = 0;
-    while index < input.len() {
-        let ch = input[index..].chars().next().unwrap();
-        if matches!(ch, '\'' | '"') {
-            quote = match quote {
-                Some(current) if current == ch => None,
-                None => Some(ch),
-                other => other,
-            };
-            index += ch.len_utf8();
-            continue;
-        }
-        if quote.is_none() && input[index..].starts_with(needle) {
-            return Some(index);
-        }
-        index += ch.len_utf8();
-    }
-    None
-}
-
-fn is_bool_word_start(bytes: &[u8], index: usize) -> bool {
-    index == 0 || !is_condition_word_byte(bytes[index - 1])
-}
-
-fn is_bool_word_end(bytes: &[u8], index: usize) -> bool {
-    index >= bytes.len() || !is_condition_word_byte(bytes[index])
-}
-
-fn is_condition_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')
+        .collect()
 }
 
 fn normalize_value(value: &str) -> String {
@@ -288,83 +131,161 @@ fn normalize_value(value: &str) -> String {
         .to_string()
 }
 
-fn clauses_can_match_simultaneously(left: &Clause, right: &Clause) -> bool {
-    for left_atom in &left.atoms {
-        for right_atom in &right.atoms {
-            if atoms_contradict(left_atom, right_atom) {
-                return false;
-            }
-        }
+fn parse_atom(raw: &str) -> Atom {
+    let atom = raw.trim();
+    if let Some(inner) = atom
+        .strip_prefix("exists(")
+        .and_then(|s| s.strip_suffix(')'))
+        .map(normalize_value)
+        .filter(|s| !s.is_empty())
+    {
+        return Atom {
+            field: format!("exists({inner})"),
+            op: Op::Eq,
+            value: "true".into(),
+        };
     }
-    true
+    if let Some((left, op, right)) = split_comparison(atom) {
+        return Atom {
+            field: left.trim().into(),
+            op,
+            value: normalize_value(right),
+        };
+    }
+    Atom {
+        field: format!("__unsupported__:{atom}"),
+        op: Op::Eq,
+        value: "true".into(),
+    }
+}
+
+fn split_comparison(atom: &str) -> Option<(&str, Op, &str)> {
+    [
+        ("==", Op::Eq),
+        ("!=", Op::Ne),
+        (">=", Op::Ge),
+        ("<=", Op::Le),
+        (">", Op::Gt),
+        ("<", Op::Lt),
+    ]
+    .into_iter()
+    .find_map(|(needle, op)| {
+        find_outside_quotes(atom, needle).map(|i| (&atom[..i], op, &atom[i + needle.len()..]))
+    })
+}
+
+fn step_quote(quote: &mut Option<char>, ch: char) -> bool {
+    if matches!(ch, '\'' | '"') {
+        *quote = match *quote {
+            Some(cur) if cur == ch => None,
+            None => Some(ch),
+            other => other,
+        };
+        true
+    } else {
+        false
+    }
+}
+
+fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')
+}
+
+fn split_bool_word(input: &str, word: &str) -> Vec<String> {
+    let (mut parts, mut start, mut quote, mut index) = (Vec::new(), 0, None, 0);
+    let (bytes, wlen) = (input.as_bytes(), word.len());
+    while index < bytes.len() {
+        let ch = input[index..].chars().next().unwrap();
+        if step_quote(&mut quote, ch) {
+            index += ch.len_utf8();
+            continue;
+        }
+        if quote.is_none()
+            && index + wlen <= bytes.len()
+            && input[index..index + wlen].eq_ignore_ascii_case(word)
+            && (index == 0 || !is_word_byte(bytes[index - 1]))
+            && (index + wlen >= bytes.len() || !is_word_byte(bytes[index + wlen]))
+        {
+            parts.push(input[start..index].trim().to_string());
+            start = index + wlen;
+            index = start;
+            continue;
+        }
+        index += ch.len_utf8();
+    }
+    parts.push(input[start..].trim().to_string());
+    parts.retain(|p| !p.is_empty());
+    parts
+}
+
+fn find_outside_quotes(input: &str, needle: &str) -> Option<usize> {
+    let (mut quote, mut index) = (None, 0);
+    while index < input.len() {
+        let ch = input[index..].chars().next().unwrap();
+        if !step_quote(&mut quote, ch) && quote.is_none() && input[index..].starts_with(needle) {
+            return Some(index);
+        }
+        index += ch.len_utf8();
+    }
+    None
+}
+
+fn clauses_can_match_simultaneously(left: &[Atom], right: &[Atom]) -> bool {
+    !left
+        .iter()
+        .any(|la| right.iter().any(|ra| atoms_contradict(la, ra)))
 }
 
 fn atoms_contradict(left: &Atom, right: &Atom) -> bool {
     if left.field != right.field {
-        return mutually_exclusive_boolean_fields(left, right);
+        return match (left.field.rsplit_once('.'), right.field.rsplit_once('.')) {
+            (Some((lp, ll)), Some((rp, rl))) => {
+                lp == rp
+                    && matches!((ll, rl), ("granted", "rejected") | ("rejected", "granted"))
+                    && left.op == Op::Eq
+                    && right.op == Op::Eq
+                    && left.value == "true"
+                    && right.value == "true"
+            }
+            _ => false,
+        };
     }
-
     match (left.op, right.op) {
         (Op::Eq, Op::Eq) => left.value != right.value,
         (Op::Eq, Op::Ne) | (Op::Ne, Op::Eq) => left.value == right.value,
         (Op::Eq, op) => !value_satisfies(&left.value, op, &right.value),
         (op, Op::Eq) => !value_satisfies(&right.value, op, &left.value),
-        (left_op, right_op) => ranges_contradict(left_op, &left.value, right_op, &right.value),
+        (lo, ro) => {
+            left.value == right.value
+                && matches!(
+                    (lo, ro),
+                    (Op::Ge, Op::Lt)
+                        | (Op::Lt, Op::Ge)
+                        | (Op::Gt, Op::Le)
+                        | (Op::Le, Op::Gt)
+                        | (Op::Gt, Op::Lt)
+                        | (Op::Lt, Op::Gt)
+                )
+        }
     }
-}
-
-fn mutually_exclusive_boolean_fields(left: &Atom, right: &Atom) -> bool {
-    let Some((left_parent, left_leaf)) = left.field.rsplit_once('.') else {
-        return false;
-    };
-    let Some((right_parent, right_leaf)) = right.field.rsplit_once('.') else {
-        return false;
-    };
-    left_parent == right_parent
-        && matches!(
-            (left_leaf, right_leaf),
-            ("granted", "rejected") | ("rejected", "granted")
-        )
-        && left.op == Op::Eq
-        && right.op == Op::Eq
-        && left.value == "true"
-        && right.value == "true"
 }
 
 fn value_satisfies(value: &str, op: Op, bound: &str) -> bool {
-    if let (Ok(value), Ok(bound)) = (value.parse::<f64>(), bound.parse::<f64>()) {
+    if let (Ok(v), Ok(b)) = (value.parse::<f64>(), bound.parse::<f64>()) {
         return match op {
-            Op::Eq => value == bound,
-            Op::Ne => value != bound,
-            Op::Gt => value > bound,
-            Op::Ge => value >= bound,
-            Op::Lt => value < bound,
-            Op::Le => value <= bound,
+            Op::Eq => v == b,
+            Op::Ne => v != b,
+            Op::Gt => v > b,
+            Op::Ge => v >= b,
+            Op::Lt => v < b,
+            Op::Le => v <= b,
         };
     }
-
     match op {
         Op::Eq => value == bound,
-        Op::Ne => value != bound,
-        Op::Gt | Op::Lt => value != bound,
+        Op::Ne | Op::Gt | Op::Lt => value != bound,
         Op::Ge | Op::Le => true,
     }
-}
-
-fn ranges_contradict(left_op: Op, left_bound: &str, right_op: Op, right_bound: &str) -> bool {
-    if left_bound == right_bound {
-        return matches!(
-            (left_op, right_op),
-            (Op::Ge, Op::Lt)
-                | (Op::Lt, Op::Ge)
-                | (Op::Gt, Op::Le)
-                | (Op::Le, Op::Gt)
-                | (Op::Gt, Op::Lt)
-                | (Op::Lt, Op::Gt)
-        );
-    }
-
-    false
 }
 
 #[cfg(test)]

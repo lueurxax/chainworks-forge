@@ -343,327 +343,236 @@ fn is_wildcard_action(action: &str) -> bool {
 /// Returns a `FixtureValidationResult` with all collected errors. Call
 /// `result.is_valid()` to check pass/fail.
 pub fn validate_fixture(fixture: &BoundaryMatrixFixture) -> FixtureValidationResult {
-    let mut errors: Vec<FixtureValidationError> = Vec::new();
+    use FixtureErrorCode as E;
+    let mut errors = Vec::new();
+    let mut push = |code: E, context: String| errors.push(FixtureValidationError { code, context });
 
-    // schema_version must be 1 for Phase 1.
     if fixture.schema_version != 1 {
-        errors.push(FixtureValidationError {
-            code: FixtureErrorCode::ESchemaVersion,
-            context: format!("expected schema_version 1, got {}", fixture.schema_version),
-        });
+        push(
+            E::ESchemaVersion,
+            format!("expected schema_version 1, got {}", fixture.schema_version),
+        );
     }
-
-    // matrix_id must be non-empty.
     if fixture.matrix_id.is_empty() {
-        errors.push(FixtureValidationError {
-            code: FixtureErrorCode::EMissingField,
-            context: "matrix_id is empty".into(),
-        });
+        push(E::EMissingField, "matrix_id is empty".into());
     }
-
-    // enum_casing must be a known value.
     if !VALID_ENUM_CASINGS.contains(&fixture.enum_casing.as_str()) {
-        errors.push(FixtureValidationError {
-            code: FixtureErrorCode::EUnknownEnum,
-            context: format!(
+        push(
+            E::EUnknownEnum,
+            format!(
                 "unknown enum_casing '{}'; expected one of {:?}",
                 fixture.enum_casing, VALID_ENUM_CASINGS
             ),
-        });
+        );
     }
-
-    // rows must be non-empty.
     if fixture.rows.is_empty() {
-        errors.push(FixtureValidationError {
-            code: FixtureErrorCode::EMissingField,
-            context: "rows array is empty".into(),
-        });
+        push(E::EMissingField, "rows array is empty".into());
         return FixtureValidationResult { errors };
     }
 
-    // Collect row_ids and caller_class+transport pairs to check for duplicates.
-    // Duplicate caller_class+transport rows make policy evaluation order-dependent (M-001 fix).
     let mut seen_row_ids: HashSet<&str> = HashSet::new();
     let mut seen_caller_transport: HashSet<String> = HashSet::new();
 
     for row in &fixture.rows {
-        // row_id grammar.
         match validate_row_id_grammar(&row.row_id) {
-            Ok((caller_class_from_id, transport_from_id)) => {
-                // caller_class in row_id must match caller_class field.
+            Ok((caller_class_from_id, _)) => {
                 if caller_class_from_id != row.caller_class {
-                    errors.push(FixtureValidationError {
-                        code: FixtureErrorCode::EInvalidRowId,
-                        context: format!(
+                    push(
+                        E::EInvalidRowId,
+                        format!(
                             "row '{}': caller_class segment '{}' does not match caller_class field '{}'",
                             row.row_id, caller_class_from_id, row.caller_class
                         ),
-                    });
+                    );
                 }
-                // For required rows: transport segment must equal the only transport.
-                // For non-required rows it's a recommendation but not enforced here at parse time.
-                let _ = transport_from_id;
             }
-            Err(code) => {
-                errors.push(FixtureValidationError {
-                    code,
-                    context: format!("row '{}': invalid row_id grammar", row.row_id),
-                });
-            }
+            Err(code) => push(
+                code,
+                format!("row '{}': invalid row_id grammar", row.row_id),
+            ),
         }
-
-        // Duplicate row_id check.
         if !seen_row_ids.insert(row.row_id.as_str()) {
-            errors.push(FixtureValidationError {
-                code: FixtureErrorCode::EDuplicateRowId,
-                context: format!("duplicate row_id: '{}'", row.row_id),
-            });
+            push(
+                E::EDuplicateRowId,
+                format!("duplicate row_id: '{}'", row.row_id),
+            );
         }
-
-        // Duplicate caller_class+transport check (M-001): duplicate pairs make
-        // BoundaryPolicy::evaluate order-dependent and ambiguous.
         for transport in &row.transports {
-            let key = format!("{}:{}", row.caller_class, transport);
-            if !seen_caller_transport.insert(key) {
-                errors.push(FixtureValidationError {
-                    code: FixtureErrorCode::EDuplicateRowId,
-                    context: format!(
+            if !seen_caller_transport.insert(format!("{}:{}", row.caller_class, transport)) {
+                push(
+                    E::EDuplicateRowId,
+                    format!(
                         "row '{}': duplicate caller_class '{}' + transport '{}' combination; split into separate rows or deduplicate",
                         row.row_id, row.caller_class, transport
                     ),
-                });
+                );
             }
-        }
-
-        // caller_class enum.
-        if !VALID_CALLER_CLASSES.contains(&row.caller_class.as_str()) {
-            errors.push(FixtureValidationError {
-                code: FixtureErrorCode::EUnknownEnum,
-                context: format!(
-                    "row '{}': unknown caller_class '{}'",
-                    row.row_id, row.caller_class
-                ),
-            });
-        }
-
-        // transports enum and non-empty.
-        if row.transports.is_empty() {
-            errors.push(FixtureValidationError {
-                code: FixtureErrorCode::ENullability,
-                context: format!("row '{}': transports must be non-empty", row.row_id),
-            });
-        }
-        for transport in &row.transports {
             if !VALID_TRANSPORTS.contains(&transport.as_str()) {
-                errors.push(FixtureValidationError {
-                    code: FixtureErrorCode::EUnknownEnum,
-                    context: format!("row '{}': unknown transport '{}'", row.row_id, transport),
-                });
+                push(
+                    E::EUnknownEnum,
+                    format!("row '{}': unknown transport '{}'", row.row_id, transport),
+                );
             }
         }
-
-        // actions non-empty.
-        if row.actions.is_empty() {
-            errors.push(FixtureValidationError {
-                code: FixtureErrorCode::ENullability,
-                context: format!("row '{}': actions must be non-empty", row.row_id),
-            });
+        if row.transports.is_empty() {
+            push(
+                E::ENullability,
+                format!("row '{}': transports must be non-empty", row.row_id),
+            );
         }
-
-        // Action grammar and wildcard checks.
+        if row.actions.is_empty() {
+            push(
+                E::ENullability,
+                format!("row '{}': actions must be non-empty", row.row_id),
+            );
+        }
         for action in &row.actions {
-            // Global '*' is always invalid.
             if action == "*" {
-                errors.push(FixtureValidationError {
-                    code: FixtureErrorCode::EInvalidActionGrammar,
-                    context: format!(
+                push(
+                    E::EInvalidActionGrammar,
+                    format!(
                         "row '{}': global wildcard '*' is not a valid action",
                         row.row_id
                     ),
-                });
-                continue;
-            }
-            // No whitespace allowed in any action string.
-            if action.chars().any(|c| c.is_whitespace()) {
-                errors.push(FixtureValidationError {
-                    code: FixtureErrorCode::EInvalidActionGrammar,
-                    context: format!(
+                );
+            } else if action.chars().any(char::is_whitespace) {
+                push(
+                    E::EInvalidActionGrammar,
+                    format!(
                         "row '{}': action '{}' contains whitespace; use exact action ids (e.g. runs.get) or namespace wildcards (e.g. runs.*)",
                         row.row_id, action
                     ),
-                });
-                continue;
-            }
-            // Wildcard suffix '.*' requires allow.wildcard=true.
-            if is_wildcard_action(action) {
+                );
+            } else if is_wildcard_action(action) {
                 if !row.allow.wildcard {
-                    errors.push(FixtureValidationError {
-                        code: FixtureErrorCode::EWildcardNotAllowed,
-                        context: format!(
+                    push(
+                        E::EWildcardNotAllowed,
+                        format!(
                             "row '{}': action '{}' uses wildcard but allow.wildcard is false",
                             row.row_id, action
                         ),
-                    });
+                    );
                 }
-                // The namespace prefix (before '.*') must be non-empty and contain only
-                // lowercase alphanumerics and underscores.
-                let prefix = &action[..action.len() - 2]; // strip '.*'
+                let prefix = &action[..action.len() - 2];
                 if prefix.is_empty()
                     || !prefix
                         .chars()
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
                 {
-                    errors.push(FixtureValidationError {
-                        code: FixtureErrorCode::EInvalidActionGrammar,
-                        context: format!(
+                    push(
+                        E::EInvalidActionGrammar,
+                        format!(
                             "row '{}': wildcard action '{}' has an invalid namespace prefix; expected [a-z0-9_]+",
                             row.row_id, action
                         ),
-                    });
+                    );
                 }
             }
         }
-
-        // authoritative_record enum.
-        if !VALID_AUTHORITATIVE_RECORDS.contains(&row.authoritative_record.as_str()) {
-            errors.push(FixtureValidationError {
-                code: FixtureErrorCode::EUnknownEnum,
-                context: format!(
-                    "row '{}': unknown authoritative_record '{}'",
-                    row.row_id, row.authoritative_record
-                ),
-            });
-        }
-
-        // rollout_mode enum.
-        if !VALID_ROLLOUT_MODES.contains(&row.rollout_mode.as_str()) {
-            errors.push(FixtureValidationError {
-                code: FixtureErrorCode::EUnknownEnum,
-                context: format!(
-                    "row '{}': unknown rollout_mode '{}'",
-                    row.row_id, row.rollout_mode
-                ),
-            });
-        }
-
-        // deny.reason_code enum.
-        if !VALID_DENIAL_REASON_CODES.contains(&row.deny.reason_code.as_str()) {
-            errors.push(FixtureValidationError {
-                code: FixtureErrorCode::EUnknownEnum,
-                context: format!(
-                    "row '{}': unknown deny.reason_code '{}'",
-                    row.row_id, row.deny.reason_code
-                ),
-            });
-        }
-
-        // deny.client_visibility enum (denial_reason_code registry plus HTTP/GraphQL layer codes).
-        if !VALID_CLIENT_VISIBILITY_CODES.contains(&row.deny.client_visibility.as_str()) {
-            errors.push(FixtureValidationError {
-                code: FixtureErrorCode::EUnknownEnum,
-                context: format!(
-                    "row '{}': unknown deny.client_visibility '{}'",
-                    row.row_id, row.deny.client_visibility
-                ),
-            });
-        }
-
-        // deprecated_after_phase must be in range 1..=6 when present.
-        if let Some(phase) = row.deprecated_after_phase {
-            if !(1..=6).contains(&phase) {
-                errors.push(FixtureValidationError {
-                    code: FixtureErrorCode::ENullability,
-                    context: format!(
-                        "row '{}': deprecated_after_phase {} is out of range 1..=6",
-                        row.row_id, phase
-                    ),
-                });
+        for (field, value, allowed) in [
+            (
+                "caller_class",
+                row.caller_class.as_str(),
+                VALID_CALLER_CLASSES,
+            ),
+            (
+                "authoritative_record",
+                row.authoritative_record.as_str(),
+                VALID_AUTHORITATIVE_RECORDS,
+            ),
+            (
+                "rollout_mode",
+                row.rollout_mode.as_str(),
+                VALID_ROLLOUT_MODES,
+            ),
+            (
+                "deny.reason_code",
+                row.deny.reason_code.as_str(),
+                VALID_DENIAL_REASON_CODES,
+            ),
+            (
+                "deny.client_visibility",
+                row.deny.client_visibility.as_str(),
+                VALID_CLIENT_VISIBILITY_CODES,
+            ),
+            (
+                "redaction.mode",
+                row.redaction.mode.as_str(),
+                VALID_REDACTION_MODES,
+            ),
+        ] {
+            if !allowed.contains(&value) {
+                push(
+                    E::EUnknownEnum,
+                    format!("row '{}': unknown {field} '{value}'", row.row_id),
+                );
             }
         }
-
-        // redaction.mode enum.
-        if !VALID_REDACTION_MODES.contains(&row.redaction.mode.as_str()) {
-            errors.push(FixtureValidationError {
-                code: FixtureErrorCode::EUnknownEnum,
-                context: format!(
-                    "row '{}': unknown redaction.mode '{}'",
-                    row.row_id, row.redaction.mode
-                ),
-            });
-        }
-
-        // required_tests non-empty.
-        if row.required_tests.is_empty() {
-            errors.push(FixtureValidationError {
-                code: FixtureErrorCode::ENullability,
-                context: format!("row '{}': required_tests must be non-empty", row.row_id),
-            });
-        }
-
-        // allow.conditions must be empty (conditions are not implemented in P081 Phase 1-3).
-        if !row.allow.conditions.is_empty() {
-            errors.push(FixtureValidationError {
-                code: FixtureErrorCode::ENullability,
-                context: format!(
-                    "row '{}': allow.conditions must be empty; conditions are not \
-                     implemented in P081 Phase 1-3",
+        if let Some(phase) = row.deprecated_after_phase.filter(|p| !(1..=6).contains(p)) {
+            push(
+                E::ENullability,
+                format!(
+                    "row '{}': deprecated_after_phase {phase} is out of range 1..=6",
                     row.row_id
                 ),
-            });
+            );
         }
-
-        // deny.side_effects: validate each typed entry.
-        // - Unknown side-effect types are rejected (only audit_log_row is valid).
-        // - command_journal_write and approval_settlement are explicitly forbidden on deny paths.
+        if row.required_tests.is_empty() {
+            push(
+                E::ENullability,
+                format!("row '{}': required_tests must be non-empty", row.row_id),
+            );
+        }
+        if !row.allow.conditions.is_empty() {
+            push(
+                E::ENullability,
+                format!(
+                    "row '{}': allow.conditions must be empty; conditions are not implemented in P081 Phase 1-3",
+                    row.row_id
+                ),
+            );
+        }
         const VALID_SIDE_EFFECT_TYPES: &[&str] = &["audit_log_row"];
         for (idx, effect) in row.deny.side_effects.iter().enumerate() {
             if matches!(
                 effect.effect_type.as_str(),
                 "command_journal_write" | "approval_settlement"
             ) {
-                errors.push(FixtureValidationError {
-                    code: FixtureErrorCode::EDenySideEffectConflict,
-                    context: format!(
-                        "row '{}': deny.side_effects[{}] type '{}' is forbidden \
-                         on deny paths — only allow paths may write command_journal \
-                         or approval_settlement side effects",
-                        row.row_id, idx, effect.effect_type
+                push(
+                    E::EDenySideEffectConflict,
+                    format!(
+                        "row '{}': deny.side_effects[{idx}] type '{}' is forbidden on deny paths — only allow paths may write command_journal or approval_settlement side effects",
+                        row.row_id, effect.effect_type
                     ),
-                });
+                );
             } else if !VALID_SIDE_EFFECT_TYPES.contains(&effect.effect_type.as_str()) {
-                errors.push(FixtureValidationError {
-                    code: FixtureErrorCode::EUnknownField,
-                    context: format!(
-                        "row '{}': deny.side_effects[{}] has unknown effect_type '{}'; \
-                         valid types: {:?}",
-                        row.row_id, idx, effect.effect_type, VALID_SIDE_EFFECT_TYPES
+                push(
+                    E::EUnknownField,
+                    format!(
+                        "row '{}': deny.side_effects[{idx}] has unknown effect_type '{}'; valid types: {VALID_SIDE_EFFECT_TYPES:?}",
+                        row.row_id, effect.effect_type
                     ),
-                });
+                );
             }
         }
     }
 
-    // Required rows: every required row_id must be present and have the matching single transport.
     for &(required_id, required_transport) in REQUIRED_ROW_IDS {
         match fixture.rows.iter().find(|r| r.row_id == required_id) {
-            None => {
-                errors.push(FixtureValidationError {
-                    code: FixtureErrorCode::ERequiredRowMissing,
-                    context: format!("required row '{}' is missing from fixture", required_id),
-                });
+            None => push(
+                E::ERequiredRowMissing,
+                format!("required row '{required_id}' is missing from fixture"),
+            ),
+            Some(row) if row.transports.len() != 1 || row.transports[0] != required_transport => {
+                push(
+                    E::ERequiredRowTransportMismatch,
+                    format!(
+                        "required row '{required_id}': expected single transport ['{required_transport}'], got {:?}",
+                        row.transports
+                    ),
+                );
             }
-            Some(row) => {
-                // Required rows must have exactly one transport matching the row_id segment.
-                if row.transports.len() != 1 || row.transports[0] != required_transport {
-                    errors.push(FixtureValidationError {
-                        code: FixtureErrorCode::ERequiredRowTransportMismatch,
-                        context: format!(
-                            "required row '{}': expected single transport ['{}'], got {:?}",
-                            required_id, required_transport, row.transports
-                        ),
-                    });
-                }
-            }
+            Some(_) => {}
         }
     }
 
@@ -774,33 +683,11 @@ pub struct BoundaryPolicy {
 
 impl BoundaryPolicy {
     /// Construct from the embedded last-known-good fixture in enforce mode.
-    /// Returns `Err` only if the embedded fixture itself fails to parse, which
-    /// is a compile-time defect and should be treated as a fatal startup error.
     pub fn from_embedded() -> Result<Self, String> {
-        let (fixture, result) = parse_and_validate(EMBEDDED_FIXTURE_JSON)?;
-        if !result.is_valid() {
-            return Err(format!(
-                "embedded fixture has validation errors: {}",
-                result
-                    .errors
-                    .iter()
-                    .map(|e| e.to_string())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ));
-        }
-        let digest = fixture_digest(EMBEDDED_FIXTURE_JSON);
-        Ok(Self {
-            fixture,
-            mode: PolicyMode::Enforce,
-            fixture_digest: digest,
-        })
+        Self::from_embedded_with_mode(PolicyMode::Enforce)
     }
 
     /// Construct from the embedded fixture with an explicit mode override.
-    ///
-    /// Used by daemon startup when CHAINWORKS_BOUNDARY_POLICY overrides the default
-    /// enforce mode (e.g. `shadow` for shadow-only rollout, `legacy_compat` for rollback).
     pub fn from_embedded_with_mode(mode: PolicyMode) -> Result<Self, String> {
         let (fixture, result) = parse_and_validate(EMBEDDED_FIXTURE_JSON)?;
         if !result.is_valid() {
@@ -814,63 +701,29 @@ impl BoundaryPolicy {
                     .join("; ")
             ));
         }
-        let digest = fixture_digest(EMBEDDED_FIXTURE_JSON);
         Ok(Self {
             fixture,
             mode,
-            fixture_digest: digest,
+            fixture_digest: fixture_digest(EMBEDDED_FIXTURE_JSON),
         })
     }
 
-    /// Construct from a deployed fixture JSON string.
-    ///
-    /// If the deployed fixture is invalid, falls back to the embedded fixture
-    /// and enters `read_only_safe_mode`. The returned policy is always valid.
+    /// Construct from a deployed fixture JSON string; falls back to embedded + read_only_safe_mode.
     pub fn from_deployed_or_safe_mode(deployed_json: &str) -> Self {
-        match parse_and_validate(deployed_json) {
-            Ok((fixture, result)) if result.is_valid() => {
-                let digest = fixture_digest(deployed_json);
-                Self {
-                    fixture,
-                    mode: PolicyMode::Enforce,
-                    fixture_digest: digest,
-                }
-            }
-            Ok((_, result)) => {
-                // Deployed fixture has validation errors — fall back to embedded.
-                tracing::warn!(
-                    error_count = result.errors.len(),
-                    "Deployed boundary fixture invalid; entering read_only_safe_mode with embedded fixture"
-                );
-                Self::embedded_safe_mode()
-            }
-            Err(e) => {
-                tracing::warn!(
-                    err = %e,
-                    "Deployed boundary fixture failed to parse; entering read_only_safe_mode with embedded fixture"
-                );
-                Self::embedded_safe_mode()
-            }
-        }
+        Self::from_deployed_or_safe_mode_with_override(deployed_json, PolicyMode::Enforce)
     }
 
     /// Construct from a deployed fixture JSON string with an explicit mode override.
-    ///
-    /// If the deployed fixture is invalid, falls back to embedded + read_only_safe_mode
-    /// regardless of the override. If valid, applies the override mode.
     pub fn from_deployed_or_safe_mode_with_override(
         deployed_json: &str,
         mode_override: PolicyMode,
     ) -> Self {
         match parse_and_validate(deployed_json) {
-            Ok((fixture, result)) if result.is_valid() => {
-                let digest = fixture_digest(deployed_json);
-                Self {
-                    fixture,
-                    mode: mode_override,
-                    fixture_digest: digest,
-                }
-            }
+            Ok((fixture, result)) if result.is_valid() => Self {
+                fixture,
+                mode: mode_override,
+                fixture_digest: fixture_digest(deployed_json),
+            },
             Ok((_, result)) => {
                 tracing::warn!(
                     error_count = result.errors.len(),
@@ -964,46 +817,26 @@ impl BoundaryPolicy {
                     && r.transports.iter().any(|t| t == "graphql_query")
                     && r.actions.iter().any(|a| a == "graphql.read_only")
                 {
-                    return if self.mode == PolicyMode::Shadow {
-                        PolicyDecision::Shadow {
-                            matched_decision: Box::new(PolicyDecision::Deny {
-                                reason_code: "OBSERVER_SCOPE".into(),
-                                client_visibility: r.deny.client_visibility.clone(),
-                                row_id: Some(r.row_id.clone()),
-                            }),
-                        }
-                    } else {
-                        PolicyDecision::Deny {
-                            reason_code: "OBSERVER_SCOPE".into(),
-                            client_visibility: r.deny.client_visibility.clone(),
+                    PolicyDecision::Deny {
+                        reason_code: "OBSERVER_SCOPE".into(),
+                        client_visibility: r.deny.client_visibility.clone(),
+                        row_id: Some(r.row_id.clone()),
+                    }
+                } else if let Some(act) = action {
+                    let action_allowed = r.actions.iter().any(|a| {
+                        a == act
+                            || (r.allow.wildcard
+                                && a.strip_suffix(".*")
+                                    .is_some_and(|p| act.starts_with(&format!("{p}."))))
+                    });
+                    if action_allowed {
+                        PolicyDecision::Allow {
                             row_id: Some(r.row_id.clone()),
                         }
-                    };
-                }
-                // Action-level check: when an action is provided, verify it against
-                // the row's actions list using exact match or namespace wildcard matching.
-                if let Some(act) = action {
-                    let action_allowed = r.actions.iter().any(|a| {
-                        if a == act {
-                            return true;
-                        }
-                        // Namespace wildcard: pattern `ns.*` matches any action starting with `ns.`
-                        if r.allow.wildcard {
-                            if let Some(prefix) = a.strip_suffix(".*") {
-                                let ns_dot = format!("{}.", prefix);
-                                return act.starts_with(ns_dot.as_str());
-                            }
-                        }
-                        false
-                    });
-                    if !action_allowed {
+                    } else {
                         PolicyDecision::Deny {
                             reason_code: "CAPABILITY_OUT_OF_SCOPE".into(),
                             client_visibility: r.deny.client_visibility.clone(),
-                            row_id: Some(r.row_id.clone()),
-                        }
-                    } else {
-                        PolicyDecision::Allow {
                             row_id: Some(r.row_id.clone()),
                         }
                     }
@@ -1045,20 +878,61 @@ fn fixture_digest(json: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
+
+    fn sample_row() -> Value {
+        json!({
+            "row_id": "p081.ui_operator.graphql_query.read",
+            "caller_class": "ui_operator",
+            "transports": ["graphql_query"],
+            "actions": ["runs.get"],
+            "allow": {"enabled": true, "wildcard": false, "conditions": []},
+            "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
+            "redaction": {"mode": "none", "paths": [], "extensions_required": false},
+            "authoritative_record": "projection_read_model",
+            "read_model_delta": {},
+            "required_tests": ["query_allow"],
+            "rollout_mode": "shadow",
+            "deprecated_after_phase": null
+        })
+    }
+
+    fn fixture_with_rows(rows: Vec<Value>) -> Value {
+        json!({
+            "schema_version": 1,
+            "matrix_id": "test",
+            "generated_from": "test",
+            "enum_casing": "snake_case",
+            "rows": rows
+        })
+    }
+
+    fn validate_row(mutate: impl FnOnce(&mut Value)) -> FixtureValidationResult {
+        let mut row = sample_row();
+        mutate(&mut row);
+        parse_and_validate(&fixture_with_rows(vec![row]).to_string())
+            .unwrap()
+            .1
+    }
+
+    fn parse_row(
+        mutate: impl FnOnce(&mut Value),
+    ) -> Result<(BoundaryMatrixFixture, FixtureValidationResult), String> {
+        let mut row = sample_row();
+        mutate(&mut row);
+        parse_and_validate(&fixture_with_rows(vec![row]).to_string())
+    }
+
+    fn has_err(res: &FixtureValidationResult, code: FixtureErrorCode, needle: &str) -> bool {
+        res.errors
+            .iter()
+            .any(|e| e.code == code && (needle.is_empty() || e.context.contains(needle)))
+    }
 
     #[test]
     fn embedded_fixture_is_valid() {
         let result = validate_embedded_fixture().expect("embedded fixture must be valid JSON");
-        assert!(
-            result.is_valid(),
-            "embedded fixture validation failed:\n{}",
-            result
-                .errors
-                .iter()
-                .map(|e| e.to_string())
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
+        assert!(result.is_valid(), "errors: {:?}", result.errors);
     }
 
     #[test]
@@ -1067,757 +941,259 @@ mod tests {
         for &(required_id, _) in REQUIRED_ROW_IDS {
             assert!(
                 fixture.rows.iter().any(|r| r.row_id == required_id),
-                "required row '{}' missing from embedded fixture",
-                required_id
+                "missing required row '{required_id}'"
             );
         }
     }
 
-    // ── SEC-001 regression: unknown fields must be rejected at every nested level ──
-
     #[test]
     fn rejects_unknown_top_level_field() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [],
-            "extra_top_level_field": "bad"
-        }"#;
-        let result = parse_and_validate(json);
-        assert!(
-            result.is_err(),
-            "expected parse error for unknown top-level field"
-        );
+        let mut f = fixture_with_rows(vec![]);
+        f["extra_top_level_field"] = json!("bad");
+        assert!(parse_and_validate(&f.to_string()).is_err());
     }
 
     #[test]
     fn rejects_unknown_field_in_allow_spec() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": [], "bypass": true},
-                "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let result = parse_and_validate(json);
-        assert!(
-            result.is_err(),
-            "expected parse error for unknown field in allow spec (e.g. allow.bypass)"
-        );
+        assert!(parse_row(|r| r["allow"]["bypass"] = json!(true)).is_err());
     }
 
     #[test]
     fn rejects_unknown_field_in_redaction_spec() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.observer.graphql_query.read_only_opt_in",
-                "caller_class": "observer",
-                "transports": ["graphql_query"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": false, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "OBSERVER_SCOPE", "side_effects": [], "client_visibility": "OBSERVER_SCOPE"},
-                "redaction": {"mode": "field_null_redacted", "paths": ["$.secret"], "extensions_required": true, "extra": "bad"},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["observer_graphql_default_denied"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let result = parse_and_validate(json);
-        assert!(
-            result.is_err(),
-            "expected parse error for unknown field in redaction spec"
-        );
+        assert!(parse_row(|r| {
+            r["row_id"] = json!("p081.observer.graphql_query.read_only_opt_in");
+            r["caller_class"] = json!("observer");
+            r["redaction"] = json!({"mode": "field_null_redacted", "paths": ["$.secret"], "extensions_required": true, "extra": "bad"});
+        })
+        .is_err());
     }
 
     #[test]
     fn rejects_unknown_field_in_row() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null,
-                "unknown_row_field": "bad"
-            }]
-        }"#;
-        let result = parse_and_validate(json);
-        assert!(
-            result.is_err(),
-            "expected parse error for unknown field in row"
-        );
+        assert!(parse_row(|r| r["unknown_row_field"] = json!("bad")).is_err());
     }
 
     #[test]
     fn rejects_unknown_schema_version() {
-        let json = r#"{
-            "schema_version": 99,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": []
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(result
-            .errors
-            .iter()
-            .any(|e| e.code == FixtureErrorCode::ESchemaVersion));
+        let mut f = fixture_with_rows(vec![]);
+        f["schema_version"] = json!(99);
+        let (_, res) = parse_and_validate(&f.to_string()).unwrap();
+        assert!(has_err(&res, FixtureErrorCode::ESchemaVersion, ""));
     }
 
     #[test]
     fn rejects_duplicate_row_ids() {
-        let base = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [
-                {
-                    "row_id": "p081.ui_operator.graphql_query.read",
-                    "caller_class": "ui_operator",
-                    "transports": ["graphql_query"],
-                    "actions": ["runs.get"],
-                    "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                    "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                    "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                    "authoritative_record": "projection_read_model",
-                    "read_model_delta": {},
-                    "required_tests": ["query_allow"],
-                    "rollout_mode": "shadow",
-                    "deprecated_after_phase": null
-                },
-                {
-                    "row_id": "p081.ui_operator.graphql_query.read",
-                    "caller_class": "ui_operator",
-                    "transports": ["graphql_query"],
-                    "actions": ["runs.get"],
-                    "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                    "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                    "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                    "authoritative_record": "projection_read_model",
-                    "read_model_delta": {},
-                    "required_tests": ["query_allow"],
-                    "rollout_mode": "shadow",
-                    "deprecated_after_phase": null
-                }
-            ]
-        }"#;
-        let (_, result) = parse_and_validate(base).unwrap();
-        assert!(result
-            .errors
-            .iter()
-            .any(|e| e.code == FixtureErrorCode::EDuplicateRowId));
+        let (_, res) =
+            parse_and_validate(&fixture_with_rows(vec![sample_row(), sample_row()]).to_string())
+                .unwrap();
+        assert!(has_err(&res, FixtureErrorCode::EDuplicateRowId, ""));
     }
 
     #[test]
     fn rejects_unknown_transport_enum() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query_or_subscription"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(result
-            .errors
-            .iter()
-            .any(|e| e.code == FixtureErrorCode::EUnknownEnum));
+        let res = validate_row(|r| r["transports"] = json!(["graphql_query_or_subscription"]));
+        assert!(has_err(&res, FixtureErrorCode::EUnknownEnum, ""));
     }
 
     #[test]
     fn rejects_wildcard_action_without_flag() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.agent_operator.mcp_tools_call.command",
-                "caller_class": "agent_operator",
-                "transports": ["mcp_tools_call"],
-                "actions": ["runs.*"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "CAPABILITY_OUT_OF_SCOPE", "side_effects": [], "client_visibility": "CAPABILITY_OUT_OF_SCOPE"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "command_journal",
-                "read_model_delta": {},
-                "required_tests": ["allowed_mcp_command"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(result
-            .errors
-            .iter()
-            .any(|e| e.code == FixtureErrorCode::EWildcardNotAllowed));
+        let res = validate_row(|r| {
+            r["row_id"] = json!("p081.agent_operator.mcp_tools_call.command");
+            r["caller_class"] = json!("agent_operator");
+            r["transports"] = json!(["mcp_tools_call"]);
+            r["actions"] = json!(["runs.*"]);
+        });
+        assert!(has_err(&res, FixtureErrorCode::EWildcardNotAllowed, ""));
     }
 
     #[test]
     fn rejects_invalid_row_id_grammar() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.observer.compact_read.read_only",
-                "caller_class": "observer",
-                "transports": ["mcp_tools_call"],
-                "actions": ["read-only compact diagnostics"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "OBSERVER_SCOPE", "side_effects": [], "client_visibility": "OBSERVER_SCOPE"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["observer_cannot_mutate"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(result
-            .errors
-            .iter()
-            .any(|e| e.code == FixtureErrorCode::EInvalidRowId));
+        let res = validate_row(|r| {
+            r["row_id"] = json!("p081.observer.compact_read.read_only");
+            r["caller_class"] = json!("observer");
+            r["transports"] = json!(["mcp_tools_call"]);
+            r["actions"] = json!(["read-only compact diagnostics"]);
+        });
+        assert!(has_err(&res, FixtureErrorCode::EInvalidRowId, ""));
     }
 
     #[test]
     fn rejects_missing_required_row() {
-        // A fixture with only one row (none of the 11 required).
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        // The other 10 required rows are missing.
-        let missing_count = result
+        let res = validate_row(|_| {});
+        let missing = res
             .errors
             .iter()
             .filter(|e| e.code == FixtureErrorCode::ERequiredRowMissing)
             .count();
         assert!(
-            missing_count >= 10,
-            "expected at least 10 missing-row errors, got {missing_count}"
+            missing >= 10,
+            "expected >=10 missing-row errors, got {missing}"
         );
     }
 
     #[test]
     fn rejects_required_row_combined_transports() {
-        // p081.ui_operator.graphql_query.read must have exactly ["graphql_query"], not combined.
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query", "graphql_subscription"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e.code == FixtureErrorCode::ERequiredRowTransportMismatch),
-            "expected E_REQUIRED_ROW_TRANSPORT_MISMATCH"
-        );
+        let res =
+            validate_row(|r| r["transports"] = json!(["graphql_query", "graphql_subscription"]));
+        assert!(has_err(
+            &res,
+            FixtureErrorCode::ERequiredRowTransportMismatch,
+            ""
+        ));
     }
 
     #[test]
     fn rejects_deny_side_effects_with_command_journal_write() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": false, "wildcard": false, "conditions": []},
-                "deny": {
-                    "reason_code": "UNAUTHENTICATED",
-                    "side_effects": [{"type": "command_journal_write"}],
-                    "client_visibility": "UNAUTHENTICATED"
-                },
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {"scope": "test"},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e.code == FixtureErrorCode::EDenySideEffectConflict),
-            "expected E_DENY_SIDE_EFFECT_CONFLICT for command_journal_write on deny path"
-        );
+        let res = validate_row(|r| {
+            r["allow"]["enabled"] = json!(false);
+            r["deny"]["side_effects"] = json!([{"type": "command_journal_write"}]);
+            r["read_model_delta"] = json!({"scope": "test"});
+        });
+        assert!(has_err(&res, FixtureErrorCode::EDenySideEffectConflict, ""));
     }
 
     #[test]
     fn rejects_deny_side_effects_with_approval_settlement() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_mutation.approval_action",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_mutation"],
-                "actions": ["approveApproval"],
-                "allow": {"enabled": false, "wildcard": false, "conditions": []},
-                "deny": {
-                    "reason_code": "NON_APPROVAL_MUTATION",
-                    "side_effects": [{"type": "approval_settlement"}],
-                    "client_visibility": "NON_APPROVAL_MUTATION"
-                },
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "approval_record",
-                "read_model_delta": {"scope": "test"},
-                "required_tests": ["denied_non_approval"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e.code == FixtureErrorCode::EDenySideEffectConflict),
-            "expected E_DENY_SIDE_EFFECT_CONFLICT for approval_settlement on deny path"
-        );
+        let res = validate_row(|r| {
+            r["row_id"] = json!("p081.ui_operator.graphql_mutation.approval_action");
+            r["transports"] = json!(["graphql_mutation"]);
+            r["actions"] = json!(["approveApproval"]);
+            r["allow"]["enabled"] = json!(false);
+            r["deny"] = json!({"reason_code": "NON_APPROVAL_MUTATION", "side_effects": [{"type": "approval_settlement"}], "client_visibility": "NON_APPROVAL_MUTATION"});
+            r["authoritative_record"] = json!("approval_record");
+        });
+        assert!(has_err(&res, FixtureErrorCode::EDenySideEffectConflict, ""));
     }
 
     #[test]
     fn allows_deny_side_effects_with_audit_log_row() {
-        // audit_log rows are the only permitted deny side effect (durable deny audit).
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.developer_break_glass.debug_endpoint.disabled",
-                "caller_class": "developer_break_glass",
-                "transports": ["debug_endpoint"],
-                "actions": ["debug.preflight"],
-                "allow": {"enabled": false, "wildcard": false, "conditions": []},
-                "deny": {
-                    "reason_code": "BREAK_GLASS_DISABLED",
-                    "side_effects": [{"type": "audit_log_row", "event_type": "developer_break_glass_disabled"}],
-                    "client_visibility": "BREAK_GLASS_DISABLED"
-                },
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "audit_log",
-                "read_model_delta": {"scope": "test"},
-                "required_tests": ["env_gate_test", "audit_event_assertion", "no_projection_write_test", "audit_unavailable_fail_closed"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (fixture, result) = parse_and_validate(json).unwrap();
-        let side_effect_errors: Vec<_> = result
-            .errors
-            .iter()
-            .filter(|e| e.code == FixtureErrorCode::EDenySideEffectConflict)
-            .collect();
-        assert!(
-            side_effect_errors.is_empty(),
-            "audit_log_row side effect should be allowed on deny path, got: {:?}",
-            side_effect_errors
-        );
-        // The row itself is valid (it IS a required row so missing others fire, but not side_effects).
-        let _ = fixture;
+        let res = validate_row(|r| {
+            r["row_id"] = json!("p081.developer_break_glass.debug_endpoint.disabled");
+            r["caller_class"] = json!("developer_break_glass");
+            r["transports"] = json!(["debug_endpoint"]);
+            r["actions"] = json!(["debug.preflight"]);
+            r["allow"]["enabled"] = json!(false);
+            r["deny"] = json!({"reason_code": "BREAK_GLASS_DISABLED", "side_effects": [{"type": "audit_log_row", "event_type": "developer_break_glass_disabled"}], "client_visibility": "BREAK_GLASS_DISABLED"});
+            r["authoritative_record"] = json!("audit_log");
+        });
+        assert!(!has_err(
+            &res,
+            FixtureErrorCode::EDenySideEffectConflict,
+            ""
+        ));
     }
 
     #[test]
     fn rejects_deny_side_effects_with_unknown_effect_type() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": false, "wildcard": false, "conditions": []},
-                "deny": {
-                    "reason_code": "UNAUTHENTICATED",
-                    "side_effects": [{"type": "unknown_future_effect"}],
-                    "client_visibility": "UNAUTHENTICATED"
-                },
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {"scope": "test"},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e.code == FixtureErrorCode::EUnknownField
-                    && e.context.contains("unknown_future_effect")),
-            "expected E_UNKNOWN_FIELD for unknown deny side-effect type"
-        );
+        let res = validate_row(|r| {
+            r["allow"]["enabled"] = json!(false);
+            r["deny"]["side_effects"] = json!([{"type": "unknown_future_effect"}]);
+        });
+        assert!(has_err(
+            &res,
+            FixtureErrorCode::EUnknownField,
+            "unknown_future_effect"
+        ));
     }
 
     #[test]
     fn rejects_deny_side_effect_with_unknown_nested_field() {
-        // deny.side_effects objects must not have unknown fields (deny_unknown_fields)
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.developer_break_glass.debug_endpoint.disabled",
-                "caller_class": "developer_break_glass",
-                "transports": ["debug_endpoint"],
-                "actions": ["debug.preflight"],
-                "allow": {"enabled": false, "wildcard": false, "conditions": []},
-                "deny": {
-                    "reason_code": "BREAK_GLASS_DISABLED",
-                    "side_effects": [{"type": "audit_log_row", "event_type": "x", "unknown_extra": "bad"}],
-                    "client_visibility": "BREAK_GLASS_DISABLED"
-                },
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "audit_log",
-                "read_model_delta": {"scope": "test"},
-                "required_tests": ["env_gate_test"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let result = parse_and_validate(json);
-        assert!(
-            result.is_err(),
-            "expected parse error for unknown field in DenySideEffect"
-        );
+        assert!(parse_row(|r| {
+            r["deny"]["side_effects"] =
+                json!([{"type": "audit_log_row", "event_type": "x", "unknown_extra": "bad"}]);
+        })
+        .is_err());
     }
 
     #[test]
     fn rejects_read_model_delta_with_unknown_field() {
-        // read_model_delta must not have unknown fields (deny_unknown_fields on ReadModelDelta)
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {"scope": "test", "deny_behavior": "ok", "unknown_key": "bad"},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let result = parse_and_validate(json);
-        assert!(
-            result.is_err(),
-            "expected parse error for unknown field in read_model_delta"
-        );
+        assert!(parse_row(|r| {
+            r["read_model_delta"] =
+                json!({"scope": "test", "deny_behavior": "ok", "unknown_key": "bad"});
+        })
+        .is_err());
     }
 
     #[test]
     fn rejects_unknown_deny_reason_code() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "INVALID_REASON_CODE", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e.code == FixtureErrorCode::EUnknownEnum
-                    && e.context.contains("deny.reason_code")),
-            "expected E_UNKNOWN_ENUM for unknown deny.reason_code"
-        );
+        let res = validate_row(|r| r["deny"]["reason_code"] = json!("INVALID_REASON_CODE"));
+        assert!(has_err(
+            &res,
+            FixtureErrorCode::EUnknownEnum,
+            "deny.reason_code"
+        ));
     }
 
     #[test]
     fn rejects_unknown_client_visibility() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "NOT_A_REAL_CODE"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e.code == FixtureErrorCode::EUnknownEnum
-                    && e.context.contains("deny.client_visibility")),
-            "expected E_UNKNOWN_ENUM for unknown deny.client_visibility"
-        );
+        let res = validate_row(|r| r["deny"]["client_visibility"] = json!("NOT_A_REAL_CODE"));
+        assert!(has_err(
+            &res,
+            FixtureErrorCode::EUnknownEnum,
+            "deny.client_visibility"
+        ));
     }
 
     #[test]
     fn rejects_unknown_enum_casing() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "camelCase",
-            "rows": []
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e.code == FixtureErrorCode::EUnknownEnum
-                    && e.context.contains("enum_casing")),
-            "expected E_UNKNOWN_ENUM for unknown enum_casing value"
-        );
+        let mut f = fixture_with_rows(vec![]);
+        f["enum_casing"] = json!("camelCase");
+        let (_, res) = parse_and_validate(&f.to_string()).unwrap();
+        assert!(has_err(&res, FixtureErrorCode::EUnknownEnum, "enum_casing"));
     }
 
     #[test]
     fn rejects_deprecated_after_phase_out_of_range() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": 99
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e.code == FixtureErrorCode::ENullability
-                    && e.context.contains("deprecated_after_phase")),
-            "expected E_NULLABILITY for deprecated_after_phase out of range 1..=6"
-        );
+        let res = validate_row(|r| r["deprecated_after_phase"] = json!(99));
+        assert!(has_err(
+            &res,
+            FixtureErrorCode::ENullability,
+            "deprecated_after_phase"
+        ));
     }
 
     #[test]
     fn accepts_deprecated_after_phase_in_range() {
-        // Phase 6 is the max valid value; phase 1 is min.
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query"],
-                "actions": ["runs.get"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": 6
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        // No ENullability errors about deprecated_after_phase.
-        let phase_errors: Vec<_> = result
-            .errors
-            .iter()
-            .filter(|e| {
-                e.code == FixtureErrorCode::ENullability
-                    && e.context.contains("deprecated_after_phase")
-            })
-            .collect();
-        assert!(
-            phase_errors.is_empty(),
-            "deprecated_after_phase=6 should be valid, got: {:?}",
-            phase_errors
-        );
+        let res = validate_row(|r| r["deprecated_after_phase"] = json!(6));
+        assert!(!has_err(
+            &res,
+            FixtureErrorCode::ENullability,
+            "deprecated_after_phase"
+        ));
     }
-
-    // ── PolicyMode and evaluate behavior ─────────────────────────────────
 
     #[test]
     fn policy_mode_from_env_value_parses_known_values() {
-        assert_eq!(
-            PolicyMode::from_env_value("shadow"),
-            Some(PolicyMode::Shadow)
-        );
-        assert_eq!(
-            PolicyMode::from_env_value("enforce"),
-            Some(PolicyMode::Enforce)
-        );
-        assert_eq!(
-            PolicyMode::from_env_value("read_only_safe_mode"),
-            Some(PolicyMode::ReadOnlySafeMode)
-        );
-        assert_eq!(
-            PolicyMode::from_env_value("legacy"),
-            Some(PolicyMode::LegacyCompat)
-        );
-        assert_eq!(
-            PolicyMode::from_env_value("legacy_compat"),
-            Some(PolicyMode::LegacyCompat)
-        );
-        assert_eq!(PolicyMode::from_env_value("unknown"), None);
-        assert_eq!(PolicyMode::from_env_value(""), None);
+        for (raw, expected) in [
+            ("shadow", Some(PolicyMode::Shadow)),
+            ("enforce", Some(PolicyMode::Enforce)),
+            ("read_only_safe_mode", Some(PolicyMode::ReadOnlySafeMode)),
+            ("legacy", Some(PolicyMode::LegacyCompat)),
+            ("legacy_compat", Some(PolicyMode::LegacyCompat)),
+            ("unknown", None),
+            ("", None),
+        ] {
+            assert_eq!(PolicyMode::from_env_value(raw), expected);
+        }
     }
 
     #[test]
     fn policy_mode_as_str_covers_all_variants() {
-        assert_eq!(PolicyMode::Shadow.as_str(), "shadow");
-        assert_eq!(PolicyMode::Enforce.as_str(), "enforce");
-        assert_eq!(PolicyMode::ReadOnlySafeMode.as_str(), "read_only_safe_mode");
-        assert_eq!(PolicyMode::LegacyCompat.as_str(), "legacy_compat");
+        for (mode, s) in [
+            (PolicyMode::Shadow, "shadow"),
+            (PolicyMode::Enforce, "enforce"),
+            (PolicyMode::ReadOnlySafeMode, "read_only_safe_mode"),
+            (PolicyMode::LegacyCompat, "legacy_compat"),
+        ] {
+            assert_eq!(mode.as_str(), s);
+        }
     }
 
     #[test]
     fn legacy_compat_mode_returns_passthrough_for_all_callers() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::LegacyCompat).unwrap();
-        for caller in &[
-            "ui_operator",
-            "agent_operator",
-            "automation",
-            "observer",
-            "developer_break_glass",
-        ] {
-            for transport in &[
+        for caller in VALID_CALLER_CLASSES {
+            for transport in [
                 "graphql_query",
                 "graphql_mutation",
                 "mcp_tools_call",
@@ -1825,8 +1201,7 @@ mod tests {
             ] {
                 assert_eq!(
                     policy.evaluate(caller, transport, None),
-                    PolicyDecision::LegacyPassthrough,
-                    "expected LegacyPassthrough for {caller}/{transport}"
+                    PolicyDecision::LegacyPassthrough
                 );
             }
         }
@@ -1835,168 +1210,83 @@ mod tests {
     #[test]
     fn shadow_mode_wraps_allow_decision() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Shadow).unwrap();
-        // ui_operator.graphql_query.read is allow=true in embedded fixture
-        let decision = policy.evaluate("ui_operator", "graphql_query", None);
-        assert!(
-            matches!(
-                decision,
-                PolicyDecision::Shadow {
-                    matched_decision: _
-                }
-            ),
-            "expected Shadow wrapper, got {:?}",
-            decision
-        );
-        if let PolicyDecision::Shadow { matched_decision } = decision {
-            assert!(
-                matches!(*matched_decision, PolicyDecision::Allow { .. }),
-                "expected Allow inside Shadow, got {:?}",
-                matched_decision
-            );
-        }
+        assert!(matches!(
+            policy.evaluate("ui_operator", "graphql_query", None),
+            PolicyDecision::Shadow { matched_decision } if matches!(*matched_decision, PolicyDecision::Allow { .. })
+        ));
     }
 
     #[test]
     fn shadow_mode_wraps_deny_decision() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Shadow).unwrap();
-        // observer.graphql_mutation — no row in embedded fixture → MATRIX_NO_ROW
-        let decision = policy.evaluate("observer", "graphql_mutation", None);
-        assert!(
-            matches!(
-                decision,
-                PolicyDecision::Shadow {
-                    matched_decision: _
-                }
-            ),
-            "expected Shadow wrapper for deny, got {:?}",
-            decision
-        );
-        if let PolicyDecision::Shadow { matched_decision } = decision {
-            assert!(
-                matches!(*matched_decision, PolicyDecision::Deny { .. }),
-                "expected Deny inside Shadow"
-            );
-        }
+        assert!(matches!(
+            policy.evaluate("observer", "graphql_mutation", None),
+            PolicyDecision::Shadow { matched_decision } if matches!(*matched_decision, PolicyDecision::Deny { .. })
+        ));
     }
 
     #[test]
     fn from_embedded_with_mode_respects_mode() {
-        let shadow = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Shadow).unwrap();
-        assert_eq!(shadow.mode(), &PolicyMode::Shadow);
-
-        let legacy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::LegacyCompat).unwrap();
-        assert_eq!(legacy.mode(), &PolicyMode::LegacyCompat);
+        assert_eq!(
+            BoundaryPolicy::from_embedded_with_mode(PolicyMode::Shadow)
+                .unwrap()
+                .mode(),
+            &PolicyMode::Shadow
+        );
+        assert_eq!(
+            BoundaryPolicy::from_embedded_with_mode(PolicyMode::LegacyCompat)
+                .unwrap()
+                .mode(),
+            &PolicyMode::LegacyCompat
+        );
     }
 
     #[test]
     fn safe_mode_denies_mutations_regardless_of_caller() {
         let policy = BoundaryPolicy::from_deployed_or_safe_mode("invalid json");
         assert_eq!(policy.mode(), &PolicyMode::ReadOnlySafeMode);
-        // Mutations denied in safe mode
-        let decision = policy.evaluate("ui_operator", "graphql_mutation", None);
-        assert!(
-            matches!(decision, PolicyDecision::Deny { .. }),
-            "safe mode should deny mutations"
-        );
-        // Reads pass through to matrix
-        let read_decision = policy.evaluate("ui_operator", "graphql_query", None);
-        // ui_operator is allowed on graphql_query in the embedded fixture
-        assert!(
-            matches!(read_decision, PolicyDecision::Allow { .. }),
-            "expected Allow for ui_operator graphql_query, got {:?}",
-            read_decision
-        );
+        assert!(matches!(
+            policy.evaluate("ui_operator", "graphql_mutation", None),
+            PolicyDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate("ui_operator", "graphql_query", None),
+            PolicyDecision::Allow { .. }
+        ));
     }
-
-    // ── Action grammar: whitespace rejection ─────────────────────────────
 
     #[test]
     fn rejects_action_with_whitespace() {
-        let json = r#"{
-            "schema_version": 1,
-            "matrix_id": "test",
-            "generated_from": "test",
-            "enum_casing": "snake_case",
-            "rows": [{
-                "row_id": "p081.ui_operator.graphql_query.read",
-                "caller_class": "ui_operator",
-                "transports": ["graphql_query"],
-                "actions": ["operator-class MCP commands scoped by surface_policies.mcp"],
-                "allow": {"enabled": true, "wildcard": false, "conditions": []},
-                "deny": {"reason_code": "UNAUTHENTICATED", "side_effects": [], "client_visibility": "UNAUTHENTICATED"},
-                "redaction": {"mode": "none", "paths": [], "extensions_required": false},
-                "authoritative_record": "projection_read_model",
-                "read_model_delta": {},
-                "required_tests": ["query_allow"],
-                "rollout_mode": "shadow",
-                "deprecated_after_phase": null
-            }]
-        }"#;
-        let (_, result) = parse_and_validate(json).unwrap();
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e.code == FixtureErrorCode::EInvalidActionGrammar),
-            "expected E_INVALID_ACTION_GRAMMAR for action containing whitespace"
-        );
+        let res = validate_row(|r| {
+            r["actions"] = json!(["operator-class MCP commands scoped by surface_policies.mcp"]);
+        });
+        assert!(has_err(&res, FixtureErrorCode::EInvalidActionGrammar, ""));
     }
-
-    // ── BoundaryPolicy: namespace wildcard matching ──────────────────────
 
     #[test]
     fn enforce_mode_wildcard_matches_namespace_prefixed_tools() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Enforce).unwrap();
-        // agent_operator mcp_tools_call row has runs.* wildcard → runs.list should be allowed
-        assert!(
-            matches!(
-                policy.evaluate("agent_operator", "mcp_tools_call", Some("runs.list")),
+        for tool in ["runs.list", "approvals.list", "effects.reconcile"] {
+            assert!(matches!(
+                policy.evaluate("agent_operator", "mcp_tools_call", Some(tool)),
                 PolicyDecision::Allow { .. }
-            ),
-            "runs.list should match runs.* wildcard for agent_operator"
-        );
-        assert!(
-            matches!(
-                policy.evaluate("agent_operator", "mcp_tools_call", Some("approvals.list")),
-                PolicyDecision::Allow { .. }
-            ),
-            "approvals.list should match approvals.* wildcard for agent_operator"
-        );
-        assert!(
-            matches!(
-                policy.evaluate(
-                    "agent_operator",
-                    "mcp_tools_call",
-                    Some("effects.reconcile")
-                ),
-                PolicyDecision::Allow { .. }
-            ),
-            "effects.reconcile should match effects.* wildcard for agent_operator"
-        );
+            ));
+        }
     }
 
     #[test]
     fn enforce_mode_wildcard_denies_unmatched_namespace() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Enforce).unwrap();
-        // The mcp_tools_call row for agent_operator only has actual MCP namespaces.
-        // An action with no matching namespace should be denied CAPABILITY_OUT_OF_SCOPE.
-        let decision =
-            policy.evaluate("agent_operator", "mcp_tools_call", Some("graphql.mutation"));
-        assert!(
-            matches!(decision, PolicyDecision::Deny { ref reason_code, .. } if reason_code == "CAPABILITY_OUT_OF_SCOPE"),
-            "graphql.mutation should not match any namespace wildcard for agent_operator, got {:?}",
-            decision
-        );
+        assert!(matches!(
+            policy.evaluate("agent_operator", "mcp_tools_call", Some("graphql.mutation")),
+            PolicyDecision::Deny { ref reason_code, .. } if reason_code == "CAPABILITY_OUT_OF_SCOPE"
+        ));
     }
-
-    // ── H-001 regression: observer must be denied for mutating MCP actions ──
 
     #[test]
     fn observer_denied_for_mutating_mcp_actions() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Enforce).unwrap();
-        // Observer compact_read row uses explicit read-only actions only.
-        // Mutating actions (approvals.resolve, runs.cancel, effects.*, storage.*) must be denied.
-        for mutating in &[
+        for mutating in [
             "approvals.resolve",
             "runs.cancel",
             "effects.reconcile_evidence_orphans",
@@ -2004,21 +1294,17 @@ mod tests {
             "effects.trigger",
             "runs.create",
         ] {
-            let decision = policy.evaluate("observer", "mcp_tools_call", Some(mutating));
-            assert!(
-                matches!(decision, PolicyDecision::Deny { .. }),
-                "observer must be denied for mutating action '{}', got {:?}",
-                mutating,
-                decision
-            );
+            assert!(matches!(
+                policy.evaluate("observer", "mcp_tools_call", Some(mutating)),
+                PolicyDecision::Deny { .. }
+            ));
         }
     }
 
     #[test]
     fn observer_allowed_for_explicit_read_only_actions() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Enforce).unwrap();
-        // Observer compact_read row permits only the explicit read-only action ids.
-        for read_only in &[
+        for read_only in [
             "runtime.health",
             "runs.list",
             "runs.get",
@@ -2032,90 +1318,58 @@ mod tests {
             "reports.get",
             "steward.status",
         ] {
-            let decision = policy.evaluate("observer", "mcp_tools_call", Some(read_only));
-            assert!(
-                matches!(decision, PolicyDecision::Allow { .. }),
-                "observer should be allowed for read-only action '{}', got {:?}",
-                read_only,
-                decision
-            );
+            assert!(matches!(
+                policy.evaluate("observer", "mcp_tools_call", Some(read_only)),
+                PolicyDecision::Allow { .. }
+            ));
         }
     }
 
     #[test]
     fn observer_denied_for_graphql_mutation() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Enforce).unwrap();
-        // Observer has no graphql_mutation row; any mutation must be denied MATRIX_NO_ROW.
-        let decision = policy.evaluate("observer", "graphql_mutation", Some("approveApproval"));
-        assert!(
-            matches!(decision, PolicyDecision::Deny { ref reason_code, .. } if reason_code == "MATRIX_NO_ROW"),
-            "observer graphql_mutation must return MATRIX_NO_ROW, got {:?}",
-            decision
-        );
+        assert!(matches!(
+            policy.evaluate("observer", "graphql_mutation", Some("approveApproval")),
+            PolicyDecision::Deny { ref reason_code, .. } if reason_code == "MATRIX_NO_ROW"
+        ));
     }
 
     #[test]
     fn observer_graphql_query_requires_explicit_read_only_opt_in() {
         let policy = BoundaryPolicy::from_embedded_with_mode(PolicyMode::Enforce).unwrap();
-        let default_decision = policy.evaluate("observer", "graphql_query", None);
-        assert!(
-            matches!(default_decision, PolicyDecision::Deny { ref reason_code, .. } if reason_code == "OBSERVER_SCOPE"),
-            "observer graphql_query without explicit read-only action must fail closed, got {:?}",
-            default_decision
-        );
-        let opt_in_decision =
-            policy.evaluate("observer", "graphql_query", Some("graphql.read_only"));
-        assert!(
-            matches!(opt_in_decision, PolicyDecision::Allow { ref row_id } if row_id.as_deref() == Some("p081.observer.graphql_query.read_only_opt_in")),
-            "observer graphql_query with explicit read-only action must use redacted opt-in row, got {:?}",
-            opt_in_decision
-        );
+        assert!(matches!(
+            policy.evaluate("observer", "graphql_query", None),
+            PolicyDecision::Deny { ref reason_code, .. } if reason_code == "OBSERVER_SCOPE"
+        ));
+        assert!(matches!(
+            policy.evaluate("observer", "graphql_query", Some("graphql.read_only")),
+            PolicyDecision::Allow { ref row_id } if row_id.as_deref() == Some("p081.observer.graphql_query.read_only_opt_in")
+        ));
     }
 
     #[test]
     fn safe_mode_denies_state_changing_mcp_tools_call_but_allows_diagnostics() {
-        // H-001 fix: safe mode must deny ALL mcp_tools_call to prevent state-changing
-        // MCP commands from executing when the deployed fixture is invalid or tampered.
-        // The embedded fixture allows agent_operator mcp_tools_call broadly, so without
-        // this unconditional denial any principal with mcp capabilities could still
-        // dispatch state-changing tools while in safe mode.
-        // P081 startup_safety: "Deny all GraphQL mutations, MCP tool calls, and
-        // approval actionability mutations."
         let policy = BoundaryPolicy::from_deployed_or_safe_mode("invalid json");
         assert_eq!(policy.mode(), &PolicyMode::ReadOnlySafeMode);
-
-        // graphql_mutation is unconditionally denied in safe mode
-        let mutation_decision = policy.evaluate("ui_operator", "graphql_mutation", None);
-        assert!(
-            matches!(mutation_decision, PolicyDecision::Deny { .. }),
-            "safe mode must deny graphql_mutation, got {:?}",
-            mutation_decision
-        );
-
-        // mcp_tools_call is denied in safe mode except bounded diagnostic reads.
-        let mcp_decision = policy.evaluate("observer", "mcp_tools_call", Some("runs.list"));
-        assert!(
-            matches!(mcp_decision, PolicyDecision::Deny { ref reason_code, .. } if reason_code == "E_FIXTURE_DIGEST_MISMATCH"),
-            "safe mode must deny mcp_tools_call (H-001), got {:?}",
-            mcp_decision
-        );
-        let alert_decision = policy.evaluate(
-            "agent_operator",
-            "mcp_tools_call",
-            Some("operator.alerts.list"),
-        );
-        assert!(
-            matches!(alert_decision, PolicyDecision::Allow { .. }),
-            "safe mode must keep operator.alerts.list visible, got {:?}",
-            alert_decision
-        );
-
-        // graphql_query is still allowed (served by embedded fixture)
-        let query_decision = policy.evaluate("ui_operator", "graphql_query", None);
-        assert!(
-            !matches!(query_decision, PolicyDecision::Deny { ref reason_code, .. } if reason_code == "E_FIXTURE_DIGEST_MISMATCH"),
-            "safe mode must not unconditionally deny graphql_query, got {:?}",
-            query_decision
-        );
+        assert!(matches!(
+            policy.evaluate("ui_operator", "graphql_mutation", None),
+            PolicyDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate("observer", "mcp_tools_call", Some("runs.list")),
+            PolicyDecision::Deny { ref reason_code, .. } if reason_code == "E_FIXTURE_DIGEST_MISMATCH"
+        ));
+        assert!(matches!(
+            policy.evaluate(
+                "agent_operator",
+                "mcp_tools_call",
+                Some("operator.alerts.list")
+            ),
+            PolicyDecision::Allow { .. }
+        ));
+        assert!(!matches!(
+            policy.evaluate("ui_operator", "graphql_query", None),
+            PolicyDecision::Deny { ref reason_code, .. } if reason_code == "E_FIXTURE_DIGEST_MISMATCH"
+        ));
     }
 }

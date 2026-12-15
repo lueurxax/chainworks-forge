@@ -1,47 +1,61 @@
 use serde::Deserialize;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use workflow::compiler;
+use workflow::{compiler, plan::RunPlan};
 
 static FIXTURE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+const EXISTING_BUNDLES: [(&str, &str); 3] = [
+    (
+        "proposal-review-router",
+        "examples/agents/skills/proposal-review-router/SKILL.md",
+    ),
+    (
+        "code-implementation",
+        "examples/agents/skills/code-implementation/SKILL.md",
+    ),
+    (
+        "implementation-audit",
+        "examples/agents/skills/implementation-audit/SKILL.md",
+    ),
+];
+
 fn repository_root() -> PathBuf {
-    let current = std::env::current_dir().expect("test process should have a working directory");
-    current
+    std::env::current_dir()
+        .unwrap()
         .ancestors()
-        .find(|candidate| {
-            candidate
-                .join("examples/workflows/full-mvp-live.yaml")
-                .is_file()
-                && candidate.join("control-plane/Cargo.toml").is_file()
+        .find(|c| {
+            c.join("examples/workflows/full-mvp-live.yaml").is_file()
+                && c.join("control-plane/Cargo.toml").is_file()
         })
         .map(Path::to_path_buf)
-        .expect("test working directory should be inside the Chainworks repository")
+        .expect("inside Chainworks repo")
 }
 
 struct FixtureDir(PathBuf);
 
 impl FixtureDir {
     fn new() -> Self {
-        let unique = FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let id = FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
             "chainworks_agent_context_skills_{}_{}",
             std::process::id(),
-            unique
+            id
         ));
-        fs::create_dir_all(&path).expect("fixture directory should be created");
-        Self(fs::canonicalize(path).expect("fixture directory should have a physical path"))
+        fs::create_dir_all(&path).unwrap();
+        Self(fs::canonicalize(path).unwrap())
     }
 
     fn write(&self, relative: &str, content: &str) -> PathBuf {
         let path = self.0.join(relative);
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("fixture parent should be created");
+            fs::create_dir_all(parent).unwrap();
         }
-        fs::write(&path, content).expect("fixture should be written");
+        fs::write(&path, content).unwrap();
         path
     }
 }
@@ -53,57 +67,43 @@ impl Drop for FixtureDir {
 }
 
 fn workflow_yaml() -> &'static str {
-    r#"
-workflow:
-  id: agent-context-skills-test
-  family: agent_context_skills_test
-initial_state: only_state
-states:
-  only_state:
-    label: Only State
-    type: end
-    owner: lead
-"#
+    "workflow: {id: agent-context-skills-test, family: agent_context_skills_test}\ninitial_state: only_state\nstates:\n  only_state: {label: Only State, type: end, owner: lead}\n"
 }
 
 fn catalog_yaml(skill_ref: &str, extra_top_level: &str) -> String {
     format!(
-        r#"
-schema_version: 1
-{extra_top_level}permission_profiles:
-  ORCH: {{}}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields: [resolution_mode]
-backend_profiles:
-  test:
-    provider: codex
-    model: test-model
-skills:
-  test_skill:
-    type: external_skill
-    path: skills/test-skill
-agents:
-  - id: lead
-    system_role: lead
-    backend_profile: test
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-    skill_ref: {skill_ref}
-    prompt: Lead the run.
-"#
+        "schema_version: 1\n{extra_top_level}permission_profiles:\n  ORCH: {{}}\ncontracts:\n  LeadResolutionContract: {{format: json, required_fields: [resolution_mode]}}\nbackend_profiles:\n  test: {{provider: codex, model: test-model}}\nskills:\n  test_skill: {{type: external_skill, path: skills/test-skill}}\nagents:\n  - {{id: lead, system_role: lead, backend_profile: test, permission_profile: ORCH, lead_resolution_contract: LeadResolutionContract, skill_ref: {skill_ref}, prompt: Lead the run.}}\n"
     )
 }
 
-fn compile_fixture(root: &FixtureDir, catalog: &str) -> anyhow::Result<workflow::plan::RunPlan> {
-    let workflow = root.write("workflow.yaml", workflow_yaml());
-    let catalog = root.write("catalog.yaml", catalog);
-    compiler::compile(path_string(&workflow), path_string(&catalog))
+fn path_string(path: &Path) -> &str {
+    path.to_str().expect("utf-8 fixture path")
 }
 
-fn path_string(path: &Path) -> &str {
-    path.to_str().expect("fixture path should be utf-8")
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn compile_fixture(root: &FixtureDir, catalog: &str) -> anyhow::Result<RunPlan> {
+    let wf = root.write("workflow.yaml", workflow_yaml());
+    let cat = root.write("catalog.yaml", catalog);
+    compiler::compile(path_string(&wf), path_string(&cat))
+}
+
+fn fixture_v2_plan(skill_md: &str) -> (FixtureDir, RunPlan, Value) {
+    let root = FixtureDir::new();
+    root.write("skills/test-skill/SKILL.md", skill_md);
+    let plan = compile_fixture(&root, &catalog_yaml("test_skill", "")).expect("v2 compile");
+    let catalog: Value = serde_json::from_str(&plan.catalog_snapshot_json).unwrap();
+    (root, plan, catalog)
+}
+
+fn recompile_snapshot(plan: &RunPlan, catalog: &Value, cat_path: &str) -> anyhow::Result<RunPlan> {
+    compiler::compile_from_snapshot_json(
+        &plan.workflow_snapshot_json,
+        &serde_json::to_string(catalog).unwrap(),
+        cat_path,
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,40 +162,7 @@ fn active_catalog_preserves_affected_contracts_and_unrelated_skill_bytes() {
         .unwrap(),
     )
     .unwrap();
-    let affected_skill_refs = [
-        "proposal_review_router_skill",
-        "code_writer_core",
-        "proposal_implementation_audit",
-        "security_checker_core",
-        "prepush_review_core",
-    ];
-
-    let mut actual = source
-        .agents
-        .iter()
-        .filter_map(|agent| {
-            let skill_ref = agent.skill_ref.as_deref()?;
-            affected_skill_refs
-                .contains(&skill_ref)
-                .then(|| CatalogParityExpectedAgent {
-                    agent_id: agent.id.clone(),
-                    skill_ref: skill_ref.to_string(),
-                    permission_profile: agent.permission_profile.clone().unwrap_or_default(),
-                    outputs: agent.outputs.clone(),
-                    output_contract: agent.output_contract.clone().unwrap_or_default(),
-                    worktree_write_enabled: agent
-                        .worktree_policy
-                        .as_ref()
-                        .is_some_and(|policy| policy.write_enabled),
-                })
-        })
-        .collect::<Vec<_>>();
-    let mut expected = fixture.affected_agents;
-    actual.sort();
-    expected.sort();
-    assert_eq!(actual, expected, "affected agent contracts drifted");
-
-    for (skill_id, expected_path) in [
+    let affected = [
         (
             "proposal_review_router_skill",
             "skills/proposal-review-router",
@@ -207,307 +174,234 @@ fn active_catalog_preserves_affected_contracts_and_unrelated_skill_bytes() {
         ),
         ("security_checker_core", "skills/security-review"),
         ("prepush_review_core", "skills/prepush-review"),
-    ] {
+    ];
+    let affected_ids: Vec<&str> = affected.iter().map(|(id, _)| *id).collect();
+
+    let mut actual: Vec<_> = source
+        .agents
+        .iter()
+        .filter_map(|a| {
+            let sr = a.skill_ref.as_deref()?;
+            affected_ids
+                .contains(&sr)
+                .then(|| CatalogParityExpectedAgent {
+                    agent_id: a.id.clone(),
+                    skill_ref: sr.to_string(),
+                    permission_profile: a.permission_profile.clone().unwrap_or_default(),
+                    outputs: a.outputs.clone(),
+                    output_contract: a.output_contract.clone().unwrap_or_default(),
+                    worktree_write_enabled: a
+                        .worktree_policy
+                        .as_ref()
+                        .is_some_and(|p| p.write_enabled),
+                })
+        })
+        .collect();
+    let mut expected = fixture.affected_agents;
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected, "affected agent contracts drifted");
+
+    for (skill_id, expected_path) in affected {
         let skill = serde_json::to_value(&source.skills[skill_id]).unwrap();
         assert_eq!(skill["type"], "external_skill");
         assert_eq!(skill["path"], expected_path);
     }
 
-    let unrelated = source
+    let unrelated: BTreeMap<_, _> = source
         .skills
         .iter()
-        .filter(|(skill_id, _)| !affected_skill_refs.contains(&skill_id.as_str()))
-        .map(|(skill_id, definition)| {
-            (
-                skill_id.clone(),
-                serde_json::to_value(definition).expect("skill definition should be JSON-safe"),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let unrelated_bytes = serde_json::to_vec(&unrelated).unwrap();
+        .filter(|(id, _)| !affected_ids.contains(&id.as_str()))
+        .map(|(id, def)| (id.clone(), serde_json::to_value(def).unwrap()))
+        .collect();
     assert_eq!(
-        format!("{:x}", Sha256::digest(&unrelated_bytes)),
+        sha256_hex(&serde_json::to_vec(&unrelated).unwrap()),
         fixture.unrelated_skills_sha256,
         "unrelated skill definitions changed"
     );
 }
 
-fn yaml_json(path: &Path) -> serde_json::Value {
+fn yaml_json(path: &Path) -> Value {
     serde_json::to_value(
         serde_yaml::from_slice::<serde_yaml::Value>(&fs::read(path).unwrap()).unwrap(),
     )
     .unwrap()
 }
 
-fn selected_object_entries(
-    source: &serde_json::Value,
-    field: &str,
-    keys: &[&str],
-) -> serde_json::Value {
-    let object = source[field].as_object().unwrap();
-    serde_json::Value::Object(
+fn selected_object_entries(source: &Value, field: &str, keys: &[&str]) -> Value {
+    let obj = source[field].as_object().unwrap();
+    Value::Object(
         keys.iter()
-            .map(|key| ((*key).to_string(), object[*key].clone()))
+            .map(|k| ((*k).to_string(), obj[*k].clone()))
             .collect(),
     )
 }
 
-fn selected_agents(source: &serde_json::Value, ids: &[&str]) -> serde_json::Value {
+fn selected_agents(source: &Value, ids: &[&str]) -> Value {
     let agents = source["agents"].as_array().unwrap();
-    serde_json::Value::Object(
+    Value::Object(
         ids.iter()
             .map(|id| {
-                let agent = agents
-                    .iter()
-                    .find(|agent| agent["id"] == **id)
-                    .unwrap_or_else(|| panic!("agent {id} must exist"));
+                let agent = agents.iter().find(|a| a["id"] == **id).unwrap();
                 ((*id).to_string(), agent.clone())
             })
             .collect(),
     )
 }
 
-fn selected_workflow_task(
-    workflow: &serde_json::Value,
-    state_id: &str,
-    task_name: &str,
-) -> serde_json::Value {
+fn selected_workflow_task(workflow: &Value, state_id: &str, task_name: &str) -> Value {
     let run = &workflow["states"][state_id]["run"];
     ["parallel", "sequence", "then"]
         .iter()
         .filter_map(|lane| run[*lane].as_array())
         .flatten()
-        .find(|task| task["task"] == task_name)
+        .find(|t| t["task"] == task_name)
         .cloned()
         .unwrap_or_else(|| panic!("task {task_name} must exist in {state_id}"))
 }
 
-fn current_review_skill_surface(root: &Path) -> serde_json::Value {
+fn current_review_skill_surface(root: &Path) -> Value {
     let catalog_path = root.join("examples/agents/agents.yaml");
     let catalog = yaml_json(&catalog_path);
     let mut workflow_tasks = serde_json::Map::new();
 
-    for (workflow_file, task_names) in [
+    for (wf_file, task_names) in [
         (
             "full-mvp-live.yaml",
             ["check_implementation_security", "prepush_review"],
         ),
         ("workflow.yaml", ["review_security", "review_before_push"]),
     ] {
-        let workflow_path = root.join("examples/workflows").join(workflow_file);
-        let workflow = yaml_json(&workflow_path);
-        let plan = compiler::compile(path_string(&workflow_path), path_string(&catalog_path))
-            .expect("active workflow should compile");
+        let wf_path = root.join("examples/workflows").join(wf_file);
+        let wf = yaml_json(&wf_path);
+        let plan = compiler::compile(path_string(&wf_path), path_string(&catalog_path)).unwrap();
         let state = &plan.states["state_9_implementation_reviewed"];
-
         for task_name in task_names {
-            let mut source_task =
-                selected_workflow_task(&workflow, "state_9_implementation_reviewed", task_name);
-            let compiled_task = state
+            let mut src = selected_workflow_task(&wf, "state_9_implementation_reviewed", task_name);
+            let ct = state
                 .tasks
                 .iter()
                 .chain(&state.post_approval_tasks)
-                .find(|task| task.task_name == task_name)
-                .unwrap_or_else(|| panic!("compiled task {task_name} must exist"));
-            let source = source_task.as_object_mut().unwrap();
-            source.insert(
-                "compiled_phase".into(),
-                serde_json::json!(compiled_task.phase),
-            );
-            source.insert(
-                "compiled_parallel".into(),
-                serde_json::json!(compiled_task.parallel),
-            );
+                .find(|t| t.task_name == task_name)
+                .unwrap();
+            let obj = src.as_object_mut().unwrap();
+            obj.insert("compiled_phase".into(), json!(ct.phase));
+            obj.insert("compiled_parallel".into(), json!(ct.parallel));
             workflow_tasks.insert(
-                format!("{workflow_file}:state_9_implementation_reviewed:{task_name}"),
-                source_task,
+                format!("{wf_file}:state_9_implementation_reviewed:{task_name}"),
+                src,
             );
         }
     }
 
-    let existing_bundle_sha256 = [
-        (
-            "proposal-review-router",
-            "examples/agents/skills/proposal-review-router/SKILL.md",
-        ),
-        (
-            "code-implementation",
-            "examples/agents/skills/code-implementation/SKILL.md",
-        ),
-        (
-            "implementation-audit",
-            "examples/agents/skills/implementation-audit/SKILL.md",
-        ),
-    ]
-    .into_iter()
-    .map(|(id, relative)| {
-        let bytes = fs::read(root.join(relative)).unwrap();
-        (
-            id.to_string(),
-            serde_json::json!(format!("{:x}", Sha256::digest(bytes))),
-        )
-    })
-    .collect::<serde_json::Map<_, _>>();
+    let existing_bundle_sha256: serde_json::Map<_, _> = EXISTING_BUNDLES
+        .into_iter()
+        .map(|(id, rel)| {
+            (
+                id.to_string(),
+                json!(sha256_hex(&fs::read(root.join(rel)).unwrap())),
+            )
+        })
+        .collect();
 
-    serde_json::json!({
-        "inline_skill_definitions": selected_object_entries(
-            &catalog,
-            "skills",
-            &["security_checker_core", "prepush_review_core"],
-        ),
-        "agents": selected_agents(
-            &catalog,
-            &["security_checker", "prepush_code_reviewer"],
-        ),
-        "backend_profiles": selected_object_entries(
-            &catalog,
-            "backend_profiles",
-            &["claude_security_high", "claude_prepush_medium", "antigravity_prepush"],
-        ),
-        "permission_profiles": selected_object_entries(
-            &catalog,
-            "permission_profiles",
-            &["RO_VERIFY", "RO_PREPUSH_VERIFY"],
-        ),
+    json!({
+        "inline_skill_definitions": selected_object_entries(&catalog, "skills", &["security_checker_core", "prepush_review_core"]),
+        "agents": selected_agents(&catalog, &["security_checker", "prepush_code_reviewer"]),
+        "backend_profiles": selected_object_entries(&catalog, "backend_profiles", &["claude_security_high", "claude_prepush_medium", "antigravity_prepush"]),
+        "permission_profiles": selected_object_entries(&catalog, "permission_profiles", &["RO_VERIFY", "RO_PREPUSH_VERIFY"]),
         "workflow_tasks": workflow_tasks,
         "existing_bundle_sha256": existing_bundle_sha256,
     })
 }
 
-fn expected_review_skill_surface_after_migration(
-    mut before: serde_json::Value,
-) -> serde_json::Value {
-    before["inline_skill_definitions"]["security_checker_core"] = serde_json::json!({
-        "type": "external_skill",
-        "path": "skills/security-review",
-    });
-    before["inline_skill_definitions"]["prepush_review_core"] = serde_json::json!({
-        "type": "external_skill",
-        "path": "skills/prepush-review",
-    });
-    before["agents"]["security_checker"]["prompt"] = serde_json::json!(
+fn expected_migrated_review_surface(mut surface: Value) -> Value {
+    surface["inline_skill_definitions"]["security_checker_core"] =
+        json!({"type": "external_skill", "path": "skills/security-review"});
+    surface["inline_skill_definitions"]["prepush_review_core"] =
+        json!({"type": "external_skill", "path": "skills/prepush-review"});
+    surface["agents"]["security_checker"]["prompt"] = json!(
         "Review the current implementation using the frozen security-review procedure and declared evidence.\nApply only the authority and outputs declared by the assignment.\nOutput only the declared security report contract."
     );
-    before["agents"]["prepush_code_reviewer"]["prompt"] = serde_json::json!(
+    surface["agents"]["prepush_code_reviewer"]["prompt"] = json!(
         "Perform the final code review using the frozen prepush-review procedure and declared evidence.\nApply only the authority and outputs declared by the assignment.\nOutput only the declared pre-push review contract."
     );
-    before
+    for pid in ["claude_security_high", "claude_prepush_medium"] {
+        let p = surface["backend_profiles"][pid].as_object_mut().unwrap();
+        assert_eq!(p["model"], "opus");
+        p.insert("model".into(), json!("claude-opus-5-5"));
+        p.remove("effort");
+        p.remove("temperature");
+    }
+    surface["agents"]["prepush_code_reviewer"]["backend_profile"] = json!("antigravity_prepush");
+    surface["backend_profiles"]["antigravity_prepush"] = json!({
+        "provider": "antigravity_acp", "model": "gemini-4-hydrogen", "effort": "high",
+        "max_turns": 12, "structured_output": "required", "mcp": [], "runtime_profile": "antigravity_cli_acp",
+    });
+    let ro = &mut surface["permission_profiles"]["RO_VERIFY"];
+    let cmds = ro["shell"]["allow"].as_array_mut().unwrap();
+    for (action, gate) in [("build", "build"), ("test", "fast")] {
+        let prev = json!(format!(
+            "xcodebuild -project \"Chainworks Forge.xcodeproj\" -scheme \"Chainworks Forge\" -destination \"platform=macOS\" {action}"
+        ));
+        *cmds.iter_mut().find(|c| **c == prev).unwrap() =
+            json!(format!("./scripts/test-gate.sh {gate}"));
+    }
+    ro["xcode_headless"] =
+        json!({"read": true, "gates": ["build", "fast", "full", "guardrails", "list"]});
+    surface["workflow_tasks"]
+        ["full-mvp-live.yaml:state_9_implementation_reviewed:check_implementation_security"]
+        ["inputs"] = json!([
+        "approved_proposal",
+        "implementation_progress",
+        "changed_files_manifest",
+        "tests_result"
+    ]);
+    surface["workflow_tasks"]
+        ["full-mvp-live.yaml:state_9_implementation_reviewed:prepush_review"]["inputs"] = json!([
+        "approved_proposal",
+        "implementation_progress",
+        "changed_files_manifest",
+        "tests_result",
+        "audit_report",
+        "security_report"
+    ]);
+    surface
 }
 
-fn assert_review_surface_matches(
-    expected: &serde_json::Value,
-    actual: &serde_json::Value,
-) -> Result<(), String> {
+fn assert_review_surface_matches(expected: &Value, actual: &Value) -> Result<(), String> {
     (expected == actual)
         .then_some(())
         .ok_or_else(|| "security/prepush migration surface drifted".to_string())
 }
 
-fn expected_review_skill_surface_after_model_refresh(
-    mut migrated: serde_json::Value,
-) -> serde_json::Value {
-    // Keep the historical before-state fixture intact; only the reviewed model
-    // allocation changes are allowed on top of the original skill migration.
-    for profile_id in ["claude_security_high", "claude_prepush_medium"] {
-        let profile = migrated["backend_profiles"][profile_id]
-            .as_object_mut()
-            .unwrap();
-        assert_eq!(profile["model"], "opus");
-        profile.insert("model".into(), serde_json::json!("claude-opus-5-5"));
-        profile.remove("effort");
-        profile.remove("temperature");
-    }
-    migrated["agents"]["prepush_code_reviewer"]["backend_profile"] =
-        serde_json::json!("antigravity_prepush");
-    migrated["backend_profiles"]["antigravity_prepush"] = serde_json::json!({
-        "provider": "antigravity_acp",
-        "model": "gemini-4-hydrogen",
-        "effort": "high",
-        "max_turns": 12,
-        "structured_output": "required",
-        "mcp": [],
-        "runtime_profile": "antigravity_cli_acp",
-    });
-    migrated
-}
-
-fn expected_review_skill_surface_after_headless_gate_routing(
-    mut migrated: serde_json::Value,
-) -> serde_json::Value {
-    let profile = &mut migrated["permission_profiles"]["RO_VERIFY"];
-    let commands = profile["shell"]["allow"].as_array_mut().unwrap();
-    for (action, gate) in [("build", "build"), ("test", "fast")] {
-        let previous = serde_json::json!(format!(
-            "xcodebuild -project \"Chainworks Forge.xcodeproj\" -scheme \"Chainworks Forge\" -destination \"platform=macOS\" {action}"
-        ));
-        let command = commands
-            .iter_mut()
-            .find(|command| **command == previous)
-            .unwrap();
-        *command = serde_json::json!(format!("./scripts/test-gate.sh {gate}"));
-    }
-    profile["xcode_headless"] = serde_json::json!({
-        "read": true,
-        "gates": ["build", "fast", "full", "guardrails", "list"],
-    });
-    migrated
-}
-
 #[test]
 fn security_and_prepush_migration_preserves_complete_before_state() {
     let root = repository_root();
-    let before: serde_json::Value = serde_json::from_slice(
+    let before: Value = serde_json::from_slice(
         &fs::read(root.join(
-            "control-plane/crates/workflow/tests/fixtures/agent_context/\
-             security_prepush_before_state.json",
+            "control-plane/crates/workflow/tests/fixtures/agent_context/security_prepush_before_state.json",
         ))
         .unwrap(),
     )
     .unwrap();
-    let mut expected = expected_review_skill_surface_after_headless_gate_routing(
-        expected_review_skill_surface_after_model_refresh(
-            expected_review_skill_surface_after_migration(before),
-        ),
-    );
-    // Record the reviewed full-MVP evidence expansion while preserving the
-    // historical fixture and every other provider, permission and task field.
-    expected["workflow_tasks"]
-        ["full-mvp-live.yaml:state_9_implementation_reviewed:check_implementation_security"]
-        ["inputs"] = serde_json::json!([
-        "approved_proposal",
-        "implementation_progress",
-        "changed_files_manifest",
-        "tests_result",
-    ]);
-    expected["workflow_tasks"]
-        ["full-mvp-live.yaml:state_9_implementation_reviewed:prepush_review"]["inputs"] =
-        serde_json::json!([
-            "approved_proposal",
-            "implementation_progress",
-            "changed_files_manifest",
-            "tests_result",
-            "audit_report",
-            "security_report",
-        ]);
-    let actual = current_review_skill_surface(&root);
+    let expected = expected_migrated_review_surface(before);
+    assert_review_surface_matches(&expected, &current_review_skill_surface(&root)).unwrap();
 
-    assert_review_surface_matches(&expected, &actual).unwrap();
-
-    for pointer in [
-        "/agents/security_checker/backend_profile",
-        "/agents/security_checker/permission_profile",
-        "/agents/security_checker/required_tools/0",
-        "/agents/security_checker/inputs/0",
-        "/agents/security_checker/outputs/0",
-        "/agents/security_checker/output_contract",
-        "/agents/security_checker/requires_human_approval",
-        "/agents/prepush_code_reviewer/backend_profile",
-        "/agents/prepush_code_reviewer/permission_profile",
-        "/agents/prepush_code_reviewer/required_tools/0",
-        "/agents/prepush_code_reviewer/inputs/0",
-        "/agents/prepush_code_reviewer/outputs/0",
-        "/agents/prepush_code_reviewer/output_contract",
-        "/agents/prepush_code_reviewer/requires_human_approval",
+    let mut pointers: Vec<String> = Vec::new();
+    for agent in ["security_checker", "prepush_code_reviewer"] {
+        for field in [
+            "backend_profile",
+            "permission_profile",
+            "required_tools/0",
+            "inputs/0",
+            "outputs/0",
+            "output_contract",
+            "requires_human_approval",
+        ] {
+            pointers.push(format!("/agents/{agent}/{field}"));
+        }
+    }
+    for p in [
         "/backend_profiles/claude_security_high/provider",
         "/backend_profiles/claude_security_high/model",
         "/backend_profiles/claude_security_high/mcp/0",
@@ -524,115 +418,95 @@ fn security_and_prepush_migration_preserves_complete_before_state() {
         "/permission_profiles/RO_VERIFY/xcode_headless/gates/0",
         "/permission_profiles/RO_PREPUSH_VERIFY/git/status",
         "/permission_profiles/RO_PREPUSH_VERIFY/filesystem/write/0",
-        "/workflow_tasks/full-mvp-live.yaml:state_9_implementation_reviewed:check_implementation_security/task",
-        "/workflow_tasks/full-mvp-live.yaml:state_9_implementation_reviewed:check_implementation_security/inputs/0",
-        "/workflow_tasks/full-mvp-live.yaml:state_9_implementation_reviewed:check_implementation_security/compiled_phase",
-        "/workflow_tasks/full-mvp-live.yaml:state_9_implementation_reviewed:check_implementation_security/compiled_parallel",
-        "/workflow_tasks/full-mvp-live.yaml:state_9_implementation_reviewed:prepush_review/task",
-        "/workflow_tasks/full-mvp-live.yaml:state_9_implementation_reviewed:prepush_review/inputs/0",
-        "/workflow_tasks/full-mvp-live.yaml:state_9_implementation_reviewed:prepush_review/compiled_phase",
-        "/workflow_tasks/full-mvp-live.yaml:state_9_implementation_reviewed:prepush_review/compiled_parallel",
-        "/workflow_tasks/workflow.yaml:state_9_implementation_reviewed:review_security/task",
-        "/workflow_tasks/workflow.yaml:state_9_implementation_reviewed:review_security/inputs/0",
-        "/workflow_tasks/workflow.yaml:state_9_implementation_reviewed:review_security/compiled_phase",
-        "/workflow_tasks/workflow.yaml:state_9_implementation_reviewed:review_security/compiled_parallel",
-        "/workflow_tasks/workflow.yaml:state_9_implementation_reviewed:review_before_push/task",
-        "/workflow_tasks/workflow.yaml:state_9_implementation_reviewed:review_before_push/inputs/0",
-        "/workflow_tasks/workflow.yaml:state_9_implementation_reviewed:review_before_push/compiled_phase",
-        "/workflow_tasks/workflow.yaml:state_9_implementation_reviewed:review_before_push/compiled_parallel",
     ] {
+        pointers.push(p.to_string());
+    }
+    for task_key in [
+        "full-mvp-live.yaml:state_9_implementation_reviewed:check_implementation_security",
+        "full-mvp-live.yaml:state_9_implementation_reviewed:prepush_review",
+        "workflow.yaml:state_9_implementation_reviewed:review_security",
+        "workflow.yaml:state_9_implementation_reviewed:review_before_push",
+    ] {
+        for field in ["task", "inputs/0", "compiled_phase", "compiled_parallel"] {
+            pointers.push(format!("/workflow_tasks/{task_key}/{field}"));
+        }
+    }
+    for ptr in &pointers {
         let mut mutated = expected.clone();
         *mutated
-            .pointer_mut(pointer)
-            .unwrap_or_else(|| panic!("parity pointer must exist: {pointer}")) =
-            serde_json::json!("mutated");
+            .pointer_mut(ptr)
+            .unwrap_or_else(|| panic!("missing {ptr}")) = json!("mutated");
         assert!(
             assert_review_surface_matches(&expected, &mutated).is_err(),
-            "authority mutation must fail parity: {pointer}"
+            "{ptr}"
         );
     }
-
-    for profile_id in ["claude_security_high", "claude_prepush_medium"] {
+    for pid in ["claude_security_high", "claude_prepush_medium"] {
         for field in ["effort", "temperature"] {
             let mut mutated = expected.clone();
-            mutated["backend_profiles"][profile_id][field] = serde_json::json!("unsupported");
+            mutated["backend_profiles"][pid][field] = json!("unsupported");
             assert!(assert_review_surface_matches(&expected, &mutated).is_err());
         }
     }
-
     for agent_id in ["security_checker", "prepush_code_reviewer"] {
         let mut mutated = expected.clone();
-        mutated["agents"][agent_id].as_object_mut().unwrap().insert(
-            "worktree_policy".into(),
-            serde_json::json!({"write_enabled": true}),
-        );
+        mutated["agents"][agent_id]
+            .as_object_mut()
+            .unwrap()
+            .insert("worktree_policy".into(), json!({"write_enabled": true}));
         assert!(assert_review_surface_matches(&expected, &mutated).is_err());
     }
-
-    for (bundle, relative) in [
-        (
-            "proposal-review-router",
-            "examples/agents/skills/proposal-review-router/SKILL.md",
-        ),
-        (
-            "code-implementation",
-            "examples/agents/skills/code-implementation/SKILL.md",
-        ),
-        (
-            "implementation-audit",
-            "examples/agents/skills/implementation-audit/SKILL.md",
-        ),
-    ] {
-        let mut bytes = fs::read(root.join(relative)).unwrap();
+    for (bundle, rel) in EXISTING_BUNDLES {
+        let mut bytes = fs::read(root.join(rel)).unwrap();
         let expected_digest = expected["existing_bundle_sha256"][bundle].as_str().unwrap();
-        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected_digest);
+        assert_eq!(sha256_hex(&bytes), expected_digest);
         bytes[0] ^= 1;
-        assert_ne!(format!("{:x}", Sha256::digest(&bytes)), expected_digest);
+        assert_ne!(sha256_hex(&bytes), expected_digest);
     }
 }
 
 #[test]
 fn active_security_and_prepush_bundles_are_strict_single_file_documents() {
     let root = repository_root();
-    for (relative, expected_name) in [
+    for (rel, expected_name) in [
         ("examples/agents/skills/security-review", "security-review"),
         ("examples/agents/skills/prepush-review", "prepush-review"),
     ] {
-        let directory = root.join(relative);
-        let entries = fs::read_dir(&directory)
+        let dir = root.join(rel);
+        let entries: Vec<_> = fs::read_dir(&dir)
             .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(entries, ["SKILL.md"]);
-        let skill_path = directory.join("SKILL.md");
-        let metadata = fs::symlink_metadata(&skill_path).unwrap();
-        assert!(metadata.file_type().is_file());
-        assert!(!metadata.file_type().is_symlink());
+        let skill_path = dir.join("SKILL.md");
+        let meta = fs::symlink_metadata(&skill_path).unwrap();
+        assert!(meta.file_type().is_file() && !meta.file_type().is_symlink());
         let bytes = fs::read(&skill_path).unwrap();
         assert!(bytes.len() <= 65_536);
         let text = std::str::from_utf8(&bytes).unwrap();
-        assert!(text.lines().count() <= 500);
-        assert!(text.contains(&format!("name: {expected_name}")));
-        assert!(!text.contains("allowed-tools"));
+        assert!(
+            text.lines().count() <= 500
+                && text.contains(&format!("name: {expected_name}"))
+                && !text.contains("allowed-tools")
+        );
     }
-
     compiler::compile(
         path_string(&root.join("examples/workflows/full-mvp-live.yaml")),
         path_string(&root.join("examples/agents/agents.yaml")),
     )
-    .expect("strict active security and pre-push bundles should compile");
+    .expect("strict bundles compile");
 }
 
 #[test]
 fn security_and_prepush_frozen_bundles_ignore_live_source_drift() {
     let root = repository_root();
-    let workflow_path = root.join("examples/workflows/full-mvp-live.yaml");
-    let catalog_path = root.join("examples/agents/agents.yaml");
-    let initial = compiler::compile(path_string(&workflow_path), path_string(&catalog_path))
-        .expect("migrated active catalog should compile");
-    let catalog: serde_json::Value = serde_json::from_str(&initial.catalog_snapshot_json).unwrap();
-
-    for (skill_id, relative) in [
+    let initial = compiler::compile(
+        path_string(&root.join("examples/workflows/full-mvp-live.yaml")),
+        path_string(&root.join("examples/agents/agents.yaml")),
+    )
+    .unwrap();
+    let catalog: Value = serde_json::from_str(&initial.catalog_snapshot_json).unwrap();
+    for (skill_id, rel) in [
         (
             "security_checker_core",
             "examples/agents/skills/security-review/SKILL.md",
@@ -642,98 +516,66 @@ fn security_and_prepush_frozen_bundles_ignore_live_source_drift() {
             "examples/agents/skills/prepush-review/SKILL.md",
         ),
     ] {
-        let expected_bytes = fs::read(root.join(relative)).unwrap();
+        let expected_bytes = fs::read(root.join(rel)).unwrap();
         let bundle = &catalog["chainworks_compiled"]["skill_bundles"][skill_id];
         assert_eq!(
             bundle["skill_md"].as_str().unwrap().as_bytes(),
             expected_bytes
         );
-        assert_eq!(
-            bundle["skill_bundle_sha256"],
-            format!("{:x}", Sha256::digest(&expected_bytes))
-        );
+        assert_eq!(bundle["skill_bundle_sha256"], sha256_hex(&expected_bytes));
     }
 
-    let missing_catalog = std::env::temp_dir()
+    let missing_cat = std::env::temp_dir()
         .join("chainworks-agent-context-missing-security-prepush")
         .join("catalog.yaml");
     let frozen = compiler::compile_from_snapshot_json(
         &initial.workflow_snapshot_json,
         &initial.catalog_snapshot_json,
-        path_string(&missing_catalog),
+        path_string(&missing_cat),
     )
-    .expect("stored V2 bundle bytes must not consult changed or removed live sources");
-    let initial_state = &initial.states["state_9_implementation_reviewed"];
-    let frozen_state = &frozen.states["state_9_implementation_reviewed"];
+    .unwrap();
+    fn task_agent<'a>(p: &'a RunPlan, task_name: &str) -> &'a workflow::plan::ResolvedAgent {
+        &p.states["state_9_implementation_reviewed"]
+            .tasks
+            .iter()
+            .find(|t| t.task_name == task_name)
+            .unwrap()
+            .agent
+    }
     for task_name in ["check_implementation_security", "prepush_review"] {
-        let initial_agent = &initial_state
-            .tasks
-            .iter()
-            .find(|task| task.task_name == task_name)
-            .unwrap()
-            .agent;
-        let frozen_agent = &frozen_state
-            .tasks
-            .iter()
-            .find(|task| task.task_name == task_name)
-            .unwrap()
-            .agent;
-        assert_eq!(
-            frozen_agent.skill_snapshot_hash,
-            initial_agent.skill_snapshot_hash
+        let (ia, fa) = (
+            task_agent(&initial, task_name),
+            task_agent(&frozen, task_name),
         );
+        assert_eq!(fa.skill_snapshot_hash, ia.skill_snapshot_hash);
         assert_eq!(
-            frozen_agent
-                .resolved_skill
-                .as_ref()
-                .map(|skill| &skill.injected_content),
-            initial_agent
-                .resolved_skill
-                .as_ref()
-                .map(|skill| &skill.injected_content)
+            fa.resolved_skill.as_ref().map(|s| &s.injected_content),
+            ia.resolved_skill.as_ref().map(|s| &s.injected_content)
         );
     }
 
     for skill_id in ["security_checker_core", "prepush_review_core"] {
-        let mut changed_bytes = catalog.clone();
-        let original = changed_bytes["chainworks_compiled"]["skill_bundles"][skill_id]["skill_md"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        changed_bytes["chainworks_compiled"]["skill_bundles"][skill_id]["skill_md"] =
-            serde_json::json!(format!("{original}\nmutation"));
-        let error = compiler::compile_from_snapshot_json(
-            &initial.workflow_snapshot_json,
-            &serde_json::to_string(&changed_bytes).unwrap(),
-            path_string(&missing_catalog),
-        )
-        .expect_err("changed embedded bundle bytes must fail closed");
-        assert!(format!("{error:#}").contains("digest mismatch"));
-
-        let mut changed_hash = catalog.clone();
-        changed_hash["chainworks_compiled"]["skill_bundles"][skill_id]["skill_bundle_sha256"] =
-            serde_json::json!("0".repeat(64));
-        let error = compiler::compile_from_snapshot_json(
-            &initial.workflow_snapshot_json,
-            &serde_json::to_string(&changed_hash).unwrap(),
-            path_string(&missing_catalog),
-        )
-        .expect_err("changed embedded bundle digest must fail closed");
-        assert!(format!("{error:#}").contains("digest mismatch"));
+        for (field, mutate) in [
+            ("skill_md", |v: &Value| {
+                json!(format!("{}\nmutation", v.as_str().unwrap()))
+            }),
+            ("skill_bundle_sha256", |_: &Value| json!("0".repeat(64))),
+        ] as [(&str, fn(&Value) -> Value); 2]
+        {
+            let mut mutated = catalog.clone();
+            let cur = mutated["chainworks_compiled"]["skill_bundles"][skill_id][field].clone();
+            mutated["chainworks_compiled"]["skill_bundles"][skill_id][field] = mutate(&cur);
+            let err =
+                recompile_snapshot(&initial, &mutated, path_string(&missing_cat)).unwrap_err();
+            assert!(format!("{err:#}").contains("digest mismatch"));
+        }
     }
 }
 
 #[test]
 fn initial_compile_embeds_valid_external_skill_in_catalog_v2() {
-    let root = FixtureDir::new();
     let skill_md = "---\nname: test-skill\ndescription: Applies the test procedure when compiling a run.\n---\nPerform the exact test procedure.\n";
-    root.write("skills/test-skill/SKILL.md", skill_md);
-
-    let plan = compile_fixture(&root, &catalog_yaml("test_skill", ""))
-        .expect("valid external skill should compile");
-    let catalog: serde_json::Value =
-        serde_json::from_str(&plan.catalog_snapshot_json).expect("snapshot should be JSON");
-
+    let (_root, plan, catalog) = fixture_v2_plan(skill_md);
     assert_eq!(catalog["catalog_snapshot_format_version"], 2);
     assert_eq!(
         catalog["chainworks_compiled"]["mission_context_version"],
@@ -745,45 +587,27 @@ fn initial_compile_embeds_valid_external_skill_in_catalog_v2() {
     );
     assert_eq!(
         catalog["chainworks_compiled"]["skill_bundles"]["test_skill"]["skill_bundle_sha256"],
-        format!("{:x}", Sha256::digest(skill_md.as_bytes()))
+        sha256_hex(skill_md.as_bytes())
     );
-
-    let procedure = plan.states["only_state"]
-        .owner
-        .resolved_skill
-        .as_ref()
-        .expect("resolved procedure should be frozen");
-    assert!(procedure
-        .injected_content
-        .contains("Perform the exact test procedure."));
-    assert!(!procedure.injected_content.contains("description:"));
-    assert_eq!(
-        plan.states["only_state"]
-            .owner
-            .skill_snapshot_hash
-            .as_deref()
-            .map(str::len),
-        Some(64)
+    let owner = &plan.states["only_state"].owner;
+    let content = &owner.resolved_skill.as_ref().unwrap().injected_content;
+    assert!(
+        content.contains("Perform the exact test procedure.") && !content.contains("description:")
     );
+    assert_eq!(owner.skill_snapshot_hash.as_deref().map(str::len), Some(64));
 }
 
 #[test]
 fn bundle_and_role_specialization_mutations_change_declared_hashes() {
-    let root = FixtureDir::new();
-    root.write(
-        "skills/test-skill/SKILL.md",
+    let (root, base, base_cat) = fixture_v2_plan(
         "---\nname: test-skill\ndescription: Mutable test procedure.\n---\nProcedure revision one.\n",
     );
-    let base = compile_fixture(&root, &catalog_yaml("test_skill", ""))
-        .expect("base procedure should compile");
     let base_hash = base.states["only_state"]
         .owner
         .skill_snapshot_hash
         .clone()
         .unwrap();
-    let base_catalog: serde_json::Value =
-        serde_json::from_str(&base.catalog_snapshot_json).unwrap();
-    let base_bundle_hash = base_catalog["chainworks_compiled"]["skill_bundles"]["test_skill"]
+    let base_bundle_hash = base_cat["chainworks_compiled"]["skill_bundles"]["test_skill"]
         ["skill_bundle_sha256"]
         .as_str()
         .unwrap()
@@ -793,10 +617,8 @@ fn bundle_and_role_specialization_mutations_change_declared_hashes() {
         "skills/test-skill/SKILL.md",
         "---\nname: test-skill\ndescription: Mutable test procedure.\n---\nProcedure revision two.\n",
     );
-    let mutated = compile_fixture(&root, &catalog_yaml("test_skill", ""))
-        .expect("mutated procedure should compile");
-    let mutated_catalog: serde_json::Value =
-        serde_json::from_str(&mutated.catalog_snapshot_json).unwrap();
+    let mutated = compile_fixture(&root, &catalog_yaml("test_skill", "")).unwrap();
+    let mutated_cat: Value = serde_json::from_str(&mutated.catalog_snapshot_json).unwrap();
     assert_ne!(
         mutated.states["only_state"]
             .owner
@@ -805,49 +627,21 @@ fn bundle_and_role_specialization_mutations_change_declared_hashes() {
         Some(base_hash.as_str())
     );
     assert_ne!(
-        mutated_catalog["chainworks_compiled"]["skill_bundles"]["test_skill"]
-            ["skill_bundle_sha256"]
+        mutated_cat["chainworks_compiled"]["skill_bundles"]["test_skill"]["skill_bundle_sha256"]
             .as_str(),
         Some(base_bundle_hash.as_str())
     );
 
-    let role_catalog = |role: &str| {
+    let role_cat = |role: &str| {
         format!(
-            r#"
-schema_version: 1
-permission_profiles:
-  ORCH: {{}}
-contracts:
-  LeadResolutionContract:
-    format: json
-    required_fields: [resolution_mode]
-backend_profiles:
-  test:
-    provider: codex
-    model: test-model
-skills:
-  proposal_review_router_skill:
-    type: inline_skill
-    description: Review the proposal.
-agents:
-  - id: lead
-    system_role: lead
-    backend_profile: test
-    permission_profile: ORCH
-    lead_resolution_contract: LeadResolutionContract
-    skill_ref: proposal_review_router_skill
-    skill_role: {role}
-    prompt: Lead the run.
-"#
+            "schema_version: 1\npermission_profiles:\n  ORCH: {{}}\ncontracts:\n  LeadResolutionContract: {{format: json, required_fields: [resolution_mode]}}\nbackend_profiles:\n  test: {{provider: codex, model: test-model}}\nskills:\n  proposal_review_router_skill: {{type: inline_skill, description: Review the proposal.}}\nagents:\n  - {{id: lead, system_role: lead, backend_profile: test, permission_profile: ORCH, lead_resolution_contract: LeadResolutionContract, skill_ref: proposal_review_router_skill, skill_role: {role}, prompt: Lead the run.}}\n"
         )
     };
-    let architect = compile_fixture(&root, &role_catalog("architect"))
-        .expect("architect specialization should compile");
-    let product_owner = compile_fixture(&root, &role_catalog("product_owner"))
-        .expect("product-owner specialization should compile");
+    let arch = compile_fixture(&root, &role_cat("architect")).unwrap();
+    let po = compile_fixture(&root, &role_cat("product_owner")).unwrap();
     assert_ne!(
-        architect.states["only_state"].owner.skill_snapshot_hash,
-        product_owner.states["only_state"].owner.skill_snapshot_hash
+        arch.states["only_state"].owner.skill_snapshot_hash,
+        po.states["only_state"].owner.skill_snapshot_hash
     );
 }
 
@@ -859,71 +653,54 @@ fn initial_compile_rejects_author_supplied_compiler_extension() {
         "---\nname: test-skill\ndescription: Test procedure.\n---\nDo the test.\n",
     );
     let injected = "chainworks_compiled:\n  schema_version: 1\n  mission_context_version: agent_mission_context_v1\n  skill_bundles: {}\n";
-
-    let error = compile_fixture(&root, &catalog_yaml("test_skill", injected))
-        .expect_err("author-owned compiler extension must be rejected")
+    let err = compile_fixture(&root, &catalog_yaml("test_skill", injected))
+        .unwrap_err()
         .to_string();
-
-    assert!(
-        error.contains("chainworks_compiled"),
-        "unexpected error: {error}"
-    );
+    assert!(err.contains("chainworks_compiled"), "{err}");
 }
 
 #[test]
 fn declared_unknown_skill_fails_compilation() {
     let root = FixtureDir::new();
-
-    let error = compile_fixture(&root, &catalog_yaml("missing_skill", ""))
-        .expect_err("unknown skill_ref must fail closed")
+    let err = compile_fixture(&root, &catalog_yaml("missing_skill", ""))
+        .unwrap_err()
         .to_string();
-
-    assert!(error.contains("missing_skill"), "unexpected error: {error}");
-    assert!(error.contains("not found"), "unexpected error: {error}");
+    assert!(
+        err.contains("missing_skill") && err.contains("not found"),
+        "{err}"
+    );
 }
 
 #[test]
 fn frozen_v2_recompile_uses_embedded_skill_after_source_is_removed() {
-    let root = FixtureDir::new();
-    root.write(
-        "skills/test-skill/SKILL.md",
+    let (root, initial, _) = fixture_v2_plan(
         "---\nname: test-skill\ndescription: Stable frozen procedure.\n---\nUse frozen bytes only.\n",
     );
-    let workflow = root.write("workflow.yaml", workflow_yaml());
-    let catalog = root.write("catalog.yaml", &catalog_yaml("test_skill", ""));
-    let initial = compiler::compile(path_string(&workflow), path_string(&catalog))
-        .expect("initial V2 compile should pass");
-    root.write(
-        "skills/test-skill/SKILL.md",
-        "---\nname: test-skill\ndescription: Mutated live procedure.\n---\nDo not use these changed bytes.\n",
-    );
-    let changed_source = compiler::compile_from_snapshot_json(
+    let cat_path = root.0.join("catalog.yaml");
+    let injected = |p: &RunPlan| {
+        p.states["only_state"]
+            .owner
+            .resolved_skill
+            .as_ref()
+            .map(|s| s.injected_content.clone())
+    };
+
+    root.write("skills/test-skill/SKILL.md", "---\nname: test-skill\ndescription: Mutated live procedure.\n---\nDo not use these changed bytes.\n");
+    let changed = compiler::compile_from_snapshot_json(
         &initial.workflow_snapshot_json,
         &initial.catalog_snapshot_json,
-        path_string(&catalog),
+        path_string(&cat_path),
     )
-    .expect("V2 snapshot must ignore changed source bundle bytes");
-    assert_eq!(
-        changed_source.states["only_state"]
-            .owner
-            .resolved_skill
-            .as_ref()
-            .map(|skill| &skill.injected_content),
-        initial.states["only_state"]
-            .owner
-            .resolved_skill
-            .as_ref()
-            .map(|skill| &skill.injected_content)
-    );
-    fs::remove_dir_all(root.0.join("skills")).expect("source bundle should be removed");
+    .unwrap();
+    assert_eq!(injected(&changed), injected(&initial));
 
+    fs::remove_dir_all(root.0.join("skills")).unwrap();
     let frozen = compiler::compile_from_snapshot_json(
         &initial.workflow_snapshot_json,
         &initial.catalog_snapshot_json,
-        path_string(&catalog),
+        path_string(&cat_path),
     )
-    .expect("V2 snapshot must not re-read the source bundle");
-
+    .unwrap();
     assert_eq!(
         frozen.mission_context_version.as_deref(),
         Some("agent_mission_context_v1")
@@ -932,100 +709,59 @@ fn frozen_v2_recompile_uses_embedded_skill_after_source_is_removed() {
         frozen.states["only_state"].owner.skill_snapshot_hash,
         initial.states["only_state"].owner.skill_snapshot_hash
     );
-    assert_eq!(
-        frozen.states["only_state"]
-            .owner
-            .resolved_skill
-            .as_ref()
-            .map(|skill| &skill.injected_content),
-        initial.states["only_state"]
-            .owner
-            .resolved_skill
-            .as_ref()
-            .map(|skill| &skill.injected_content)
-    );
+    assert_eq!(injected(&frozen), injected(&initial));
 }
 
 #[test]
 fn frozen_v2_rejects_corrupted_bundle_digest() {
-    let root = FixtureDir::new();
-    root.write(
-        "skills/test-skill/SKILL.md",
+    let (root, plan, mut catalog) = fixture_v2_plan(
         "---\nname: test-skill\ndescription: Stable frozen procedure.\n---\nUse frozen bytes only.\n",
     );
-    let plan = compile_fixture(&root, &catalog_yaml("test_skill", ""))
-        .expect("initial V2 compile should pass");
-    let mut catalog: serde_json::Value =
-        serde_json::from_str(&plan.catalog_snapshot_json).expect("snapshot should parse");
     catalog["chainworks_compiled"]["skill_bundles"]["test_skill"]["skill_bundle_sha256"] =
-        serde_json::json!("0".repeat(64));
-
-    let error = compiler::compile_from_snapshot_json(
-        &plan.workflow_snapshot_json,
-        &serde_json::to_string(&catalog).expect("snapshot should serialize"),
-        path_string(&root.0.join("catalog.yaml")),
-    )
-    .expect_err("corrupted embedded bundle must fail closed");
-    let error = format!("{error:#}");
-
-    assert!(
-        error.contains("digest mismatch"),
-        "unexpected error: {error}"
+        json!("0".repeat(64));
+    let err = format!(
+        "{:#}",
+        recompile_snapshot(&plan, &catalog, path_string(&root.0.join("catalog.yaml"))).unwrap_err()
     );
+    assert!(err.contains("digest mismatch"), "{err}");
 }
 
 #[test]
 fn frozen_catalog_preserves_inline_legacy_and_rejects_external_without_embedded_bytes() {
-    let root = FixtureDir::new();
-    root.write(
-        "skills/test-skill/SKILL.md",
+    let (root, plan, original) = fixture_v2_plan(
         "---\nname: test-skill\ndescription: Legacy procedure source.\n---\nLegacy prompt bytes.\n",
     );
-    let plan = compile_fixture(&root, &catalog_yaml("test_skill", ""))
-        .expect("initial V2 compile should pass");
-    let original: serde_json::Value =
-        serde_json::from_str(&plan.catalog_snapshot_json).expect("snapshot should parse");
-
     for version in [None, Some(1)] {
         let mut legacy = original.clone();
-        let object = legacy.as_object_mut().expect("catalog should be an object");
-        object.remove("chainworks_compiled");
+        let obj = legacy.as_object_mut().unwrap();
+        obj.remove("chainworks_compiled");
         match version {
-            Some(version) => {
-                object.insert("catalog_snapshot_format_version".into(), version.into());
+            Some(v) => {
+                obj.insert("catalog_snapshot_format_version".into(), v.into());
             }
             None => {
-                object.remove("catalog_snapshot_format_version");
+                obj.remove("catalog_snapshot_format_version");
             }
         }
-        let external_error = compiler::compile_from_snapshot_json(
-            &plan.workflow_snapshot_json,
-            &serde_json::to_string(&legacy).expect("legacy snapshot should serialize"),
-            path_string(&root.0.join("catalog.yaml")),
-        )
-        .expect_err("legacy frozen snapshot must not resolve an external skill from live disk");
+        let err = format!(
+            "{:#}",
+            recompile_snapshot(&plan, &legacy, path_string(&root.0.join("catalog.yaml")))
+                .unwrap_err()
+        );
         assert!(
-            format!("{external_error:#}")
-                .contains("legacy frozen catalog cannot reference external skill"),
-            "unexpected legacy external error: {external_error:#}"
+            err.contains("legacy frozen catalog cannot reference external skill"),
+            "{err}"
         );
 
-        legacy["skills"]["test_skill"] = serde_json::json!({
-            "type": "inline_skill",
-            "description": "Historical inline procedure bytes."
-        });
-        let compiled = compiler::compile_from_snapshot_json(
-            &plan.workflow_snapshot_json,
-            &serde_json::to_string(&legacy).expect("legacy inline snapshot should serialize"),
-            "/must/not/read/catalog.yaml",
-        )
-        .expect("supported inline legacy snapshot should compile without live files");
+        legacy["skills"]["test_skill"] =
+            json!({"type": "inline_skill", "description": "Historical inline procedure bytes."});
+        let compiled = recompile_snapshot(&plan, &legacy, "/must/not/read/catalog.yaml").unwrap();
         assert_eq!(compiled.mission_context_version, None);
         assert!(compiled.states["only_state"]
             .owner
             .resolved_skill
             .as_ref()
-            .expect("legacy inline skill should resolve")
+            .unwrap()
             .injected_content
             .contains("Historical inline procedure bytes."));
     }
@@ -1033,96 +769,63 @@ fn frozen_catalog_preserves_inline_legacy_and_rejects_external_without_embedded_
 
 #[test]
 fn frozen_catalog_rejects_mixed_and_unknown_versions() {
-    let root = FixtureDir::new();
-    root.write(
-        "skills/test-skill/SKILL.md",
-        "---\nname: test-skill\ndescription: Frozen procedure.\n---\nDo work.\n",
-    );
-    let plan = compile_fixture(&root, &catalog_yaml("test_skill", ""))
-        .expect("initial V2 compile should pass");
-    let original: serde_json::Value =
-        serde_json::from_str(&plan.catalog_snapshot_json).expect("snapshot should parse");
-
+    let (root, plan, original) =
+        fixture_v2_plan("---\nname: test-skill\ndescription: Frozen procedure.\n---\nDo work.\n");
+    let cat_path = path_string(&root.0.join("catalog.yaml")).to_string();
     let mut mixed = original.clone();
     mixed
         .as_object_mut()
-        .expect("catalog should be an object")
+        .unwrap()
         .remove("catalog_snapshot_format_version");
-    let mixed_error = compiler::compile_from_snapshot_json(
-        &plan.workflow_snapshot_json,
-        &serde_json::to_string(&mixed).unwrap(),
-        path_string(&root.0.join("catalog.yaml")),
-    )
-    .expect_err("extension without V2 must fail")
-    .to_string();
-    assert!(mixed_error.contains("frozen_snapshot_contract_incompatible"));
+    assert!(recompile_snapshot(&plan, &mixed, &cat_path)
+        .unwrap_err()
+        .to_string()
+        .contains("frozen_snapshot_contract_incompatible"));
 
     let mut unknown = original;
-    unknown["catalog_snapshot_format_version"] = serde_json::json!(3);
-    let unknown_error = compiler::compile_from_snapshot_json(
-        &plan.workflow_snapshot_json,
-        &serde_json::to_string(&unknown).unwrap(),
-        path_string(&root.0.join("catalog.yaml")),
-    )
-    .expect_err("unknown snapshot version must fail")
-    .to_string();
-    assert!(unknown_error.contains("unsupported catalog snapshot format version 3"));
+    unknown["catalog_snapshot_format_version"] = json!(3);
+    assert!(recompile_snapshot(&plan, &unknown, &cat_path)
+        .unwrap_err()
+        .to_string()
+        .contains("unsupported catalog snapshot format version 3"));
 }
 
 #[test]
 fn frozen_catalog_version_extension_matrix_is_exhaustive() {
-    let root = FixtureDir::new();
-    root.write(
-        "skills/test-skill/SKILL.md",
-        "---\nname: test-skill\ndescription: Matrix procedure.\n---\nDo work.\n",
-    );
-    let plan = compile_fixture(&root, &catalog_yaml("test_skill", ""))
-        .expect("initial V2 compile should pass");
-    let v2: serde_json::Value = serde_json::from_str(&plan.catalog_snapshot_json).unwrap();
-    let extension = v2["chainworks_compiled"].clone();
+    let (root, plan, v2) =
+        fixture_v2_plan("---\nname: test-skill\ndescription: Matrix procedure.\n---\nDo work.\n");
+    let ext = v2["chainworks_compiled"].clone();
+    let cat_path = path_string(&root.0.join("catalog.yaml")).to_string();
 
     for version in [None, Some(1), Some(2), Some(3)] {
-        for has_extension in [false, true] {
+        for has_ext in [false, true] {
             let mut candidate = v2.clone();
-            let object = candidate.as_object_mut().unwrap();
+            let obj = candidate.as_object_mut().unwrap();
             match version {
-                Some(version) => {
-                    object.insert("catalog_snapshot_format_version".into(), version.into());
+                Some(v) => {
+                    obj.insert("catalog_snapshot_format_version".into(), v.into());
                 }
                 None => {
-                    object.remove("catalog_snapshot_format_version");
+                    obj.remove("catalog_snapshot_format_version");
                 }
             }
-            if has_extension {
-                object.insert("chainworks_compiled".into(), extension.clone());
+            if has_ext {
+                obj.insert("chainworks_compiled".into(), ext.clone());
             } else {
-                object.remove("chainworks_compiled");
+                obj.remove("chainworks_compiled");
             }
-            let result = compiler::compile_from_snapshot_json(
-                &plan.workflow_snapshot_json,
-                &serde_json::to_string(&candidate).unwrap(),
-                path_string(&root.0.join("catalog.yaml")),
-            );
-            // This matrix starts from an external-skill catalog. Legacy inline/builtin
-            // compatibility is covered separately; external bytes require authenticated V2.
-            let should_pass = matches!((version, has_extension), (Some(2), true));
+            let res = recompile_snapshot(&plan, &candidate, &cat_path);
             assert_eq!(
-                result.is_ok(),
-                should_pass,
-                "unexpected matrix result for version {version:?}, extension={has_extension}: {result:?}"
+                res.is_ok(),
+                matches!((version, has_ext), (Some(2), true)),
+                "v={version:?}, ext={has_ext}: {res:?}"
             );
         }
     }
 
     let mut malformed = v2;
-    malformed["chainworks_compiled"]["mission_context_version"] =
-        serde_json::json!("unknown_context_version");
-    assert!(compiler::compile_from_snapshot_json(
-        &plan.workflow_snapshot_json,
-        &serde_json::to_string(&malformed).unwrap(),
-        path_string(&root.0.join("catalog.yaml")),
-    )
-    .is_err());
+    malformed["chainworks_compiled"]["mission_context_version"] = json!("unknown_context_version");
+    assert!(recompile_snapshot(&plan, &malformed, &cat_path).is_err());
 }
 
 #[test]
@@ -1133,26 +836,19 @@ fn strict_bundle_rejects_auxiliary_entry_and_allowed_tools() {
         "---\nname: test-skill\ndescription: Strict procedure.\n---\nDo work.\n",
     );
     root.write("skills/test-skill/extra.md", "not allowed\n");
-    let extra_error = compile_fixture(&root, &catalog_yaml("test_skill", ""))
-        .expect_err("auxiliary bundle entries must fail");
-    let extra_error = format!("{extra_error:#}");
-    assert!(
-        extra_error.contains("exactly one"),
-        "unexpected error: {extra_error}"
-    );
+    assert!(format!(
+        "{:#}",
+        compile_fixture(&root, &catalog_yaml("test_skill", "")).unwrap_err()
+    )
+    .contains("exactly one"));
 
     fs::remove_file(root.0.join("skills/test-skill/extra.md")).unwrap();
-    root.write(
-        "skills/test-skill/SKILL.md",
-        "---\nname: test-skill\ndescription: Strict procedure.\nallowed-tools: Read\n---\nDo work.\n",
-    );
-    let tools_error = compile_fixture(&root, &catalog_yaml("test_skill", ""))
-        .expect_err("allowed-tools must fail");
-    let tools_error = format!("{tools_error:#}");
-    assert!(
-        tools_error.contains("allowed-tools"),
-        "unexpected error: {tools_error}"
-    );
+    root.write("skills/test-skill/SKILL.md", "---\nname: test-skill\ndescription: Strict procedure.\nallowed-tools: Read\n---\nDo work.\n");
+    assert!(format!(
+        "{:#}",
+        compile_fixture(&root, &catalog_yaml("test_skill", "")).unwrap_err()
+    )
+    .contains("allowed-tools"));
 }
 
 #[test]
@@ -1162,42 +858,26 @@ fn strict_bundle_rejects_oversized_malformed_and_non_utf8_documents() {
         "---\nname: test-skill\ndescription: Oversized procedure.\n---\n{}",
         "x".repeat(65_536)
     );
-    root.write("skills/test-skill/SKILL.md", &oversized);
-    let error = format!(
-        "{:#}",
-        compile_fixture(&root, &catalog_yaml("test_skill", ""))
-            .expect_err("oversized SKILL.md must fail")
-    );
-    assert!(
-        error.contains("exceeds 65536 bytes"),
-        "unexpected error: {error}"
-    );
-
-    root.write(
-        "skills/test-skill/SKILL.md",
-        "---\nname: test-skill\ndescription: Unclosed procedure.\nDo work.\n",
-    );
-    let error = format!(
-        "{:#}",
-        compile_fixture(&root, &catalog_yaml("test_skill", ""))
-            .expect_err("unclosed frontmatter must fail")
-    );
-    assert!(
-        error.contains("frontmatter is not closed"),
-        "unexpected error: {error}"
-    );
-
-    fs::write(
-        root.0.join("skills/test-skill/SKILL.md"),
-        b"---\nname: test-skill\ndescription: Invalid UTF-8.\n---\n\xff\n",
-    )
-    .unwrap();
-    let error = format!(
-        "{:#}",
-        compile_fixture(&root, &catalog_yaml("test_skill", ""))
-            .expect_err("non-UTF-8 SKILL.md must fail")
-    );
-    assert!(error.contains("valid UTF-8"), "unexpected error: {error}");
+    for (bytes, expected) in [
+        (oversized.as_bytes(), "exceeds 65536 bytes"),
+        (
+            b"---\nname: test-skill\ndescription: Unclosed procedure.\nDo work.\n".as_slice(),
+            "frontmatter is not closed",
+        ),
+        (
+            b"---\nname: test-skill\ndescription: Invalid UTF-8.\n---\n\xff\n".as_slice(),
+            "valid UTF-8",
+        ),
+    ] {
+        let p = root.0.join("skills/test-skill/SKILL.md");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, bytes).unwrap();
+        let err = format!(
+            "{:#}",
+            compile_fixture(&root, &catalog_yaml("test_skill", "")).unwrap_err()
+        );
+        assert!(err.contains(expected), "{expected}: {err}");
+    }
 }
 
 #[cfg(unix)]
@@ -1214,13 +894,9 @@ fn strict_bundle_rejects_symlinked_skill_file_and_parent_escape() {
     symlink(&outside, root.0.join("skills/test-skill/SKILL.md")).unwrap();
     assert!(compile_fixture(&root, &catalog_yaml("test_skill", "")).is_err());
 
-    let escaping_catalog =
+    let escaping =
         catalog_yaml("test_skill", "").replace("path: skills/test-skill", "path: ../outside-skill");
-    let escape_error =
-        compile_fixture(&root, &escaping_catalog).expect_err("parent traversal must fail");
-    let escape_error = format!("{escape_error:#}");
     assert!(
-        escape_error.contains("may not contain"),
-        "unexpected error: {escape_error}"
+        format!("{:#}", compile_fixture(&root, &escaping).unwrap_err()).contains("may not contain")
     );
 }

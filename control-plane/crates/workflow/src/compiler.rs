@@ -152,32 +152,37 @@ where
     Ok(plan)
 }
 
-fn read_bounded_new_run_yaml_v1(
+fn read_bounded_bytes(
     path: &Path,
     limit: usize,
-    source_name: &'static str,
+    over_limit_err: impl FnOnce() -> String,
 ) -> Result<Vec<u8>> {
     let file = std::fs::File::open(path)?;
     let mut bytes = Vec::with_capacity(limit.min(64 * 1024));
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit {
-        anyhow::bail!("new_run_yaml_size_exceeded: {source_name} YAML exceeds {limit} bytes");
+        anyhow::bail!("{}", over_limit_err());
     }
     Ok(bytes)
 }
 
+fn read_bounded_new_run_yaml_v1(
+    path: &Path,
+    limit: usize,
+    source_name: &'static str,
+) -> Result<Vec<u8>> {
+    read_bounded_bytes(path, limit, || {
+        format!("new_run_yaml_size_exceeded: {source_name} YAML exceeds {limit} bytes")
+    })
+}
+
 fn read_bounded_codex_policy_v1(path: &Path) -> Result<Vec<u8>> {
-    let file = std::fs::File::open(path)?;
-    let mut bytes = Vec::with_capacity(CODEX_MODEL_VARIANT_POLICY_BYTES_V1);
-    file.take(CODEX_MODEL_VARIANT_POLICY_BYTES_V1 as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > CODEX_MODEL_VARIANT_POLICY_BYTES_V1 {
-        anyhow::bail!(
+    read_bounded_bytes(path, CODEX_MODEL_VARIANT_POLICY_BYTES_V1, || {
+        format!(
             "policy_bytes_mismatch: policy exceeds {} bytes",
             CODEX_MODEL_VARIANT_POLICY_BYTES_V1
-        );
-    }
-    Ok(bytes)
+        )
+    })
 }
 
 fn parse_bounded_admission_yaml_v1(bytes: &[u8]) -> Result<serde_yaml::Value> {
@@ -515,27 +520,21 @@ fn compile_loaded(
     let direct_command_scan =
         crate::direct_command::scan_catalog(cat, &wf, &workflow_raw, &catalog_raw);
     direct_command_scan.ensure_no_errors()?;
-    let workflow_family = wf
-        .workflow
-        .as_ref()
-        .and_then(|m| m.family.clone())
-        .or_else(|| wf.workflow.as_ref().and_then(|m| m.id.clone()))
+    let meta = wf.workflow.as_ref();
+    let workflow_family = meta
+        .and_then(|m| m.family.clone().or_else(|| m.id.clone()))
         .ok_or_else(|| anyhow::anyhow!("workflow.family or workflow.id is required"))?;
-    let risk_class = wf
-        .workflow
-        .as_ref()
+    let risk_class = meta
         .and_then(|m| m.risk_class.clone())
         .or_else(|| Some("standard".to_string()));
-    let stack = wf
-        .workflow
-        .as_ref()
+    let stack = meta
         .and_then(|m| m.stack.clone())
         .or_else(|| Some("unknown".to_string()));
     let legacy_broad_discovery_policy = wf
         .discovery
         .as_ref()
-        .and_then(|discovery| discovery.legacy_broad_discovery_policy)
-        .map(|policy| match policy {
+        .and_then(|d| d.legacy_broad_discovery_policy)
+        .map(|p| match p {
             definition::LegacyBroadDiscoveryPolicyDef::Disabled => {
                 LegacyBroadDiscoveryPolicy::Disabled
             }
@@ -544,73 +543,78 @@ fn compile_loaded(
             }
         })
         .unwrap_or_default();
-    // P077: Extract closeout_readiness_mode from workflow metadata.
-    // Accepted values: "advisory" | "enforcement". Absent means advisory.
-    let closeout_readiness_mode = wf
-        .workflow
-        .as_ref()
-        .and_then(|m| m.closeout_readiness_mode.clone());
-    let review_context_contract_version = wf.workflow.as_ref()
-        .and_then(|meta| meta.review_context_contract_version.clone());
-    anyhow::ensure!(review_context_contract_version.as_deref().is_none_or(|v| v == "v1"),
-        "unsupported review_context_contract_version");
-    let transport = wf
-        .workflow
-        .as_ref()
-        .and_then(|meta| meta.execution.as_ref())
-        .and_then(|execution| execution.get("artifact_transport"));
-    let versioned_outputs = match transport.map(serde_yaml::Value::as_str) {
+    let closeout_readiness_mode = meta.and_then(|m| m.closeout_readiness_mode.clone());
+    let review_context_contract_version =
+        meta.and_then(|m| m.review_context_contract_version.clone());
+    anyhow::ensure!(
+        review_context_contract_version
+            .as_deref()
+            .is_none_or(|v| v == "v1"),
+        "unsupported review_context_contract_version"
+    );
+    let execution = meta.and_then(|m| m.execution.as_ref());
+    let versioned_outputs = match execution
+        .and_then(|e| e.get("artifact_transport"))
+        .map(serde_yaml::Value::as_str)
+    {
         None | Some(Some("files")) => false,
         Some(Some("versioned_api")) => true,
         Some(_) => {
             anyhow::bail!("workflow.execution.artifact_transport must be files or versioned_api")
         }
     };
-    let proposal_repair = wf
-        .workflow
-        .as_ref()
-        .and_then(|meta| meta.execution.as_ref())
-        .and_then(|execution| execution.get("proposal_repair"));
-    let targeted_proposal_repair = match proposal_repair.map(serde_yaml::Value::as_str) {
+    let targeted_proposal_repair = match execution
+        .and_then(|e| e.get("proposal_repair"))
+        .map(serde_yaml::Value::as_str)
+    {
         None => false,
         Some(Some("targeted_v1")) => true,
         Some(_) => anyhow::bail!("workflow.execution.proposal_repair must be targeted_v1 when set"),
     };
-    if targeted_proposal_repair && !versioned_outputs {
-        anyhow::bail!(
-            "workflow.execution.proposal_repair targeted_v1 requires artifact_transport versioned_api"
-        );
-    }
-    let execution = wf.workflow.as_ref().and_then(|meta| meta.execution.as_ref());
-    let file_control = match execution.and_then(|settings| settings.get("proposal_file_control")) {
+    anyhow::ensure!(
+        !targeted_proposal_repair || versioned_outputs,
+        "workflow.execution.proposal_repair targeted_v1 requires artifact_transport versioned_api"
+    );
+    let file_control = match execution.and_then(|e| e.get("proposal_file_control")) {
         None => false,
-        Some(value) if value.as_str() == Some("atomic_v1") => true,
+        Some(v) if v.as_str() == Some("atomic_v1") => true,
         Some(_) => anyhow::bail!("workflow.execution.proposal_file_control must be atomic_v1"),
     };
-    let declared_budget = execution.and_then(|settings| settings.get("proposal_repair_budget"));
-    let repair_backend_profile = execution.and_then(|settings| settings.get("proposal_repair_backend_profile"))
-        .map(|value| -> Result<String> {
-            let id = value.as_str().filter(|id| !id.is_empty() && id.len() <= 128)
-                .context("proposal_repair_backend_profile must name a catalog backend profile")?;
-            Ok(id.to_owned())
-        }).transpose()?;
+    let declared_budget = execution.and_then(|e| e.get("proposal_repair_budget"));
+    let repair_backend_profile = execution
+        .and_then(|e| e.get("proposal_repair_backend_profile"))
+        .map(|v| {
+            v.as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 128)
+                .map(str::to_owned)
+                .context("proposal_repair_backend_profile must name a catalog backend profile")
+        })
+        .transpose()?;
     anyhow::ensure!(
         targeted_proposal_repair || (!file_control && declared_budget.is_none() && repair_backend_profile.is_none()),
         "proposal_file_control, proposal_repair_budget and proposal_repair_backend_profile require targeted_v1"
     );
     let budget = ProposalRepairBudget::from_execution(declared_budget)?;
     if targeted_proposal_repair && snapshots.is_none() {
-        let execution = wf.workflow.as_mut()
+        let execution = wf
+            .workflow
+            .as_mut()
             .and_then(|meta| meta.execution.as_mut())
             .and_then(serde_yaml::Value::as_mapping_mut)
             .context("targeted repair requires execution settings")?;
-        execution.insert("proposal_repair_budget".into(), serde_yaml::to_value(&budget)?);
+        execution.insert(
+            "proposal_repair_budget".into(),
+            serde_yaml::to_value(&budget)?,
+        );
     }
     let review_obligation_schema_version = if let Some(meta) = wf.workflow.as_mut() {
         let v1 = review_context_contract_version.as_deref() == Some("v1");
         let current = domain::review_context::REVIEW_OBLIGATION_SCHEMA_VERSION;
-        anyhow::ensure!(meta.review_obligation_schema_version.is_none_or(|version| v1 && version == current),
-            "unsupported review_obligation_schema_version");
+        anyhow::ensure!(
+            meta.review_obligation_schema_version
+                .is_none_or(|version| v1 && version == current),
+            "unsupported review_obligation_schema_version"
+        );
         if v1 && snapshots.is_none() {
             meta.review_obligation_schema_version = Some(current);
         }
@@ -655,11 +659,20 @@ fn compile_loaded(
     variables.remove("p114_proposal_file_control");
     variables.remove("p114_repair_budget");
     if targeted_proposal_repair {
-        variables.insert("p114_targeted_repair".to_owned(), serde_json::Value::Bool(true));
-        variables.insert("p114_repair_budget".to_owned(), serde_json::to_value(&budget)?);
+        variables.insert(
+            "p114_targeted_repair".to_owned(),
+            serde_json::Value::Bool(true),
+        );
+        variables.insert(
+            "p114_repair_budget".to_owned(),
+            serde_json::to_value(&budget)?,
+        );
     }
     if file_control {
-        variables.insert("p114_proposal_file_control".to_owned(), serde_json::Value::Bool(true));
+        variables.insert(
+            "p114_proposal_file_control".to_owned(),
+            serde_json::Value::Bool(true),
+        );
     }
 
     let mut states = HashMap::new();
@@ -678,11 +691,17 @@ fn compile_loaded(
             for task in state.tasks.iter_mut().chain(&mut state.post_approval_tasks) {
                 if task.agent.agent_id == "proposal_writer" && task.task_name == "refine_proposal" {
                     if let Some(id) = repair_backend_profile.as_deref() {
-                        let profile = cat.backend_profiles.as_ref().and_then(|profiles| profiles.get(id))
-                            .with_context(|| format!("unknown proposal_repair_backend_profile: {id}"))?;
+                        let profile = cat
+                            .backend_profiles
+                            .as_ref()
+                            .and_then(|profiles| profiles.get(id))
+                            .with_context(|| {
+                                format!("unknown proposal_repair_backend_profile: {id}")
+                            })?;
                         validate_bounded_text_profile(profile)?;
                         task.agent.backend_profile_id = Some(id.to_owned());
-                        task.agent.provider = ProviderFamily::canonicalize_alias(&profile.provider)?;
+                        task.agent.provider =
+                            ProviderFamily::canonicalize_alias(&profile.provider)?;
                         task.agent.model = profile.model.clone();
                         task.agent.effort = profile.effort.clone();
                         task.agent.max_turns = profile.max_turns;
@@ -706,48 +725,29 @@ fn compile_loaded(
         &agent_lookup,
     )?;
 
-    // Build the set of unsafe stage IDs for compile validation (SEC-P058-001).
-    // is_unsafe_for_escalation() catches manual gates AND any non-compute stage types
-    // (release, side_effect, publish, etc.) fail-closed before they exist in YAML.
-    let unsafe_stage_ids: std::collections::HashSet<String> = wf
-        .states
-        .iter()
-        .filter(|(_, state_def)| state_def.is_unsafe_for_escalation())
-        .map(|(state_id, _)| state_id.clone())
-        .collect();
-
-    // SEC-001: also collect agent IDs that own or run tasks in unsafe stages, and the
-    // backend_profile_ids of those agents, so agent_id/backend_profile_id bindings can
-    // be validated fail-closed against side-effect stages.
-    let mut unsafe_agent_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (_, state_def) in wf
+    // Build unsafe stage/agent/profile sets for compile validation (SEC-P058-001).
+    let mut unsafe_stage_ids = HashSet::new();
+    let mut unsafe_agent_ids = HashSet::new();
+    for (state_id, sd) in wf
         .states
         .iter()
         .filter(|(_, sd)| sd.is_unsafe_for_escalation())
     {
-        unsafe_agent_ids.insert(state_def.owner.clone());
-        let collect_tasks = |block: &crate::definition::RunBlock| {
-            let mut ids = Vec::new();
-            for task in block
+        unsafe_stage_ids.insert(state_id.clone());
+        unsafe_agent_ids.insert(sd.owner.clone());
+        for rb in sd.run.iter().chain(&sd.run_after_approval) {
+            for t in rb
                 .sequence
                 .iter()
                 .flatten()
-                .chain(block.parallel.iter().flatten())
-                .chain(block.then.iter().flatten())
+                .chain(rb.parallel.iter().flatten())
+                .chain(rb.then.iter().flatten())
             {
-                ids.push(task.agent.clone());
+                unsafe_agent_ids.insert(t.agent.clone());
             }
-            ids
-        };
-        if let Some(ref run_block) = state_def.run {
-            unsafe_agent_ids.extend(collect_tasks(run_block));
-        }
-        if let Some(ref run_block) = state_def.run_after_approval {
-            unsafe_agent_ids.extend(collect_tasks(run_block));
         }
     }
-    // Map agent_id → backend_profile_id from catalog for the profile check.
-    let unsafe_backend_profile_ids: std::collections::HashSet<String> = cat
+    let unsafe_backend_profile_ids: HashSet<String> = cat
         .agents
         .as_deref()
         .unwrap_or_default()
@@ -755,8 +755,7 @@ fn compile_loaded(
         .filter(|a| unsafe_agent_ids.contains(a.id.as_str()))
         .map(|a| a.backend_profile.clone())
         .collect();
-
-    let all_stage_ids: std::collections::HashSet<String> = wf.states.keys().cloned().collect();
+    let all_stage_ids: HashSet<String> = wf.states.keys().cloned().collect();
     let escalation_policies = compile_escalation_policies(
         cat,
         &unsafe_stage_ids,
@@ -765,28 +764,24 @@ fn compile_loaded(
         &all_stage_ids,
     )?;
 
-    // Artifact name → path template from the catalog's `artifacts:` section.
     let artifact_paths = cat.artifacts.clone().unwrap_or_default();
-
-    // P066: Set run_plan_snapshot_format_version when any compiled agent carries
-    // a toolchain_cache_policy.
-    let has_toolchain_policy = states.values().any(|s| {
-        s.owner.toolchain_cache_policy.is_some()
-            || s.tasks
-                .iter()
-                .any(|t| t.agent.toolchain_cache_policy.is_some())
-    });
-    let run_plan_snapshot_format_version = if has_toolchain_policy {
-        Some(crate::catalog::CATALOG_SNAPSHOT_FORMAT_VERSION)
-    } else {
-        None
-    };
+    let run_plan_snapshot_format_version = states
+        .values()
+        .any(|s| {
+            s.owner.toolchain_cache_policy.is_some()
+                || s.tasks
+                    .iter()
+                    .any(|t| t.agent.toolchain_cache_policy.is_some())
+        })
+        .then_some(crate::catalog::CATALOG_SNAPSHOT_FORMAT_VERSION);
 
     if versioned_outputs {
         for state in states.values_mut() {
             for task in state.tasks.iter_mut().chain(&mut state.post_approval_tasks) {
                 for name in ["approved_proposal", "delivery_receipt"] {
-                    if name == "delivery_receipt" && !state.is_end { continue; }
+                    if name == "delivery_receipt" && !state.is_end {
+                        continue;
+                    }
                     if task.outputs.iter().any(|output| output == name) {
                         task.outputs.retain(|output| output != name);
                         task.output_schemas.remove(name);
@@ -802,10 +797,13 @@ fn compile_loaded(
         validate_review_context_contract(&states)?;
         for state in states.values_mut() {
             for task in state.tasks.iter_mut().chain(&mut state.post_approval_tasks) {
-                task.outputs.retain(|name| name != "review_corpus_bundle_v2");
+                task.outputs
+                    .retain(|name| name != "review_corpus_bundle_v2");
                 task.output_schemas.remove("review_corpus_bundle_v2");
                 task.output_policies.remove("review_corpus_bundle_v2");
-                if review_obligation_schema_version.is_some() && task.task_name == "aggregate_proposal_reviews" {
+                if review_obligation_schema_version.is_some()
+                    && task.task_name == "aggregate_proposal_reviews"
+                {
                     // Freeze the v1 envelope fields for both transports.
                     for name in ["score_lift_backlog", "proposal_review_summary"] {
                         if let Some(schema) = task.output_schemas.get_mut(name) {
@@ -845,35 +843,8 @@ fn compile_loaded(
 }
 
 // ---------------------------------------------------------------------------
-// Agent lookup
+// Contract lookup
 // ---------------------------------------------------------------------------
-
-struct AgentBinding {
-    backend_profile_id: String,
-    provider: String,
-    model: Option<String>,
-    effort: Option<String>,
-    max_turns: Option<u32>,
-    temperature: Option<f64>,
-    prompt: Option<String>,
-    permission_profile: Option<String>,
-    skill_ref: Option<String>,
-    skill_role: Option<String>,
-    skill_snapshot_hash: Option<String>,
-    requested_mcp_server_ids: Vec<String>,
-    output_contract: Option<String>,
-    resolved_skill: Option<ResolvedSkill>,
-    worktree_write_enabled: bool,
-    worktree_strategy: Option<String>,
-    session_reuse_scope: Option<String>,
-    session_family_id: Option<String>,
-    xcode_broker_required: bool,
-    xcode_shim_injection_signal: bool,
-    requires_xcode_host_execution: bool,
-    xcode_prompt_lint_warnings: Vec<String>,
-    /// P066: Toolchain cache policy from the catalog entry.
-    toolchain_cache_policy: Option<crate::plan::ToolchainCachePolicySnapshot>,
-}
 
 /// Lookup from output artifact name or explicit contract ID → resolved schema.
 /// Built once per compile from the catalog's `contracts:` section by indexing
@@ -1068,111 +1039,64 @@ struct DuplicateAwareYamlVisitor<'budget> {
 impl<'de> Visitor<'de> for DuplicateAwareYamlVisitor<'_> {
     type Value = DuplicateAwareYamlValue;
 
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a bounded YAML value without duplicate mapping keys")
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a bounded YAML value without duplicate mapping keys")
     }
-
-    fn visit_bool<E>(self, value: bool) -> std::result::Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        Ok(DuplicateAwareYamlValue(serde_yaml::Value::Bool(value)))
+    fn visit_bool<E: de::Error>(self, v: bool) -> std::result::Result<Self::Value, E> {
+        Ok(DuplicateAwareYamlValue(serde_yaml::Value::Bool(v)))
     }
-
-    fn visit_i64<E>(self, value: i64) -> std::result::Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        Ok(DuplicateAwareYamlValue(serde_yaml::Value::Number(
-            value.into(),
-        )))
+    fn visit_i64<E: de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+        Ok(DuplicateAwareYamlValue(serde_yaml::Value::Number(v.into())))
     }
-
-    fn visit_u64<E>(self, value: u64) -> std::result::Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        Ok(DuplicateAwareYamlValue(serde_yaml::Value::Number(
-            value.into(),
-        )))
+    fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+        Ok(DuplicateAwareYamlValue(serde_yaml::Value::Number(v.into())))
     }
-
-    fn visit_f64<E>(self, value: f64) -> std::result::Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        Ok(DuplicateAwareYamlValue(serde_yaml::Value::Number(
-            value.into(),
-        )))
+    fn visit_f64<E: de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
+        Ok(DuplicateAwareYamlValue(serde_yaml::Value::Number(v.into())))
     }
-
-    fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        Ok(DuplicateAwareYamlValue(serde_yaml::Value::String(
-            value.to_string(),
-        )))
+    fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+        Ok(DuplicateAwareYamlValue(serde_yaml::Value::String(v.into())))
     }
-
-    fn visit_string<E>(self, value: String) -> std::result::Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        Ok(DuplicateAwareYamlValue(serde_yaml::Value::String(value)))
+    fn visit_string<E: de::Error>(self, v: String) -> std::result::Result<Self::Value, E> {
+        Ok(DuplicateAwareYamlValue(serde_yaml::Value::String(v)))
     }
-
-    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
+    fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
         Ok(DuplicateAwareYamlValue(serde_yaml::Value::Null))
     }
-
-    fn visit_none<E>(self) -> std::result::Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
+    fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
         self.visit_unit()
     }
-
-    fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        deserializer.deserialize_any(DuplicateAwareYamlVisitor { seed: self.seed })
+    fn visit_some<D: serde::Deserializer<'de>>(
+        self,
+        d: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        d.deserialize_any(DuplicateAwareYamlVisitor { seed: self.seed })
     }
-
-    fn visit_seq<A>(self, mut sequence: A) -> std::result::Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
+    fn visit_seq<A: SeqAccess<'de>>(
+        self,
+        mut seq: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
         let mut values = Vec::new();
-        while let Some(value) = sequence.next_element_seed(self.seed.child())? {
-            values.push(value.0);
+        while let Some(v) = seq.next_element_seed(self.seed.child())? {
+            values.push(v.0);
         }
         Ok(DuplicateAwareYamlValue(serde_yaml::Value::Sequence(values)))
     }
-
-    fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
         let mut values = serde_yaml::Mapping::new();
-        while let Some(key) = map.next_key_seed(self.seed.child())? {
-            let value = map.next_value_seed(self.seed.child())?;
-            if values.contains_key(&key.0) {
+        while let Some(k) = map.next_key_seed(self.seed.child())? {
+            let v = map.next_value_seed(self.seed.child())?;
+            if values.contains_key(&k.0) {
                 return Err(de::Error::custom("duplicate YAML mapping key"));
             }
-            values.insert(key.0, value.0);
+            values.insert(k.0, v.0);
         }
         Ok(DuplicateAwareYamlValue(serde_yaml::Value::Mapping(values)))
     }
-
-    fn visit_enum<A>(self, data: A) -> std::result::Result<Self::Value, A::Error>
-    where
-        A: EnumAccess<'de>,
-    {
+    fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> std::result::Result<Self::Value, A::Error> {
         let (tag, value) = data.variant::<String>()?;
         let value = value.newtype_variant_seed(self.seed.child())?;
         Ok(DuplicateAwareYamlValue(serde_yaml::Value::Tagged(
@@ -1377,20 +1301,26 @@ fn validate_bounded_text_profile(profile: &catalog::BackendProfile) -> Result<()
     Ok(())
 }
 
+fn map_cache_scope(scope: catalog::ToolchainCacheScope) -> ToolchainCacheScopeSnapshot {
+    match scope {
+        catalog::ToolchainCacheScope::Run => ToolchainCacheScopeSnapshot::Run,
+        catalog::ToolchainCacheScope::Session => ToolchainCacheScopeSnapshot::Session,
+    }
+}
+
 fn build_agent_lookup(
     cat: &catalog::AgentCatalogFile,
     catalog_base: &Path,
     direct_command_scan: &DirectCommandScan,
     embedded_skill_bundles: Option<&BTreeMap<String, crate::skill_bundle::EmbeddedSkillBundle>>,
-) -> Result<HashMap<String, AgentBinding>> {
+) -> Result<HashMap<String, ResolvedAgent>> {
     let empty_profiles = HashMap::new();
     let profiles = cat.backend_profiles.as_ref().unwrap_or(&empty_profiles);
-    let agents = cat.agents.as_ref().map(|v| v.as_slice()).unwrap_or(&[]);
     let empty_skills = HashMap::new();
     let skills = cat.skills.as_ref().unwrap_or(&empty_skills);
 
     let mut lookup = HashMap::new();
-    for agent in agents {
+    for agent in cat.agents.as_deref().unwrap_or(&[]) {
         let profile = profiles.get(&agent.backend_profile).ok_or_else(|| {
             anyhow::anyhow!(
                 "Agent '{}' references unknown backend_profile '{}'",
@@ -1406,28 +1336,15 @@ fn build_agent_lookup(
                 agent.id, agent.backend_profile, profile.provider
             )
         })?;
-        let model = profile.model.clone();
-        let effort = profile.effort.clone();
-        let max_turns = profile.max_turns;
-        let temperature = profile.temperature;
-        let prompt = agent.prompt.clone();
-        let output_contract = agent.output_contract.clone();
-        let session_reuse_scope = agent.session_reuse_scope.clone();
-        let session_family_id = agent.session_family_id.clone();
-        let permission_profile = agent.permission_profile.clone();
-        let skill_ref = agent.skill_ref.clone();
-        let skill_role = agent.skill_role.clone();
         let mut requested_mcp_server_ids = profile.mcp.clone().unwrap_or_default();
         let xcode_signals =
-            direct_command_scan.signals_for_agent(&agent.id, permission_profile.as_deref());
-        let suppress_interactive_review_xcode_mcp =
-            suppress_interactive_review_xcode_mcp(agent.mode.as_deref());
-        if suppress_interactive_review_xcode_mcp {
+            direct_command_scan.signals_for_agent(&agent.id, agent.permission_profile.as_deref());
+        let suppress_xcode = suppress_interactive_review_xcode_mcp(agent.mode.as_deref());
+        if suppress_xcode {
             requested_mcp_server_ids.retain(|id| id != "xcode");
         }
         let xcode_mcp_requested = requested_mcp_server_ids.iter().any(|id| id == "xcode");
 
-        // Resolve skill if referenced.
         let resolved_skill = if let Some(skill_ref) = &agent.skill_ref {
             let skill_def = skills.get(skill_ref).ok_or_else(|| {
                 anyhow::anyhow!(
@@ -1463,10 +1380,8 @@ fn build_agent_lookup(
         };
         let skill_snapshot_hash = resolved_skill
             .as_ref()
-            .map(|skill| sha256_string(&skill.injected_content));
-
-        // Extract worktree policy fields (matching Swift RunPlanCompiler).
-        let (wt_write, wt_strategy) = agent
+            .map(|s| sha256_string(&s.injected_content));
+        let (worktree_write_enabled, worktree_strategy) = agent
             .worktree_policy
             .as_ref()
             .map(|wp| (wp.write_enabled, Some(wp.strategy.clone())))
@@ -1474,53 +1389,39 @@ fn build_agent_lookup(
 
         lookup.insert(
             agent.id.clone(),
-            AgentBinding {
-                backend_profile_id: agent.backend_profile.clone(),
+            ResolvedAgent {
+                agent_id: agent.id.clone(),
+                backend_profile_id: Some(agent.backend_profile.clone()),
                 provider,
-                model,
-                effort,
-                max_turns,
-                temperature,
-                prompt,
-                permission_profile,
-                skill_ref,
-                skill_role,
+                model: profile.model.clone(),
+                effort: profile.effort.clone(),
+                max_turns: profile.max_turns,
+                temperature: profile.temperature,
+                prompt: agent.prompt.clone(),
+                permission_profile: agent.permission_profile.clone(),
+                skill_ref: agent.skill_ref.clone(),
+                skill_role: agent.skill_role.clone(),
                 skill_snapshot_hash,
                 requested_mcp_server_ids,
-                output_contract,
+                output_contract: agent.output_contract.clone(),
                 resolved_skill,
-                worktree_write_enabled: wt_write,
-                worktree_strategy: wt_strategy,
-                session_reuse_scope,
-                session_family_id,
-                xcode_broker_required: !suppress_interactive_review_xcode_mcp
+                worktree_write_enabled,
+                worktree_strategy,
+                session_reuse_scope: agent.session_reuse_scope.clone(),
+                session_family_id: agent.session_family_id.clone(),
+                xcode_broker_required: !suppress_xcode
                     && (agent.xcode_broker_required.unwrap_or(false) || xcode_mcp_requested),
                 xcode_shim_injection_signal: agent.xcode_shim_injection_signal.unwrap_or(false)
                     || xcode_signals.xcode_shim_injection_signal,
                 requires_xcode_host_execution: agent.requires_xcode_host_execution.unwrap_or(false)
                     || xcode_signals.requires_xcode_host_execution,
                 xcode_prompt_lint_warnings: xcode_signals.xcode_prompt_lint_warnings,
-                // P066: Copy catalog toolchain_cache_policy to snapshot.
                 toolchain_cache_policy: agent.toolchain_cache_policy.as_ref().map(|p| {
-                    crate::plan::ToolchainCachePolicySnapshot {
+                    ToolchainCachePolicySnapshot {
                         version: p.version,
                         enabled: p.enabled,
-                        xcode_scope: p.xcode_scope.map(|s| match s {
-                            crate::catalog::ToolchainCacheScope::Run => {
-                                crate::plan::ToolchainCacheScopeSnapshot::Run
-                            }
-                            crate::catalog::ToolchainCacheScope::Session => {
-                                crate::plan::ToolchainCacheScopeSnapshot::Session
-                            }
-                        }),
-                        go_scope: p.go_scope.map(|s| match s {
-                            crate::catalog::ToolchainCacheScope::Run => {
-                                crate::plan::ToolchainCacheScopeSnapshot::Run
-                            }
-                            crate::catalog::ToolchainCacheScope::Session => {
-                                crate::plan::ToolchainCacheScopeSnapshot::Session
-                            }
-                        }),
+                        xcode_scope: p.xcode_scope.map(map_cache_scope),
+                        go_scope: p.go_scope.map(map_cache_scope),
                     }
                 }),
             },
@@ -1553,7 +1454,7 @@ fn normalize_provider(
 fn compile_state(
     state_id: &str,
     state: &definition::WorkflowState,
-    agents: &HashMap<String, AgentBinding>,
+    agents: &HashMap<String, ResolvedAgent>,
     contracts: &ContractLookup,
     variables: &HashMap<String, serde_json::Value>,
 ) -> Result<CompiledState> {
@@ -1681,50 +1582,18 @@ fn compile_degraded_output_policy(
     }
 }
 
-fn resolve_agent(agent_id: &str, agents: &HashMap<String, AgentBinding>) -> Result<ResolvedAgent> {
-    match agents.get(agent_id) {
-        Some(binding) => Ok(ResolvedAgent {
-            agent_id: agent_id.to_string(),
-            backend_profile_id: Some(binding.backend_profile_id.clone()),
-            provider: binding.provider.clone(),
-            model: binding.model.clone(),
-            effort: binding.effort.clone(),
-            max_turns: binding.max_turns,
-            temperature: binding.temperature,
-            prompt: binding.prompt.clone(),
-            permission_profile: binding.permission_profile.clone(),
-            skill_ref: binding.skill_ref.clone(),
-            skill_role: binding.skill_role.clone(),
-            skill_snapshot_hash: binding.skill_snapshot_hash.clone(),
-            requested_mcp_server_ids: binding.requested_mcp_server_ids.clone(),
-            resolved_skill: binding.resolved_skill.clone(),
-            output_contract: binding.output_contract.clone(),
-            worktree_write_enabled: binding.worktree_write_enabled,
-            worktree_strategy: binding.worktree_strategy.clone(),
-            session_reuse_scope: binding.session_reuse_scope.clone(),
-            session_family_id: binding.session_family_id.clone(),
-            xcode_broker_required: binding.xcode_broker_required,
-            xcode_shim_injection_signal: binding.xcode_shim_injection_signal,
-            requires_xcode_host_execution: binding.requires_xcode_host_execution,
-            xcode_prompt_lint_warnings: binding.xcode_prompt_lint_warnings.clone(),
-            toolchain_cache_policy: binding.toolchain_cache_policy.clone(),
-        }),
-        None => {
-            // SEC-HIGH-002: unknown agent references must fail the compile rather than
-            // silently resolving to a placeholder. A typo or injected agent_id must not
-            // bypass catalog bindings (provider, model, permissions, output_contract, etc.).
-            anyhow::bail!(
-                "agent '{}' not found in catalog; workflow compile failed. \
-                 Add the agent to the catalog or correct the reference.",
-                agent_id
-            )
-        }
-    }
+fn resolve_agent(agent_id: &str, agents: &HashMap<String, ResolvedAgent>) -> Result<ResolvedAgent> {
+    agents.get(agent_id).cloned().ok_or_else(|| {
+        anyhow::anyhow!(
+            "agent '{agent_id}' not found in catalog; workflow compile failed. \
+             Add the agent to the catalog or correct the reference."
+        )
+    })
 }
 
 fn compile_run_block(
     rb: &definition::RunBlock,
-    agents: &HashMap<String, AgentBinding>,
+    agents: &HashMap<String, ResolvedAgent>,
     contracts: &ContractLookup,
 ) -> Result<Vec<CompiledTask>> {
     let mut tasks = Vec::new();
@@ -1764,7 +1633,7 @@ fn compile_run_block(
 
 fn compile_agent_task(
     at: &definition::AgentTask,
-    agents: &HashMap<String, AgentBinding>,
+    agents: &HashMap<String, ResolvedAgent>,
     contracts: &ContractLookup,
     parallel: bool,
 ) -> Result<CompiledTask> {
@@ -1902,50 +1771,43 @@ fn resolve_loop_max(
 /// Rejects absolute paths, `..` traversal components, null bytes, backslashes, and
 /// URI-scheme prefixes. Works on the raw string before joining with catalog_base.
 fn validate_skill_relative_path(skill_id: &str, field: &str, raw_path: &str) -> Result<()> {
-    if raw_path.is_empty() {
-        anyhow::bail!("skill '{skill_id}': field '{field}' is empty");
-    }
-    if raw_path.contains('\0') {
-        anyhow::bail!("skill '{skill_id}': field '{field}' contains a null byte");
-    }
-    if raw_path.contains('\\') {
-        anyhow::bail!("skill '{skill_id}': field '{field}' contains a backslash separator");
-    }
-    if raw_path.contains("://") {
-        anyhow::bail!("skill '{skill_id}': field '{field}' contains a URI scheme separator");
-    }
-    // Reject absolute paths — all skill paths must be relative to catalog_base.
-    if std::path::Path::new(raw_path).is_absolute() {
-        anyhow::bail!(
-            "skill '{skill_id}': field '{field}' must be a relative path, got '{raw_path}'"
-        );
-    }
-    for component in raw_path.split('/') {
-        if component == ".." {
-            anyhow::bail!(
-                "skill '{skill_id}': field '{field}' contains a path traversal component '..'"
-            );
-        }
-    }
+    anyhow::ensure!(
+        !raw_path.is_empty(),
+        "skill '{skill_id}': field '{field}' is empty"
+    );
+    anyhow::ensure!(
+        !raw_path.contains('\0'),
+        "skill '{skill_id}': field '{field}' contains a null byte"
+    );
+    anyhow::ensure!(
+        !raw_path.contains('\\'),
+        "skill '{skill_id}': field '{field}' contains a backslash separator"
+    );
+    anyhow::ensure!(
+        !raw_path.contains("://"),
+        "skill '{skill_id}': field '{field}' contains a URI scheme separator"
+    );
+    anyhow::ensure!(
+        !Path::new(raw_path).is_absolute(),
+        "skill '{skill_id}': field '{field}' must be a relative path, got '{raw_path}'"
+    );
+    anyhow::ensure!(
+        !raw_path.split('/').any(|c| c == ".."),
+        "skill '{skill_id}': field '{field}' contains a path traversal component '..'"
+    );
     Ok(())
 }
 
-/// SEC-002: Validate a role name so it cannot be used to escape the catalog via path separator
-/// injection. Role names appear in `roles/{role}.md` joins and must be simple identifiers.
 fn validate_skill_role_name(skill_id: &str, role: &str) -> Result<()> {
-    if role.is_empty() {
-        anyhow::bail!("skill '{skill_id}': role name is empty");
-    }
-    if role.contains('/')
-        || role.contains('\\')
-        || role.contains('\0')
-        || role == ".."
-        || role == "."
-    {
-        anyhow::bail!(
-            "skill '{skill_id}': role name '{role}' contains unsafe characters or is a traversal token"
-        );
-    }
+    anyhow::ensure!(!role.is_empty(), "skill '{skill_id}': role name is empty");
+    anyhow::ensure!(
+        !(role.contains('/')
+            || role.contains('\\')
+            || role.contains('\0')
+            || role == ".."
+            || role == "."),
+        "skill '{skill_id}': role name '{role}' contains unsafe characters or is a traversal token"
+    );
     Ok(())
 }
 
@@ -2237,7 +2099,7 @@ pub fn compile_dynamic_candidate_bindings(
 fn compile_dynamic_candidate_bindings_with_resolved_agents(
     cat: &catalog::AgentCatalogFile,
     catalog_snapshot_hash: &str,
-    agents: &HashMap<String, AgentBinding>,
+    agents: &HashMap<String, ResolvedAgent>,
 ) -> Result<Vec<domain::routing::CompiledDynamicAgentBinding>> {
     let mut bindings = compile_dynamic_candidate_bindings(cat, catalog_snapshot_hash);
     for binding in &mut bindings {
@@ -2423,30 +2285,37 @@ fn yaml_to_json(v: &serde_yaml::Value) -> serde_json::Value {
 #[cfg(test)]
 mod new_run_source_tests {
     use super::*;
-    use std::collections::HashMap;
     use std::path::PathBuf;
 
     fn repository_root() -> PathBuf {
         std::env::current_dir()
-            .expect("test process should have a working directory")
+            .unwrap()
             .ancestors()
-            .find(|candidate| {
-                candidate
-                    .join("examples/workflows/full-mvp-live.yaml")
-                    .is_file()
-                    && candidate.join("control-plane/Cargo.toml").is_file()
+            .find(|c| {
+                c.join("examples/workflows/full-mvp-live.yaml").is_file()
+                    && c.join("control-plane/Cargo.toml").is_file()
             })
-            .map(std::path::Path::to_path_buf)
+            .map(Path::to_path_buf)
             .expect("test working directory should be inside the Chainworks repository")
+    }
+
+    fn assert_yaml_budget(exact: &str, over: &str) {
+        parse_bounded_admission_yaml_v1(exact.as_bytes()).unwrap();
+        let err = format!(
+            "{:#}",
+            parse_bounded_admission_yaml_v1(over.as_bytes()).unwrap_err()
+        );
+        assert!(err.contains("new_run_yaml_complexity_exceeded"), "{err}");
     }
 
     #[test]
     fn new_run_source_reader_reads_workflow_and_catalog_exactly_once() {
         let root = repository_root();
-        let workflow = root.join("examples/workflows/full-mvp-live.yaml");
-        let catalog = root.join("examples/agents/agents.yaml");
+        let (workflow, catalog) = (
+            root.join("examples/workflows/full-mvp-live.yaml"),
+            root.join("examples/agents/agents.yaml"),
+        );
         let mut reads = HashMap::<PathBuf, usize>::new();
-
         let plan = compile_for_new_run_v1_with_reader_on_current_thread(
             workflow.to_str().unwrap(),
             catalog.to_str().unwrap(),
@@ -2457,11 +2326,11 @@ mod new_run_source_tests {
                 read_bounded_new_run_yaml_v1(path, limit, source_name)
             },
         )
-        .expect("canonical sources should compile through a one-shot reader");
-
-        assert_eq!(reads.get(&workflow), Some(&1));
-        assert_eq!(reads.get(&catalog), Some(&1));
-        assert_eq!(reads.len(), 2);
+        .unwrap();
+        assert_eq!(
+            (reads.get(&workflow), reads.get(&catalog), reads.len()),
+            (Some(&1), Some(&1), 2)
+        );
         assert!(!plan.states.is_empty());
     }
 
@@ -2476,64 +2345,32 @@ mod new_run_source_tests {
             std::fs::write(&path, vec![b' '; limit]).unwrap();
             assert_eq!(
                 read_bounded_new_run_yaml_v1(&path, limit, name)
-                    .expect("exact-limit source should be readable")
+                    .unwrap()
                     .len(),
                 limit
             );
-
             std::fs::write(&path, vec![b' '; limit + 1]).unwrap();
-            let error = read_bounded_new_run_yaml_v1(&path, limit, name)
-                .expect_err("plus-one source must fail before parsing")
+            let err = read_bounded_new_run_yaml_v1(&path, limit, name)
+                .unwrap_err()
                 .to_string();
-            assert!(error.contains("new_run_yaml_size_exceeded"), "{error}");
+            assert!(err.contains("new_run_yaml_size_exceeded"), "{err}");
         }
     }
 
     #[test]
     fn new_run_source_reader_rejects_excessive_yaml_nesting() {
-        let exact = format!(
-            "{}0{}",
-            "[".repeat(MAX_NEW_RUN_YAML_DEPTH_V1 - 1),
-            "]".repeat(MAX_NEW_RUN_YAML_DEPTH_V1 - 1)
-        );
-        parse_bounded_admission_yaml_v1(exact.as_bytes())
-            .unwrap_or_else(|error| panic!("exact depth failed: {error:#}"));
-
-        let excessive = format!(
-            "{}0{}",
-            "[".repeat(MAX_NEW_RUN_YAML_DEPTH_V1),
-            "]".repeat(MAX_NEW_RUN_YAML_DEPTH_V1)
-        );
-        let error = parse_bounded_admission_yaml_v1(excessive.as_bytes())
-            .expect_err("one level beyond the maximum must fail");
-        let error = format!("{error:#}");
-        assert!(
-            error.contains("new_run_yaml_complexity_exceeded"),
-            "{error}"
+        let nest = |n| format!("{}0{}", "[".repeat(n), "]".repeat(n));
+        assert_yaml_budget(
+            &nest(MAX_NEW_RUN_YAML_DEPTH_V1 - 1),
+            &nest(MAX_NEW_RUN_YAML_DEPTH_V1),
         );
     }
 
     #[test]
     fn new_run_source_reader_enforces_node_budget_during_sequence_decode() {
-        let exact = "- 0\n".repeat(MAX_NEW_RUN_YAML_NODES_V1 - 1);
-        parse_duplicate_aware_yaml_with_budget_v1(
-            exact.as_bytes(),
-            MAX_NEW_RUN_YAML_DEPTH_V1,
-            MAX_NEW_RUN_YAML_NODES_V1,
-        )
-        .unwrap_or_else(|error| panic!("exact sequence failed: {error:#}"));
-
-        let plus_one = "- 0\n".repeat(MAX_NEW_RUN_YAML_NODES_V1);
-        let error = parse_duplicate_aware_yaml_with_budget_v1(
-            plus_one.as_bytes(),
-            MAX_NEW_RUN_YAML_DEPTH_V1,
-            MAX_NEW_RUN_YAML_NODES_V1,
-        )
-        .expect_err("the decoder must reject before allocating node 100,001");
-        let error = format!("{error:#}");
-        assert!(
-            error.contains("new_run_yaml_complexity_exceeded"),
-            "{error}"
+        assert_yaml_budget(
+            &"- 0\n".repeat(MAX_NEW_RUN_YAML_NODES_V1 - 1),
+            &"- 0\n".repeat(MAX_NEW_RUN_YAML_NODES_V1),
         );
     }
 
@@ -2544,25 +2381,8 @@ mod new_run_source_tests {
             exact.push_str(&format!("k{index}: 0\n"));
         }
         exact.push_str("tail: [0]\n");
-        parse_duplicate_aware_yaml_with_budget_v1(
-            exact.as_bytes(),
-            MAX_NEW_RUN_YAML_DEPTH_V1,
-            MAX_NEW_RUN_YAML_NODES_V1,
-        )
-        .unwrap_or_else(|error| panic!("exact map failed: {error:#}"));
-
         let plus_one = exact.replacen("tail: [0]", "tail: [0, 1]", 1);
-        let error = parse_duplicate_aware_yaml_with_budget_v1(
-            plus_one.as_bytes(),
-            MAX_NEW_RUN_YAML_DEPTH_V1,
-            MAX_NEW_RUN_YAML_NODES_V1,
-        )
-        .expect_err("the decoder must reject the first over-budget map child");
-        let error = format!("{error:#}");
-        assert!(
-            error.contains("new_run_yaml_complexity_exceeded"),
-            "{error}"
-        );
+        assert_yaml_budget(&exact, &plus_one);
     }
 
     #[test]
@@ -2575,46 +2395,72 @@ mod new_run_source_tests {
         )
         .unwrap();
         assert_eq!(
-            read_bounded_codex_policy_v1(&policy_path)
-                .expect("the exact pinned length must be readable")
-                .len(),
+            read_bounded_codex_policy_v1(&policy_path).unwrap().len(),
             CODEX_MODEL_VARIANT_POLICY_BYTES_V1
         );
-
         std::fs::write(
             &policy_path,
             vec![b' '; CODEX_MODEL_VARIANT_POLICY_BYTES_V1 + 1],
         )
         .unwrap();
-        let error = read_bounded_codex_policy_v1(&policy_path)
-            .expect_err("plus-one policy bytes must fail before an unbounded read")
+        let err = read_bounded_codex_policy_v1(&policy_path)
+            .unwrap_err()
             .to_string();
-        assert!(error.contains("policy_bytes_mismatch"), "{error}");
+        assert!(err.contains("policy_bytes_mismatch"), "{err}");
     }
 }
 
 /// Check the exact writer contract against the frozen graph, including branch ownership.
 fn validate_review_context_contract(states: &HashMap<String, CompiledState>) -> Result<()> {
-    const INPUTS: [&str; 7] = ["idea_brief", "proposal_current", "proposal_review_summary",
-        "review_corpus_bundle_v2", "score_lift_backlog", "proposal_fact_digest", "run_state"];
+    const INPUTS: [&str; 7] = [
+        "idea_brief",
+        "proposal_current",
+        "proposal_review_summary",
+        "review_corpus_bundle_v2",
+        "score_lift_backlog",
+        "proposal_fact_digest",
+        "run_state",
+    ];
     for (state_id, state) in states {
         for task in state.tasks.iter().chain(&state.post_approval_tasks) {
-            if task.task_name != "refine_proposal" { continue; }
-            anyhow::ensure!(task.inputs.len() == INPUTS.len()
-                && INPUTS.iter().all(|name| task.inputs.iter().filter(|v| v.as_str() == *name).count() == 1),
-                "P113: refine_proposal requires all seven ordinary inputs exactly once");
-            anyhow::ensure!(task.conditional_inputs.len() == 1,
-                "P113: refine_proposal requires one branch-bound split input");
+            if task.task_name != "refine_proposal" {
+                continue;
+            }
+            anyhow::ensure!(
+                task.inputs.len() == INPUTS.len()
+                    && INPUTS.iter().all(|name| task
+                        .inputs
+                        .iter()
+                        .filter(|v| v.as_str() == *name)
+                        .count()
+                        == 1),
+                "P113: refine_proposal requires all seven ordinary inputs exactly once"
+            );
+            anyhow::ensure!(
+                task.conditional_inputs.len() == 1,
+                "P113: refine_proposal requires one branch-bound split input"
+            );
             let binding = &task.conditional_inputs[0];
-            anyhow::ensure!(binding.name == "proposal_decomposition_plan"
-                && binding.when == "proposal_decomposition_plan.requires_split == true",
-                "P113: invalid split input binding");
-            let source = states.get(&binding.from_state)
+            anyhow::ensure!(
+                binding.name == "proposal_decomposition_plan"
+                    && binding.when == "proposal_decomposition_plan.requires_split == true",
+                "P113: invalid split input binding"
+            );
+            let source = states
+                .get(&binding.from_state)
                 .context("P113: split input source state is absent")?;
-            anyhow::ensure!(source.tasks.iter().any(|t| t.outputs.contains(&binding.name))
-                && source.transitions.iter().any(|transition|
-                    transition.to == *state_id && transition.condition == binding.when),
-                "P113: split input must bind to its producing state's exact transition");
+            anyhow::ensure!(
+                source
+                    .tasks
+                    .iter()
+                    .any(|t| t.outputs.contains(&binding.name))
+                    && source
+                        .transitions
+                        .iter()
+                        .any(|transition| transition.to == *state_id
+                            && transition.condition == binding.when),
+                "P113: split input must bind to its producing state's exact transition"
+            );
         }
     }
     Ok(())
