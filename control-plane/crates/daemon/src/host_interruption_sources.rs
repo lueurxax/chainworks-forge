@@ -5,7 +5,6 @@ use engine::host_interruption::{
     HostInterruptionService,
 };
 use tokio::sync::mpsc;
-use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -23,14 +22,10 @@ pub enum NativeHostInterruptionEvent {
 pub fn spawn_native_host_interruption_monitor(service: HostInterruptionService) -> JoinHandle<()> {
     let (tx, mut rx) = mpsc::channel(64);
     start_platform_sources(tx);
-
     tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
             if let Err(error) = record_native_host_interruption_event(&service, event).await {
-                warn!(
-                    error = %error,
-                    "native host interruption recovery failed"
-                );
+                warn!(error = %error, "native host interruption recovery failed");
             }
         }
     })
@@ -88,6 +83,7 @@ mod macos {
     use std::time::{Duration as StdDuration, Instant};
 
     use super::*;
+    use tokio::sync::mpsc::error::TrySendError;
 
     type CFRunLoopRef = *mut c_void;
     type CFRunLoopSourceRef = *mut c_void;
@@ -101,13 +97,6 @@ mod macos {
     const K_IO_MESSAGE_CAN_SYSTEM_SLEEP: Natural = 0x0002_7000;
     const K_IO_MESSAGE_SYSTEM_WILL_SLEEP: Natural = 0x0002_8000;
     const K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON: Natural = 0x0003_0000;
-    const RTM_ADD: u8 = 0x1;
-    const RTM_DELETE: u8 = 0x2;
-    const RTM_CHANGE: u8 = 0x3;
-    const RTM_NEWADDR: u8 = 0xc;
-    const RTM_DELADDR: u8 = 0xd;
-    const RTM_IFINFO: u8 = 0xe;
-    const RTM_IFANNOUNCE: u8 = 0xf;
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
@@ -133,16 +122,13 @@ mod macos {
         if let Err(error) = thread::Builder::new()
             .name("cw-host-sleep-wake-source".into())
             .spawn(move || {
-                let state = Box::new(PowerNotificationState {
+                let state_ptr = Box::into_raw(Box::new(PowerNotificationState {
                     tx,
                     root_port: 0,
                     last_sleep_started_at: None,
-                });
-                // SAFETY: the callback state is owned by the CFRunLoop thread for
-                // its lifetime. It is reclaimed only on registration failure.
-                let state_ptr = Box::into_raw(state);
-                let mut notify_port: IONotificationPortRef = ptr::null_mut();
-                let mut notifier: IoObject = 0;
+                }));
+                let (mut notify_port, mut notifier): (IONotificationPortRef, IoObject) =
+                    (ptr::null_mut(), 0);
                 let root_port = unsafe {
                     IORegisterForSystemPower(
                         state_ptr.cast(),
@@ -151,15 +137,11 @@ mod macos {
                         &mut notifier,
                     )
                 };
-
                 if root_port == 0 || notify_port.is_null() {
                     warn!("failed to register macOS system sleep/wake notification source");
-                    unsafe {
-                        drop(Box::from_raw(state_ptr));
-                    }
+                    unsafe { drop(Box::from_raw(state_ptr)) };
                     return;
                 }
-
                 unsafe {
                     (*state_ptr).root_port = root_port;
                     let source = IONotificationPortGetRunLoopSource(notify_port);
@@ -169,10 +151,7 @@ mod macos {
                 }
             })
         {
-            warn!(
-                error = %error,
-                "failed to spawn macOS system sleep/wake notification thread"
-            );
+            warn!(error = %error, "failed to spawn macOS system sleep/wake notification thread");
         }
     }
 
@@ -186,55 +165,39 @@ mod macos {
                     return;
                 }
                 info!("native host interruption network migration source registered");
-
                 let mut buf = [0u8; 4096];
                 let mut last_sent_at: Option<Instant> = None;
                 loop {
-                    let read =
-                        unsafe { libc::read(fd, buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
+                    let read = unsafe { libc::read(fd, buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
                     if read < 0 {
                         warn!("macOS route socket read failed; network migration source stopped");
-                        unsafe {
-                            libc::close(fd);
-                        }
+                        unsafe { libc::close(fd) };
                         return;
                     }
-                    if read < 4 {
+                    if read < 4 || !matches!(buf[3], 0x1..=0x3 | 0xc..=0xf) {
                         continue;
                     }
-
-                    let message_type = buf[3];
-                    if is_network_route_message(message_type) {
-                        let now = Instant::now();
-                        if last_sent_at.is_some_and(|sent_at| {
-                            now.duration_since(sent_at) < StdDuration::from_secs(2)
-                        }) {
-                            continue;
+                    let now = Instant::now();
+                    if last_sent_at.is_some_and(|s| now.duration_since(s) < StdDuration::from_secs(2)) {
+                        continue;
+                    }
+                    last_sent_at = Some(now);
+                    match tx.try_send(NativeHostInterruptionEvent::NetworkMigration {
+                        observed_at: Utc::now(),
+                    }) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(_)) => {
+                            warn!("dropping coalesced network migration event; host interruption channel full");
                         }
-                        last_sent_at = Some(now);
-                        let event = NativeHostInterruptionEvent::NetworkMigration {
-                            observed_at: Utc::now(),
-                        };
-                        match tx.try_send(event) {
-                            Ok(()) => {}
-                            Err(TrySendError::Full(_)) => {
-                                warn!("dropping coalesced network migration event; host interruption channel full");
-                            }
-                            Err(TrySendError::Closed(_)) => {
-                                unsafe {
-                                    libc::close(fd);
-                                }
-                                return;
-                            }
+                        Err(TrySendError::Closed(_)) => {
+                            unsafe { libc::close(fd) };
+                            return;
                         }
                     }
                 }
             })
         {
-            warn!(
-                error = %error,
-                "failed to spawn macOS network migration notification thread"
-            );
+            warn!(error = %error, "failed to spawn macOS network migration notification thread");
         }
     }
 
@@ -256,9 +219,7 @@ mod macos {
                 if message_type == K_IO_MESSAGE_SYSTEM_WILL_SLEEP {
                     state.last_sleep_started_at = Some(Utc::now());
                 }
-                unsafe {
-                    IOAllowPowerChange(state.root_port, message_argument as isize);
-                }
+                unsafe { IOAllowPowerChange(state.root_port, message_argument as isize) };
             }
             K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON => {
                 let ended_at = Utc::now();
@@ -273,19 +234,6 @@ mod macos {
             _ => {}
         }
     }
-
-    fn is_network_route_message(message_type: u8) -> bool {
-        matches!(
-            message_type,
-            RTM_ADD
-                | RTM_DELETE
-                | RTM_CHANGE
-                | RTM_NEWADDR
-                | RTM_DELADDR
-                | RTM_IFINFO
-                | RTM_IFANNOUNCE
-        )
-    }
 }
 
 #[cfg(test)]
@@ -299,12 +247,13 @@ mod tests {
             host_interruption_event_for_native(NativeHostInterruptionEvent::NetworkMigration {
                 observed_at,
             });
-
         assert_eq!(event.kind, HostInterruptionKind::NetworkMigration);
         assert_eq!(event.started_at, observed_at);
         assert_eq!(event.ended_at, Some(observed_at));
-        assert_eq!(event.monotonic_gap_ms, None);
-        assert_eq!(event.wall_clock_gap_ms, None);
+        assert_eq!(
+            (event.monotonic_gap_ms, event.wall_clock_gap_ms),
+            (None, None)
+        );
         assert_eq!(
             event.details_json.as_deref(),
             Some(r#"{"source":"network_path_change"}"#)
@@ -319,11 +268,12 @@ mod tests {
                 started_at: ended_at - chrono::Duration::seconds(30),
                 ended_at,
             });
-
         assert_eq!(event.kind, HostInterruptionKind::SystemSleep);
         assert_eq!(event.ended_at, Some(ended_at));
-        assert_eq!(event.monotonic_gap_ms, None);
-        assert_eq!(event.wall_clock_gap_ms, Some(30_000));
+        assert_eq!(
+            (event.monotonic_gap_ms, event.wall_clock_gap_ms),
+            (None, Some(30_000))
+        );
         assert_eq!(
             event.details_json.as_deref(),
             Some(r#"{"source":"system_sleep_wake"}"#)

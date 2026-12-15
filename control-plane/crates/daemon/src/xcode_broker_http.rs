@@ -14,9 +14,7 @@ use axum::{
 use domain::xcode_contract::{parse_unique_json, ContractError, MAX_SAFE_INTEGER};
 use serde_json::{json, Map, Value};
 
-/// Maximum request body size for the Xcode MCP broker endpoint.
-/// Mirrors the MCP HTTP server limit so oversized bodies are rejected before
-/// authentication and body buffering can exhaust daemon memory (SEC-XCODE-001).
+/// Maximum request body size for the Xcode MCP broker endpoint (SEC-XCODE-001).
 const XCODE_BROKER_BODY_LIMIT_BYTES: usize = 1024 * 1024;
 const MAX_RPC_STRING_BYTES: usize = 256;
 const ANTIGRAVITY_TOOL_CALL_METADATA: [(&str, usize); 3] = [
@@ -32,19 +30,17 @@ pub fn routes(pool: Arc<XcodeMcpBridgePool>) -> Router {
     Router::new()
         .route("/xcode-mcp/health", get(handle_health))
         .route("/xcode-mcp/{lease_id}", post(handle_xcode_mcp_post))
-        // SEC-XCODE-001: reject oversized bodies before authentication and body buffering
-        // to prevent pre-auth memory pressure / DoS via unbounded body accumulation.
+        // SEC-XCODE-001: reject oversized bodies before authentication and body buffering.
         .layer(DefaultBodyLimit::max(XCODE_BROKER_BODY_LIMIT_BYTES))
         .with_state(pool)
 }
 
 async fn handle_health(State(pool): State<Arc<XcodeMcpBridgePool>>) -> impl IntoResponse {
+    use XcodeBrokerHealthState as H;
     let health = pool.health_snapshot().await;
     let authority_message;
     let (reason, message) = match health.state {
-        XcodeBrokerHealthState::Disabled if pool.journal_authority_failure().is_some() => {
-            // Public projection accepts only the bounded CoordinatorError code,
-            // never arbitrary privileged snapshot messages or filesystem paths.
+        H::Disabled if pool.journal_authority_failure().is_some() => {
             authority_message = format!(
                 "Xcode journal authority unavailable: {}",
                 pool.journal_authority_failure().unwrap()
@@ -54,13 +50,13 @@ async fn handle_health(State(pool): State<Arc<XcodeMcpBridgePool>>) -> impl Into
                 authority_message.as_str(),
             )
         }
-        XcodeBrokerHealthState::Disabled => ("xcode_mcp_broker_disabled", "Xcode broker disabled"),
-        XcodeBrokerHealthState::Healthy => ("healthy", "Xcode broker healthy"),
-        XcodeBrokerHealthState::Failed => (
+        H::Disabled => ("xcode_mcp_broker_disabled", "Xcode broker disabled"),
+        H::Healthy => ("healthy", "Xcode broker healthy"),
+        H::Failed => (
             "xcode_mcp_backend_unavailable",
             "Xcode broker failed: backend unavailable",
         ),
-        XcodeBrokerHealthState::Degraded => match health.reason_code.as_str() {
+        H::Degraded => match health.reason_code.as_str() {
             "xcode_mcp_stale_leases" => (
                 "xcode_mcp_stale_leases",
                 "Xcode broker degraded: stale leases",
@@ -79,7 +75,6 @@ async fn handle_health(State(pool): State<Arc<XcodeMcpBridgePool>>) -> impl Into
     let timestamp = chrono::DateTime::parse_from_rfc3339(&health.last_transition_at)
         .map(|time| time.with_timezone(&chrono::Utc).to_rfc3339())
         .unwrap_or_default();
-    // Explicit public projection: future privileged snapshot fields cannot leak here.
     Json(json!({
         "state": health.state,
         "reason_code": reason,
@@ -117,16 +112,16 @@ async fn handle_xcode_mcp_post(
         .authorize_and_mark_lease_active(&lease_id, authorization)
         .await
     {
-        let error = if error.to_string().split(':').next() == Some("xcode_mcp_broker_disabled") {
+        let wire = if error.to_string().split(':').next() == Some("xcode_mcp_broker_disabled") {
             WireError::Disabled
         } else {
             WireError::Unauthorized
         };
-        return error.response(Value::Null);
+        return wire.response(Value::Null);
     }
 
     let mut request_json = match parse_unique_json(&body) {
-        Ok(request_json) => request_json,
+        Ok(json) => json,
         Err(ContractError::InputTooLarge) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(ContractError::DuplicateKey | ContractError::UnsafeNumber) => {
             return WireError::InvalidRequest.response(Value::Null);
@@ -155,8 +150,6 @@ async fn handle_xcode_mcp_post(
             .pointer_mut("/params/_meta")
             .and_then(Value::as_object_mut)
         {
-            // The provider correlates its own calls with these values. They are
-            // outside the Apple request contract and carry no broker authority.
             for (key, _) in ANTIGRAVITY_TOOL_CALL_METADATA {
                 meta.remove(key);
             }
@@ -166,7 +159,6 @@ async fn handle_xcode_mcp_post(
     match pool.forward_json_rpc_request(&lease_id, request_json).await {
         Ok(_) if is_notification => StatusCode::ACCEPTED.into_response(),
         Ok(response) => {
-            // A backend request/callback is not a response to a provider request.
             let Some(envelope) = closed_object(
                 &response,
                 &["jsonrpc", "id", "result", "error"],
@@ -186,8 +178,8 @@ async fn handle_xcode_mcp_post(
             (StatusCode::OK, Json(response)).into_response()
         }
         Err(error) => {
-            let error = if let Some(error) = error.downcast_ref::<HeadlessRuntimeError>() {
-                match error {
+            let wire = if let Some(runtime_err) = error.downcast_ref::<HeadlessRuntimeError>() {
+                match runtime_err {
                     HeadlessRuntimeError::PermissionDenied => WireError::PermissionDenied,
                     HeadlessRuntimeError::InactiveInvocation => WireError::InactiveInvocation,
                     HeadlessRuntimeError::ProjectHeld => WireError::ProjectHeld,
@@ -201,7 +193,7 @@ async fn handle_xcode_mcp_post(
                     None => WireError::Backend,
                 }
             };
-            error.response(id)
+            wire.response(id)
         }
     }
 }
@@ -209,7 +201,7 @@ async fn handle_xcode_mcp_post(
 fn bounded_string(value: &Value, max: usize) -> bool {
     value
         .as_str()
-        .is_some_and(|value| !value.is_empty() && value.len() <= max)
+        .is_some_and(|s| !s.is_empty() && s.len() <= max)
 }
 
 fn valid_rpc_id(value: &Value) -> bool {
@@ -225,8 +217,8 @@ fn closed_object<'a>(
     required: &[&str],
 ) -> Option<&'a Map<String, Value>> {
     let object = value.as_object()?;
-    (object.keys().all(|key| allowed.contains(&key.as_str()))
-        && required.iter().all(|key| object.contains_key(*key)))
+    (object.keys().all(|k| allowed.contains(&k.as_str()))
+        && required.iter().all(|k| object.contains_key(*k)))
     .then_some(object)
 }
 
@@ -303,7 +295,7 @@ fn validate_rpc_request(request: &Value) -> Result<bool, WireError> {
                 &["progressToken", "progress"],
             )
             .is_some_and(|p| {
-                let nonnegative = |v: &Value| v.as_f64().is_some_and(|v| v.is_finite() && v >= 0.0);
+                let nonnegative = |v: &Value| v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0);
                 valid_rpc_id(&p["progressToken"])
                     && nonnegative(&p["progress"])
                     && p.get("total").is_none_or(nonnegative)
@@ -345,23 +337,16 @@ fn valid_initialize_params(params: &Value) -> bool {
             &["roots", "sampling", "elicitation"],
             &[],
         )
-        .is_some_and(|capabilities| {
-            capabilities
-                .iter()
-                .all(|(name, value)| match name.as_str() {
-                    "roots" => closed_object(value, &["listChanged"], &[]).is_some_and(|roots| {
-                        roots.get("listChanged").is_none_or(Value::is_boolean)
-                    }),
-                    // These advertisements carry no callback permission.
-                    "elicitation" => {
-                        closed_object(value, &["form", "url"], &[]).is_some_and(|modes| {
-                            modes
-                                .values()
-                                .all(|mode| closed_object(mode, &[], &[]).is_some())
-                        })
-                    }
-                    _ => closed_object(value, &[], &[]).is_some(),
-                })
+        .is_some_and(|caps| {
+            caps.iter().all(|(name, value)| match name.as_str() {
+                "roots" => closed_object(value, &["listChanged"], &[])
+                    .is_some_and(|r| r.get("listChanged").is_none_or(Value::is_boolean)),
+                "elicitation" => closed_object(value, &["form", "url"], &[]).is_some_and(|m| {
+                    m.values()
+                        .all(|mode| closed_object(mode, &[], &[]).is_some())
+                }),
+                _ => closed_object(value, &[], &[]).is_some(),
+            })
         })
 }
 
@@ -385,118 +370,57 @@ enum WireError {
 
 impl WireError {
     fn response(self, id: Value) -> Response {
-        let (status, code, reason, message, retry, binding_state) = match self {
-            Self::Parse => (
-                StatusCode::BAD_REQUEST,
-                -32700,
-                "request_invalid",
-                "Invalid JSON",
-                "never",
-                "unknown",
-            ),
-            Self::InvalidRequest => (
-                StatusCode::BAD_REQUEST,
-                -32600,
-                "request_invalid",
-                "Invalid JSON-RPC request",
-                "never",
-                "unknown",
-            ),
-            Self::MethodNotFound => (
-                StatusCode::OK,
-                -32601,
-                "request_invalid",
-                "Method not found",
-                "never",
-                "unknown",
-            ),
-            Self::InvalidParams => (
-                StatusCode::OK,
-                -32602,
-                "request_invalid",
-                "Invalid parameters",
-                "never",
-                "unknown",
-            ),
-            Self::Unauthorized => (
-                StatusCode::UNAUTHORIZED,
-                -32000,
-                "unauthorized",
-                "Unauthorized",
-                "never",
-                "unknown",
-            ),
-            Self::Disabled => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                -32000,
-                "broker_disabled",
-                "Xcode broker disabled",
-                "after_operator_action",
-                "unknown",
-            ),
-            Self::Denied => (
-                StatusCode::FORBIDDEN,
-                -32004,
-                "scope_denied",
-                "Request denied",
-                "never",
-                "unknown",
-            ),
-            Self::Backend => (
-                StatusCode::OK,
+        use StatusCode as S;
+        use WireError as E;
+        const BAD: S = S::BAD_REQUEST;
+        const OK: S = S::OK;
+        const UNAUTH: S = S::UNAUTHORIZED;
+        const FORB: S = S::FORBIDDEN;
+        const UNAVAIL: S = S::SERVICE_UNAVAILABLE;
+        let retry = if matches!(self, E::Disabled) {
+            "after_operator_action"
+        } else {
+            "never"
+        };
+        let binding_state = match self {
+            E::PermissionDenied | E::ProjectHeld | E::OutcomeUnknown => "action_required",
+            E::InactiveInvocation => "revoked",
+            _ => "unknown",
+        };
+        let (status, code, reason, message) = match self {
+            E::Parse => (BAD, -32700, "request_invalid", "Invalid JSON"),
+            E::InvalidRequest => (BAD, -32600, "request_invalid", "Invalid JSON-RPC request"),
+            E::MethodNotFound => (OK, -32601, "request_invalid", "Method not found"),
+            E::InvalidParams => (OK, -32602, "request_invalid", "Invalid parameters"),
+            E::Unauthorized => (UNAUTH, -32000, "unauthorized", "Unauthorized"),
+            E::Disabled => (UNAVAIL, -32000, "broker_disabled", "Xcode broker disabled"),
+            E::Denied => (FORB, -32004, "scope_denied", "Request denied"),
+            E::Backend => (
+                OK,
                 -32003,
                 "service_unavailable",
                 "Xcode service unavailable",
-                "never",
-                "unknown",
             ),
-            Self::Contract => (
-                StatusCode::OK,
+            E::Contract => (
+                OK,
                 -32003,
                 "contract_incompatible",
                 "Xcode contract incompatible",
-                "never",
-                "unknown",
             ),
-            Self::PermissionDenied => (
-                StatusCode::FORBIDDEN,
-                -32004,
-                "permission_denied",
-                "Xcode permission denied",
-                "never",
-                "action_required",
-            ),
-            Self::InactiveInvocation => (
-                StatusCode::OK,
-                -32003,
-                "workspace_stale",
-                "Xcode invocation inactive",
-                "never",
-                "revoked",
-            ),
-            Self::ProjectHeld => (
-                StatusCode::OK,
-                -32003,
-                "outcome_unknown",
-                "Xcode project held",
-                "never",
-                "action_required",
-            ),
-            Self::OutcomeUnknown => (
-                StatusCode::OK,
+            E::PermissionDenied => (FORB, -32004, "permission_denied", "Xcode permission denied"),
+            E::InactiveInvocation => (OK, -32003, "workspace_stale", "Xcode invocation inactive"),
+            E::ProjectHeld => (OK, -32003, "outcome_unknown", "Xcode project held"),
+            E::OutcomeUnknown => (
+                OK,
                 -32003,
                 "outcome_unknown",
                 "Xcode effect outcome unknown",
-                "never",
-                "action_required",
             ),
-            Self::AlreadyRecorded => (
-                StatusCode::OK,
+            E::AlreadyRecorded => (
+                OK,
                 -32003,
                 "operation_conflict",
                 "Xcode effect already recorded",
-                "never",
-                "unknown",
             ),
         };
         (
@@ -528,25 +452,58 @@ mod tests {
     use domain::discovery::LegacyBroadDiscoveryPolicy;
     use domain::ids::RunId;
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use tower::ServiceExt;
 
     struct WireBackend {
-        calls: std::sync::atomic::AtomicUsize,
-        response: Option<serde_json::Value>,
-        last_metadata: std::sync::Mutex<Option<serde_json::Value>>,
+        calls: AtomicUsize,
+        response: Option<Value>,
+        last_metadata: std::sync::Mutex<Option<Value>>,
+        last_lease_id: std::sync::Mutex<Option<String>>,
+        methods: std::sync::Mutex<Vec<String>>,
         fail: bool,
         runtime_error: Option<fn() -> HeadlessRuntimeError>,
+    }
+
+    impl WireBackend {
+        fn new(
+            response: Option<Value>,
+            fail: bool,
+            runtime_error: Option<fn() -> HeadlessRuntimeError>,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+                response,
+                last_metadata: Default::default(),
+                last_lease_id: Default::default(),
+                methods: Default::default(),
+                fail,
+                runtime_error,
+            })
+        }
+
+        fn call_count(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
     }
 
     #[async_trait::async_trait]
     impl XcodeMcpBackend for WireBackend {
         async fn forward_json_rpc(
             &self,
-            _context: XcodeMcpBackendRequestContext,
-            request: serde_json::Value,
-        ) -> anyhow::Result<serde_json::Value> {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            context: XcodeMcpBackendRequestContext,
+            request: Value,
+        ) -> anyhow::Result<Value> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            *self.last_lease_id.lock().unwrap() = Some(context.lease_id);
+            self.methods.lock().unwrap().push(
+                request
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or("<missing>")
+                    .to_string(),
+            );
             *self.last_metadata.lock().unwrap() = request.pointer("/params/_meta").cloned();
             if let Some(error) = self.runtime_error {
                 return Err(anyhow::Error::new(error())
@@ -564,63 +521,203 @@ mod tests {
         }
     }
 
-    async fn wire_fixture(
-        response: Option<serde_json::Value>,
-        fail: bool,
-    ) -> (Router, String, String, Arc<WireBackend>) {
-        let backend = Arc::new(WireBackend {
-            calls: std::sync::atomic::AtomicUsize::new(0),
-            response,
-            last_metadata: Default::default(),
-            fail,
-            runtime_error: None,
-        });
-        wire_backend_fixture(backend).await
+    fn base_pool_config(allow_build_only: bool) -> XcodeMcpBridgePoolConfig {
+        XcodeMcpBridgePoolConfig {
+            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
+            first_connect_timeout: Duration::from_secs(60),
+            tool_allowlists_by_hash: if allow_build_only {
+                BTreeMap::from([(
+                    "build-only".to_string(),
+                    BTreeSet::from(["xcode.build".to_string()]),
+                )])
+            } else {
+                BTreeMap::new()
+            },
+            ..Default::default()
+        }
     }
 
-    async fn wire_backend_fixture(
-        backend: Arc<WireBackend>,
-    ) -> (Router, String, String, Arc<WireBackend>) {
-        let pool = Arc::new(XcodeMcpBridgePool::new_with_sink_and_backend(
-            XcodeMcpBridgePoolConfig {
-                first_connect_timeout: Duration::from_secs(60),
-                ..Default::default()
-            },
-            Arc::new(NoopXcodeRuntimeObservationSink),
-            backend.clone(),
-        ));
-        let attachment = pool
-            .attach_brokered_xcode_leases(&brokered_xcode_request())
-            .await
-            .unwrap();
+    async fn attach_lease(
+        pool: &XcodeMcpBridgePool,
+        allowlist_hash: Option<&str>,
+    ) -> (String, String) {
+        let mut req = brokered_xcode_request();
+        if let Some(hash) = allowlist_hash {
+            let ResolvedMcpServerTransport::XcodeBrokerIntent { intent } =
+                &mut req.mcp_servers[0].transport
+            else {
+                panic!("expected broker intent");
+            };
+            intent.resolved_tool_allowlist_hash = Some(hash.to_string());
+        }
+        let attachment = pool.attach_brokered_xcode_leases(&req).await.unwrap();
         let ResolvedMcpServerTransport::Http { headers, .. } =
             &attachment.request.mcp_servers[0].transport
         else {
-            panic!("HTTP lease expected")
+            panic!("HTTP lease expected");
         };
         (
-            routes(pool),
             attachment.lease_ids[0].clone(),
             headers["Authorization"].clone(),
-            backend,
         )
     }
 
-    async fn wire_post(app: &Router, lease: &str, bearer: &str, body: impl Into<Body>) -> Response {
-        app.clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/xcode-mcp/{lease}"))
-                    .header("authorization", bearer)
-                    .body(body.into())
-                    .unwrap(),
+    struct WireHarness {
+        app: Router,
+        lease: String,
+        auth: String,
+        backend: Arc<WireBackend>,
+    }
+
+    impl WireHarness {
+        async fn new(response: Option<Value>, fail: bool) -> Self {
+            Self::with_backend(WireBackend::new(response, fail, None)).await
+        }
+
+        async fn with_backend(backend: Arc<WireBackend>) -> Self {
+            let pool = Arc::new(XcodeMcpBridgePool::new_with_sink_and_backend(
+                XcodeMcpBridgePoolConfig {
+                    first_connect_timeout: Duration::from_secs(60),
+                    ..Default::default()
+                },
+                Arc::new(NoopXcodeRuntimeObservationSink),
+                backend.clone(),
+            ));
+            let (lease, auth) = attach_lease(&pool, None).await;
+            Self {
+                app: routes(pool),
+                lease,
+                auth,
+                backend,
+            }
+        }
+
+        async fn post(&self, body: impl Into<Body>) -> Response {
+            post_req(&self.app, &self.lease, Some(&self.auth), body).await
+        }
+
+        async fn ok(&self, body: impl Into<Body>) -> Value {
+            let response = self.post(body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            response_json(response).await
+        }
+
+        async fn err(
+            &self,
+            body: impl Into<Body>,
+            status: StatusCode,
+            id: Value,
+            code: i64,
+            reason: &str,
+        ) -> Value {
+            assert_post_err(
+                &self.app,
+                &self.lease,
+                &self.auth,
+                body,
+                status,
+                id,
+                code,
+                reason,
             )
+            .await
+        }
+
+        async fn bad_req(&self, body: impl Into<Body>, id: Value) -> Value {
+            self.err(body, StatusCode::BAD_REQUEST, id, -32600, "request_invalid")
+                .await
+        }
+
+        async fn rpc_err(&self, body: impl Into<Body>, id: Value, code: i64) -> Value {
+            self.err(body, StatusCode::OK, id, code, "request_invalid")
+                .await
+        }
+
+        async fn invalid_params(&self, body: impl Into<Body>, id: Value) -> Value {
+            self.rpc_err(body, id, -32602).await
+        }
+
+        fn calls(&self) -> usize {
+            self.backend.call_count()
+        }
+    }
+
+    async fn route_pool(
+        build_only: bool,
+        backend: Option<Arc<WireBackend>>,
+    ) -> (Arc<XcodeMcpBridgePool>, Router, String, String) {
+        let cfg = base_pool_config(build_only);
+        let pool = Arc::new(match backend {
+            Some(b) => XcodeMcpBridgePool::new_with_sink_and_backend(
+                cfg,
+                Arc::new(NoopXcodeRuntimeObservationSink),
+                b,
+            ),
+            None => XcodeMcpBridgePool::new(cfg),
+        });
+        let (lease, auth) = attach_lease(&pool, build_only.then_some("build-only")).await;
+        (pool.clone(), routes(pool), lease, auth)
+    }
+
+    fn assert_disabled_health(body: &Value, reason: &str, msg: &str) {
+        assert_eq!(body["state"], "disabled");
+        assert_eq!(body["reason_code"], reason);
+        assert_eq!(body["operator_message"], msg);
+        assert_eq!(body["can_acquire_new_xcode_leases"], false);
+        assert_eq!(body["active_lease_count"], 0);
+    }
+
+    async fn post_req(
+        app: &Router,
+        lease: &str,
+        bearer: Option<&str>,
+        body: impl Into<Body>,
+    ) -> Response {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/xcode-mcp/{lease}"));
+        if let Some(bearer) = bearer {
+            req = req.header("authorization", bearer);
+        }
+        app.clone()
+            .oneshot(req.body(body.into()).unwrap())
             .await
             .unwrap()
     }
 
-    fn assert_wire_error(body: &serde_json::Value, id: serde_json::Value, code: i64, reason: &str) {
+    async fn assert_post_err(
+        app: &Router,
+        lease: &str,
+        bearer: &str,
+        body: impl Into<Body>,
+        status: StatusCode,
+        id: Value,
+        code: i64,
+        reason: &str,
+    ) -> Value {
+        let response = post_req(app, lease, Some(bearer), body).await;
+        assert_eq!(response.status(), status);
+        let parsed = response_json(response).await;
+        assert_wire_error(&parsed, id, code, reason);
+        parsed
+    }
+
+    async fn health_get(pool: Arc<XcodeMcpBridgePool>) -> Value {
+        let response = routes(pool)
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/xcode-mcp/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response_json(response).await
+    }
+
+    fn assert_wire_error(body: &Value, id: Value, code: i64, reason: &str) {
         assert_eq!(body["id"], id);
         assert_eq!(body["error"]["code"], code);
         assert_eq!(body["error"]["data"]["code"], reason);
@@ -628,8 +725,7 @@ mod tests {
         assert_eq!(data.len(), 5);
         assert_eq!(data["schema_version"], 1);
         assert!(data["attempt_id"].is_null());
-        assert!(data["retry"].is_string());
-        assert!(data["binding_state"].is_string());
+        assert!(data["retry"].is_string() && data["binding_state"].is_string());
         let message = body["error"]["message"].as_str().unwrap();
         assert!(!message.is_empty() && message.len() <= 512);
         for private in ["/private/runtime", "secret-token", "lease-private"] {
@@ -639,108 +735,73 @@ mod tests {
 
     #[tokio::test]
     async fn wire_rejects_duplicate_keys_before_value_and_dispatch() {
-        let (app, lease, auth, backend) = wire_fixture(None, false).await;
+        let h = WireHarness::new(None, false).await;
         for body in [
             r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"path":"a","path":"b"}}}"#,
             r#"{"jsonrpc":"2.0","id":1,"method":"ping","method":"tools/call"}"#,
         ] {
-            let response = wire_post(&app, &lease, &auth, body).await;
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            assert_wire_error(
-                &response_json(response).await,
-                json!(null),
-                -32600,
-                "request_invalid",
-            );
+            h.bad_req(body, json!(null)).await;
         }
-        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(h.calls(), 0);
     }
 
     #[tokio::test]
     async fn wire_rejects_invalid_envelopes_and_recovers_only_valid_ids() {
-        let (app, lease, auth, backend) = wire_fixture(None, false).await;
-        for (body, id) in [
-            (json!([]), json!(null)),
-            (json!(null), json!(null)),
-            (
-                json!({"jsonrpc":"2.0","id":null,"method":"ping"}),
-                json!(null),
-            ),
-            (
-                json!({"jsonrpc":"2.0","id":1.5,"method":"ping"}),
-                json!(null),
-            ),
-            (
-                json!({"jsonrpc":"2.0","id":true,"method":"ping"}),
-                json!(null),
-            ),
-            (
-                json!({"jsonrpc":"2.0","id":"","method":"ping"}),
-                json!(null),
-            ),
-            (
-                json!({"jsonrpc":"2.0","id":"a".repeat(257),"method":"ping"}),
-                json!(null),
-            ),
-            (
-                json!({"jsonrpc":"1.0","id":"kept","method":"ping"}),
-                json!("kept"),
-            ),
-            (
-                json!({"jsonrpc":"2.0","id":2,"method":"ping","extra":true}),
-                json!(2),
-            ),
-            (
-                json!({"jsonrpc":"2.0","id":3,"method":"ping","result":{}}),
-                json!(3),
-            ),
-            (
-                json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"read","arguments":{}}}),
-                json!(null),
-            ),
-            (json!({"jsonrpc":"2.0","method":"ping"}), json!(null)),
-            (
-                json!({"jsonrpc":"2.0","id":4,"method":"notifications/initialized"}),
-                json!(4),
-            ),
-            (
-                json!({"jsonrpc":"2.0","id":5,"method":"notifications/cancelled","params":{"requestId":1}}),
-                json!(5),
-            ),
-            (
-                json!({"jsonrpc":"2.0","id":6,"method":"notifications/progress","params":{"progressToken":1,"progress":0}}),
-                json!(6),
-            ),
-        ] {
-            let response = wire_post(&app, &lease, &auth, body.to_string()).await;
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
-            assert_wire_error(
-                &response_json(response).await,
-                id,
-                -32600,
-                "request_invalid",
-            );
-        }
+        let h = WireHarness::new(None, false).await;
+        let long_id = format!(
+            r#"{{"jsonrpc":"2.0","id":"{}","method":"ping"}}"#,
+            "a".repeat(257)
+        );
         for body in [
+            "[]",
+            "null",
+            r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":true,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":"","method":"ping"}"#,
+            &long_id,
+            r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"read","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","method":"ping"}"#,
             r#"{"jsonrpc":"2.0","id":9007199254740992,"method":"ping"}"#,
             r#"{"jsonrpc":"2.0","id":-9007199254740992,"method":"ping"}"#,
         ] {
-            let response = wire_post(&app, &lease, &auth, body).await;
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            assert_wire_error(
-                &response_json(response).await,
-                json!(null),
-                -32600,
-                "request_invalid",
-            );
+            h.bad_req(body.to_owned(), json!(null)).await;
         }
-        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        for (body, id) in [
+            (
+                r#"{"jsonrpc":"1.0","id":"kept","method":"ping"}"#,
+                json!("kept"),
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":2,"method":"ping","extra":true}"#,
+                json!(2),
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":3,"method":"ping","result":{}}"#,
+                json!(3),
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":4,"method":"notifications/initialized"}"#,
+                json!(4),
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":5,"method":"notifications/cancelled","params":{"requestId":1}}"#,
+                json!(5),
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":6,"method":"notifications/progress","params":{"progressToken":1,"progress":0}}"#,
+                json!(6),
+            ),
+        ] {
+            h.bad_req(body, id).await;
+        }
+        assert_eq!(h.calls(), 0);
     }
 
     #[tokio::test]
     async fn wire_rejects_unknown_methods_and_provider_callbacks_without_dispatch() {
-        let (app, lease, auth, backend) = wire_fixture(None, false).await;
+        let h = WireHarness::new(None, false).await;
         for method in [
             "arbitrary",
             "roots/list",
@@ -748,27 +809,15 @@ mod tests {
             "elicitation/create",
             "resources/read",
         ] {
-            let response = wire_post(
-                &app,
-                &lease,
-                &auth,
-                json!({"jsonrpc":"2.0","id":"request","method":method}).to_string(),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::OK);
-            assert_wire_error(
-                &response_json(response).await,
-                json!("request"),
-                -32601,
-                "request_invalid",
-            );
+            let body = json!({"jsonrpc":"2.0","id":"request","method":method}).to_string();
+            h.rpc_err(body, json!("request"), -32601).await;
         }
-        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(h.calls(), 0);
     }
 
     #[tokio::test]
     async fn wire_rejects_malformed_params_without_dispatch() {
-        let (app, lease, auth, backend) = wire_fixture(None, false).await;
+        let h = WireHarness::new(None, false).await;
         for (method, params) in [
             ("tools/call", json!(null)),
             ("tools/call", json!([])),
@@ -784,66 +833,43 @@ mod tests {
             ("ping", json!({"extra":true})),
             ("initialize", json!({"protocolVersion":true})),
         ] {
-            let response = wire_post(
-                &app,
-                &lease,
-                &auth,
-                json!({"jsonrpc":"2.0","id":8,"method":method,"params":params}).to_string(),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::OK);
-            assert_wire_error(
-                &response_json(response).await,
-                json!(8),
-                -32602,
-                "request_invalid",
-            );
+            let body = json!({"jsonrpc":"2.0","id":8,"method":method,"params":params}).to_string();
+            h.invalid_params(body, json!(8)).await;
         }
-        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(h.calls(), 0);
     }
 
     #[tokio::test]
     async fn wire_accepts_known_empty_elicitation_advertisements() {
-        let (app, lease, auth, backend) = wire_fixture(None, false).await;
-        let mut initialize = json!({
+        let h = WireHarness::new(None, false).await;
+        let mut init = json!({
             "jsonrpc": "2.0", "id": 12, "method": "initialize", "params": {
                 "protocolVersion": "2025-11-25",
                 "clientInfo": {"name": "Antigravity", "version": "1.5.25"},
-                "capabilities": {
-                    "elicitation": {"form": {}, "url": {}},
-                    "roots": {"listChanged": true}
-                }
+                "capabilities": {"elicitation": {"form": {}, "url": {}}, "roots": {"listChanged": true}}
             }
         });
         for allowed in [json!({"form": {}, "url": {}}), json!({})] {
-            initialize["params"]["capabilities"]["elicitation"] = allowed;
-            let response = wire_post(&app, &lease, &auth, initialize.to_string()).await;
+            init["params"]["capabilities"]["elicitation"] = allowed;
             assert_eq!(
-                response_json(response).await,
+                h.ok(init.to_string()).await,
                 json!({"jsonrpc": "2.0", "id": 12, "result": {}})
             );
         }
-
         for denied in [
             json!({"url": {"other": true}}),
             json!({"form": true}),
             json!({"unexpected": {}}),
         ] {
-            initialize["params"]["capabilities"]["elicitation"] = denied;
-            let response = wire_post(&app, &lease, &auth, initialize.to_string()).await;
-            assert_wire_error(
-                &response_json(response).await,
-                json!(12),
-                -32602,
-                "request_invalid",
-            );
+            init["params"]["capabilities"]["elicitation"] = denied;
+            h.invalid_params(init.to_string(), json!(12)).await;
         }
-        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(h.calls(), 2);
     }
 
     #[tokio::test]
     async fn wire_accepts_bounded_antigravity_tool_call_metadata() {
-        let (app, lease, auth, backend) = wire_fixture(None, false).await;
+        let h = WireHarness::new(None, false).await;
         let mut call = json!({
             "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {
                 "name": "XcodeRead", "arguments": {"filePath": "Fixture/Sentinel.txt"},
@@ -855,60 +881,39 @@ mod tests {
                 }
             }
         });
-        let response = wire_post(&app, &lease, &auth, call.to_string()).await;
         assert_eq!(
-            response_json(response).await,
+            h.ok(call.to_string()).await,
             json!({"jsonrpc": "2.0", "id": 11, "result": {}})
         );
-
         assert_eq!(
-            *backend.last_metadata.lock().unwrap(),
+            *h.backend.last_metadata.lock().unwrap(),
             Some(json!({"progressToken": "synthetic-progress"}))
         );
 
         call["params"]["_meta"]["antigravity.google/unknown"] = json!("synthetic");
-        let response = wire_post(&app, &lease, &auth, call.to_string()).await;
-        assert_wire_error(
-            &response_json(response).await,
-            json!(11),
-            -32602,
-            "request_invalid",
-        );
+        h.invalid_params(call.to_string(), json!(11)).await;
 
         call["params"]["_meta"]
             .as_object_mut()
             .unwrap()
             .remove("antigravity.google/unknown");
         call["params"]["_meta"]["antigravity.google/artifacts_dir"] = json!("x".repeat(4097));
-        let response = wire_post(&app, &lease, &auth, call.to_string()).await;
-        assert_wire_error(
-            &response_json(response).await,
-            json!(11),
-            -32602,
-            "request_invalid",
-        );
-        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        h.invalid_params(call.to_string(), json!(11)).await;
+        assert_eq!(h.calls(), 1);
     }
 
     #[tokio::test]
     async fn wire_preserves_bounded_ids_and_accepts_only_known_notifications() {
-        let (app, lease, auth, _) = wire_fixture(None, false).await;
+        let h = WireHarness::new(None, false).await;
         for id in [
             json!(0),
             json!(-9007199254740991_i64),
             json!(9007199254740991_i64),
             json!("a".repeat(256)),
         ] {
-            let response = wire_post(
-                &app,
-                &lease,
-                &auth,
-                json!({"jsonrpc":"2.0","id":id,"method":"ping"}).to_string(),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::OK);
+            let req = json!({"jsonrpc":"2.0","id":id,"method":"ping"}).to_string();
             assert_eq!(
-                response_json(response).await,
+                h.ok(req).await,
                 json!({"jsonrpc":"2.0","id":id,"result":{}})
             );
         }
@@ -917,7 +922,7 @@ mod tests {
             json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"cancelled"}}),
             json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"p","progress":1,"total":2,"message":"working"}}),
         ] {
-            let response = wire_post(&app, &lease, &auth, body.to_string()).await;
+            let response = h.post(body.to_string()).await;
             assert_eq!(response.status(), StatusCode::ACCEPTED);
             assert!(to_bytes(response.into_body(), 1024)
                 .await
@@ -928,108 +933,93 @@ mod tests {
 
     #[tokio::test]
     async fn wire_sanitizes_parse_auth_and_backend_errors() {
-        let (app, lease, auth, backend) = wire_fixture(None, true).await;
-        let response = wire_post(&app, &lease, &auth, b"\xff".to_vec()).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_wire_error(
-            &response_json(response).await,
+        let h = WireHarness::new(None, true).await;
+        h.err(
+            b"\xff".to_vec(),
+            StatusCode::BAD_REQUEST,
             json!(null),
             -32700,
             "request_invalid",
-        );
-        for target in [&lease, "lease-private"] {
-            let response = wire_post(&app, target, "Bearer secret-token", "invalid").await;
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-            assert_wire_error(
-                &response_json(response).await,
+        )
+        .await;
+        for target in [&h.lease, "lease-private"] {
+            assert_post_err(
+                &h.app,
+                target,
+                "Bearer secret-token",
+                "invalid",
+                StatusCode::UNAUTHORIZED,
                 json!(null),
                 -32000,
                 "unauthorized",
-            );
+            )
+            .await;
         }
-        let response = wire_post(
-            &app,
-            &lease,
-            &auth,
-            r#"{"jsonrpc":"2.0","id":"kept","method":"ping"}"#,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response_json(response).await;
-        assert_wire_error(&body, json!("kept"), -32003, "service_unavailable");
-        assert!(!body.to_string().contains(&lease));
-        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let body = h
+            .err(
+                r#"{"jsonrpc":"2.0","id":"kept","method":"ping"}"#,
+                StatusCode::OK,
+                json!("kept"),
+                -32003,
+                "service_unavailable",
+            )
+            .await;
+        assert!(!body.to_string().contains(&h.lease));
+        assert_eq!(h.calls(), 1);
     }
 
     #[tokio::test]
     async fn wire_maps_typed_runtime_errors_without_retry_or_private_context() {
-        type ErrorFactory = fn() -> HeadlessRuntimeError;
-        for (error, status, rpc_code, reason, binding_state, message) in [
-            (
-                (|| HeadlessRuntimeError::PermissionDenied) as ErrorFactory,
-                StatusCode::FORBIDDEN,
-                -32004,
-                "permission_denied",
-                "action_required",
-                "Xcode permission denied",
-            ),
-            (
-                (|| HeadlessRuntimeError::InactiveInvocation) as ErrorFactory,
-                StatusCode::OK,
-                -32003,
-                "workspace_stale",
-                "revoked",
-                "Xcode invocation inactive",
-            ),
-            (
-                (|| HeadlessRuntimeError::ProjectHeld) as ErrorFactory,
-                StatusCode::OK,
-                -32003,
-                "outcome_unknown",
-                "action_required",
-                "Xcode project held",
-            ),
-            (
-                (|| HeadlessRuntimeError::OutcomeUnknown) as ErrorFactory,
-                StatusCode::OK,
-                -32003,
-                "outcome_unknown",
-                "action_required",
-                "Xcode effect outcome unknown",
-            ),
-            (
-                (|| HeadlessRuntimeError::AlreadyRecorded) as ErrorFactory,
-                StatusCode::OK,
-                -32003,
-                "operation_conflict",
-                "unknown",
-                "Xcode effect already recorded",
-            ),
-        ] {
-            let (app, lease, auth, backend) = wire_backend_fixture(Arc::new(WireBackend {
-                calls: std::sync::atomic::AtomicUsize::new(0),
-                response: None,
-                last_metadata: Default::default(),
-                fail: false,
-                runtime_error: Some(error),
-            }))
-            .await;
-            let response = wire_post(
-                &app,
-                &lease,
-                &auth,
-                r#"{"jsonrpc":"2.0","id":"correlated","method":"ping"}"#,
-            )
-            .await;
-            assert_eq!(response.status(), status);
-            let body = response_json(response).await;
-            assert_wire_error(&body, json!("correlated"), rpc_code, reason);
+        use HeadlessRuntimeError as E;
+        async fn check(error: fn() -> HeadlessRuntimeError, reason: &str, state: &str, msg: &str) {
+            let (status, rpc) = if reason == "permission_denied" {
+                (StatusCode::FORBIDDEN, -32004)
+            } else {
+                (StatusCode::OK, -32003)
+            };
+            let h = WireHarness::with_backend(WireBackend::new(None, false, Some(error))).await;
+            let req = r#"{"jsonrpc":"2.0","id":"correlated","method":"ping"}"#;
+            let body = h.err(req, status, json!("correlated"), rpc, reason).await;
             assert_eq!(body["error"]["data"]["retry"], "never");
-            assert_eq!(body["error"]["data"]["binding_state"], binding_state);
-            assert_eq!(body["error"]["message"], message);
-            assert!(!body.to_string().contains(&lease));
-            assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(body["error"]["data"]["binding_state"], state);
+            assert_eq!(body["error"]["message"], msg);
+            assert!(!body.to_string().contains(&h.lease) && h.calls() == 1);
         }
+        check(
+            || E::PermissionDenied,
+            "permission_denied",
+            "action_required",
+            "Xcode permission denied",
+        )
+        .await;
+        check(
+            || E::InactiveInvocation,
+            "workspace_stale",
+            "revoked",
+            "Xcode invocation inactive",
+        )
+        .await;
+        check(
+            || E::ProjectHeld,
+            "outcome_unknown",
+            "action_required",
+            "Xcode project held",
+        )
+        .await;
+        check(
+            || E::OutcomeUnknown,
+            "outcome_unknown",
+            "action_required",
+            "Xcode effect outcome unknown",
+        )
+        .await;
+        check(
+            || E::AlreadyRecorded,
+            "operation_conflict",
+            "unknown",
+            "Xcode effect already recorded",
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1039,21 +1029,12 @@ mod tests {
             json!({"jsonrpc":"2.0","id":7,"method":"sampling/createMessage","params":{}}),
             json!({"jsonrpc":"2.0","id":8,"result":{}}),
         ] {
-            let (app, lease, auth, _) = wire_fixture(Some(payload), false).await;
-            let response = wire_post(
-                &app,
-                &lease,
-                &auth,
-                r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#,
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let body = response_json(response).await;
+            let h = WireHarness::new(Some(payload), false).await;
+            let body = h.ok(r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#).await;
             assert_eq!(body["id"], 7);
             assert_eq!(body["error"]["code"], -32003);
             assert!(body["error"]["data"].is_object());
-            assert!(!body.to_string().contains("secret-token"));
-            assert!(body.get("method").is_none());
+            assert!(!body.to_string().contains("secret-token") && body.get("method").is_none());
         }
     }
 
@@ -1065,17 +1046,7 @@ mod tests {
             max_queued_leases: usize::MAX,
             ..Default::default()
         }));
-        let response = routes(pool)
-            .oneshot(
-                Request::builder()
-                    .uri("/xcode-mcp/health")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response_json(response).await;
+        let body = health_get(pool).await;
         assert_eq!(body["state"], "disabled");
         assert_eq!(body["headless_runtime_schema_versions"], json!([1]));
         assert!(body.get("pool_id").is_none());
@@ -1096,58 +1067,32 @@ mod tests {
 
     #[tokio::test]
     async fn xcode_mcp_route_requires_matching_lease_bearer_and_marks_active() {
-        let pool = Arc::new(XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig {
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            first_connect_timeout: Duration::from_secs(60),
-            ..Default::default()
-        }));
-        let req = brokered_xcode_request();
-        let attachment = pool.attach_brokered_xcode_leases(&req).await.unwrap();
-        let lease_id = attachment.lease_ids[0].clone();
-        let auth_header = match &attachment.request.mcp_servers[0].transport {
-            ResolvedMcpServerTransport::Http { headers, .. } => {
-                headers.get("Authorization").cloned().unwrap()
-            }
-            _ => panic!("expected broker lease to become HTTP transport"),
-        };
-
-        let app = routes(pool.clone());
-        let unauthorized = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/xcode-mcp/{lease_id}"))
-                    .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let (pool, app, lease_id, auth) = route_pool(false, None).await;
+        let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        assert_eq!(
+            post_req(&app, &lease_id, None, ping).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
         assert_eq!(
             pool.lease_state(&lease_id).await,
             Some(XcodeMcpLeaseState::Reserved)
         );
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/xcode-mcp/{lease_id}"))
-                    .header("authorization", auth_header)
-                    .body(Body::from(r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        let req = r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#;
+        assert_post_err(
+            &app,
+            &lease_id,
+            &auth,
+            req,
+            StatusCode::OK,
+            json!(7),
+            -32003,
+            "service_unavailable",
+        )
+        .await;
         assert_eq!(
             pool.lease_state(&lease_id).await,
             Some(XcodeMcpLeaseState::Active)
         );
-        let body = response_json(response).await;
-        assert_eq!(body["id"], 7);
-        assert_wire_error(&body, json!(7), -32003, "service_unavailable");
     }
 
     #[tokio::test]
@@ -1158,31 +1103,17 @@ mod tests {
                     acp::xcode_coordinator::CoordinatorError::AuthorityMismatch,
                 ),
         );
-        let response = routes(pool)
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/xcode-mcp/health")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response_json(response).await;
-        assert_eq!(body["state"], "disabled");
-        assert_eq!(body["reason_code"], "xcode_journal_authority_unavailable");
-        assert_eq!(
-            body["operator_message"],
-            "Xcode journal authority unavailable: authority_mismatch"
+        let body = health_get(pool).await;
+        assert_disabled_health(
+            &body,
+            "xcode_journal_authority_unavailable",
+            "Xcode journal authority unavailable: authority_mismatch",
         );
-        assert_eq!(body["can_acquire_new_xcode_leases"], false);
-        assert_eq!(body["active_lease_count"], 0);
         assert_eq!(body["backend_session_count"], 0);
-        assert!(!body
-            .to_string()
-            .contains("CHAINWORKS_XCODE_BROKER_DISABLED"));
-        assert!(!body.to_string().contains("canonical_path"));
+        let text = body.to_string();
+        assert!(
+            !text.contains("CHAINWORKS_XCODE_BROKER_DISABLED") && !text.contains("canonical_path")
+        );
     }
 
     #[tokio::test]
@@ -1191,29 +1122,10 @@ mod tests {
             broker_disabled: true,
             ..Default::default()
         }));
-        let response = routes(pool)
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/xcode-mcp/health")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response_json(response).await;
-        assert_eq!(body["state"], "disabled");
-        assert_eq!(body["reason_code"], "xcode_mcp_broker_disabled");
-        assert_eq!(body["can_acquire_new_xcode_leases"], false);
-        assert_eq!(body["active_lease_count"], 0);
+        let body = health_get(pool).await;
+        assert_disabled_health(&body, "xcode_mcp_broker_disabled", "Xcode broker disabled");
         assert_eq!(body["initialize_queue_depth"], 0);
-        assert_eq!(
-            body["last_transition_at"].as_str().unwrap().is_empty(),
-            false
-        );
-        assert_eq!(body["operator_message"], "Xcode broker disabled");
+        assert!(!body["last_transition_at"].as_str().unwrap().is_empty());
         assert_eq!(
             serde_json::from_value::<XcodeBrokerHealthState>(body["state"].clone()).unwrap(),
             XcodeBrokerHealthState::Disabled
@@ -1222,123 +1134,40 @@ mod tests {
 
     #[tokio::test]
     async fn xcode_mcp_route_denies_disallowed_tool_call_before_backend_forward() {
-        let pool = Arc::new(XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig {
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            first_connect_timeout: Duration::from_secs(60),
-            tool_allowlists_by_hash: BTreeMap::from([(
-                "build-only".to_string(),
-                BTreeSet::from(["xcode.build".to_string()]),
-            )]),
-            ..Default::default()
-        }));
-        let mut req = brokered_xcode_request();
-        let ResolvedMcpServerTransport::XcodeBrokerIntent { intent } =
-            &mut req.mcp_servers[0].transport
-        else {
-            panic!("expected broker intent");
-        };
-        intent.resolved_tool_allowlist_hash = Some("build-only".to_string());
-
-        let attachment = pool.attach_brokered_xcode_leases(&req).await.unwrap();
-        let lease_id = attachment.lease_ids[0].clone();
-        let auth_header = match &attachment.request.mcp_servers[0].transport {
-            ResolvedMcpServerTransport::Http { headers, .. } => {
-                headers.get("Authorization").cloned().unwrap()
-            }
-            _ => panic!("expected broker lease to become HTTP transport"),
-        };
-
-        let response = routes(pool)
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/xcode-mcp/{lease_id}"))
-                    .header("authorization", auth_header)
-                    .body(Body::from(
-                        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"xcode.test","arguments":{}}}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let body = response_json(response).await;
-        assert_eq!(body["id"], 9);
-        assert_wire_error(&body, json!(9), -32004, "scope_denied");
+        let (_pool, app, lease_id, auth) = route_pool(true, None).await;
+        let req = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"xcode.test","arguments":{}}}"#;
+        assert_post_err(
+            &app,
+            &lease_id,
+            &auth,
+            req,
+            StatusCode::FORBIDDEN,
+            json!(9),
+            -32004,
+            "scope_denied",
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn xcode_mcp_route_forwards_to_backend_and_filters_tools_list() {
-        struct FixtureBackend;
-
-        #[async_trait::async_trait]
-        impl XcodeMcpBackend for FixtureBackend {
-            async fn forward_json_rpc(
-                &self,
-                context: XcodeMcpBackendRequestContext,
-                request: serde_json::Value,
-            ) -> anyhow::Result<serde_json::Value> {
-                assert!(context.lease_id.starts_with("lease-"));
-                Ok(json!({
-                    "jsonrpc": "2.0",
-                    "id": request.get("id").cloned().unwrap_or(serde_json::Value::Null),
-                    "result": {
-                        "tools": [
-                            {"name": "xcode.build"},
-                            {"name": "xcode.test"},
-                            {"name": "xcode.clean"}
-                        ]
-                    }
-                }))
-            }
-        }
-
-        let pool = Arc::new(XcodeMcpBridgePool::new_with_sink_and_backend(
-            XcodeMcpBridgePoolConfig {
-                base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-                first_connect_timeout: Duration::from_secs(60),
-                tool_allowlists_by_hash: BTreeMap::from([(
-                    "build-only".to_string(),
-                    BTreeSet::from(["xcode.build".to_string()]),
-                )]),
-                ..Default::default()
-            },
-            Arc::new(NoopXcodeRuntimeObservationSink),
-            Arc::new(FixtureBackend),
-        ));
-        let mut req = brokered_xcode_request();
-        let ResolvedMcpServerTransport::XcodeBrokerIntent { intent } =
-            &mut req.mcp_servers[0].transport
-        else {
-            panic!("expected broker intent");
-        };
-        intent.resolved_tool_allowlist_hash = Some("build-only".to_string());
-
-        let attachment = pool.attach_brokered_xcode_leases(&req).await.unwrap();
-        let lease_id = attachment.lease_ids[0].clone();
-        let auth_header = match &attachment.request.mcp_servers[0].transport {
-            ResolvedMcpServerTransport::Http { headers, .. } => {
-                headers.get("Authorization").cloned().unwrap()
-            }
-            _ => panic!("expected broker lease to become HTTP transport"),
-        };
-
-        let response = routes(pool)
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/xcode-mcp/{lease_id}"))
-                    .header("authorization", auth_header)
-                    .body(Body::from(
-                        r#"{"jsonrpc":"2.0","id":11,"method":"tools/list"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
+        let backend = WireBackend::new(
+            Some(
+                json!({"jsonrpc":"2.0","id":11,"result":{"tools":[{"name":"xcode.build"},{"name":"xcode.test"},{"name":"xcode.clean"}]}}),
+            ),
+            false,
+            None,
+        );
+        let (_pool, app, lease_id, auth) = route_pool(true, Some(backend.clone())).await;
+        let req = r#"{"jsonrpc":"2.0","id":11,"method":"tools/list"}"#;
+        let response = post_req(&app, &lease_id, Some(&auth), req).await;
         assert_eq!(response.status(), StatusCode::OK);
+        assert!(backend
+            .last_lease_id
+            .lock()
+            .unwrap()
+            .as_deref()
+            .is_some_and(|id| id.starts_with("lease-")));
         let body = response_json(response).await;
         assert_eq!(body["id"], 11);
         assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 1);
@@ -1347,138 +1176,46 @@ mod tests {
 
     #[tokio::test]
     async fn xcode_mcp_route_returns_accepted_without_body_for_notifications() {
-        struct RecordingBackend {
-            methods: tokio::sync::Mutex<Vec<String>>,
-        }
-
-        #[async_trait::async_trait]
-        impl XcodeMcpBackend for RecordingBackend {
-            async fn forward_json_rpc(
-                &self,
-                _context: XcodeMcpBackendRequestContext,
-                request: serde_json::Value,
-            ) -> anyhow::Result<serde_json::Value> {
-                self.methods.lock().await.push(
-                    request
-                        .get("method")
-                        .and_then(|method| method.as_str())
-                        .unwrap_or("<missing>")
-                        .to_string(),
-                );
-                Ok(json!({
-                    "jsonrpc": "2.0",
-                    "id": serde_json::Value::Null,
-                    "result": serde_json::Value::Null
-                }))
-            }
-        }
-
-        let backend = Arc::new(RecordingBackend {
-            methods: tokio::sync::Mutex::new(Vec::new()),
-        });
-        let pool = Arc::new(XcodeMcpBridgePool::new_with_sink_and_backend(
-            XcodeMcpBridgePoolConfig {
-                base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-                first_connect_timeout: Duration::from_secs(60),
-                ..Default::default()
-            },
-            Arc::new(NoopXcodeRuntimeObservationSink),
-            backend.clone(),
-        ));
-        let req = brokered_xcode_request();
-        let attachment = pool.attach_brokered_xcode_leases(&req).await.unwrap();
-        let lease_id = attachment.lease_ids[0].clone();
-        let auth_header = match &attachment.request.mcp_servers[0].transport {
-            ResolvedMcpServerTransport::Http { headers, .. } => {
-                headers.get("Authorization").cloned().unwrap()
-            }
-            _ => panic!("expected broker lease to become HTTP transport"),
-        };
-
-        let response = routes(pool)
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/xcode-mcp/{lease_id}"))
-                    .header("authorization", auth_header)
-                    .body(Body::from(
-                        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
+        let backend = WireBackend::new(
+            Some(json!({"jsonrpc": "2.0", "id": Value::Null, "result": Value::Null})),
+            false,
+            None,
+        );
+        let (_pool, app, lease_id, auth) = route_pool(false, Some(backend.clone())).await;
+        let req = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        let response = post_req(&app, &lease_id, Some(&auth), req).await;
         assert_eq!(response.status(), StatusCode::ACCEPTED);
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        assert!(bytes.is_empty());
+        assert!(to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap()
+            .is_empty());
         assert_eq!(
-            backend.methods.lock().await.as_slice(),
+            backend.methods.lock().unwrap().as_slice(),
             ["notifications/initialized"]
         );
     }
 
-    // SEC-XCODE-001: oversized unauthenticated body must be rejected with 413 before authentication.
     #[tokio::test]
     async fn xcode_mcp_route_rejects_oversized_unauthenticated_body() {
-        let pool = Arc::new(XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig {
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            first_connect_timeout: Duration::from_secs(60),
-            ..Default::default()
-        }));
-        let req = brokered_xcode_request();
-        let attachment = pool.attach_brokered_xcode_leases(&req).await.unwrap();
-        let lease_id = attachment.lease_ids[0].clone();
-
-        let response = routes(pool)
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/xcode-mcp/{lease_id}"))
-                    // No authorization header — unauthenticated
-                    .body(Body::from("x".repeat(XCODE_BROKER_BODY_LIMIT_BYTES + 1)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let (_pool, app, lease_id, _) = route_pool(false, None).await;
+        let body = "x".repeat(XCODE_BROKER_BODY_LIMIT_BYTES + 1);
+        assert_eq!(
+            post_req(&app, &lease_id, None, body).await.status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
     }
 
-    // SEC-XCODE-001: oversized authenticated body must also be rejected with 413.
     #[tokio::test]
     async fn xcode_mcp_route_rejects_oversized_authenticated_body() {
-        let pool = Arc::new(XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig {
-            base_url: "http://127.0.0.1:8123/xcode-mcp".to_string(),
-            first_connect_timeout: Duration::from_secs(60),
-            ..Default::default()
-        }));
-        let req = brokered_xcode_request();
-        let attachment = pool.attach_brokered_xcode_leases(&req).await.unwrap();
-        let lease_id = attachment.lease_ids[0].clone();
-        let auth_header = match &attachment.request.mcp_servers[0].transport {
-            ResolvedMcpServerTransport::Http { headers, .. } => {
-                headers.get("Authorization").cloned().unwrap()
-            }
-            _ => panic!("expected broker lease to become HTTP transport"),
-        };
-
-        let response = routes(pool)
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/xcode-mcp/{lease_id}"))
-                    .header("authorization", auth_header)
-                    .body(Body::from("x".repeat(XCODE_BROKER_BODY_LIMIT_BYTES + 1)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let (_pool, app, lease_id, auth) = route_pool(false, None).await;
+        let body = "x".repeat(XCODE_BROKER_BODY_LIMIT_BYTES + 1);
+        assert_eq!(
+            post_req(&app, &lease_id, Some(&auth), body).await.status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
     }
 
-    async fn response_json(response: Response) -> serde_json::Value {
+    async fn response_json(response: Response) -> Value {
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
     }
@@ -1534,7 +1271,6 @@ mod tests {
             mediation_record_id: None,
             toolchain_home: None,
             toolchain_go_scope_enabled: false,
-
             approved_metadata_root: None,
             p079_repair_canonical_paths: None,
             input_manifest: None,
