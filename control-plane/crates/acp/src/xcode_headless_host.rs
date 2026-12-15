@@ -1195,15 +1195,12 @@ mod tests {
     }
 
     fn status() -> Value {
-        json!({"permission":{"enabled":true,"unsafeAlwaysAllowAllAgents":false},
-               "running":true,"openWorkspaces":[]})
+        json!({"permission":{"enabled":true,"unsafeAlwaysAllowAllAgents":false},"running":true,"openWorkspaces":[]})
     }
 
     fn startup_plan() -> HeadlessServiceStartupPlan {
         let mut installation = generation();
-        installation.pid = 0;
-        installation.start_sec = 0;
-        installation.start_usec = 0;
+        (installation.pid, installation.start_sec, installation.start_usec) = (0, 0, 0);
         HeadlessServiceStartupPlan {
             environment: CommandEnvironment {
                 home: "/operator/home".into(),
@@ -1215,21 +1212,32 @@ mod tests {
         }
     }
 
+    fn startup_observation(running: bool) -> ServiceStartupObservation {
+        let mut value = status();
+        value["running"] = json!(running);
+        ServiceStartupObservation {
+            installation: startup_plan().installation,
+            generation: Some(generation()),
+            status: serde_json::to_vec(&value).unwrap(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn temp_env(temp: &tempfile::TempDir) -> CommandEnvironment {
+        CommandEnvironment {
+            home: temp.path().into(),
+            account: "fixture".into(),
+            tmpdir: temp.path().into(),
+            developer: None,
+        }
+    }
+
     #[test]
     fn startup_default_inspector_is_read_only_and_opt_in_is_explicit() {
-        assert!(matches!(
-            LocalHeadlessHostInspector::new().startup.into_inner(),
-            ServiceStartupSlot::Disabled
-        ));
-        assert!(matches!(
-            LocalHeadlessHostInspector::with_startup_on_absence()
-                .startup
-                .into_inner(),
-            ServiceStartupSlot::Available
-        ));
+        assert!(matches!(LocalHeadlessHostInspector::new().startup.into_inner(), ServiceStartupSlot::Disabled));
+        assert!(matches!(LocalHeadlessHostInspector::with_startup_on_absence().startup.into_inner(), ServiceStartupSlot::Available));
         let mut disabled = ServiceStartupSlot::Disabled;
-        assert!(disabled.pin(Some(startup_plan())).is_err());
-        assert!(disabled.consume(&startup_plan()).is_err());
+        assert!(disabled.pin(Some(startup_plan())).is_err() && disabled.consume(&startup_plan()).is_err());
         let snapshot = HostSnapshot {
             generation: generation(),
             operator_home: "/operator/home".into(),
@@ -1251,8 +1259,7 @@ mod tests {
         changed.installation.uid += 1;
         assert!(slot.consume(&changed).is_err());
         slot.consume(&plan).unwrap();
-        assert!(slot.consume(&plan).is_err());
-        assert!(slot.pin(Some(plan.clone())).is_err());
+        assert!(slot.consume(&plan).is_err() && slot.pin(Some(plan.clone())).is_err());
         let mut warm = ServiceStartupSlot::Available;
         warm.pin(None).unwrap();
         assert!(warm.pin(Some(plan)).is_err());
@@ -1263,100 +1270,58 @@ mod tests {
         let mut stopped = status();
         stopped["running"] = json!(false);
         validate_startup_status(&serde_json::to_vec(&stopped).unwrap()).unwrap();
-        for pointer in [
-            "/permission/enabled",
-            "/permission/unsafeAlwaysAllowAllAgents",
-            "/running",
-        ] {
-            for invalid in [
-                Value::Null,
-                json!("false"),
-                json!(1),
-                json!(!stopped.pointer(pointer).unwrap().as_bool().unwrap()),
-            ] {
+        for pointer in ["/permission/enabled", "/permission/unsafeAlwaysAllowAllAgents", "/running"] {
+            for invalid in [Value::Null, json!("false"), json!(1), json!(!stopped.pointer(pointer).unwrap().as_bool().unwrap())] {
                 let mut changed = stopped.clone();
                 *changed.pointer_mut(pointer).unwrap() = invalid;
-                assert!(
-                    validate_startup_status(&serde_json::to_vec(&changed).unwrap()).is_err(),
-                    "{pointer}"
-                );
+                assert!(validate_startup_status(&serde_json::to_vec(&changed).unwrap()).is_err(), "{pointer}");
             }
         }
         assert!(validate_startup_status(br#"{"permission":{"enabled":false,"enabled":true,"unsafeAlwaysAllowAllAgents":false},"running":false}"#).is_err());
-    }
-
-    fn startup_observation(running: bool) -> ServiceStartupObservation {
-        let mut value = status();
-        value["running"] = json!(running);
-        ServiceStartupObservation {
-            installation: startup_plan().installation,
-            generation: Some(generation()),
-            status: serde_json::to_vec(&value).unwrap(),
-        }
     }
 
     #[tokio::test(start_paused = true)]
     async fn startup_readiness_waits_for_safe_status_after_pid_appears() {
         let mut absent = startup_observation(false);
         absent.generation = None;
-        let mut observations = std::collections::VecDeque::from([
-            absent,
-            startup_observation(false),
-            startup_observation(false),
-            startup_observation(true),
-        ]);
+        let mut observations = std::collections::VecDeque::from([absent, startup_observation(false), startup_observation(false), startup_observation(true)]);
         let mut calls = 0;
-        await_startup_readiness(
-            &startup_plan().installation,
-            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
-            || {
-                calls += 1;
-                std::future::ready(Ok(observations
-                    .pop_front()
-                    .expect("unexpected extra probe")))
-            },
-        )
+        await_startup_readiness(&startup_plan().installation, tokio::time::Instant::now() + std::time::Duration::from_secs(1), || {
+            calls += 1;
+            std::future::ready(Ok(observations.pop_front().expect("unexpected extra probe")))
+        })
         .await
         .unwrap();
-        assert_eq!(calls, 4, "a visible PID is not ready status");
-        assert!(observations.is_empty());
+        assert!(calls == 4 && observations.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
     async fn startup_readiness_rejects_unsafe_or_malformed_status() {
-        let mut invalid = Vec::new();
-        for (pointer, value) in [
+        let mut invalid: Vec<Vec<u8>> = [
             ("/permission/enabled", json!(false)),
             ("/permission/enabled", json!("true")),
             ("/permission/unsafeAlwaysAllowAllAgents", json!(true)),
             ("/permission/unsafeAlwaysAllowAllAgents", Value::Null),
             ("/running", Value::Null),
             ("/openWorkspaces", Value::Null),
-        ] {
+        ]
+        .into_iter()
+        .map(|(pointer, value)| {
             let mut changed = status();
             *changed.pointer_mut(pointer).unwrap() = value;
-            invalid.push(serde_json::to_vec(&changed).unwrap());
-        }
+            serde_json::to_vec(&changed).unwrap()
+        })
+        .collect();
         invalid.push(br#"{"permission":{"enabled":false,"enabled":true,"unsafeAlwaysAllowAllAgents":false},"running":true,"openWorkspaces":[]}"#.to_vec());
         for bytes in invalid {
-            let mut observed = startup_observation(true);
-            observed.status = bytes;
-            let mut observed = Some(observed);
+            let mut observed = Some(ServiceStartupObservation { status: bytes, ..startup_observation(true) });
             let mut calls = 0;
-            let result = await_startup_readiness(
-                &startup_plan().installation,
-                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
-                || {
-                    calls += 1;
-                    std::future::ready(Ok(observed.take().expect("unsafe status must not retry")))
-                },
-            )
+            let result = await_startup_readiness(&startup_plan().installation, tokio::time::Instant::now() + std::time::Duration::from_secs(1), || {
+                calls += 1;
+                std::future::ready(Ok(observed.take().expect("unsafe status must not retry")))
+            })
             .await;
-            assert!(
-                result.is_err(),
-                "unsafe or malformed status must not admit readiness"
-            );
-            assert_eq!(calls, 1);
+            assert!(result.is_err() && calls == 1);
         }
     }
 
@@ -1369,23 +1334,14 @@ mod tests {
                 1 => changed.generation.as_mut().unwrap().start_usec += 1,
                 _ => changed.generation = None,
             }
-            let mut observations =
-                std::collections::VecDeque::from([startup_observation(false), changed]);
+            let mut observations = std::collections::VecDeque::from([startup_observation(false), changed]);
             let mut calls = 0;
-            let result = await_startup_readiness(
-                &startup_plan().installation,
-                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
-                || {
-                    calls += 1;
-                    std::future::ready(Ok(observations.pop_front().expect("drift must not retry")))
-                },
-            )
+            let result = await_startup_readiness(&startup_plan().installation, tokio::time::Instant::now() + std::time::Duration::from_secs(1), || {
+                calls += 1;
+                std::future::ready(Ok(observations.pop_front().expect("drift must not retry")))
+            })
             .await;
-            assert!(
-                result.is_err(),
-                "installation or observed service generation changed"
-            );
-            assert_eq!(calls, 2);
+            assert!(result.is_err() && calls == 2);
         }
     }
 
@@ -1399,15 +1355,8 @@ mod tests {
         })
         .await
         .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "headless_service_startup_outcome_unknown"
-        );
-        assert_eq!(tokio::time::Instant::now(), deadline);
-        assert!(
-            calls >= 2,
-            "read-only observations may repeat inside the same deadline"
-        );
+        assert_eq!((error.to_string().as_str(), tokio::time::Instant::now()), ("headless_service_startup_outcome_unknown", deadline));
+        assert!(calls >= 2);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1420,22 +1369,12 @@ mod tests {
         })
         .await
         .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "headless_service_startup_outcome_unknown"
-        );
-        assert_eq!(tokio::time::Instant::now(), deadline);
-        assert_eq!(calls, 1);
+        assert_eq!((error.to_string().as_str(), tokio::time::Instant::now(), calls), ("headless_service_startup_outcome_unknown", deadline, 1));
     }
 
     #[test]
     fn observed_bundle_version_is_not_mcp_server_version() {
-        // Installed plists: CFBundleVersion=1.0; SourceVersion=25317000000000000.
-        // Checked-in 2026-09-19 MCP initialize capture: serverInfo.version=25317.
-        assert_eq!(
-            tested_build("27A266a", "1.0", "25317000000000000").unwrap(),
-            "1.0/25317000000000000"
-        );
+        assert_eq!(tested_build("27A266a", "1.0", "25317000000000000").unwrap(), "1.0/25317000000000000");
         for (xcode, bundle, source) in [
             ("future", "1.0", "25317000000000000"),
             ("27A266a", "25317", "25317000000000000"),
@@ -1447,40 +1386,26 @@ mod tests {
 
     #[test]
     fn observed_status_uses_nested_flags_and_paths_not_workspace_ids() {
-        assert!(status_projects(&serde_json::to_vec(&status()).unwrap())
-            .unwrap()
-            .is_empty());
+        assert!(status_projects(&serde_json::to_vec(&status()).unwrap()).unwrap().is_empty());
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path().join("Fixture.xcodeproj");
         std::fs::create_dir(&project).unwrap();
         std::fs::write(project.join("project.pbxproj"), b"fixture").unwrap();
         let mut value = status();
-        value["openWorkspaces"] =
-            json!([{"path":project,"displayName":"Fixture","activeSchemeName":"Fixture"}]);
-        assert_eq!(
-            status_projects(&serde_json::to_vec(&value).unwrap()).unwrap(),
-            vec![project.canonicalize().unwrap()]
-        );
+        value["openWorkspaces"] = json!([{"path":project,"displayName":"Fixture","activeSchemeName":"Fixture"}]);
+        assert_eq!(status_projects(&serde_json::to_vec(&value).unwrap()).unwrap(), vec![project.canonicalize().unwrap()]);
         value["openWorkspaces"][0]["path"] = json!("relative.xcodeproj");
         assert!(status_projects(&serde_json::to_vec(&value).unwrap()).is_err());
     }
 
     #[test]
     fn status_unknown_unsafe_stopped_and_duplicate_paths_fail_closed() {
-        for pointer in [
-            "/permission/enabled",
-            "/permission/unsafeAlwaysAllowAllAgents",
-            "/running",
-        ] {
-            for value in [Value::Null, json!("true"), json!(1)] {
+        for pointer in ["/permission/enabled", "/permission/unsafeAlwaysAllowAllAgents", "/running"] {
+            for value in [Value::Null, json!("true"), json!(1), json!(!status().pointer(pointer).unwrap().as_bool().unwrap())] {
                 let mut changed = status();
                 *changed.pointer_mut(pointer).unwrap() = value;
                 assert!(status_projects(&serde_json::to_vec(&changed).unwrap()).is_err());
             }
-            let mut changed = status();
-            let flag = changed.pointer_mut(pointer).unwrap();
-            *flag = json!(!flag.as_bool().unwrap());
-            assert!(status_projects(&serde_json::to_vec(&changed).unwrap()).is_err());
         }
         assert!(status_projects(br#"{"enabled":true,"running":true,"unsafeAlwaysAllowAllAgents":false,"openWorkspaces":[]}"#).is_err());
         for field in ["permission", "running", "openWorkspaces"] {
@@ -1488,13 +1413,7 @@ mod tests {
             missing.as_object_mut().unwrap().remove(field);
             assert!(status_projects(&serde_json::to_vec(&missing).unwrap()).is_err());
         }
-        for permission in [
-            Value::Null,
-            json!("true"),
-            json!(1),
-            json!({"enabled":true}),
-            json!({"unsafeAlwaysAllowAllAgents":false}),
-        ] {
+        for permission in [Value::Null, json!("true"), json!(1), json!({"enabled":true}), json!({"unsafeAlwaysAllowAllAgents":false})] {
             let mut changed = status();
             changed["permission"] = permission;
             assert!(status_projects(&serde_json::to_vec(&changed).unwrap()).is_err());
@@ -1512,20 +1431,11 @@ mod tests {
     #[test]
     fn service_requires_exact_uid_install_and_unambiguous_native_identity() {
         let expected = generation();
-        assert_eq!(
-            select_service(&expected, &[expected.clone()]).unwrap(),
-            expected
-        );
+        assert_eq!(select_service(&expected, &[expected.clone()]).unwrap(), expected);
         let mut ide = expected.clone();
         ide.executable = "/Applications/Xcode.app/Contents/MacOS/Xcode".into();
-        assert_eq!(
-            select_service(&expected, &[ide, expected.clone()]).unwrap(),
-            expected
-        );
-        assert!(select_service(&expected, &[])
-            .unwrap_err()
-            .to_string()
-            .contains("action_required"));
+        assert_eq!(select_service(&expected, &[ide, expected.clone()]).unwrap(), expected);
+        assert!(select_service(&expected, &[]).unwrap_err().to_string().contains("action_required"));
         assert!(select_service(&expected, &[expected.clone(), expected.clone()]).is_err());
         for field in 0..8 {
             let mut bad = expected.clone();
@@ -1547,15 +1457,11 @@ mod tests {
     fn malformed_same_install_candidate_cannot_be_silently_discarded() {
         let good = generation();
         let mut bad = good.clone();
-        bad.pid += 1;
-        bad.start_sec = 0;
+        (bad.pid, bad.start_sec) = (bad.pid + 1, 0);
         assert!(select_service(&good, &[good.clone(), bad]).is_err());
         let mut foreign_user = good.clone();
         foreign_user.uid += 1;
-        assert_eq!(
-            select_service(&good, &[foreign_user, good.clone()]).unwrap(),
-            good
-        );
+        assert_eq!(select_service(&good, &[foreign_user, good.clone()]).unwrap(), good);
     }
 
     #[test]
@@ -1571,10 +1477,7 @@ mod tests {
                 changed[key] = invalid;
                 let mut value = status();
                 value["openWorkspaces"] = json!([changed]);
-                assert!(
-                    status_projects(&serde_json::to_vec(&value).unwrap()).is_err(),
-                    "{key}"
-                );
+                assert!(status_projects(&serde_json::to_vec(&value).unwrap()).is_err(), "{key}");
             }
         }
         let mut value = status();
@@ -1586,8 +1489,7 @@ mod tests {
 
     #[test]
     fn duplicate_nested_permission_flag_is_unknown_not_last_value_wins() {
-        let duplicate = br#"{"permission":{"enabled":false,"enabled":true,"unsafeAlwaysAllowAllAgents":false},"running":true,"openWorkspaces":[]}"#;
-        assert!(status_projects(duplicate).is_err());
+        assert!(status_projects(br#"{"permission":{"enabled":false,"enabled":true,"unsafeAlwaysAllowAllAgents":false},"running":true,"openWorkspaces":[]}"#).is_err());
     }
 
     #[test]
@@ -1606,21 +1508,16 @@ mod tests {
     #[tokio::test]
     async fn metadata_drains_both_streams_and_pins_environment() {
         use std::{ffi::OsStr, path::Path};
-        let environment = CommandEnvironment {
+        let env = CommandEnvironment {
             home: "/operator/home".into(),
             account: "operator".into(),
             tmpdir: "/operator/tmp".into(),
             developer: Some("/installed/developer".into()),
         };
-        let (ok, out, err) = metadata(&environment, Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("printf '%s|%s|%s|%s|%s|%s' \"$HOME\" \"$USER\" \"$LOGNAME\" \"$TMPDIR\" \"$DEVELOPER_DIR\" \"$PATH\"; printf 'diagnostic' >&2")]).await.unwrap();
-        assert!(ok);
-        assert_eq!(out, b"/operator/home|operator|operator|/operator/tmp|/installed/developer|/usr/bin:/bin:/usr/sbin:/sbin");
-        assert_eq!(err, b"diagnostic");
-        let (_, out, _) = metadata(&environment, Path::new("/usr/bin/env"), &[])
-            .await
-            .unwrap();
-        let actual = std::str::from_utf8(&out).unwrap();
-        assert_eq!(actual.lines().count(), 6, "{actual}");
+        let (ok, out, err) = metadata(&env, Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("printf '%s|%s|%s|%s|%s|%s' \"$HOME\" \"$USER\" \"$LOGNAME\" \"$TMPDIR\" \"$DEVELOPER_DIR\" \"$PATH\"; printf 'diagnostic' >&2")]).await.unwrap();
+        assert!(ok && out == b"/operator/home|operator|operator|/operator/tmp|/installed/developer|/usr/bin:/bin:/usr/sbin:/sbin" && err == b"diagnostic");
+        let (_, out, _) = metadata(&env, Path::new("/usr/bin/env"), &[]).await.unwrap();
+        assert_eq!(std::str::from_utf8(&out).unwrap().lines().count(), 6);
     }
 
     #[cfg(unix)]
@@ -1628,17 +1525,10 @@ mod tests {
     async fn metadata_drains_pipe_capacity_and_combines_stream_budgets() {
         use std::ffi::OsStr;
         let temp = tempfile::tempdir().unwrap();
-        let environment = CommandEnvironment {
-            home: temp.path().into(),
-            account: "fixture".into(),
-            tmpdir: temp.path().into(),
-            developer: None,
-        };
-        let (ok, out, err) = metadata(&environment, Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("/usr/bin/head -c 524288 /dev/zero & /usr/bin/head -c 524288 /dev/zero >&2 & wait")]).await.unwrap();
-        assert!(ok);
-        assert_eq!(out.len(), 524288);
-        assert_eq!(err.len(), 524288);
-        let error = metadata(&environment, Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("/usr/bin/head -c 524289 /dev/zero & /usr/bin/head -c 524288 /dev/zero >&2 & wait")]).await.unwrap_err();
+        let env = temp_env(&temp);
+        let (ok, out, err) = metadata(&env, Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("/usr/bin/head -c 524288 /dev/zero & /usr/bin/head -c 524288 /dev/zero >&2 & wait")]).await.unwrap();
+        assert!(ok && out.len() == 524288 && err.len() == 524288);
+        let error = metadata(&env, Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("/usr/bin/head -c 524289 /dev/zero & /usr/bin/head -c 524288 /dev/zero >&2 & wait")]).await.unwrap_err();
         assert!(error.to_string().contains("metadata_size"), "{error:#}");
     }
 
@@ -1648,13 +1538,7 @@ mod tests {
         use std::ffi::OsStr;
         let temp = tempfile::tempdir().unwrap();
         let marker = temp.path().join("normal-exit");
-        let environment = CommandEnvironment {
-            home: temp.path().into(),
-            account: "fixture".into(),
-            tmpdir: temp.path().into(),
-            developer: None,
-        };
-        let (ok, _, _) = metadata(&environment, Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("(/bin/sleep 0.2; printf 'survived' > \"$1\") </dev/null >/dev/null 2>&1 & exit 0"), OsStr::new("fixture"), marker.as_os_str()]).await.unwrap();
+        let (ok, _, _) = metadata(&temp_env(&temp), Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("(/bin/sleep 0.2; printf 'survived' > \"$1\") </dev/null >/dev/null 2>&1 & exit 0"), OsStr::new("fixture"), marker.as_os_str()]).await.unwrap();
         assert!(ok);
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             while !marker.exists() {
@@ -1672,24 +1556,7 @@ mod tests {
         use std::ffi::OsStr;
         let temp = tempfile::tempdir().unwrap();
         let pidfile = temp.path().join("descendant-pid");
-        let environment = CommandEnvironment {
-            home: temp.path().into(),
-            account: "fixture".into(),
-            tmpdir: temp.path().into(),
-            developer: None,
-        };
-        let error = metadata(
-            &environment,
-            Path::new("/bin/sh"),
-            &[
-                OsStr::new("-c"),
-                OsStr::new("/bin/sleep 30 & printf '%s' $! > \"$1\"; exit 0"),
-                OsStr::new("fixture"),
-                pidfile.as_os_str(),
-            ],
-        )
-        .await
-        .unwrap_err();
+        let error = metadata(&temp_env(&temp), Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("/bin/sleep 30 & printf '%s' $! > \"$1\"; exit 0"), OsStr::new("fixture"), pidfile.as_os_str()]).await.unwrap_err();
         assert!(error.to_string().contains("metadata_timeout"), "{error:#}");
         let pid: i32 = fs::read_to_string(pidfile).unwrap().parse().unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -1708,43 +1575,14 @@ mod tests {
         use std::{ffi::OsStr, path::Path};
         let temp = tempfile::tempdir().unwrap();
         let pidfile = temp.path().join("pid");
-        let environment = CommandEnvironment {
-            home: temp.path().into(),
-            account: "fixture".into(),
-            tmpdir: temp.path().into(),
-            developer: None,
-        };
-        let over = metadata(
-            &environment,
-            Path::new("/bin/sh"),
-            &[
-                OsStr::new("-c"),
-                OsStr::new("/usr/bin/head -c 1048577 /dev/zero >&2"),
-            ],
-        )
-        .await
-        .unwrap_err();
+        let env = temp_env(&temp);
+        let over = metadata(&env, Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("/usr/bin/head -c 1048577 /dev/zero >&2")]).await.unwrap_err();
         assert!(over.to_string().contains("metadata_size"), "{over:#}");
         let started = std::time::Instant::now();
-        let timed = metadata(
-            &environment,
-            Path::new("/bin/sh"),
-            &[
-                OsStr::new("-c"),
-                OsStr::new("printf '%s' $$ > \"$1\"; exec /bin/sleep 30"),
-                OsStr::new("fixture"),
-                pidfile.as_os_str(),
-            ],
-        )
-        .await
-        .unwrap_err();
-        assert!(timed.to_string().contains("metadata_timeout"), "{timed:#}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(7));
+        let timed = metadata(&env, Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("printf '%s' $$ > \"$1\"; exec /bin/sleep 30"), OsStr::new("fixture"), pidfile.as_os_str()]).await.unwrap_err();
+        assert!(timed.to_string().contains("metadata_timeout") && started.elapsed() < std::time::Duration::from_secs(7));
         let pid: i32 = std::fs::read_to_string(pidfile).unwrap().parse().unwrap();
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH)
-        );
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
     }
 }

@@ -370,40 +370,24 @@ impl AcpLaunchSpec {
     }
 
     pub fn attach_xcode_shim_runtime(&mut self, runtime: XcodeShimLaunchRuntime) {
-        self.env.retain(|(name, _)| {
-            !matches!(
-                name.as_str(),
-                "CHAINWORKS_XCODE_SHIM_TOKEN_ID"
-                    | "CHAINWORKS_XCODE_SHIM_TOKEN"
-                    | "CHAINWORKS_XCODE_SHIM_SOCKET"
-                    | "CHAINWORKS_XCODE_SHIM_AGENT_EXECUTION_ID"
-                    | "CHAINWORKS_XCODE_SHIM_WORKSPACE_ROOT"
-                    | "CHAINWORKS_XCODE_SHIM_DIR"
-            )
-        });
-        self.env.push((
-            "CHAINWORKS_XCODE_SHIM_TOKEN_ID".into(),
-            runtime.token_id.clone(),
-        ));
-        self.env.push((
-            "CHAINWORKS_XCODE_SHIM_TOKEN".into(),
-            runtime.token_secret.clone(),
-        ));
-        self.env.push((
-            "CHAINWORKS_XCODE_SHIM_SOCKET".into(),
-            runtime.socket_path.clone(),
-        ));
-        self.env.push((
-            "CHAINWORKS_XCODE_SHIM_WORKSPACE_ROOT".into(),
-            runtime.workspace_root.clone(),
-        ));
-        self.env
-            .push(("CHAINWORKS_XCODE_SHIM_DIR".into(), runtime.shim_dir.clone()));
-        if let Some(agent_execution_id) = runtime.agent_execution_id {
-            self.env.push((
-                "CHAINWORKS_XCODE_SHIM_AGENT_EXECUTION_ID".into(),
-                agent_execution_id.to_string(),
-            ));
+        const KEYS: &[&str] = &[
+            "CHAINWORKS_XCODE_SHIM_TOKEN_ID",
+            "CHAINWORKS_XCODE_SHIM_TOKEN",
+            "CHAINWORKS_XCODE_SHIM_SOCKET",
+            "CHAINWORKS_XCODE_SHIM_AGENT_EXECUTION_ID",
+            "CHAINWORKS_XCODE_SHIM_WORKSPACE_ROOT",
+            "CHAINWORKS_XCODE_SHIM_DIR",
+        ];
+        self.env.retain(|(name, _)| !KEYS.contains(&name.as_str()));
+        self.env.extend([
+            ("CHAINWORKS_XCODE_SHIM_TOKEN_ID".into(), runtime.token_id.clone()),
+            ("CHAINWORKS_XCODE_SHIM_TOKEN".into(), runtime.token_secret.clone()),
+            ("CHAINWORKS_XCODE_SHIM_SOCKET".into(), runtime.socket_path.clone()),
+            ("CHAINWORKS_XCODE_SHIM_WORKSPACE_ROOT".into(), runtime.workspace_root.clone()),
+            ("CHAINWORKS_XCODE_SHIM_DIR".into(), runtime.shim_dir.clone()),
+        ]);
+        if let Some(id) = runtime.agent_execution_id {
+            self.env.push(("CHAINWORKS_XCODE_SHIM_AGENT_EXECUTION_ID".into(), id.to_string()));
         }
         prepend_path_env(&mut self.env, &runtime.shim_dir);
         self.xcode_shim_runtime = Some(runtime);
@@ -865,6 +849,12 @@ fn cleanup_path(path: &Path) {
     let _ = std::fs::remove_dir_all(path);
 }
 
+fn drain_cleanup_paths(paths: &mut Vec<CleanupPathSpec>) {
+    for spec in paths.drain(..) {
+        cleanup_path(&spec.path);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcpLaunchedProcess {
     pub child_pid: u32,
@@ -1104,45 +1094,34 @@ pub trait AcpAdapter: Send + Sync {
             launch_spec.binary_path,
             args
         );
-        let child = match command.spawn() {
+        let mut child = match command.spawn() {
             Ok(child) => child,
             Err(err) => {
-                for spec in launch_spec.cleanup_paths.drain(..) {
-                    cleanup_path(&spec.path);
-                }
+                drain_cleanup_paths(&mut launch_spec.cleanup_paths);
                 return Err(err).with_context(|| spawn_context);
             }
         };
         if let Some(observer) = launch_observer {
-            let Some(child_pid) = child.id() else {
-                for spec in launch_spec.cleanup_paths.drain(..) {
-                    cleanup_path(&spec.path);
-                }
-                let mut child = child;
-                let _ = child.kill().await;
-                bail!("provider_process_launch_unobservable: spawned child had no pid");
+            let observe_result: Result<()> = match child.id() {
+                Some(child_pid) => observer
+                    .provider_process_launched(AcpLaunchedProcess {
+                        child_pid,
+                        process_group_id: child_pid,
+                    })
+                    .await
+                    .context("persist provider process launch binding"),
+                None => Err(anyhow::anyhow!("provider_process_launch_unobservable: spawned child had no pid")),
             };
-            if let Err(err) = observer
-                .provider_process_launched(AcpLaunchedProcess {
-                    child_pid,
-                    process_group_id: child_pid,
-                })
-                .await
-            {
-                for spec in launch_spec.cleanup_paths.drain(..) {
-                    cleanup_path(&spec.path);
-                }
-                let mut child = child;
+            if let Err(err) = observe_result {
+                drain_cleanup_paths(&mut launch_spec.cleanup_paths);
                 let _ = child.kill().await;
-                return Err(err).context("persist provider process launch binding");
+                return Err(err);
             }
         }
         let xcode_shim_grant = match launch_spec.register_xcode_shim_grant_for_child(&child) {
             Ok(grant) => grant,
             Err(err) => {
-                for spec in launch_spec.cleanup_paths.drain(..) {
-                    cleanup_path(&spec.path);
-                }
+                drain_cleanup_paths(&mut launch_spec.cleanup_paths);
                 return Err(err);
             }
         };
@@ -1720,42 +1699,46 @@ mod tests {
         ProviderCapabilities, ProviderCapabilityCache, XcodeShimLaunchRuntime,
     };
     use crate::{XcodeShimGrantRecord, XcodeShimGrantStore};
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     struct ProbeTimeoutAdapter(&'static str);
-
     #[async_trait::async_trait]
     impl AcpAdapter for ProbeTimeoutAdapter {
-        fn provider_name(&self) -> &str {
-            self.0
-        }
+        fn provider_name(&self) -> &str { self.0 }
     }
 
     #[derive(Default)]
-    struct CapturingGrantStore {
-        inserted: Mutex<Vec<XcodeShimGrantRecord>>,
-    }
-
+    struct CapturingGrantStore { inserted: Mutex<Vec<XcodeShimGrantRecord>> }
     impl XcodeShimGrantStore for CapturingGrantStore {
         fn insert_xcode_shim_grant(&self, record: XcodeShimGrantRecord) {
-            self.inserted
-                .lock()
-                .expect("inserted poisoned")
-                .push(record);
+            self.inserted.lock().expect("inserted poisoned").push(record);
         }
+        fn set_xcode_shim_grant_active_prompt(&self, _: &str, _: bool) -> bool { false }
+        fn remove_xcode_shim_grant(&self, _: &str) -> Option<XcodeShimGrantRecord> { None }
+    }
 
-        fn set_xcode_shim_grant_active_prompt(
-            &self,
-            _token_id: &str,
-            _active_prompt: bool,
-        ) -> bool {
-            false
+    fn meta_req(provider: &str, workspace_root: &Path) -> crate::ExecutionRequest {
+        crate::ExecutionRequest {
+            run_id: domain::ids::RunId::new(),
+            stage_id: "stage_meta".into(),
+            attempt_number: 1,
+            agent_id: "agent_meta".into(),
+            provider: provider.into(),
+            workspace_root: workspace_root.to_string_lossy().into_owned(),
+            prompt: "prompt".into(),
+            chainworks_meta_root: Some(".chainworks/run-meta".into()),
+            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
+            owner_kind: "stage_execution".into(),
+            ..crate::test_requests::execution_request()
         }
+    }
 
-        fn remove_xcode_shim_grant(&self, _token_id: &str) -> Option<XcodeShimGrantRecord> {
-            None
-        }
+    fn fixture_binary(tmp: &tempfile::TempDir, content: &str) -> PathBuf {
+        let binary = tmp.path().join("provider-acp");
+        std::fs::write(&binary, content).unwrap();
+        binary
     }
 
     #[tokio::test]
@@ -1838,29 +1821,17 @@ mod tests {
 
     #[test]
     fn capability_probe_timeout_uses_shared_handshake_budget() {
-        assert_eq!(
-            ProbeTimeoutAdapter("claude").capability_probe_timeout(),
-            Duration::from_secs(90)
-        );
+        assert_eq!(ProbeTimeoutAdapter("claude").capability_probe_timeout(), Duration::from_secs(90));
     }
 
     #[test]
     fn provider_session_resurrection_support_is_adapter_capability_owned() {
-        let capability = provider_session_resurrection_capability_for_provider("claude_acp")
-            .expect("claude aliases should resolve to adapter capability");
-        assert_eq!(capability.provider_family, "claude");
-        assert_eq!(capability.adapter_id, "claude-agent-acp");
-        assert!(capability.attach_resume_supported);
-        assert!(capability.identity_proof_supported);
-
-        assert!(provider_session_resurrection_supported_for_provider(Some(
-            "claude_code"
-        )));
+        let capability = provider_session_resurrection_capability_for_provider("claude_acp").unwrap();
+        assert_eq!((capability.provider_family.as_str(), capability.adapter_id.as_str()), ("claude", "claude-agent-acp"));
+        assert!(capability.attach_resume_supported && capability.identity_proof_supported);
+        assert!(provider_session_resurrection_supported_for_provider(Some("claude_code")));
         for provider in ["codex", "auggie", "junie", "unknown"] {
-            assert!(
-                !provider_session_resurrection_supported_for_provider(Some(provider)),
-                "{provider} must fail closed until its ACP adapter exposes attach identity proof"
-            );
+            assert!(!provider_session_resurrection_supported_for_provider(Some(provider)), "{provider}");
         }
         assert!(!provider_session_resurrection_supported_for_provider(None));
     }
@@ -1868,67 +1839,41 @@ mod tests {
     #[test]
     fn probe_key_changes_when_binary_content_changes() {
         let tmp = tempfile::tempdir().unwrap();
-        let binary = tmp.path().join("provider-acp");
-        std::fs::write(&binary, "first").unwrap();
-
+        let binary = fixture_binary(&tmp, "first");
         let spec = AcpLaunchSpec::new(binary.to_string_lossy());
         let first = ProbeKey::from_launch_spec("codex", Some("profile-a"), &spec, None);
-
         std::fs::write(&binary, "second").unwrap();
         let second = ProbeKey::from_launch_spec("codex", Some("profile-a"), &spec, None);
-
-        assert_ne!(
-            first.binary_fingerprint.sha256,
-            second.binary_fingerprint.sha256
-        );
+        assert_ne!(first.binary_fingerprint.sha256, second.binary_fingerprint.sha256);
         assert_ne!(first, second);
     }
 
     #[test]
     fn provider_capability_cache_hits_only_identical_probe_key() {
         let tmp = tempfile::tempdir().unwrap();
-        let binary = tmp.path().join("provider-acp");
-        std::fs::write(&binary, "fixture").unwrap();
-
-        let mut first_spec = AcpLaunchSpec::new(binary.to_string_lossy());
-        first_spec.args.push("--acp".to_string());
+        let mut first_spec = AcpLaunchSpec::new(fixture_binary(&tmp, "fixture").to_string_lossy());
+        first_spec.args.push("--acp".into());
         let first_key = ProbeKey::from_launch_spec("auggie", None, &first_spec, None);
-
         let mut second_spec = first_spec.clone();
-        second_spec.args.push("--debug".to_string());
+        second_spec.args.push("--debug".into());
         let second_key = ProbeKey::from_launch_spec("auggie", None, &second_spec, None);
-
         let cache = ProviderCapabilityCache::default();
-        cache.insert(
-            first_key.clone(),
-            ProviderCapabilities {
-                http_mcp: true,
-                protocol_version: Some("1".to_string()),
-                server_name: Some("fixture".to_string()),
-                notes: Vec::new(),
-            },
-        );
-
-        assert!(cache.get(&first_key).is_some());
-        assert!(cache.get(&second_key).is_none());
+        cache.insert(first_key.clone(), ProviderCapabilities {
+            http_mcp: true,
+            protocol_version: Some("1".into()),
+            server_name: Some("fixture".into()),
+            notes: Vec::new(),
+        });
+        assert!(cache.get(&first_key).is_some() && cache.get(&second_key).is_none());
     }
 
     #[test]
     fn launch_spec_rejects_capability_drift_after_preflight() {
         let tmp = tempfile::tempdir().unwrap();
-        let binary = tmp.path().join("provider-acp");
-        std::fs::write(&binary, "fixture").unwrap();
-
-        let mut spec = AcpLaunchSpec::new(binary.to_string_lossy());
+        let mut spec = AcpLaunchSpec::new(fixture_binary(&tmp, "fixture").to_string_lossy());
         spec.record_capability_fingerprint(Some("profile-a"), None);
-        spec.args.push("--changed-after-preflight".to_string());
-
-        let err = spec.verify_capability_fingerprint().unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("provider_launch_spec_capability_drift"),
-            "unexpected error: {err:#}"
-        );
+        spec.args.push("--changed-after-preflight".into());
+        assert!(spec.verify_capability_fingerprint().unwrap_err().to_string().contains("provider_launch_spec_capability_drift"));
     }
 
     #[test]
@@ -1936,14 +1881,11 @@ mod tests {
         let mut launch = AcpLaunchSpec::new("/usr/bin/true");
         launch.env.push(("AGY_ADC_AUTH".into(), "true".into()));
         let initial_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
-
         launch.removed_env.push("AGY_ADC_AUTH");
         let account_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
-        assert!(initial_key != account_key);
-
+        assert_ne!(initial_key, account_key);
         launch.env.retain(|(name, _)| name != "AGY_ADC_AUTH");
-        let same_account_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
-        assert!(same_account_key == account_key);
+        assert_eq!(ProbeKey::from_launch_spec("antigravity", None, &launch, None), account_key);
     }
 
     #[test]
@@ -1952,111 +1894,50 @@ mod tests {
         let mut launch = AcpLaunchSpec::new("/usr/bin/true");
         assert!(launch.current_dir_override.is_none());
         let inherited_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
-
         launch.current_dir_override = Some(tmp.path().to_path_buf());
         let assigned_key = ProbeKey::from_launch_spec("antigravity", None, &launch, None);
         assert_ne!(inherited_key, assigned_key);
-        assert_eq!(
-            launch.command().unwrap().as_std().get_current_dir(),
-            Some(tmp.path())
-        );
-
-        let mut historical_key = serde_json::to_value(&assigned_key).unwrap();
-        historical_key
-            .as_object_mut()
-            .unwrap()
-            .remove("current_dir");
-        let historical_key: ProbeKey = serde_json::from_value(historical_key).unwrap();
-        assert!(historical_key.current_dir.is_none());
+        assert_eq!(launch.command().unwrap().as_std().get_current_dir(), Some(tmp.path()));
+        let mut historical = serde_json::to_value(&assigned_key).unwrap();
+        historical.as_object_mut().unwrap().remove("current_dir");
+        assert!(serde_json::from_value::<ProbeKey>(historical).unwrap().current_dir.is_none());
     }
 
     #[test]
     fn launch_spec_default_path_keeps_xcode_shim_attachment_fingerprint_stable() {
         let tmp = tempfile::tempdir().unwrap();
-        let binary = tmp.path().join("provider-acp");
-        std::fs::write(&binary, "fixture").unwrap();
-
-        let mut spec = AcpLaunchSpec::new(binary.to_string_lossy());
+        let mut spec = AcpLaunchSpec::new(fixture_binary(&tmp, "fixture").to_string_lossy());
         spec.record_capability_fingerprint(Some("profile-a"), None);
-
-        spec.env.push((
-            "CHAINWORKS_XCODE_SHIM_DIR".to_string(),
-            "/tmp/cw-shim".to_string(),
-        ));
+        spec.env.push(("CHAINWORKS_XCODE_SHIM_DIR".into(), "/tmp/cw-shim".into()));
         super::prepend_path_env(&mut spec.env, "/tmp/cw-shim");
-
-        spec.verify_capability_fingerprint()
-            .expect("shim-only PATH prefix must not invalidate capability fingerprint");
+        spec.verify_capability_fingerprint().expect("shim-only PATH prefix must not invalidate fingerprint");
     }
 
     #[test]
     fn provider_path_adds_interactive_tool_dirs_to_launchd_path() {
         let dirs = default_provider_path_dirs(
             Some(std::ffi::OsString::from("/usr/bin:/bin:/usr/bin")),
-            Some(std::path::PathBuf::from("/Users/operator")),
+            Some(PathBuf::from("/Users/operator")),
         );
-
-        assert_eq!(dirs[0], std::path::PathBuf::from("/usr/bin"));
-        assert_eq!(dirs[1], std::path::PathBuf::from("/bin"));
-        assert!(dirs.contains(&std::path::PathBuf::from("/opt/homebrew/bin")));
-        assert!(dirs.contains(&std::path::PathBuf::from("/usr/local/bin")));
-        assert!(dirs.contains(&std::path::PathBuf::from("/Users/operator/.local/bin")));
-        assert!(dirs.contains(&std::path::PathBuf::from("/Users/operator/.cargo/bin")));
-        assert_eq!(
-            dirs.iter()
-                .filter(|dir| dir.as_path() == std::path::Path::new("/usr/bin"))
-                .count(),
-            1
-        );
+        assert_eq!((&dirs[0], &dirs[1]), (&PathBuf::from("/usr/bin"), &PathBuf::from("/bin")));
+        for expected in ["/opt/homebrew/bin", "/usr/local/bin", "/Users/operator/.local/bin", "/Users/operator/.cargo/bin"] {
+            assert!(dirs.contains(&PathBuf::from(expected)), "missing {expected}");
+        }
+        assert_eq!(dirs.iter().filter(|d| d.as_path() == Path::new("/usr/bin")).count(), 1);
     }
 
     #[test]
     fn chainworks_meta_root_is_frozen_before_capability_fingerprint() {
         let tmp = tempfile::tempdir().unwrap();
-        let binary = tmp.path().join("provider-acp");
-        std::fs::write(&binary, "fixture").unwrap();
-
-        let req = crate::ExecutionRequest {
-            run_id: domain::ids::RunId::new(),
-            stage_id: "stage_meta".to_string(),
-            attempt_number: 1,
-            agent_id: "agent_meta".to_string(),
-            provider: "claude".to_string(),
-            workspace_root: tmp.path().to_string_lossy().into_owned(),
-            prompt: "prompt".to_string(),
-            chainworks_meta_root: Some(".chainworks/run-meta".to_string()),
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            owner_kind: "stage_execution".to_string(),
-            ..crate::test_requests::execution_request()
-        };
-
-        let mut spec = AcpLaunchSpec::new(binary.to_string_lossy());
+        let req = meta_req("claude", tmp.path());
+        let mut spec = AcpLaunchSpec::new(fixture_binary(&tmp, "fixture").to_string_lossy());
         spec.apply_chainworks_meta_root_env(&req);
         let expected = spec.record_capability_fingerprint(Some("profile-a"), None);
-
-        assert!(spec
-            .env
-            .iter()
-            .any(|(name, _)| name == "CHAINWORKS_META_ROOT"));
-        assert_eq!(
-            expected,
-            spec.capability_fingerprint(Some("profile-a"), None)
-        );
-
+        assert!(spec.env.iter().any(|(name, _)| name == "CHAINWORKS_META_ROOT"));
+        assert_eq!(expected, spec.capability_fingerprint(Some("profile-a"), None));
         spec.env.retain(|(name, _)| name != "CHAINWORKS_META_ROOT");
-        spec.env.push((
-            "CHAINWORKS_META_ROOT".to_string(),
-            tmp.path()
-                .join(".chainworks/other")
-                .to_string_lossy()
-                .into_owned(),
-        ));
-        let err = spec.verify_capability_fingerprint().unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("provider_launch_spec_capability_drift"),
-            "unexpected error: {err:#}"
-        );
+        spec.env.push(("CHAINWORKS_META_ROOT".into(), tmp.path().join(".chainworks/other").to_string_lossy().into_owned()));
+        assert!(spec.verify_capability_fingerprint().unwrap_err().to_string().contains("provider_launch_spec_capability_drift"));
     }
 
     #[test]
@@ -2069,107 +1950,46 @@ mod tests {
         std::fs::write(&fake_sccache, "fixture").unwrap();
         std::fs::write(&fake_cargo, "fixture").unwrap();
 
-        let previous_target = std::env::var_os("CHAINWORKS_SHARED_CARGO_TARGET_DIR");
-        let previous_wrapper_dir = std::env::var_os("CHAINWORKS_CARGO_WRAPPER_DIR");
-        let previous_sccache = std::env::var_os("CHAINWORKS_SCCACHE_BINARY");
-        let previous_cargo = std::env::var_os("CHAINWORKS_REAL_CARGO");
-        std::env::set_var("CHAINWORKS_SHARED_CARGO_TARGET_DIR", &target_dir);
-        std::env::set_var("CHAINWORKS_CARGO_WRAPPER_DIR", &wrapper_dir);
-        std::env::set_var("CHAINWORKS_SCCACHE_BINARY", &fake_sccache);
-        std::env::set_var("CHAINWORKS_REAL_CARGO", &fake_cargo);
-
+        let vars = [
+            ("CHAINWORKS_SHARED_CARGO_TARGET_DIR", &target_dir),
+            ("CHAINWORKS_CARGO_WRAPPER_DIR", &wrapper_dir),
+            ("CHAINWORKS_SCCACHE_BINARY", &fake_sccache),
+            ("CHAINWORKS_REAL_CARGO", &fake_cargo),
+        ];
+        let prev: Vec<_> = vars.iter().map(|(k, v)| {
+            let old = std::env::var_os(k);
+            std::env::set_var(k, v);
+            (*k, old)
+        }).collect();
         let mut spec = AcpLaunchSpec::new("provider-acp");
         spec.apply_chainworks_rust_cache_env();
         let expected = spec.record_capability_fingerprint(Some("profile-a"), None);
-
-        match previous_target {
-            Some(value) => std::env::set_var("CHAINWORKS_SHARED_CARGO_TARGET_DIR", value),
-            None => std::env::remove_var("CHAINWORKS_SHARED_CARGO_TARGET_DIR"),
-        }
-        match previous_sccache {
-            Some(value) => std::env::set_var("CHAINWORKS_SCCACHE_BINARY", value),
-            None => std::env::remove_var("CHAINWORKS_SCCACHE_BINARY"),
-        }
-        match previous_wrapper_dir {
-            Some(value) => std::env::set_var("CHAINWORKS_CARGO_WRAPPER_DIR", value),
-            None => std::env::remove_var("CHAINWORKS_CARGO_WRAPPER_DIR"),
-        }
-        match previous_cargo {
-            Some(value) => std::env::set_var("CHAINWORKS_REAL_CARGO", value),
-            None => std::env::remove_var("CHAINWORKS_REAL_CARGO"),
+        for (k, old) in prev {
+            match old { Some(v) => std::env::set_var(k, v), None => std::env::remove_var(k) }
         }
 
-        let target_value = target_dir.to_string_lossy().into_owned();
-        let sccache_value = fake_sccache.to_string_lossy().into_owned();
-        let cargo_value = fake_cargo.to_string_lossy().into_owned();
-        let wrapper_value = wrapper_dir.to_string_lossy().into_owned();
-        assert!(spec
-            .env
-            .iter()
-            .any(|(name, value)| name == "CARGO_TARGET_DIR" && value == &target_value));
-        assert!(spec
-            .env
-            .iter()
-            .any(|(name, value)| name == "CHAINWORKS_SHARED_CARGO_TARGET_DIR"
-                && value == &target_value));
-        assert!(spec
-            .env
-            .iter()
-            .any(|(name, value)| name == "CHAINWORKS_REAL_CARGO" && value == &cargo_value));
-        assert!(spec.env.iter().any(|(name, value)| {
-            name == "PATH"
-                && value
-                    .split(':')
-                    .next()
-                    .map(|first| first == wrapper_value)
-                    .unwrap_or(false)
-        }));
+        let has = |k: &str, v: &Path| spec.env.iter().any(|(n, val)| n == k && val == v.to_string_lossy().as_ref());
+        assert!(has("CARGO_TARGET_DIR", &target_dir));
+        assert!(has("CHAINWORKS_SHARED_CARGO_TARGET_DIR", &target_dir));
+        assert!(has("CHAINWORKS_REAL_CARGO", &fake_cargo));
+        assert!(has("RUSTC_WRAPPER", &fake_sccache));
+        assert!(spec.env.iter().any(|(n, v)| n == "PATH" && v.split(':').next() == Some(wrapper_dir.to_string_lossy().as_ref())));
         assert!(wrapper_dir.join("cargo").is_file());
-        assert!(spec
-            .env
-            .iter()
-            .any(|(name, value)| name == "RUSTC_WRAPPER" && value == &sccache_value));
-        assert_eq!(
-            expected,
-            spec.capability_fingerprint(Some("profile-a"), None)
-        );
-        spec.verify_capability_fingerprint()
-            .expect("cache env must be part of the recorded fingerprint");
+        assert_eq!(expected, spec.capability_fingerprint(Some("profile-a"), None));
+        spec.verify_capability_fingerprint().expect("cache env must be part of the recorded fingerprint");
     }
 
     #[test]
     fn launch_preflight_creates_missing_chainworks_meta_root_directories() {
         let tmp = tempfile::tempdir().unwrap();
         let workspace_root = tmp.path().canonicalize().unwrap();
-        let req = crate::ExecutionRequest {
-            run_id: domain::ids::RunId::new(),
-            stage_id: "stage_meta".to_string(),
-            attempt_number: 1,
-            agent_id: "agent_meta".to_string(),
-            provider: "antigravity".to_string(),
-            workspace_root: workspace_root.to_string_lossy().into_owned(),
-            prompt: "prompt".to_string(),
-            chainworks_meta_root: Some(".chainworks/run-meta".to_string()),
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            owner_kind: "stage_execution".to_string(),
-            ..crate::test_requests::execution_request()
-        };
+        let req = meta_req("antigravity", &workspace_root);
         let meta_root = workspace_root.join(".chainworks/run-meta");
-
         assert!(!meta_root.exists());
         ensure_chainworks_meta_root_launch_dir(&req).unwrap();
-
         for child in ["", "artifacts", "context", "state", "summaries"] {
-            let path = if child.is_empty() {
-                meta_root.clone()
-            } else {
-                meta_root.join(child)
-            };
-            assert!(
-                path.is_dir(),
-                "ACP launch preflight must create {} before provider initialize",
-                path.display()
-            );
+            let path = if child.is_empty() { meta_root.clone() } else { meta_root.join(child) };
+            assert!(path.is_dir(), "missing {}", path.display());
         }
     }
 
@@ -2182,50 +2002,18 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), &link).unwrap();
         #[cfg(windows)]
         std::os::windows::fs::symlink_dir(outside.path(), &link).unwrap();
-
-        let req = crate::ExecutionRequest {
-            run_id: domain::ids::RunId::new(),
-            stage_id: "stage_meta".to_string(),
-            attempt_number: 1,
-            agent_id: "agent_meta".to_string(),
-            provider: "claude".to_string(),
-            workspace_root: tmp.path().to_string_lossy().into_owned(),
-            prompt: "prompt".to_string(),
-            chainworks_meta_root: Some(".chainworks/run-meta".to_string()),
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            owner_kind: "stage_execution".to_string(),
-            ..crate::test_requests::execution_request()
-        };
-
-        let err = ensure_chainworks_meta_root_launch_dir(&req).unwrap_err();
-        assert!(
-            err.to_string().contains("symlink"),
-            "ACP launch preflight must reject symlink-swapped meta roots; got: {err:#}"
-        );
+        let err = ensure_chainworks_meta_root_launch_dir(&meta_req("claude", tmp.path())).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "got: {err:#}");
     }
 
     #[test]
     fn provider_execution_root_prefers_write_enabled_worktree() {
         let tmp = tempfile::tempdir().unwrap();
-        let workspace = tmp.path().join("workspace");
-        let worktree = tmp.path().join("worktree");
-        let mut req = crate::ExecutionRequest {
-            run_id: domain::ids::RunId::new(),
-            stage_id: "stage_cwd".to_string(),
-            attempt_number: 1,
-            agent_id: "agent_cwd".to_string(),
-            provider: "junie".to_string(),
-            workspace_root: workspace.to_string_lossy().into_owned(),
-            prompt: "prompt".to_string(),
-            worktree_root: Some(worktree.to_string_lossy().into_owned()),
-            worktree_write_enabled: true,
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            owner_kind: "stage_execution".to_string(),
-            ..crate::test_requests::execution_request()
-        };
-
+        let (workspace, worktree) = (tmp.path().join("workspace"), tmp.path().join("worktree"));
+        let mut req = meta_req("junie", &workspace);
+        req.worktree_root = Some(worktree.to_string_lossy().into_owned());
+        req.worktree_write_enabled = true;
         assert_eq!(provider_execution_root(&req).unwrap(), worktree);
-
         req.worktree_write_enabled = false;
         assert_eq!(provider_execution_root(&req).unwrap(), workspace);
         req.worktree_strategy = Some("shared_implementation_worktree".into());
@@ -2240,63 +2028,24 @@ mod tests {
         let store = Arc::new(CapturingGrantStore::default());
         let mut spec = AcpLaunchSpec::new("/bin/sh");
         spec.attach_xcode_shim_runtime(XcodeShimLaunchRuntime {
-            token_id: "token-live".to_string(),
-            token_secret: "secret-live".to_string(),
-            lease_id: "lease-live".to_string(),
-            socket_path: "/tmp/xcode-shim.sock".to_string(),
-            shim_dir: "/tmp/xcode-shims".to_string(),
-            workspace_root: "/tmp".to_string(),
+            token_id: "token-live".into(),
+            token_secret: "secret-live".into(),
+            lease_id: "lease-live".into(),
+            socket_path: "/tmp/xcode-shim.sock".into(),
+            shim_dir: "/tmp/xcode-shims".into(),
+            workspace_root: "/tmp".into(),
             agent_execution_id: None,
             store: store.clone(),
         });
-
-        let mut child = tokio::process::Command::new("/bin/sh")
-            .args(["-c", "sleep 5"])
-            .spawn()
-            .unwrap();
+        let mut child = tokio::process::Command::new("/bin/sh").args(["-c", "sleep 5"]).spawn().unwrap();
         let child_pid = child.id().unwrap();
-
-        let cleanup = spec
-            .register_xcode_shim_grant_for_child(&child)
-            .unwrap()
-            .unwrap();
-
-        let record = store
-            .inserted
-            .lock()
-            .expect("inserted poisoned")
-            .last()
-            .cloned()
-            .expect("grant record");
-        let expected =
-            crate::inspect_xcode_shim_process_binding(child_pid, crate::current_process_uid())
-                .unwrap();
-
+        let cleanup = spec.register_xcode_shim_grant_for_child(&child).unwrap().unwrap();
+        let record = store.inserted.lock().expect("inserted poisoned").last().cloned().expect("grant record");
+        let expected = crate::inspect_xcode_shim_process_binding(child_pid, crate::current_process_uid()).unwrap();
         assert_eq!(record.grant.provider_process, expected);
-        assert_eq!(record.grant.provider_process.pid, child_pid);
-        assert_eq!(
-            record.grant.provider_process.uid,
-            crate::current_process_uid()
-        );
-        assert_eq!(
-            record
-                .grant
-                .provider_process
-                .start_time_fingerprint
-                .as_ref()
-                .map(String::len),
-            Some(64)
-        );
-        assert_eq!(
-            record
-                .grant
-                .provider_process
-                .executable_fingerprint
-                .as_ref()
-                .map(String::len),
-            Some(64)
-        );
-
+        assert_eq!((record.grant.provider_process.pid, record.grant.provider_process.uid), (child_pid, crate::current_process_uid()));
+        assert_eq!(record.grant.provider_process.start_time_fingerprint.as_ref().map(String::len), Some(64));
+        assert_eq!(record.grant.provider_process.executable_fingerprint.as_ref().map(String::len), Some(64));
         cleanup.remove();
         let _ = child.kill().await;
         let _ = child.wait().await;

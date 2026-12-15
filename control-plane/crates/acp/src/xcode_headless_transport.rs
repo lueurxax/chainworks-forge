@@ -359,266 +359,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn response_requires_unique_keys_exact_id_and_exclusive_result() {
-        let valid = br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
-        assert_eq!(decode_response(valid, 1).unwrap(), Some(json!({"ok":true})));
-        for value in [
-            r#"{"id":1,"result":{}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"result":{}}"#,
-            r#"{"jsonrpc":"2.0","id":null,"result":{}}"#,
-            r#"{"jsonrpc":"2.0","id":1,"result":{},"error":{}}"#,
-            r#"{"jsonrpc":"2.0","id":1,"result":{"a":1,"a":2}}"#,
-            r#"{"jsonrpc":"2.0","id":1,"result":{},"result":{}}"#,
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","result":{}}"#,
-            r#"[{"jsonrpc":"2.0","id":1,"result":{}}]"#,
-        ] {
-            assert!(decode_response(value.as_bytes(), 1).is_err(), "{value}");
-        }
-    }
-
-    #[test]
-    fn only_known_bounded_notifications_are_accepted_without_result() {
-        assert_eq!(
-            decode_response(
-                br#"{"jsonrpc":"2.0","method":"notifications/progress","params":{}}"#,
-                1
-            )
-            .unwrap(),
-            None
-        );
-        for method in [
-            "tools/call",
-            "notifications/tools/list_changed",
-            "notifications/unknown",
-        ] {
-            let value = json!({"jsonrpc":"2.0","method":method,"params":{}});
-            assert!(decode_response(&serde_json::to_vec(&value).unwrap(), 1).is_err());
-        }
-    }
-
     #[cfg(unix)]
-    #[tokio::test]
-    async fn process_response_is_correlated_and_an_error_permanently_stops_transport() {
+    fn sh_peer(script: &str, extra_args: &[&std::ffi::OsStr], ttl_secs: u64) -> ProcessPeer {
         let mut command = Command::new("/bin/sh");
-        command.arg("-c").arg("IFS= read -r line; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ready\":true}}'; IFS= read -r line; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{}}'");
-        let mut peer =
-            ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(120)).unwrap();
-        assert_eq!(
-            peer.exchange("initialize", json!({})).await.unwrap(),
-            json!({"ready":true})
-        );
-        assert!(peer.exchange("tools/list", json!({})).await.is_err());
-        assert!(peer.exchange("tools/list", json!({})).await.is_err());
-    }
-
-    #[test]
-    fn backend_errors_are_static_and_never_include_raw_payloads() {
-        let value = br#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"secret filesystem /private/example"}}"#;
-        let error = decode_response(value, 1).unwrap_err().to_string();
-        assert!(!error.contains("secret"));
-        assert!(!error.contains("/private/example"));
-    }
-
-    #[tokio::test]
-    async fn framing_bounds_unterminated_lines_and_rejects_eof() {
-        let mut valid = std::io::Cursor::new(b"first\nsecond\n");
-        assert_eq!(bounded_line(&mut valid).await.unwrap(), b"first\n");
-        assert_eq!(bounded_line(&mut valid).await.unwrap(), b"second\n");
-        assert!(bounded_line(&mut valid).await.is_err());
-        let mut too_large = std::io::Cursor::new(vec![b'x'; contract::MAX_JSON_BYTES + 1]);
-        assert!(bounded_line(&mut too_large).await.is_err());
-        let mut partial = std::io::Cursor::new(b"partial");
-        assert!(bounded_line(&mut partial).await.is_err());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn two_pinned_pipes_handshake_and_read_both_workspaces_without_reopening() {
-        use crate::xcode_headless_host::ServiceGeneration;
-        use std::{fs, os::unix::fs::PermissionsExt};
-
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let bin = root.join("usr/bin");
-        fs::create_dir_all(&bin).unwrap();
-        let bridge = bin.join("mcpbridge");
-        // A macOS /usr/bin/python3 shim would try to locate Xcode inside our
-        // synthetic DEVELOPER_DIR. Pin the actual interpreter before the test.
-        let python = std::process::Command::new("python3")
-            .args(["-c", "import sys; print(sys.executable)"])
-            .output()
-            .unwrap();
-        assert!(python.status.success());
-        std::os::unix::fs::symlink(
-            String::from_utf8(python.stdout).unwrap().trim(),
-            bin.join("python"),
-        )
-        .unwrap();
-        fs::write(
-            &bridge,
-            r#"#!/bin/sh
-/usr/bin/env > "$DEVELOPER_DIR/usr/bin/environment.txt"
-/bin/pwd > "$DEVELOPER_DIR/usr/bin/working-directory.txt"
-exec "$DEVELOPER_DIR/usr/bin/python" "$DEVELOPER_DIR/usr/bin/headless_peer.py"
-"#,
-        )
-        .unwrap();
-        fs::write(
-            bin.join("headless_peer.py"),
-            include_str!("../tests/fixtures/headless_peer.py"),
-        )
-        .unwrap();
-        fs::set_permissions(&bridge, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(
-            bin.join("protocol.py"),
-            include_str!("../tests/fixtures/protocol.py"),
-        )
-        .unwrap();
-        fs::write(
-            bin.join("tools.json"),
-            include_bytes!("../../../contracts/xcode-headless/v1/upstream-capture.json"),
-        )
-        .unwrap();
-        let host = HostSnapshot {
-            generation: ServiceGeneration {
-                uid: 1,
-                pid: 17,
-                start_sec: 1,
-                start_usec: 0,
-                boot_id: "boot".into(),
-                developer_dir: root.clone(),
-                executable: bridge,
-                bundle_id: String::new(),
-                build: String::new(),
-                xcode_build: String::new(),
-            },
-            operator_home: root.clone(),
-            account_name: "fixture".into(),
-            darwin_tmpdir: root,
-            open_projects: vec![],
-        };
-        let mut ids = Vec::new();
-        let request = contract::ReadArguments::parse(
-            &json!({"filePath":"Sentinel.txt","offset":1,"limit":8}),
-            "alias",
-        )
-        .unwrap();
-        for connection in 0..2 {
-            let mut peer =
-                ProcessPeer::connect(&host, Instant::now() + Duration::from_secs(10)).unwrap();
-            assert!(peer.open("/fixture/A.xcodeproj").await.is_err());
-            peer.initialize().await.unwrap();
-            if connection == 0 {
-                for project in ["A", "B"] {
-                    let path = format!("/fixture/{project}.xcodeproj");
-                    let result = contract::decode_open(&peer.open(&path).await.unwrap()).unwrap();
-                    assert_eq!(result.workspace_path, path);
-                    ids.push(result.workspace_identifier);
-                }
-            }
-            for (index, content) in [(0, "1\tA"), (1, "1\tB"), (0, "1\tA")] {
-                let read = peer
-                    .read(request.upstream_arguments(&ids[index]))
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    contract::decode_read(&read, &request).unwrap()["content"],
-                    content
-                );
-            }
-            peer.stop().await;
-            assert!(peer.child.is_none());
+        command.arg("-c").arg(script);
+        if !extra_args.is_empty() {
+            command.arg("fixture").args(extra_args);
         }
-        let environment = fs::read_to_string(bin.join("environment.txt")).unwrap();
-        let variables: std::collections::BTreeMap<String, String> = environment
-            .lines()
-            .map(|line| {
-                let (key, value) = line.split_once('=').unwrap();
-                (key.to_owned(), value.to_owned())
-            })
-            .collect();
-        for (key, value) in [
-            ("HOME", host.operator_home.to_str().unwrap()),
-            ("TMPDIR", host.darwin_tmpdir.to_str().unwrap()),
-            (
-                "DEVELOPER_DIR",
-                host.generation.developer_dir.to_str().unwrap(),
-            ),
-            ("USER", "fixture"),
-            ("LOGNAME", "fixture"),
-            ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
-            ("MCP_XCODE_PID", "17"),
-        ] {
-            assert_eq!(variables[key], value, "{key}");
-        }
-        assert_eq!(
-            fs::read_to_string(bin.join("working-directory.txt"))
-                .unwrap()
-                .trim(),
-            "/"
-        );
-        assert!(variables.keys().all(|key| matches!(
-            key.as_str(),
-            "HOME"
-                | "TMPDIR"
-                | "DEVELOPER_DIR"
-                | "USER"
-                | "LOGNAME"
-                | "PATH"
-                | "MCP_XCODE_PID"
-                | "PWD"
-                | "SHLVL"
-                | "_"
-        )));
-        assert!(!variables.keys().any(|key| key.starts_with("CHAINWORKS_")));
-        let calls = fs::read_to_string(bin.join("calls")).unwrap();
-        assert_eq!(
-            calls.lines().filter(|n| *n == "XcodeOpenWorkspace").count(),
-            2
-        );
-        assert_eq!(calls.lines().filter(|n| *n == "XcodeRead").count(), 6);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn stop_and_drop_reap_bridge_and_its_live_descendant_process_group() {
-        for use_drop in [false, true] {
-            let temp = tempfile::tempdir().unwrap();
-            let path = temp.path().join("descendant.pid");
-            let mut command = Command::new("/bin/sh");
-            command
-                .args([
-                    "-c",
-                    "sleep 60 & echo $! > \"$1\"; wait",
-                    "headless-descendant-test",
-                ])
-                .arg(&path);
-            let mut peer =
-                ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(30)).unwrap();
-            let bridge = peer.child.as_ref().unwrap().id().unwrap();
-            let descendant = timeout(Duration::from_secs(5), async {
-                loop {
-                    if let Ok(text) = tokio::fs::read_to_string(&path).await {
-                        if let Ok(pid) = text.trim().parse::<u32>() {
-                            break pid;
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .unwrap();
-            assert_eq!(unsafe { libc::kill(descendant as i32, 0) }, 0);
-            if use_drop {
-                drop(peer);
-            } else {
-                peer.stop().await;
-                drop(peer);
-            }
-            assert_reaped(bridge).await;
-            assert_reaped(descendant).await;
-        }
+        ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(ttl_secs)).unwrap()
     }
 
     #[cfg(unix)]
@@ -637,37 +385,182 @@ exec "$DEVELOPER_DIR/usr/bin/python" "$DEVELOPER_DIR/usr/bin/headless_peer.py"
         .expect("bridge process was not reaped");
     }
 
+    #[test]
+    fn response_requires_unique_keys_exact_id_and_exclusive_result() {
+        assert_eq!(decode_response(br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#, 1).unwrap(), Some(json!({"ok":true})));
+        for value in [
+            r#"{"id":1,"result":{}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"result":{}}"#,
+            r#"{"jsonrpc":"2.0","id":null,"result":{}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{},"error":{}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"a":1,"a":2}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{},"result":{}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","result":{}}"#,
+            r#"[{"jsonrpc":"2.0","id":1,"result":{}}]"#,
+        ] {
+            assert!(decode_response(value.as_bytes(), 1).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn only_known_bounded_notifications_are_accepted_without_result() {
+        assert_eq!(decode_response(br#"{"jsonrpc":"2.0","method":"notifications/progress","params":{}}"#, 1).unwrap(), None);
+        for method in ["tools/call", "notifications/tools/list_changed", "notifications/unknown"] {
+            assert!(decode_response(&serde_json::to_vec(&json!({"jsonrpc":"2.0","method":method,"params":{}})).unwrap(), 1).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn process_response_is_correlated_and_an_error_permanently_stops_transport() {
+        let mut peer = sh_peer(
+            "IFS= read -r line; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ready\":true}}'; IFS= read -r line; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{}}'",
+            &[],
+            120,
+        );
+        assert_eq!(peer.exchange("initialize", json!({})).await.unwrap(), json!({"ready":true}));
+        assert!(peer.exchange("tools/list", json!({})).await.is_err());
+        assert!(peer.exchange("tools/list", json!({})).await.is_err());
+    }
+
+    #[test]
+    fn backend_errors_are_static_and_never_include_raw_payloads() {
+        let error = decode_response(br#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"secret filesystem /private/example"}}"#, 1)
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("secret") && !error.contains("/private/example"));
+    }
+
+    #[tokio::test]
+    async fn framing_bounds_unterminated_lines_and_rejects_eof() {
+        let mut valid = std::io::Cursor::new(b"first\nsecond\n");
+        assert_eq!(bounded_line(&mut valid).await.unwrap(), b"first\n");
+        assert_eq!(bounded_line(&mut valid).await.unwrap(), b"second\n");
+        assert!(bounded_line(&mut valid).await.is_err());
+        assert!(bounded_line(&mut std::io::Cursor::new(vec![b'x'; contract::MAX_JSON_BYTES + 1])).await.is_err());
+        assert!(bounded_line(&mut std::io::Cursor::new(b"partial")).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_pinned_pipes_handshake_and_read_both_workspaces_without_reopening() {
+        use crate::xcode_headless_host::ServiceGeneration;
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let bin = root.join("usr/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let bridge = bin.join("mcpbridge");
+        let python = std::process::Command::new("python3").args(["-c", "import sys; print(sys.executable)"]).output().unwrap();
+        assert!(python.status.success());
+        std::os::unix::fs::symlink(String::from_utf8(python.stdout).unwrap().trim(), bin.join("python")).unwrap();
+        fs::write(&bridge, "#!/bin/sh\n/usr/bin/env > \"$DEVELOPER_DIR/usr/bin/environment.txt\"\n/bin/pwd > \"$DEVELOPER_DIR/usr/bin/working-directory.txt\"\nexec \"$DEVELOPER_DIR/usr/bin/python\" \"$DEVELOPER_DIR/usr/bin/headless_peer.py\"\n").unwrap();
+        fs::set_permissions(&bridge, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(bin.join("headless_peer.py"), include_str!("../tests/fixtures/headless_peer.py")).unwrap();
+        fs::write(bin.join("protocol.py"), include_str!("../tests/fixtures/protocol.py")).unwrap();
+        fs::write(bin.join("tools.json"), include_bytes!("../../../contracts/xcode-headless/v1/upstream-capture.json")).unwrap();
+        let host = HostSnapshot {
+            generation: ServiceGeneration {
+                uid: 1, pid: 17, start_sec: 1, start_usec: 0, boot_id: "boot".into(),
+                developer_dir: root.clone(), executable: bridge,
+                bundle_id: String::new(), build: String::new(), xcode_build: String::new(),
+            },
+            operator_home: root.clone(),
+            account_name: "fixture".into(),
+            darwin_tmpdir: root,
+            open_projects: vec![],
+        };
+        let mut ids = Vec::new();
+        let request = contract::ReadArguments::parse(&json!({"filePath":"Sentinel.txt","offset":1,"limit":8}), "alias").unwrap();
+        for connection in 0..2 {
+            let mut peer = ProcessPeer::connect(&host, Instant::now() + Duration::from_secs(10)).unwrap();
+            assert!(peer.open("/fixture/A.xcodeproj").await.is_err());
+            peer.initialize().await.unwrap();
+            if connection == 0 {
+                for project in ["A", "B"] {
+                    let path = format!("/fixture/{project}.xcodeproj");
+                    let result = contract::decode_open(&peer.open(&path).await.unwrap()).unwrap();
+                    assert_eq!(result.workspace_path, path);
+                    ids.push(result.workspace_identifier);
+                }
+            }
+            for (index, content) in [(0, "1\tA"), (1, "1\tB"), (0, "1\tA")] {
+                let read = peer.read(request.upstream_arguments(&ids[index])).await.unwrap();
+                assert_eq!(contract::decode_read(&read, &request).unwrap()["content"], content);
+            }
+            peer.stop().await;
+            assert!(peer.child.is_none());
+        }
+        let variables: std::collections::BTreeMap<String, String> = fs::read_to_string(bin.join("environment.txt"))
+            .unwrap()
+            .lines()
+            .map(|line| { let (k, v) = line.split_once('=').unwrap(); (k.to_owned(), v.to_owned()) })
+            .collect();
+        for (key, value) in [
+            ("HOME", host.operator_home.to_str().unwrap()),
+            ("TMPDIR", host.darwin_tmpdir.to_str().unwrap()),
+            ("DEVELOPER_DIR", host.generation.developer_dir.to_str().unwrap()),
+            ("USER", "fixture"),
+            ("LOGNAME", "fixture"),
+            ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+            ("MCP_XCODE_PID", "17"),
+        ] {
+            assert_eq!(variables[key], value, "{key}");
+        }
+        assert_eq!(fs::read_to_string(bin.join("working-directory.txt")).unwrap().trim(), "/");
+        assert!(variables.keys().all(|k| matches!(k.as_str(), "HOME" | "TMPDIR" | "DEVELOPER_DIR" | "USER" | "LOGNAME" | "PATH" | "MCP_XCODE_PID" | "PWD" | "SHLVL" | "_")));
+        assert!(!variables.keys().any(|k| k.starts_with("CHAINWORKS_")));
+        let calls = fs::read_to_string(bin.join("calls")).unwrap();
+        assert_eq!((calls.lines().filter(|n| *n == "XcodeOpenWorkspace").count(), calls.lines().filter(|n| *n == "XcodeRead").count()), (2, 6));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_and_drop_reap_bridge_and_its_live_descendant_process_group() {
+        for use_drop in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("descendant.pid");
+            let mut peer = sh_peer("sleep 60 & echo $! > \"$1\"; wait", &[path.as_os_str()], 30);
+            let bridge = peer.child.as_ref().unwrap().id().unwrap();
+            let descendant = timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Ok(pid) = tokio::fs::read_to_string(&path).await.unwrap_or_default().trim().parse::<u32>() {
+                        break pid;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(unsafe { libc::kill(descendant as i32, 0) }, 0);
+            if !use_drop {
+                peer.stop().await;
+            }
+            drop(peer);
+            assert_reaped(bridge).await;
+            assert_reaped(descendant).await;
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn invalidation_already_queued_prevents_open_or_rejects_final_read_result() {
         let changed = r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#;
         let success = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
         for queued_before_open in [true, false] {
-            let mut command = Command::new("/bin/sh");
-            if queued_before_open {
-                // Both the notification and EOF are waiting. Attempting to write
-                // would give EPIPE before the invalidation could be reported.
-                command.args(["-c", r#"printf '%s\n' "$1""#, "fixture", changed]);
+            let mut peer = if queued_before_open {
+                sh_peer(r#"printf '%s\n' "$1""#, &[changed.as_ref()], 10)
             } else {
-                // One atomic pipe write makes result and invalidation visible together.
-                command.args([
-                    "-c",
-                    r#"IFS= read -r line; printf '%s\n%s\n' "$1" "$2""#,
-                    "fixture",
-                    success,
-                    changed,
-                ]);
-            }
-            let mut peer =
-                ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(10)).unwrap();
+                sh_peer(r#"IFS= read -r line; printf '%s\n%s\n' "$1" "$2""#, &[success.as_ref(), changed.as_ref()], 10)
+            };
             let pid = peer.child.as_ref().unwrap().id().unwrap();
             peer.initialized = true;
             let result = if queued_before_open {
                 peer.child.as_mut().unwrap().wait().await.unwrap();
                 peer.open("/fixture/A.xcodeproj").await
             } else {
-                peer.read(json!({"workspaceIdentifier":"A","filePath":"Sentinel.txt"}))
-                    .await
+                peer.read(json!({"workspaceIdentifier":"A","filePath":"Sentinel.txt"})).await
             };
             assert_eq!(result.unwrap_err().to_string(), "headless_rpc_notification");
             assert!(peer.stopped && peer.child.is_none());
@@ -680,43 +573,28 @@ exec "$DEVELOPER_DIR/usr/bin/python" "$DEVELOPER_DIR/usr/bin/headless_peer.py"
     async fn exhausted_queued_notification_budget_sends_zero_request_bytes() {
         let temp = tempfile::tempdir().unwrap();
         let log = temp.path().join("wire");
-        // Preserve the request bytes independently of the peer being killed on
-        // failure. Its stdout still supplies a real pipe of queued notifications.
         let mut observer = Command::new("/bin/cat")
             .stdin(Stdio::piped())
             .stdout(std::fs::File::create(&log).unwrap())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", r#"i=0; while [ "$i" -lt 65 ]; do printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/progress"}'; i=$((i+1)); done"#]);
-        let mut peer =
-            ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(10)).unwrap();
+        let mut peer = sh_peer(r#"i=0; while [ "$i" -lt 65 ]; do printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/progress"}'; i=$((i+1)); done"#, &[], 10);
         peer.child.as_mut().unwrap().wait().await.unwrap();
         peer.stdin = observer.stdin.take().unwrap();
         peer.initialized = true;
         let failure = peer.open("/fixture/A.xcodeproj").await.unwrap_err();
         drop(peer);
-        assert!(observer.wait().await.unwrap().success());
-        assert_eq!(std::fs::metadata(log).unwrap().len(), 0);
+        assert!(observer.wait().await.unwrap().success() && std::fs::metadata(log).unwrap().len() == 0);
         assert_eq!(failure.to_string(), "headless_notification_limit");
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn incomplete_notification_after_result_uses_original_deadline() {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", r#"IFS= read -r line; printf '%s\n{' '{"jsonrpc":"2.0","id":1,"result":{}}'; exec sleep 30"#]);
-        let mut peer =
-            ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(2)).unwrap();
+        let mut peer = sh_peer(r#"IFS= read -r line; printf '%s\n{' '{"jsonrpc":"2.0","id":1,"result":{}}'; exec sleep 30"#, &[], 2);
         let pid = peer.child.as_ref().unwrap().id().unwrap();
-        // The extra outer bound also catches a drain that ignores the RPC deadline.
-        let response = timeout(
-            Duration::from_secs(5),
-            peer.exchange("tools/list", json!({})),
-        )
-        .await
-        .unwrap();
+        let response = timeout(Duration::from_secs(5), peer.exchange("tools/list", json!({}))).await.unwrap();
         assert_eq!(response.unwrap_err().to_string(), "headless_bridge_timeout");
         assert!(peer.stopped && peer.child.is_none());
         assert_reaped(pid).await;
@@ -727,38 +605,13 @@ exec "$DEVELOPER_DIR/usr/bin/python" "$DEVELOPER_DIR/usr/bin/headless_peer.py"
     async fn broken_pipe_after_request_prefix_is_never_retried_and_child_is_reaped() {
         let temp = tempfile::tempdir().unwrap();
         let prefix = temp.path().join("prefix");
-        let mut command = Command::new("/bin/sh");
-        command
-            .args([
-                "-c",
-                r#"dd bs=13 count=1 of="$1" 2>/dev/null; exec 0<&-; exec sleep 30"#,
-                "fixture",
-            ])
-            .arg(&prefix);
-        let mut peer =
-            ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(10)).unwrap();
+        let mut peer = sh_peer(r#"dd bs=13 count=1 of="$1" 2>/dev/null; exec 0<&-; exec sleep 30"#, &[prefix.as_os_str()], 10);
         let pid = peer.child.as_ref().unwrap().id().unwrap();
-        // Exercise write_all with a valid transport frame larger than a pipe.
         let params = json!({"name":"XcodeOpenWorkspace","arguments":{"path":"x".repeat(900_000)}});
-        let expected = serde_json::to_vec(
-            &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}),
-        )
-        .unwrap();
-        assert_eq!(
-            peer.exchange("tools/call", params)
-                .await
-                .unwrap_err()
-                .to_string(),
-            "headless_bridge_write_failed"
-        );
+        let expected = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params})).unwrap();
+        assert_eq!(peer.exchange("tools/call", params).await.unwrap_err().to_string(), "headless_bridge_write_failed");
         assert_eq!(std::fs::read(prefix).unwrap(), &expected[..13]);
-        assert_eq!(
-            peer.exchange("tools/call", json!({}))
-                .await
-                .unwrap_err()
-                .to_string(),
-            "headless_transport_stopped"
-        );
+        assert_eq!(peer.exchange("tools/call", json!({})).await.unwrap_err().to_string(), "headless_transport_stopped");
         assert_reaped(pid).await;
     }
 
@@ -766,33 +619,18 @@ exec "$DEVELOPER_DIR/usr/bin/python" "$DEVELOPER_DIR/usr/bin/headless_peer.py"
     #[tokio::test]
     async fn owned_pipe_rejects_flood_oversize_malformed_or_eof_and_reaps() {
         for (script, error) in [
-            (
-                r#"import json; print((json.dumps({"jsonrpc":"2.0","method":"notifications/progress"})+"\n")*65, end="")"#,
-                "headless_notification_limit",
-            ),
-            (
-                r#"import json; print((json.dumps({"jsonrpc":"2.0","method":"notifications/progress"})+"\n")*64 + '{"jsonrpc":"2.0","id":1,"result":true}')"#,
-                "",
-            ),
+            (r#"import json; print((json.dumps({"jsonrpc":"2.0","method":"notifications/progress"})+"\n")*65, end="")"#, "headless_notification_limit"),
+            (r#"import json; print((json.dumps({"jsonrpc":"2.0","method":"notifications/progress"})+"\n")*64 + '{"jsonrpc":"2.0","id":1,"result":true}')"#, ""),
             (r#"print(" " * 1048577)"#, "headless_line_size"),
             (r#"print("{broken")"#, "JSON input is invalid."),
             ("pass", "headless_bridge_eof"),
             ("import time; time.sleep(20)", "headless_bridge_timeout"),
-            (
-                r#"import sys; print('{"jsonrpc":"2.0","id":1,"result":true}'); sys.exit(1)"#,
-                "",
-            ),
+            (r#"import sys; print('{"jsonrpc":"2.0","id":1,"result":true}'); sys.exit(1)"#, ""),
         ] {
             let mut command = Command::new("/usr/bin/python3");
             command.args(["-c", &format!("input()\n{script}")]);
-            let deadline = if error == "headless_bridge_timeout" {
-                2
-            } else {
-                10
-            };
-            let mut peer =
-                ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(deadline))
-                    .unwrap();
+            let deadline = if error == "headless_bridge_timeout" { 2 } else { 10 };
+            let mut peer = ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(deadline)).unwrap();
             let pid = peer.child.as_ref().unwrap().id().unwrap();
             let response = peer.exchange("initialize", json!({})).await;
             if error.is_empty() {
@@ -810,19 +648,10 @@ exec "$DEVELOPER_DIR/usr/bin/python" "$DEVELOPER_DIR/usr/bin/headless_peer.py"
     #[cfg(unix)]
     #[tokio::test]
     async fn cancellation_mid_response_poisoned_stream_never_sends_another_call() {
-        let mut command = Command::new("/bin/sh");
-        command.arg("-c").arg("IFS= read -r line; sleep 20");
-        let mut peer =
-            ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(120)).unwrap();
+        let mut peer = sh_peer("IFS= read -r line; sleep 20", &[], 120);
         let pid = peer.child.as_ref().unwrap().id().unwrap();
-        let result = timeout(
-            Duration::from_millis(25),
-            peer.exchange("initialize", json!({})),
-        )
-        .await;
-        assert!(result.is_err());
-        assert!(peer.stopped);
-        assert!(peer.exchange("initialize", json!({})).await.is_err());
+        assert!(timeout(Duration::from_millis(25), peer.exchange("initialize", json!({}))).await.is_err());
+        assert!(peer.stopped && peer.exchange("initialize", json!({})).await.is_err());
         drop(peer);
         assert_reaped(pid).await;
     }
@@ -832,38 +661,20 @@ exec "$DEVELOPER_DIR/usr/bin/python" "$DEVELOPER_DIR/usr/bin/headless_peer.py"
     async fn open_can_wait_beyond_sixty_seconds_within_its_inherited_deadline() {
         let gate = tempfile::tempdir().unwrap();
         let release = gate.path().join("release");
-        let mut command = Command::new("/bin/sh");
-        command
-            .arg("-c")
-            .arg(
-                r#"
-IFS= read -r line
-while [ ! -f "$1" ]; do sleep 0.01; done
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}'
-"#,
-            )
-            .arg("fixture")
-            .arg(&release);
-        let mut peer =
-            ProcessPeer::spawn(command, Instant::now() + Duration::from_secs(120)).unwrap();
+        let mut peer = sh_peer(
+            "IFS= read -r line\nwhile [ ! -f \"$1\" ]; do sleep 0.01; done\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}'",
+            &[release.as_os_str()],
+            120,
+        );
         peer.initialized = true;
         let open = peer.open("/fixture/A.xcodeproj");
         tokio::pin!(open);
-        tokio::select! {
-            biased;
-            result = &mut open => panic!("response before fixture release: {result:?}"),
-            _ = tokio::task::yield_now() => {}
-        }
+        tokio::select! { biased; result = &mut open => panic!("response before fixture release: {result:?}"), _ = tokio::task::yield_now() => {} }
         tokio::time::advance(Duration::from_secs(61)).await;
-        tokio::select! {
-            biased;
-            result = &mut open => panic!("premature timeout: {result:?}"),
-            _ = tokio::task::yield_now() => {}
-        }
+        tokio::select! { biased; result = &mut open => panic!("premature timeout: {result:?}"), _ = tokio::task::yield_now() => {} }
         tokio::time::resume();
         std::fs::write(release, b"ready").unwrap();
-        let result = timeout(Duration::from_secs(5), &mut open).await.unwrap();
-        assert_eq!(result.unwrap(), json!({"ok":true}));
+        assert_eq!(timeout(Duration::from_secs(5), &mut open).await.unwrap().unwrap(), json!({"ok":true}));
     }
 
     #[cfg(unix)]
@@ -871,17 +682,9 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}'
     async fn expired_deadline_rejects_spawn_and_sends_no_request() {
         let expired = Instant::now();
         assert!(ProcessPeer::spawn(Command::new("/bin/sh"), expired).is_err());
-        let mut command = Command::new("/bin/sh");
-        command.arg("-c").arg("IFS= read -r line; sleep 20");
-        let mut peer = ProcessPeer::spawn(command, expired + Duration::from_secs(5)).unwrap();
+        let mut peer = sh_peer("IFS= read -r line; sleep 20", &[], 5);
         tokio::time::advance(Duration::from_secs(6)).await;
-        assert_eq!(
-            peer.exchange("initialize", json!({}))
-                .await
-                .unwrap_err()
-                .to_string(),
-            "headless_bridge_timeout"
-        );
+        assert_eq!(peer.exchange("initialize", json!({})).await.unwrap_err().to_string(), "headless_bridge_timeout");
         assert_eq!(peer.next_id, 1);
         tokio::time::resume();
         peer.stop().await;

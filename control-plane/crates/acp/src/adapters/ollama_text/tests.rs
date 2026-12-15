@@ -1,4 +1,8 @@
 use super::*;
+use std::sync::{atomic::{AtomicU8, Ordering}, Arc};
+use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 
 #[test]
 fn exact_frozen_catalog_rejects_retagging_or_duplicate_descriptors() {
@@ -7,40 +11,21 @@ fn exact_frozen_catalog_rejects_retagging_or_duplicate_descriptors() {
     let catalog = |models| serde_json::to_vec(&json!({"models":models})).unwrap();
     assert!(verify_catalog(&catalog(vec![installed.clone()]), tag, digest).is_ok());
     assert!(verify_catalog(&catalog(vec![installed.clone(), installed]), tag, digest).is_err());
-    assert!(verify_catalog(
-        &catalog(vec![json!({"model":tag,"digest":"changed"})]),
-        tag,
-        digest
-    )
-    .is_err());
+    assert!(verify_catalog(&catalog(vec![json!({"model":tag,"digest":"changed"})]), tag, digest).is_err());
 }
-
-use std::sync::{
-    atomic::{AtomicU8, Ordering},
-    Arc,
-};
-
-use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 
 #[derive(Default)]
 struct Observer(AtomicU8);
 
 #[async_trait::async_trait]
 impl AcpLaunchObserver for Observer {
-    async fn provider_process_launched(
-        &self,
-        _: crate::adapters::AcpLaunchedProcess,
-    ) -> Result<()> {
+    async fn provider_process_launched(&self, _: crate::adapters::AcpLaunchedProcess) -> Result<()> {
         anyhow::bail!("unexpected process")
     }
-
     async fn bounded_model_api_admitted(&self) -> Result<()> {
         ensure!(self.0.swap(1, Ordering::SeqCst) == 0);
         Ok(())
     }
-
     async fn bounded_model_api_finished(&self) -> Result<()> {
         ensure!(self.0.swap(2, Ordering::SeqCst) == 1);
         Ok(())
@@ -86,68 +71,49 @@ async fn read_incoming(stream: &mut TcpStream, method: &str) -> serde_json::Valu
     }
     let mut body = vec![0; content_length];
     reader.read_exact(&mut body).await.unwrap();
-    if body.is_empty() {
-        serde_json::Value::Null
-    } else {
-        serde_json::from_slice(&body).unwrap()
-    }
+    if body.is_empty() { serde_json::Value::Null } else { serde_json::from_slice(&body).unwrap() }
 }
 
 async fn respond(stream: &mut TcpStream, value: serde_json::Value, chunked: bool) {
     let payload = value.to_string();
     let output = if chunked {
-        format!(
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{payload}\r\n0\r\n\r\n",
-            payload.len()
-        )
+        format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{payload}\r\n0\r\n\r\n", payload.len())
     } else {
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{payload}",
-            payload.len()
-        )
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{payload}", payload.len())
     };
     stream.write_all(output.as_bytes()).await.unwrap();
 }
 
-async fn fake_model(
-    listener: TcpListener,
-    observer: Arc<Observer>,
-    content: serde_json::Value,
-    invalid: bool,
-) {
+async fn fake_model(listener: TcpListener, observer: Arc<Observer>, content: serde_json::Value, invalid: bool) {
     let (tag, digest) = PINNED_MODEL.split_once('@').unwrap();
     let (mut fetch, _) = listener.accept().await.unwrap();
     assert_eq!(observer.0.load(Ordering::SeqCst), 0);
     read_incoming(&mut fetch, "GET /api/tags ").await;
-    respond(
-        &mut fetch,
-        json!({"models": [{"model":tag,"digest":digest}]}),
-        false,
-    )
-    .await;
+    respond(&mut fetch, json!({"models": [{"model":tag,"digest":digest}]}), false).await;
     drop(fetch);
     let (mut prompt, _) = listener.accept().await.unwrap();
-    assert_eq!(
-        observer.0.load(Ordering::SeqCst),
-        1,
-        "model POST preceded admission"
-    );
+    assert_eq!(observer.0.load(Ordering::SeqCst), 1, "model POST preceded admission");
     let sent = read_incoming(&mut prompt, "POST /api/chat ").await;
     assert_eq!(sent["model"], digest);
     assert!(sent.get("tools").is_none());
-    assert!(sent["messages"][0]["content"]
-        .as_str()
-        .unwrap()
-        .contains("pinned content"));
-    let text = content
-        .as_str()
-        .map_or_else(|| content.to_string(), str::to_owned);
+    assert!(sent["messages"][0]["content"].as_str().unwrap().contains("pinned content"));
+    let text = content.as_str().map_or_else(|| content.to_string(), str::to_owned);
     let mut response = json!({"done":true,"done_reason":"stop","model":digest,
         "message":{"role":"assistant","content":text},"prompt_eval_count":11,"eval_count":3});
     if invalid {
         response["message"]["tool_calls"] = json!([{"function":{"name":"shell"}}]);
     }
     respond(&mut prompt, response, true).await;
+}
+
+async fn run_fake_model(req: ExecutionRequest, content: serde_json::Value, invalid: bool) -> (Result<ExecutionResult>, u8) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let adapter = OllamaTextAdapter { endpoint: listener.local_addr().unwrap() };
+    let observer = Arc::new(Observer::default());
+    let fixture = tokio::spawn(fake_model(listener, observer.clone(), content, invalid));
+    let outcome = adapter.execute_observed(req, observer.as_ref()).await;
+    fixture.await.unwrap();
+    (outcome, observer.0.load(Ordering::SeqCst))
 }
 
 #[tokio::test]
@@ -166,30 +132,19 @@ async fn bounded_http_rejects_noncanonical_output_envelopes_after_one_send() {
         ("oversized output", json!({"CHAINWORKS_OUTPUT":{"proposal_draft_amendment": "x".repeat(256 * 1024 + 1)}}).to_string()),
         ("over aggregate limit", json!({"CHAINWORKS_OUTPUT":{"proposal_current": "a".repeat(256 * 1024), "proposal_revision_summary":"b".repeat(256 * 1024), "proposal_feedback_coverage":"c"}}).to_string()),
     ] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let adapter = OllamaTextAdapter { endpoint: listener.local_addr().unwrap() };
-        let observer = Arc::new(Observer::default());
-        let fixture = tokio::spawn(fake_model(listener, observer.clone(), json!(payload), false));
-        let outcome = adapter.execute_observed(request(workspace.path()), observer.as_ref()).await;
-        fixture.await.unwrap();
-        assert_eq!(observer.0.load(Ordering::SeqCst), 2);
-        assert!(outcome.is_err(), "accepted {name}");
-        let error = outcome.unwrap_err();
+        let (outcome, state) = run_fake_model(request(workspace.path()), json!(payload), false).await;
+        assert_eq!(state, 2);
+        let error = outcome.expect_err(&format!("accepted {name}"));
         let receipt = crate::runtime_receipt_from_error(&error).unwrap();
         assert!(!format!("{error:#}{receipt:?}").contains("p114-secret-canary"));
         assert_eq!(receipt.failure_phase.as_deref(), Some("ollama_text_result_unusable"));
-        assert!(receipt.handshake.prompt_sent_at_ms.is_some());
-        assert!(receipt.handshake.terminal_response_at_ms.is_some());
+        assert!(receipt.handshake.prompt_sent_at_ms.is_some() && receipt.handshake.terminal_response_at_ms.is_some());
     }
 }
 
 #[test]
 fn strict_envelope_accepts_one_canonical_amendment() {
-    let outputs = output::parse(
-        r#"{"CHAINWORKS_OUTPUT":{"proposal_draft_amendment":{"operations":[]}}}"#,
-        &[],
-    )
-    .unwrap();
+    let outputs = output::parse(r#"{"CHAINWORKS_OUTPUT":{"proposal_draft_amendment":{"operations":[]}}}"#, &[]).unwrap();
     assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].name, "proposal_draft_amendment");
     assert_eq!(outputs[0].content, br#"{"operations":[]}"#);
@@ -198,38 +153,18 @@ fn strict_envelope_accepts_one_canonical_amendment() {
 #[tokio::test]
 async fn bounded_http_has_exact_admission_order_and_no_tool_authority() {
     let workspace = tempfile::tempdir().unwrap();
+    let payload = json!({"CHAINWORKS_OUTPUT":{"proposal_current":"proposal", "proposal_revision_summary":"summary", "proposal_feedback_coverage":{"items":[]}}});
     for invalid in [false, true] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let adapter = OllamaTextAdapter {
-            endpoint: listener.local_addr().unwrap(),
-        };
-        let observer = Arc::new(Observer::default());
-        let fixture = tokio::spawn(fake_model(
-            listener,
-            observer.clone(),
-            json!({"CHAINWORKS_OUTPUT":{"proposal_current":"proposal", "proposal_revision_summary":"summary", "proposal_feedback_coverage":{"items":[]}}}),
-            invalid,
-        ));
-        let result = adapter
-            .execute_observed(request(workspace.path()), observer.as_ref())
-            .await;
-        fixture.await.unwrap();
-        assert_eq!(observer.0.load(Ordering::SeqCst), 2);
+        let (result, state) = run_fake_model(request(workspace.path()), payload.clone(), invalid).await;
+        assert_eq!(state, 2);
         if invalid {
             let error = result.unwrap_err();
             let receipt = crate::runtime_receipt_from_error(&error).unwrap();
-            assert_eq!(
-                receipt.failure_phase.as_deref(),
-                Some("ollama_text_result_unusable")
-            );
+            assert_eq!(receipt.failure_phase.as_deref(), Some("ollama_text_result_unusable"));
             assert!(receipt.handshake.prompt_sent_at_ms.is_some());
         } else {
             let result = result.unwrap();
-            let proposal = result
-                .discovered_artifacts
-                .iter()
-                .find(|output| output.name == "proposal_current")
-                .unwrap();
+            let proposal = result.discovered_artifacts.iter().find(|o| o.name == "proposal_current").unwrap();
             assert_eq!(proposal.content, b"proposal");
             assert_eq!(result.usage.unwrap().input_tokens, Some(11));
         }
@@ -240,58 +175,33 @@ async fn bounded_http_has_exact_admission_order_and_no_tool_authority() {
 async fn bounded_http_does_not_dispatch_without_exact_model_catalog() {
     let workspace = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let adapter = OllamaTextAdapter {
-        endpoint: listener.local_addr().unwrap(),
-    };
+    let adapter = OllamaTextAdapter { endpoint: listener.local_addr().unwrap() };
     let fixture = tokio::spawn(async move {
         let (mut fetch, _) = listener.accept().await.unwrap();
         read_incoming(&mut fetch, "GET /api/tags ").await;
         respond(&mut fetch, json!({"models": [{"model":PINNED_MODEL.split_once('@').unwrap().0,"digest":"changed"}]}), false).await;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), listener.accept())
-                .await
-                .is_err()
-        );
+        assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
     });
     let observer = Observer::default();
-    let error = adapter
-        .execute_observed(request(workspace.path()), &observer)
-        .await
-        .unwrap_err();
+    let error = adapter.execute_observed(request(workspace.path()), &observer).await.unwrap_err();
     fixture.await.unwrap();
     assert_eq!(observer.0.load(Ordering::SeqCst), 0);
-    assert!(crate::runtime_receipt_from_error(&error)
-        .unwrap()
-        .handshake
-        .prompt_sent_at_ms
-        .is_none());
+    assert!(crate::runtime_receipt_from_error(&error).unwrap().handshake.prompt_sent_at_ms.is_none());
 }
 
 #[tokio::test]
 async fn bounded_http_writes_only_precreated_private_bundle_and_returns_strict_refs() {
-    use domain::discovery::{
-        AuthorizedRoot, ExpectedOutputRole, ExpectedOutputSpec, OutputReusePolicy, OutputRootClass,
-        SourceGenerationOwner,
-    };
-    use std::{
-        fs::{DirBuilder, OpenOptions},
-        os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-        path::PathBuf,
-    };
+    use domain::discovery::{AuthorizedRoot, ExpectedOutputRole, ExpectedOutputSpec, OutputReusePolicy, OutputRootClass, SourceGenerationOwner};
+    use std::{fs::{DirBuilder, OpenOptions}, os::unix::fs::{DirBuilderExt, OpenOptionsExt}, path::PathBuf};
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
     }
 
     let workspace = tempfile::tempdir().unwrap();
     let mut request = request(workspace.path());
     let base = std::env::temp_dir().canonicalize().unwrap().join(format!(
-        "chainworks-file-{}-{}-{}",
-        request.run_id,
-        request.agent_execution_id.unwrap(),
-        uuid::Uuid::new_v4()
+        "chainworks-file-{}-{}-{}", request.run_id, request.agent_execution_id.unwrap(), uuid::Uuid::new_v4()
     ));
     DirBuilder::new().mode(0o700).create(&base).unwrap();
     let private = Cleanup(base);
@@ -304,95 +214,41 @@ async fn bounded_http_writes_only_precreated_private_bundle_and_returns_strict_r
     ];
     for (name, _) in outputs {
         let path = private.0.join(name);
-        OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)
-            .unwrap();
+        OpenOptions::new().create_new(true).write(true).mode(0o600).open(&path).unwrap();
         let target_path = path.to_string_lossy().into_owned();
         request.expected_output_paths.push(target_path.clone());
         request.expected_outputs.push(ExpectedOutputSpec {
-            output_name: name.into(),
-            output_role: ExpectedOutputRole::Machine,
-            target_path,
-            companion_of: None,
-            display_label: name.into(),
-            contract_id: None,
-            required: true,
-            reuse_policy: OutputReusePolicy::MustProduce,
-            max_bytes: 128,
-            aggregate_acceptance_cap_bytes: 512,
-            authorized_roots: vec![AuthorizedRoot {
-                root_class: OutputRootClass::ControlPlaneGenerated,
-                root_path: private.0.to_string_lossy().into_owned(),
-            }],
+            output_name: name.into(), output_role: ExpectedOutputRole::Machine, target_path,
+            companion_of: None, display_label: name.into(), contract_id: None, required: true,
+            reuse_policy: OutputReusePolicy::MustProduce, max_bytes: 128, aggregate_acceptance_cap_bytes: 512,
+            authorized_roots: vec![AuthorizedRoot { root_class: OutputRootClass::ControlPlaneGenerated, root_path: private.0.to_string_lossy().into_owned() }],
             source_generation_owner: SourceGenerationOwner::Agent,
         });
     }
-    let records = request
-        .input_manifest
-        .as_ref()
-        .unwrap()
-        .workflow_records()
-        .unwrap()
-        .to_vec();
-    request.input_manifest = Some(
-        crate::input_context::InputManifest::from_workflow_records_for_file_outputs(
-            request.run_id,
-            records,
-            &request.expected_output_paths,
-            &request.expected_outputs,
-        ),
-    );
+    let records = request.input_manifest.as_ref().unwrap().workflow_records().unwrap().to_vec();
+    request.input_manifest = Some(crate::input_context::InputManifest::from_workflow_records_for_file_outputs(
+        request.run_id, records, &request.expected_output_paths, &request.expected_outputs,
+    ));
     request.p079_repair_canonical_paths = Some(request.expected_output_paths.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let adapter = OllamaTextAdapter {
-        endpoint: listener.local_addr().unwrap(),
-    };
+    let adapter = OllamaTextAdapter { endpoint: listener.local_addr().unwrap() };
     let observer = Arc::new(Observer::default());
     let replaced = private.0.join("proposal_current");
     std::fs::remove_file(&replaced).unwrap();
     std::os::unix::fs::symlink(&sibling, &replaced).unwrap();
-    assert!(adapter
-        .execute_observed(request.clone(), observer.as_ref())
-        .await
-        .is_err());
+    assert!(adapter.execute_observed(request.clone(), observer.as_ref()).await.is_err());
     assert_eq!(observer.0.load(Ordering::SeqCst), 0);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), listener.accept())
-            .await
-            .is_err()
-    );
+    assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
     std::fs::remove_file(&replaced).unwrap();
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(replaced)
-        .unwrap();
-    let content = outputs
-        .into_iter()
-        .map(|(name, body)| (name.to_owned(), json!(body)))
-        .collect::<serde_json::Map<_, _>>();
-    let fixture = tokio::spawn(fake_model(
-        listener,
-        observer.clone(),
-        json!({"CHAINWORKS_OUTPUT":content}),
-        false,
-    ));
-    let result = adapter
-        .execute_observed(request, observer.as_ref())
-        .await
-        .unwrap();
+    OpenOptions::new().create_new(true).write(true).mode(0o600).open(replaced).unwrap();
+    let content = outputs.into_iter().map(|(n, b)| (n.to_owned(), json!(b))).collect::<serde_json::Map<_, _>>();
+    let fixture = tokio::spawn(fake_model(listener, observer.clone(), json!({"CHAINWORKS_OUTPUT":content}), false));
+    let result = adapter.execute_observed(request, observer.as_ref()).await.unwrap();
     fixture.await.unwrap();
     assert_eq!(observer.0.load(Ordering::SeqCst), 2);
     assert_eq!(result.pre_prompt_expected_outputs.len(), 3);
     for artifact in result.discovered_artifacts {
-        let (_, text) = outputs
-            .iter()
-            .find(|(name, _)| *name == artifact.name)
-            .unwrap();
+        let (_, text) = outputs.iter().find(|(n, _)| *n == artifact.name).unwrap();
         let expected = private.0.join(&artifact.name);
         let manifest: serde_json::Value = serde_json::from_slice(&artifact.content).unwrap();
         assert_eq!(manifest["mode"], "direct_file_ref");

@@ -2130,30 +2130,34 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use domain::ids::AgentExecutionId;
-    use domain::xcode_runtime::{XcodeRuntimeObservationUpdate, XcodeShimEvent};
+    use domain::xcode_runtime::{XcodeRuntimeObservationUpdate, XcodeShimEvent, XcodeShimInvocationEvent};
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     fn args(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| value.to_string()).collect()
+        values.iter().map(|v| (*v).to_string()).collect()
     }
 
     #[derive(Default)]
     struct CapturingObservationSink {
         updates: Mutex<Vec<XcodeRuntimeObservationUpdate>>,
     }
-
     impl CapturingObservationSink {
         fn updates(&self) -> Vec<XcodeRuntimeObservationUpdate> {
             self.updates.lock().expect("updates poisoned").clone()
         }
+        fn first_invocation(&self) -> XcodeShimInvocationEvent {
+            match self.updates().into_iter().next().expect("missing update") {
+                XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::ShimInvocation(e)) => e,
+                other => panic!("expected shim invocation event, got {other:?}"),
+            }
+        }
     }
-
     #[async_trait]
     impl crate::XcodeRuntimeObservationSink for CapturingObservationSink {
         async fn append_xcode_runtime_observation(
             &self,
-            _agent_execution_id: AgentExecutionId,
+            _: AgentExecutionId,
             update: XcodeRuntimeObservationUpdate,
         ) -> anyhow::Result<()> {
             self.updates.lock().expect("updates poisoned").push(update);
@@ -2167,26 +2171,19 @@ mod tests {
             uid: 501,
             parent_pid: Some(7),
             ancestor_pids: Vec::new(),
-            start_time_fingerprint: Some("started-at-123".to_string()),
-            executable_fingerprint: Some("provider-sha256".to_string()),
+            start_time_fingerprint: Some("started-at-123".into()),
+            executable_fingerprint: Some("provider-sha256".into()),
         }
     }
 
     fn grant() -> XcodeShimDispatchGrant {
-        XcodeShimDispatchGrant::new(
-            "token-a",
-            "secret-a",
-            "lease-a",
-            provider_process(),
-            1_000,
-            2_000,
-        )
+        XcodeShimDispatchGrant::new("token-a", "secret-a", "lease-a", provider_process(), 1_000, 2_000)
     }
 
     fn attempt() -> XcodeShimDispatchAttempt {
         XcodeShimDispatchAttempt {
-            token_id: "token-a".to_string(),
-            token_secret: "secret-a".to_string(),
+            token_id: "token-a".into(),
+            token_secret: "secret-a".into(),
             peer_process: provider_process(),
             now_epoch_ms: 1_500,
             active_prompt: true,
@@ -2195,39 +2192,61 @@ mod tests {
 
     fn host_input() -> XcodeHostExecutorPlanInput {
         XcodeHostExecutorPlanInput {
-            invoked_tool: "xcodebuild".to_string(),
-            args: args(&[
-                "-scheme",
-                "Chainworks Forge",
-                "-destination",
-                "platform=iOS Simulator,name=iPhone 15",
-                "test",
-            ]),
-            cwd: "Chainworks Forge".to_string(),
-            workspace_root: "/workspace/project".to_string(),
+            invoked_tool: "xcodebuild".into(),
+            args: args(&["-scheme", "Chainworks Forge", "-destination", "platform=iOS Simulator,name=iPhone 15", "test"]),
+            cwd: "Chainworks Forge".into(),
+            workspace_root: "/workspace/project".into(),
             provider_env: BTreeMap::from([
-                ("SCHEME".to_string(), "Chainworks Forge".to_string()),
-                ("CONFIGURATION".to_string(), "Debug".to_string()),
-                ("HOME".to_string(), "/tmp/provider-home".to_string()),
-                (
-                    "XCODE_XCCONFIG_FILE".to_string(),
-                    "/tmp/config.xcconfig".to_string(),
-                ),
+                ("SCHEME".into(), "Chainworks Forge".into()),
+                ("CONFIGURATION".into(), "Debug".into()),
+                ("HOME".into(), "/tmp/provider-home".into()),
+                ("XCODE_XCCONFIG_FILE".into(), "/tmp/config.xcconfig".into()),
             ]),
             simulator_candidates: vec![XcodeHostExecutorSimulatorCandidate {
-                name: "iPhone 15".to_string(),
-                udid: "SIM-UUID-1".to_string(),
-                runtime: Some("iOS 17.5".to_string()),
+                name: "iPhone 15".into(),
+                udid: "SIM-UUID-1".into(),
+                runtime: Some("iOS 17.5".into()),
             }],
             toolchain_mapping_root: None,
         }
     }
 
+    fn workspace_host_input(workspace: &tempfile::TempDir, sh_args: &[&str]) -> XcodeHostExecutorPlanInput {
+        let mut input = host_input();
+        input.cwd = ".".into();
+        input.workspace_root = workspace.path().to_string_lossy().into_owned();
+        input.args = args(sh_args);
+        input
+    }
+
+    fn socket_req(token_id: &str, token_secret: &str, active_prompt: bool, plan_input: XcodeHostExecutorPlanInput) -> XcodeShimSocketDispatchRequest {
+        XcodeShimSocketDispatchRequest {
+            agent_execution_id: Some(AgentExecutionId::new()),
+            operation_key: None,
+            token_id: token_id.into(),
+            token_secret: token_secret.into(),
+            now_epoch_ms: 1_500,
+            active_prompt,
+            plan_input,
+        }
+    }
+
     fn process_config(tool_path: &str) -> XcodeHostExecutorProcessConfig {
         XcodeHostExecutorProcessConfig {
-            tool_paths: BTreeMap::from([("xcodebuild".to_string(), tool_path.to_string())]),
+            tool_paths: BTreeMap::from([("xcodebuild".into(), tool_path.into())]),
             timeout: Duration::from_secs(5),
         }
+    }
+
+    #[cfg(unix)]
+    async fn send_socket_json(client: UnixStream, payload: &serde_json::Value) -> XcodeShimDispatchOutcome {
+        let (client_reader, mut client_writer) = client.into_split();
+        client_writer.write_all(serde_json::to_string(payload).unwrap().as_bytes()).await.unwrap();
+        client_writer.write_all(b"\n").await.unwrap();
+        client_writer.shutdown().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(client_reader).read_line(&mut line).await.unwrap();
+        serde_json::from_str(&line).expect("response json")
     }
 
     #[cfg(unix)]
@@ -2235,13 +2254,9 @@ mod tests {
         expected_credentials: XcodeShimPeerCredentials,
         peer_process: XcodeShimProcessBinding,
     }
-
     #[cfg(unix)]
     impl XcodeShimProcessInspector for StaticPeerInspector {
-        fn inspect_peer(
-            &self,
-            credentials: XcodeShimPeerCredentials,
-        ) -> anyhow::Result<XcodeShimProcessBinding> {
+        fn inspect_peer(&self, credentials: XcodeShimPeerCredentials) -> anyhow::Result<XcodeShimProcessBinding> {
             assert_eq!(credentials, self.expected_credentials);
             Ok(self.peer_process.clone())
         }
@@ -2250,15 +2265,18 @@ mod tests {
     #[cfg(unix)]
     struct StaticGrantResolver {
         expected_token_id: String,
-        resolved: XcodeShimResolvedDispatch,
+        resolved: Option<XcodeShimResolvedDispatch>,
     }
-
     #[cfg(unix)]
     #[async_trait]
     impl XcodeShimGrantResolver for StaticGrantResolver {
         async fn resolve_grant(&self, token_id: &str) -> anyhow::Result<XcodeShimResolvedDispatch> {
-            assert_eq!(token_id, self.expected_token_id);
-            Ok(self.resolved.clone())
+            if let Some(resolved) = &self.resolved {
+                assert_eq!(token_id, self.expected_token_id);
+                Ok(resolved.clone())
+            } else {
+                anyhow::bail!("xcode_shim_unknown_token_id")
+            }
         }
     }
 
@@ -2266,175 +2284,86 @@ mod tests {
     fn routes_xcodebuild_and_simctl_to_host_executor() {
         for tool in ["xcodebuild", "/usr/bin/simctl"] {
             let policy = XcodeShimCommandPolicy::evaluate(tool, &args(&["list", "devices"]));
-
             assert_eq!(policy.decision, XcodeShimRouteDecision::HostExecutor);
-            assert!(policy.reason_code.is_none());
-            assert!(policy.is_allowed());
+            assert!(policy.reason_code.is_none() && policy.is_allowed());
         }
     }
 
     #[test]
     fn rejects_mcpbridge_as_broker_only() {
-        for (tool, args) in [
+        for (tool, argv) in [
             ("mcpbridge", vec![]),
             ("xcrun", args(&["mcpbridge"])),
             ("xcrun", args(&["--run", "mcpbridge"])),
             ("xcrun", args(&["--", "mcpbridge"])),
         ] {
-            let policy = XcodeShimCommandPolicy::evaluate(tool, &args);
-
-            assert_eq!(policy.decision, XcodeShimRouteDecision::Reject);
-            assert_eq!(
-                policy.reason_code.as_deref(),
-                Some("p051_shim_mcpbridge_broker_only")
-            );
-            assert!(!policy.is_allowed());
+            let policy = XcodeShimCommandPolicy::evaluate(tool, &argv);
+            assert_eq!((policy.decision, policy.reason_code.as_deref(), policy.is_allowed()), (XcodeShimRouteDecision::Reject, Some("p051_shim_mcpbridge_broker_only"), false));
         }
     }
 
     #[test]
     fn rejects_xcrun_find_for_guarded_tools() {
-        for args in [
-            args(&["--find", "xcodebuild"]),
-            args(&["-f", "/usr/bin/simctl"]),
-            args(&["--find", "mcpbridge"]),
-        ] {
-            let policy = XcodeShimCommandPolicy::evaluate("xcrun", &args);
-
-            assert_eq!(policy.decision, XcodeShimRouteDecision::Reject);
-            assert_eq!(
-                policy.reason_code.as_deref(),
-                Some("p051_shim_xcrun_find_guarded_tool")
-            );
+        for argv in [args(&["--find", "xcodebuild"]), args(&["-f", "/usr/bin/simctl"]), args(&["--find", "mcpbridge"])] {
+            let policy = XcodeShimCommandPolicy::evaluate("xcrun", &argv);
+            assert_eq!((policy.decision, policy.reason_code.as_deref()), (XcodeShimRouteDecision::Reject, Some("p051_shim_xcrun_find_guarded_tool")));
         }
     }
 
     #[test]
     fn rejects_unknown_xcrun_flags() {
-        for args in [
-            args(&["--diagnose", "simctl", "list"]),
-            args(&["--sdk", "iphonesimulator", "--unknown", "simctl"]),
-            args(&["-unknown", "xcodebuild"]),
-        ] {
-            let policy = XcodeShimCommandPolicy::evaluate("xcrun", &args);
-
-            assert_eq!(policy.decision, XcodeShimRouteDecision::Reject);
-            assert_eq!(
-                policy.reason_code.as_deref(),
-                Some("p051_shim_xcrun_unknown_flag")
-            );
+        for argv in [args(&["--diagnose", "simctl", "list"]), args(&["--sdk", "iphonesimulator", "--unknown", "simctl"]), args(&["-unknown", "xcodebuild"])] {
+            let policy = XcodeShimCommandPolicy::evaluate("xcrun", &argv);
+            assert_eq!((policy.decision, policy.reason_code.as_deref()), (XcodeShimRouteDecision::Reject, Some("p051_shim_xcrun_unknown_flag")));
         }
     }
 
     #[test]
     fn allows_known_xcrun_modes() {
-        for (args, decision) in [
-            (
-                args(&["--sdk", "iphonesimulator", "simctl", "list", "devices"]),
-                XcodeShimRouteDecision::HostExecutor,
-            ),
-            (
-                args(&["--toolchain=default", "--run", "swift", "--version"]),
-                XcodeShimRouteDecision::XcrunPassthrough,
-            ),
-            (
-                args(&["--show-sdk-path", "--sdk", "iphoneos"]),
-                XcodeShimRouteDecision::XcrunPassthrough,
-            ),
-            (
-                args(&["--show-sdk-platform-path", "--sdk", "iphoneos"]),
-                XcodeShimRouteDecision::XcrunPassthrough,
-            ),
-            (
-                args(&["--find", "swift"]),
-                XcodeShimRouteDecision::XcrunPassthrough,
-            ),
-            (
-                args(&["--", "swift", "--version"]),
-                XcodeShimRouteDecision::XcrunPassthrough,
-            ),
-            (
-                args(&["--verbose", "--log", "simctl", "list", "devices"]),
-                XcodeShimRouteDecision::HostExecutor,
-            ),
-            (
-                args(&["--no-cache", "--kill-cache", "xcodebuild", "-version"]),
-                XcodeShimRouteDecision::HostExecutor,
-            ),
-            (
-                args(&["-l", "swift", "--version"]),
-                XcodeShimRouteDecision::XcrunPassthrough,
-            ),
-            (args(&["--help"]), XcodeShimRouteDecision::XcrunPassthrough),
-            (args(&["-h"]), XcodeShimRouteDecision::XcrunPassthrough),
-            (
-                args(&["--version"]),
-                XcodeShimRouteDecision::XcrunPassthrough,
-            ),
+        use XcodeShimRouteDecision::{HostExecutor, XcrunPassthrough};
+        for (argv, decision) in [
+            (args(&["--sdk", "iphonesimulator", "simctl", "list", "devices"]), HostExecutor),
+            (args(&["--toolchain=default", "--run", "swift", "--version"]), XcrunPassthrough),
+            (args(&["--show-sdk-path", "--sdk", "iphoneos"]), XcrunPassthrough),
+            (args(&["--show-sdk-platform-path", "--sdk", "iphoneos"]), XcrunPassthrough),
+            (args(&["--find", "swift"]), XcrunPassthrough),
+            (args(&["--", "swift", "--version"]), XcrunPassthrough),
+            (args(&["--verbose", "--log", "simctl", "list", "devices"]), HostExecutor),
+            (args(&["--no-cache", "--kill-cache", "xcodebuild", "-version"]), HostExecutor),
+            (args(&["-l", "swift", "--version"]), XcrunPassthrough),
+            (args(&["--help"]), XcrunPassthrough),
+            (args(&["-h"]), XcrunPassthrough),
+            (args(&["--version"]), XcrunPassthrough),
         ] {
-            let policy = XcodeShimCommandPolicy::evaluate("xcrun", &args);
-
-            assert_eq!(policy.decision, decision);
-            assert!(policy.reason_code.is_none());
+            let policy = XcodeShimCommandPolicy::evaluate("xcrun", &argv);
+            assert_eq!((policy.decision, policy.reason_code.as_deref()), (decision, None));
         }
     }
 
     #[test]
     fn host_executor_plan_enforces_cwd_env_and_simulator_uuid_rewrite() {
         let plan = XcodeHostExecutorPlan::build(host_input()).expect("host plan");
-
-        assert_eq!(plan.tool, "xcodebuild");
-        assert_eq!(plan.cwd, "/workspace/project/Chainworks Forge");
-        assert_eq!(
-            plan.argv,
-            args(&[
-                "-scheme",
-                "Chainworks Forge",
-                "-destination",
-                "platform=iOS Simulator,name=iPhone 15,id=SIM-UUID-1",
-                "test",
-            ])
-        );
+        assert_eq!((plan.tool.as_str(), plan.cwd.as_str()), ("xcodebuild", "/workspace/project/Chainworks Forge"));
+        assert_eq!(plan.argv, args(&["-scheme", "Chainworks Forge", "-destination", "platform=iOS Simulator,name=iPhone 15,id=SIM-UUID-1", "test"]));
         assert_eq!(plan.selected_simulator_id.as_deref(), Some("SIM-UUID-1"));
-        assert_eq!(
-            plan.env_allowlist_applied,
-            args(&["CONFIGURATION", "SCHEME", "XCODE_XCCONFIG_FILE"])
-        );
+        assert_eq!(plan.env_allowlist_applied, args(&["CONFIGURATION", "SCHEME", "XCODE_XCCONFIG_FILE"]));
         assert_eq!(plan.env_dropped_from_provider, args(&["HOME"]));
-        assert_eq!(
-            plan.env.get("SCHEME").map(String::as_str),
-            Some("Chainworks Forge")
-        );
+        assert_eq!(plan.env.get("SCHEME").map(String::as_str), Some("Chainworks Forge"));
         assert!(!plan.env.contains_key("HOME"));
     }
 
     #[test]
     fn host_executor_plan_rewrites_guarded_xcrun_invocations_to_host_tool() {
         for (xcrun_args, expected_tool, expected_argv) in [
-            (
-                args(&["--sdk", "iphonesimulator", "simctl", "list", "devices"]),
-                "simctl",
-                args(&["list", "devices"]),
-            ),
-            (
-                args(&["--run", "xcodebuild", "-version"]),
-                "xcodebuild",
-                args(&["-version"]),
-            ),
-            (
-                args(&["--", "/usr/bin/xcodebuild", "-showsdks"]),
-                "xcodebuild",
-                args(&["-showsdks"]),
-            ),
+            (args(&["--sdk", "iphonesimulator", "simctl", "list", "devices"]), "simctl", args(&["list", "devices"])),
+            (args(&["--run", "xcodebuild", "-version"]), "xcodebuild", args(&["-version"])),
+            (args(&["--", "/usr/bin/xcodebuild", "-showsdks"]), "xcodebuild", args(&["-showsdks"])),
         ] {
             let mut input = host_input();
-            input.invoked_tool = "xcrun".to_string();
+            input.invoked_tool = "xcrun".into();
             input.args = xcrun_args;
-
             let plan = XcodeHostExecutorPlan::build(input).expect("host plan");
-
-            assert_eq!(plan.tool, expected_tool);
-            assert_eq!(plan.argv, expected_argv);
+            assert_eq!((plan.tool.as_str(), plan.argv), (expected_tool, expected_argv));
         }
     }
 
@@ -2442,159 +2371,80 @@ mod tests {
     fn host_executor_plan_rejects_cwd_outside_workspace() {
         for cwd in ["../outside", "/tmp/outside"] {
             let mut input = host_input();
-            input.cwd = cwd.to_string();
-
-            let error = XcodeHostExecutorPlan::build(input).expect_err("outside workspace");
-
-            assert_eq!(
-                error.reason_code,
-                "p051_host_executor_cwd_outside_workspace"
-            );
+            input.cwd = cwd.into();
+            assert_eq!(XcodeHostExecutorPlan::build(input).unwrap_err().reason_code, "p051_host_executor_cwd_outside_workspace");
         }
     }
 
     #[test]
     fn host_executor_plan_rejects_non_host_executor_policy() {
         let mut input = host_input();
-        input.invoked_tool = "xcrun".to_string();
+        input.invoked_tool = "xcrun".into();
         input.args = args(&["--find", "swift"]);
-
-        let error = XcodeHostExecutorPlan::build(input).expect_err("non host executor route");
-
-        assert_eq!(error.reason_code, "p051_host_executor_not_allowed");
+        assert_eq!(XcodeHostExecutorPlan::build(input).unwrap_err().reason_code, "p051_host_executor_not_allowed");
     }
 
     #[test]
     fn host_executor_plan_reports_ambiguous_simulator_destinations() {
         let mut input = host_input();
-        input
-            .simulator_candidates
-            .push(XcodeHostExecutorSimulatorCandidate {
-                name: "iPhone 15".to_string(),
-                udid: "SIM-UUID-2".to_string(),
-                runtime: Some("iOS 18.0".to_string()),
-            });
-
+        input.simulator_candidates.push(XcodeHostExecutorSimulatorCandidate {
+            name: "iPhone 15".into(),
+            udid: "SIM-UUID-2".into(),
+            runtime: Some("iOS 18.0".into()),
+        });
         let error = XcodeHostExecutorPlan::build(input).expect_err("ambiguous simulator");
-
         assert_eq!(error.reason_code, "p051_simulator_destination_ambiguous");
-        assert_eq!(
-            error.candidate_simulator_ids,
-            args(&["SIM-UUID-1", "SIM-UUID-2"])
-        );
+        assert_eq!(error.candidate_simulator_ids, args(&["SIM-UUID-1", "SIM-UUID-2"]));
     }
 
     #[tokio::test]
     async fn host_executor_process_captures_output_status_and_event() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let mut input = host_input();
-        input.cwd = ".".to_string();
-        input.workspace_root = workspace.path().to_string_lossy().into_owned();
-        input.args = args(&["-c", "printf host-stdout; printf host-stderr >&2; exit 7"]);
-        input.provider_env = BTreeMap::from([
-            ("SCHEME".to_string(), "Chainworks Forge".to_string()),
-            ("HOME".to_string(), "/tmp/provider-home".to_string()),
-        ]);
-        let plan = XcodeHostExecutorPlan::build(input).expect("host plan");
-
-        let output = plan
-            .execute_process(&process_config("/bin/sh"))
-            .await
-            .expect("process output");
-
-        assert_eq!(output.stdout, "host-stdout");
-        assert_eq!(output.stderr, "host-stderr");
-        assert_eq!(output.event.tool, "xcodebuild");
-        assert_eq!(output.event.exit_status, 7);
-        assert_eq!(
-            output.event.cwd,
-            workspace.path().to_string_lossy().into_owned()
-        );
-        assert_eq!(output.event.env_allowlist_applied, args(&["SCHEME"]));
-        assert_eq!(output.event.env_dropped_from_provider, args(&["HOME"]));
+        let workspace = tempfile::tempdir().unwrap();
+        let mut input = workspace_host_input(&workspace, &["-c", "printf host-stdout; printf host-stderr >&2; exit 7"]);
+        input.provider_env = BTreeMap::from([("SCHEME".into(), "Chainworks Forge".into()), ("HOME".into(), "/tmp/provider-home".into())]);
+        let output = XcodeHostExecutorPlan::build(input).unwrap().execute_process(&process_config("/bin/sh")).await.unwrap();
+        assert_eq!((output.stdout.as_str(), output.stderr.as_str(), output.event.tool.as_str(), output.event.exit_status), ("host-stdout", "host-stderr", "xcodebuild", 7));
+        assert_eq!(output.event.cwd, workspace.path().to_string_lossy().into_owned());
+        assert_eq!((output.event.env_allowlist_applied, output.event.env_dropped_from_provider), (args(&["SCHEME"]), args(&["HOME"])));
         assert!(output.event.duration_ms >= 0);
     }
 
     #[tokio::test]
     async fn host_executor_process_reports_spawn_failure() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let mut input = host_input();
-        input.cwd = ".".to_string();
-        input.workspace_root = workspace.path().to_string_lossy().into_owned();
-        input.args = args(&["-version"]);
-        let plan = XcodeHostExecutorPlan::build(input).expect("host plan");
-
-        let error = plan
-            .execute_process(&process_config("/definitely/missing/xcodebuild"))
-            .await
-            .expect_err("spawn failure");
-
-        assert_eq!(error.reason_code, "p051_host_executor_spawn_failed");
+        let workspace = tempfile::tempdir().unwrap();
+        let plan = XcodeHostExecutorPlan::build(workspace_host_input(&workspace, &["-version"])).unwrap();
+        assert_eq!(plan.execute_process(&process_config("/definitely/missing/xcodebuild")).await.unwrap_err().reason_code, "p051_host_executor_spawn_failed");
     }
 
     #[tokio::test]
     async fn host_executor_process_reports_timeout() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let mut input = host_input();
-        input.cwd = ".".to_string();
-        input.workspace_root = workspace.path().to_string_lossy().into_owned();
-        input.args = args(&["-c", "sleep 5"]);
-        let plan = XcodeHostExecutorPlan::build(input).expect("host plan");
+        let workspace = tempfile::tempdir().unwrap();
+        let plan = XcodeHostExecutorPlan::build(workspace_host_input(&workspace, &["-c", "sleep 5"])).unwrap();
         let mut config = process_config("/bin/sh");
         config.timeout = Duration::from_millis(10);
-
-        let error = plan.execute_process(&config).await.expect_err("timeout");
-
-        assert_eq!(error.reason_code, "p051_host_executor_timeout");
+        assert_eq!(plan.execute_process(&config).await.unwrap_err().reason_code, "p051_host_executor_timeout");
     }
 
     #[tokio::test]
     async fn dispatch_executes_host_plan_and_persists_runtime_events() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let mut input = host_input();
-        input.cwd = ".".to_string();
-        input.workspace_root = workspace.path().to_string_lossy().into_owned();
-        input.args = args(&["-c", "printf dispatch-stdout; exit 3"]);
+        let workspace = tempfile::tempdir().unwrap();
         let request = XcodeShimDispatchRequest {
             agent_execution_id: Some(AgentExecutionId::new()),
             grant: grant(),
             attempt: attempt(),
-            plan_input: input,
+            plan_input: workspace_host_input(&workspace, &["-c", "printf dispatch-stdout; exit 3"]),
         };
         let sink = CapturingObservationSink::default();
-
         let outcome = dispatch_xcode_shim_request(request, &process_config("/bin/sh"), &sink).await;
-
         assert!(outcome.authorization.allowed);
-        assert_eq!(outcome.exit_status, 3);
-        assert_eq!(
-            outcome
-                .process_output
-                .as_ref()
-                .map(|output| output.stdout.as_str()),
-            Some("dispatch-stdout")
-        );
+        assert_eq!((outcome.exit_status, outcome.process_output.as_ref().map(|o| o.stdout.as_str())), (3, Some("dispatch-stdout")));
         let updates = sink.updates();
         assert_eq!(updates.len(), 2);
-        match &updates[0] {
-            XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::ShimInvocation(
-                event,
-            )) => {
-                assert_eq!(event.tool, "xcodebuild");
-                assert_eq!(event.policy_decision, "host_executor");
-                assert_eq!(event.policy_reason, "host_executor");
-                assert_eq!(event.derived_peer_pid, 42);
-                assert_eq!(event.claimed_provider_pid, 42);
-                assert!(!event.peer_pid_mismatch);
-                assert_eq!(event.exit_status, 3);
-            }
-            other => panic!("expected shim invocation event, got {other:?}"),
-        }
+        let event = sink.first_invocation();
+        assert_eq!((event.tool.as_str(), event.policy_decision.as_str(), event.policy_reason.as_str(), event.derived_peer_pid, event.claimed_provider_pid, event.peer_pid_mismatch, event.exit_status), ("xcodebuild", "host_executor", "host_executor", 42, 42, false, 3));
         match &updates[1] {
             XcodeRuntimeObservationUpdate::XcodeHostExecutorEvent(event) => {
-                assert_eq!(event.tool, "xcodebuild");
-                assert_eq!(event.exit_status, 3);
-                assert_eq!(event.cwd, workspace.path().to_string_lossy().into_owned());
+                assert_eq!((event.tool.as_str(), event.exit_status, event.cwd.as_str()), ("xcodebuild", 3, workspace.path().to_string_lossy().as_ref()));
             }
             other => panic!("expected host executor event, got {other:?}"),
         }
@@ -2602,576 +2452,218 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_executes_allowed_xcrun_passthrough() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let helper_dir = tempfile::tempdir().expect("helper dir");
+        let workspace = tempfile::tempdir().unwrap();
+        let helper_dir = tempfile::tempdir().unwrap();
         let helper_path = helper_dir.path().join("xcrun-helper");
-        std::fs::write(
-            &helper_path,
-            "#!/bin/sh\nprintf passthrough-stdout\nprintf passthrough-stderr >&2\nexit 9\n",
-        )
-        .expect("write helper");
+        std::fs::write(&helper_path, "#!/bin/sh\nprintf passthrough-stdout\nprintf passthrough-stderr >&2\nexit 9\n").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&helper_path, std::fs::Permissions::from_mode(0o700))
-                .expect("chmod helper");
+            std::fs::set_permissions(&helper_path, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let request = XcodeShimDispatchRequest {
             agent_execution_id: Some(AgentExecutionId::new()),
             grant: grant(),
             attempt: attempt(),
             plan_input: XcodeHostExecutorPlanInput {
-                invoked_tool: "xcrun".to_string(),
+                invoked_tool: "xcrun".into(),
                 args: args(&["--sdk", "macosx", "--show-sdk-path"]),
-                cwd: ".".to_string(),
+                cwd: ".".into(),
                 workspace_root: workspace.path().to_string_lossy().into_owned(),
-                provider_env: BTreeMap::from([(
-                    "CHAINWORKS_SECRET".to_string(),
-                    "should-not-leak".to_string(),
-                )]),
+                provider_env: BTreeMap::from([("CHAINWORKS_SECRET".into(), "should-not-leak".into())]),
                 simulator_candidates: Vec::new(),
                 toolchain_mapping_root: None,
             },
         };
         let config = XcodeHostExecutorProcessConfig {
-            tool_paths: BTreeMap::from([(
-                "xcrun".to_string(),
-                helper_path.to_string_lossy().into_owned(),
-            )]),
+            tool_paths: BTreeMap::from([("xcrun".into(), helper_path.to_string_lossy().into_owned())]),
             timeout: Duration::from_secs(5),
         };
         let sink = CapturingObservationSink::default();
-
         let outcome = dispatch_xcode_shim_request(request, &config, &sink).await;
-
         assert!(outcome.authorization.allowed);
-        assert_eq!(
-            outcome.policy.decision,
-            XcodeShimRouteDecision::XcrunPassthrough
-        );
-        assert_eq!(outcome.reason_code, None);
-        assert_eq!(outcome.exit_status, 9);
-        assert_eq!(outcome.plan, None);
+        assert_eq!((outcome.policy.decision, outcome.reason_code, outcome.exit_status, outcome.plan), (XcodeShimRouteDecision::XcrunPassthrough, None, 9, None));
         let output = outcome.process_output.expect("passthrough output");
-        assert_eq!(output.event.tool, "xcrun");
-        assert_eq!(output.stdout, "passthrough-stdout");
-        assert_eq!(output.stderr, "passthrough-stderr");
-        assert!(
-            output
-                .event
-                .env_dropped_from_provider
-                .contains(&"CHAINWORKS_SECRET".to_string()),
-            "passthrough must still apply the host env allowlist"
-        );
-        let updates = sink.updates();
-        assert_eq!(updates.len(), 1);
-        match &updates[0] {
-            XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::ShimInvocation(
-                event,
-            )) => {
-                assert_eq!(event.tool, "xcrun");
-                assert_eq!(event.policy_decision, "xcrun_passthrough");
-                assert_eq!(event.policy_reason, "xcrun_passthrough");
-                assert_eq!(event.exit_status, 9);
-            }
-            other => panic!("expected shim invocation event, got {other:?}"),
-        }
+        assert_eq!((output.event.tool.as_str(), output.stdout.as_str(), output.stderr.as_str()), ("xcrun", "passthrough-stdout", "passthrough-stderr"));
+        assert!(output.event.env_dropped_from_provider.contains(&"CHAINWORKS_SECRET".to_string()));
+        assert_eq!(sink.updates().len(), 1);
+        let event = sink.first_invocation();
+        assert_eq!((event.tool.as_str(), event.policy_decision.as_str(), event.policy_reason.as_str(), event.exit_status), ("xcrun", "xcrun_passthrough", "xcrun_passthrough", 9));
     }
 
     #[tokio::test]
     async fn dispatch_rejects_bad_token_before_host_process() {
-        let mut attempt = attempt();
-        attempt.token_secret = "wrong".to_string();
+        let mut att = attempt();
+        att.token_secret = "wrong".into();
         let request = XcodeShimDispatchRequest {
             agent_execution_id: Some(AgentExecutionId::new()),
             grant: grant(),
-            attempt,
+            attempt: att,
             plan_input: host_input(),
         };
         let sink = CapturingObservationSink::default();
-
         let outcome = dispatch_xcode_shim_request(request, &process_config("/bin/sh"), &sink).await;
-
-        assert!(!outcome.authorization.allowed);
-        assert_eq!(
-            outcome.reason_code.as_deref(),
-            Some("p051_shim_token_mismatch")
-        );
-        assert!(outcome.plan.is_none());
-        assert!(outcome.process_output.is_none());
-        let updates = sink.updates();
-        assert_eq!(updates.len(), 1);
-        match &updates[0] {
-            XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::ShimInvocation(
-                event,
-            )) => {
-                assert_eq!(event.policy_decision, "host_executor");
-                assert_eq!(event.policy_reason, "p051_shim_token_mismatch");
-                assert_eq!(event.exit_status, 126);
-            }
-            other => panic!("expected shim invocation event, got {other:?}"),
-        }
+        assert!(!outcome.authorization.allowed && outcome.plan.is_none() && outcome.process_output.is_none());
+        assert_eq!(outcome.reason_code.as_deref(), Some("p051_shim_token_mismatch"));
+        assert_eq!(sink.updates().len(), 1);
+        let event = sink.first_invocation();
+        assert_eq!((event.policy_decision.as_str(), event.policy_reason.as_str(), event.exit_status), ("host_executor", "p051_shim_token_mismatch", 126));
     }
 
     #[tokio::test]
     async fn socket_dispatch_uses_server_derived_peer_process() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let mut input = host_input();
-        input.cwd = ".".to_string();
-        input.workspace_root = workspace.path().to_string_lossy().into_owned();
-        input.args = args(&["-c", "printf socket-stdout; exit 4"]);
-        let request = XcodeShimSocketDispatchRequest {
-            agent_execution_id: Some(AgentExecutionId::new()),
-            operation_key: None,
-            token_id: "token-a".to_string(),
-            token_secret: "secret-a".to_string(),
-            now_epoch_ms: 1_500,
-            active_prompt: true,
-            plan_input: input,
-        };
+        let workspace = tempfile::tempdir().unwrap();
+        let request = socket_req("token-a", "secret-a", true, workspace_host_input(&workspace, &["-c", "printf socket-stdout; exit 4"]));
         let sink = Arc::new(CapturingObservationSink::default());
-
         #[cfg(unix)]
         {
-            let (client, server) = UnixStream::pair().expect("unix stream pair");
-            let grant = grant();
-            let config = process_config("/bin/sh");
+            let (client, server) = UnixStream::pair().unwrap();
             let handler_sink = sink.clone();
             let handler = tokio::spawn(async move {
-                handle_xcode_shim_unix_stream(
-                    server,
-                    grant,
-                    provider_process(),
-                    &config,
-                    &*handler_sink,
-                )
-                .await
+                handle_xcode_shim_unix_stream(server, grant(), provider_process(), &process_config("/bin/sh"), &*handler_sink).await
             });
-
-            let (client_reader, mut client_writer) = client.into_split();
-            let mut payload = serde_json::to_value(&request).expect("request json");
-            payload["peer_process"] = serde_json::json!({
-                "pid": 999,
-                "uid": 501,
-                "parent_pid": 999,
-                "start_time_fingerprint": "forged",
-                "executable_fingerprint": "forged"
-            });
-            client_writer
-                .write_all(serde_json::to_string(&payload).expect("payload").as_bytes())
-                .await
-                .expect("write payload");
-            client_writer.write_all(b"\n").await.expect("write newline");
-            client_writer
-                .shutdown()
-                .await
-                .expect("shutdown client write");
-
-            let mut response_line = String::new();
-            let mut reader = BufReader::new(client_reader);
-            reader
-                .read_line(&mut response_line)
-                .await
-                .expect("read response");
-            let response: XcodeShimDispatchOutcome =
-                serde_json::from_str(&response_line).expect("response json");
-            let handler_outcome = handler
-                .await
-                .expect("handler task")
-                .expect("handler result");
-
+            let mut payload = serde_json::to_value(&request).unwrap();
+            payload["peer_process"] = serde_json::json!({"pid": 999, "uid": 501, "parent_pid": 999, "start_time_fingerprint": "forged", "executable_fingerprint": "forged"});
+            let response = send_socket_json(client, &payload).await;
+            let handler_outcome = handler.await.unwrap().unwrap();
             assert!(response.authorization.allowed);
-            assert_eq!(response.exit_status, 4);
-            assert_eq!(handler_outcome.exit_status, 4);
-            assert_eq!(
-                response
-                    .process_output
-                    .as_ref()
-                    .map(|output| output.stdout.as_str()),
-                Some("socket-stdout")
-            );
+            assert_eq!((response.exit_status, handler_outcome.exit_status, response.process_output.as_ref().map(|o| o.stdout.as_str())), (4, 4, Some("socket-stdout")));
         }
-
-        let updates = sink.updates();
-        assert_eq!(updates.len(), 2);
-        match &updates[0] {
-            XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::ShimInvocation(
-                event,
-            )) => {
-                assert_eq!(event.derived_peer_pid, 42);
-                assert_eq!(event.claimed_provider_pid, 42);
-                assert!(!event.peer_pid_mismatch);
-                assert_eq!(event.exit_status, 4);
-            }
-            other => panic!("expected shim invocation event, got {other:?}"),
-        }
+        assert_eq!(sink.updates().len(), 2);
+        let event = sink.first_invocation();
+        assert_eq!((event.derived_peer_pid, event.claimed_provider_pid, event.peer_pid_mismatch, event.exit_status), (42, 42, false, 4));
     }
 
     #[tokio::test]
     async fn socket_dispatch_can_derive_peer_process_from_unix_credentials() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let mut input = host_input();
-        input.cwd = ".".to_string();
-        input.workspace_root = workspace.path().to_string_lossy().into_owned();
-        input.args = args(&["-c", "printf credential-stdout; exit 5"]);
-        let request = XcodeShimSocketDispatchRequest {
-            agent_execution_id: Some(AgentExecutionId::new()),
-            operation_key: None,
-            token_id: "token-live".to_string(),
-            token_secret: "secret-live".to_string(),
-            now_epoch_ms: 1_500,
-            active_prompt: true,
-            plan_input: input,
-        };
+        let workspace = tempfile::tempdir().unwrap();
+        let request = socket_req("token-live", "secret-live", true, workspace_host_input(&workspace, &["-c", "printf credential-stdout; exit 5"]));
         let sink = Arc::new(CapturingObservationSink::default());
-
         #[cfg(unix)]
         {
-            let (client, server) = UnixStream::pair().expect("unix stream pair");
-            let credentials = xcode_shim_peer_credentials(&server).expect("peer credentials");
-            assert!(credentials.pid > 0);
-            assert_eq!(credentials.uid, unsafe { libc::getuid() });
-
+            let (client, server) = UnixStream::pair().unwrap();
+            let credentials = xcode_shim_peer_credentials(&server).unwrap();
+            assert!(credentials.pid > 0 && credentials.uid == unsafe { libc::getuid() });
             let peer_process = XcodeShimProcessBinding {
                 pid: credentials.pid,
                 uid: credentials.uid,
                 parent_pid: Some(77),
                 ancestor_pids: Vec::new(),
-                start_time_fingerprint: Some("live-start".to_string()),
-                executable_fingerprint: Some("live-executable".to_string()),
+                start_time_fingerprint: Some("live-start".into()),
+                executable_fingerprint: Some("live-executable".into()),
             };
-            let grant = XcodeShimDispatchGrant::new(
-                "token-live",
-                "secret-live",
-                "lease-live",
-                peer_process.clone(),
-                1_000,
-                2_000,
-            );
-            let config = process_config("/bin/sh");
+            let live_grant = XcodeShimDispatchGrant::new("token-live", "secret-live", "lease-live", peer_process.clone(), 1_000, 2_000);
             let handler_sink = sink.clone();
             let handler = tokio::spawn(async move {
-                let inspector = StaticPeerInspector {
-                    expected_credentials: credentials,
-                    peer_process,
-                };
-                handle_xcode_shim_unix_stream_with_peer_credentials(
-                    server,
-                    grant,
-                    &config,
-                    &*handler_sink,
-                    &inspector,
-                )
-                .await
+                let inspector = StaticPeerInspector { expected_credentials: credentials, peer_process };
+                handle_xcode_shim_unix_stream_with_peer_credentials(server, live_grant, &process_config("/bin/sh"), &*handler_sink, &inspector).await
             });
-
-            let (client_reader, mut client_writer) = client.into_split();
-            let mut payload = serde_json::to_value(&request).expect("request json");
-            payload["peer_process"] = serde_json::json!({
-                "pid": 999,
-                "uid": 999,
-                "parent_pid": 999,
-                "start_time_fingerprint": "forged",
-                "executable_fingerprint": "forged"
-            });
-            client_writer
-                .write_all(serde_json::to_string(&payload).expect("payload").as_bytes())
-                .await
-                .expect("write payload");
-            client_writer.write_all(b"\n").await.expect("write newline");
-            client_writer
-                .shutdown()
-                .await
-                .expect("shutdown client write");
-
-            let mut response_line = String::new();
-            let mut reader = BufReader::new(client_reader);
-            reader
-                .read_line(&mut response_line)
-                .await
-                .expect("read response");
-            let response: XcodeShimDispatchOutcome =
-                serde_json::from_str(&response_line).expect("response json");
-            let handler_outcome = handler
-                .await
-                .expect("handler task")
-                .expect("handler result");
-
+            let mut payload = serde_json::to_value(&request).unwrap();
+            payload["peer_process"] = serde_json::json!({"pid": 999, "uid": 999, "parent_pid": 999, "start_time_fingerprint": "forged", "executable_fingerprint": "forged"});
+            let response = send_socket_json(client, &payload).await;
+            let handler_outcome = handler.await.unwrap().unwrap();
             assert!(response.authorization.allowed);
-            assert_eq!(response.exit_status, 5);
-            assert_eq!(handler_outcome.exit_status, 5);
-            assert_eq!(
-                response
-                    .process_output
-                    .as_ref()
-                    .map(|output| output.stdout.as_str()),
-                Some("credential-stdout")
-            );
+            assert_eq!((response.exit_status, handler_outcome.exit_status, response.process_output.as_ref().map(|o| o.stdout.as_str())), (5, 5, Some("credential-stdout")));
         }
-
-        let updates = sink.updates();
-        assert_eq!(updates.len(), 2);
-        match &updates[0] {
-            XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::ShimInvocation(
-                event,
-            )) => {
-                assert_eq!(event.policy_reason, "host_executor");
-                assert_eq!(event.exit_status, 5);
-                assert!(!event.peer_pid_mismatch);
-            }
-            other => panic!("expected shim invocation event, got {other:?}"),
-        }
+        assert_eq!(sink.updates().len(), 2);
+        let event = sink.first_invocation();
+        assert_eq!((event.policy_reason.as_str(), event.exit_status, event.peer_pid_mismatch), ("host_executor", 5, false));
     }
 
     #[tokio::test]
     async fn socket_dispatch_with_grant_resolver_overrides_client_active_prompt() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let mut input = host_input();
-        input.cwd = ".".to_string();
-        input.workspace_root = workspace.path().to_string_lossy().into_owned();
-        input.args = args(&["-c", "printf resolver-stdout; exit 6"]);
-        let request = XcodeShimSocketDispatchRequest {
-            agent_execution_id: Some(AgentExecutionId::new()),
-            operation_key: None,
-            token_id: "token-live".to_string(),
-            token_secret: "secret-live".to_string(),
-            now_epoch_ms: 1_500,
-            active_prompt: false,
-            plan_input: input,
-        };
+        let workspace = tempfile::tempdir().unwrap();
+        let request = socket_req("token-live", "secret-live", false, workspace_host_input(&workspace, &["-c", "printf resolver-stdout; exit 6"]));
         let sink = Arc::new(CapturingObservationSink::default());
-
         #[cfg(unix)]
         {
-            let (client, server) = UnixStream::pair().expect("unix stream pair");
-            let credentials = xcode_shim_peer_credentials(&server).expect("peer credentials");
+            let (client, server) = UnixStream::pair().unwrap();
+            let credentials = xcode_shim_peer_credentials(&server).unwrap();
             let peer_process = XcodeShimProcessBinding {
                 pid: credentials.pid,
                 uid: credentials.uid,
                 parent_pid: Some(77),
                 ancestor_pids: Vec::new(),
-                start_time_fingerprint: Some("live-start".to_string()),
-                executable_fingerprint: Some("live-executable".to_string()),
+                start_time_fingerprint: Some("live-start".into()),
+                executable_fingerprint: Some("live-executable".into()),
             };
-            let config = process_config("/bin/sh");
             let handler_sink = sink.clone();
             let handler = tokio::spawn(async move {
-                let inspector = StaticPeerInspector {
-                    expected_credentials: credentials,
-                    peer_process: peer_process.clone(),
-                };
+                let inspector = StaticPeerInspector { expected_credentials: credentials, peer_process: peer_process.clone() };
                 let resolver = StaticGrantResolver {
-                    expected_token_id: "token-live".to_string(),
-                    resolved: XcodeShimResolvedDispatch {
-                        grant: XcodeShimDispatchGrant::new(
-                            "token-live",
-                            "secret-live",
-                            "lease-live",
-                            peer_process,
-                            1_000,
-                            2_000,
-                        ),
+                    expected_token_id: "token-live".into(),
+                    resolved: Some(XcodeShimResolvedDispatch {
+                        grant: XcodeShimDispatchGrant::new("token-live", "secret-live", "lease-live", peer_process, 1_000, 2_000),
                         active_prompt: true,
-                    },
+                    }),
                 };
-                handle_xcode_shim_unix_stream_with_grant_resolver(
-                    server,
-                    &config,
-                    &*handler_sink,
-                    &inspector,
-                    &resolver,
-                )
-                .await
+                handle_xcode_shim_unix_stream_with_grant_resolver(server, &process_config("/bin/sh"), &*handler_sink, &inspector, &resolver).await
             });
-
-            let (client_reader, mut client_writer) = client.into_split();
-            client_writer
-                .write_all(serde_json::to_string(&request).expect("payload").as_bytes())
-                .await
-                .expect("write payload");
-            client_writer.write_all(b"\n").await.expect("write newline");
-            client_writer
-                .shutdown()
-                .await
-                .expect("shutdown client write");
-
-            let mut response_line = String::new();
-            let mut reader = BufReader::new(client_reader);
-            reader
-                .read_line(&mut response_line)
-                .await
-                .expect("read response");
-            let response: XcodeShimDispatchOutcome =
-                serde_json::from_str(&response_line).expect("response json");
-            let handler_outcome = handler
-                .await
-                .expect("handler task")
-                .expect("handler result");
-
-            assert!(response.authorization.allowed);
-            assert_eq!(response.exit_status, 6);
-            assert_eq!(handler_outcome.exit_status, 6);
+            let response = send_socket_json(client, &serde_json::to_value(&request).unwrap()).await;
+            let handler_outcome = handler.await.unwrap().unwrap();
+            assert!(response.authorization.allowed && response.exit_status == 6 && handler_outcome.exit_status == 6);
         }
-
-        let updates = sink.updates();
-        assert_eq!(updates.len(), 2);
-        match &updates[0] {
-            XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::ShimInvocation(
-                event,
-            )) => {
-                assert_eq!(event.policy_reason, "host_executor");
-                assert_eq!(event.exit_status, 6);
-            }
-            other => panic!("expected shim invocation event, got {other:?}"),
-        }
+        assert_eq!(sink.updates().len(), 2);
+        let event = sink.first_invocation();
+        assert_eq!((event.policy_reason.as_str(), event.exit_status), ("host_executor", 6));
     }
 
     #[tokio::test]
     async fn socket_dispatch_with_grant_resolver_rejects_unknown_token() {
-        let request = XcodeShimSocketDispatchRequest {
-            agent_execution_id: Some(AgentExecutionId::new()),
-            operation_key: None,
-            token_id: "missing-token".to_string(),
-            token_secret: "secret-live".to_string(),
-            now_epoch_ms: 1_500,
-            active_prompt: true,
-            plan_input: host_input(),
-        };
+        let request = socket_req("missing-token", "secret-live", true, host_input());
         let sink = Arc::new(CapturingObservationSink::default());
-
         #[cfg(unix)]
         {
-            let (client, server) = UnixStream::pair().expect("unix stream pair");
-            let credentials = xcode_shim_peer_credentials(&server).expect("peer credentials");
+            let (client, server) = UnixStream::pair().unwrap();
+            let credentials = xcode_shim_peer_credentials(&server).unwrap();
             let handler_sink = sink.clone();
             let handler = tokio::spawn(async move {
-                let inspector = StaticPeerInspector {
-                    expected_credentials: credentials,
-                    peer_process: provider_process(),
-                };
-                struct MissingGrantResolver;
-                #[async_trait]
-                impl XcodeShimGrantResolver for MissingGrantResolver {
-                    async fn resolve_grant(
-                        &self,
-                        _token_id: &str,
-                    ) -> anyhow::Result<XcodeShimResolvedDispatch> {
-                        anyhow::bail!("xcode_shim_unknown_token_id");
-                    }
-                }
-                let resolver = MissingGrantResolver;
-                handle_xcode_shim_unix_stream_with_grant_resolver(
-                    server,
-                    &process_config("/bin/sh"),
-                    &*handler_sink,
-                    &inspector,
-                    &resolver,
-                )
-                .await
+                let inspector = StaticPeerInspector { expected_credentials: credentials, peer_process: provider_process() };
+                let resolver = StaticGrantResolver { expected_token_id: String::new(), resolved: None };
+                handle_xcode_shim_unix_stream_with_grant_resolver(server, &process_config("/bin/sh"), &*handler_sink, &inspector, &resolver).await
             });
-
             let (client_reader, mut client_writer) = client.into_split();
-            client_writer
-                .write_all(serde_json::to_string(&request).expect("payload").as_bytes())
-                .await
-                .expect("write payload");
-            client_writer.write_all(b"\n").await.expect("write newline");
-            client_writer
-                .shutdown()
-                .await
-                .expect("shutdown client write");
+            client_writer.write_all(serde_json::to_string(&request).unwrap().as_bytes()).await.unwrap();
+            client_writer.write_all(b"\n").await.unwrap();
+            client_writer.shutdown().await.unwrap();
             drop(client_reader);
-
-            let error = handler
-                .await
-                .expect("handler task")
-                .expect_err("unknown token should fail");
-            assert!(error.to_string().contains("xcode_shim_unknown_token_id"));
+            assert!(handler.await.unwrap().unwrap_err().to_string().contains("xcode_shim_unknown_token_id"));
         }
-
         assert!(sink.updates().is_empty());
     }
 
     #[tokio::test]
     async fn socket_dispatch_response_redacts_token_bearing_surfaces() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let mut input = host_input();
-        input.cwd = ".".to_string();
-        input.workspace_root = workspace.path().to_string_lossy().into_owned();
-        input.args = args(&[
-            "-c",
-            "printf 'Bearer raw-stdout-token token=raw-stdout-query'; printf 'xcode-lease-raw-stderr-token authorization=raw-stderr-auth' >&2",
-            "token=raw-argv-token",
-        ]);
-        input
-            .provider_env
-            .insert("SCHEME".to_string(), "token=raw-env-token".to_string());
-        let request = XcodeShimSocketDispatchRequest {
-            agent_execution_id: Some(AgentExecutionId::new()),
-            operation_key: None,
-            token_id: "token-a".to_string(),
-            token_secret: "secret-a".to_string(),
-            now_epoch_ms: 1_500,
-            active_prompt: true,
-            plan_input: input,
-        };
+        let workspace = tempfile::tempdir().unwrap();
+        let mut input = workspace_host_input(
+            &workspace,
+            &[
+                "-c",
+                "printf 'Bearer raw-stdout-token token=raw-stdout-query'; printf 'xcode-lease-raw-stderr-token authorization=raw-stderr-auth' >&2",
+                "token=raw-argv-token",
+            ],
+        );
+        input.provider_env.insert("SCHEME".into(), "token=raw-env-token".into());
+        let request = socket_req("token-a", "secret-a", true, input);
         let sink = Arc::new(CapturingObservationSink::default());
-
         #[cfg(unix)]
         {
-            let (client, server) = UnixStream::pair().expect("unix stream pair");
-            let grant = grant();
-            let config = process_config("/bin/sh");
+            let (client, server) = UnixStream::pair().unwrap();
             let handler_sink = sink.clone();
             let handler = tokio::spawn(async move {
-                handle_xcode_shim_unix_stream(
-                    server,
-                    grant,
-                    provider_process(),
-                    &config,
-                    &*handler_sink,
-                )
-                .await
+                handle_xcode_shim_unix_stream(server, grant(), provider_process(), &process_config("/bin/sh"), &*handler_sink).await
             });
-
-            let (client_reader, mut client_writer) = client.into_split();
-            client_writer
-                .write_all(serde_json::to_string(&request).expect("payload").as_bytes())
-                .await
-                .expect("write payload");
-            client_writer.write_all(b"\n").await.expect("write newline");
-            client_writer
-                .shutdown()
-                .await
-                .expect("shutdown client write");
-
-            let mut response_line = String::new();
-            let mut reader = BufReader::new(client_reader);
-            reader
-                .read_line(&mut response_line)
-                .await
-                .expect("read response");
-            let response: XcodeShimDispatchOutcome =
-                serde_json::from_str(&response_line).expect("response json");
-            let handler_outcome = handler
-                .await
-                .expect("handler task")
-                .expect("handler result");
-
-            let serialized = serde_json::to_string(&response).expect("response string");
+            let response = send_socket_json(client, &serde_json::to_value(&request).unwrap()).await;
+            let handler_outcome = handler.await.unwrap().unwrap();
+            let serialized = serde_json::to_string(&response).unwrap();
             assert_eq!(response, handler_outcome);
-            assert!(!serialized.contains("raw-stdout-token"));
-            assert!(!serialized.contains("raw-stdout-query"));
-            assert!(!serialized.contains("raw-stderr-token"));
-            assert!(!serialized.contains("raw-stderr-auth"));
-            assert!(!serialized.contains("raw-argv-token"));
-            assert!(!serialized.contains("raw-env-token"));
-            assert!(serialized.contains("Bearer <redacted>"));
-            assert!(serialized.contains("token=<redacted>"));
-            assert!(serialized.contains("xcode-lease-<redacted>"));
-            assert!(serialized.contains("authorization=<redacted>"));
+            for raw in ["raw-stdout-token", "raw-stdout-query", "raw-stderr-token", "raw-stderr-auth", "raw-argv-token", "raw-env-token"] {
+                assert!(!serialized.contains(raw), "leaked {raw}");
+            }
+            for redacted in ["Bearer <redacted>", "token=<redacted>", "xcode-lease-<redacted>", "authorization=<redacted>"] {
+                assert!(serialized.contains(redacted), "missing {redacted}");
+            }
         }
-
         assert_eq!(sink.updates().len(), 2);
     }
 
@@ -3179,53 +2671,26 @@ mod tests {
     async fn socket_dispatch_rejects_server_derived_peer_mismatch() {
         let mut peer_process = provider_process();
         peer_process.pid = 43;
-        let request = XcodeShimSocketDispatchRequest {
-            agent_execution_id: Some(AgentExecutionId::new()),
-            operation_key: None,
-            token_id: "token-a".to_string(),
-            token_secret: "secret-a".to_string(),
-            now_epoch_ms: 1_500,
-            active_prompt: true,
-            plan_input: host_input(),
-        };
         let sink = CapturingObservationSink::default();
-
         let outcome = dispatch_xcode_shim_socket_request(
-            request,
+            socket_req("token-a", "secret-a", true, host_input()),
             grant(),
             peer_process,
             &process_config("/bin/sh"),
             &sink,
         )
         .await;
-
-        assert!(!outcome.authorization.allowed);
-        assert_eq!(
-            outcome.reason_code.as_deref(),
-            Some("p051_shim_peer_pid_mismatch")
-        );
-        assert!(outcome.process_output.is_none());
-        let updates = sink.updates();
-        assert_eq!(updates.len(), 1);
-        match &updates[0] {
-            XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::ShimInvocation(
-                event,
-            )) => {
-                assert_eq!(event.derived_peer_pid, 43);
-                assert_eq!(event.claimed_provider_pid, 42);
-                assert!(event.peer_pid_mismatch);
-                assert_eq!(event.policy_reason, "p051_shim_peer_pid_mismatch");
-            }
-            other => panic!("expected shim invocation event, got {other:?}"),
-        }
+        assert!(!outcome.authorization.allowed && outcome.process_output.is_none());
+        assert_eq!(outcome.reason_code.as_deref(), Some("p051_shim_peer_pid_mismatch"));
+        assert_eq!(sink.updates().len(), 1);
+        let event = sink.first_invocation();
+        assert_eq!((event.derived_peer_pid, event.claimed_provider_pid, event.peer_pid_mismatch, event.policy_reason.as_str()), (43, 42, true, "p051_shim_peer_pid_mismatch"));
     }
 
     #[test]
     fn authorizes_bound_provider_process_during_active_prompt() {
         let authorization = grant().authorize(&attempt());
-
-        assert!(authorization.allowed);
-        assert!(authorization.reason_code.is_none());
+        assert!(authorization.allowed && authorization.reason_code.is_none());
         assert_eq!(grant().token_sha256.len(), 64);
         assert_ne!(grant().token_sha256, "secret-a");
     }
@@ -3233,114 +2698,68 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn live_process_inspection_populates_runtime_fingerprints() {
-        let binding =
-            inspect_xcode_shim_process_binding(std::process::id(), current_process_uid()).unwrap();
-
-        assert_eq!(binding.pid, std::process::id());
-        assert_eq!(binding.uid, current_process_uid());
+        let binding = inspect_xcode_shim_process_binding(std::process::id(), current_process_uid()).unwrap();
+        assert_eq!((binding.pid, binding.uid), (std::process::id(), current_process_uid()));
         assert!(binding.parent_pid.is_some());
-        assert_eq!(
-            binding.start_time_fingerprint.as_ref().map(String::len),
-            Some(64)
-        );
-        assert_eq!(
-            binding.executable_fingerprint.as_ref().map(String::len),
-            Some(64)
-        );
+        assert_eq!(binding.start_time_fingerprint.as_ref().map(String::len), Some(64));
+        assert_eq!(binding.executable_fingerprint.as_ref().map(String::len), Some(64));
     }
 
     #[test]
     fn authorizes_descendant_shim_process_during_active_prompt() {
-        let mut attempt = attempt();
-        attempt.peer_process.pid = 99;
-        attempt.peer_process.parent_pid = Some(42);
-        attempt.peer_process.ancestor_pids = vec![42, 7];
-        attempt.peer_process.start_time_fingerprint = None;
-        attempt.peer_process.executable_fingerprint = None;
-
-        let authorization = grant().authorize(&attempt);
-
-        assert!(authorization.allowed);
-        assert!(authorization.reason_code.is_none());
+        let mut att = attempt();
+        att.peer_process.pid = 99;
+        att.peer_process.parent_pid = Some(42);
+        att.peer_process.ancestor_pids = vec![42, 7];
+        att.peer_process.start_time_fingerprint = None;
+        att.peer_process.executable_fingerprint = None;
+        let authorization = grant().authorize(&att);
+        assert!(authorization.allowed && authorization.reason_code.is_none());
     }
 
     #[test]
     fn rejects_stale_and_mismatched_shim_tokens() {
-        for (attempt, reason) in [
-            {
-                let mut attempt = attempt();
-                attempt.now_epoch_ms = 2_001;
-                (attempt, "p051_shim_token_stale")
-            },
-            {
-                let mut attempt = attempt();
-                attempt.token_secret = "wrong".to_string();
-                (attempt, "p051_shim_token_mismatch")
-            },
-            {
-                let mut attempt = attempt();
-                attempt.token_id = "other".to_string();
-                (attempt, "p051_shim_token_id_mismatch")
-            },
-        ] {
-            let authorization = grant().authorize(&attempt);
-
-            assert!(!authorization.allowed);
-            assert_eq!(authorization.reason_code.as_deref(), Some(reason));
+        let cases: &[(fn(&mut XcodeShimDispatchAttempt), &str)] = &[
+            (|a| a.now_epoch_ms = 2_001, "p051_shim_token_stale"),
+            (|a| a.token_secret = "wrong".into(), "p051_shim_token_mismatch"),
+            (|a| a.token_id = "other".into(), "p051_shim_token_id_mismatch"),
+        ];
+        for (mutate, reason) in cases {
+            let mut att = attempt();
+            mutate(&mut att);
+            let auth = grant().authorize(&att);
+            assert!(!auth.allowed && auth.reason_code.as_deref() == Some(*reason));
         }
     }
 
     #[test]
     fn rejects_same_uid_replay_from_different_process() {
-        let mut attempt = attempt();
-        attempt.peer_process.pid = 43;
-
-        let authorization = grant().authorize(&attempt);
-
-        assert!(!authorization.allowed);
-        assert_eq!(
-            authorization.reason_code.as_deref(),
-            Some("p051_shim_peer_pid_mismatch")
-        );
+        let mut att = attempt();
+        att.peer_process.pid = 43;
+        let auth = grant().authorize(&att);
+        assert!(!auth.allowed && auth.reason_code.as_deref() == Some("p051_shim_peer_pid_mismatch"));
     }
 
     #[test]
     fn rejects_forged_or_reused_process_identity() {
-        for (attempt, reason) in [
-            {
-                let mut attempt = attempt();
-                attempt.peer_process.parent_pid = Some(8);
-                (attempt, "p051_shim_process_tree_mismatch")
-            },
-            {
-                let mut attempt = attempt();
-                attempt.peer_process.start_time_fingerprint = Some("reused-pid".to_string());
-                (attempt, "p051_shim_process_start_mismatch")
-            },
-            {
-                let mut attempt = attempt();
-                attempt.peer_process.executable_fingerprint = Some("other-binary".to_string());
-                (attempt, "p051_shim_process_fingerprint_mismatch")
-            },
-        ] {
-            let authorization = grant().authorize(&attempt);
-
-            assert!(!authorization.allowed);
-            assert_eq!(authorization.reason_code.as_deref(), Some(reason));
+        let cases: &[(fn(&mut XcodeShimDispatchAttempt), &str)] = &[
+            (|a| a.peer_process.parent_pid = Some(8), "p051_shim_process_tree_mismatch"),
+            (|a| a.peer_process.start_time_fingerprint = Some("reused-pid".into()), "p051_shim_process_start_mismatch"),
+            (|a| a.peer_process.executable_fingerprint = Some("other-binary".into()), "p051_shim_process_fingerprint_mismatch"),
+        ];
+        for (mutate, reason) in cases {
+            let mut att = attempt();
+            mutate(&mut att);
+            let auth = grant().authorize(&att);
+            assert!(!auth.allowed && auth.reason_code.as_deref() == Some(*reason));
         }
     }
 
     #[test]
     fn rejects_dispatch_outside_active_prompt_window() {
-        let mut attempt = attempt();
-        attempt.active_prompt = false;
-
-        let authorization = grant().authorize(&attempt);
-
-        assert!(!authorization.allowed);
-        assert_eq!(
-            authorization.reason_code.as_deref(),
-            Some("p051_shim_no_active_prompt")
-        );
+        let mut att = attempt();
+        att.active_prompt = false;
+        let auth = grant().authorize(&att);
+        assert!(!auth.allowed && auth.reason_code.as_deref() == Some("p051_shim_no_active_prompt"));
     }
 }

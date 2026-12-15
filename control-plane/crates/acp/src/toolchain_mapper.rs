@@ -264,44 +264,23 @@ pub fn prepare_toolchain_mapping(
 
     deadline_check(start, family_str)?;
 
-    // Create root directory with owner-only permissions.
-    std::fs::create_dir_all(&root).map_err(|e| {
-        let reason = if e.kind() == std::io::ErrorKind::PermissionDenied {
-            ToolchainSetupFailureReason::PermissionDenied
-        } else {
-            ToolchainSetupFailureReason::InvalidRoot
-        };
-        ToolchainMappingSetupFailed::new(reason, family_str).with_detail(e.to_string())
-    })?;
+    // Create root and subdirectories with owner-only permissions.
+    create_private_dir(&root, family_str)?;
 
-    set_owner_only_permissions(&root, family_str)?;
-
-    // Create subdirectories.
     let mut created_directories = Vec::new();
     for &subdir in family.subdirectories() {
-        let subpath = root.join(subdir);
-        std::fs::create_dir_all(&subpath).map_err(|e| {
-            let reason = if e.kind() == std::io::ErrorKind::PermissionDenied {
-                ToolchainSetupFailureReason::PermissionDenied
-            } else {
-                ToolchainSetupFailureReason::InvalidRoot
-            };
-            ToolchainMappingSetupFailed::new(reason, family_str).with_detail(e.to_string())
-        })?;
-        set_owner_only_permissions(&subpath, family_str)?;
+        create_private_dir(&root.join(subdir), family_str)?;
         created_directories.push(subdir.to_string());
     }
 
     deadline_check(start, family_str)?;
 
     let setup_duration_ms = start.elapsed().as_millis() as i64;
-
     let relative_root_suffix = root
         .strip_prefix(toolchain_home)
         .unwrap_or(&root)
         .to_string_lossy()
         .to_string();
-
     let env_vars = if family == ToolchainFamily::Go {
         build_go_env_vars(&root)
     } else {
@@ -317,6 +296,18 @@ pub fn prepare_toolchain_mapping(
         setup_duration_ms,
         env_vars,
     })
+}
+
+fn create_private_dir(path: &Path, family_str: &str) -> Result<(), ToolchainMappingSetupFailed> {
+    std::fs::create_dir_all(path).map_err(|e| {
+        let reason = if e.kind() == std::io::ErrorKind::PermissionDenied {
+            ToolchainSetupFailureReason::PermissionDenied
+        } else {
+            ToolchainSetupFailureReason::InvalidRoot
+        };
+        ToolchainMappingSetupFailed::new(reason, family_str).with_detail(e.to_string())
+    })?;
+    set_owner_only_permissions(path, family_str)
 }
 
 fn deadline_check(start: Instant, family_str: &str) -> Result<(), ToolchainMappingSetupFailed> {
@@ -356,24 +347,12 @@ fn set_owner_only_permissions(
 /// GOENV=off is unconditional whenever Go isolation is enabled so that
 /// host-global GOENV state cannot override the mapped directories.
 pub fn build_go_env_vars(root: &Path) -> BTreeMap<String, String> {
-    let mut env = BTreeMap::new();
-    env.insert(
-        "GOCACHE".to_string(),
-        root.join("cache").to_string_lossy().to_string(),
-    );
-    env.insert(
-        "GOMODCACHE".to_string(),
-        root.join("mod").to_string_lossy().to_string(),
-    );
-    env.insert(
-        "GOPATH".to_string(),
-        root.join("go").to_string_lossy().to_string(),
-    );
-    env.insert(
-        "TMPDIR".to_string(),
-        root.join("tmp").to_string_lossy().to_string(),
-    );
-    // Unconditional: prevent host-global GOENV from overriding mapped dirs.
-    env.insert("GOENV".to_string(), "off".to_string());
-    env
+    BTreeMap::from([
+        ("GOCACHE".into(), root.join("cache").to_string_lossy().into_owned()),
+        ("GOMODCACHE".into(), root.join("mod").to_string_lossy().into_owned()),
+        ("GOPATH".into(), root.join("go").to_string_lossy().into_owned()),
+        ("TMPDIR".into(), root.join("tmp").to_string_lossy().into_owned()),
+        // Unconditional: prevent host-global GOENV from overriding mapped dirs.
+        ("GOENV".into(), "off".into()),
+    ])
 }

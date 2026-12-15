@@ -412,6 +412,14 @@ impl AcpSession {
         req: &ExecutionRequest,
         error_message: String,
     ) -> Option<ExecutionResult> {
+        let (provider_session_id, recovery) = self.recover_claude_task_complete(req)?;
+        Some(self.recovered_execution_result(req, provider_session_id, recovery, &error_message))
+    }
+
+    fn recover_claude_task_complete(
+        &self,
+        req: &ExecutionRequest,
+    ) -> Option<(String, ProviderSessionStoreTaskCompleteRecovery)> {
         if self.restricted_evidence || req.provider.trim().to_ascii_lowercase() != "claude" {
             return None;
         }
@@ -428,7 +436,7 @@ impl AcpSession {
             &req.expected_outputs,
             recovery_target.as_ref(),
         )?;
-        Some(self.recovered_execution_result(req, provider_session_id, recovery, &error_message))
+        Some((provider_session_id, recovery))
     }
 
     fn recovered_execution_result(
@@ -439,13 +447,9 @@ impl AcpSession {
         error_message: &str,
     ) -> ExecutionResult {
         let mcp_observation = self.transport.mcp_observation();
-        let actual_mcp_extensions = mcp_observation
+        let (actual_mcp_extensions, actual_mcp_runtime_ids) = mcp_observation
             .as_ref()
-            .map(|observation| observation.actual_extensions.clone())
-            .unwrap_or_default();
-        let actual_mcp_runtime_ids = mcp_observation
-            .as_ref()
-            .map(|observation| observation.actual_runtime_ids.clone())
+            .map(|o| (o.actual_extensions.clone(), o.actual_runtime_ids.clone()))
             .unwrap_or_default();
         let runtime_receipt = recovered_task_complete_runtime_receipt(
             self.transport.runtime_receipt().cloned(),
@@ -479,22 +483,7 @@ impl AcpSession {
         &self,
         req: &ExecutionRequest,
     ) -> Option<ProviderSessionStoreTaskCompleteRecovery> {
-        if self.restricted_evidence || req.provider.trim().to_ascii_lowercase() != "claude" {
-            return None;
-        }
-        let provider_session_id = req
-            .provider_session_id
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.transport.session_id().to_string());
-        let recovery_target = claude_session_store_recovery_target_from_request(req);
-        recover_claude_task_complete_from_projects_root(
-            &claude_projects_root(),
-            &provider_session_id,
-            &req.expected_outputs,
-            recovery_target.as_ref(),
-        )
+        self.recover_claude_task_complete(req).map(|(_, recovery)| recovery)
     }
 }
 
@@ -510,29 +499,14 @@ fn finalize_cleanup_spec(
     spec: &CleanupPathSpec,
     behavior: &AcpSessionCloseBehavior,
 ) -> Result<Option<ProviderSessionStoreCapture>> {
-    match spec.policy {
-        CleanupPathPolicy::DeleteRecursively => {
-            remove_cleanup_dir(&spec.path)?;
-            Ok(None)
+    let capture = match (&spec.policy, behavior) {
+        (CleanupPathPolicy::StageCodexSessionStore, AcpSessionCloseBehavior::StageForOutcome | AcpSessionCloseBehavior::ArchiveFailure(_)) => {
+            stage_codex_session_store(&spec.path)?
         }
-        CleanupPathPolicy::StageCodexSessionStore => match behavior {
-            AcpSessionCloseBehavior::Delete => {
-                remove_cleanup_dir(&spec.path)?;
-                Ok(None)
-            }
-            AcpSessionCloseBehavior::StageForOutcome => {
-                let capture = stage_codex_session_store(&spec.path)?;
-                remove_cleanup_dir(&spec.path)?;
-                Ok(capture)
-            }
-            AcpSessionCloseBehavior::ArchiveFailure(context) => {
-                let capture = stage_codex_session_store(&spec.path)?;
-                remove_cleanup_dir(&spec.path)?;
-                let _ = context;
-                Ok(capture)
-            }
-        },
-    }
+        _ => None,
+    };
+    remove_cleanup_dir(&spec.path)?;
+    Ok(capture)
 }
 
 fn stage_cleanup_spec_for_outcome(
@@ -619,9 +593,11 @@ fn canonical_provider_for_capture(provider: &str) -> Option<&'static str> {
     }
 }
 
-fn stage_claude_session_store(
+fn copy_claude_session_transcript(
+    staging_root: &Path,
     context: &ProviderSessionStoreArchiveContext,
-) -> Result<Option<ProviderSessionStoreCapture>> {
+    action: &str,
+) -> Result<Option<PathBuf>> {
     let Some(provider_session_id) = non_empty(context.provider_session_id.as_deref()) else {
         return Ok(None);
     };
@@ -629,15 +605,22 @@ fn stage_claude_session_store(
     if !projects_root.exists() {
         return Ok(None);
     }
-    let file_name = format!("{provider_session_id}.jsonl");
-    let Some(source) = find_file_named(&projects_root, &file_name)? else {
+    let Some(source) = find_file_named(&projects_root, &format!("{provider_session_id}.jsonl"))? else {
         return Ok(None);
     };
-    let relative = source.strip_prefix(&projects_root).unwrap_or(&source);
+    let relative = source.strip_prefix(&projects_root).unwrap_or(&source).to_path_buf();
+    let dest = staging_root.join("projects").join(&relative);
+    copy_file(&source, &dest).with_context(|| format!("{action} Claude provider transcript {}", source.display()))?;
+    Ok(Some(relative))
+}
+
+fn stage_claude_session_store(
+    context: &ProviderSessionStoreArchiveContext,
+) -> Result<Option<ProviderSessionStoreCapture>> {
     let staging_root = pending_session_store_root("claude");
-    let dest = staging_root.join("projects").join(relative);
-    copy_file(&source, &dest)
-        .with_context(|| format!("copy Claude provider transcript {}", source.display()))?;
+    let Some(relative) = copy_claude_session_transcript(&staging_root, context, "copy")? else {
+        return Ok(None);
+    };
     Ok(Some(ProviderSessionStoreCapture {
         provider: "claude".to_string(),
         staging_root: staging_root.to_string_lossy().into_owned(),
@@ -923,14 +906,13 @@ fn jsonl_files_under(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn latest_codex_task_complete_text_in_file(path: &Path) -> Option<String> {
-    let file = fs::File::open(path).ok()?;
-    let reader = std::io::BufReader::new(file);
+fn latest_output_line_in_file(
+    path: &Path,
+    mut extract: impl FnMut(&serde_json::Value) -> Option<String>,
+) -> Option<String> {
+    let reader = std::io::BufReader::new(fs::File::open(path).ok()?);
     let mut latest = None;
-    for line in reader.lines() {
-        let Ok(line) = line else {
-            continue;
-        };
+    for line in reader.lines().filter_map(Result::ok) {
         if line.len() > PROVIDER_SESSION_STORE_RECOVERY_LINE_CAP_BYTES
             || !line.contains("CHAINWORKS_OUTPUT")
         {
@@ -939,11 +921,15 @@ fn latest_codex_task_complete_text_in_file(path: &Path) -> Option<String> {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-        if let Some(text) = codex_session_line_agent_message(&value) {
-            latest = Some(text.to_string());
+        if let Some(text) = extract(&value) {
+            latest = Some(text);
         }
     }
     latest
+}
+
+fn latest_codex_task_complete_text_in_file(path: &Path) -> Option<String> {
+    latest_output_line_in_file(path, |value| codex_session_line_agent_message(value).map(str::to_string))
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -951,29 +937,10 @@ fn latest_claude_task_complete_text_in_file(
     path: &Path,
     target: Option<&ClaudeSessionStoreRecoveryTarget>,
 ) -> Option<String> {
-    let file = fs::File::open(path).ok()?;
-    let reader = std::io::BufReader::new(file);
-    let mut latest = None;
-    for line in reader.lines() {
-        let Ok(line) = line else {
-            continue;
-        };
-        if line.len() > PROVIDER_SESSION_STORE_RECOVERY_LINE_CAP_BYTES
-            || !line.contains("CHAINWORKS_OUTPUT")
-        {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        if let Some(text) = claude_session_line_assistant_terminal_text(&value) {
-            if !claude_session_store_text_matches_target(&text, target) {
-                continue;
-            }
-            latest = Some(text);
-        }
-    }
-    latest
+    latest_output_line_in_file(path, |value| {
+        claude_session_line_assistant_terminal_text(value)
+            .filter(|text| claude_session_store_text_matches_target(text, target))
+    })
 }
 
 fn codex_session_line_agent_message(value: &serde_json::Value) -> Option<&str> {
@@ -1183,23 +1150,7 @@ fn refresh_claude_session_store_capture(
     capture: &ProviderSessionStoreCapture,
     context: &ProviderSessionStoreArchiveContext,
 ) -> Result<()> {
-    let Some(provider_session_id) = non_empty(context.provider_session_id.as_deref()) else {
-        return Ok(());
-    };
-    let projects_root = claude_projects_root();
-    if !projects_root.exists() {
-        return Ok(());
-    }
-    let file_name = format!("{provider_session_id}.jsonl");
-    let Some(source) = find_file_named(&projects_root, &file_name)? else {
-        return Ok(());
-    };
-    let relative = source.strip_prefix(&projects_root).unwrap_or(&source);
-    let dest = Path::new(&capture.staging_root)
-        .join("projects")
-        .join(relative);
-    copy_file(&source, &dest)
-        .with_context(|| format!("refresh Claude provider transcript {}", source.display()))?;
+    let _ = copy_claude_session_transcript(Path::new(&capture.staging_root), context, "refresh")?;
     Ok(())
 }
 
@@ -1372,14 +1323,21 @@ mod tests {
 
     static SESSION_STORE_ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    #[tokio::test]
-    async fn close_signal_is_delivered_without_waiting_for_session_lock() {
-        let (close_tx, mut close_rx) = watch::channel(false);
-
-        AcpSessionHandle::send_close_signal(&close_tx);
-        close_rx.changed().await.expect("close signal");
-
-        assert!(*close_rx.borrow());
+    struct EnvVars(Vec<&'static str>);
+    impl EnvVars {
+        fn set(vars: &[(&'static str, PathBuf)]) -> Self {
+            for (k, v) in vars {
+                std::env::set_var(k, v);
+            }
+            Self(vars.iter().map(|(k, _)| *k).collect())
+        }
+    }
+    impl Drop for EnvVars {
+        fn drop(&mut self) {
+            for k in &self.0 {
+                std::env::remove_var(k);
+            }
+        }
     }
 
     fn write_file(path: &Path, body: &str) {
@@ -1389,10 +1347,7 @@ mod tests {
         fs::write(path, body).unwrap();
     }
 
-    fn archive_context(
-        provider: &str,
-        provider_session_id: Option<&str>,
-    ) -> ProviderSessionStoreArchiveContext {
+    fn archive_context(provider: &str, provider_session_id: Option<&str>) -> ProviderSessionStoreArchiveContext {
         ProviderSessionStoreArchiveContext {
             provider: provider.into(),
             run_id: "run-1".into(),
@@ -1415,6 +1370,10 @@ mod tests {
             aggregate_acceptance_cap_bytes: 256 * 1024,
             ..crate::test_records::test_expected_output()
         }
+    }
+
+    fn claude_assistant_line(id: &str, text: &str) -> String {
+        json!({"type": "assistant", "message": {"id": id, "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}}).to_string()
     }
 
     fn runtime_receipt(provider: &str) -> AcpRuntimeReceipt {
@@ -1443,30 +1402,37 @@ mod tests {
         }
     }
 
+    fn codex_staged_capture(staging_root: &Path) -> ProviderSessionStoreCapture {
+        write_file(&staging_root.join("sessions").join("a.json"), "a");
+        ProviderSessionStoreCapture {
+            provider: "codex".into(),
+            staging_root: staging_root.to_string_lossy().into_owned(),
+            captured_subdirs: vec!["sessions".into()],
+        }
+    }
+
+    #[tokio::test]
+    async fn close_signal_is_delivered_without_waiting_for_session_lock() {
+        let (close_tx, mut close_rx) = watch::channel(false);
+        AcpSessionHandle::send_close_signal(&close_tx);
+        close_rx.changed().await.expect("close signal");
+        assert!(*close_rx.borrow());
+    }
+
     #[test]
     fn stage_codex_session_store_copies_only_session_directories() {
         let _guard = SESSION_STORE_ENV_LOCK.lock().unwrap();
         let temp = tempdir().unwrap();
         let runtime_home = temp.path().join("runtime-home");
-        write_file(&runtime_home.join("sessions").join("a.json"), "a");
-        write_file(&runtime_home.join("archived_sessions").join("b.json"), "b");
-        write_file(&runtime_home.join("tmp").join("noise.txt"), "noise");
-
-        let capture = stage_codex_session_store(&runtime_home)
-            .unwrap()
-            .expect("capture expected");
-
+        write_file(&runtime_home.join("sessions/a.json"), "a");
+        write_file(&runtime_home.join("archived_sessions/b.json"), "b");
+        write_file(&runtime_home.join("tmp/noise.txt"), "noise");
+        let capture = stage_codex_session_store(&runtime_home).unwrap().expect("capture expected");
         let staging_root = Path::new(&capture.staging_root);
-        assert!(staging_root.join("sessions").join("a.json").exists());
-        assert!(staging_root
-            .join("archived_sessions")
-            .join("b.json")
-            .exists());
+        assert!(staging_root.join("sessions/a.json").exists());
+        assert!(staging_root.join("archived_sessions/b.json").exists());
         assert!(!staging_root.join("tmp").exists());
-        assert_eq!(
-            capture.captured_subdirs,
-            vec!["sessions".to_string(), "archived_sessions".to_string()]
-        );
+        assert_eq!(capture.captured_subdirs, ["sessions", "archived_sessions"]);
     }
 
     #[test]
@@ -1474,10 +1440,8 @@ mod tests {
         let _guard = SESSION_STORE_ENV_LOCK.lock().unwrap();
         let temp = tempdir().unwrap();
         let runtime_home = temp.path().join("runtime-home");
-        write_file(&runtime_home.join("tmp").join("noise.txt"), "noise");
-
-        let capture = stage_codex_session_store(&runtime_home).unwrap();
-        assert!(capture.is_none());
+        write_file(&runtime_home.join("tmp/noise.txt"), "noise");
+        assert!(stage_codex_session_store(&runtime_home).unwrap().is_none());
     }
 
     #[test]
@@ -1486,27 +1450,21 @@ mod tests {
         let runtime_home = temp.path().join("runtime-home");
         let output_path = runtime_home.join("audit/proposal-vs-implementation.json");
         let output_path_string = output_path.to_string_lossy().into_owned();
-        let session_line = serde_json::json!({
+        let session_line = json!({
             "timestamp": "2026-05-31T08:30:25.238Z",
             "type": "event_msg",
             "payload": {
                 "type": "task_complete",
                 "turn_id": "turn-1",
-                "last_agent_message": serde_json::json!({
-                    "CHAINWORKS_OUTPUT": {
-                        output_path_string.as_str(): {
-                            "status": "needs_code_fixes",
-                            "matches_proposal": false,
-                            "missing_items": []
-                        }
-                    }
-                }).to_string()
+                "last_agent_message": json!({"CHAINWORKS_OUTPUT": {
+                    output_path_string.as_str(): {"status": "needs_code_fixes", "matches_proposal": false, "missing_items": []}
+                }}).to_string()
             }
         });
-        write_file(
-            &runtime_home.join("sessions/2026/05/31/rollout-2026-05-31.jsonl"),
-            &format!("{session_line}\n"),
-        );
+        write_file(&runtime_home.join("sessions/2026/05/31/rollout-2026-05-31.jsonl"), &format!("{session_line}\n"));
+        let mut expected = expected_output("audit_report");
+        expected.target_path = output_path_string.clone();
+        expected.display_label = "Audit report".into();
         let req = ExecutionRequest {
             run_id: domain::ids::RunId::new(),
             stage_id: "state_9_implementation_reviewed".into(),
@@ -1516,29 +1474,15 @@ mod tests {
             model: Some("gpt-5.6".into()),
             workspace_root: temp.path().to_string_lossy().into_owned(),
             prompt: "audit".into(),
-            expected_outputs: vec![domain::discovery::ExpectedOutputSpec {
-                output_name: "audit_report".into(),
-                target_path: output_path_string.clone(),
-                display_label: "Audit report".into(),
-                contract_id: Some("audit_report_v1".into()),
-                max_bytes: 128 * 1024,
-                aggregate_acceptance_cap_bytes: 256 * 1024,
-                ..crate::test_records::test_expected_output()
-            }],
+            expected_outputs: vec![expected],
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            owner_kind: "stage_execution".to_string(),
+            owner_kind: "stage_execution".into(),
             ..crate::test_requests::execution_request()
         };
-
-        let recovery = recover_codex_task_complete_from_runtime_home(&runtime_home, &req)
-            .expect("Codex task_complete recovery expected");
-
+        let recovery = recover_codex_task_complete_from_runtime_home(&runtime_home, &req).expect("Codex recovery expected");
         assert_eq!(recovery.discovered_artifacts.len(), 1);
         assert_eq!(recovery.discovered_artifacts[0].name, output_path_string);
-        assert_eq!(
-            recovery.completion_text_capture.capture_source,
-            Some(AcpCompletionCaptureSource::ProviderSessionStoreTaskComplete)
-        );
+        assert_eq!(recovery.completion_text_capture.capture_source, Some(AcpCompletionCaptureSource::ProviderSessionStoreTaskComplete));
         assert!(recovery.text.contains("\"CHAINWORKS_OUTPUT\""));
     }
 
@@ -1547,58 +1491,19 @@ mod tests {
         let temp = tempdir().unwrap();
         let projects_root = temp.path().join("claude-projects");
         let expected_outputs = vec![expected_output("implementation_report")];
-        let older_line = serde_json::json!({
-            "type": "assistant",
-            "message": {
-                "id": "msg-older",
-                "stop_reason": "end_turn",
-                "content": [{
-                    "type": "text",
-                    "text": r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"stale"}}}"#
-                }]
-            }
-        });
-        let latest_line = serde_json::json!({
-            "type": "assistant",
-            "message": {
-                "id": "msg-latest",
-                "stop_reason": "end_turn",
-                "content": [{
-                    "type": "text",
-                    "text": r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"ready"}}}"#
-                }]
-            }
-        });
-        write_file(
-            &projects_root
-                .join("-workspace")
-                .join("provider-session-1.jsonl"),
-            &format!("{older_line}\n{latest_line}\n"),
+        let body = format!(
+            "{}\n{}\n",
+            claude_assistant_line("msg-older", r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"stale"}}}"#),
+            claude_assistant_line("msg-latest", r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"ready"}}}"#),
         );
-
-        let recovery = recover_claude_task_complete_from_projects_root(
-            &projects_root,
-            "provider-session-1",
-            &expected_outputs,
-            None,
-        )
-        .expect("Claude recovery expected");
-
+        write_file(&projects_root.join("-workspace/provider-session-1.jsonl"), &body);
+        let recovery = recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", &expected_outputs, None)
+            .expect("Claude recovery expected");
         assert_eq!(recovery.discovered_artifacts.len(), 1);
-        assert_eq!(
-            recovery.discovered_artifacts[0].name,
-            "implementation_report"
-        );
-        assert!(
-            std::str::from_utf8(&recovery.discovered_artifacts[0].content)
-                .unwrap()
-                .contains("\"ready\"")
-        );
+        assert_eq!(recovery.discovered_artifacts[0].name, "implementation_report");
+        assert!(std::str::from_utf8(&recovery.discovered_artifacts[0].content).unwrap().contains("\"ready\""));
         assert!(!recovery.text.contains("stale"));
-        assert_eq!(
-            recovery.completion_text_capture.capture_source,
-            Some(AcpCompletionCaptureSource::ProviderSessionStoreFinalResponse)
-        );
+        assert_eq!(recovery.completion_text_capture.capture_source, Some(AcpCompletionCaptureSource::ProviderSessionStoreFinalResponse));
     }
 
     #[test]
@@ -1607,349 +1512,122 @@ mod tests {
         let projects_root = temp.path().join("claude-projects");
         let expected_outputs = vec![expected_output("implementation_report")];
         let target = ClaudeSessionStoreRecoveryTarget {
-            prompt_turn_marker_id: Some(
-                "p086-prompt-turn:cont-expected:provider_session_attach".to_string(),
-            ),
+            prompt_turn_marker_id: Some("p086-prompt-turn:cont-expected:provider_session_attach".into()),
             request_fingerprint_sha256: Some("f".repeat(64)),
-            stage_execution_id: Some("stage-exec-expected".to_string()),
-            agent_execution_id: Some("agent-exec-expected".to_string()),
+            stage_execution_id: Some("stage-exec-expected".into()),
+            agent_execution_id: Some("agent-exec-expected".into()),
         };
-        let wrong_target_line = serde_json::json!({
-            "type": "assistant",
-            "message": {
-                "id": "msg-wrong-target",
-                "stop_reason": "end_turn",
-                "content": [{
-                    "type": "text",
-                    "text": format!(
-                        "{}\n{}\n{}\n{}\n{}",
-                        "p086-prompt-turn:cont-other:provider_session_attach",
-                        "0".repeat(64),
-                        "stage-exec-other",
-                        "agent-exec-other",
-                        r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"wrong-target"}}}"#
-                    )
-                }]
-            }
-        });
-        let matching_line = serde_json::json!({
-            "type": "assistant",
-            "message": {
-                "id": "msg-matching-target",
-                "stop_reason": "end_turn",
-                "content": [{
-                    "type": "text",
-                    "text": format!(
-                        "{}\n{}\n{}\n{}\n{}",
-                        target.prompt_turn_marker_id.as_deref().unwrap(),
-                        target.request_fingerprint_sha256.as_deref().unwrap(),
-                        target.stage_execution_id.as_deref().unwrap(),
-                        target.agent_execution_id.as_deref().unwrap(),
-                        r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"ready"}}}"#
-                    )
-                }]
-            }
-        });
+        let wrong_text = format!(
+            "p086-prompt-turn:cont-other:provider_session_attach\n{}\nstage-exec-other\nagent-exec-other\n{}",
+            "0".repeat(64),
+            r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"wrong-target"}}}"#
+        );
+        let matching_text = format!(
+            "{}\n{}\n{}\n{}\n{}",
+            target.prompt_turn_marker_id.as_deref().unwrap(),
+            target.request_fingerprint_sha256.as_deref().unwrap(),
+            target.stage_execution_id.as_deref().unwrap(),
+            target.agent_execution_id.as_deref().unwrap(),
+            r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"ready"}}}"#
+        );
         write_file(
-            &projects_root
-                .join("-workspace")
-                .join("provider-session-1.jsonl"),
-            &format!("{wrong_target_line}\n{matching_line}\n"),
+            &projects_root.join("-workspace/provider-session-1.jsonl"),
+            &format!("{}\n{}\n", claude_assistant_line("msg-wrong-target", &wrong_text), claude_assistant_line("msg-matching-target", &matching_text)),
         );
-
-        let recovery = recover_claude_task_complete_from_projects_root(
-            &projects_root,
-            "provider-session-1",
-            &expected_outputs,
-            Some(&target),
-        )
-        .expect("Claude target-bound recovery expected");
-
-        assert!(
-            std::str::from_utf8(&recovery.discovered_artifacts[0].content)
-                .unwrap()
-                .contains("\"ready\"")
-        );
+        let recovery = recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", &expected_outputs, Some(&target))
+            .expect("Claude target-bound recovery expected");
+        assert!(std::str::from_utf8(&recovery.discovered_artifacts[0].content).unwrap().contains("\"ready\""));
         assert!(!recovery.text.contains("wrong-target"));
-
-        let mismatched_target = ClaudeSessionStoreRecoveryTarget {
-            request_fingerprint_sha256: Some("1".repeat(64)),
-            ..target
-        };
-        let recovery = recover_claude_task_complete_from_projects_root(
-            &projects_root,
-            "provider-session-1",
-            &expected_outputs,
-            Some(&mismatched_target),
-        );
-
-        assert!(recovery.is_none());
+        let mismatched = ClaudeSessionStoreRecoveryTarget { request_fingerprint_sha256: Some("1".repeat(64)), ..target };
+        assert!(recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", &expected_outputs, Some(&mismatched)).is_none());
     }
 
     #[test]
     fn claude_session_store_ignores_transcript_for_different_provider_session_id() {
         let temp = tempdir().unwrap();
         let projects_root = temp.path().join("claude-projects");
-        let expected_outputs = vec![expected_output("implementation_report")];
-        let line = serde_json::json!({
-            "type": "assistant",
-            "message": {
-                "stop_reason": "end_turn",
-                "content": [{
-                    "type": "text",
-                    "text": r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"ready"}}}"#
-                }]
-            }
-        });
-        write_file(
-            &projects_root
-                .join("-workspace")
-                .join("other-provider-session.jsonl"),
-            &format!("{line}\n"),
-        );
-
-        let recovery = recover_claude_task_complete_from_projects_root(
-            &projects_root,
-            "provider-session-1",
-            &expected_outputs,
-            None,
-        );
-
-        assert!(recovery.is_none());
+        let line = claude_assistant_line("msg-1", r#"{"CHAINWORKS_OUTPUT":{"implementation_report":{"status":"ready"}}}"#);
+        write_file(&projects_root.join("-workspace/other-provider-session.jsonl"), &format!("{line}\n"));
+        assert!(recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", &[expected_output("implementation_report")], None).is_none());
     }
 
     #[test]
     fn claude_session_store_returns_none_without_chainworks_output() {
         let temp = tempdir().unwrap();
         let projects_root = temp.path().join("claude-projects");
-        let expected_outputs = vec![expected_output("implementation_report")];
-        let line = serde_json::json!({
-            "type": "assistant",
-            "message": {
-                "stop_reason": "end_turn",
-                "content": [{
-                    "type": "text",
-                    "text": "Finished without a structured output envelope."
-                }]
-            }
-        });
-        write_file(
-            &projects_root
-                .join("-workspace")
-                .join("provider-session-1.jsonl"),
-            &format!("{line}\n"),
-        );
-
-        let recovery = recover_claude_task_complete_from_projects_root(
-            &projects_root,
-            "provider-session-1",
-            &expected_outputs,
-            None,
-        );
-
-        assert!(recovery.is_none());
+        let line = claude_assistant_line("msg-1", "Finished without a structured output envelope.");
+        write_file(&projects_root.join("-workspace/provider-session-1.jsonl"), &format!("{line}\n"));
+        assert!(recover_claude_task_complete_from_projects_root(&projects_root, "provider-session-1", &[expected_output("implementation_report")], None).is_none());
     }
 
     #[test]
     fn stage_claude_session_store_copies_native_transcript_by_provider_session_id() {
         let _guard = SESSION_STORE_ENV_LOCK.lock().unwrap();
         let temp = tempdir().unwrap();
-        std::env::set_var(
-            "CHAINWORKS_SESSION_STORE_ROOT",
-            temp.path()
-                .join("pending-root")
-                .to_string_lossy()
-                .to_string(),
-        );
-        std::env::set_var(
-            "CHAINWORKS_CLAUDE_SESSION_STORE_ROOT",
-            temp.path()
-                .join("claude-projects")
-                .to_string_lossy()
-                .to_string(),
-        );
-        let transcript = temp
-            .path()
-            .join("claude-projects")
-            .join("-workspace")
-            .join("provider-session-1.jsonl");
-        write_file(&transcript, "{\"type\":\"assistant\"}\n");
-
-        let capture = stage_external_provider_session_store(&archive_context(
-            "claude",
-            Some("provider-session-1"),
-        ))
-        .unwrap()
-        .expect("capture expected");
-
+        let _env = EnvVars::set(&[
+            ("CHAINWORKS_SESSION_STORE_ROOT", temp.path().join("pending-root")),
+            ("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT", temp.path().join("claude-projects")),
+        ]);
+        write_file(&temp.path().join("claude-projects/-workspace/provider-session-1.jsonl"), "{\"type\":\"assistant\"}\n");
+        let capture = stage_external_provider_session_store(&archive_context("claude", Some("provider-session-1")))
+            .unwrap()
+            .expect("capture expected");
         assert_eq!(capture.provider, "claude");
-        assert!(Path::new(&capture.staging_root)
-            .join("projects")
-            .join("-workspace")
-            .join("provider-session-1.jsonl")
-            .exists());
-        std::env::remove_var("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT");
-        std::env::remove_var("CHAINWORKS_SESSION_STORE_ROOT");
+        assert!(Path::new(&capture.staging_root).join("projects/-workspace/provider-session-1.jsonl").exists());
     }
 
     #[test]
     fn finalize_provider_session_store_refreshes_claude_staging_before_archive() {
         let _guard = SESSION_STORE_ENV_LOCK.lock().unwrap();
         let temp = tempdir().unwrap();
-        std::env::set_var(
-            "CHAINWORKS_SESSION_STORE_ROOT",
-            temp.path()
-                .join("pending-root")
-                .to_string_lossy()
-                .to_string(),
-        );
-        std::env::set_var(
-            "CHAINWORKS_CLAUDE_SESSION_STORE_ROOT",
-            temp.path()
-                .join("claude-projects")
-                .to_string_lossy()
-                .to_string(),
-        );
-        std::env::set_var(
-            "CHAINWORKS_APP_SUPPORT_ROOT",
-            temp.path()
-                .join("app-support")
-                .to_string_lossy()
-                .to_string(),
-        );
-        let transcript = temp
-            .path()
-            .join("claude-projects")
-            .join("-workspace")
-            .join("provider-session-1.jsonl");
+        let _env = EnvVars::set(&[
+            ("CHAINWORKS_SESSION_STORE_ROOT", temp.path().join("pending-root")),
+            ("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT", temp.path().join("claude-projects")),
+            ("CHAINWORKS_APP_SUPPORT_ROOT", temp.path().join("app-support")),
+        ]);
+        let transcript = temp.path().join("claude-projects/-workspace/provider-session-1.jsonl");
         write_file(&transcript, "{\"type\":\"assistant\",\"text\":\"early\"}\n");
         let context = archive_context("claude", Some("provider-session-1"));
-        let capture = stage_external_provider_session_store(&context)
-            .unwrap()
-            .expect("capture expected");
-
-        write_file(
-            &transcript,
-            "{\"type\":\"assistant\",\"text\":\"early\"}\n{\"type\":\"assistant\",\"text\":\"final\"}\n",
-        );
-
-        let archive_root = finalize_provider_session_store_capture(&capture, true, &context)
-            .unwrap()
-            .expect("archive root expected");
-        let archived_transcript = archive_root
-            .join("projects")
-            .join("-workspace")
-            .join("provider-session-1.jsonl");
-        let archived = std::fs::read_to_string(archived_transcript).unwrap();
-        assert!(archived.contains("\"final\""));
-
-        std::env::remove_var("CHAINWORKS_APP_SUPPORT_ROOT");
-        std::env::remove_var("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT");
-        std::env::remove_var("CHAINWORKS_SESSION_STORE_ROOT");
+        let capture = stage_external_provider_session_store(&context).unwrap().expect("capture expected");
+        write_file(&transcript, "{\"type\":\"assistant\",\"text\":\"early\"}\n{\"type\":\"assistant\",\"text\":\"final\"}\n");
+        let archive_root = finalize_provider_session_store_capture(&capture, true, &context).unwrap().expect("archive root");
+        assert!(fs::read_to_string(archive_root.join("projects/-workspace/provider-session-1.jsonl")).unwrap().contains("\"final\""));
     }
 
     #[test]
     fn stage_runtime_receipt_capture_creates_fallback_when_provider_store_missing() {
         let _guard = SESSION_STORE_ENV_LOCK.lock().unwrap();
         let temp = tempdir().unwrap();
-        std::env::set_var(
-            "CHAINWORKS_SESSION_STORE_ROOT",
-            temp.path()
-                .join("pending-root")
-                .to_string_lossy()
-                .to_string(),
-        );
-
-        let capture = stage_runtime_receipt_capture(
-            None,
-            &archive_context("auggie", Some("provider-session-1")),
-            &runtime_receipt("auggie"),
-        )
-        .unwrap();
-
+        let _env = EnvVars::set(&[("CHAINWORKS_SESSION_STORE_ROOT", temp.path().join("pending-root"))]);
+        let capture = stage_runtime_receipt_capture(None, &archive_context("auggie", Some("provider-session-1")), &runtime_receipt("auggie")).unwrap();
         assert_eq!(capture.provider, "auggie");
-        assert!(Path::new(&capture.staging_root)
-            .join("acp-runtime-receipt.json")
-            .exists());
-        assert!(capture
-            .captured_subdirs
-            .contains(&"acp-runtime-receipt.json".to_string()));
-        std::env::remove_var("CHAINWORKS_SESSION_STORE_ROOT");
+        assert!(Path::new(&capture.staging_root).join("acp-runtime-receipt.json").exists());
+        assert!(capture.captured_subdirs.contains(&"acp-runtime-receipt.json".to_string()));
     }
 
     #[test]
     fn finalize_provider_session_store_capture_archives_failed_capture_with_metadata() {
         let _guard = SESSION_STORE_ENV_LOCK.lock().unwrap();
         let temp = tempdir().unwrap();
-        std::env::set_var(
-            "CHAINWORKS_SESSION_STORE_ROOT",
-            temp.path()
-                .join("archive-root")
-                .to_string_lossy()
-                .to_string(),
-        );
+        let _env = EnvVars::set(&[("CHAINWORKS_SESSION_STORE_ROOT", temp.path().join("archive-root"))]);
         let staging_root = temp.path().join("staging-root");
-        write_file(&staging_root.join("sessions").join("a.json"), "a");
-
-        let capture = ProviderSessionStoreCapture {
-            provider: "codex".into(),
-            staging_root: staging_root.to_string_lossy().into_owned(),
-            captured_subdirs: vec!["sessions".into()],
-        };
-        let context = ProviderSessionStoreArchiveContext {
-            provider: "codex".into(),
-            run_id: "run-1".into(),
-            stage_id: "state_9".into(),
-            agent_id: "proposal_implementation_auditor".into(),
-            agent_execution_id: Some("agent-exec-1".into()),
-            session_generation_id: Some("session-gen-1".into()),
-            provider_session_id: Some("provider-session-1".into()),
-            failure_kind: "provider_timeout".into(),
-        };
-
-        let archive_root = finalize_provider_session_store_capture(&capture, true, &context)
+        let capture = codex_staged_capture(&staging_root);
+        let archive_root = finalize_provider_session_store_capture(&capture, true, &archive_context("codex", Some("provider-session-1")))
             .unwrap()
-            .expect("archive root expected");
-        assert!(archive_root.join("sessions").join("a.json").exists());
-        assert!(archive_root.join("metadata.json").exists());
-        assert!(!staging_root.exists());
-        std::env::remove_var("CHAINWORKS_SESSION_STORE_ROOT");
+            .expect("archive root");
+        assert!(archive_root.join("sessions/a.json").exists() && archive_root.join("metadata.json").exists() && !staging_root.exists());
     }
 
     #[test]
     fn finalize_provider_session_store_capture_removes_staged_copy_on_success() {
         let _guard = SESSION_STORE_ENV_LOCK.lock().unwrap();
         let temp = tempdir().unwrap();
-        std::env::set_var(
-            "CHAINWORKS_SESSION_STORE_ROOT",
-            temp.path()
-                .join("archive-root")
-                .to_string_lossy()
-                .to_string(),
-        );
+        let _env = EnvVars::set(&[("CHAINWORKS_SESSION_STORE_ROOT", temp.path().join("archive-root"))]);
         let staging_root = temp.path().join("staging-root");
-        write_file(&staging_root.join("sessions").join("a.json"), "a");
-
-        let capture = ProviderSessionStoreCapture {
-            provider: "codex".into(),
-            staging_root: staging_root.to_string_lossy().into_owned(),
-            captured_subdirs: vec!["sessions".into()],
-        };
-        let context = ProviderSessionStoreArchiveContext {
-            provider: "codex".into(),
-            run_id: "run-1".into(),
-            stage_id: "state_9".into(),
-            agent_id: "proposal_implementation_auditor".into(),
-            agent_execution_id: Some("agent-exec-1".into()),
-            session_generation_id: Some("session-gen-1".into()),
-            provider_session_id: Some("provider-session-1".into()),
-            failure_kind: "completed".into(),
-        };
-
-        let archive_root =
-            finalize_provider_session_store_capture(&capture, false, &context).unwrap();
-        assert!(archive_root.is_none());
+        let capture = codex_staged_capture(&staging_root);
+        let mut context = archive_context("codex", Some("provider-session-1"));
+        context.failure_kind = "completed".into();
+        assert!(finalize_provider_session_store_capture(&capture, false, &context).unwrap().is_none());
         assert!(!staging_root.exists());
-        std::env::remove_var("CHAINWORKS_SESSION_STORE_ROOT");
     }
 }

@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use anyhow::{bail, Result};
 use domain::agent::AgentStatus;
@@ -136,17 +135,10 @@ pub struct ProviderSessionResurrectionAttachResult {
 }
 
 fn provider_session_id_ref(provider_session_id: &str) -> String {
-    format!(
-        "sha256:{:x}",
-        Sha256::digest(provider_session_id.as_bytes())
-    )
+    format!("sha256:{:x}", Sha256::digest(provider_session_id.as_bytes()))
 }
 
-fn provider_session_identity_mismatch_message(
-    context: &str,
-    expected: &str,
-    actual: &str,
-) -> String {
+fn provider_session_identity_mismatch_message(context: &str, expected: &str, actual: &str) -> String {
     format!(
         "{context}: expected_ref '{}', actual_ref '{}'",
         provider_session_id_ref(expected),
@@ -160,6 +152,7 @@ struct XcodeShimRuntimeConfig {
     socket_path: String,
     shim_dir: String,
 }
+
 // boundary-no-op: Provider retirement changes no API principal, authorization or audit contract.
 fn reject_retired_provider(provider: &str) -> Result<()> {
     if let Ok(family) = ProviderFamily::resolve(provider) {
@@ -174,104 +167,66 @@ fn canonical_acp_provider(provider: &str) -> String {
     ProviderFamily::canonicalize_known_alias(provider).unwrap_or_else(|| provider.to_string())
 }
 
+fn prepare_request_admission(req: &mut ExecutionRequest, canonicalize_provider: bool) -> Result<()> {
+    ensure_request_xcode_admission_enabled(req)?;
+    req.execution_root()?;
+    crate::input_context::bind_request_manifest(req)?;
+    if canonicalize_provider {
+        req.provider = canonical_acp_provider(&req.provider);
+    }
+    Ok(())
+}
+
 impl AcpRuntimeManager {
     /// Create a manager with the supported live ACP and bounded local text adapters.
     pub fn new() -> Self {
-        let mut adapters: HashMap<String, Arc<dyn AcpAdapter>> = HashMap::new();
-
-        let claude = Arc::new(ClaudeAgentAdapter::new()) as Arc<dyn AcpAdapter>;
-        let codex = Arc::new(CodexAdapter::new()) as Arc<dyn AcpAdapter>;
-        let antigravity = Arc::new(AntigravityAdapter::new()) as Arc<dyn AcpAdapter>;
-
-        adapters.insert(claude.provider_name().to_string(), claude);
-        adapters.insert(codex.provider_name().to_string(), codex);
-        adapters.insert(antigravity.provider_name().to_string(), antigravity);
-        let ollama = Arc::new(OllamaTextAdapter::default()) as Arc<dyn AcpAdapter>;
-        adapters.insert(ollama.provider_name().to_string(), ollama);
-
+        let manager = Self::new_with_adapters(vec![
+            Arc::new(ClaudeAgentAdapter::new()),
+            Arc::new(CodexAdapter::new()),
+            Arc::new(AntigravityAdapter::new()),
+            Arc::new(OllamaTextAdapter::default()),
+        ]);
         info!(
-            registered_providers = ?adapters.keys().collect::<Vec<_>>(),
+            registered_providers = ?manager.adapters.keys().collect::<Vec<_>>(),
             "AcpRuntimeManager initialised"
         );
-
-        Self {
-            adapters,
-            live_sessions: Mutex::new(HashMap::new()),
-            live_xcode_leases: Mutex::new(HashMap::new()),
-            provider_capability_cache: ProviderCapabilityCache::default(),
-            prompt_progress_sink: RwLock::new(Arc::new(NoopAcpPromptProgressSink)),
-            provider_launch_gate: RwLock::new(Arc::new(NoopAcpProviderLaunchGate)),
-            xcode_runtime_observation_sink: RwLock::new(Arc::new(NoopXcodeRuntimeObservationSink)),
-            xcode_broker_lease_attacher: RwLock::new(Arc::new(NoopXcodeBrokerLeaseAttacher)),
-            xcode_shim_runtime: RwLock::new(None),
-            headless_xcode_runtime: RwLock::new(None),
-        }
+        manager
     }
 
-    /// Retrieve a shared reference to the adapter for the given provider name.
     pub fn get_adapter(&self, provider: &str) -> Option<Arc<dyn AcpAdapter>> {
-        let provider = canonical_acp_provider(provider);
-        self.adapters.get(&provider).cloned()
+        self.adapters.get(&canonical_acp_provider(provider)).cloned()
     }
 
     pub fn set_xcode_runtime_observation_sink(&self, sink: Arc<dyn XcodeRuntimeObservationSink>) {
-        let mut guard = self
-            .xcode_runtime_observation_sink
-            .write()
-            .expect("xcode runtime observation sink lock poisoned");
-        *guard = sink;
+        *self.xcode_runtime_observation_sink.write().expect("xcode runtime observation sink lock poisoned") = sink;
     }
 
     pub fn set_prompt_progress_sink(&self, sink: Arc<dyn AcpPromptProgressSink>) {
-        let mut guard = self
-            .prompt_progress_sink
-            .write()
-            .expect("prompt progress sink lock poisoned");
-        *guard = sink;
+        *self.prompt_progress_sink.write().expect("prompt progress sink lock poisoned") = sink;
     }
 
     pub fn set_provider_launch_gate(&self, gate: Arc<dyn AcpProviderLaunchGate>) {
-        let mut guard = self
-            .provider_launch_gate
-            .write()
-            .expect("provider launch gate lock poisoned");
-        *guard = gate;
+        *self.provider_launch_gate.write().expect("provider launch gate lock poisoned") = gate;
     }
 
     fn prompt_progress_sink(&self) -> Arc<dyn AcpPromptProgressSink> {
-        self.prompt_progress_sink
-            .read()
-            .expect("prompt progress sink lock poisoned")
-            .clone()
+        self.prompt_progress_sink.read().expect("prompt progress sink lock poisoned").clone()
     }
 
     fn provider_launch_gate(&self) -> Arc<dyn AcpProviderLaunchGate> {
-        self.provider_launch_gate
-            .read()
-            .expect("provider launch gate lock poisoned")
-            .clone()
+        self.provider_launch_gate.read().expect("provider launch gate lock poisoned").clone()
     }
 
     pub fn xcode_runtime_observation_sink(&self) -> Arc<dyn XcodeRuntimeObservationSink> {
-        self.xcode_runtime_observation_sink
-            .read()
-            .expect("xcode runtime observation sink lock poisoned")
-            .clone()
+        self.xcode_runtime_observation_sink.read().expect("xcode runtime observation sink lock poisoned").clone()
     }
 
     pub fn set_xcode_broker_lease_attacher(&self, attacher: Arc<dyn XcodeBrokerLeaseAttacher>) {
-        let mut guard = self
-            .xcode_broker_lease_attacher
-            .write()
-            .expect("xcode broker lease attacher lock poisoned");
-        *guard = attacher;
+        *self.xcode_broker_lease_attacher.write().expect("xcode broker lease attacher lock poisoned") = attacher;
     }
 
     pub fn set_headless_xcode_runtime(&self, runtime: Arc<HeadlessRuntime>) {
-        *self
-            .headless_xcode_runtime
-            .write()
-            .expect("headless runtime lock poisoned") = Some(runtime);
+        *self.headless_xcode_runtime.write().expect("headless runtime lock poisoned") = Some(runtime);
     }
 
     pub fn headless_xcode_enabled(&self) -> bool {
@@ -279,10 +234,7 @@ impl AcpRuntimeManager {
     }
 
     fn headless_xcode_runtime(&self) -> Option<Arc<HeadlessRuntime>> {
-        self.headless_xcode_runtime
-            .read()
-            .expect("headless runtime lock poisoned")
-            .clone()
+        self.headless_xcode_runtime.read().expect("headless runtime lock poisoned").clone()
     }
 
     pub async fn prepare_headless_xcode(
@@ -313,15 +265,12 @@ impl AcpRuntimeManager {
         socket_path: impl Into<String>,
         shim_dir: impl Into<String>,
     ) {
-        let mut guard = self
-            .xcode_shim_runtime
-            .write()
-            .expect("xcode shim runtime lock poisoned");
-        *guard = Some(XcodeShimRuntimeConfig {
-            store,
-            socket_path: socket_path.into(),
-            shim_dir: shim_dir.into(),
-        });
+        *self.xcode_shim_runtime.write().expect("xcode shim runtime lock poisoned") =
+            Some(XcodeShimRuntimeConfig {
+                store,
+                socket_path: socket_path.into(),
+                shim_dir: shim_dir.into(),
+            });
     }
 
     async fn adapter_for(&self, provider: &str) -> Result<Arc<dyn AcpAdapter>> {
@@ -333,18 +282,93 @@ impl AcpRuntimeManager {
             .ok_or_else(|| anyhow::anyhow!("No adapter registered for provider '{provider}'"))
     }
 
-    async fn live_session(&self, generation_id: &str) -> Result<AcpSessionHandle> {
-        let session = { self.live_sessions.lock().await.get(generation_id).cloned() };
-        let Some(session) = session else {
-            bail!("No live ACP session registered for generation id '{generation_id}'");
-        };
+    async fn get_live_session(&self, generation_id: &str) -> Option<AcpSessionHandle> {
+        let session = self.live_sessions.lock().await.get(generation_id).cloned()?;
         if session.is_live().await {
-            return Ok(session);
+            return Some(session);
         }
         self.live_sessions.lock().await.remove(generation_id);
         let cleanup = self.live_xcode_leases.lock().await.remove(generation_id);
         self.release_xcode_leases(cleanup).await;
-        bail!("No live ACP session registered for generation id '{generation_id}'")
+        None
+    }
+
+    async fn live_session(&self, generation_id: &str) -> Result<AcpSessionHandle> {
+        self.get_live_session(generation_id)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("No live ACP session registered for generation id '{generation_id}'"))
+    }
+
+    async fn take_live_session(
+        &self,
+        generation_id: &str,
+    ) -> Result<(AcpSessionHandle, Option<BrokeredXcodeLeaseCleanup>)> {
+        let session = self.live_sessions.lock().await.remove(generation_id);
+        let lease_cleanup = self.live_xcode_leases.lock().await.remove(generation_id);
+        let Some(session) = session else {
+            self.release_xcode_leases(lease_cleanup).await;
+            bail!("No live ACP session registered for generation id '{generation_id}'");
+        };
+        Ok((session, lease_cleanup))
+    }
+
+    async fn remove_and_archive_failed_prompt(
+        &self,
+        session: &AcpSessionHandle,
+        req: &ExecutionRequest,
+        generation_id: Option<&str>,
+        unregistered_cleanup: Option<BrokeredXcodeLeaseCleanup>,
+    ) {
+        let cleanup = match generation_id {
+            Some(id) => {
+                self.live_sessions.lock().await.remove(id);
+                self.live_xcode_leases.lock().await.remove(id)
+            }
+            None => unregistered_cleanup,
+        };
+        let provider_session_id = session.provider_session_id().await;
+        let _ = session
+            .close_with_behavior(AcpSessionCloseBehavior::ArchiveFailure(
+                archive_context_for_runtime_manager_request(
+                    req,
+                    generation_id,
+                    Some(provider_session_id),
+                    "acp_prompt_error",
+                ),
+            ))
+            .await;
+        self.release_xcode_leases(cleanup).await;
+    }
+
+    async fn stage_session_store(
+        &self,
+        session: &AcpSessionHandle,
+        req: &ExecutionRequest,
+        generation_id: Option<&str>,
+        result: &mut ExecutionResult,
+        reused: bool,
+    ) {
+        let capture_context = archive_context_for_runtime_manager_request(
+            req,
+            generation_id,
+            result.provider_session_id.clone(),
+            "pending_settlement",
+        );
+        match session.stage_provider_session_store_for_outcome(&capture_context).await {
+            Ok(capture) => result.provider_session_store_capture = capture,
+            Err(error) => warn!(
+                provider = %req.provider,
+                run_id = %req.run_id,
+                stage_id = %req.stage_id,
+                error = %error,
+                "{}",
+                if reused {
+                    "Failed to stage reused ACP provider session store for settlement"
+                } else {
+                    "Failed to stage ACP provider session store for settlement"
+                }
+            ),
+        }
     }
 
     pub async fn has_live_session(
@@ -352,19 +376,9 @@ impl AcpRuntimeManager {
         generation_id: &str,
         provider_session_id: Option<&str>,
     ) -> bool {
-        let session = {
-            let sessions = self.live_sessions.lock().await;
-            sessions.get(generation_id).cloned()
-        };
-        let Some(session) = session else {
+        let Some(session) = self.get_live_session(generation_id).await else {
             return false;
         };
-        if !session.is_live().await {
-            self.live_sessions.lock().await.remove(generation_id);
-            let cleanup = self.live_xcode_leases.lock().await.remove(generation_id);
-            self.release_xcode_leases(cleanup).await;
-            return false;
-        }
         match provider_session_id {
             Some(expected) => session.provider_session_id().await == expected,
             None => true,
@@ -375,22 +389,11 @@ impl AcpRuntimeManager {
         &self,
         generation_id: &str,
     ) -> Option<AcpLiveSessionProcessBinding> {
-        let session = {
-            let sessions = self.live_sessions.lock().await;
-            sessions.get(generation_id).cloned()
-        }?;
-        if !session.is_live().await {
-            self.live_sessions.lock().await.remove(generation_id);
-            let cleanup = self.live_xcode_leases.lock().await.remove(generation_id);
-            self.release_xcode_leases(cleanup).await;
-            return None;
-        }
+        let session = self.get_live_session(generation_id).await?;
         let child_pid = session.child_pid().await?;
         Some(AcpLiveSessionProcessBinding {
             child_pid,
-            // ACP adapters launch children into a fresh process group with the
-            // child pid as pgid, so recording both values makes recovery
-            // explicit without probing arbitrary processes by command line.
+            // ACP adapters launch children into a fresh process group with child_pid as pgid.
             process_group_id: child_pid,
         })
     }
@@ -405,10 +408,7 @@ impl AcpRuntimeManager {
         mut req: ExecutionRequest,
         launch_observer: Option<Arc<dyn AcpLaunchObserver>>,
     ) -> Result<ExecutionResult> {
-        ensure_request_xcode_admission_enabled(&req)?;
-        req.execution_root()?;
-        crate::input_context::bind_request_manifest(&mut req)?;
-        req.provider = canonical_acp_provider(&req.provider);
+        prepare_request_admission(&mut req, true)?;
         let provider = req.provider.clone();
         let adapter = self.adapter_for(&provider).await?;
         if let Some(model) = adapter.bounded_ollama_text() {
@@ -417,12 +417,7 @@ impl AcpRuntimeManager {
             })?;
             return model.execute_observed(req, observer).await;
         }
-        info!(
-            provider = %provider,
-            run_id = %req.run_id,
-            stage_id = %req.stage_id,
-            "AcpRuntimeManager: starting session"
-        );
+        info!(provider = %provider, run_id = %req.run_id, stage_id = %req.stage_id, "AcpRuntimeManager: starting session");
 
         let opened = match self
             .open_ordered_session_with_launch_observer(adapter.clone(), &req, launch_observer.clone())
@@ -431,9 +426,7 @@ impl AcpRuntimeManager {
             Ok(opened) => opened,
             Err(err)
                 if req.brokered_xcode_intents().is_empty()
-                    && err
-                        .to_string()
-                        .contains("does not provide process launch specs") =>
+                    && err.to_string().contains("does not provide process launch specs") =>
             {
                 if let Some(observer) = launch_observer {
                     if !adapter.is_in_process_fixture() {
@@ -466,37 +459,27 @@ impl AcpRuntimeManager {
             }
             Err(err) => return Err(err),
         };
-        let session = opened.session;
-        let session_req = opened.session_req;
-        let mut lease_cleanup = opened.lease_cleanup;
-        if let Some(expected_provider_session_id) = req.provider_session_id.as_deref() {
-            let actual_provider_session_id = session.provider_session_id().await;
-            if actual_provider_session_id != expected_provider_session_id {
-                let _ = session
-                    .close_with_behavior(AcpSessionCloseBehavior::Delete)
-                    .await;
+        let OpenedAcpSession { session, session_req, mut lease_cleanup } = opened;
+        if let Some(expected_id) = req.provider_session_id.as_deref() {
+            let actual_id = session.provider_session_id().await;
+            if actual_id != expected_id {
+                let _ = session.close_with_behavior(AcpSessionCloseBehavior::Delete).await;
                 self.release_xcode_leases(lease_cleanup.take()).await;
                 bail!(
                     "{}",
                     provider_session_identity_mismatch_message(
                         "ACP provider_session_id mismatch before prompt",
-                        expected_provider_session_id,
-                        &actual_provider_session_id,
+                        expected_id,
+                        &actual_id,
                     )
                 );
             }
         }
         let registered_generation_id = req.session_generation_id.clone();
         if let Some(generation_id) = registered_generation_id.as_ref() {
-            self.live_sessions
-                .lock()
-                .await
-                .insert(generation_id.clone(), session.clone());
+            self.live_sessions.lock().await.insert(generation_id.clone(), session.clone());
             if let Some(cleanup) = lease_cleanup.clone() {
-                self.live_xcode_leases
-                    .lock()
-                    .await
-                    .insert(generation_id.clone(), cleanup);
+                self.live_xcode_leases.lock().await.insert(generation_id.clone(), cleanup);
             }
         }
 
@@ -506,49 +489,18 @@ impl AcpRuntimeManager {
         {
             Ok(result) => result,
             Err(err) => {
-                let cleanup = match registered_generation_id.as_ref() {
-                    Some(generation_id) => {
-                        self.live_xcode_leases.lock().await.remove(generation_id)
-                    }
-                    None => lease_cleanup,
-                };
-                if let Some(generation_id) = registered_generation_id.as_ref() {
-                    self.live_sessions.lock().await.remove(generation_id);
-                }
-                let provider_session_id = session.provider_session_id().await;
-                let _ = session
-                    .close_with_behavior(AcpSessionCloseBehavior::ArchiveFailure(
-                        archive_context_for_runtime_manager_request(
-                            &req,
-                            registered_generation_id.as_deref(),
-                            Some(provider_session_id),
-                            "acp_prompt_error",
-                        ),
-                    ))
-                    .await;
-                self.release_xcode_leases(cleanup).await;
+                self.remove_and_archive_failed_prompt(
+                    &session,
+                    &req,
+                    registered_generation_id.as_deref(),
+                    lease_cleanup,
+                )
+                .await;
                 return Err(err);
             }
         };
-        let capture_context = archive_context_for_runtime_manager_request(
-            &req,
-            registered_generation_id.as_deref(),
-            result.provider_session_id.clone(),
-            "pending_settlement",
-        );
-        match session
-            .stage_provider_session_store_for_outcome(&capture_context)
-            .await
-        {
-            Ok(capture) => result.provider_session_store_capture = capture,
-            Err(error) => warn!(
-                provider = %req.provider,
-                run_id = %req.run_id,
-                stage_id = %req.stage_id,
-                error = %error,
-                "Failed to stage ACP provider session store for settlement"
-            ),
-        }
+        self.stage_session_store(&session, &req, registered_generation_id.as_deref(), &mut result, false).await;
+
         let mut keep_session_alive =
             should_keep_session_alive_after_prompt(req.keep_session_alive, &result.status);
         if keep_session_alive && result.status == AgentStatus::Failed && !session.is_live().await {
@@ -559,30 +511,22 @@ impl AcpRuntimeManager {
                 anyhow::anyhow!("keep_session_alive requested without session_generation_id")
             })?;
             result.session_generation_id = Some(generation_id);
-            result.reused_existing_session = false;
-            result.runtime_tool_path_preflight_json = None;
-            self.record_xcode_prompt_observations(&session_req, &result)
-                .await;
-            return Ok(result);
+        } else {
+            let cleanup = match registered_generation_id.as_ref() {
+                Some(generation_id) => {
+                    self.live_sessions.lock().await.remove(generation_id);
+                    self.live_xcode_leases.lock().await.remove(generation_id)
+                }
+                None => lease_cleanup,
+            };
+            let close_result = session.close_with_behavior(AcpSessionCloseBehavior::Delete).await;
+            self.release_xcode_leases(cleanup).await;
+            result.close_diagnostic = close_result?.diagnostic;
+            result.session_generation_id = None;
         }
-
-        let cleanup = match registered_generation_id.as_ref() {
-            Some(generation_id) => self.live_xcode_leases.lock().await.remove(generation_id),
-            None => lease_cleanup,
-        };
-        if let Some(generation_id) = registered_generation_id.as_ref() {
-            self.live_sessions.lock().await.remove(generation_id);
-        }
-        let close_result = session
-            .close_with_behavior(AcpSessionCloseBehavior::Delete)
-            .await;
-        self.release_xcode_leases(cleanup).await;
-        result.close_diagnostic = close_result?.diagnostic;
-        result.session_generation_id = None;
         result.reused_existing_session = false;
         result.runtime_tool_path_preflight_json = None;
-        self.record_xcode_prompt_observations(&session_req, &result)
-            .await;
+        self.record_xcode_prompt_observations(&session_req, &result).await;
         Ok(result)
     }
 
@@ -591,8 +535,7 @@ impl AcpRuntimeManager {
         provider: &str,
     ) -> Result<Option<ProviderSessionResurrectionCapability>> {
         let provider = canonical_acp_provider(provider);
-        let adapter = self.adapter_for(&provider).await?;
-        Ok(adapter.provider_session_resurrection_capability())
+        Ok(self.adapter_for(&provider).await?.provider_session_resurrection_capability())
     }
 
     pub async fn attach_provider_session_for_resurrection(
@@ -608,17 +551,12 @@ impl AcpRuntimeManager {
         mut req: ExecutionRequest,
         launch_observer: Option<Arc<dyn AcpLaunchObserver>>,
     ) -> Result<ProviderSessionResurrectionAttachResult> {
-        ensure_request_xcode_admission_enabled(&req)?;
-        req.execution_root()?;
-        crate::input_context::bind_request_manifest(&mut req)?;
-        req.provider = canonical_acp_provider(&req.provider);
+        prepare_request_admission(&mut req, true)?;
         let provider = req.provider.clone();
         let adapter = self.adapter_for(&provider).await?;
         let capability = adapter
             .provider_session_resurrection_capability()
-            .filter(|capability| {
-                capability.attach_resume_supported && capability.identity_proof_supported
-            })
+            .filter(|c| c.attach_resume_supported && c.identity_proof_supported)
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "provider_session_resurrection_unsupported: adapter '{}' does not support provider-session resurrection",
@@ -628,7 +566,7 @@ impl AcpRuntimeManager {
         let requested_provider_session_id = req
             .provider_session_id
             .clone()
-            .filter(|value| !value.trim().is_empty())
+            .filter(|v| !v.trim().is_empty())
             .ok_or_else(|| anyhow::anyhow!("provider_session_id_required"))?;
         let session_generation_id = req.session_generation_id.clone().ok_or_else(|| {
             anyhow::anyhow!("session_generation_id_required_for_resurrection_attach")
@@ -648,10 +586,7 @@ impl AcpRuntimeManager {
             .await?;
         let actual_provider_session_id = opened.session.provider_session_id().await;
         if actual_provider_session_id != requested_provider_session_id {
-            let _ = opened
-                .session
-                .close_with_behavior(AcpSessionCloseBehavior::Delete)
-                .await;
+            let _ = opened.session.close_with_behavior(AcpSessionCloseBehavior::Delete).await;
             self.release_xcode_leases(opened.lease_cleanup).await;
             bail!(
                 "{}",
@@ -664,16 +599,9 @@ impl AcpRuntimeManager {
         }
 
         let managed_child_pid = opened.session.child_pid().await;
-        let managed_process_group_id = managed_child_pid;
-        self.live_sessions
-            .lock()
-            .await
-            .insert(session_generation_id.clone(), opened.session);
+        self.live_sessions.lock().await.insert(session_generation_id.clone(), opened.session);
         if let Some(cleanup) = opened.lease_cleanup {
-            self.live_xcode_leases
-                .lock()
-                .await
-                .insert(session_generation_id.clone(), cleanup);
+            self.live_xcode_leases.lock().await.insert(session_generation_id.clone(), cleanup);
         }
 
         Ok(ProviderSessionResurrectionAttachResult {
@@ -686,7 +614,7 @@ impl AcpRuntimeManager {
             identity_proof_observed_at: chrono::Utc::now().to_rfc3339(),
             session_generation_id,
             managed_child_pid,
-            managed_process_group_id,
+            managed_process_group_id: managed_child_pid,
         })
     }
 
@@ -708,11 +636,7 @@ impl AcpRuntimeManager {
         launch_spec.record_capability_fingerprint(runtime_profile_id, None);
 
         adapter
-            .ensure_brokered_xcode_http_capability(
-                req,
-                &launch_spec,
-                &self.provider_capability_cache,
-            )
+            .ensure_brokered_xcode_http_capability(req, &launch_spec, &self.provider_capability_cache)
             .await?;
 
         let attacher = self
@@ -732,92 +656,53 @@ impl AcpRuntimeManager {
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned());
         }
-        self.attach_xcode_shim_runtime_if_needed(&session_req, &mut launch_spec)
-            .await?;
+        self.attach_xcode_shim_runtime_if_needed(&session_req, &mut launch_spec).await?;
 
-        if let Err(err) = adapter.reject_unconverted_broker_intents(&session_req) {
-            self.release_xcode_leases(lease_cleanup).await;
-            return Err(err);
-        }
-
-        if let Err(err) = attacher
-            .warm_up_brokered_xcode_leases(&attachment.lease_ids)
-            .await
-        {
-            self.release_xcode_leases(lease_cleanup).await;
-            return Err(err);
-        }
-
-        let session_new_spec = match adapter.prepare_session_new_spec(&session_req) {
-            Ok(spec) => spec,
-            Err(err) => {
-                self.release_xcode_leases(lease_cleanup).await;
-                return Err(err);
-            }
-        };
-        // P066 T20: Prepare Go session-scoped toolchain mapping root if enabled.
-        // The root is registered with the LaunchResourceGuard so it is removed on
-        // session startup failure (before resources.commit()) AND on session close
-        // (via AcpSession::close → cleanup_paths).
-        if req.toolchain_go_scope_enabled {
-            let Some(toolchain_home) = req.toolchain_home.as_deref() else {
-                self.release_xcode_leases(lease_cleanup).await;
-                return Err(anyhow::anyhow!(
-                    "toolchain_mapping_setup_failed for Go session scope: missing toolchain_home"
-                ));
-            };
-            let Some(session_gen_id) = req.session_generation_id.as_deref() else {
-                self.release_xcode_leases(lease_cleanup).await;
-                return Err(anyhow::anyhow!(
-                    "toolchain_mapping_setup_failed for Go session scope: missing session_generation_id"
-                ));
-            };
-
-            match crate::toolchain_mapper::prepare_toolchain_mapping(
-                Path::new(toolchain_home),
-                crate::toolchain_mapper::ToolchainFamily::Go,
-                session_gen_id,
-                crate::toolchain_mapper::DEFAULT_MIN_FREE_BYTES,
-            ) {
-                Ok(result) => {
-                    // Register root for cleanup on session failure or close.
-                    resources.add_cleanup_path(result.root.clone());
-                    // Inject Go env vars into the process launch spec.
-                    for (k, v) in result.env_vars {
-                        launch_spec.env.push((k, v));
-                    }
-                }
-                Err(err) => {
-                    // Fail-closed: setup failure prevents session launch.
-                    self.release_xcode_leases(lease_cleanup).await;
-                    return Err(anyhow::anyhow!(
+        let open_result: Result<AcpSessionHandle> = async {
+            adapter.reject_unconverted_broker_intents(&session_req)?;
+            attacher.warm_up_brokered_xcode_leases(&attachment.lease_ids).await?;
+            let session_new_spec = adapter.prepare_session_new_spec(&session_req)?;
+            if req.toolchain_go_scope_enabled {
+                let toolchain_home = req.toolchain_home.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!("toolchain_mapping_setup_failed for Go session scope: missing toolchain_home")
+                })?;
+                let session_gen_id = req.session_generation_id.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!("toolchain_mapping_setup_failed for Go session scope: missing session_generation_id")
+                })?;
+                let result = crate::toolchain_mapper::prepare_toolchain_mapping(
+                    Path::new(toolchain_home),
+                    crate::toolchain_mapper::ToolchainFamily::Go,
+                    session_gen_id,
+                    crate::toolchain_mapper::DEFAULT_MIN_FREE_BYTES,
+                )
+                .map_err(|err| {
+                    anyhow::anyhow!(
                         "toolchain_mapping_setup_failed for Go session scope: {}",
                         err.reason.as_str()
-                    ));
-                }
+                    )
+                })?;
+                resources.add_cleanup_path(result.root);
+                launch_spec.env.extend(result.env_vars);
             }
+            launch_spec.cleanup_paths.extend(resources.commit());
+            adapter
+                .open_session_with_specs_and_launch_observer(
+                    &session_req,
+                    launch_spec,
+                    session_new_spec,
+                    launch_observer,
+                )
+                .await
         }
-        launch_spec.cleanup_paths.extend(resources.commit());
-        let session = match adapter
-            .open_session_with_specs_and_launch_observer(
-                &session_req,
-                launch_spec,
-                session_new_spec,
-                launch_observer,
-            )
-            .await
-        {
-            Ok(session) => session,
+        .await;
+
+        match open_result {
+            Ok(session) => Ok(OpenedAcpSession { session, session_req, lease_cleanup }),
             Err(err) => {
                 self.release_xcode_leases(lease_cleanup).await;
-                return Err(err);
+                Err(err)
             }
-        };
-        Ok(OpenedAcpSession {
-            session,
-            session_req,
-            lease_cleanup,
-        })
+        }
     }
 
     async fn attach_xcode_shim_runtime_if_needed(
@@ -843,12 +728,10 @@ impl AcpRuntimeManager {
         let token_secret = uuid::Uuid::new_v4().to_string();
         let lease_id = format!("xcode-shim-{token_id}");
         if let Some(invocation_id) = req.agent_execution_id {
-            config
-                .store
-                .bind_xcode_shim_invocation(&token_id, invocation_id);
+            config.store.bind_xcode_shim_invocation(&token_id, invocation_id);
         }
         launch_spec.attach_xcode_shim_runtime(XcodeShimLaunchRuntime {
-            token_id: token_id.clone(),
+            token_id,
             token_secret,
             lease_id: lease_id.clone(),
             socket_path: config.socket_path,
@@ -858,10 +741,7 @@ impl AcpRuntimeManager {
             store: config.store,
         });
         if let Some(agent_execution_id) = req.agent_execution_id {
-            let runtime = launch_spec
-                .xcode_shim_runtime
-                .as_ref()
-                .expect("xcode shim runtime just attached");
+            let runtime = launch_spec.xcode_shim_runtime.as_ref().expect("xcode shim runtime just attached");
             let reason = if req.requires_xcode_host_execution {
                 "requires_xcode_host_execution"
             } else {
@@ -890,11 +770,7 @@ impl AcpRuntimeManager {
         let Some(cleanup) = cleanup else {
             return;
         };
-        if let Err(err) = cleanup
-            .attacher
-            .release_brokered_xcode_leases(&cleanup.lease_ids)
-            .await
-        {
+        if let Err(err) = cleanup.attacher.release_brokered_xcode_leases(&cleanup.lease_ids).await {
             warn!(
                 error = %err,
                 lease_count = cleanup.lease_ids.len(),
@@ -910,33 +786,26 @@ impl AcpRuntimeManager {
         mut req: ExecutionRequest,
     ) -> Result<ExecutionResult> {
         ensure_request_xcode_admission_enabled(&req)?;
-        // Host execution tokens are invocation-scoped; keep canonical gate sessions fresh.
         if req.xcode_shim_injection_signal || req.requires_xcode_host_execution {
             bail!("headless_shim_reuse_requires_fresh_session");
         }
-        req.execution_root()?;
-        crate::input_context::bind_request_manifest(&mut req)?;
+        prepare_request_admission(&mut req, false)?;
         let session = self.live_session(session_generation_id).await?;
-        if let Some(expected_provider_session_id) = req.provider_session_id.as_deref() {
-            let actual_provider_session_id = session.provider_session_id().await;
-            if actual_provider_session_id != expected_provider_session_id {
+        if let Some(expected_id) = req.provider_session_id.as_deref() {
+            let actual_id = session.provider_session_id().await;
+            if actual_id != expected_id {
                 return Err(anyhow::anyhow!(
                     "{} for generation id '{}'",
                     provider_session_identity_mismatch_message(
                         "Live ACP session provider_session_id mismatch",
-                        expected_provider_session_id,
-                        &actual_provider_session_id,
+                        expected_id,
+                        &actual_id,
                     ),
                     session_generation_id
                 ));
             }
         }
-        let lease_cleanup = self
-            .live_xcode_leases
-            .lock()
-            .await
-            .get(session_generation_id)
-            .cloned();
+        let lease_cleanup = self.live_xcode_leases.lock().await.get(session_generation_id).cloned();
         if self.headless_xcode_enabled()
             && req.session_generation_id.as_deref() != Some(session_generation_id)
         {
@@ -944,10 +813,7 @@ impl AcpRuntimeManager {
         }
         reject_retired_provider(&req.provider)?;
         if let Some(cleanup) = lease_cleanup {
-            cleanup
-                .attacher
-                .rebind_brokered_xcode_leases(&cleanup.lease_ids, &req)
-                .await?;
+            cleanup.attacher.rebind_brokered_xcode_leases(&cleanup.lease_ids, &req).await?;
         } else if self.headless_xcode_enabled() && !req.brokered_xcode_intents().is_empty() {
             bail!("headless_reuse_lease_missing");
         }
@@ -965,94 +831,29 @@ impl AcpRuntimeManager {
         {
             Ok(result) => result,
             Err(err) => {
-                self.live_sessions
-                    .lock()
-                    .await
-                    .remove(session_generation_id);
-                let cleanup = self
-                    .live_xcode_leases
-                    .lock()
-                    .await
-                    .remove(session_generation_id);
-                let provider_session_id = session.provider_session_id().await;
-                let _ = session
-                    .close_with_behavior(AcpSessionCloseBehavior::ArchiveFailure(
-                        archive_context_for_runtime_manager_request(
-                            &req,
-                            Some(session_generation_id),
-                            Some(provider_session_id),
-                            "acp_prompt_error",
-                        ),
-                    ))
-                    .await;
-                self.release_xcode_leases(cleanup).await;
+                self.remove_and_archive_failed_prompt(&session, &req, Some(session_generation_id), None).await;
                 return Err(err);
             }
         };
         result.session_generation_id = Some(session_generation_id.to_string());
         result.reused_existing_session = true;
-        let capture_context = archive_context_for_runtime_manager_request(
-            &req,
-            Some(session_generation_id),
-            result.provider_session_id.clone(),
-            "pending_settlement",
-        );
-        match session
-            .stage_provider_session_store_for_outcome(&capture_context)
-            .await
-        {
-            Ok(capture) => result.provider_session_store_capture = capture,
-            Err(error) => warn!(
-                provider = %req.provider,
-                run_id = %req.run_id,
-                stage_id = %req.stage_id,
-                error = %error,
-                "Failed to stage reused ACP provider session store for settlement"
-            ),
-        }
+        self.stage_session_store(&session, &req, Some(session_generation_id), &mut result, true).await;
         self.record_xcode_prompt_observations(&req, &result).await;
         Ok(result)
     }
 
     /// Close and remove a live ACP session.
     pub async fn close_session(&self, session_generation_id: &str) -> Result<()> {
-        let session = self
-            .live_sessions
-            .lock()
-            .await
-            .remove(session_generation_id);
-        let lease_cleanup = self
-            .live_xcode_leases
-            .lock()
-            .await
-            .remove(session_generation_id);
-        let Some(session) = session else {
-            self.release_xcode_leases(lease_cleanup).await;
-            bail!("No live ACP session registered for generation id '{session_generation_id}'");
-        };
+        let (session, lease_cleanup) = self.take_live_session(session_generation_id).await?;
         let close_result = session.close().await;
         self.release_xcode_leases(lease_cleanup).await;
         close_result
     }
 
     /// Remove a live session and signal its prompt to stop without waiting for
-    /// the prompt-held session lock. Host-interruption recovery must use this
-    /// path so it can durably schedule the replacement after wake.
+    /// the prompt-held session lock.
     pub async fn request_close_session(&self, session_generation_id: &str) -> Result<()> {
-        let session = self
-            .live_sessions
-            .lock()
-            .await
-            .remove(session_generation_id);
-        let lease_cleanup = self
-            .live_xcode_leases
-            .lock()
-            .await
-            .remove(session_generation_id);
-        let Some(session) = session else {
-            self.release_xcode_leases(lease_cleanup).await;
-            bail!("No live ACP session registered for generation id '{session_generation_id}'");
-        };
+        let (session, lease_cleanup) = self.take_live_session(session_generation_id).await?;
         session.request_close();
         self.release_xcode_leases(lease_cleanup).await;
         Ok(())
@@ -1060,23 +861,15 @@ impl AcpRuntimeManager {
 
     /// Close and remove all live ACP sessions.
     pub async fn close_all_sessions(&self) -> usize {
-        let sessions = {
-            let mut live_sessions = self.live_sessions.lock().await;
-            std::mem::take(&mut *live_sessions)
-        };
-        let lease_cleanups = {
-            let mut live_xcode_leases = self.live_xcode_leases.lock().await;
-            std::mem::take(&mut *live_xcode_leases)
-        };
+        let sessions = std::mem::take(&mut *self.live_sessions.lock().await);
+        let lease_cleanups = std::mem::take(&mut *self.live_xcode_leases.lock().await);
         for cleanup in lease_cleanups.into_values() {
             self.release_xcode_leases(Some(cleanup)).await;
         }
         let mut closed = 0;
         for (generation_id, session) in sessions {
             match session.close().await {
-                Ok(_) => {
-                    closed += 1;
-                }
+                Ok(_) => closed += 1,
                 Err(error) => warn!(
                     session_generation_id = %generation_id,
                     "ACP live session close during shutdown failed: {error}"
@@ -1119,16 +912,11 @@ impl AcpRuntimeManager {
         mut req: ExecutionRequest,
         launch_observer: Option<Arc<dyn AcpLaunchObserver>>,
     ) -> Result<ExecutionResult> {
-        ensure_request_xcode_admission_enabled(&req)?;
-        req.execution_root()?;
-        crate::input_context::bind_request_manifest(&mut req)?;
-        req.provider = canonical_acp_provider(&req.provider);
+        prepare_request_admission(&mut req, true)?;
         let runtime = self.headless_xcode_runtime();
         let needs_headless = !req.brokered_xcode_intents().is_empty()
             || req.xcode_shim_injection_signal
             || req.requires_xcode_host_execution;
-        // This scope ends on success, error, or future cancellation; live sessions
-        // may remain reusable, but their invocation authority must not remain active.
         let _active_prompt = match runtime.as_ref().filter(|_| needs_headless) {
             Some(runtime) => Some(runtime.begin_prompt(&req)?),
             None => None,
@@ -1139,17 +927,14 @@ impl AcpRuntimeManager {
                     "reuse_existing_session was requested but no session_generation_id was provided"
                 )
             })?;
-            self.prompt_session(&session_generation_id, req.clone())
-                .await
+            self.prompt_session(&session_generation_id, req.clone()).await
         } else {
             self.start_session_with_launch_observer(req.clone(), launch_observer).await
         };
 
         if let Err(error) = &result {
-            self.record_xcode_broker_failure_observation(&req, error)
-                .await;
+            self.record_xcode_broker_failure_observation(&req, error).await;
         }
-
         result
     }
 
@@ -1158,13 +943,12 @@ impl AcpRuntimeManager {
         req: &ExecutionRequest,
         error: &anyhow::Error,
     ) {
-        let Some(agent_execution_id) = req.agent_execution_id else {
+        let (Some(agent_execution_id), Some(intent)) = (
+            req.agent_execution_id,
+            req.brokered_xcode_intents().into_iter().next(),
+        ) else {
             return;
         };
-        let Some(intent) = req.brokered_xcode_intents().into_iter().next() else {
-            return;
-        };
-
         let update = XcodeRuntimeObservationUpdate::McpBrokerObservation(McpBrokerObservation {
             source: "xcode_mcp_broker".to_string(),
             backend_start_disposition: "failed_closed_before_session_new".to_string(),
@@ -1188,21 +972,12 @@ impl AcpRuntimeManager {
                 intent.runtime_id, error
             )),
         });
-
-        let sink = self
-            .xcode_runtime_observation_sink
-            .read()
-            .expect("xcode runtime observation sink lock poisoned")
-            .clone();
-        if let Err(sink_error) = sink
+        if let Err(sink_error) = self
+            .xcode_runtime_observation_sink()
             .append_xcode_runtime_observation(agent_execution_id, update)
             .await
         {
-            warn!(
-                agent_execution_id = %agent_execution_id,
-                error = %sink_error,
-                "Failed to persist Xcode runtime observation"
-            );
+            warn!(agent_execution_id = %agent_execution_id, error = %sink_error, "Failed to persist Xcode runtime observation");
         }
     }
 
@@ -1211,49 +986,27 @@ impl AcpRuntimeManager {
         req: &ExecutionRequest,
         result: &ExecutionResult,
     ) {
-        if result.xcode_shim_warning_events.is_empty() {
-            return;
-        }
-        let Some(agent_execution_id) = req.agent_execution_id else {
+        let Some(agent_execution_id) = req.agent_execution_id.filter(|_| !result.xcode_shim_warning_events.is_empty()) else {
             return;
         };
-        let sink = self
-            .xcode_runtime_observation_sink
-            .read()
-            .expect("xcode runtime observation sink lock poisoned")
-            .clone();
+        let sink = self.xcode_runtime_observation_sink();
         for warning in &result.xcode_shim_warning_events {
-            let update = XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::Warning(
-                warning.clone(),
-            ));
-            if let Err(sink_error) = sink
-                .append_xcode_runtime_observation(agent_execution_id, update)
-                .await
-            {
-                warn!(
-                    agent_execution_id = %agent_execution_id,
-                    error = %sink_error,
-                    "Failed to persist Xcode residual path warning"
-                );
+            let update = XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::Warning(warning.clone()));
+            if let Err(sink_error) = sink.append_xcode_runtime_observation(agent_execution_id, update).await {
+                warn!(agent_execution_id = %agent_execution_id, error = %sink_error, "Failed to persist Xcode residual path warning");
             }
         }
     }
 
-    /// Register an additional adapter (useful for testing or future dynamic registration).
+    /// Register an additional adapter.
     pub fn register(&mut self, adapter: Arc<dyn AcpAdapter>) {
-        self.adapters
-            .insert(adapter.provider_name().to_string(), adapter);
+        self.adapters.insert(adapter.provider_name().to_string(), adapter);
     }
 
     /// Create a manager pre-loaded with the given adapters.
-    /// Useful for injecting fixture adapters in integration tests.
     pub fn new_with_adapters(adapters: Vec<Arc<dyn AcpAdapter>>) -> Self {
-        let adapters: HashMap<String, Arc<dyn AcpAdapter>> = adapters
-            .into_iter()
-            .map(|a| (a.provider_name().to_string(), a))
-            .collect();
         Self {
-            adapters,
+            adapters: adapters.into_iter().map(|a| (a.provider_name().to_string(), a)).collect(),
             live_sessions: Mutex::new(HashMap::new()),
             live_xcode_leases: Mutex::new(HashMap::new()),
             provider_capability_cache: ProviderCapabilityCache::default(),
@@ -1285,15 +1038,9 @@ fn ensure_request_xcode_admission_enabled(req: &ExecutionRequest) -> Result<()> 
 }
 
 fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
-        .ok()
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
+    std::env::var(name).ok().is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    })
 }
 
 struct OpenedAcpSession {
@@ -1304,31 +1051,23 @@ struct OpenedAcpSession {
 
 fn xcode_failure_class_from_error(error: &anyhow::Error) -> XcodeRuntimeFailureClass {
     let message = error.to_string();
-    if message.contains("provider_http_mcp_unsupported") {
-        XcodeRuntimeFailureClass::ProviderHttpMcpUnsupported
-    } else if message.contains("xcode_mcp_registry_stale_stdio") {
-        XcodeRuntimeFailureClass::XcodeMcpRegistryStaleStdio
-    } else if message.contains("xcode_mcp_registry_ambiguous") {
-        XcodeRuntimeFailureClass::XcodeMcpRegistryAmbiguous
-    } else if message.contains("xcode_mcp_capacity_exhausted") {
-        XcodeRuntimeFailureClass::XcodeMcpCapacityExhausted
-    } else if message.contains("xcode_mcp_initialize_timeout") {
-        XcodeRuntimeFailureClass::XcodeMcpInitializeTimeout
-    } else if message.contains("xcode_mcp_action_required") {
-        XcodeRuntimeFailureClass::XcodeMcpActionRequired
-    } else if message.contains("xcode_mcp_first_connect_timeout") {
-        XcodeRuntimeFailureClass::XcodeMcpFirstConnectTimeout
-    } else if message.contains("pool_pid_drift") {
-        XcodeRuntimeFailureClass::PoolPidDrift
-    } else if message.contains("xcode_target_not_found") {
-        XcodeRuntimeFailureClass::XcodeTargetNotFound
-    } else if message.contains("xcode_target_ambiguous") {
-        XcodeRuntimeFailureClass::XcodeTargetAmbiguous
-    } else if message.contains("host_env_unavailable") {
-        XcodeRuntimeFailureClass::HostEnvUnavailable
-    } else {
-        XcodeRuntimeFailureClass::BrokerInfrastructure
-    }
+    const PATTERNS: &[(&str, XcodeRuntimeFailureClass)] = &[
+        ("provider_http_mcp_unsupported", XcodeRuntimeFailureClass::ProviderHttpMcpUnsupported),
+        ("xcode_mcp_registry_stale_stdio", XcodeRuntimeFailureClass::XcodeMcpRegistryStaleStdio),
+        ("xcode_mcp_registry_ambiguous", XcodeRuntimeFailureClass::XcodeMcpRegistryAmbiguous),
+        ("xcode_mcp_capacity_exhausted", XcodeRuntimeFailureClass::XcodeMcpCapacityExhausted),
+        ("xcode_mcp_initialize_timeout", XcodeRuntimeFailureClass::XcodeMcpInitializeTimeout),
+        ("xcode_mcp_action_required", XcodeRuntimeFailureClass::XcodeMcpActionRequired),
+        ("xcode_mcp_first_connect_timeout", XcodeRuntimeFailureClass::XcodeMcpFirstConnectTimeout),
+        ("pool_pid_drift", XcodeRuntimeFailureClass::PoolPidDrift),
+        ("xcode_target_not_found", XcodeRuntimeFailureClass::XcodeTargetNotFound),
+        ("xcode_target_ambiguous", XcodeRuntimeFailureClass::XcodeTargetAmbiguous),
+        ("host_env_unavailable", XcodeRuntimeFailureClass::HostEnvUnavailable),
+    ];
+    PATTERNS
+        .iter()
+        .find_map(|(needle, class)| message.contains(needle).then_some(class.clone()))
+        .unwrap_or(XcodeRuntimeFailureClass::BrokerInfrastructure)
 }
 
 impl Default for AcpRuntimeManager {
@@ -1367,39 +1106,28 @@ mod tests {
     use crate::adapters::{AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard};
     use domain::discovery::LegacyBroadDiscoveryPolicy;
     use domain::ids::AgentExecutionId;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Mutex as TokioMutex;
 
     static XCODE_BROKER_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    struct DisabledXcodeEnv(Option<std::ffi::OsString>);
-
-    impl DisabledXcodeEnv {
-        fn set() -> Self {
+    struct XcodeBrokerDisabledEnv(Option<std::ffi::OsString>);
+    impl XcodeBrokerDisabledEnv {
+        fn set(value: Option<&str>) -> Self {
             let previous = std::env::var_os("CHAINWORKS_XCODE_BROKER_DISABLED");
-            std::env::set_var("CHAINWORKS_XCODE_BROKER_DISABLED", "1");
+            match value {
+                Some(v) => std::env::set_var("CHAINWORKS_XCODE_BROKER_DISABLED", v),
+                None => std::env::remove_var("CHAINWORKS_XCODE_BROKER_DISABLED"),
+            }
             Self(previous)
         }
     }
-
-    impl Drop for DisabledXcodeEnv {
+    impl Drop for XcodeBrokerDisabledEnv {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => std::env::set_var("CHAINWORKS_XCODE_BROKER_DISABLED", value),
+                Some(v) => std::env::set_var("CHAINWORKS_XCODE_BROKER_DISABLED", v),
                 None => std::env::remove_var("CHAINWORKS_XCODE_BROKER_DISABLED"),
             }
-        }
-    }
-
-    struct FixtureObservationSink;
-
-    #[async_trait::async_trait]
-    impl XcodeRuntimeObservationSink for FixtureObservationSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            _update: XcodeRuntimeObservationUpdate,
-        ) -> anyhow::Result<()> {
-            Ok(())
         }
     }
 
@@ -1407,7 +1135,6 @@ mod tests {
     struct RecordingObservationSink {
         updates: TokioMutex<Vec<(AgentExecutionId, XcodeRuntimeObservationUpdate)>>,
     }
-
     #[async_trait::async_trait]
     impl XcodeRuntimeObservationSink for RecordingObservationSink {
         async fn append_xcode_runtime_observation(
@@ -1421,229 +1148,31 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct NoopGrantStore;
-
-    impl XcodeShimGrantStore for NoopGrantStore {
-        fn insert_xcode_shim_grant(&self, _record: crate::XcodeShimGrantRecord) {}
-
-        fn set_xcode_shim_grant_active_prompt(
-            &self,
-            _token_id: &str,
-            _active_prompt: bool,
-        ) -> bool {
-            false
-        }
-
-        fn remove_xcode_shim_grant(&self, _token_id: &str) -> Option<crate::XcodeShimGrantRecord> {
-            None
-        }
-    }
-
-    #[derive(Default)]
     struct InvocationBindingStore {
         bindings: std::sync::Mutex<Vec<(String, AgentExecutionId)>>,
     }
-
     impl XcodeShimGrantStore for InvocationBindingStore {
         fn bind_xcode_shim_invocation(&self, token_id: &str, invocation_id: AgentExecutionId) {
-            self.bindings
-                .lock()
-                .unwrap()
-                .push((token_id.to_owned(), invocation_id));
+            self.bindings.lock().unwrap().push((token_id.to_owned(), invocation_id));
         }
-
         fn insert_xcode_shim_grant(&self, _record: crate::XcodeShimGrantRecord) {}
-
-        fn set_xcode_shim_grant_active_prompt(
-            &self,
-            _token_id: &str,
-            _active_prompt: bool,
-        ) -> bool {
-            false
-        }
-
-        fn remove_xcode_shim_grant(&self, _token_id: &str) -> Option<crate::XcodeShimGrantRecord> {
-            None
-        }
-    }
-
-    #[tokio::test]
-    async fn headless_shim_binds_invocation_before_exposing_launch_runtime() {
-        let _guard = XCODE_BROKER_ENV_LOCK.lock().unwrap();
-        let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
-        let store = Arc::new(InvocationBindingStore::default());
-        manager.set_xcode_shim_runtime(
-            store.clone(),
-            "/tmp/fixture-shim.sock",
-            "/tmp/fixture-shims",
-        );
-        let mut req = request_with_go_toolchain_scope();
-        req.agent_execution_id = Some(AgentExecutionId::new());
-        req.requires_xcode_host_execution = true;
-        let mut launch_spec = AcpLaunchSpec::new("fixture-not-launched");
-        manager
-            .attach_xcode_shim_runtime_if_needed(&req, &mut launch_spec)
-            .await
-            .unwrap();
-        let runtime = launch_spec.xcode_shim_runtime.unwrap();
-        assert_eq!(
-            store.bindings.lock().unwrap().as_slice(),
-            &[(runtime.token_id, req.agent_execution_id.unwrap())]
-        );
-    }
-
-    #[tokio::test]
-    async fn headless_shim_reuse_is_rejected_before_live_session_lookup() {
-        let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
-        for (injection, host_execution) in [(true, false), (false, true)] {
-            let mut req = request_with_go_toolchain_scope();
-            req.xcode_shim_injection_signal = injection;
-            req.requires_xcode_host_execution = host_execution;
-            let error = manager.prompt_session("not-live", req).await.unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                "headless_shim_reuse_requires_fresh_session"
-            );
-        }
+        fn set_xcode_shim_grant_active_prompt(&self, _: &str, _: bool) -> bool { false }
+        fn remove_xcode_shim_grant(&self, _: &str) -> Option<crate::XcodeShimGrantRecord> { None }
     }
 
     struct ActiveProbeAdapter {
         runtime: Arc<HeadlessRuntime>,
-        calls: std::sync::atomic::AtomicUsize,
+        calls: AtomicUsize,
         entered: tokio::sync::Notify,
         wait: bool,
     }
-
-    async fn disabled_preparation_result(invalid_selector: bool) -> (bool, Option<String>, usize) {
-        let fixture = crate::xcode_broker::headless_fixture::Fixture::new();
-        let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
-        manager.set_headless_xcode_runtime(fixture.runtime.clone());
-        let req = fixture.request();
-        let mut input = fixture.input(&req);
-        if invalid_selector {
-            input.project_selector = Some("missing-project.xcodeproj".into());
-        }
-        let result = {
-            let _lock = XCODE_BROKER_ENV_LOCK.lock().unwrap();
-            let _disabled = DisabledXcodeEnv::set();
-            manager
-                .prepare_headless_xcode(input, fixture.journal.clone())
-                .await
-                .err()
-                .map(|error| error.to_string())
-        };
-        (
-            manager.headless_xcode_enabled(),
-            result,
-            fixture.host.opens.load(std::sync::atomic::Ordering::SeqCst),
-        )
-    }
-
-    #[tokio::test]
-    async fn headless_kill_switch_rejects_before_project_resolution() {
-        let (enabled, error, opens) = disabled_preparation_result(true).await;
-        assert!(
-            enabled,
-            "disabled production must not become fixture fallback"
-        );
-        assert!(
-            error
-                .as_deref()
-                .is_some_and(|error| error.starts_with("xcode_mcp_broker_disabled:")),
-            "unexpected result: {error:?}"
-        );
-        assert_eq!(opens, 0);
-    }
-
-    #[tokio::test]
-    async fn headless_kill_switch_performs_no_preparation_effects() {
-        let (enabled, error, opens) = disabled_preparation_result(false).await;
-        assert!(
-            enabled,
-            "disabled production must not become fixture fallback"
-        );
-        assert!(
-            error
-                .as_deref()
-                .is_some_and(|error| error.starts_with("xcode_mcp_broker_disabled:")),
-            "unexpected result: {error:?}"
-        );
-        assert_eq!(opens, 0);
-    }
-
-    #[tokio::test]
-    async fn headless_kill_switch_denies_launch_paths_and_shim_attachment() {
-        for configured in [false, true] {
-            for (injection, host_execution) in [(true, false), (false, true)] {
-                let fixture = crate::xcode_broker::headless_fixture::Fixture::new();
-                let adapter = Arc::new(ActiveProbeAdapter {
-                    runtime: fixture.runtime.clone(),
-                    calls: 0.into(),
-                    entered: tokio::sync::Notify::new(),
-                    wait: false,
-                });
-                let manager = AcpRuntimeManager::new_with_adapters(vec![adapter.clone()]);
-                if configured {
-                    manager.set_headless_xcode_runtime(fixture.runtime.clone());
-                }
-                let store = Arc::new(InvocationBindingStore::default());
-                manager.set_xcode_shim_runtime(
-                    store.clone(),
-                    "/tmp/fixture-shim.sock",
-                    "/tmp/fixture-shims",
-                );
-                let mut req = fixture.request();
-                req.mcp_servers.clear();
-                req.xcode_shim_injection_signal = injection;
-                req.requires_xcode_host_execution = host_execution;
-                let mut spec = AcpLaunchSpec::new("fixture-never-launched");
-                let errors = {
-                    let _lock = XCODE_BROKER_ENV_LOCK.lock().unwrap();
-                    let _disabled = DisabledXcodeEnv::set();
-                    [
-                        manager.execute(req.clone()).await.map(|_| ()),
-                        manager.start_session(req.clone()).await.map(|_| ()),
-                        manager
-                            .prompt_session("not-live", req.clone())
-                            .await
-                            .map(|_| ()),
-                        manager
-                            .attach_provider_session_for_resurrection(req.clone())
-                            .await
-                            .map(|_| ()),
-                        manager
-                            .attach_xcode_shim_runtime_if_needed(&req, &mut spec)
-                            .await,
-                    ]
-                    .map(|result| result.err().map(|error| error.to_string()))
-                };
-                for error in errors {
-                    assert!(
-                        error
-                            .as_deref()
-                            .is_some_and(|error| error.starts_with("xcode_mcp_broker_disabled:")),
-                        "configured={configured}, injection={injection}: {error:?}"
-                    );
-                }
-                assert_eq!(adapter.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-                assert!(spec.xcode_shim_runtime.is_none());
-                assert!(store.bindings.lock().unwrap().is_empty());
-            }
-        }
-    }
-
     #[async_trait::async_trait]
     impl AcpAdapter for ActiveProbeAdapter {
-        fn provider_name(&self) -> &str {
-            "fixture"
-        }
+        fn provider_name(&self) -> &str { "fixture" }
         async fn execute(&self, req: ExecutionRequest) -> Result<ExecutionResult> {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.calls.fetch_add(1, Ordering::SeqCst);
             self.runtime
-                .forward(
-                    req.agent_execution_id.unwrap(),
-                    serde_json::json!({"jsonrpc":"2.0","id":1,"method":"ping"}),
-                )
+                .forward(req.agent_execution_id.unwrap(), serde_json::json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
                 .await?;
             self.entered.notify_one();
             if self.wait {
@@ -1653,34 +1182,213 @@ mod tests {
         }
     }
 
+    struct RecordingLeaseAttacher(Arc<TokioMutex<Vec<String>>>);
+    #[async_trait::async_trait]
+    impl XcodeBrokerLeaseAttacher for RecordingLeaseAttacher {
+        async fn attach_brokered_xcode_leases(&self, req: &ExecutionRequest) -> Result<BrokeredXcodeLeaseAttachment> {
+            Ok(BrokeredXcodeLeaseAttachment::new(req.clone()))
+        }
+        async fn rebind_brokered_xcode_leases(&self, _: &[String], req: &ExecutionRequest) -> Result<()> {
+            self.0.lock().await.push(format!("rebind:{}", req.provider));
+            Ok(())
+        }
+        async fn release_brokered_xcode_leases(&self, lease_ids: &[String]) -> Result<()> {
+            self.0.lock().await.extend_from_slice(lease_ids);
+            Ok(())
+        }
+    }
+
+    struct SpawnMarkerAdapter { script_path: String }
+    #[async_trait::async_trait]
+    impl AcpAdapter for SpawnMarkerAdapter {
+        fn provider_name(&self) -> &str { "fixture" }
+        fn prepare_launch_spec(&self, _: &ExecutionRequest, _: &mut LaunchResourceGuard) -> Result<AcpLaunchSpec> {
+            Ok(AcpLaunchSpec::new(&self.script_path))
+        }
+        fn prepare_session_new_spec(&self, _: &ExecutionRequest) -> Result<AcpSessionNewSpec> {
+            Ok(AcpSessionNewSpec::new("fixture-model", "default"))
+        }
+    }
+
+    struct AdmissionProbeAdapter { provider: &'static str, calls: Arc<AtomicUsize> }
+    #[async_trait::async_trait]
+    impl AcpAdapter for AdmissionProbeAdapter {
+        fn provider_name(&self) -> &str { self.provider }
+        async fn execute(&self, req: ExecutionRequest) -> Result<ExecutionResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ExecutionResult::new(req.agent_execution_id.unwrap(), AgentStatus::Completed))
+        }
+    }
+
+    fn request_with_go_toolchain_scope() -> ExecutionRequest {
+        ExecutionRequest {
+            run_id: domain::ids::RunId::new(),
+            stage_id: "stage_go".into(),
+            attempt_number: 1,
+            agent_id: "agent_go".into(),
+            provider: "fixture".into(),
+            workspace_root: "/tmp/workspace".into(),
+            prompt: "prompt".into(),
+            session_generation_id: Some("generation-go".into()),
+            legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy::Disabled,
+            owner_kind: "stage_execution".into(),
+            toolchain_home: Some("/tmp/toolchain-home".into()),
+            toolchain_go_scope_enabled: true,
+            ..crate::test_requests::execution_request()
+        }
+    }
+
+    fn active_probe(runtime: &Arc<HeadlessRuntime>, wait: bool) -> Arc<ActiveProbeAdapter> {
+        Arc::new(ActiveProbeAdapter {
+            runtime: runtime.clone(),
+            calls: 0.into(),
+            entered: tokio::sync::Notify::new(),
+            wait,
+        })
+    }
+
+    async fn assert_disabled_preparation(invalid_selector: bool) {
+        let fixture = crate::xcode_broker::headless_fixture::Fixture::new();
+        let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
+        manager.set_headless_xcode_runtime(fixture.runtime.clone());
+        let req = fixture.request();
+        let mut input = fixture.input(&req);
+        if invalid_selector {
+            input.project_selector = Some("missing-project.xcodeproj".into());
+        }
+        let error = {
+            let _lock = XCODE_BROKER_ENV_LOCK.lock().unwrap();
+            let _disabled = XcodeBrokerDisabledEnv::set(Some("1"));
+            manager.prepare_headless_xcode(input, fixture.journal.clone()).await.err().map(|e| e.to_string())
+        };
+        assert!(manager.headless_xcode_enabled(), "disabled production must not become fixture fallback");
+        assert!(error.as_deref().is_some_and(|e| e.starts_with("xcode_mcp_broker_disabled:")), "unexpected result: {error:?}");
+        assert_eq!(fixture.host.opens.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(unix)]
+    fn spawn_marker_script(tmp: &tempfile::TempDir, marker: &Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let script = tmp.path().join("spawn_marker.sh");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display())).unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        script.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    async fn assert_go_toolchain_scope_fails_before_launch(mutate: impl FnOnce(&tempfile::TempDir, &mut ExecutionRequest)) {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("spawned.txt");
+        let adapter = Arc::new(SpawnMarkerAdapter { script_path: spawn_marker_script(&tmp, &marker) });
+        let manager = AcpRuntimeManager::new_with_adapters(vec![adapter]);
+        let mut req = request_with_go_toolchain_scope();
+        mutate(&tmp, &mut req);
+        let err = manager.start_session(req).await.expect_err("must fail closed");
+        assert!(err.to_string().contains("toolchain_mapping_setup_failed for Go session scope"), "{err}");
+        assert!(!marker.exists(), "manager must fail before spawning provider subprocess");
+    }
+
+    #[tokio::test]
+    async fn headless_shim_binds_invocation_before_exposing_launch_runtime() {
+        let _guard = XCODE_BROKER_ENV_LOCK.lock().unwrap();
+        let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
+        let store = Arc::new(InvocationBindingStore::default());
+        manager.set_xcode_shim_runtime(store.clone(), "/tmp/fixture-shim.sock", "/tmp/fixture-shims");
+        let mut req = request_with_go_toolchain_scope();
+        req.agent_execution_id = Some(AgentExecutionId::new());
+        req.requires_xcode_host_execution = true;
+        let mut launch_spec = AcpLaunchSpec::new("fixture-not-launched");
+        manager.attach_xcode_shim_runtime_if_needed(&req, &mut launch_spec).await.unwrap();
+        let runtime = launch_spec.xcode_shim_runtime.unwrap();
+        assert_eq!(store.bindings.lock().unwrap().as_slice(), &[(runtime.token_id, req.agent_execution_id.unwrap())]);
+    }
+
+    #[tokio::test]
+    async fn headless_shim_reuse_is_rejected_before_live_session_lookup() {
+        let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
+        for (injection, host_execution) in [(true, false), (false, true)] {
+            let mut req = request_with_go_toolchain_scope();
+            req.xcode_shim_injection_signal = injection;
+            req.requires_xcode_host_execution = host_execution;
+            assert_eq!(
+                manager.prompt_session("not-live", req).await.unwrap_err().to_string(),
+                "headless_shim_reuse_requires_fresh_session"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn headless_kill_switch_rejects_before_project_resolution() {
+        assert_disabled_preparation(true).await;
+    }
+
+    #[tokio::test]
+    async fn headless_kill_switch_performs_no_preparation_effects() {
+        assert_disabled_preparation(false).await;
+    }
+
+    #[tokio::test]
+    async fn headless_kill_switch_denies_launch_paths_and_shim_attachment() {
+        for configured in [false, true] {
+            for (injection, host_execution) in [(true, false), (false, true)] {
+                let fixture = crate::xcode_broker::headless_fixture::Fixture::new();
+                let adapter = active_probe(&fixture.runtime, false);
+                let manager = AcpRuntimeManager::new_with_adapters(vec![adapter.clone()]);
+                if configured {
+                    manager.set_headless_xcode_runtime(fixture.runtime.clone());
+                }
+                let store = Arc::new(InvocationBindingStore::default());
+                manager.set_xcode_shim_runtime(store.clone(), "/tmp/fixture-shim.sock", "/tmp/fixture-shims");
+                let mut req = fixture.request();
+                req.mcp_servers.clear();
+                req.xcode_shim_injection_signal = injection;
+                req.requires_xcode_host_execution = host_execution;
+                let mut spec = AcpLaunchSpec::new("fixture-never-launched");
+                let errors = {
+                    let _lock = XCODE_BROKER_ENV_LOCK.lock().unwrap();
+                    let _disabled = XcodeBrokerDisabledEnv::set(Some("1"));
+                    [
+                        manager.execute(req.clone()).await.map(|_| ()),
+                        manager.start_session(req.clone()).await.map(|_| ()),
+                        manager.prompt_session("not-live", req.clone()).await.map(|_| ()),
+                        manager.attach_provider_session_for_resurrection(req.clone()).await.map(|_| ()),
+                        manager.attach_xcode_shim_runtime_if_needed(&req, &mut spec).await,
+                    ]
+                    .map(|r| r.err().map(|e| e.to_string()))
+                };
+                for error in errors {
+                    assert!(
+                        error.as_deref().is_some_and(|e| e.starts_with("xcode_mcp_broker_disabled:")),
+                        "configured={configured}, injection={injection}: {error:?}"
+                    );
+                }
+                assert_eq!(adapter.calls.load(Ordering::SeqCst), 0);
+                assert!(spec.xcode_shim_runtime.is_none());
+                assert!(store.bindings.lock().unwrap().is_empty());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn headless_execute_checks_commit_before_adapter_execution() {
         let fixture = crate::xcode_broker::headless_fixture::Fixture::new();
-        let adapter = Arc::new(ActiveProbeAdapter {
-            runtime: fixture.runtime.clone(),
-            calls: 0.into(),
-            entered: tokio::sync::Notify::new(),
-            wait: false,
-        });
+        let adapter = active_probe(&fixture.runtime, false);
         let manager = AcpRuntimeManager::new_with_adapters(vec![adapter.clone()]);
         manager.set_headless_xcode_runtime(fixture.runtime.clone());
         let mut req = fixture.request();
         req.mcp_servers.clear();
         req.requires_xcode_host_execution = true;
         assert!(manager.execute(req).await.is_err());
-        assert_eq!(adapter.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(adapter.calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn headless_execute_keeps_active_guard_until_error_or_cancellation() {
         for wait in [false, true] {
             let fixture = crate::xcode_broker::headless_fixture::Fixture::new();
-            let adapter = Arc::new(ActiveProbeAdapter {
-                runtime: fixture.runtime.clone(),
-                calls: 0.into(),
-                entered: tokio::sync::Notify::new(),
-                wait,
-            });
+            let adapter = active_probe(&fixture.runtime, wait);
             let manager = AcpRuntimeManager::new_with_adapters(vec![adapter.clone()]);
             manager.set_headless_xcode_runtime(fixture.runtime.clone());
             let mut req = fixture.request();
@@ -1700,18 +1408,12 @@ mod tests {
                 }
                 drop(execute);
             } else {
-                assert_eq!(
-                    manager.execute(req.clone()).await.unwrap_err().to_string(),
-                    "fixture_prompt_finished"
-                );
+                assert_eq!(manager.execute(req.clone()).await.unwrap_err().to_string(), "fixture_prompt_finished");
             }
-            assert_eq!(adapter.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
             assert!(fixture
                 .runtime
-                .forward(
-                    req.agent_execution_id.unwrap(),
-                    serde_json::json!({"jsonrpc":"2.0","id":2,"method":"ping"})
-                )
+                .forward(req.agent_execution_id.unwrap(), serde_json::json!({"jsonrpc":"2.0","id":2,"method":"ping"}))
                 .await
                 .is_err());
             assert!(fixture.runtime.validate_committed(&req).is_err());
@@ -1722,125 +1424,37 @@ mod tests {
     #[test]
     fn returns_configured_xcode_runtime_observation_sink() {
         let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
-        let sink: Arc<dyn XcodeRuntimeObservationSink> = Arc::new(FixtureObservationSink);
-
+        let sink: Arc<dyn XcodeRuntimeObservationSink> = Arc::new(RecordingObservationSink::default());
         manager.set_xcode_runtime_observation_sink(sink.clone());
-
-        assert!(Arc::ptr_eq(
-            &sink,
-            &manager.xcode_runtime_observation_sink()
-        ));
+        assert!(Arc::ptr_eq(&sink, &manager.xcode_runtime_observation_sink()));
     }
 
     #[test]
     fn keep_alive_request_preserves_failed_prompt_for_output_repair() {
-        assert!(
-            should_keep_session_alive_after_prompt(true, &AgentStatus::Failed),
-            "a failed prompt may still have a live session that executor can repair in-place"
-        );
-        assert!(should_keep_session_alive_after_prompt(
-            true,
-            &AgentStatus::Completed
-        ));
-        assert!(!should_keep_session_alive_after_prompt(
-            false,
-            &AgentStatus::Failed
-        ));
+        assert!(should_keep_session_alive_after_prompt(true, &AgentStatus::Failed));
+        assert!(should_keep_session_alive_after_prompt(true, &AgentStatus::Completed));
+        assert!(!should_keep_session_alive_after_prompt(false, &AgentStatus::Failed));
     }
 
     #[test]
     fn provider_session_id_ref_is_stable_and_redacted() {
         let raw = "claude-provider-session-secret-123";
         let first = provider_session_id_ref(raw);
-        let second = provider_session_id_ref(raw);
-
-        assert_eq!(first, second);
-        assert!(first.starts_with("sha256:"));
-        assert_eq!(first.len(), "sha256:".len() + 64);
-        assert!(
-            !first.contains(raw),
-            "provider session refs must not expose the raw continuation handle"
-        );
+        assert_eq!(first, provider_session_id_ref(raw));
+        assert!(first.starts_with("sha256:") && first.len() == "sha256:".len() + 64 && !first.contains(raw));
     }
 
     #[test]
     fn provider_session_identity_mismatch_message_omits_raw_handles() {
-        let expected = "claude-expected-session-secret";
-        let actual = "claude-actual-session-secret";
-        let message = provider_session_identity_mismatch_message(
+        let (expected, actual) = ("claude-expected-session-secret", "claude-actual-session-secret");
+        let msg = provider_session_identity_mismatch_message(
             "provider_session_resurrection_identity_mismatch",
             expected,
             actual,
         );
-
-        assert!(message.contains("provider_session_resurrection_identity_mismatch"));
-        assert!(message.contains("expected_ref 'sha256:"));
-        assert!(message.contains("actual_ref 'sha256:"));
-        assert!(
-            !message.contains(expected) && !message.contains(actual),
-            "mismatch diagnostics must not leak raw provider session ids: {message}"
-        );
-    }
-
-    struct RecordingLeaseAttacher {
-        released: Arc<TokioMutex<Vec<String>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl XcodeBrokerLeaseAttacher for RecordingLeaseAttacher {
-        async fn attach_brokered_xcode_leases(
-            &self,
-            req: &ExecutionRequest,
-        ) -> anyhow::Result<BrokeredXcodeLeaseAttachment> {
-            Ok(BrokeredXcodeLeaseAttachment::new(req.clone()))
-        }
-
-        async fn release_brokered_xcode_leases(&self, lease_ids: &[String]) -> anyhow::Result<()> {
-            self.released.lock().await.extend_from_slice(lease_ids);
-            Ok(())
-        }
-    }
-
-    struct SpawnMarkerAdapter {
-        script_path: String,
-    }
-
-    #[async_trait::async_trait]
-    impl AcpAdapter for SpawnMarkerAdapter {
-        fn provider_name(&self) -> &str {
-            "fixture"
-        }
-
-        fn prepare_launch_spec(
-            &self,
-            _req: &ExecutionRequest,
-            _resources: &mut LaunchResourceGuard,
-        ) -> Result<AcpLaunchSpec> {
-            Ok(AcpLaunchSpec::new(&self.script_path))
-        }
-
-        fn prepare_session_new_spec(&self, _req: &ExecutionRequest) -> Result<AcpSessionNewSpec> {
-            Ok(AcpSessionNewSpec::new("fixture-model", "default"))
-        }
-    }
-
-    fn request_with_go_toolchain_scope() -> ExecutionRequest {
-        ExecutionRequest {
-            run_id: domain::ids::RunId::new(),
-            stage_id: "stage_go".to_string(),
-            attempt_number: 1,
-            agent_id: "agent_go".to_string(),
-            provider: "fixture".to_string(),
-            workspace_root: "/tmp/workspace".to_string(),
-            prompt: "prompt".to_string(),
-            session_generation_id: Some("generation-go".to_string()),
-            legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy::Disabled,
-            owner_kind: "stage_execution".to_string(),
-            toolchain_home: Some("/tmp/toolchain-home".to_string()),
-            toolchain_go_scope_enabled: true,
-
-            ..crate::test_requests::execution_request()
-        }
+        assert!(msg.contains("provider_session_resurrection_identity_mismatch"));
+        assert!(msg.contains("expected_ref 'sha256:") && msg.contains("actual_ref 'sha256:"));
+        assert!(!msg.contains(expected) && !msg.contains(actual), "{msg}");
     }
 
     #[tokio::test]
@@ -1850,280 +1464,108 @@ mod tests {
         req.worktree_strategy = Some("shared_implementation_worktree".into());
         for result in [
             manager.start_session(req.clone()).await.map(|_| ()),
-            manager
-                .prompt_session("nonexistent", req.clone())
-                .await
-                .map(|_| ()),
-            manager
-                .attach_provider_session_for_resurrection(req)
-                .await
-                .map(|_| ()),
+            manager.prompt_session("nonexistent", req.clone()).await.map(|_| ()),
+            manager.attach_provider_session_for_resurrection(req).await.map(|_| ()),
         ] {
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains("missing_required_worktree"));
+            assert!(result.unwrap_err().to_string().contains("missing_required_worktree"));
         }
-    }
-
-    #[cfg(unix)]
-    fn spawn_marker_script(tmp: &tempfile::TempDir, marker: &Path) -> String {
-        use std::os::unix::fs::PermissionsExt;
-
-        let script = tmp.path().join("spawn_marker.sh");
-        std::fs::write(
-            &script,
-            format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
-        )
-        .unwrap();
-        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&script, permissions).unwrap();
-        script.to_string_lossy().into_owned()
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn go_toolchain_scope_enabled_without_toolchain_home_fails_before_launch() {
-        let tmp = tempfile::tempdir().unwrap();
-        let marker = tmp.path().join("spawned.txt");
-        let adapter = Arc::new(SpawnMarkerAdapter {
-            script_path: spawn_marker_script(&tmp, &marker),
-        });
-        let manager = AcpRuntimeManager::new_with_adapters(vec![adapter]);
-        let mut req = request_with_go_toolchain_scope();
-        req.toolchain_home = None;
-
-        let err = manager
-            .start_session(req)
-            .await
-            .expect_err("missing toolchain_home must fail closed");
-
-        assert!(
-            err.to_string()
-                .contains("toolchain_mapping_setup_failed for Go session scope"),
-            "error should identify Go toolchain mapping failure: {err}"
-        );
-        assert!(
-            !marker.exists(),
-            "manager must fail before spawning provider subprocess"
-        );
+        assert_go_toolchain_scope_fails_before_launch(|_, req| req.toolchain_home = None).await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn go_toolchain_scope_enabled_without_session_generation_id_fails_before_launch() {
-        let tmp = tempfile::tempdir().unwrap();
-        let marker = tmp.path().join("spawned.txt");
-        let adapter = Arc::new(SpawnMarkerAdapter {
-            script_path: spawn_marker_script(&tmp, &marker),
-        });
-        let manager = AcpRuntimeManager::new_with_adapters(vec![adapter]);
-        let mut req = request_with_go_toolchain_scope();
-        req.toolchain_home = Some(tmp.path().join("toolchains").to_string_lossy().into_owned());
-        req.session_generation_id = None;
-
-        let err = manager
-            .start_session(req)
-            .await
-            .expect_err("missing session_generation_id must fail closed");
-
-        assert!(
-            err.to_string()
-                .contains("toolchain_mapping_setup_failed for Go session scope"),
-            "error should identify Go toolchain mapping failure: {err}"
-        );
-        assert!(
-            !marker.exists(),
-            "manager must fail before spawning provider subprocess"
-        );
+        assert_go_toolchain_scope_fails_before_launch(|tmp, req| {
+            req.toolchain_home = Some(tmp.path().join("toolchains").to_string_lossy().into_owned());
+            req.session_generation_id = None;
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn close_session_releases_orphaned_xcode_lease_cleanup_when_live_session_is_missing() {
         let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
         let released = Arc::new(TokioMutex::new(Vec::new()));
-        let attacher = Arc::new(RecordingLeaseAttacher {
-            released: Arc::clone(&released),
-        });
         manager.live_xcode_leases.lock().await.insert(
-            "generation-orphaned".to_string(),
+            "generation-orphaned".into(),
             BrokeredXcodeLeaseCleanup {
-                attacher,
-                lease_ids: vec!["lease-orphaned".to_string()],
+                attacher: Arc::new(RecordingLeaseAttacher(Arc::clone(&released))),
+                lease_ids: vec!["lease-orphaned".into()],
             },
         );
-
         let result = manager.close_session("generation-orphaned").await;
-
-        assert!(
-            result
-                .as_ref()
-                .is_err_and(|error| error.to_string().contains("No live ACP session")),
-            "close_session should still report the missing live session"
-        );
+        assert!(result.as_ref().is_err_and(|e| e.to_string().contains("No live ACP session")));
         assert_eq!(released.lock().await.as_slice(), ["lease-orphaned"]);
-        assert!(manager
-            .live_xcode_leases
-            .lock()
-            .await
-            .get("generation-orphaned")
-            .is_none());
+        assert!(manager.live_xcode_leases.lock().await.get("generation-orphaned").is_none());
     }
 
     #[tokio::test]
     async fn broker_disabled_env_rejects_required_xcode_shim_injection() {
         let _guard = XCODE_BROKER_ENV_LOCK.lock().expect("env lock poisoned");
-        let disabled = DisabledXcodeEnv::set();
-
+        let _disabled = XcodeBrokerDisabledEnv::set(Some("1"));
         let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
-        let mut launch_spec = crate::adapters::AcpLaunchSpec::new("/bin/sh");
-        let req = ExecutionRequest {
-            run_id: domain::ids::RunId::new(),
-            stage_id: "stage_xcode".to_string(),
-            attempt_number: 1,
-            agent_id: "agent_xcode".to_string(),
-            provider: "claude".to_string(),
-            workspace_root: "/tmp/workspace".to_string(),
-            prompt: "prompt".to_string(),
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            xcode_shim_injection_signal: true,
-            requires_xcode_host_execution: true,
-            owner_kind: "stage_execution".to_string(),
-
-            ..crate::test_requests::execution_request()
-        };
-
-        let result = manager
-            .attach_xcode_shim_runtime_if_needed(&req, &mut launch_spec)
-            .await;
-        drop(disabled);
-        drop(_guard);
-
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("xcode_mcp_broker_disabled:"));
+        let mut launch_spec = AcpLaunchSpec::new("/bin/sh");
+        let mut req = request_with_go_toolchain_scope();
+        req.provider = "claude".into();
+        req.xcode_shim_injection_signal = true;
+        req.requires_xcode_host_execution = true;
+        let result = manager.attach_xcode_shim_runtime_if_needed(&req, &mut launch_spec).await;
+        assert!(result.unwrap_err().to_string().starts_with("xcode_mcp_broker_disabled:"));
         assert!(launch_spec.xcode_shim_runtime.is_none());
-        assert!(launch_spec
-            .env
-            .iter()
-            .all(|(name, _)| !name.starts_with("CHAINWORKS_XCODE_SHIM_")));
+        assert!(launch_spec.env.iter().all(|(name, _)| !name.starts_with("CHAINWORKS_XCODE_SHIM_")));
     }
 
     #[tokio::test]
     async fn xcode_shim_runtime_attachment_is_persisted_as_observation() {
         let _guard = XCODE_BROKER_ENV_LOCK.lock().expect("env lock poisoned");
-        let previous = std::env::var("CHAINWORKS_XCODE_BROKER_DISABLED").ok();
-        std::env::remove_var("CHAINWORKS_XCODE_BROKER_DISABLED");
-
+        let _cleared = XcodeBrokerDisabledEnv::set(None);
         let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
         let sink = Arc::new(RecordingObservationSink::default());
         manager.set_xcode_runtime_observation_sink(sink.clone());
         manager.set_xcode_shim_runtime(
-            Arc::new(NoopGrantStore),
+            Arc::new(InvocationBindingStore::default()),
             "/tmp/chainworks-test-xcode-shim.sock",
             "/tmp/chainworks-test-xcode-shims",
         );
-
         let agent_execution_id = AgentExecutionId::new();
-        let mut req = ExecutionRequest {
-            agent_execution_id: Some(agent_execution_id),
-            run_id: domain::ids::RunId::new(),
-            stage_id: "stage_xcode".to_string(),
-            attempt_number: 1,
-            agent_id: "agent_xcode".to_string(),
-            provider: "junie".to_string(),
-            workspace_root: "/tmp/workspace".to_string(),
-            prompt: "prompt".to_string(),
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            requires_xcode_host_execution: true,
-            owner_kind: "stage_execution".to_string(),
-
-            ..crate::test_requests::execution_request()
-        };
+        let mut req = request_with_go_toolchain_scope();
+        req.agent_execution_id = Some(agent_execution_id);
+        req.provider = "junie".into();
+        req.requires_xcode_host_execution = true;
         req.worktree_root = Some("/tmp/read-only-worktree".into());
         req.worktree_strategy = Some("shared_implementation_worktree".into());
-        let mut launch_spec = crate::adapters::AcpLaunchSpec::new("/bin/sh");
-
-        manager
-            .attach_xcode_shim_runtime_if_needed(&req, &mut launch_spec)
-            .await
-            .expect("xcode shim attach");
-
-        assert!(
-            launch_spec.xcode_shim_runtime.is_some(),
-            "requires_xcode_host_execution must inject shim runtime"
-        );
+        let mut launch_spec = AcpLaunchSpec::new("/bin/sh");
+        manager.attach_xcode_shim_runtime_if_needed(&req, &mut launch_spec).await.expect("xcode shim attach");
+        let runtime = launch_spec.xcode_shim_runtime.as_ref().expect("requires_xcode_host_execution must inject shim runtime");
         let updates = sink.updates.lock().await;
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].0, agent_execution_id);
         match &updates[0].1 {
-            XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::ShimRuntimeAttached(
-                event,
-            )) => {
+            XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::ShimRuntimeAttached(event)) => {
                 assert_eq!(event.source, "xcode_shim_runtime");
                 assert_eq!(event.reason, "requires_xcode_host_execution");
                 assert_eq!(event.workspace_root, "/tmp/read-only-worktree");
-                assert_eq!(
-                    launch_spec
-                        .xcode_shim_runtime
-                        .as_ref()
-                        .unwrap()
-                        .workspace_root,
-                    "/tmp/read-only-worktree"
-                );
-                assert_eq!(
-                    event.lease_id,
-                    launch_spec.xcode_shim_runtime.as_ref().unwrap().lease_id
-                );
-                assert_eq!(
-                    event.agent_execution_id.as_deref(),
-                    Some(agent_execution_id.to_string().as_str())
-                );
+                assert_eq!(runtime.workspace_root, "/tmp/read-only-worktree");
+                assert_eq!(event.lease_id, runtime.lease_id);
+                assert_eq!(event.agent_execution_id.as_deref(), Some(agent_execution_id.to_string().as_str()));
             }
             other => panic!("unexpected xcode observation update: {other:?}"),
-        }
-        match previous {
-            Some(value) => std::env::set_var("CHAINWORKS_XCODE_BROKER_DISABLED", value),
-            None => std::env::remove_var("CHAINWORKS_XCODE_BROKER_DISABLED"),
         }
     }
 
     #[test]
     fn only_supported_provider_aliases_resolve_to_live_adapters() {
         let manager = AcpRuntimeManager::new();
-
-        assert!(manager.get_adapter("claude_acp").is_some());
-        assert!(manager.get_adapter("codex_acp").is_some());
-        assert!(manager.get_adapter("antigravity_acp").is_some());
-        for retired_alias in ["gemini", "gemini_acp", "gemini_cli", "gemini_cli_acp"] {
-            assert!(
-                manager.get_adapter(retired_alias).is_none(),
-                "{retired_alias}"
-            );
+        for active in ["claude_acp", "codex_acp", "antigravity_acp"] {
+            assert!(manager.get_adapter(active).is_some(), "{active}");
         }
-        assert!(manager.get_adapter("auggie_acp").is_none());
-        assert!(manager.get_adapter("junie_acp").is_none());
-    }
-
-    struct AdmissionProbeAdapter {
-        provider: &'static str,
-        calls: Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    #[async_trait::async_trait]
-    impl AcpAdapter for AdmissionProbeAdapter {
-        fn provider_name(&self) -> &str {
-            self.provider
-        }
-
-        async fn execute(&self, req: ExecutionRequest) -> Result<ExecutionResult> {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(ExecutionResult::new(
-                req.agent_execution_id.unwrap(),
-                AgentStatus::Completed,
-            ))
+        for retired in ["gemini", "gemini_acp", "gemini_cli", "gemini_cli_acp", "auggie_acp", "junie_acp"] {
+            assert!(manager.get_adapter(retired).is_none(), "{retired}");
         }
     }
 
@@ -2131,18 +1573,10 @@ mod tests {
     async fn retired_providers_cannot_start_even_when_adapters_are_registered() {
         let tmp = tempfile::tempdir().unwrap();
         let mut accepted = Vec::new();
-        for (alias, canonical) in [
-            ("junie", "junie"),
-            ("junie_acp", "junie"),
-            ("auggie", "auggie"),
-            ("auggie_acp", "auggie"),
-        ] {
-            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for (alias, canonical) in [("junie", "junie"), ("junie_acp", "junie"), ("auggie", "auggie"), ("auggie_acp", "auggie")] {
+            let calls = Arc::new(AtomicUsize::new(0));
             let mut manager = AcpRuntimeManager::new_with_adapters(Vec::new());
-            manager.register(Arc::new(AdmissionProbeAdapter {
-                provider: canonical,
-                calls: calls.clone(),
-            }));
+            manager.register(Arc::new(AdmissionProbeAdapter { provider: canonical, calls: calls.clone() }));
             let req = ExecutionRequest {
                 agent_execution_id: Some(AgentExecutionId::new()),
                 provider: alias.into(),
@@ -2151,19 +1585,13 @@ mod tests {
             };
             match manager.start_session(req).await {
                 Ok(_) => accepted.push(alias),
-                Err(error) => assert_eq!(
-                    error.to_string(),
-                    format!("No adapter registered for provider '{canonical}'")
-                ),
+                Err(error) => assert_eq!(error.to_string(), format!("No adapter registered for provider '{canonical}'")),
             }
-            if calls.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            if calls.load(Ordering::SeqCst) != 0 {
                 accepted.push(canonical);
             }
         }
-        assert!(
-            accepted.is_empty(),
-            "retired providers reached registered adapters: {accepted:?}"
-        );
+        assert!(accepted.is_empty(), "retired providers reached registered adapters: {accepted:?}");
     }
 
     #[tokio::test]
@@ -2175,12 +1603,11 @@ mod tests {
             ("antigravity_acp", "antigravity"),
             ("fixture-custom", "fixture-custom"),
         ] {
-            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let manager =
-                AcpRuntimeManager::new_with_adapters(vec![Arc::new(AdmissionProbeAdapter {
-                    provider: canonical,
-                    calls: calls.clone(),
-                })]);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(AdmissionProbeAdapter {
+                provider: canonical,
+                calls: calls.clone(),
+            })]);
             let execution_id = AgentExecutionId::new();
             let result = manager
                 .execute(ExecutionRequest {
@@ -2193,33 +1620,7 @@ mod tests {
                 .unwrap();
             assert_eq!(result.agent_execution_id, execution_id);
             assert_eq!(result.status, AgentStatus::Completed);
-            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        }
-    }
-
-    struct ReuseAdmissionLeaseAttacher(Arc<TokioMutex<Vec<String>>>);
-
-    #[async_trait::async_trait]
-    impl XcodeBrokerLeaseAttacher for ReuseAdmissionLeaseAttacher {
-        async fn attach_brokered_xcode_leases(
-            &self,
-            req: &ExecutionRequest,
-        ) -> Result<BrokeredXcodeLeaseAttachment> {
-            Ok(BrokeredXcodeLeaseAttachment::new(req.clone()))
-        }
-
-        async fn rebind_brokered_xcode_leases(
-            &self,
-            _lease_ids: &[String],
-            req: &ExecutionRequest,
-        ) -> Result<()> {
-            self.0.lock().await.push(format!("rebind:{}", req.provider));
-            Ok(())
-        }
-
-        async fn release_brokered_xcode_leases(&self, lease_ids: &[String]) -> Result<()> {
-            self.0.lock().await.extend_from_slice(lease_ids);
-            Ok(())
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
     }
 
@@ -2257,7 +1658,7 @@ while True:
             ..crate::test_requests::execution_request()
         };
         let child = tokio::process::Command::new("python3")
-            .arg("-u")
+            .args(["-u"])
             .arg(&script)
             .arg(&marker)
             .stdin(std::process::Stdio::piped())
@@ -2266,97 +1667,51 @@ while True:
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let session = crate::session::AcpSession::start(child, &req, &Default::default())
-            .await
-            .unwrap();
+        let session = crate::session::AcpSession::start(child, &req, &Default::default()).await.unwrap();
         let manager = AcpRuntimeManager::new();
-        manager.live_sessions.lock().await.insert(
-            "retirement-generation".into(),
-            AcpSessionHandle::new(session),
-        );
+        manager.live_sessions.lock().await.insert("retirement-generation".into(), AcpSessionHandle::new(session));
         let lease_events = Arc::new(TokioMutex::new(Vec::new()));
         manager.live_xcode_leases.lock().await.insert(
             "retirement-generation".into(),
             BrokeredXcodeLeaseCleanup {
-                attacher: Arc::new(ReuseAdmissionLeaseAttacher(lease_events.clone())),
+                attacher: Arc::new(RecordingLeaseAttacher(lease_events.clone())),
                 lease_ids: vec!["retirement-lease".into()],
             },
         );
         for (alias, canonical) in [("junie_acp", "junie"), ("auggie", "auggie")] {
-            let retired = ExecutionRequest {
-                provider: alias.into(),
-                reuse_existing_session: true,
-                ..req.clone()
-            };
-            let missing = manager
-                .prompt_session("missing-generation", retired.clone())
-                .await
-                .unwrap_err();
+            let retired = ExecutionRequest { provider: alias.into(), reuse_existing_session: true, ..req.clone() };
             assert_eq!(
-                missing.to_string(),
+                manager.prompt_session("missing-generation", retired.clone()).await.unwrap_err().to_string(),
                 "No live ACP session registered for generation id 'missing-generation'"
-            );
-            let mismatch = manager
-                .prompt_session(
-                    "retirement-generation",
-                    ExecutionRequest {
-                        provider_session_id: Some("wrong-provider-session".into()),
-                        ..retired.clone()
-                    },
-                )
-                .await
-                .unwrap_err();
-            assert!(mismatch
-                .to_string()
-                .starts_with("Live ACP session provider_session_id mismatch"));
-            let missing_root = manager
-                .prompt_session(
-                    "retirement-generation",
-                    ExecutionRequest {
-                        worktree_strategy: Some("shared_implementation_worktree".into()),
-                        ..retired.clone()
-                    },
-                )
-                .await
-                .unwrap_err();
-            assert!(missing_root
-                .to_string()
-                .contains("missing_required_worktree"));
-            let error = manager
-                .execute(retired)
-                .await
-                .expect_err("retired provider must not reuse live Claude handle");
-            assert_eq!(
-                error.to_string(),
-                format!("No adapter registered for provider '{canonical}'")
             );
             assert!(
                 manager
-                    .has_live_session("retirement-generation", Some("live-claude"))
+                    .prompt_session("retirement-generation", ExecutionRequest { provider_session_id: Some("wrong-provider-session".into()), ..retired.clone() })
                     .await
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with("Live ACP session provider_session_id mismatch")
             );
             assert!(
-                !marker.exists(),
-                "retired request reached the provider prompt"
+                manager
+                    .prompt_session("retirement-generation", ExecutionRequest { worktree_strategy: Some("shared_implementation_worktree".into()), ..retired.clone() })
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("missing_required_worktree")
             );
-            assert!(
-                lease_events.lock().await.is_empty(),
-                "retired request rebound or released a lease"
+            assert_eq!(
+                manager.execute(retired).await.expect_err("retired provider must not reuse live Claude handle").to_string(),
+                format!("No adapter registered for provider '{canonical}'")
             );
+            assert!(manager.has_live_session("retirement-generation", Some("live-claude")).await);
+            assert!(!marker.exists(), "retired request reached the provider prompt");
+            assert!(lease_events.lock().await.is_empty(), "retired request rebound or released a lease");
         }
-        let result = manager
-            .execute(ExecutionRequest {
-                reuse_existing_session: true,
-                ..req
-            })
-            .await
-            .unwrap();
+        let result = manager.execute(ExecutionRequest { reuse_existing_session: true, ..req }).await.unwrap();
         assert_eq!(result.status, AgentStatus::Completed);
         assert_eq!(std::fs::read_to_string(marker).unwrap(), "prompt\n");
         assert_eq!(*lease_events.lock().await, ["rebind:claude"]);
-        manager
-            .close_session("retirement-generation")
-            .await
-            .unwrap();
+        manager.close_session("retirement-generation").await.unwrap();
     }
 }

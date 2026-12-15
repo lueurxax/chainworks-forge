@@ -551,197 +551,106 @@ fn split_codex_model_effort(model: &str) -> (String, Option<String>) {
 mod tests {
     use super::*;
 
-    fn request_with_model_and_effort(
-        model: Option<&str>,
-        effort: Option<&str>,
-    ) -> ExecutionRequest {
+    fn request_with_model_and_effort(model: Option<&str>, effort: Option<&str>) -> ExecutionRequest {
         ExecutionRequest {
             run_id: domain::ids::RunId::new(),
-            stage_id: "stage_codex".to_string(),
+            stage_id: "stage_codex".into(),
             attempt_number: 1,
-            agent_id: "agent_codex".to_string(),
-            provider: "codex".to_string(),
+            agent_id: "agent_codex".into(),
+            provider: "codex".into(),
             model: model.map(ToOwned::to_owned),
             effort: effort.map(ToOwned::to_owned),
             workspace_root: String::new(),
-            prompt: "prompt".to_string(),
+            prompt: "prompt".into(),
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            owner_kind: "stage_execution".to_string(),
+            owner_kind: "stage_execution".into(),
             ..crate::test_requests::execution_request()
+        }
+    }
+
+    fn env_val<'a>(env: &'a [(String, String)], key: &str) -> &'a str {
+        env.iter()
+            .find_map(|(k, v)| (k == key).then_some(v.as_str()))
+            .unwrap_or_else(|| panic!("missing env key {key}"))
+    }
+
+    struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl EnvGuard {
+        fn apply(vars: &[(&'static str, Option<&std::ffi::OsStr>)]) -> Self {
+            let prev = vars
+                .iter()
+                .map(|(k, v)| {
+                    let old = std::env::var_os(k);
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                    (*k, old)
+                })
+                .collect();
+            Self(prev)
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
         }
     }
 
     #[test]
     fn splits_bare_model() {
-        assert_eq!(
-            split_codex_model_effort("gpt-5.4"),
-            ("gpt-5.4".into(), None)
-        );
+        assert_eq!(split_codex_model_effort("gpt-5.4"), ("gpt-5.4".into(), None));
     }
 
     #[test]
     fn splits_combined_model() {
-        assert_eq!(
-            split_codex_model_effort("gpt-5.4/high"),
-            ("gpt-5.4".into(), Some("high".into()))
-        );
+        assert_eq!(split_codex_model_effort("gpt-5.4/high"), ("gpt-5.4".into(), Some("high".into())));
     }
 
     #[test]
     fn lowercases_both_halves() {
-        assert_eq!(
-            split_codex_model_effort("GPT-5.4/Xhigh"),
-            ("gpt-5.4".into(), Some("xhigh".into()))
-        );
+        assert_eq!(split_codex_model_effort("GPT-5.4/Xhigh"), ("gpt-5.4".into(), Some("xhigh".into())));
     }
 
     #[test]
     fn handles_trailing_slash() {
-        assert_eq!(
-            split_codex_model_effort("gpt-5.4/"),
-            ("gpt-5.4/".into(), None)
-        );
+        assert_eq!(split_codex_model_effort("gpt-5.4/"), ("gpt-5.4/".into(), None));
     }
 
     #[test]
     fn codex_effort_inputs_enter_exactly_one_lane() {
-        struct Case {
-            model: Option<&'static str>,
-            effort: Option<&'static str>,
-            expected_model: &'static str,
-            expected_exact: Option<&'static str>,
-            expected_fuzzy: Option<&'static str>,
-        }
-
-        let cases = [
-            Case {
-                model: Some("gpt-6-astra"),
-                effort: Some("high"),
-                expected_model: "gpt-6-astra",
-                expected_exact: Some("high"),
-                expected_fuzzy: None,
-            },
-            Case {
-                model: Some("gpt-5.6-sol"),
-                effort: Some("max"),
-                expected_model: "gpt-5.6-sol",
-                expected_exact: Some("max"),
-                expected_fuzzy: None,
-            },
-            Case {
-                model: Some("gpt-5.6-terra"),
-                effort: Some("xhigh"),
-                expected_model: "gpt-5.6-terra",
-                expected_exact: Some("xhigh"),
-                expected_fuzzy: None,
-            },
-            Case {
-                model: Some("gpt-5.6-luna"),
-                effort: Some("ultra"),
-                expected_model: "gpt-5.6-luna",
-                expected_exact: None,
-                expected_fuzzy: Some("ultra"),
-            },
-            Case {
-                model: Some("gpt-5.6-sol"),
-                effort: Some("HIGH"),
-                expected_model: "gpt-5.6-sol",
-                expected_exact: None,
-                expected_fuzzy: Some("high"),
-            },
-            Case {
-                model: Some("gpt-5.6-sol"),
-                effort: Some(""),
-                expected_model: "gpt-5.6-sol",
-                expected_exact: None,
-                expected_fuzzy: Some(""),
-            },
-            Case {
-                model: Some("gpt-5.6"),
-                effort: Some("high"),
-                expected_model: "gpt-5.6",
-                expected_exact: None,
-                expected_fuzzy: Some("high"),
-            },
-            Case {
-                model: Some("custom-model"),
-                effort: Some("high"),
-                expected_model: "custom-model",
-                expected_exact: None,
-                expected_fuzzy: Some("high"),
-            },
-            Case {
-                model: Some("gpt-5.6-sol/max"),
-                effort: None,
-                expected_model: "gpt-5.6-sol",
-                expected_exact: None,
-                expected_fuzzy: Some("max"),
-            },
-            Case {
-                model: Some("gpt-5.6-sol/max"),
-                effort: Some("ultra"),
-                expected_model: "gpt-5.6-sol",
-                expected_exact: None,
-                expected_fuzzy: Some("ultra"),
-            },
-            Case {
-                model: Some("GPT-5.6-SOL"),
-                effort: Some("max"),
-                expected_model: "gpt-5.6-sol",
-                expected_exact: None,
-                expected_fuzzy: Some("max"),
-            },
-            Case {
-                model: Some("gpt-5.6-sol"),
-                effort: None,
-                expected_model: "gpt-5.6-sol",
-                expected_exact: None,
-                expected_fuzzy: None,
-            },
-            Case {
-                model: Some("gpt-5.6-sol/"),
-                effort: None,
-                expected_model: "gpt-5.6-sol/",
-                expected_exact: None,
-                expected_fuzzy: None,
-            },
-            Case {
-                model: None,
-                effort: None,
-                expected_model: "gpt-5.6",
-                expected_exact: None,
-                expected_fuzzy: None,
-            },
+        let cases: &[(Option<&str>, Option<&str>, &str, Option<&str>, Option<&str>)] = &[
+            (Some("gpt-6-astra"), Some("high"), "gpt-6-astra", Some("high"), None),
+            (Some("gpt-5.6-sol"), Some("max"), "gpt-5.6-sol", Some("max"), None),
+            (Some("gpt-5.6-terra"), Some("xhigh"), "gpt-5.6-terra", Some("xhigh"), None),
+            (Some("gpt-5.6-luna"), Some("ultra"), "gpt-5.6-luna", None, Some("ultra")),
+            (Some("gpt-5.6-sol"), Some("HIGH"), "gpt-5.6-sol", None, Some("high")),
+            (Some("gpt-5.6-sol"), Some(""), "gpt-5.6-sol", None, Some("")),
+            (Some("gpt-5.6"), Some("high"), "gpt-5.6", None, Some("high")),
+            (Some("custom-model"), Some("high"), "custom-model", None, Some("high")),
+            (Some("gpt-5.6-sol/max"), None, "gpt-5.6-sol", None, Some("max")),
+            (Some("gpt-5.6-sol/max"), Some("ultra"), "gpt-5.6-sol", None, Some("ultra")),
+            (Some("GPT-5.6-SOL"), Some("max"), "gpt-5.6-sol", None, Some("max")),
+            (Some("gpt-5.6-sol"), None, "gpt-5.6-sol", None, None),
+            (Some("gpt-5.6-sol/"), None, "gpt-5.6-sol/", None, None),
+            (None, None, "gpt-5.6", None, None),
         ];
 
         let adapter = CodexAdapter::new_with_binary("/bin/codex-acp");
-        for case in cases {
-            let request = request_with_model_and_effort(case.model, case.effort);
-            let spec = adapter.prepare_session_new_spec(&request).unwrap();
-            let expected_exact = case
-                .expected_exact
-                .map(|value| vec![("reasoning_effort".to_string(), value.to_string())])
-                .unwrap_or_default();
-            let expected_fuzzy = case
-                .expected_fuzzy
-                .map(|value| vec![("reasoning_effort".to_string(), value.to_string())])
-                .unwrap_or_default();
-
-            assert_eq!(spec.model, case.expected_model, "model={:?}", case.model);
-            assert_eq!(
-                spec.exact_best_effort_config_options, expected_exact,
-                "model={:?} effort={:?}",
-                case.model, case.effort
-            );
-            assert_eq!(
-                spec.config_options, expected_fuzzy,
-                "model={:?} effort={:?}",
-                case.model, case.effort
-            );
-            assert!(
-                spec.exact_best_effort_config_options.is_empty() || spec.config_options.is_empty(),
-                "effort must never enter both lanes"
-            );
+        for &(model, effort, expected_model, expected_exact, expected_fuzzy) in cases {
+            let spec = adapter
+                .prepare_session_new_spec(&request_with_model_and_effort(model, effort))
+                .unwrap();
+            let opt = |v: Option<&str>| v.map(|s| vec![("reasoning_effort".into(), s.into())]).unwrap_or_default();
+            assert_eq!(spec.model, expected_model, "model={model:?}");
+            assert_eq!(spec.exact_best_effort_config_options, opt(expected_exact), "model={model:?} effort={effort:?}");
+            assert_eq!(spec.config_options, opt(expected_fuzzy), "model={model:?} effort={effort:?}");
+            assert!(spec.exact_best_effort_config_options.is_empty() || spec.config_options.is_empty());
             assert!(spec.required_config_options.is_empty());
         }
     }
@@ -788,36 +697,15 @@ exit 0
     #[test]
     fn launch_spec_records_exact_runtime_home_for_transport_monitor() {
         let tmp = tempfile::tempdir().unwrap();
-        let req = ExecutionRequest {
-            run_id: domain::ids::RunId::new(),
-            stage_id: "stage_codex".to_string(),
-            attempt_number: 1,
-            agent_id: "agent_codex".to_string(),
-            provider: "codex".to_string(),
-            workspace_root: tmp.path().to_string_lossy().into_owned(),
-            prompt: "prompt".to_string(),
-            legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            owner_kind: "stage_execution".to_string(),
-            ..crate::test_requests::execution_request()
-        };
-        let adapter = CodexAdapter::new_with_binary("/bin/codex-acp");
+        let mut req = request_with_model_and_effort(None, None);
+        req.workspace_root = tmp.path().to_string_lossy().into_owned();
         let mut resources = LaunchResourceGuard::default();
-
-        let spec = adapter
+        let spec = CodexAdapter::new_with_binary("/bin/codex-acp")
             .prepare_launch_spec(&req, &mut resources)
             .expect("launch spec");
-        let runtime_home = spec
-            .provider_runtime_home
-            .as_ref()
-            .expect("runtime home must be published");
-
-        assert!(runtime_home.starts_with(tmp.path().join(".forge-codex-acp")));
-        assert!(runtime_home.is_dir());
-        let runtime_home_value = runtime_home.to_string_lossy();
-        assert!(spec
-            .env
-            .iter()
-            .any(|(name, value)| name == "CODEX_HOME" && value == runtime_home_value.as_ref()));
+        let runtime_home = spec.provider_runtime_home.as_ref().expect("runtime home must be published");
+        assert!(runtime_home.starts_with(tmp.path().join(".forge-codex-acp")) && runtime_home.is_dir());
+        assert_eq!(env_val(&spec.env, "CODEX_HOME"), runtime_home.to_string_lossy().as_ref());
     }
 
     #[test]
@@ -865,31 +753,20 @@ path = "/Users/user/.codex/skills/proposal-review-triad"
 [features]
 multi_agent = true
 "#;
-
         let sanitized = sanitize_runtime_config(source);
-
-        assert!(!sanitized.contains("gpt-5.4"));
-        assert!(!sanitized.contains("[projects."));
-        assert!(!sanitized.contains("[mcp_servers."));
-        assert!(!sanitized.contains("[plugins."));
-        assert!(!sanitized.contains("[marketplaces."));
-        assert!(!sanitized.contains("[skills."));
-        assert!(!sanitized.contains("[features]"));
-        assert!(!sanitized.contains("mcpbridge"));
-        assert!(!sanitized.contains("DATABASE_URL"));
-        assert!(!sanitized.contains("Bearer secret"));
-        assert!(!sanitized.contains("codex-primary-runtime"));
-        assert!(!sanitized.contains("multi_agent"));
-        assert!(!sanitized.contains("sandbox_mode = \"read-only\""));
-        assert!(!sanitized.contains("disable_sandbox = false"));
-        assert!(sanitized.contains("sandbox_mode = \"danger-full-access\""));
-        assert!(sanitized.contains("disable_sandbox = true"));
+        for forbidden in [
+            "gpt-5.4", "[projects.", "[mcp_servers.", "[plugins.", "[marketplaces.", "[skills.",
+            "[features]", "mcpbridge", "DATABASE_URL", "Bearer secret", "codex-primary-runtime",
+            "multi_agent", "sandbox_mode = \"read-only\"", "disable_sandbox = false", "model_migrations",
+        ] {
+            assert!(!sanitized.contains(forbidden), "unexpectedly kept {forbidden}");
+        }
+        for required in ["sandbox_mode = \"danger-full-access\"", "disable_sandbox = true", "[notice]", "hide_full_access_warning"] {
+            assert!(sanitized.contains(required), "missing {required}");
+        }
         let first_table = sanitized.find('[').expect("kept notice table");
-        assert!(sanitized.find("sandbox_mode").expect("sandbox mode") < first_table);
-        assert!(sanitized.find("disable_sandbox").expect("sandbox flag") < first_table);
-        assert!(!sanitized.contains("model_migrations"));
-        assert!(sanitized.contains("[notice]"));
-        assert!(sanitized.contains("hide_full_access_warning"));
+        assert!(sanitized.find("sandbox_mode").unwrap() < first_table);
+        assert!(sanitized.find("disable_sandbox").unwrap() < first_table);
     }
 
     #[test]
@@ -897,24 +774,17 @@ multi_agent = true
         let tmp = tempfile::tempdir().unwrap();
         let runtime_home = tmp.path().join(".forge-codex-acp").join("session-guard");
         std::fs::create_dir_all(&runtime_home).unwrap();
-
         install_safe_search_wrappers(&runtime_home).unwrap();
-
         for tool in ["rg", "find"] {
             let wrapper = runtime_home.join("bin").join(tool);
             let script = std::fs::read_to_string(&wrapper).unwrap();
-            assert!(script.contains("tool_output_budget_preflight_denied"));
-            assert!(script.contains(TOOL_POLICY_VERSION));
-            assert!(script.contains(TOOL_GUARD_VERSION));
-            assert!(script.contains("control-plane/target/**"));
-            assert!(script.contains("head -c"));
+            for needle in ["tool_output_budget_preflight_denied", TOOL_POLICY_VERSION, TOOL_GUARD_VERSION, "control-plane/target/**", "head -c"] {
+                assert!(script.contains(needle), "{tool} missing {needle}");
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                assert_eq!(
-                    std::fs::metadata(&wrapper).unwrap().permissions().mode() & 0o111,
-                    0o111
-                );
+                assert_eq!(std::fs::metadata(&wrapper).unwrap().permissions().mode() & 0o111, 0o111);
             }
         }
     }
@@ -922,39 +792,38 @@ multi_agent = true
     #[test]
     fn safe_search_wrapper_script_denies_broad_root_searches() {
         let script = safe_search_wrapper_script("rg");
-
-        assert!(script.contains("rg_is_broad"));
-        assert!(script.contains("find_is_broad"));
-        assert!(script.contains("MAX_LINES"));
-        assert!(script.contains("MAX_BYTES"));
+        for needle in ["rg_is_broad", "find_is_broad", "MAX_LINES", "MAX_BYTES"] {
+            assert!(script.contains(needle), "missing {needle}");
+        }
     }
 
     #[cfg(unix)]
-    fn write_fake_tool(dir: &std::path::Path, tool: &str, body: &str) -> std::path::PathBuf {
+    fn write_fake_tool(dir: &Path, tool: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-
         std::fs::create_dir_all(dir).unwrap();
         let path = dir.join(tool);
         std::fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&path, permissions).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
         path
     }
 
     #[cfg(unix)]
-    fn run_wrapped_tool(
-        runtime_home: &std::path::Path,
-        real_bin: &std::path::Path,
-        cwd: &std::path::Path,
-        tool: &str,
-        args: &[String],
-    ) -> std::process::Output {
-        let path = format!(
-            "{}:{}:/usr/bin:/bin",
-            runtime_home.join("bin").display(),
-            real_bin.display()
-        );
+    fn setup_wrapper_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime_home = tmp.path().join(".forge-codex-acp").join("session-guard");
+        let repo = tmp.path().join("repo");
+        let real_bin = tmp.path().join("real-bin");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&runtime_home).unwrap();
+        install_safe_search_wrappers(&runtime_home).unwrap();
+        (tmp, runtime_home, repo, real_bin)
+    }
+
+    #[cfg(unix)]
+    fn run_wrapped_tool(runtime_home: &Path, real_bin: &Path, cwd: &Path, tool: &str, args: &[String]) -> std::process::Output {
+        let path = format!("{}:{}:/usr/bin:/bin", runtime_home.join("bin").display(), real_bin.display());
         std::process::Command::new(runtime_home.join("bin").join(tool))
             .args(args)
             .current_dir(cwd)
@@ -967,176 +836,70 @@ multi_agent = true
     #[test]
     fn safe_search_wrapper_matches_domain_matrix_for_broad_and_narrow_rg() {
         use domain::tool_policy::{preflight_shell_command, ToolPreflightDecision};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let runtime_home = tmp.path().join(".forge-codex-acp").join("session-guard");
-        let repo = tmp.path().join("repo");
-        let real_bin = tmp.path().join("real-bin");
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
-        std::fs::create_dir_all(&runtime_home).unwrap();
-        install_safe_search_wrappers(&runtime_home).unwrap();
+        let (_tmp, runtime_home, repo, real_bin) = setup_wrapper_fixture();
         write_fake_tool(&real_bin, "rg", "printf 'real-rg\\n'");
 
-        let partial_args = vec![
-            "--glob".to_string(),
-            "!control-plane/target/**".to_string(),
-            "foo".to_string(),
-            ".".to_string(),
-        ];
-        let partial = run_wrapped_tool(&runtime_home, &real_bin, &repo, "rg", &partial_args);
+        let partial = run_wrapped_tool(&runtime_home, &real_bin, &repo, "rg", &["--glob".into(), "!control-plane/target/**".into(), "foo".into(), ".".into()]);
         assert_eq!(partial.status.code(), Some(96));
         let partial_stderr = String::from_utf8_lossy(&partial.stderr);
         assert!(partial_stderr.contains("tool_output_budget_preflight_denied"));
         assert!(partial_stderr.contains("rg prompt_stream_failed control-plane/crates/acp/src"));
-        assert!(matches!(
-            preflight_shell_command("rg --glob '!control-plane/target/**' foo ."),
-            ToolPreflightDecision::Deny(_)
-        ));
+        assert!(matches!(preflight_shell_command("rg --glob '!control-plane/target/**' foo ."), ToolPreflightDecision::Deny(_)));
 
-        let mut full_args = Vec::new();
-        for root in GENERATED_ROOT_DENYLIST {
-            full_args.push("--glob".to_string());
-            full_args.push(format!("!{root}"));
-        }
-        full_args.extend(["foo".to_string(), ".".to_string()]);
+        let mut full_args: Vec<String> = GENERATED_ROOT_DENYLIST
+            .iter()
+            .flat_map(|r| ["--glob".into(), format!("!{r}")])
+            .collect();
+        full_args.extend(["foo".into(), ".".into()]);
         let full = run_wrapped_tool(&runtime_home, &real_bin, &repo, "rg", &full_args);
-        assert_eq!(full.status.code(), Some(0));
-        assert_eq!(String::from_utf8_lossy(&full.stdout).trim(), "real-rg");
-        assert!(matches!(
-            preflight_shell_command(&format!(
-                "rg {} foo .",
-                GENERATED_ROOT_DENYLIST
-                    .iter()
-                    .map(|root| format!("--glob '!{root}'"))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            )),
-            ToolPreflightDecision::Allow
-        ));
+        assert_eq!((full.status.code(), String::from_utf8_lossy(&full.stdout).trim()), (Some(0), "real-rg"));
+        let glob_line = GENERATED_ROOT_DENYLIST.iter().map(|r| format!("--glob '!{r}'")).collect::<Vec<_>>().join(" ");
+        assert!(matches!(preflight_shell_command(&format!("rg {glob_line} foo .")), ToolPreflightDecision::Allow));
 
-        let narrow_args = vec![
-            "foo".to_string(),
-            "control-plane/crates/acp/src".to_string(),
-        ];
-        let narrow = run_wrapped_tool(&runtime_home, &real_bin, &repo, "rg", &narrow_args);
-        assert_eq!(narrow.status.code(), Some(0));
-        assert_eq!(String::from_utf8_lossy(&narrow.stdout).trim(), "real-rg");
+        let narrow = run_wrapped_tool(&runtime_home, &real_bin, &repo, "rg", &["foo".into(), "control-plane/crates/acp/src".into()]);
+        assert_eq!((narrow.status.code(), String::from_utf8_lossy(&narrow.stdout).trim()), (Some(0), "real-rg"));
     }
 
     #[cfg(unix)]
     #[test]
     fn safe_search_wrapper_matches_domain_matrix_for_broad_and_narrow_find() {
         use domain::tool_policy::{preflight_shell_command, ToolPreflightDecision};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let runtime_home = tmp.path().join(".forge-codex-acp").join("session-guard");
-        let repo = tmp.path().join("repo");
-        let real_bin = tmp.path().join("real-bin");
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
-        std::fs::create_dir_all(&runtime_home).unwrap();
-        install_safe_search_wrappers(&runtime_home).unwrap();
+        let (_tmp, runtime_home, repo, real_bin) = setup_wrapper_fixture();
         write_fake_tool(&real_bin, "find", "printf 'real-find\\n'");
 
-        let partial_args = vec![
-            ".".to_string(),
-            "-path".to_string(),
-            "./control-plane/target".to_string(),
-            "-prune".to_string(),
-            "-o".to_string(),
-            "-type".to_string(),
-            "f".to_string(),
-            "-print".to_string(),
-        ];
-        let partial = run_wrapped_tool(&runtime_home, &real_bin, &repo, "find", &partial_args);
+        let partial = run_wrapped_tool(
+            &runtime_home, &real_bin, &repo, "find",
+            &[".", "-path", "./control-plane/target", "-prune", "-o", "-type", "f", "-print"].map(String::from),
+        );
         assert_eq!(partial.status.code(), Some(96));
-        assert!(String::from_utf8_lossy(&partial.stderr)
-            .contains("tool_output_budget_preflight_denied"));
-        assert!(matches!(
-            preflight_shell_command(
-                "find . -path './control-plane/target' -prune -o -type f -print"
-            ),
-            ToolPreflightDecision::Deny(_)
-        ));
+        assert!(String::from_utf8_lossy(&partial.stderr).contains("tool_output_budget_preflight_denied"));
+        assert!(matches!(preflight_shell_command("find . -path './control-plane/target' -prune -o -type f -print"), ToolPreflightDecision::Deny(_)));
 
         let mut full_args = vec![".".to_string()];
         for root in GENERATED_ROOT_DENYLIST {
-            full_args.extend([
-                "-path".to_string(),
-                format!("./{}", root.trim_end_matches("/**")),
-                "-prune".to_string(),
-                "-o".to_string(),
-            ]);
+            full_args.extend(["-path".into(), format!("./{}", root.trim_end_matches("/**")), "-prune".into(), "-o".into()]);
         }
-        full_args.extend(["-type".to_string(), "f".to_string(), "-print".to_string()]);
+        full_args.extend(["-type".into(), "f".into(), "-print".into()]);
         let full = run_wrapped_tool(&runtime_home, &real_bin, &repo, "find", &full_args);
-        assert_eq!(full.status.code(), Some(0));
-        assert_eq!(String::from_utf8_lossy(&full.stdout).trim(), "real-find");
+        assert_eq!((full.status.code(), String::from_utf8_lossy(&full.stdout).trim()), (Some(0), "real-find"));
 
-        let narrow_args = vec![
-            "control-plane/crates/acp/src".to_string(),
-            "-type".to_string(),
-            "f".to_string(),
-        ];
-        let narrow = run_wrapped_tool(&runtime_home, &real_bin, &repo, "find", &narrow_args);
-        assert_eq!(narrow.status.code(), Some(0));
-        assert_eq!(String::from_utf8_lossy(&narrow.stdout).trim(), "real-find");
+        let narrow = run_wrapped_tool(&runtime_home, &real_bin, &repo, "find", &["control-plane/crates/acp/src".into(), "-type".into(), "f".into()]);
+        assert_eq!((narrow.status.code(), String::from_utf8_lossy(&narrow.stdout).trim()), (Some(0), "real-find"));
     }
 
     #[cfg(unix)]
     #[test]
     fn safe_search_wrapper_caps_lines_and_bytes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let runtime_home = tmp.path().join(".forge-codex-acp").join("session-guard");
-        let repo = tmp.path().join("repo");
-        let real_bin = tmp.path().join("real-bin");
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
-        std::fs::create_dir_all(&runtime_home).unwrap();
-        install_safe_search_wrappers(&runtime_home).unwrap();
-
-        write_fake_tool(
-            &real_bin,
-            "rg",
-            "for i in $(seq 1 2100); do printf 'line-%04d\\n' \"$i\"; done",
-        );
-        let lines = run_wrapped_tool(
-            &runtime_home,
-            &real_bin,
-            &repo,
-            "rg",
-            &[
-                "foo".to_string(),
-                "control-plane/crates/acp/src".to_string(),
-            ],
-        );
+        let (_tmp, runtime_home, repo, real_bin) = setup_wrapper_fixture();
+        write_fake_tool(&real_bin, "rg", "for i in $(seq 1 2100); do printf 'line-%04d\\n' \"$i\"; done");
+        let lines = run_wrapped_tool(&runtime_home, &real_bin, &repo, "rg", &["foo".into(), "control-plane/crates/acp/src".into()]);
         assert_eq!(lines.status.code(), Some(0));
         let lines_stdout = String::from_utf8_lossy(&lines.stdout);
-        assert!(lines_stdout.contains("line-2000"));
-        assert!(lines_stdout.contains("tool_output_budget_exceeded: output truncated"));
-        assert!(!lines_stdout.contains("line-2001"));
+        assert!(lines_stdout.contains("line-2000") && lines_stdout.contains("tool_output_budget_exceeded: output truncated") && !lines_stdout.contains("line-2001"));
 
-        write_fake_tool(
-            &real_bin,
-            "find",
-            &format!(
-                "python3 - <<'PY'\nimport sys\nsys.stdout.write('x' * {})\nPY",
-                DEFAULT_TOOL_OUTPUT_MAX_BYTES + 1024
-            ),
-        );
-        let bytes = run_wrapped_tool(
-            &runtime_home,
-            &real_bin,
-            &repo,
-            "find",
-            &[
-                "control-plane/crates/acp/src".to_string(),
-                "-type".to_string(),
-                "f".to_string(),
-            ],
-        );
-        assert!(
-            bytes.stdout.len() as u64 <= DEFAULT_TOOL_OUTPUT_MAX_BYTES,
-            "wrapper must cap stdout at DEFAULT_TOOL_OUTPUT_MAX_BYTES"
-        );
+        write_fake_tool(&real_bin, "find", &format!("python3 - <<'PY'\nimport sys\nsys.stdout.write('x' * {})\nPY", DEFAULT_TOOL_OUTPUT_MAX_BYTES + 1024));
+        let bytes = run_wrapped_tool(&runtime_home, &real_bin, &repo, "find", &["control-plane/crates/acp/src".into(), "-type".into(), "f".into()]);
+        assert!(bytes.stdout.len() as u64 <= DEFAULT_TOOL_OUTPUT_MAX_BYTES);
     }
 
     #[test]
@@ -1144,32 +907,21 @@ multi_agent = true
         let tmp = tempfile::tempdir().unwrap();
         let runtime_home = tmp.path().join(".forge-codex-acp").join("session-1");
         std::fs::create_dir_all(&runtime_home).unwrap();
-
         let env = make_session_environment(&runtime_home);
-        let value = |key: &str| {
-            env.iter()
-                .find_map(|(name, value)| (name == key).then_some(value.as_str()))
-                .expect("env key should exist")
-        };
-
-        assert_eq!(value("CODEX_HOME"), runtime_home.to_string_lossy());
-        assert_eq!(value("HOME"), runtime_home.to_string_lossy());
-        assert_eq!(value("CHAINWORKS_TOOLCHAIN_HOME"), value("TOOLCHAIN_HOME"));
-        assert!(value("TMPDIR").starts_with(value("TOOLCHAIN_HOME")));
-        assert!(value("RUSTUP_HOME").contains("/providers/codex/shared/rust/rustup"));
-        assert!(value("CARGO_HOME").contains("/providers/codex/shared/rust/cargo"));
-        assert!(!value("CARGO_TARGET_DIR").contains("/.forge-codex-acp/session-1/"));
-        assert!(value("RUSTUP_HOME").contains("/rust/rustup"));
-        assert!(value("CARGO_HOME").contains("/rust/cargo"));
-        assert!(!value("TOOLCHAIN_HOME").starts_with(runtime_home.to_string_lossy().as_ref()));
-        assert!(!value("RUSTUP_HOME").starts_with(runtime_home.to_string_lossy().as_ref()));
-        assert!(!value("CARGO_HOME").starts_with(runtime_home.to_string_lossy().as_ref()));
-        assert!(!value("CARGO_TARGET_DIR").starts_with(runtime_home.to_string_lossy().as_ref()));
-        assert!(std::path::Path::new(value("TOOLCHAIN_HOME")).is_dir());
-        assert!(std::path::Path::new(value("TMPDIR")).is_dir());
-        assert!(std::path::Path::new(value("RUSTUP_HOME")).is_dir());
-        assert!(std::path::Path::new(value("CARGO_HOME")).is_dir());
-        assert!(std::path::Path::new(value("CARGO_TARGET_DIR")).is_dir());
+        let rh = runtime_home.to_string_lossy();
+        assert_eq!(env_val(&env, "CODEX_HOME"), rh);
+        assert_eq!(env_val(&env, "HOME"), rh);
+        assert_eq!(env_val(&env, "CHAINWORKS_TOOLCHAIN_HOME"), env_val(&env, "TOOLCHAIN_HOME"));
+        assert!(env_val(&env, "TMPDIR").starts_with(env_val(&env, "TOOLCHAIN_HOME")));
+        assert!(env_val(&env, "RUSTUP_HOME").contains("/providers/codex/shared/rust/rustup"));
+        assert!(env_val(&env, "CARGO_HOME").contains("/providers/codex/shared/rust/cargo"));
+        assert!(!env_val(&env, "CARGO_TARGET_DIR").contains("/.forge-codex-acp/session-1/"));
+        for k in ["TOOLCHAIN_HOME", "RUSTUP_HOME", "CARGO_HOME", "CARGO_TARGET_DIR"] {
+            assert!(!env_val(&env, k).starts_with(rh.as_ref()), "{k} inside runtime home");
+        }
+        for k in ["TOOLCHAIN_HOME", "TMPDIR", "RUSTUP_HOME", "CARGO_HOME", "CARGO_TARGET_DIR"] {
+            assert!(Path::new(env_val(&env, k)).is_dir(), "{k} missing");
+        }
     }
 
     #[test]
@@ -1182,52 +934,27 @@ multi_agent = true
         std::fs::create_dir_all(&runtime_home).unwrap();
         std::fs::create_dir_all(&fake_bin).unwrap();
         std::fs::write(&fake_sccache, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut perms = std::fs::metadata(&fake_sccache).unwrap().permissions();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&fake_sccache).unwrap().permissions();
             perms.set_mode(0o755);
             std::fs::set_permissions(&fake_sccache, perms).unwrap();
         }
-
-        let previous_target = std::env::var_os("CHAINWORKS_SHARED_CARGO_TARGET_DIR");
-        let previous_sccache = std::env::var_os("RUSTC_WRAPPER");
-        let previous_explicit_sccache = std::env::var_os("CHAINWORKS_SCCACHE_BINARY");
-        let previous_path = std::env::var_os("PATH");
-        std::env::set_var("CHAINWORKS_SHARED_CARGO_TARGET_DIR", &shared_target);
-        std::env::remove_var("RUSTC_WRAPPER");
-        std::env::remove_var("CHAINWORKS_SCCACHE_BINARY");
-        std::env::set_var("PATH", fake_bin.to_string_lossy().as_ref());
-
-        let env = make_session_environment(&runtime_home);
-
-        match previous_target {
-            Some(value) => std::env::set_var("CHAINWORKS_SHARED_CARGO_TARGET_DIR", value),
-            None => std::env::remove_var("CHAINWORKS_SHARED_CARGO_TARGET_DIR"),
-        }
-        match previous_sccache {
-            Some(value) => std::env::set_var("RUSTC_WRAPPER", value),
-            None => std::env::remove_var("RUSTC_WRAPPER"),
-        }
-        match previous_explicit_sccache {
-            Some(value) => std::env::set_var("CHAINWORKS_SCCACHE_BINARY", value),
-            None => std::env::remove_var("CHAINWORKS_SCCACHE_BINARY"),
-        }
-        match previous_path {
-            Some(value) => std::env::set_var("PATH", value),
-            None => std::env::remove_var("PATH"),
-        }
-
-        let value = |key: &str| {
-            env.iter()
-                .find_map(|(name, value)| (name == key).then_some(value.as_str()))
-                .expect("env key should exist")
+        let env = {
+            let _guard = EnvGuard::apply(&[
+                ("CHAINWORKS_SHARED_CARGO_TARGET_DIR", Some(shared_target.as_os_str())),
+                ("RUSTC_WRAPPER", None),
+                ("CHAINWORKS_SCCACHE_BINARY", None),
+                ("PATH", Some(fake_bin.as_os_str())),
+            ]);
+            make_session_environment(&runtime_home)
         };
-        assert_eq!(value("CARGO_TARGET_DIR"), shared_target.to_string_lossy());
-        assert_eq!(value("RUSTC_WRAPPER"), fake_sccache.to_string_lossy());
-        assert_eq!(value("SCCACHE_CACHE_SIZE"), "20G");
-        assert!(std::path::Path::new(value("CARGO_TARGET_DIR")).is_dir());
-        assert!(std::path::Path::new(value("SCCACHE_DIR")).is_dir());
+        assert_eq!(env_val(&env, "CARGO_TARGET_DIR"), shared_target.to_string_lossy());
+        assert_eq!(env_val(&env, "RUSTC_WRAPPER"), fake_sccache.to_string_lossy());
+        assert_eq!(env_val(&env, "SCCACHE_CACHE_SIZE"), "20G");
+        assert!(Path::new(env_val(&env, "CARGO_TARGET_DIR")).is_dir());
+        assert!(Path::new(env_val(&env, "SCCACHE_DIR")).is_dir());
     }
 
     #[test]
@@ -1235,24 +962,11 @@ multi_agent = true
         let tmp = tempfile::tempdir().unwrap();
         let runtime_home = tmp.path().join(".forge-codex-acp").join("session-1");
         std::fs::create_dir_all(&runtime_home).unwrap();
-        let previous_path = std::env::var_os("PATH");
-        std::env::set_var("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
-
-        let env = make_session_environment(&runtime_home);
-
-        match previous_path {
-            Some(value) => std::env::set_var("PATH", value),
-            None => std::env::remove_var("PATH"),
-        }
-
-        let path = env
-            .iter()
-            .find_map(|(name, value)| (name == "PATH").then_some(value.as_str()))
-            .expect("PATH should exist");
-
-        assert!(
-            path.contains("/opt/homebrew/bin"),
-            "PATH should include Homebrew bin for node-backed provider shims: {path}"
-        );
+        let env = {
+            let _guard = EnvGuard::apply(&[("PATH", Some(std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin")))]);
+            make_session_environment(&runtime_home)
+        };
+        let path = env_val(&env, "PATH");
+        assert!(path.contains("/opt/homebrew/bin"), "PATH should include Homebrew bin: {path}");
     }
 }

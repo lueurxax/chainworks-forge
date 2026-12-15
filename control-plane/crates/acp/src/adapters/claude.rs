@@ -40,56 +40,26 @@ pub(crate) fn claude_sdk_debug_file_path(req: &ExecutionRequest) -> Option<PathB
 }
 
 fn prepare_private_debug_file(path: &Path) -> Result<()> {
-    let parent = path
-        .parent()
-        .context("Claude SDK debug file has no parent directory")?;
-    fs::create_dir_all(parent).with_context(|| {
-        format!(
-            "ClaudeAgentAdapter: create SDK debug directory {}",
-            parent.display()
-        )
-    })?;
-
+    let parent = path.parent().context("Claude SDK debug file has no parent directory")?;
+    fs::create_dir_all(parent)
+        .with_context(|| format!("ClaudeAgentAdapter: create SDK debug directory {}", parent.display()))?;
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).with_context(|| {
-            format!(
-                "ClaudeAgentAdapter: secure SDK debug directory {}",
-                parent.display()
-            )
-        })?;
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(path)
-            .with_context(|| {
-                format!(
-                    "ClaudeAgentAdapter: prepare SDK debug file {}",
-                    path.display()
-                )
-            })?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).with_context(|| {
-            format!(
-                "ClaudeAgentAdapter: secure SDK debug file {}",
-                path.display()
-            )
-        })?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("ClaudeAgentAdapter: secure SDK debug directory {}", parent.display()))?;
+        opts.mode(0o600);
     }
-
-    #[cfg(not(unix))]
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| {
-            format!(
-                "ClaudeAgentAdapter: prepare SDK debug file {}",
-                path.display()
-            )
-        })?;
-
+    opts.open(path)
+        .with_context(|| format!("ClaudeAgentAdapter: prepare SDK debug file {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("ClaudeAgentAdapter: secure SDK debug file {}", path.display()))?;
+    }
     Ok(())
 }
 
@@ -191,52 +161,35 @@ impl AcpAdapter for ClaudeAgentAdapter {
             .to_string();
         let mut extra = default_config.extra.clone();
         if let Some(extra_obj) = extra.as_mut().and_then(serde_json::Value::as_object_mut) {
-            let meta = extra_obj
+            let claude_code = extra_obj
                 .entry("_meta")
-                .or_insert_with(|| serde_json::json!({}));
-            let claude_code = meta
+                .or_insert_with(|| serde_json::json!({}))
                 .as_object_mut()
                 .context("ClaudeAgentAdapter: _meta must be an object")?
                 .entry("claudeCode")
-                .or_insert_with(|| serde_json::json!({}));
-            let claude_code = claude_code
+                .or_insert_with(|| serde_json::json!({}))
                 .as_object_mut()
                 .context("ClaudeAgentAdapter: _meta.claudeCode must be an object")?;
             claude_code.insert(
-                "emitRawSDKMessages".to_string(),
+                "emitRawSDKMessages".into(),
                 serde_json::Value::Array(
                     CLAUDE_RAW_SDK_MESSAGE_FILTERS
                         .iter()
-                        .map(|(message_type, subtype)| {
-                            let mut filter = serde_json::Map::new();
-                            filter.insert(
-                                "type".to_string(),
-                                serde_json::Value::String((*message_type).to_string()),
-                            );
-                            if let Some(subtype) = subtype {
-                                filter.insert(
-                                    "subtype".to_string(),
-                                    serde_json::Value::String((*subtype).to_string()),
-                                );
-                            }
-                            serde_json::Value::Object(filter)
+                        .map(|(ty, sub)| match sub {
+                            Some(s) => serde_json::json!({"type": ty, "subtype": s}),
+                            None => serde_json::json!({"type": ty}),
                         })
                         .collect(),
                 ),
             );
-
             if let Some(debug_file) = claude_sdk_debug_file_path(req) {
                 prepare_private_debug_file(&debug_file)?;
-                let options = claude_code
+                claude_code
                     .entry("options")
-                    .or_insert_with(|| serde_json::json!({}));
-                options
+                    .or_insert_with(|| serde_json::json!({}))
                     .as_object_mut()
                     .context("ClaudeAgentAdapter: _meta.claudeCode.options must be an object")?
-                    .insert(
-                        "debugFile".to_string(),
-                        serde_json::Value::String(debug_file.to_string_lossy().into_owned()),
-                    );
+                    .insert("debugFile".into(), debug_file.to_string_lossy().into_owned().into());
             }
         }
         if let Some(provider_session_id) = req

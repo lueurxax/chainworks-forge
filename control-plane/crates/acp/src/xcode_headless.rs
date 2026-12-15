@@ -73,16 +73,11 @@ pub enum HeadlessPreparationPhase {
 impl HeadlessPreparationPhase {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::ServiceStartupPlan => "service_startup_plan",
-            Self::ServiceStartup => "service_startup",
-            Self::HostInspection => "host_inspection",
-            Self::PeerConnect => "peer_connect",
-            Self::PeerInitialize => "peer_initialize",
-            Self::PreOpenValidation => "pre_open_validation",
-            Self::WorkspaceOpen => "workspace_open",
-            Self::ResponseDecode => "response_decode",
-            Self::WorkspaceMapping => "workspace_mapping",
-            Self::PostOpenValidation => "post_open_validation",
+            Self::ServiceStartupPlan => "service_startup_plan", Self::ServiceStartup => "service_startup",
+            Self::HostInspection => "host_inspection", Self::PeerConnect => "peer_connect",
+            Self::PeerInitialize => "peer_initialize", Self::PreOpenValidation => "pre_open_validation",
+            Self::WorkspaceOpen => "workspace_open", Self::ResponseDecode => "response_decode",
+            Self::WorkspaceMapping => "workspace_mapping", Self::PostOpenValidation => "post_open_validation",
         }
     }
 }
@@ -90,25 +85,15 @@ impl HeadlessPreparationPhase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeadlessPreparationReason {
-    Timeout,
-    Cancelled,
-    Io,
-    ContractViolation,
-    HostChanged,
-    MappingMismatch,
-    Unavailable,
+    Timeout, Cancelled, Io, ContractViolation, HostChanged, MappingMismatch, Unavailable,
 }
 
 impl HeadlessPreparationReason {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Timeout => "timeout",
-            Self::Cancelled => "cancelled",
-            Self::Io => "io",
-            Self::ContractViolation => "contract_violation",
-            Self::HostChanged => "host_changed",
-            Self::MappingMismatch => "mapping_mismatch",
-            Self::Unavailable => "unavailable",
+            Self::Timeout => "timeout", Self::Cancelled => "cancelled", Self::Io => "io",
+            Self::ContractViolation => "contract_violation", Self::HostChanged => "host_changed",
+            Self::MappingMismatch => "mapping_mismatch", Self::Unavailable => "unavailable",
         }
     }
 }
@@ -139,58 +124,22 @@ impl HeadlessPreparationFailure {
             .find_map(|cause| vetted_source_code(&cause.to_string()))
             .or_else(|| contract_error.map(|error| error.code()));
         let reason = match source_code {
-            Some(
-                "headless_preparation_timeout"
-                | "headless_open_timeout"
-                | "headless_bridge_timeout"
-                | "headless_metadata_timeout",
-            ) => HeadlessPreparationReason::Timeout,
+            Some("headless_preparation_timeout" | "headless_open_timeout" | "headless_bridge_timeout" | "headless_metadata_timeout") => HeadlessPreparationReason::Timeout,
             Some("headless_preparation_cancelled") => HeadlessPreparationReason::Cancelled,
-            Some(
-                "headless_workspace_mapping_mismatch"
-                | "headless_workspace_identifier_reassigned"
-                | "headless_workspace_stale",
-            ) => HeadlessPreparationReason::MappingMismatch,
-            Some(
-                "headless_host_uid_changed"
-                | "headless_service_generation_changed"
-                | "headless_startup_installation_changed"
-                | "headless_project_changed"
-                | "headless_installation_changed"
-                | "headless_process_changed",
-            ) => HeadlessPreparationReason::HostChanged,
-            _ if error
-                .downcast_ref::<tokio::time::error::Elapsed>()
-                .is_some() =>
-            {
-                HeadlessPreparationReason::Timeout
-            }
-            _ if io_error.is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut) => {
-                HeadlessPreparationReason::Timeout
-            }
+            Some("headless_workspace_mapping_mismatch" | "headless_workspace_identifier_reassigned" | "headless_workspace_stale") => HeadlessPreparationReason::MappingMismatch,
+            Some("headless_host_uid_changed" | "headless_service_generation_changed" | "headless_startup_installation_changed" | "headless_project_changed" | "headless_installation_changed" | "headless_process_changed") => HeadlessPreparationReason::HostChanged,
+            _ if error.downcast_ref::<tokio::time::error::Elapsed>().is_some()
+                || io_error.is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) => HeadlessPreparationReason::Timeout,
             _ if io_error.is_some() => HeadlessPreparationReason::Io,
             _ if contract_error.is_some() => HeadlessPreparationReason::ContractViolation,
-            Some(
-                "headless_rpc_envelope"
-                | "headless_rpc_notification"
-                | "headless_upstream_rpc_error"
-                | "headless_status_shape"
-                | "headless_tool_list_shape"
-                | "headless_tool_list_size"
-                | "headless_tool_list_pages"
-                | "headless_cursor_shape"
-                | "headless_cursor_cycle"
-                | "headless_line_size"
-                | "headless_response_budget"
-                | "headless_notification_limit",
-            ) => HeadlessPreparationReason::ContractViolation,
+            Some("headless_rpc_envelope" | "headless_rpc_notification" | "headless_upstream_rpc_error" | "headless_status_shape" | "headless_tool_list_shape" | "headless_tool_list_size" | "headless_tool_list_pages" | "headless_cursor_shape" | "headless_cursor_cycle" | "headless_line_size" | "headless_response_budget" | "headless_notification_limit") => HeadlessPreparationReason::ContractViolation,
             _ => HeadlessPreparationReason::Unavailable,
         };
         Self {
             phase,
             reason,
             source_code,
-            io_error_kind: io_error.map(|error| match error.kind() {
+            io_error_kind: io_error.map(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => "not_found",
                 std::io::ErrorKind::PermissionDenied => "permission_denied",
                 std::io::ErrorKind::ConnectionRefused => "connection_refused",
@@ -241,87 +190,40 @@ impl std::error::Error for HeadlessPreparationFailure {}
 
 fn vetted_source_code(message: &str) -> Option<&'static str> {
     const CODES: &[&str] = &[
-        "headless_preparation_timeout",
-        "headless_open_timeout",
-        "headless_preparation_cancelled",
-        "headless_host_uid_changed",
-        "headless_startup_installation_changed",
-        "headless_service_generation_changed",
-        "headless_workspace_mapping_mismatch",
-        "headless_workspace_identifier_reassigned",
-        "headless_workspace_stale",
-        "headless_mapping_capacity",
-        "headless_project_changed",
-        "headless_project_missing",
-        "headless_project_malformed",
-        "headless_service_startup_disabled",
-        "headless_service_startup_consumed",
-        "headless_service_startup_plan_mismatch_or_consumed",
-        "headless_service_startup_action_required",
-        "headless_service_startup_outcome_unknown",
-        "headless_service_startup_no_longer_absent",
-        "headless_service_startup_plan_changed",
-        "headless_service_launch_api_unavailable",
-        "headless_service_launch_string",
-        "headless_service_launch_url",
-        "headless_service_bundle_path",
-        "headless_service_bundle_redirected",
-        "headless_service_executable_changed",
-        "headless_service_not_background_only",
-        "headless_bridge_missing",
-        "headless_bridge_installation_mismatch",
-        "headless_bridge_spawn_failed",
-        "headless_bridge_stdin_missing",
-        "headless_bridge_stdout_missing",
-        "headless_bridge_timeout",
-        "headless_bridge_write_failed",
-        "headless_bridge_read_failed",
-        "headless_bridge_eof",
-        "headless_transport_stopped",
-        "headless_initialize_state",
-        "headless_tool_list_shape",
-        "headless_tool_list_size",
-        "headless_tool_list_pages",
-        "headless_cursor_shape",
-        "headless_cursor_cycle",
-        "headless_rpc_envelope",
-        "headless_rpc_notification",
-        "headless_upstream_rpc_error",
-        "headless_line_size",
-        "headless_response_budget",
-        "headless_notification_limit",
-        "headless_metadata_size",
-        "headless_metadata_spawn",
-        "headless_metadata_pid",
-        "headless_metadata_stdout",
-        "headless_metadata_stderr",
-        "headless_metadata_timeout",
-        "headless_metadata_command_path",
-        "headless_status_shape",
-        "headless_status_unknown",
-        "headless_status_command_identity",
-        "headless_status_workspace_limit",
-        "headless_status_workspace_shape",
-        "headless_status_workspace_path",
-        "headless_status_workspace_ambiguous",
-        "headless_host_unsupported",
-        "headless_host_action_required",
-        "headless_service_action_required",
-        "headless_service_ambiguous",
-        "headless_service_identity_unknown",
-        "headless_unsupported_installation",
-        "headless_elevated_identity",
-        "headless_account_unknown",
-        "headless_account_home",
-        "headless_darwin_tmpdir",
-        "headless_boot_identity_unknown",
-        "headless_process_unreadable",
-        "headless_process_changed",
-        "headless_process_inventory_unknown",
-        "headless_installation_metadata_unknown",
-        "headless_developer_unknown",
-        "headless_installation_changed",
-        "headless_service_bundle_identity",
+        "headless_preparation_timeout", "headless_open_timeout", "headless_preparation_cancelled",
+        "headless_host_uid_changed", "headless_startup_installation_changed",
+        "headless_service_generation_changed", "headless_workspace_mapping_mismatch",
+        "headless_workspace_identifier_reassigned", "headless_workspace_stale",
+        "headless_mapping_capacity", "headless_project_changed", "headless_project_missing",
+        "headless_project_malformed", "headless_service_startup_disabled",
+        "headless_service_startup_consumed", "headless_service_startup_plan_mismatch_or_consumed",
+        "headless_service_startup_action_required", "headless_service_startup_outcome_unknown",
+        "headless_service_startup_no_longer_absent", "headless_service_startup_plan_changed",
+        "headless_service_launch_api_unavailable", "headless_service_launch_string",
+        "headless_service_launch_url", "headless_service_bundle_path",
+        "headless_service_bundle_redirected", "headless_service_executable_changed",
+        "headless_service_not_background_only", "headless_bridge_missing",
+        "headless_bridge_installation_mismatch", "headless_bridge_spawn_failed",
+        "headless_bridge_stdin_missing", "headless_bridge_stdout_missing",
+        "headless_bridge_timeout", "headless_bridge_write_failed", "headless_bridge_read_failed",
+        "headless_bridge_eof", "headless_transport_stopped", "headless_initialize_state",
+        "headless_tool_list_shape", "headless_tool_list_size", "headless_tool_list_pages",
+        "headless_cursor_shape", "headless_cursor_cycle", "headless_rpc_envelope",
+        "headless_rpc_notification", "headless_upstream_rpc_error", "headless_line_size",
+        "headless_response_budget", "headless_notification_limit", "headless_metadata_size",
+        "headless_metadata_spawn", "headless_metadata_pid", "headless_metadata_stdout",
+        "headless_metadata_stderr", "headless_metadata_timeout", "headless_metadata_command_path",
+        "headless_status_shape", "headless_status_unknown", "headless_status_command_identity",
+        "headless_status_workspace_limit", "headless_status_workspace_shape",
+        "headless_status_workspace_path", "headless_status_workspace_ambiguous",
+        "headless_host_unsupported", "headless_host_action_required",
+        "headless_service_action_required", "headless_service_ambiguous",
+        "headless_service_identity_unknown", "headless_unsupported_installation",
+        "headless_elevated_identity", "headless_account_unknown", "headless_account_home",
+        "headless_darwin_tmpdir", "headless_boot_identity_unknown", "headless_process_unreadable",
+        "headless_process_changed", "headless_process_inventory_unknown",
+        "headless_installation_metadata_unknown", "headless_developer_unknown",
+        "headless_installation_changed", "headless_service_bundle_identity",
         "headless_service_executable",
     ];
     let code = message.split_once(':').map_or(message, |(code, _)| code);
@@ -500,24 +402,17 @@ impl HeadlessWorkspaceController {
 }
 
 impl PreparedWorkspace {
+    fn ensure_mapping_active(&self) -> Result<()> {
+        ensure_active_flags(&self.mapping_valid, &self.closing)
+    }
+
     pub async fn revalidate(&mut self) -> Result<()> {
-        ensure!(
-            !self.revoked && self.mapping_valid.load(Ordering::Acquire),
-            "headless_binding_revoked"
-        );
+        ensure!(!self.revoked && self.mapping_valid.load(Ordering::Acquire), "headless_binding_revoked");
         self.revoked = true;
         let result = timeout_at(self.deadline.min(Instant::now() + READ_TIMEOUT), async {
             let _access = self.access.lock().await;
             let mut revocation = RevokeOnDrop(Some(self.mapping_valid.clone()));
-            ensure!(
-                self.mapping_valid.load(Ordering::Acquire) && !self.closing.load(Ordering::Acquire),
-                "headless_binding_revoked"
-            );
-            validate_current(&*self.host, &self.project, &self.snapshot, true).await?;
-            ensure!(
-                self.mapping_valid.load(Ordering::Acquire) && !self.closing.load(Ordering::Acquire),
-                "headless_binding_revoked"
-            );
+            validate_open_active(&*self.host, &self.project, &self.snapshot, &self.mapping_valid, &self.closing).await?;
             revocation.0 = None;
             Ok::<_, anyhow::Error>(())
         })
@@ -529,24 +424,13 @@ impl PreparedWorkspace {
         result
     }
 
-    pub fn host_snapshot(&self) -> &HostSnapshot {
-        &self.snapshot
-    }
-    pub fn alias(&self) -> &str {
-        &self.alias
-    }
-
-    pub fn binding_digest(&self) -> &str {
-        &self.binding_digest
-    }
+    pub fn host_snapshot(&self) -> &HostSnapshot { &self.snapshot }
+    pub fn alias(&self) -> &str { &self.alias }
+    pub fn binding_digest(&self) -> &str { &self.binding_digest }
 
     pub async fn read(&mut self, arguments: Value) -> Result<Value> {
-        ensure!(
-            !self.revoked
-                && self.mapping_valid.load(Ordering::Acquire)
-                && !self.closing.load(Ordering::Acquire),
-            "headless_binding_revoked"
-        );
+        ensure!(!self.revoked, "headless_binding_revoked");
+        self.ensure_mapping_active()?;
         let arguments = contract::ReadArguments::parse(&arguments, &self.alias)?;
         // Cancellation or an invalid response must not leave a reusable peer.
         self.revoked = true;
@@ -555,24 +439,9 @@ impl PreparedWorkspace {
             // Queued abandonment is local. Once inspection starts, publish any
             // loss of continuity before releasing access to another binding.
             let mut revocation = RevokeOnDrop(Some(self.mapping_valid.clone()));
-            ensure!(
-                self.mapping_valid.load(Ordering::Acquire) && !self.closing.load(Ordering::Acquire),
-                "headless_binding_revoked"
-            );
-            validate_current(&*self.host, &self.project, &self.snapshot, true).await?;
-            ensure!(
-                self.mapping_valid.load(Ordering::Acquire) && !self.closing.load(Ordering::Acquire),
-                "headless_binding_revoked"
-            );
-            let response = self
-                .peer
-                .read(arguments.upstream_arguments(&self.upstream_id))
-                .await?;
-            validate_current(&*self.host, &self.project, &self.snapshot, true).await?;
-            ensure!(
-                self.mapping_valid.load(Ordering::Acquire) && !self.closing.load(Ordering::Acquire),
-                "headless_binding_revoked"
-            );
+            validate_open_active(&*self.host, &self.project, &self.snapshot, &self.mapping_valid, &self.closing).await?;
+            let response = self.peer.read(arguments.upstream_arguments(&self.upstream_id)).await?;
+            validate_open_active(&*self.host, &self.project, &self.snapshot, &self.mapping_valid, &self.closing).await?;
             let result = contract::decode_read(&response, &arguments)?;
             revocation.0 = None;
             Ok::<_, anyhow::Error>(result)
@@ -584,6 +453,26 @@ impl PreparedWorkspace {
         }
         result
     }
+}
+
+fn ensure_active_flags(mapping_valid: &AtomicBool, closing: &AtomicBool) -> Result<()> {
+    ensure!(
+        mapping_valid.load(Ordering::Acquire) && !closing.load(Ordering::Acquire),
+        "headless_binding_revoked"
+    );
+    Ok(())
+}
+
+async fn validate_open_active(
+    host: &dyn HeadlessHostInspector,
+    project: &TrustedProject,
+    snapshot: &HostSnapshot,
+    mapping_valid: &AtomicBool,
+    closing: &AtomicBool,
+) -> Result<()> {
+    ensure_active_flags(mapping_valid, closing)?;
+    validate_current(host, project, snapshot, true).await?;
+    ensure_active_flags(mapping_valid, closing)
 }
 
 struct Driver {
@@ -607,6 +496,30 @@ enum ServicePreparation {
 }
 
 impl Driver {
+    fn prepared_workspace(
+        &self,
+        peer: Box<dyn HeadlessPeer>,
+        snapshot: HostSnapshot,
+        upstream_id: String,
+        binding_digest: String,
+        mapping_valid: Arc<AtomicBool>,
+    ) -> PreparedWorkspace {
+        PreparedWorkspace {
+            host: self.host.clone(),
+            peer,
+            project: self.project.clone(),
+            snapshot,
+            alias: format!("cw-workspace-{binding_digest}"),
+            upstream_id,
+            binding_digest,
+            deadline: self.binding_deadline,
+            closing: self.closing.clone(),
+            access: self.access.clone(),
+            revoked: false,
+            mapping_valid,
+        }
+    }
+
     fn require_active(&self) -> Result<()> {
         ensure!(
             !self.cancelled.load(Ordering::Acquire) && !self.closing.load(Ordering::Acquire),
@@ -702,20 +615,7 @@ impl Driver {
                     &json!({"target":target,"workspace_identifier":upstream_id}),
                 )?;
                 revocation.0 = None;
-                return Ok(PreparedWorkspace {
-                    host: self.host.clone(),
-                    peer,
-                    project: self.project.clone(),
-                    snapshot,
-                    alias: format!("cw-workspace-{binding_digest}"),
-                    upstream_id,
-                    binding_digest,
-                    deadline: self.binding_deadline,
-                    closing: self.closing.clone(),
-                    access: self.access.clone(),
-                    revoked: false,
-                    mapping_valid,
-                });
+                return Ok(self.prepared_workspace(peer, snapshot, upstream_id, binding_digest, mapping_valid));
             }
         }
         let intent = NormalizedIntent {
@@ -954,20 +854,7 @@ impl Driver {
         for revocation in &mut dispatch_revocations {
             revocation.0 = None;
         }
-        Ok(PreparedWorkspace {
-            host: self.host.clone(),
-            peer,
-            project: self.project.clone(),
-            snapshot,
-            alias: format!("cw-workspace-{binding_digest}"),
-            upstream_id: opened.workspace_identifier,
-            binding_digest,
-            deadline: self.binding_deadline,
-            closing: self.closing.clone(),
-            access: self.access.clone(),
-            revoked: false,
-            mapping_valid,
-        })
+        Ok(self.prepared_workspace(peer, snapshot, opened.workspace_identifier, binding_digest, mapping_valid))
     }
 }
 

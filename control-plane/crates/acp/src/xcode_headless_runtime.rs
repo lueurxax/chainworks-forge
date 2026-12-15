@@ -183,6 +183,26 @@ enum Phase {
     Finished,
 }
 
+impl Invocation {
+    fn finish(&self) {
+        *self.phase.lock().expect("headless phase") = Phase::Finished;
+        self.owner.revoke();
+        self.active.send_replace(false);
+    }
+
+    async fn lock_operation(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        timeout_at(self.deadline, self.operations.lock())
+            .await
+            .map_err(|_| anyhow::anyhow!("headless_operation_timeout"))
+    }
+
+    async fn lock_workspace(&self) -> Result<tokio::sync::MutexGuard<'_, PreparedWorkspace>> {
+        timeout_at(self.deadline, self.workspace.lock())
+            .await
+            .map_err(|_| anyhow::anyhow!("headless_operation_timeout"))
+    }
+}
+
 pub struct PreparedXcodeInvocation {
     inner: Arc<Invocation>,
 }
@@ -193,9 +213,7 @@ impl PreparedXcodeInvocation {
 }
 impl Drop for PreparedXcodeInvocation {
     fn drop(&mut self) {
-        *self.inner.phase.lock().expect("headless phase") = Phase::Finished;
-        self.inner.owner.revoke();
-        self.inner.active.send_replace(false);
+        self.inner.finish();
     }
 }
 pub struct ActiveXcodePrompt {
@@ -203,40 +221,36 @@ pub struct ActiveXcodePrompt {
 }
 impl Drop for ActiveXcodePrompt {
     fn drop(&mut self) {
-        *self.inner.phase.lock().expect("headless phase") = Phase::Finished;
-        self.inner.owner.revoke();
-        self.inner.active.send_replace(false);
+        self.inner.finish();
     }
 }
 
 impl HeadlessRuntime {
+    fn with_authority(
+        controller: Arc<HeadlessWorkspaceController>,
+        coordinator: Arc<WorkspaceAccessCoordinator>,
+        trust: Arc<dyn HeadlessProjectTrust>,
+        authority: Authority,
+    ) -> Arc<Self> {
+        Arc::new(Self { controller, coordinator, trust, authority, invocations: Mutex::new(HashMap::new()) })
+    }
+
     pub fn new(
         controller: Arc<HeadlessWorkspaceController>,
         coordinator: Arc<WorkspaceAccessCoordinator>,
         trust: Arc<dyn HeadlessProjectTrust>,
         authority: Arc<JournalAuthority>,
     ) -> Arc<Self> {
-        Arc::new(Self {
-            controller,
-            coordinator,
-            trust,
-            authority: Authority::Live(authority),
-            invocations: Mutex::new(HashMap::new()),
-        })
+        Self::with_authority(controller, coordinator, trust, Authority::Live(authority))
     }
+
     pub fn new_fixture(
         controller: Arc<HeadlessWorkspaceController>,
         coordinator: Arc<WorkspaceAccessCoordinator>,
         trust: Arc<dyn HeadlessProjectTrust>,
         authority: Arc<FixtureJournalAuthority>,
     ) -> Arc<Self> {
-        Arc::new(Self {
-            controller,
-            coordinator,
-            trust,
-            authority: Authority::Fixture(authority),
-            invocations: Mutex::new(HashMap::new()),
-        })
+        Self::with_authority(controller, coordinator, trust, Authority::Fixture(authority))
     }
     pub async fn prepare(
         &self,
@@ -467,14 +481,9 @@ impl HeadlessRuntime {
             *invocation.active.borrow(),
             HeadlessRuntimeError::InactiveInvocation
         );
-        let _operation = timeout_at(invocation.deadline, invocation.operations.lock())
-            .await
-            .map_err(|_| anyhow::anyhow!("headless_operation_timeout"))?;
+        let _operation = invocation.lock_operation().await?;
         self.check_invocation(&invocation).await?;
-        ensure!(
-            *invocation.active.borrow(),
-            HeadlessRuntimeError::InactiveInvocation
-        );
+        ensure!(*invocation.active.borrow(), HeadlessRuntimeError::InactiveInvocation);
         let result = match request.get("method").and_then(Value::as_str) {
             Some("initialize") => {
                 json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"chainworks-xcode-headless","version":"1"}})
@@ -492,9 +501,7 @@ impl HeadlessRuntime {
                     HeadlessRuntimeError::PermissionDenied
                 );
                 let args = request["params"]["arguments"].clone();
-                let mut workspace = timeout_at(invocation.deadline, invocation.workspace.lock())
-                    .await
-                    .map_err(|_| anyhow::anyhow!("headless_operation_timeout"))?;
+                let mut workspace = invocation.lock_workspace().await?;
                 let mut cancellation = prompt_cancellation(&invocation.active)?;
                 let value = tokio::select! {
                     result = workspace.read(args) => result?,
@@ -529,14 +536,10 @@ impl crate::XcodeShimDispatchAuthority for HeadlessRuntime {
             "headless_active_prompt_required"
         );
         ensure!(!operation_key.is_nil(), "headless_operation_key_required");
-        let _operation = timeout_at(invocation.deadline, invocation.operations.lock())
-            .await
-            .map_err(|_| anyhow::anyhow!("headless_operation_timeout"))?;
+        let _operation = invocation.lock_operation().await?;
         self.check_invocation(&invocation).await?;
         let nested = invocation.permit.borrow_nested(AccessMode::Mutate).await?;
-        let mut workspace = timeout_at(invocation.deadline, invocation.workspace.lock())
-            .await
-            .map_err(|_| anyhow::anyhow!("headless_operation_timeout"))?;
+        let mut workspace = invocation.lock_workspace().await?;
         workspace.revalidate().await?;
         ensure!(
             request.plan_input.invoked_tool == "chainworks-test-gate",
@@ -732,9 +735,7 @@ impl crate::XcodeShimDispatchAuthority for HeadlessRuntime {
         .map_err(|_| anyhow::anyhow!("headless_journal_timeout"))??;
         settlement.attempt = None;
         if !settled {
-            invocation.owner.revoke();
-            invocation.active.send_replace(false);
-            *invocation.phase.lock().expect("headless phase") = Phase::Finished;
+            invocation.finish();
         }
         // Hold the live bridge and nested owner through durable settlement.
         drop(workspace);
@@ -758,9 +759,7 @@ fn prompt_cancellation(
 impl Drop for GateSettlement {
     fn drop(&mut self) {
         if let Some(attempt) = self.attempt.take() {
-            self.invocation.owner.revoke();
-            self.invocation.active.send_replace(false);
-            *self.invocation.phase.lock().expect("headless phase") = Phase::Finished;
+            self.invocation.finish();
             let invocation = self.invocation.clone();
             tokio::spawn(async move {
                 let _ = tokio::time::timeout(

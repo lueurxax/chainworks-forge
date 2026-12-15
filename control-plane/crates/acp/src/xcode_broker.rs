@@ -623,38 +623,20 @@ impl XcodeMcpBridgePool {
         let backend_manages_request_timeout = backend.manages_request_timeout();
         let response_fut = backend.forward_json_rpc(context.clone(), request);
         tokio::pin!(response_fut);
-        let response = if backend_manages_request_timeout {
-            tokio::select! {
-                response = &mut response_fut => response,
-                _ = tokio::time::sleep(XCODE_MCP_SLOW_REQUEST_AFTER) => {
-                    let wait_ms = started.elapsed().as_millis() as i64;
-                    let backend_process_id = backend.backend_process_id(&context.lease_id).await;
-                    let observation = self.backend_request_observation(
-                        &context,
-                        "backend_request_slow",
-                        None,
-                        wait_ms,
-                        backend_process_id,
-                        format!(
-                            "Brokered Xcode MCP method '{}' is still pending after {} ms on lease '{}'",
-                            method, wait_ms, context.lease_id
-                        ),
-                    );
-                    self.record_observation(context.agent_execution_id, observation)
-                        .await;
-                    response_fut.await
-                }
-            }
-        } else if self.config.spawn_init_timeout <= XCODE_MCP_SLOW_REQUEST_AFTER {
-            match tokio::time::timeout(self.config.spawn_init_timeout, &mut response_fut).await {
-                Ok(response) => response,
-                Err(_) => Err(anyhow::anyhow!(
-                    "xcode_mcp_initialize_timeout: timed out after {:?} waiting for brokered Xcode MCP method '{}' on lease '{}'",
-                    self.config.spawn_init_timeout,
-                    method,
-                    context.lease_id
-                )),
-            }
+        let timeout_err = |timeout: Duration| {
+            anyhow::anyhow!(
+                "xcode_mcp_initialize_timeout: timed out after {:?} waiting for brokered Xcode MCP method '{}' on lease '{}'",
+                timeout,
+                method,
+                context.lease_id
+            )
+        };
+        let response = if !backend_manages_request_timeout
+            && self.config.spawn_init_timeout <= XCODE_MCP_SLOW_REQUEST_AFTER
+        {
+            tokio::time::timeout(self.config.spawn_init_timeout, &mut response_fut)
+                .await
+                .unwrap_or_else(|_| Err(timeout_err(self.config.spawn_init_timeout)))
         } else {
             tokio::select! {
                 response = &mut response_fut => response,
@@ -667,25 +649,16 @@ impl XcodeMcpBridgePool {
                         None,
                         wait_ms,
                         backend_process_id,
-                        format!(
-                            "Brokered Xcode MCP method '{}' is still pending after {} ms on lease '{}'",
-                            method, wait_ms, context.lease_id
-                        ),
+                        format!("Brokered Xcode MCP method '{}' is still pending after {} ms on lease '{}'", method, wait_ms, context.lease_id),
                     );
-                    self.record_observation(context.agent_execution_id, observation)
-                        .await;
-                    let remaining = self
-                        .config
-                        .spawn_init_timeout
-                        .saturating_sub(started.elapsed());
-                    match tokio::time::timeout(remaining, &mut response_fut).await {
-                        Ok(response) => response,
-                        Err(_) => Err(anyhow::anyhow!(
-                            "xcode_mcp_initialize_timeout: timed out after {:?} waiting for brokered Xcode MCP method '{}' on lease '{}'",
-                            self.config.spawn_init_timeout,
-                            method,
-                            context.lease_id
-                        )),
+                    self.record_observation(context.agent_execution_id, observation).await;
+                    if backend_manages_request_timeout {
+                        response_fut.await
+                    } else {
+                        let remaining = self.config.spawn_init_timeout.saturating_sub(started.elapsed());
+                        tokio::time::timeout(remaining, &mut response_fut)
+                            .await
+                            .unwrap_or_else(|_| Err(timeout_err(self.config.spawn_init_timeout)))
                     }
                 }
             }
@@ -1930,46 +1903,68 @@ pub(crate) mod headless_fixture {
 mod tests {
     use super::*;
 
-    fn auth_fixture_lease() -> LeaseRecord {
+    fn fixture_lease(state: XcodeMcpLeaseState, idle_for: Duration) -> LeaseRecord {
+        let now = Instant::now();
         LeaseRecord {
             run_id: RunId::new(),
             agent_execution_id: Some(AgentExecutionId::new()),
             endpoint: "http://127.0.0.1:0/xcode-mcp/fixture".into(),
             authorization_hash: hash_secret("fixture-token"),
-            state: XcodeMcpLeaseState::Reserved,
-            last_activity_at: Instant::now(),
-            first_connect_deadline: Instant::now() + Duration::from_secs(60),
+            state,
+            last_activity_at: now - idle_for,
+            first_connect_deadline: now + Duration::from_secs(60),
             mcp_policy: BrokerMcpPolicy::allow_all(),
             headless_binding: None,
         }
     }
 
+    fn headless_pool(fixture: &headless_fixture::Fixture) -> XcodeMcpBridgePool {
+        XcodeMcpBridgePool::new_with_headless_runtime(
+            XcodeMcpBridgePoolConfig::default(),
+            Arc::new(NoopXcodeRuntimeObservationSink),
+            fixture.runtime.clone(),
+        )
+    }
+
+    struct FailingObservationSink;
+    #[async_trait]
+    impl XcodeRuntimeObservationSink for FailingObservationSink {
+        async fn append_xcode_runtime_observation(&self, _: AgentExecutionId, _: XcodeRuntimeObservationUpdate) -> Result<()> {
+            bail!("fixture persistence failure")
+        }
+    }
+
+    struct RecordingBackend {
+        released: Mutex<Vec<String>>,
+        session_count: Option<AtomicUsize>,
+    }
+    impl RecordingBackend {
+        fn with_sessions(count: usize) -> Arc<Self> {
+            Arc::new(Self { released: Mutex::new(Vec::new()), session_count: Some(AtomicUsize::new(count)) })
+        }
+    }
+    #[async_trait]
+    impl XcodeMcpBackend for RecordingBackend {
+        async fn forward_json_rpc(&self, _: XcodeMcpBackendRequestContext, _: serde_json::Value) -> Result<serde_json::Value> {
+            Ok(serde_json::json!({"jsonrpc":"2.0","result":{}}))
+        }
+        async fn release_lease(&self, lease_id: &str) -> Result<()> {
+            self.released.lock().await.push(lease_id.to_string());
+            Ok(())
+        }
+        async fn active_backend_session_count(&self) -> Option<usize> {
+            self.session_count.as_ref().map(|c| c.load(Ordering::Acquire))
+        }
+    }
+
     #[tokio::test]
     async fn configuration_disable_does_not_claim_an_environment_kill_switch() {
-        let pool = XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig {
-            broker_disabled: true,
-            ..Default::default()
-        });
+        let pool = XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig { broker_disabled: true, ..Default::default() });
         let fixture = headless_fixture::Fixture::new();
-        let error = pool
-            .attach_brokered_xcode_leases(&fixture.request())
-            .await
-            .unwrap_err();
-        assert!(error.to_string().starts_with("xcode_mcp_broker_disabled:"));
-        assert!(
-            !error
-                .to_string()
-                .contains("CHAINWORKS_XCODE_BROKER_DISABLED"),
-            "{error}"
-        );
-        let observation = pool.disabled_observation(None, 1, 0);
-        assert!(!observation
-            .status_update
-            .unwrap()
-            .contains("CHAINWORKS_XCODE_BROKER_DISABLED"));
-        assert_eq!(pool.active_lease_count().await, 0);
-        assert_eq!(pool.queued_lease_count(), 0);
-        assert_eq!(fixture.host.opens.load(Ordering::SeqCst), 0);
+        let error = pool.attach_brokered_xcode_leases(&fixture.request()).await.unwrap_err().to_string();
+        assert!(error.starts_with("xcode_mcp_broker_disabled:") && !error.contains("CHAINWORKS_XCODE_BROKER_DISABLED"), "{error}");
+        assert!(!pool.disabled_observation(None, 1, 0).status_update.unwrap().contains("CHAINWORKS_XCODE_BROKER_DISABLED"));
+        assert_eq!((pool.active_lease_count().await, pool.queued_lease_count(), fixture.host.opens.load(Ordering::SeqCst)), (0, 0, 0));
     }
 
     #[tokio::test]
@@ -1983,98 +1978,37 @@ mod tests {
             CoordinatorError::AuthorityCorrupt,
         ] {
             let code = reason.to_string();
-            let pool = XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig::default())
-                .with_journal_authority_failure(reason);
+            let pool = XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig::default()).with_journal_authority_failure(reason);
             let health = pool.health_snapshot().await;
-            assert_eq!(health.state, XcodeBrokerHealthState::Disabled);
-            assert_eq!(health.reason_code, "xcode_journal_authority_unavailable");
-            assert!(health.operator_message.contains(&code));
-            assert!(!health
-                .operator_message
-                .contains("CHAINWORKS_XCODE_BROKER_DISABLED"));
-            assert!(!health.can_acquire_new_xcode_leases);
-            assert!(!health.backend_available);
-            let error = pool
-                .attach_brokered_xcode_leases(&fixture.request())
-                .await
-                .unwrap_err();
-            assert!(error.to_string().starts_with("xcode_mcp_broker_disabled:"));
-            assert!(error.to_string().contains(&code));
-            assert!(!error
-                .to_string()
-                .contains("CHAINWORKS_XCODE_BROKER_DISABLED"));
-            let observation = pool.disabled_observation(None, 1, 0);
-            assert_eq!(
-                observation.backend_start_disposition,
-                "journal_authority_unavailable"
-            );
-            assert!(observation.status_update.unwrap().contains(&code));
-            assert_eq!(pool.active_lease_count().await, 0);
-            assert_eq!(pool.queued_lease_count(), 0);
+            assert_eq!((health.state, health.reason_code.as_str(), health.can_acquire_new_xcode_leases, health.backend_available), (XcodeBrokerHealthState::Disabled, "xcode_journal_authority_unavailable", false, false));
+            assert!(health.operator_message.contains(&code) && !health.operator_message.contains("CHAINWORKS_XCODE_BROKER_DISABLED"));
+            let error = pool.attach_brokered_xcode_leases(&fixture.request()).await.unwrap_err().to_string();
+            assert!(error.starts_with("xcode_mcp_broker_disabled:") && error.contains(&code) && !error.contains("CHAINWORKS_XCODE_BROKER_DISABLED"));
+            let obs = pool.disabled_observation(None, 1, 0);
+            assert!(obs.backend_start_disposition == "journal_authority_unavailable" && obs.status_update.unwrap().contains(&code));
+            assert_eq!((pool.active_lease_count().await, pool.queued_lease_count()), (0, 0));
         }
         assert_eq!(fixture.host.opens.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn headless_auth_verifies_lease_before_disclosing_disabled_state() {
-        let pool = XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig {
-            broker_disabled: true,
-            ..Default::default()
-        });
-        pool.state
-            .lock()
-            .await
-            .leases
-            .insert("fixture".into(), auth_fixture_lease());
-        for (lease, bearer) in [
-            ("fixture", None),
-            ("fixture", Some("Bearer incorrect")),
-            ("unowned", Some("Bearer fixture-token")),
-        ] {
-            let error = pool
-                .authorize_and_mark_lease_active(lease, bearer)
-                .await
-                .unwrap_err();
-            assert_eq!(error.to_string(), "xcode_mcp_unauthorized: unauthorized");
+        let pool = XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig { broker_disabled: true, ..Default::default() });
+        pool.state.lock().await.leases.insert("fixture".into(), fixture_lease(XcodeMcpLeaseState::Reserved, Duration::ZERO));
+        for (lease, bearer) in [("fixture", None), ("fixture", Some("Bearer incorrect")), ("unowned", Some("Bearer fixture-token"))] {
+            assert_eq!(pool.authorize_and_mark_lease_active(lease, bearer).await.unwrap_err().to_string(), "xcode_mcp_unauthorized: unauthorized");
         }
-        let error = pool
-            .authorize_and_mark_lease_active("fixture", Some("Bearer fixture-token"))
-            .await
-            .unwrap_err();
-        assert!(error.to_string().starts_with("xcode_mcp_broker_disabled:"));
-        assert_eq!(
-            pool.lease_state("fixture").await,
-            Some(XcodeMcpLeaseState::Reserved)
-        );
+        assert!(pool.authorize_and_mark_lease_active("fixture", Some("Bearer fixture-token")).await.unwrap_err().to_string().starts_with("xcode_mcp_broker_disabled:"));
+        assert_eq!(pool.lease_state("fixture").await, Some(XcodeMcpLeaseState::Reserved));
     }
 
     #[tokio::test]
     async fn headless_auth_closing_and_unknown_leases_have_identical_denials() {
         let pool = XcodeMcpBridgePool::new(XcodeMcpBridgePoolConfig::default());
-        let mut lease = auth_fixture_lease();
-        lease.state = XcodeMcpLeaseState::Closing;
-        pool.state
-            .lock()
-            .await
-            .leases
-            .insert("fixture".into(), lease);
+        pool.state.lock().await.leases.insert("fixture".into(), fixture_lease(XcodeMcpLeaseState::Closing, Duration::ZERO));
         for lease in ["fixture", "unowned"] {
-            let error = pool
-                .authorize_and_mark_lease_active(lease, Some("Bearer fixture-token"))
-                .await
-                .unwrap_err();
-            assert_eq!(error.to_string(), "xcode_mcp_unauthorized: unauthorized");
+            assert_eq!(pool.authorize_and_mark_lease_active(lease, Some("Bearer fixture-token")).await.unwrap_err().to_string(), "xcode_mcp_unauthorized: unauthorized");
         }
-    }
-
-    fn headless_pool(fixture: &headless_fixture::Fixture) -> XcodeMcpBridgePool {
-        XcodeMcpBridgePool::new_with_headless_runtime(
-            XcodeMcpBridgePoolConfig {
-                ..Default::default()
-            },
-            Arc::new(NoopXcodeRuntimeObservationSink),
-            fixture.runtime.clone(),
-        )
     }
 
     #[tokio::test]
@@ -2082,21 +2016,13 @@ mod tests {
         let fixture = headless_fixture::Fixture::new();
         let pool = headless_pool(&fixture);
         let req = fixture.request();
-        assert!(pool.attach_brokered_xcode_leases(&req).await.is_err());
-        assert_eq!(pool.active_lease_count().await, 0);
-        let prepared = fixture
-            .runtime
-            .prepare(fixture.input(&req), fixture.journal.clone())
-            .await
-            .unwrap();
-        assert!(pool.attach_brokered_xcode_leases(&req).await.is_err());
-        assert_eq!(pool.active_lease_count().await, 0);
+        assert!(pool.attach_brokered_xcode_leases(&req).await.is_err() && pool.active_lease_count().await == 0);
+        let prepared = fixture.runtime.prepare(fixture.input(&req), fixture.journal.clone()).await.unwrap();
+        assert!(pool.attach_brokered_xcode_leases(&req).await.is_err() && pool.active_lease_count().await == 0);
         fixture.runtime.commit(&prepared, &req).unwrap();
         let attachment = pool.attach_brokered_xcode_leases(&req).await.unwrap();
         assert_eq!(attachment.lease_ids.len(), 1);
-        assert!(pool.state.lock().await.leases[&attachment.lease_ids[0]]
-            .headless_binding
-            .is_some());
+        assert!(pool.state.lock().await.leases[&attachment.lease_ids[0]].headless_binding.is_some());
     }
 
     #[tokio::test]
@@ -2106,22 +2032,11 @@ mod tests {
         let prepared = fixture.prepare(&req).await;
         let pool = headless_pool(&fixture);
         let attached = pool.attach_brokered_xcode_leases(&req).await.unwrap();
-        pool.warm_up_brokered_xcode_leases(&attached.lease_ids)
-            .await
-            .unwrap();
+        pool.warm_up_brokered_xcode_leases(&attached.lease_ids).await.unwrap();
         assert_eq!(fixture.host.opens.load(Ordering::SeqCst), 1);
-        assert!(pool
-            .forward_json_rpc_request(
-                &attached.lease_ids[0],
-                serde_json::json!({"jsonrpc":"2.0","id":1,"method":"ping"})
-            )
-            .await
-            .is_err());
+        assert!(pool.forward_json_rpc_request(&attached.lease_ids[0], serde_json::json!({"jsonrpc":"2.0","id":1,"method":"ping"})).await.is_err());
         fixture.host.snapshot.lock().await.generation.start_usec += 1;
-        assert!(pool
-            .warm_up_brokered_xcode_leases(&attached.lease_ids)
-            .await
-            .is_err());
+        assert!(pool.warm_up_brokered_xcode_leases(&attached.lease_ids).await.is_err());
         drop(prepared);
     }
 
@@ -2131,34 +2046,18 @@ mod tests {
         let req = fixture.request();
         let _prepared = fixture.prepare(&req).await;
         let pool = XcodeMcpBridgePool::new_with_headless_runtime(
-            XcodeMcpBridgePoolConfig {
-                first_connect_timeout: Duration::from_millis(200),
-                ..Default::default()
-            },
+            XcodeMcpBridgePoolConfig { first_connect_timeout: Duration::from_millis(200), ..Default::default() },
             Arc::new(NoopXcodeRuntimeObservationSink),
             fixture.runtime.clone(),
         );
         let attached = pool.attach_brokered_xcode_leases(&req).await.unwrap();
         tokio::time::sleep(Duration::from_millis(210)).await;
-        assert!(
-            pool.state.lock().await.leases[&attached.lease_ids[0]].first_connect_deadline
-                <= Instant::now()
-        );
-        pool.warm_up_brokered_xcode_leases(&attached.lease_ids)
-            .await
-            .unwrap();
-        assert!(pool
-            .cleanup_first_connect_timeouts()
-            .await
-            .unwrap()
-            .is_empty());
-        assert_eq!(pool.active_lease_count().await, 1);
-        assert_eq!(fixture.host.opens.load(Ordering::SeqCst), 1);
+        assert!(pool.state.lock().await.leases[&attached.lease_ids[0]].first_connect_deadline <= Instant::now());
+        pool.warm_up_brokered_xcode_leases(&attached.lease_ids).await.unwrap();
+        assert!(pool.cleanup_first_connect_timeouts().await.unwrap().is_empty());
+        assert_eq!((pool.active_lease_count().await, fixture.host.opens.load(Ordering::SeqCst)), (1, 1));
         tokio::time::sleep(Duration::from_millis(210)).await;
-        assert_eq!(
-            pool.cleanup_first_connect_timeouts().await.unwrap(),
-            attached.lease_ids
-        );
+        assert_eq!(pool.cleanup_first_connect_timeouts().await.unwrap(), attached.lease_ids);
         assert_eq!(pool.active_lease_count().await, 0);
     }
 
@@ -2174,33 +2073,18 @@ mod tests {
         let lease_id = &attachment.lease_ids[0];
         let original = pool.state.lock().await.leases[lease_id].clone();
         let ping = serde_json::json!({"jsonrpc":"2.0","id":"kept","method":"ping"});
-        assert_eq!(
-            pool.forward_json_rpc_request(lease_id, ping.clone())
-                .await
-                .unwrap()["id"],
-            "kept"
-        );
-        drop(active);
-        drop(prepared);
+        assert_eq!(pool.forward_json_rpc_request(lease_id, ping.clone()).await.unwrap()["id"], "kept");
+        drop((active, prepared));
         req.agent_execution_id = Some(AgentExecutionId::new());
         req.reuse_existing_session = true;
         let prepared = fixture.prepare(&req).await;
         assert_eq!(prepared.binding_digest(), digest);
         let active = fixture.runtime.begin_prompt(&req).unwrap();
-        pool.rebind_brokered_xcode_leases(&attachment.lease_ids, &req)
-            .await
-            .unwrap();
+        pool.rebind_brokered_xcode_leases(&attachment.lease_ids, &req).await.unwrap();
         let rebound = pool.state.lock().await.leases[lease_id].clone();
-        assert_eq!(rebound.agent_execution_id, req.agent_execution_id);
-        assert_eq!(rebound.endpoint, original.endpoint);
-        assert_eq!(rebound.authorization_hash, original.authorization_hash);
+        assert_eq!((rebound.agent_execution_id, rebound.endpoint, rebound.authorization_hash), (req.agent_execution_id, original.endpoint, original.authorization_hash));
         assert_eq!(fixture.host.opens.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            pool.forward_json_rpc_request(lease_id, ping.clone())
-                .await
-                .unwrap()["id"],
-            "kept"
-        );
+        assert_eq!(pool.forward_json_rpc_request(lease_id, ping.clone()).await.unwrap()["id"], "kept");
         drop(active);
         assert!(pool.forward_json_rpc_request(lease_id, ping).await.is_err());
         drop(prepared);
@@ -2220,24 +2104,15 @@ mod tests {
             req.reuse_existing_session = true;
             let mut input = fixture.input(&req);
             if change_policy {
-                input.permission_policy =
-                    serde_json::json!({"xcode_headless":{"read":true,"gates":["build"]}});
+                input.permission_policy = serde_json::json!({"xcode_headless":{"read":true,"gates":["build"]}});
             } else {
                 req.session_generation_id = Some("foreign-generation".into());
             }
-            let prepared = fixture
-                .runtime
-                .prepare(input, fixture.journal.clone())
-                .await
-                .unwrap();
+            let prepared = fixture.runtime.prepare(input, fixture.journal.clone()).await.unwrap();
             fixture.runtime.commit(&prepared, &req).unwrap();
-            assert!(pool
-                .rebind_brokered_xcode_leases(&attached.lease_ids, &req)
-                .await
-                .is_err());
+            assert!(pool.rebind_brokered_xcode_leases(&attached.lease_ids, &req).await.is_err());
             let after = pool.state.lock().await.leases[&attached.lease_ids[0]].clone();
-            assert_eq!(after.agent_execution_id, before.agent_execution_id);
-            assert_eq!(after.authorization_hash, before.authorization_hash);
+            assert_eq!((after.agent_execution_id, after.authorization_hash), (before.agent_execution_id, before.authorization_hash));
         }
     }
 
@@ -2253,71 +2128,15 @@ mod tests {
         drop(prepared);
         req.agent_execution_id = Some(AgentExecutionId::new());
         req.reuse_existing_session = true;
-        let ResolvedMcpServerTransport::XcodeBrokerIntent { intent } =
-            &mut req.mcp_servers[1].transport
-        else {
+        let ResolvedMcpServerTransport::XcodeBrokerIntent { intent } = &mut req.mcp_servers[1].transport else {
             panic!("fixture broker intent expected");
         };
         intent.runtime_id = "second-runtime".into();
         let _prepared = fixture.prepare(&req).await;
-        assert!(pool
-            .rebind_brokered_xcode_leases(&attached.lease_ids, &req)
-            .await
-            .is_err());
+        assert!(pool.rebind_brokered_xcode_leases(&attached.lease_ids, &req).await.is_err());
         let state = pool.state.lock().await;
         for lease_id in &attached.lease_ids {
             assert_eq!(state.leases[lease_id].agent_execution_id, old_invocation);
-        }
-    }
-
-    struct FailingObservationSink;
-
-    #[async_trait]
-    impl XcodeRuntimeObservationSink for FailingObservationSink {
-        async fn append_xcode_runtime_observation(
-            &self,
-            _agent_execution_id: AgentExecutionId,
-            _update: XcodeRuntimeObservationUpdate,
-        ) -> Result<()> {
-            bail!("fixture persistence failure")
-        }
-    }
-
-    struct NoopBackend;
-
-    #[async_trait]
-    impl XcodeMcpBackend for NoopBackend {
-        async fn forward_json_rpc(
-            &self,
-            _context: XcodeMcpBackendRequestContext,
-            _request: serde_json::Value,
-        ) -> Result<serde_json::Value> {
-            Ok(serde_json::json!({"jsonrpc":"2.0","result":{}}))
-        }
-    }
-
-    struct RecordingBackend {
-        released: Mutex<Vec<String>>,
-        session_count: AtomicUsize,
-    }
-
-    #[async_trait]
-    impl XcodeMcpBackend for RecordingBackend {
-        async fn forward_json_rpc(
-            &self,
-            _context: XcodeMcpBackendRequestContext,
-            _request: serde_json::Value,
-        ) -> Result<serde_json::Value> {
-            Ok(serde_json::json!({"jsonrpc":"2.0","result":{}}))
-        }
-
-        async fn release_lease(&self, lease_id: &str) -> Result<()> {
-            self.released.lock().await.push(lease_id.to_string());
-            Ok(())
-        }
-
-        async fn active_backend_session_count(&self) -> Option<usize> {
-            Some(self.session_count.load(Ordering::Acquire))
         }
     }
 
@@ -2326,114 +2145,46 @@ mod tests {
         let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
             XcodeMcpBridgePoolConfig::default(),
             Arc::new(FailingObservationSink),
-            Arc::new(NoopBackend),
+            Arc::new(RecordingBackend { released: Mutex::new(Vec::new()), session_count: None }),
         );
-
         pool.record_observation(
             Some(AgentExecutionId::new()),
-            pool.lease_observation(
-                "lease-fixture".to_string(),
-                "http://127.0.0.1:0/xcode-mcp/lease-fixture".to_string(),
-                None,
-                "reserved",
-                None,
-                "reserved",
-                Some(0),
-            ),
+            pool.lease_observation("lease-fixture".into(), "http://127.0.0.1:0/xcode-mcp/lease-fixture".into(), None, "reserved", None, "reserved", Some(0)),
         )
         .await;
-
         let health = pool.health_snapshot().await;
-        assert_eq!(health.state, XcodeBrokerHealthState::Degraded);
-        assert_eq!(health.reason_code, "xcode_observation_persist_failed");
-        assert!(!health.can_acquire_new_xcode_leases);
-        assert_eq!(health.active_lease_count, 0);
-        assert_eq!(health.initialize_queue_depth, 0);
-        assert!(!health.last_transition_at.is_empty());
-        assert!(health.operator_message.contains("observation persistence"));
-        assert_eq!(health.observation_persistence_failures, 1);
-        assert!(health.backend_available);
+        assert_eq!((health.state, health.reason_code.as_str(), health.can_acquire_new_xcode_leases, health.active_lease_count, health.initialize_queue_depth, health.observation_persistence_failures, health.backend_available), (XcodeBrokerHealthState::Degraded, "xcode_observation_persist_failed", false, 0, 0, 1, true));
+        assert!(!health.last_transition_at.is_empty() && health.operator_message.contains("observation persistence"));
     }
 
     #[tokio::test]
     async fn stale_active_leases_degrade_broker_health_with_helper_metrics() {
-        let backend = Arc::new(RecordingBackend {
-            released: Mutex::new(Vec::new()),
-            session_count: AtomicUsize::new(3),
-        });
         let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
             XcodeMcpBridgePoolConfig::default(),
             Arc::new(NoopXcodeRuntimeObservationSink),
-            backend,
+            RecordingBackend::with_sessions(3),
         );
-        let now = Instant::now();
         pool.state.lock().await.leases.insert(
-            "lease-stale".to_string(),
-            LeaseRecord {
-                run_id: RunId::new(),
-                agent_execution_id: None,
-                endpoint: "http://127.0.0.1:0/xcode-mcp/lease-stale".to_string(),
-                authorization_hash: hash_secret("token"),
-                state: XcodeMcpLeaseState::Active,
-                last_activity_at: now
-                    - XCODE_MCP_ACTIVE_LEASE_IDLE_TIMEOUT
-                    - Duration::from_secs(1),
-                first_connect_deadline: now + Duration::from_secs(60),
-                mcp_policy: BrokerMcpPolicy::allow_all(),
-                headless_binding: None,
-            },
+            "lease-stale".into(),
+            fixture_lease(XcodeMcpLeaseState::Active, XCODE_MCP_ACTIVE_LEASE_IDLE_TIMEOUT + Duration::from_secs(1)),
         );
-
         let health = pool.health_snapshot().await;
-
-        assert_eq!(health.state, XcodeBrokerHealthState::Degraded);
-        assert_eq!(health.reason_code, "xcode_mcp_stale_leases");
-        assert_eq!(health.stale_lease_count, 1);
-        assert_eq!(health.backend_session_count, 3);
-        assert_eq!(health.helper_cleanup_reaped_leases_total, 0);
-        assert!(!health.can_acquire_new_xcode_leases);
+        assert_eq!((health.state, health.reason_code.as_str(), health.stale_lease_count, health.backend_session_count, health.helper_cleanup_reaped_leases_total, health.can_acquire_new_xcode_leases), (XcodeBrokerHealthState::Degraded, "xcode_mcp_stale_leases", 1, 3, 0, false));
     }
 
     #[tokio::test]
     async fn cleanup_idle_active_leases_releases_backend_and_tracks_reaped_total() {
-        let backend = Arc::new(RecordingBackend {
-            released: Mutex::new(Vec::new()),
-            session_count: AtomicUsize::new(1),
-        });
+        let backend = RecordingBackend::with_sessions(1);
         let pool = XcodeMcpBridgePool::new_with_sink_and_backend(
             XcodeMcpBridgePoolConfig::default(),
             Arc::new(NoopXcodeRuntimeObservationSink),
             backend.clone(),
         );
-        let now = Instant::now();
-        pool.state.lock().await.leases.insert(
-            "lease-stale".to_string(),
-            LeaseRecord {
-                run_id: RunId::new(),
-                agent_execution_id: None,
-                endpoint: "http://127.0.0.1:0/xcode-mcp/lease-stale".to_string(),
-                authorization_hash: hash_secret("token"),
-                state: XcodeMcpLeaseState::Active,
-                last_activity_at: now - Duration::from_secs(60),
-                first_connect_deadline: now + Duration::from_secs(60),
-                mcp_policy: BrokerMcpPolicy::allow_all(),
-                headless_binding: None,
-            },
-        );
-
-        let cleaned = pool
-            .cleanup_idle_active_leases_older_than(Duration::from_secs(30))
-            .await
-            .unwrap();
-
-        assert_eq!(cleaned, vec!["lease-stale".to_string()]);
+        pool.state.lock().await.leases.insert("lease-stale".into(), fixture_lease(XcodeMcpLeaseState::Active, Duration::from_secs(60)));
+        assert_eq!(pool.cleanup_idle_active_leases_older_than(Duration::from_secs(30)).await.unwrap(), ["lease-stale"]);
         assert_eq!(pool.active_lease_count().await, 0);
-        assert_eq!(
-            backend.released.lock().await.as_slice(),
-            ["lease-stale".to_string()]
-        );
+        assert_eq!(backend.released.lock().await.as_slice(), ["lease-stale"]);
         let health = pool.health_snapshot().await;
-        assert_eq!(health.stale_lease_count, 0);
-        assert_eq!(health.helper_cleanup_reaped_leases_total, 1);
+        assert_eq!((health.stale_lease_count, health.helper_cleanup_reaped_leases_total), (0, 1));
     }
 }

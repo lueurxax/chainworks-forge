@@ -452,10 +452,45 @@ fn local_activity_progress_timeout_limit(has_open_local_activity: bool) -> Durat
 }
 
 #[derive(Clone, Debug, Default)]
-struct ClaudeLocalActivityObservation {
+struct LocalActivityObservation {
     should_extend_watchdog: bool,
     new_event_count: u64,
     has_open_local_activity: bool,
+}
+
+fn read_appended_jsonl_chunk(
+    path: &Path,
+    offset: &mut u64,
+    provider: &str,
+    kind: &str,
+) -> Result<Option<(String, u64, u64)>> {
+    let metadata = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("{provider} local activity: stat {kind} {}", path.display()))
+        }
+    };
+    let len = metadata.len();
+    if len < *offset {
+        *offset = 0;
+    }
+    if len <= *offset {
+        return Ok(None);
+    }
+    let pending_bytes = len - *offset;
+    let bytes_to_read = pending_bytes.min(CLAUDE_LOCAL_ACTIVITY_MAX_READ_BYTES);
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("{provider} local activity: open {kind} {}", path.display()))?;
+    file.seek(SeekFrom::Start(*offset))
+        .with_context(|| format!("{provider} local activity: seek {kind} {}", path.display()))?;
+    let mut chunk = String::new();
+    file.take(bytes_to_read)
+        .read_to_string(&mut chunk)
+        .with_context(|| format!("{provider} local activity: read {kind} {}", path.display()))?;
+    *offset = offset.saturating_add(bytes_to_read);
+    Ok(Some((chunk, pending_bytes, bytes_to_read)))
 }
 
 #[derive(Debug)]
@@ -474,17 +509,15 @@ impl ClaudeLocalActivityMonitor {
         }
         let projects_root = claude_projects_root()?;
         let cwd = req.execution_root().ok()?;
-        let project_key = claude_project_key(cwd);
-        let transcript_path = projects_root
-            .join(project_key)
-            .join(format!("{session_id}.jsonl"));
-        Some(Self::new_for_path(transcript_path))
+        Some(Self::new_for_path(
+            projects_root
+                .join(claude_project_key(cwd))
+                .join(format!("{session_id}.jsonl")),
+        ))
     }
 
     fn new_for_path(transcript_path: PathBuf) -> Self {
-        let offset = std::fs::metadata(&transcript_path)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
+        let offset = std::fs::metadata(&transcript_path).map(|m| m.len()).unwrap_or(0);
         Self {
             transcript_path,
             offset,
@@ -494,54 +527,15 @@ impl ClaudeLocalActivityMonitor {
         }
     }
 
-    fn poll(&mut self, _now: Instant) -> Result<ClaudeLocalActivityObservation> {
+    fn poll(&mut self, _now: Instant) -> Result<LocalActivityObservation> {
         let mut new_event_count = 0;
-        let metadata = match std::fs::metadata(&self.transcript_path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(ClaudeLocalActivityObservation {
-                    should_extend_watchdog: self.has_watchdog_extending_local_activity(),
-                    new_event_count: 0,
-                    has_open_local_activity: self.has_open_local_activity(),
-                });
-            }
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "Claude local activity: stat transcript {}",
-                        self.transcript_path.display()
-                    )
-                });
-            }
-        };
-        let len = metadata.len();
-        if len < self.offset {
-            self.offset = 0;
-        }
-        if len > self.offset {
-            let bytes_to_read = (len - self.offset).min(CLAUDE_LOCAL_ACTIVITY_MAX_READ_BYTES);
-            let mut file = std::fs::File::open(&self.transcript_path).with_context(|| {
-                format!(
-                    "Claude local activity: open transcript {}",
-                    self.transcript_path.display()
-                )
-            })?;
-            file.seek(SeekFrom::Start(self.offset)).with_context(|| {
-                format!(
-                    "Claude local activity: seek transcript {}",
-                    self.transcript_path.display()
-                )
-            })?;
-            let mut reader = file.take(bytes_to_read);
-            let mut chunk = String::new();
-            reader.read_to_string(&mut chunk).with_context(|| {
-                format!(
-                    "Claude local activity: read transcript {}",
-                    self.transcript_path.display()
-                )
-            })?;
-            self.offset = self.offset.saturating_add(bytes_to_read);
-            for line in chunk.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if let Some((chunk, _, _)) = read_appended_jsonl_chunk(
+            &self.transcript_path,
+            &mut self.offset,
+            "Claude",
+            "transcript",
+        )? {
+            for line in chunk.lines().map(str::trim).filter(|l| !l.is_empty()) {
                 if let Ok(entry) = serde_json::from_str::<Value>(line) {
                     if self.observe_entry(&entry) {
                         new_event_count += 1;
@@ -549,10 +543,8 @@ impl ClaudeLocalActivityMonitor {
                 }
             }
         }
-
-        Ok(ClaudeLocalActivityObservation {
-            should_extend_watchdog: new_event_count > 0
-                || self.has_watchdog_extending_local_activity(),
+        Ok(LocalActivityObservation {
+            should_extend_watchdog: new_event_count > 0 || self.has_watchdog_extending_local_activity(),
             new_event_count,
             has_open_local_activity: self.has_open_local_activity(),
         })
@@ -759,46 +751,33 @@ fn claude_project_key(cwd: &str) -> String {
         .collect()
 }
 
-fn collect_claude_tool_use_ids(value: &Value, ids: &mut Vec<String>) {
+fn collect_claude_tool_ids(value: &Value, block_type: &str, id_key: &str, ids: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
-            if map.get("type").and_then(Value::as_str) == Some("tool_use") {
-                if let Some(id) = map.get("id").and_then(Value::as_str) {
+            if map.get("type").and_then(Value::as_str) == Some(block_type) {
+                if let Some(id) = map.get(id_key).and_then(Value::as_str) {
                     ids.push(id.to_string());
                 }
             }
             for nested in map.values() {
-                collect_claude_tool_use_ids(nested, ids);
+                collect_claude_tool_ids(nested, block_type, id_key, ids);
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_claude_tool_use_ids(item, ids);
+                collect_claude_tool_ids(item, block_type, id_key, ids);
             }
         }
         _ => {}
     }
 }
 
+fn collect_claude_tool_use_ids(value: &Value, ids: &mut Vec<String>) {
+    collect_claude_tool_ids(value, "tool_use", "id", ids);
+}
+
 fn collect_claude_tool_result_ids(value: &Value, ids: &mut Vec<String>) {
-    match value {
-        Value::Object(map) => {
-            if map.get("type").and_then(Value::as_str) == Some("tool_result") {
-                if let Some(id) = map.get("tool_use_id").and_then(Value::as_str) {
-                    ids.push(id.to_string());
-                }
-            }
-            for nested in map.values() {
-                collect_claude_tool_result_ids(nested, ids);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_claude_tool_result_ids(item, ids);
-            }
-        }
-        _ => {}
-    }
+    collect_claude_tool_ids(value, "tool_result", "tool_use_id", ids);
 }
 
 fn collect_claude_background_task_observations(
@@ -973,13 +952,6 @@ struct CodexLocalActivitySummary {
     last_event_type: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
-struct CodexLocalActivityObservation {
-    should_extend_watchdog: bool,
-    new_event_count: u64,
-    has_open_local_activity: bool,
-}
-
 #[derive(Debug)]
 struct CodexLocalActivityMonitor {
     session_id: Option<String>,
@@ -1005,10 +977,7 @@ impl CodexLocalActivityMonitor {
         if let Some(worktree_root) = req.worktree_root.as_deref() {
             push_codex_runtime_root_candidate(&mut candidate_roots, Path::new(worktree_root));
         }
-        if candidate_roots.is_empty() {
-            return None;
-        }
-        Some(Self {
+        (!candidate_roots.is_empty()).then(|| Self {
             session_id: Some(session_id.to_string()),
             candidate_roots,
             session_path: None,
@@ -1022,9 +991,7 @@ impl CodexLocalActivityMonitor {
 
     #[cfg(test)]
     fn new_for_path(session_path: PathBuf) -> Self {
-        let offset = std::fs::metadata(&session_path)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
+        let offset = std::fs::metadata(&session_path).map(|m| m.len()).unwrap_or(0);
         Self {
             session_id: None,
             candidate_roots: Vec::new(),
@@ -1037,76 +1004,33 @@ impl CodexLocalActivityMonitor {
         }
     }
 
-    fn poll(&mut self, _now: Instant) -> Result<CodexLocalActivityObservation> {
+    fn poll(&mut self, _now: Instant) -> Result<LocalActivityObservation> {
         self.ensure_session_path();
-        let Some(session_path) = self.session_path.as_ref() else {
-            return Ok(CodexLocalActivityObservation {
+        let Some(session_path) = self.session_path.clone() else {
+            return Ok(LocalActivityObservation {
                 should_extend_watchdog: self.has_open_local_activity(),
                 new_event_count: 0,
                 has_open_local_activity: self.has_open_local_activity(),
             });
         };
-
         let mut new_event_count = 0;
-        let metadata = match std::fs::metadata(session_path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(CodexLocalActivityObservation {
-                    should_extend_watchdog: self.has_open_local_activity(),
-                    new_event_count: 0,
-                    has_open_local_activity: self.has_open_local_activity(),
-                });
-            }
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "Codex local activity: stat session {}",
-                        session_path.display()
-                    )
-                });
-            }
-        };
-        let len = metadata.len();
-        if len < self.offset {
-            self.offset = 0;
-        }
-        if len > self.offset {
-            let pending_bytes = len - self.offset;
-            let bytes_to_read = pending_bytes.min(CLAUDE_LOCAL_ACTIVITY_MAX_READ_BYTES);
+        if let Some((chunk, pending_bytes, bytes_to_read)) = read_appended_jsonl_chunk(
+            &session_path,
+            &mut self.offset,
+            "Codex",
+            "session",
+        )? {
             if pending_bytes > DEFAULT_CUMULATIVE_TOOL_OUTPUT_MAX_BYTES {
                 self.summary.unbounded_tool_outputs += 1;
                 self.summary.last_pathology = Some("tool_output_budget_exceeded".to_string());
             }
-            let mut file = std::fs::File::open(session_path).with_context(|| {
-                format!(
-                    "Codex local activity: open session {}",
-                    session_path.display()
-                )
-            })?;
-            file.seek(SeekFrom::Start(self.offset)).with_context(|| {
-                format!(
-                    "Codex local activity: seek session {}",
-                    session_path.display()
-                )
-            })?;
-            let mut reader = file.take(bytes_to_read);
-            let mut chunk = String::new();
-            reader.read_to_string(&mut chunk).with_context(|| {
-                format!(
-                    "Codex local activity: read session {}",
-                    session_path.display()
-                )
-            })?;
-            self.offset = self.offset.saturating_add(bytes_to_read);
-            self.summary.session_store_bytes_read = self
-                .summary
-                .session_store_bytes_read
-                .saturating_add(bytes_to_read);
+            self.summary.session_store_bytes_read =
+                self.summary.session_store_bytes_read.saturating_add(bytes_to_read);
             if self.summary.session_store_bytes_read > DEFAULT_CUMULATIVE_TOOL_OUTPUT_MAX_BYTES {
                 self.summary.unbounded_tool_outputs += 1;
                 self.summary.last_pathology = Some("tool_output_budget_exceeded".to_string());
             }
-            for line in chunk.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            for line in chunk.lines().map(str::trim).filter(|l| !l.is_empty()) {
                 if let Ok(entry) = serde_json::from_str::<Value>(line) {
                     if self.observe_entry(&entry) {
                         new_event_count += 1;
@@ -1114,8 +1038,7 @@ impl CodexLocalActivityMonitor {
                 }
             }
         }
-
-        Ok(CodexLocalActivityObservation {
+        Ok(LocalActivityObservation {
             should_extend_watchdog: new_event_count > 0 || self.has_open_local_activity(),
             new_event_count,
             has_open_local_activity: self.has_open_local_activity(),
@@ -2652,6 +2575,28 @@ pub(crate) async fn send_ndjson(stdin: &mut tokio::process::ChildStdin, msg: &Va
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn send_jsonrpc_handshake(
+    stdin: &mut tokio::process::ChildStdin,
+    reader: &mut BufReader<tokio::process::ChildStdout>,
+    child: &mut Child,
+    id: &str,
+    method: &str,
+    params: Value,
+    send_ctx: &str,
+    phase: &str,
+) -> Result<Value> {
+    send_ndjson(
+        stdin,
+        &serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+    )
+    .await
+    .with_context(|| send_ctx.to_string())?;
+    await_response(reader, child, id, HANDSHAKE_TIMEOUT, phase)
+        .await
+        .with_context(|| format!("ACP: {phase}"))
+}
+
 // ---------------------------------------------------------------------------
 // Handshake response reader — blocks until a response with `expected_id` arrives.
 // Notifications (no `id` field) are silently skipped.
@@ -2844,6 +2789,13 @@ async fn diagnose_late_handshake_response(
     }
 }
 
+fn initialize_params() -> Value {
+    serde_json::json!({
+        "protocolVersion": 1,
+        "clientInfo": { "name": "chainworks-control-plane", "version": "0.1.0" }
+    })
+}
+
 pub(crate) async fn probe_initialize_with_timeout(
     mut child: Child,
     handshake_timeout: Duration,
@@ -2866,13 +2818,7 @@ pub(crate) async fn probe_initialize_with_timeout(
             "jsonrpc": "2.0",
             "id": request_id,
             "method": "initialize",
-            "params": {
-                "protocolVersion": 1,
-                "clientInfo": {
-                    "name": "chainworks-control-plane",
-                    "version": "0.1.0"
-                }
-            }
+            "params": initialize_params()
         }),
     )
     .await
@@ -2909,6 +2855,14 @@ pub(crate) async fn probe_initialize_with_timeout(
 // Permission auto-grant
 // ---------------------------------------------------------------------------
 
+fn permission_selected_response(request_id: &Value, option_id: &str) -> Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "result": { "outcome": { "outcome": "selected", "optionId": option_id } }
+    })
+}
+
 fn build_permission_grant(request_id: &Value, params: &Value) -> Option<Value> {
     if let Some(denial) = permission_preflight_denial(params) {
         return Some(serde_json::json!({
@@ -2929,20 +2883,8 @@ fn build_permission_grant(request_id: &Value, params: &Value) -> Option<Value> {
             }
         }));
     }
-
     let options = permission_options(params);
-    let option_id = permission_preferred_auto_grant_option(&options)?;
-
-    Some(serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "result": {
-            "outcome": {
-                "outcome": "selected",
-                "optionId": option_id
-            }
-        }
-    }))
+    Some(permission_selected_response(request_id, permission_preferred_auto_grant_option(&options)?))
 }
 
 fn permission_preflight_denial(params: &Value) -> Option<domain::tool_policy::ToolPreflightDenial> {
@@ -2991,18 +2933,7 @@ fn collect_permission_strings(value: &Value, out: &mut Vec<String>) {
 /// This must be used instead of build_permission_grant whenever p079_repair_canonical_paths is set.
 fn build_p079_repair_permission_grant(request_id: &Value, params: &Value) -> Option<Value> {
     let options = permission_options(params);
-    let option_id = allow_once_option(&options)?;
-
-    Some(serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "result": {
-            "outcome": {
-                "outcome": "selected",
-                "optionId": option_id
-            }
-        }
-    }))
+    Some(permission_selected_response(request_id, allow_once_option(&options)?))
 }
 
 /// Explicit allowlist of tool names that represent a filesystem write operation.
@@ -3161,88 +3092,47 @@ fn p079_sanitize_method_name(raw: &str) -> String {
 /// SEC-P079-MED-004: covers leading and embedded absolute filesystem paths, bearer
 /// tokens (case-insensitive), and common API token prefixes (sk-, ghp_, xoxb-, etc).
 fn p079_redact_method_name_credential_patterns(name: &str) -> String {
-    // Embedded absolute path: tool names like "write_file_/Users/user/.ssh/id_rsa".
-    // Check for both leading slash and common absolute path components anywhere.
-    // Includes common absolute path roots before credential-pattern redaction.
-    if name.starts_with('/')
-        || name.contains("/Users/")
-        || name.contains("/home/")
-        || name.contains("/tmp/")
-        || name.contains("/var/")
-        || name.contains("/etc/")
-        || name.contains("/root/")
-        || name.contains("/private/")
-        || name.contains("/Volumes/")
-        || name.contains("/proc/")
-        || name.contains("/sys/")
-        || name.contains("/run/")
-    {
+    const ABS_ROOTS: &[&str] = &[
+        "/Users/", "/home/", "/tmp/", "/var/", "/etc/", "/root/", "/private/", "/Volumes/",
+        "/proc/", "/sys/", "/run/",
+    ];
+    const CRED_KEYWORDS: &[&str] = &["bearer ", "password", "secret", "api_key", "apikey"];
+    const TOKEN_PREFIXES: &[&str] = &[
+        "sk-ant-", "sk-", "AIza", "anth-", "ghp_", "ghs_", "gho_", "github_pat_", "AKIA", "ASIA",
+        "xoxb-", "xoxp-", "xoxa-", "xoxr-",
+    ];
+    if name.starts_with('/') || ABS_ROOTS.iter().any(|r| name.contains(r)) {
         return "[REDACTED_PATH]".to_string();
     }
     let lower = name.to_lowercase();
-    // Bearer token or known sensitive keyword prefixes embedded in tool names.
-    if lower.contains("bearer ")
-        || lower.contains("password")
-        || lower.contains("secret")
-        || lower.contains("api_key")
-        || lower.contains("apikey")
+    if CRED_KEYWORDS.iter().any(|k| lower.contains(k))
+        || TOKEN_PREFIXES.iter().any(|p| name.contains(p))
     {
         return "[REDACTED_CREDENTIAL]".to_string();
-    }
-    // Common API token prefixes: sk-, ghp_, xoxb-, xoxp-, AKIA, github_pat_, etc.
-    // These are the same prefixes used in plan-evidence credential redaction.
-    for prefix in &[
-        "sk-ant-",
-        "sk-",
-        "AIza",
-        "anth-",
-        "ghp_",
-        "ghs_",
-        "gho_",
-        "github_pat_",
-        "AKIA",
-        "ASIA",
-        "xoxb-",
-        "xoxp-",
-        "xoxa-",
-        "xoxr-",
-    ] {
-        if name.contains(prefix) {
-            return "[REDACTED_CREDENTIAL]".to_string();
-        }
     }
     name.to_string()
 }
 
-/// Classify a denied tool name into the closed P079 resource_kind enum.
-/// Used for evidence when the posture denies a request.
 pub fn p079_classify_resource_kind_from_tool(tool_name: &str) -> &'static str {
     let lower = tool_name.to_lowercase();
-    if lower.contains("bash")
-        || lower.contains("shell")
-        || lower.contains("exec")
-        || lower.contains("run_command")
-        || lower.contains("terminal")
-        || lower.contains("computer")
+    if ["bash", "shell", "exec", "run_command", "terminal", "computer"]
+        .iter()
+        .any(|k| lower.contains(k))
     {
         return "shell";
     }
-    if lower.contains("http")
-        || lower.contains("curl")
-        || lower.contains("fetch")
-        || lower.contains("web_search")
-        || lower.contains("browser")
-        || lower.contains("network")
+    if ["http", "curl", "fetch", "web_search", "browser", "network"]
+        .iter()
+        .any(|k| lower.contains(k))
     {
         return "network";
     }
     if lower.starts_with("mcp_") {
         return "tool_mcp";
     }
-    if lower.contains("read_file") || lower.contains("list_directory") || lower.contains("glob") {
+    if ["read_file", "list_directory", "glob"].iter().any(|k| lower.contains(k)) {
         return "fs_read";
     }
-    // Unknown write-like tools that aren't in the canonical allowlist are custom.
     "tool_custom"
 }
 
@@ -3359,15 +3249,7 @@ fn permission_option_text(option: &Value) -> String {
 }
 
 fn permission_option_ids(params: &Value) -> Vec<String> {
-    params["options"]
-        .as_array()
-        .map(|a| a.iter().collect::<Vec<_>>())
-        .or_else(|| {
-            params["toolCall"]["options"]
-                .as_array()
-                .map(|a| a.iter().collect::<Vec<_>>())
-        })
-        .unwrap_or_default()
+    permission_options(params)
         .into_iter()
         .filter_map(|option| option["optionId"].as_str().map(ToOwned::to_owned))
         .collect()
@@ -4107,22 +3989,20 @@ where
     Ok(())
 }
 
-fn truncate_runtime_receipt_detail(detail: &str) -> String {
-    const LIMIT: usize = 240;
-    if detail.len() <= LIMIT {
-        detail.to_string()
+fn truncate_with_ellipsis(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        text.to_string()
     } else {
-        format!("{}…", &detail[..LIMIT])
+        format!("{}…", &text[..limit])
     }
 }
 
+fn truncate_runtime_receipt_detail(detail: &str) -> String {
+    truncate_with_ellipsis(detail, 240)
+}
+
 fn truncate_runtime_receipt_payload(payload: &str) -> String {
-    const LIMIT: usize = 1200;
-    if payload.len() <= LIMIT {
-        payload.to_string()
-    } else {
-        format!("{}…", &payload[..LIMIT])
-    }
+    truncate_with_ellipsis(payload, 1200)
 }
 
 fn session_update_observation(parsed: &Value) -> (&'static str, bool, Option<String>) {
@@ -4392,35 +4272,22 @@ fn normalized_timeline_detail(text: &str) -> Option<String> {
     }
 }
 
-async fn poll_claude_local_activity_watchdog(
-    monitor: Option<&mut ClaudeLocalActivityMonitor>,
+async fn apply_local_activity_poll(
+    result: Result<LocalActivityObservation>,
+    provider_label: &str,
     req: &ExecutionRequest,
     progress_sink: &Arc<dyn AcpPromptProgressSink>,
     provider_session_id: &str,
     last_provider_local_activity: &mut Option<Instant>,
     last_provider_local_progress: &mut Option<Instant>,
     last_prompt_progress_reported: &mut Option<Instant>,
-) {
-    let Some(monitor) = monitor else {
-        return;
-    };
-    match monitor.poll(Instant::now()) {
+) -> bool {
+    match result {
         Ok(observation) if observation.should_extend_watchdog => {
             let now = Instant::now();
             *last_provider_local_activity = Some(now);
             if observation.new_event_count > 0 {
                 *last_provider_local_progress = Some(now);
-            }
-            if observation.new_event_count > 0 {
-                debug!(
-                    session_id = %provider_session_id,
-                    local_event_count = monitor.summary().event_count,
-                    tool_uses = monitor.summary().tool_uses,
-                    tool_results = monitor.summary().tool_results,
-                    open_tool_uses = monitor.open_tool_use_count(),
-                    open_background_tasks = monitor.open_background_task_count(),
-                    "Claude local activity observed while ACP stream is quiet"
-                );
             }
             if (observation.new_event_count > 0 || observation.has_open_local_activity)
                 && last_prompt_progress_reported
@@ -4436,15 +4303,293 @@ async fn poll_claude_local_activity_watchdog(
                 .await;
                 *last_prompt_progress_reported = Some(Instant::now());
             }
+            observation.new_event_count > 0
         }
-        Ok(_) => {}
+        Ok(_) => false,
         Err(error) => {
             warn!(
                 session_id = %provider_session_id,
                 error = %error,
-                "Claude local activity monitor failed; falling back to ACP stream activity"
+                "{provider_label} local activity monitor failed; falling back to ACP stream activity"
             );
+            false
         }
+    }
+}
+
+#[derive(Default)]
+struct ProviderLocalActivityMonitors {
+    claude: Option<ClaudeLocalActivityMonitor>,
+    codex: Option<CodexLocalActivityMonitor>,
+}
+
+enum WatchdogDeadlineOutcome {
+    Continue,
+    RecoverClaudeFinal { text: String, phase: &'static str },
+    ProviderFailure(ProviderFailureEvent),
+    TimedOut { phase: &'static str, message: String },
+}
+
+impl ProviderLocalActivityMonitors {
+    fn for_request(req: &ExecutionRequest, session_id: &str) -> Self {
+        Self {
+            claude: ClaudeLocalActivityMonitor::for_request(req, session_id),
+            codex: CodexLocalActivityMonitor::for_request(req, session_id),
+        }
+    }
+
+    fn is_some(&self) -> bool {
+        self.claude.is_some() || self.codex.is_some()
+    }
+
+    fn has_observed_activity(&self) -> bool {
+        self.claude.as_ref().is_some_and(ClaudeLocalActivityMonitor::has_observed_activity)
+            || self.codex.as_ref().is_some_and(CodexLocalActivityMonitor::has_observed_activity)
+    }
+
+    fn has_open_local_activity(&self) -> bool {
+        self.claude.as_ref().is_some_and(ClaudeLocalActivityMonitor::has_open_local_activity)
+            || self.codex.as_ref().is_some_and(CodexLocalActivityMonitor::has_open_local_activity)
+    }
+
+    async fn poll_all(
+        &mut self,
+        req: &ExecutionRequest,
+        progress_sink: &Arc<dyn AcpPromptProgressSink>,
+        provider_session_id: &str,
+        last_activity: &mut Option<Instant>,
+        last_progress: &mut Option<Instant>,
+        last_reported: &mut Option<Instant>,
+    ) {
+        if let Some(monitor) = self.claude.as_mut() {
+            if apply_local_activity_poll(
+                monitor.poll(Instant::now()),
+                "Claude",
+                req,
+                progress_sink,
+                provider_session_id,
+                last_activity,
+                last_progress,
+                last_reported,
+            )
+            .await
+            {
+                debug!(
+                    session_id = %provider_session_id,
+                    local_event_count = monitor.summary().event_count,
+                    tool_uses = monitor.summary().tool_uses,
+                    tool_results = monitor.summary().tool_results,
+                    open_tool_uses = monitor.open_tool_use_count(),
+                    open_background_tasks = monitor.open_background_task_count(),
+                    "Claude local activity observed while ACP stream is quiet"
+                );
+            }
+        }
+        if let Some(monitor) = self.codex.as_mut() {
+            if apply_local_activity_poll(
+                monitor.poll(Instant::now()),
+                "Codex",
+                req,
+                progress_sink,
+                provider_session_id,
+                last_activity,
+                last_progress,
+                last_reported,
+            )
+            .await
+            {
+                debug!(
+                    session_id = %provider_session_id,
+                    local_event_count = monitor.summary().event_count,
+                    function_calls = monitor.summary().function_calls,
+                    function_outputs = monitor.summary().function_outputs,
+                    open_processes = monitor.open_process_count(),
+                    "Codex local activity observed while ACP stream is quiet"
+                );
+            }
+        }
+    }
+
+    fn summary(&self, runtime_receipt: &mut RuntimeReceiptTracker) -> String {
+        note_claude_local_activity_receipt_event(runtime_receipt, self.claude.as_ref())
+            .or_else(|| {
+                let summary = self.codex.as_ref().map(CodexLocalActivityMonitor::summary_for_error)?;
+                runtime_receipt.push_event("provider_local_activity_summary", Some(summary.clone()));
+                Some(summary)
+            })
+            .unwrap_or_else(|| "provider_local_activity=unavailable".to_string())
+    }
+
+    fn silence_classification(&self) -> &'static str {
+        if self.has_observed_activity() {
+            "provider_stream_silent_with_local_activity"
+        } else {
+            "provider_stream_silent_no_local_activity"
+        }
+    }
+
+    fn note_silence_grace(
+        &self,
+        runtime_receipt: &mut RuntimeReceiptTracker,
+        phase: &str,
+        elapsed: Duration,
+    ) -> String {
+        let summary = self.summary(runtime_receipt);
+        runtime_receipt.push_event(
+            "provider_local_activity_silence_grace_started",
+            Some(format!(
+                "phase={phase}, elapsed_s={}, grace_timeout_s={}, {summary}",
+                elapsed.as_secs(),
+                POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT.as_secs(),
+            )),
+        );
+        summary
+    }
+
+    fn timeout_outcome(
+        &self,
+        runtime_receipt: &mut RuntimeReceiptTracker,
+        session_id: &str,
+        is_idle: bool,
+        recover_phase: &'static str,
+        last_acp_activity: Instant,
+        last_provider_local_activity: Option<Instant>,
+    ) -> WatchdogDeadlineOutcome {
+        if let Some(text) = self
+            .claude
+            .as_ref()
+            .and_then(ClaudeLocalActivityMonitor::latest_final_response_text)
+        {
+            return WatchdogDeadlineOutcome::RecoverClaudeFinal { text, phase: recover_phase };
+        }
+        if let Some(failure) = self
+            .codex
+            .as_ref()
+            .and_then(CodexLocalActivityMonitor::provider_failure_event_from_local_activity)
+        {
+            return WatchdogDeadlineOutcome::ProviderFailure(failure);
+        }
+        let classification = self.silence_classification();
+        let local_summary = self.summary(runtime_receipt);
+        if is_idle {
+            WatchdogDeadlineOutcome::TimedOut {
+                phase: "idle_timeout",
+                message: format!(
+                    "ACP session idle timeout: {classification}; no message for {}s (session={session_id}, last_acp_activity_age_s={}, last_provider_local_activity_age_s={}, {local_summary})",
+                    IDLE_TIMEOUT.as_secs(),
+                    last_acp_activity.elapsed().as_secs(),
+                    last_provider_local_activity
+                        .map(|i| i.elapsed().as_secs().to_string())
+                        .unwrap_or_else(|| "none".to_string())
+                ),
+            }
+        } else {
+            WatchdogDeadlineOutcome::TimedOut {
+                phase: "progress_timeout",
+                message: format!(
+                    "ACP session progress timeout: {classification}; no meaningful progress for {}s (session={session_id}, {local_summary})",
+                    PROGRESS_TIMEOUT.as_secs(),
+                ),
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_deadlines(
+        &self,
+        runtime_receipt: &mut RuntimeReceiptTracker,
+        session_id: &str,
+        inner: bool,
+        last_acp_activity: Instant,
+        last_acp_progress: Instant,
+        last_provider_local_activity: Option<Instant>,
+        last_provider_local_progress: Option<Instant>,
+        silence_warned: &mut bool,
+        progress_warned: &mut bool,
+    ) -> (WatchdogDeadlineOutcome, Duration, Duration) {
+        let idle = max_instant_option(last_acp_activity, last_provider_local_activity).elapsed();
+        if idle >= IDLE_TIMEOUT {
+            match local_activity_timeout_decision(self.has_observed_activity(), idle, *silence_warned) {
+                AcpSilenceDeadlineDecision::WarnGrace => {
+                    *silence_warned = true;
+                    let phase = if inner { "idle_timeout_inner" } else { "idle_timeout" };
+                    let local_summary = self.note_silence_grace(runtime_receipt, phase, idle);
+                    warn!(
+                        session_id = %session_id,
+                        elapsed_s = idle.as_secs(),
+                        grace_timeout_s = POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT.as_secs(),
+                        local_summary = %local_summary,
+                        inner = inner,
+                        "ACP stream silent after local activity; entering grace window"
+                    );
+                }
+                AcpSilenceDeadlineDecision::Continue => {}
+                AcpSilenceDeadlineDecision::Timeout => {
+                    let recover_phase = if inner { "idle_timeout_inner" } else { "idle_timeout" };
+                    return (
+                        self.timeout_outcome(
+                            runtime_receipt,
+                            session_id,
+                            true,
+                            recover_phase,
+                            last_acp_activity,
+                            last_provider_local_activity,
+                        ),
+                        idle,
+                        Duration::ZERO,
+                    );
+                }
+            }
+        }
+        let progress_idle = max_instant_option(last_acp_progress, last_provider_local_progress).elapsed();
+        let has_open = self.has_open_local_activity();
+        if inner {
+            if progress_idle >= local_activity_progress_timeout_limit(has_open) {
+                return (
+                    self.timeout_outcome(
+                        runtime_receipt,
+                        session_id,
+                        false,
+                        "progress_timeout_inner",
+                        last_acp_activity,
+                        last_provider_local_activity,
+                    ),
+                    idle,
+                    progress_idle,
+                );
+            }
+        } else {
+            match local_activity_timeout_decision(has_open, progress_idle, *progress_warned) {
+                AcpSilenceDeadlineDecision::WarnGrace => {
+                    *progress_warned = true;
+                    let local_summary =
+                        self.note_silence_grace(runtime_receipt, "progress_timeout", progress_idle);
+                    warn!(
+                        session_id = %session_id,
+                        elapsed_s = progress_idle.as_secs(),
+                        grace_timeout_s = POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT.as_secs(),
+                        local_summary = %local_summary,
+                        "ACP progress stalled with open local work; entering grace window"
+                    );
+                }
+                AcpSilenceDeadlineDecision::Continue => {}
+                AcpSilenceDeadlineDecision::Timeout => {
+                    return (
+                        self.timeout_outcome(
+                            runtime_receipt,
+                            session_id,
+                            false,
+                            "progress_timeout",
+                            last_acp_activity,
+                            last_provider_local_activity,
+                        ),
+                        idle,
+                        progress_idle,
+                    );
+                }
+            }
+        }
+        (WatchdogDeadlineOutcome::Continue, idle, progress_idle)
     }
 }
 
@@ -4457,125 +4602,13 @@ fn note_claude_local_activity_receipt_event(
     Some(summary)
 }
 
-async fn poll_codex_local_activity_watchdog(
-    monitor: Option<&mut CodexLocalActivityMonitor>,
-    req: &ExecutionRequest,
-    progress_sink: &Arc<dyn AcpPromptProgressSink>,
-    provider_session_id: &str,
-    last_provider_local_activity: &mut Option<Instant>,
-    last_provider_local_progress: &mut Option<Instant>,
-    last_prompt_progress_reported: &mut Option<Instant>,
-) {
-    let Some(monitor) = monitor else {
-        return;
-    };
-    match monitor.poll(Instant::now()) {
-        Ok(observation) if observation.should_extend_watchdog => {
-            let now = Instant::now();
-            *last_provider_local_activity = Some(now);
-            if observation.new_event_count > 0 {
-                *last_provider_local_progress = Some(now);
-            }
-            if observation.new_event_count > 0 {
-                debug!(
-                    session_id = %provider_session_id,
-                    local_event_count = monitor.summary().event_count,
-                    function_calls = monitor.summary().function_calls,
-                    function_outputs = monitor.summary().function_outputs,
-                    open_processes = monitor.open_process_count(),
-                    "Codex local activity observed while ACP stream is quiet"
-                );
-            }
-            if (observation.new_event_count > 0 || observation.has_open_local_activity)
-                && last_prompt_progress_reported
-                    .map(|reported_at| reported_at.elapsed() >= PROMPT_PROGRESS_REPORT_INTERVAL)
-                    .unwrap_or(true)
-            {
-                record_prompt_progress_for_session(
-                    req,
-                    progress_sink,
-                    provider_session_id,
-                    AcpPromptProgressKind::ProviderLocalActivity,
-                )
-                .await;
-                *last_prompt_progress_reported = Some(Instant::now());
-            }
-        }
-        Ok(_) => {}
-        Err(error) => {
-            warn!(
-                session_id = %provider_session_id,
-                error = %error,
-                "Codex local activity monitor failed; falling back to ACP stream activity"
-            );
-        }
-    }
-}
-
-fn note_codex_local_activity_receipt_event(
-    runtime_receipt: &mut RuntimeReceiptTracker,
-    monitor: Option<&CodexLocalActivityMonitor>,
-) -> Option<String> {
-    let summary = monitor.map(CodexLocalActivityMonitor::summary_for_error)?;
-    runtime_receipt.push_event("provider_local_activity_summary", Some(summary.clone()));
-    Some(summary)
-}
-
-fn provider_local_activity_summary(
-    runtime_receipt: &mut RuntimeReceiptTracker,
-    claude_monitor: Option<&ClaudeLocalActivityMonitor>,
-    codex_monitor: Option<&CodexLocalActivityMonitor>,
-) -> String {
-    note_claude_local_activity_receipt_event(runtime_receipt, claude_monitor)
-        .or_else(|| note_codex_local_activity_receipt_event(runtime_receipt, codex_monitor))
-        .unwrap_or_else(|| "provider_local_activity=unavailable".to_string())
-}
-
-fn provider_stream_silence_classification(
-    claude_monitor: Option<&ClaudeLocalActivityMonitor>,
-    codex_monitor: Option<&CodexLocalActivityMonitor>,
-) -> &'static str {
-    if claude_monitor.is_some_and(ClaudeLocalActivityMonitor::has_observed_activity)
-        || codex_monitor.is_some_and(CodexLocalActivityMonitor::has_observed_activity)
-    {
-        "provider_stream_silent_with_local_activity"
-    } else {
-        "provider_stream_silent_no_local_activity"
-    }
-}
-
-fn note_provider_silence_grace_receipt_event(
-    runtime_receipt: &mut RuntimeReceiptTracker,
-    claude_monitor: Option<&ClaudeLocalActivityMonitor>,
-    codex_monitor: Option<&CodexLocalActivityMonitor>,
-    phase: &str,
-    elapsed: Duration,
-) -> Option<String> {
-    let summary = provider_local_activity_summary(runtime_receipt, claude_monitor, codex_monitor);
-    runtime_receipt.push_event(
-        "provider_local_activity_silence_grace_started",
-        Some(format!(
-            "phase={}, elapsed_s={}, grace_timeout_s={}, {}",
-            phase,
-            elapsed.as_secs(),
-            POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT.as_secs(),
-            summary
-        )),
-    );
-    Some(summary)
-}
-
-fn recover_claude_session_store_final_response(
+fn record_recovered_claude_final_response(
     completion_capture: &mut CompletionTextCapture,
     runtime_receipt: &mut RuntimeReceiptTracker,
-    monitor: Option<&ClaudeLocalActivityMonitor>,
-) -> bool {
-    let Some(final_response) =
-        monitor.and_then(ClaudeLocalActivityMonitor::latest_final_response_text)
-    else {
-        return false;
-    };
-    completion_capture.set_provider_session_store_final_response(&final_response);
+    final_response: &str,
+    phase: &str,
+) {
+    completion_capture.set_provider_session_store_final_response(final_response);
     runtime_receipt.push_event(
         "provider_session_store_final_response_recovered",
         Some(format!(
@@ -4583,7 +4616,10 @@ fn recover_claude_session_store_final_response(
             final_response.len().min(COMPLETION_CAPTURE_RAW_BYTE_LIMIT)
         )),
     );
-    true
+    runtime_receipt.push_event(
+        "terminal_response_missing_session_store_final_available",
+        Some(format!("phase={phase}")),
+    );
 }
 
 /// Output of one ACP prompt, including discovery, completion and timing evidence.
@@ -4607,6 +4643,44 @@ pub type AcpPromptOutput = (
 );
 
 impl AcpTransportSession {
+    #[allow(clippy::too_many_arguments)]
+    async fn deny_p079_repair_turn(
+        &mut self,
+        runtime_receipt: &mut RuntimeReceiptTracker,
+        req: &ExecutionRequest,
+        req_id: &Value,
+        capped_req_id: &str,
+        receipt_reason: Option<&str>,
+        warn_ctx: &str,
+        event_detail: String,
+        err_msg: String,
+    ) -> anyhow::Error {
+        if let Some(reason) = receipt_reason {
+            runtime_receipt.note_permission_grant_failed(capped_req_id, Some(reason.to_string()));
+        }
+        let denial = build_permission_denial(req_id);
+        if let Err(e) = send_ndjson(&mut self.stdin, &denial).await {
+            warn!(session_id = %self.session_id, "{warn_ctx}: failed to send denial: {e}");
+        }
+        self.unsafe_repair_error(runtime_receipt, req, event_detail, || err_msg)
+    }
+
+    async fn maybe_report_progress(
+        &self,
+        req: &ExecutionRequest,
+        progress_sink: &Arc<dyn AcpPromptProgressSink>,
+        last_reported: &mut Option<Instant>,
+        kind: AcpPromptProgressKind,
+    ) {
+        if last_reported
+            .map(|reported_at| reported_at.elapsed() >= PROMPT_PROGRESS_REPORT_INTERVAL)
+            .unwrap_or(true)
+        {
+            self.record_prompt_progress(req, progress_sink, kind).await;
+            *last_reported = Some(Instant::now());
+        }
+    }
+
     fn unsafe_repair_error(
         &mut self,
         tracker: &mut RuntimeReceiptTracker,
@@ -4828,33 +4902,17 @@ impl AcpTransportSession {
         let initialize_started = Instant::now();
         let mut startup_receipt = RuntimeReceiptTracker::new(startup_wall_started, startup_started);
         startup_receipt.note_initialize_sent(&init_id);
-        send_ndjson(
+        send_jsonrpc_handshake(
             &mut stdin,
-            &serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": init_id,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": 1,
-                    "clientInfo": {
-                        "name": "chainworks-control-plane",
-                        "version": "0.1.0"
-                    }
-                }
-            }),
-        )
-        .await
-        .context("ACP: send initialize")?;
-
-        await_response(
             &mut reader,
             &mut child,
             &init_id,
-            HANDSHAKE_TIMEOUT,
+            "initialize",
+            initialize_params(),
+            "ACP: send initialize",
             "initialize handshake",
         )
-        .await
-        .context("ACP: initialize handshake")?;
+        .await?;
         startup_receipt.note_initialize_received(&init_id);
         let acp_initialize_latency_ms = initialize_started.elapsed().as_millis() as u64;
         info!(
@@ -4870,29 +4928,17 @@ impl AcpTransportSession {
             build_session_new_params(req, config).context("ACP: build session/new params")?;
         let session_new_started = Instant::now();
         startup_receipt.note_session_new_sent(&sn_id);
-        {
-            send_ndjson(
-                &mut stdin,
-                &serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": sn_id,
-                    "method": "session/new",
-                    "params": sn_params,
-                }),
-            )
-            .await
-            .context("ACP: send session/new")?;
-        }
-
-        let sn_result = await_response(
+        let sn_result = send_jsonrpc_handshake(
+            &mut stdin,
             &mut reader,
             &mut child,
             &sn_id,
-            HANDSHAKE_TIMEOUT,
+            "session/new",
+            sn_params,
+            "ACP: send session/new",
             "session/new handshake",
         )
-        .await
-        .context("ACP: session/new handshake")?;
+        .await?;
         let acp_session_new_latency_ms = session_new_started.elapsed().as_millis() as u64;
         info!(
             run_id = %req.run_id,
@@ -4914,173 +4960,77 @@ impl AcpTransportSession {
 
         if config.set_mode_after_session_new {
             let set_mode_id = next_id("session-set-mode");
-            send_ndjson(
+            send_jsonrpc_handshake(
                 &mut stdin,
-                &serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": set_mode_id,
-                    "method": "session/set_mode",
-                    "params": {
-                        "sessionId": session_id,
-                        "modeId": config.mode,
-                    }
-                }),
-            )
-            .await
-            .context("ACP: send session/set_mode")?;
-            await_response(
                 &mut reader,
                 &mut child,
                 &set_mode_id,
-                HANDSHAKE_TIMEOUT,
+                "session/set_mode",
+                serde_json::json!({ "sessionId": session_id, "modeId": config.mode }),
+                "ACP: send session/set_mode",
                 "session/set_mode handshake",
             )
-            .await
-            .context("ACP: session/set_mode handshake")?;
+            .await?;
         }
 
-        for (config_id, value) in &config.exact_best_effort_config_options {
-            let sco_id = next_id("session-set-exact-config-option");
-            if let Err(e) = send_ndjson(
-                &mut stdin,
-                &serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": sco_id,
-                    "method": "session/set_config_option",
-                    "params": {
-                        "sessionId": session_id,
-                        "configId": config_id,
-                        "value": value,
+        for (options, resolve_against_catalog, required, purpose, label) in [
+            (
+                &config.exact_best_effort_config_options,
+                false,
+                false,
+                "session-set-exact-config-option",
+                "exact best-effort session/set_config_option",
+            ),
+            (
+                &config.config_options,
+                true,
+                false,
+                "session-set-config-option",
+                "session/set_config_option",
+            ),
+            (
+                &config.required_config_options,
+                !config.required_config_options_are_exact,
+                true,
+                "session-set-required-config-option",
+                "required session/set_config_option",
+            ),
+        ] {
+            for (config_id, value) in options {
+                let resolved_value = if resolve_against_catalog {
+                    resolve_session_config_option_value(&sn_result, config_id, value)
+                        .unwrap_or_else(|| value.to_string())
+                } else {
+                    value.clone()
+                };
+                let sco_id = next_id(purpose);
+                let send_res = send_ndjson(
+                    &mut stdin,
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": sco_id,
+                        "method": "session/set_config_option",
+                        "params": { "sessionId": session_id, "configId": config_id, "value": resolved_value }
+                    }),
+                )
+                .await;
+                if let Err(e) = send_res {
+                    if required {
+                        return Err(e)
+                            .with_context(|| format!("ACP: send {label} {config_id}"));
                     }
-                }),
-            )
-            .await
-            {
-                warn!(
-                    session_id = %session_id,
-                    config_id = %config_id,
-                    "ACP: failed to send exact best-effort session/set_config_option: {e}"
-                );
-                continue;
-            }
-
-            match await_response(
-                &mut reader,
-                &mut child,
-                &sco_id,
-                HANDSHAKE_TIMEOUT,
-                "exact best-effort session/set_config_option handshake",
-            )
-            .await
-            {
-                Ok(_) => debug!(
-                    session_id = %session_id,
-                    config_id = %config_id,
-                    "ACP: exact best-effort session/set_config_option applied"
-                ),
-                Err(e) => warn!(
-                    session_id = %session_id,
-                    config_id = %config_id,
-                    "ACP: exact best-effort session/set_config_option rejected: {e}"
-                ),
-            }
-        }
-
-        for (config_id, value) in &config.config_options {
-            let resolved_value = resolve_session_config_option_value(&sn_result, config_id, value)
-                .unwrap_or_else(|| value.to_string());
-            let sco_id = next_id("session-set-config-option");
-            if let Err(e) = send_ndjson(
-                &mut stdin,
-                &serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": sco_id,
-                    "method": "session/set_config_option",
-                    "params": {
-                        "sessionId": session_id,
-                        "configId": config_id,
-                        "value": resolved_value,
-                    }
-                }),
-            )
-            .await
-            {
-                warn!(
-                    session_id = %session_id,
-                    config_id = %config_id,
-                    "ACP: failed to send session/set_config_option: {e}"
-                );
-                continue;
-            }
-
-            match await_response(
-                &mut reader,
-                &mut child,
-                &sco_id,
-                HANDSHAKE_TIMEOUT,
-                "session/set_config_option handshake",
-            )
-            .await
-            {
-                Ok(_) => {
-                    // SEC-ACP-001: omit value — config option values can carry model keys or tokens.
-                    debug!(
-                        session_id = %session_id,
-                        config_id = %config_id,
-                        "ACP: session/set_config_option applied"
-                    );
+                    warn!(session_id = %session_id, config_id = %config_id, "ACP: failed to send {label}: {e}");
+                    continue;
                 }
-                Err(e) => {
-                    warn!(
-                        session_id = %session_id,
-                        config_id = %config_id,
-                        "ACP: session/set_config_option rejected: {e}"
-                    );
+                let phase = format!("{label} handshake");
+                match await_response(&mut reader, &mut child, &sco_id, HANDSHAKE_TIMEOUT, &phase).await {
+                    Ok(_) => debug!(session_id = %session_id, config_id = %config_id, "ACP: {label} applied"),
+                    Err(e) if required => {
+                        return Err(e).with_context(|| format!("ACP: {label} rejected for {config_id}"));
+                    }
+                    Err(e) => warn!(session_id = %session_id, config_id = %config_id, "ACP: {label} rejected: {e}"),
                 }
             }
-        }
-
-        for (config_id, value) in &config.required_config_options {
-            let resolved_value = if config.required_config_options_are_exact {
-                value.clone()
-            } else {
-                resolve_session_config_option_value(&sn_result, config_id, value)
-                    .unwrap_or_else(|| value.to_string())
-            };
-            let sco_id = next_id("session-set-required-config-option");
-            send_ndjson(
-                &mut stdin,
-                &serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": sco_id,
-                    "method": "session/set_config_option",
-                    "params": {
-                        "sessionId": session_id,
-                        "configId": config_id,
-                        "value": resolved_value,
-                    }
-                }),
-            )
-            .await
-            .with_context(|| format!("ACP: send required session/set_config_option {config_id}"))?;
-
-            await_response(
-                &mut reader,
-                &mut child,
-                &sco_id,
-                HANDSHAKE_TIMEOUT,
-                "required session/set_config_option handshake",
-            )
-            .await
-            .with_context(|| {
-                format!("ACP: required session/set_config_option rejected for {config_id}")
-            })?;
-            // SEC-ACP-001: omit value — config option values can carry model keys or tokens.
-            debug!(
-                session_id = %session_id,
-                config_id = %config_id,
-                "ACP: required session/set_config_option applied"
-            );
         }
 
         let last_runtime_receipt = Some(startup_receipt.build(
@@ -5351,18 +5301,17 @@ impl AcpTransportSession {
         // the durable Forge submission only, including after an interruption.
         let provider_store_enabled = !req.uses_workflow_records()
             && !crate::session::restricted_evidence_request(req);
-        let mut claude_local_activity = provider_store_enabled
-            .then(|| ClaudeLocalActivityMonitor::for_request(req, &self.session_id))
-            .flatten();
-        let mut codex_local_activity = provider_store_enabled
-            .then(|| CodexLocalActivityMonitor::for_request(req, &self.session_id))
-            .flatten();
+        let mut local_activity = if provider_store_enabled {
+            ProviderLocalActivityMonitors::for_request(req, &self.session_id)
+        } else {
+            ProviderLocalActivityMonitors::default()
+        };
         crate::prompt_observation::sending();
         if let Err(error) = send_ndjson(
             &mut self.stdin,
             &serde_json::json!({
                 "jsonrpc": "2.0",
-                    "id": prompt_id,
+                "id": prompt_id,
                 "method": "session/prompt",
                 "params": {
                     "sessionId": self.session_id,
@@ -5415,234 +5364,76 @@ impl AcpTransportSession {
         let mut claude_local_activity_progress_warning_recorded = false;
 
         'streaming: loop {
-            poll_claude_local_activity_watchdog(
-                claude_local_activity.as_mut(),
-                req,
-                &progress_sink,
-                &self.session_id,
-                &mut last_provider_local_activity,
-                &mut last_provider_local_progress,
-                &mut last_prompt_progress_reported,
-            )
-            .await;
-            poll_codex_local_activity_watchdog(
-                codex_local_activity.as_mut(),
-                req,
-                &progress_sink,
-                &self.session_id,
-                &mut last_provider_local_activity,
-                &mut last_provider_local_progress,
-                &mut last_prompt_progress_reported,
-            )
-            .await;
+            local_activity
+                .poll_all(
+                    req,
+                    &progress_sink,
+                    &self.session_id,
+                    &mut last_provider_local_activity,
+                    &mut last_provider_local_progress,
+                    &mut last_prompt_progress_reported,
+                )
+                .await;
 
-            let effective_last_activity =
-                max_instant_option(last_acp_activity, last_provider_local_activity);
-            let idle = effective_last_activity.elapsed();
-            if idle >= IDLE_TIMEOUT {
-                let has_observed_local_activity = claude_local_activity
-                    .as_ref()
-                    .is_some_and(|monitor| monitor.has_observed_activity())
-                    || codex_local_activity
-                        .as_ref()
-                        .is_some_and(|monitor| monitor.has_observed_activity());
-                match local_activity_timeout_decision(
-                    has_observed_local_activity,
-                    idle,
-                    claude_local_activity_silence_warning_recorded,
-                ) {
-                    AcpSilenceDeadlineDecision::WarnGrace => {
-                        claude_local_activity_silence_warning_recorded = true;
-                        let local_summary = note_provider_silence_grace_receipt_event(
-                            &mut runtime_receipt,
-                            claude_local_activity.as_ref(),
-                            codex_local_activity.as_ref(),
-                            "idle_timeout",
-                            idle,
-                        )
-                        .unwrap_or_else(|| "provider_local_activity=unavailable".to_string());
-                        warn!(
-                            session_id = %self.session_id,
-                            elapsed_s = idle.as_secs(),
-                            grace_timeout_s = POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT.as_secs(),
-                            local_summary = %local_summary,
-                            "ACP stream silent after local activity; entering grace window"
-                        );
-                    }
-                    AcpSilenceDeadlineDecision::Continue => {}
-                    AcpSilenceDeadlineDecision::Timeout => {
-                        if recover_claude_session_store_final_response(
-                            &mut completion_capture,
-                            &mut runtime_receipt,
-                            claude_local_activity.as_ref(),
-                        ) {
-                            runtime_receipt.push_event(
-                                "terminal_response_missing_session_store_final_available",
-                                Some("phase=idle_timeout".to_string()),
-                            );
-                            break 'streaming;
-                        }
-                        if let Some(provider_failure) =
-                            codex_local_activity.as_ref().and_then(|monitor| {
-                                monitor.provider_failure_event_from_local_activity()
-                            })
-                        {
-                            let receipt = self.provider_failure_receipt(
-                                &mut runtime_receipt,
-                                req,
-                                &provider_failure,
-                                None,
-                                None,
-                                None,
-                            );
-                            return Err(anyhow::Error::new(crate::AcpExecutionError::new(
-                                provider_failure.message,
-                                Some(receipt),
-                            )));
-                        }
-                        let classification = provider_stream_silence_classification(
-                            claude_local_activity.as_ref(),
-                            codex_local_activity.as_ref(),
-                        );
-                        failure_phase = Some("idle_timeout".to_string());
-                        let local_summary = provider_local_activity_summary(
-                            &mut runtime_receipt,
-                            claude_local_activity.as_ref(),
-                            codex_local_activity.as_ref(),
-                        );
-                        self.diagnose_claude_watchdog_timeout(
-                            req,
-                            &prompt_id,
-                            "idle_timeout",
-                            &mut runtime_receipt,
-                        )
-                        .await;
-                        self.last_runtime_receipt = Some(self.build_runtime_receipt(
-                            &runtime_receipt,
-                            req,
-                            "failed",
-                            failure_phase.clone(),
-                        ));
-                        return Err(anyhow::anyhow!(
-                            "ACP session idle timeout: {classification}; no message for {}s (session={}, last_acp_activity_age_s={}, last_provider_local_activity_age_s={}, {local_summary})",
-                            IDLE_TIMEOUT.as_secs(),
-                            self.session_id,
-                            last_acp_activity.elapsed().as_secs(),
-                            last_provider_local_activity
-                                .map(|instant| instant.elapsed().as_secs().to_string())
-                                .unwrap_or_else(|| "none".to_string())
-                        ));
-                    }
-                }
-            }
-            let effective_last_progress =
-                max_instant_option(last_acp_progress, last_provider_local_progress);
-            let progress_idle = effective_last_progress.elapsed();
-            let has_open_local_activity = claude_local_activity
-                .as_ref()
-                .is_some_and(|monitor| monitor.has_open_local_activity())
-                || codex_local_activity
-                    .as_ref()
-                    .is_some_and(|monitor| monitor.has_open_local_activity());
-            match local_activity_timeout_decision(
-                has_open_local_activity,
-                progress_idle,
-                claude_local_activity_progress_warning_recorded,
-            ) {
-                AcpSilenceDeadlineDecision::WarnGrace => {
-                    claude_local_activity_progress_warning_recorded = true;
-                    let local_summary = note_provider_silence_grace_receipt_event(
-                        &mut runtime_receipt,
-                        claude_local_activity.as_ref(),
-                        codex_local_activity.as_ref(),
-                        "progress_timeout",
-                        progress_idle,
-                    )
-                    .unwrap_or_else(|| "provider_local_activity=unavailable".to_string());
-                    warn!(
-                        session_id = %self.session_id,
-                        elapsed_s = progress_idle.as_secs(),
-                        grace_timeout_s = POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT.as_secs(),
-                        local_summary = %local_summary,
-                        "ACP progress stalled with open local work; entering grace window"
-                    );
-                }
-                AcpSilenceDeadlineDecision::Continue => {}
-                AcpSilenceDeadlineDecision::Timeout => {
-                    if recover_claude_session_store_final_response(
+            let (deadline_outcome, idle, progress_idle) = local_activity.evaluate_deadlines(
+                &mut runtime_receipt,
+                &self.session_id,
+                false,
+                last_acp_activity,
+                last_acp_progress,
+                last_provider_local_activity,
+                last_provider_local_progress,
+                &mut claude_local_activity_silence_warning_recorded,
+                &mut claude_local_activity_progress_warning_recorded,
+            );
+            match deadline_outcome {
+                WatchdogDeadlineOutcome::Continue => {}
+                WatchdogDeadlineOutcome::RecoverClaudeFinal { text, phase } => {
+                    record_recovered_claude_final_response(
                         &mut completion_capture,
                         &mut runtime_receipt,
-                        claude_local_activity.as_ref(),
-                    ) {
-                        runtime_receipt.push_event(
-                            "terminal_response_missing_session_store_final_available",
-                            Some("phase=progress_timeout".to_string()),
-                        );
-                        break 'streaming;
-                    }
-                    if let Some(provider_failure) = codex_local_activity
-                        .as_ref()
-                        .and_then(|monitor| monitor.provider_failure_event_from_local_activity())
-                    {
-                        let receipt = self.provider_failure_receipt(
-                            &mut runtime_receipt,
-                            req,
-                            &provider_failure,
-                            None,
-                            None,
-                            None,
-                        );
-                        return Err(anyhow::Error::new(crate::AcpExecutionError::new(
-                            provider_failure.message,
-                            Some(receipt),
-                        )));
-                    }
-                    let classification = provider_stream_silence_classification(
-                        claude_local_activity.as_ref(),
-                        codex_local_activity.as_ref(),
+                        &text,
+                        phase,
                     );
-                    failure_phase = Some("progress_timeout".to_string());
-                    let local_summary = provider_local_activity_summary(
+                    break 'streaming;
+                }
+                WatchdogDeadlineOutcome::ProviderFailure(provider_failure) => {
+                    let receipt = self.provider_failure_receipt(
                         &mut runtime_receipt,
-                        claude_local_activity.as_ref(),
-                        codex_local_activity.as_ref(),
-                    );
-                    self.diagnose_claude_watchdog_timeout(
                         req,
-                        &prompt_id,
-                        "progress_timeout",
-                        &mut runtime_receipt,
-                    )
-                    .await;
+                        &provider_failure,
+                        None,
+                        None,
+                        None,
+                    );
+                    return Err(anyhow::Error::new(crate::AcpExecutionError::new(
+                        provider_failure.message,
+                        Some(receipt),
+                    )));
+                }
+                WatchdogDeadlineOutcome::TimedOut { phase, message } => {
+                    failure_phase = Some(phase.to_string());
+                    self.diagnose_claude_watchdog_timeout(req, &prompt_id, phase, &mut runtime_receipt)
+                        .await;
                     self.last_runtime_receipt = Some(self.build_runtime_receipt(
                         &runtime_receipt,
                         req,
                         "failed",
                         failure_phase.clone(),
                     ));
-                    return Err(anyhow::anyhow!(
-                    "ACP session progress timeout: {classification}; no meaningful progress for {}s (session={}, {local_summary})",
-                    PROGRESS_TIMEOUT.as_secs(),
-                    self.session_id
-                ));
+                    return Err(anyhow::anyhow!(message));
                 }
             }
-            let read_wait = if claude_local_activity.is_some() || codex_local_activity.is_some() {
-                let remaining_idle = IDLE_TIMEOUT.saturating_sub(idle);
-                let remaining_progress =
-                    local_activity_progress_timeout_limit(has_open_local_activity)
-                        .saturating_sub(progress_idle);
-                remaining_idle
-                    .min(remaining_progress)
-                    .min(LOCAL_ACTIVITY_POLL_INTERVAL)
-            } else {
-                let remaining_idle = IDLE_TIMEOUT.saturating_sub(idle);
-                let remaining_progress =
-                    local_activity_progress_timeout_limit(has_open_local_activity)
-                        .saturating_sub(progress_idle);
-                remaining_idle.min(remaining_progress)
+
+            let remaining_idle = IDLE_TIMEOUT.saturating_sub(idle);
+            let remaining_progress =
+                local_activity_progress_timeout_limit(local_activity.has_open_local_activity())
+                    .saturating_sub(progress_idle);
+            let mut read_wait = remaining_idle.min(remaining_progress);
+            if local_activity.is_some() {
+                read_wait = read_wait.min(LOCAL_ACTIVITY_POLL_INTERVAL);
             }
-            .min(PROVIDER_PROCESS_POLL_INTERVAL);
+            let read_wait = read_wait.min(PROVIDER_PROCESS_POLL_INTERVAL);
 
             let mut close_requested = false;
             let mut deferred_provider_failure: Option<ProviderFailureEvent> = None;
@@ -5661,23 +5452,18 @@ impl AcpTransportSession {
                     let sleep = tokio::time::sleep(read_wait);
                     tokio::pin!(sleep);
                     let read_outcome = match close_rx.as_deref_mut() {
-                        Some(close_rx) => {
-                            if *close_rx.borrow() {
-                                AcpPromptReadOutcome::CloseRequested
-                            } else {
-                                tokio::select! {
-                                    _ = close_rx.changed() => AcpPromptReadOutcome::CloseRequested,
-                                    result = &mut read_line => AcpPromptReadOutcome::Read(result),
-                                    _ = &mut sleep => AcpPromptReadOutcome::PollElapsed,
-                                }
-                            }
+                        Some(close_rx) if *close_rx.borrow() => {
+                            AcpPromptReadOutcome::CloseRequested
                         }
-                        None => {
-                            tokio::select! {
-                                result = &mut read_line => AcpPromptReadOutcome::Read(result),
-                                _ = &mut sleep => AcpPromptReadOutcome::PollElapsed,
-                            }
-                        }
+                        Some(close_rx) => tokio::select! {
+                            _ = close_rx.changed() => AcpPromptReadOutcome::CloseRequested,
+                            result = &mut read_line => AcpPromptReadOutcome::Read(result),
+                            _ = &mut sleep => AcpPromptReadOutcome::PollElapsed,
+                        },
+                        None => tokio::select! {
+                            result = &mut read_line => AcpPromptReadOutcome::Read(result),
+                            _ = &mut sleep => AcpPromptReadOutcome::PollElapsed,
+                        },
                     };
 
                     if matches!(&read_outcome, AcpPromptReadOutcome::PollElapsed) {
@@ -5711,180 +5497,55 @@ impl AcpTransportSession {
                         AcpPromptReadOutcome::Read(Err(error)) => {
                             break Err(error).context("ACP prompt stream read_line error");
                         }
-                        AcpPromptReadOutcome::PollElapsed
-                            if claude_local_activity.is_some()
-                                || codex_local_activity.is_some() =>
-                        {
+                        AcpPromptReadOutcome::PollElapsed if local_activity.is_some() => {
                             debug!(
                                 session_id = %session_id,
                                 "ACP prompt stream read poll elapsed; checking provider local activity"
                             );
-                            poll_claude_local_activity_watchdog(
-                                claude_local_activity.as_mut(),
-                                req,
-                                &progress_sink,
+                            local_activity
+                                .poll_all(
+                                    req,
+                                    &progress_sink,
+                                    &session_id,
+                                    &mut last_provider_local_activity,
+                                    &mut last_provider_local_progress,
+                                    &mut last_prompt_progress_reported,
+                                )
+                                .await;
+                            let (inner_outcome, _, _) = local_activity.evaluate_deadlines(
+                                &mut runtime_receipt,
                                 &session_id,
-                                &mut last_provider_local_activity,
-                                &mut last_provider_local_progress,
-                                &mut last_prompt_progress_reported,
-                            )
-                            .await;
-                            poll_codex_local_activity_watchdog(
-                                codex_local_activity.as_mut(),
-                                req,
-                                &progress_sink,
-                                &session_id,
-                                &mut last_provider_local_activity,
-                                &mut last_provider_local_progress,
-                                &mut last_prompt_progress_reported,
-                            )
-                            .await;
-                            let effective_last_activity =
-                                max_instant_option(last_acp_activity, last_provider_local_activity);
-                            let idle = effective_last_activity.elapsed();
-                            if idle >= IDLE_TIMEOUT {
-                                let has_observed_local_activity = claude_local_activity
-                                    .as_ref()
-                                    .is_some_and(|monitor| monitor.has_observed_activity())
-                                    || codex_local_activity
-                                        .as_ref()
-                                        .is_some_and(|monitor| monitor.has_observed_activity());
-                                match local_activity_timeout_decision(
-                                    has_observed_local_activity,
-                                    idle,
-                                    claude_local_activity_silence_warning_recorded,
-                                ) {
-                                    AcpSilenceDeadlineDecision::WarnGrace => {
-                                        claude_local_activity_silence_warning_recorded = true;
-                                        let local_summary =
-                                            note_provider_silence_grace_receipt_event(
-                                                &mut runtime_receipt,
-                                                claude_local_activity.as_ref(),
-                                                codex_local_activity.as_ref(),
-                                                "idle_timeout_inner",
-                                                idle,
-                                            )
-                                            .unwrap_or_else(|| {
-                                                "provider_local_activity=unavailable".to_string()
-                                            });
-                                        warn!(
-                                            session_id = %session_id,
-                                            elapsed_s = idle.as_secs(),
-                                            grace_timeout_s = POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT.as_secs(),
-                                            local_summary = %local_summary,
-                                            "ACP stream silent after local activity; entering grace window (inner)"
-                                        );
-                                    }
-                                    AcpSilenceDeadlineDecision::Continue => {}
-                                    AcpSilenceDeadlineDecision::Timeout => {
-                                        if let Some(final_response) =
-                                            claude_local_activity.as_ref().and_then(|monitor| {
-                                                monitor.latest_final_response_text()
-                                            })
-                                        {
-                                            deferred_claude_final_response =
-                                                Some((final_response, "idle_timeout_inner"));
-                                            break Err(anyhow::anyhow!(
-                                                "ACP terminal response missing but Claude session store final response is available (session={session_id})"
-                                            ));
-                                        }
-                                        if let Some(provider_failure) =
-                                            codex_local_activity.as_ref().and_then(|monitor| {
-                                                monitor.provider_failure_event_from_local_activity()
-                                            })
-                                        {
-                                            failure_phase =
-                                                Some(provider_failure.failure_phase.to_string());
-                                            deferred_provider_failure =
-                                                Some(provider_failure.clone());
-                                            break Err(anyhow::Error::new(
-                                                crate::AcpExecutionError::new(
-                                                    provider_failure.message,
-                                                    None,
-                                                ),
-                                            ));
-                                        }
-                                        let classification = provider_stream_silence_classification(
-                                            claude_local_activity.as_ref(),
-                                            codex_local_activity.as_ref(),
-                                        );
-                                        failure_phase = Some("idle_timeout".to_string());
-                                        let local_summary = provider_local_activity_summary(
-                                            &mut runtime_receipt,
-                                            claude_local_activity.as_ref(),
-                                            codex_local_activity.as_ref(),
-                                        );
-                                        break Err(anyhow::anyhow!(
-                                            "ACP session idle timeout: {classification}; no message for {}s (session={}, last_acp_activity_age_s={}, last_provider_local_activity_age_s={}, {local_summary})",
-                                            IDLE_TIMEOUT.as_secs(),
-                                            session_id,
-                                            last_acp_activity.elapsed().as_secs(),
-                                            last_provider_local_activity
-                                                .map(|instant| instant
-                                                    .elapsed()
-                                                    .as_secs()
-                                                    .to_string())
-                                                .unwrap_or_else(|| "none".to_string())
-                                        ));
-                                    }
-                                }
-                            }
-                            let effective_last_progress =
-                                max_instant_option(last_acp_progress, last_provider_local_progress);
-                            let progress_idle = effective_last_progress.elapsed();
-                            let progress_timeout_limit = local_activity_progress_timeout_limit(
-                                claude_local_activity
-                                    .as_ref()
-                                    .is_some_and(|monitor| monitor.has_open_local_activity())
-                                    || codex_local_activity
-                                        .as_ref()
-                                        .is_some_and(|monitor| monitor.has_open_local_activity()),
+                                true,
+                                last_acp_activity,
+                                last_acp_progress,
+                                last_provider_local_activity,
+                                last_provider_local_progress,
+                                &mut claude_local_activity_silence_warning_recorded,
+                                &mut claude_local_activity_progress_warning_recorded,
                             );
-                            if progress_idle >= progress_timeout_limit {
-                                if let Some(final_response) = claude_local_activity
-                                    .as_ref()
-                                    .and_then(|monitor| monitor.latest_final_response_text())
-                                {
-                                    deferred_claude_final_response =
-                                        Some((final_response, "progress_timeout_inner"));
+                            match inner_outcome {
+                                WatchdogDeadlineOutcome::Continue => continue,
+                                WatchdogDeadlineOutcome::RecoverClaudeFinal { text, phase } => {
+                                    deferred_claude_final_response = Some((text, phase));
                                     break Err(anyhow::anyhow!(
                                         "ACP terminal response missing but Claude session store final response is available (session={session_id})"
                                     ));
                                 }
-                                if let Some(provider_failure) =
-                                    codex_local_activity.as_ref().and_then(|monitor| {
-                                        monitor.provider_failure_event_from_local_activity()
-                                    })
-                                {
-                                    failure_phase =
-                                        Some(provider_failure.failure_phase.to_string());
+                                WatchdogDeadlineOutcome::ProviderFailure(provider_failure) => {
+                                    failure_phase = Some(provider_failure.failure_phase.to_string());
                                     deferred_provider_failure = Some(provider_failure.clone());
                                     break Err(anyhow::Error::new(crate::AcpExecutionError::new(
                                         provider_failure.message,
                                         None,
                                     )));
                                 }
-                                let classification = provider_stream_silence_classification(
-                                    claude_local_activity.as_ref(),
-                                    codex_local_activity.as_ref(),
-                                );
-                                failure_phase = Some("progress_timeout".to_string());
-                                let local_summary = provider_local_activity_summary(
-                                    &mut runtime_receipt,
-                                    claude_local_activity.as_ref(),
-                                    codex_local_activity.as_ref(),
-                                );
-                                break Err(anyhow::anyhow!(
-                                    "ACP session progress timeout: {classification}; no meaningful progress for {}s (session={}, {local_summary})",
-                                    PROGRESS_TIMEOUT.as_secs(),
-                                    session_id
-                                ));
+                                WatchdogDeadlineOutcome::TimedOut { phase, message } => {
+                                    failure_phase = Some(phase.to_string());
+                                    break Err(anyhow::anyhow!(message));
+                                }
                             }
-                            continue;
                         }
-                        AcpPromptReadOutcome::PollElapsed => {
-                            continue;
-                        }
+                        AcpPromptReadOutcome::PollElapsed => continue,
                     }
                 }
             };
@@ -5895,18 +5556,11 @@ impl AcpTransportSession {
                 Ok(n) => n,
                 Err(error) => {
                     if let Some((final_response, phase)) = deferred_claude_final_response {
-                        completion_capture
-                            .set_provider_session_store_final_response(&final_response);
-                        runtime_receipt.push_event(
-                            "provider_session_store_final_response_recovered",
-                            Some(format!(
-                                "captured_byte_count={}",
-                                final_response.len().min(COMPLETION_CAPTURE_RAW_BYTE_LIMIT)
-                            )),
-                        );
-                        runtime_receipt.push_event(
-                            "terminal_response_missing_session_store_final_available",
-                            Some(format!("phase={phase}")),
+                        record_recovered_claude_final_response(
+                            &mut completion_capture,
+                            &mut runtime_receipt,
+                            &final_response,
+                            phase,
                         );
                         break 'streaming;
                     } else if let Some(provider_failure) = deferred_provider_failure {
@@ -5995,18 +5649,13 @@ impl AcpTransportSession {
             );
             // SEC-ACP-001: log summary only — raw payload can carry provider credentials/outputs.
             debug!(msg = %receipt_message_summary.as_deref().unwrap_or("<unknown>"), "ACP ← subprocess (stream)");
-            if last_prompt_progress_reported
-                .map(|reported_at| reported_at.elapsed() >= PROMPT_PROGRESS_REPORT_INTERVAL)
-                .unwrap_or(true)
-            {
-                self.record_prompt_progress(
-                    req,
-                    &progress_sink,
-                    AcpPromptProgressKind::MessageReceived,
-                )
-                .await;
-                last_prompt_progress_reported = Some(Instant::now());
-            }
+            self.maybe_report_progress(
+                req,
+                &progress_sink,
+                &mut last_prompt_progress_reported,
+                AcpPromptProgressKind::MessageReceived,
+            )
+            .await;
             if let Some(method) = parsed["method"].as_str() {
                 match method {
                     "_claude/sdkMessage" => {
@@ -6172,34 +5821,21 @@ impl AcpTransportSession {
                                     resource_kind = %p079_classify_resource_kind_from_tool(&p079_tool_name),
                                     "P079 repair posture: permission denied (unsafe_continuation); terminating repair turn"
                                 );
-                                runtime_receipt.note_permission_grant_failed(
-                                    &capped_req_id,
-                                    Some("p079_posture_denied:unsafe_continuation".to_string()),
-                                );
-                                // Send denial before terminating.
-                                let denial = build_permission_denial(req_id);
-                                if let Err(e) = send_ndjson(&mut self.stdin, &denial).await {
-                                    warn!(
-                                        session_id = %self.session_id,
-                                        "P079 posture: failed to send denial: {e}"
-                                    );
-                                }
-                                // P079-SEC-HIGH-001: mark the receipt and return immediately so
-                                // the executor can settle as rejected_invalid+unsafe_continuation
-                                // without materialising any outputs from this turn.
-                                return Err(self.unsafe_repair_error(
-                                    &mut runtime_receipt,
-                                    req,
-                                    format!("denied:{p079_safe_label}"),
-                                    || format!("p079_unsafe_continuation:repair_turn_terminated_by_posture:{p079_safe_label}"),
-                                ));
+                                return Err(self
+                                    .deny_p079_repair_turn(
+                                        &mut runtime_receipt,
+                                        req,
+                                        req_id,
+                                        &capped_req_id,
+                                        Some("p079_posture_denied:unsafe_continuation"),
+                                        "P079 posture",
+                                        format!("denied:{p079_safe_label}"),
+                                        format!("p079_unsafe_continuation:repair_turn_terminated_by_posture:{p079_safe_label}"),
+                                    )
+                                    .await);
                             } else {
                                 // P079-SEC-HIGH-003: before granting, verify no parent of the
-                                // canonical output path is a symlink. A symlink swap after the
-                                // canonical path was frozen can redirect the provider write outside
-                                // the run meta-root even when the requested path bytes match exactly.
-                                // Fail-closed: treat symlink detection or stat failure as a posture
-                                // violation and terminate the repair turn.
+                                // canonical output path is a symlink (fail-closed).
                                 if !p079_norm_path.is_empty()
                                     && !p079_path_parents_have_no_symlinks(&p079_norm_path).await
                                 {
@@ -6209,25 +5845,19 @@ impl AcpTransportSession {
                                         resource_kind = %p079_classify_resource_kind_from_tool(&p079_tool_name),
                                         "P079 repair posture: symlink detected in canonical output path parents; terminating repair turn (unsafe_continuation)"
                                     );
-                                    runtime_receipt.note_permission_grant_failed(
-                                        &capped_req_id,
-                                        Some("p079_posture_denied:symlink_escape".to_string()),
-                                    );
-                                    let denial = build_permission_denial(req_id);
-                                    if let Err(e) = send_ndjson(&mut self.stdin, &denial).await {
-                                        warn!(
-                                            session_id = %self.session_id,
-                                            "P079 posture symlink check: failed to send denial: {e}"
-                                        );
-                                    }
-                                    return Err(self.unsafe_repair_error(
-                                        &mut runtime_receipt,
-                                        req,
-                                        format!("symlink_escape:{p079_safe_label}"),
-                                        || format!("p079_unsafe_continuation:symlink_escape_in_canonical_path_parent:{p079_safe_label}"),
-                                    ));
+                                    return Err(self
+                                        .deny_p079_repair_turn(
+                                            &mut runtime_receipt,
+                                            req,
+                                            req_id,
+                                            &capped_req_id,
+                                            Some("p079_posture_denied:symlink_escape"),
+                                            "P079 posture symlink check",
+                                            format!("symlink_escape:{p079_safe_label}"),
+                                            format!("p079_unsafe_continuation:symlink_escape_in_canonical_path_parent:{p079_safe_label}"),
+                                        )
+                                        .await);
                                 }
-                                // SEC-P079-002: in P079 mode log only sanitized fields.
                                 if p079_canonical_paths.is_some() {
                                     debug!(
                                         session_id = %self.session_id,
@@ -6241,18 +5871,14 @@ impl AcpTransportSession {
                                         "ACP: auto-granting permission request"
                                     );
                                 }
-                                // SEC-P079-001: in P079 repair mode only grant allow_once; never allow_always.
-                                let grant_option = if tool_preflight_denial.is_some() {
+                                let grant_option = if tool_preflight_denial.is_some()
+                                    || p079_canonical_paths.is_none()
+                                {
                                     build_permission_grant(req_id, &params)
-                                } else if p079_canonical_paths.is_some() {
-                                    build_p079_repair_permission_grant(req_id, &params)
                                 } else {
-                                    build_permission_grant(req_id, &params)
+                                    build_p079_repair_permission_grant(req_id, &params)
                                 };
                                 if let Some(grant) = grant_option {
-                                    // SEC-P079-001: in P079 repair mode, use a sanitized grant summary
-                                    // that excludes the provider-controlled optionId to prevent
-                                    // credential/token leakage through grant_summary, progress, or receipts.
                                     let grant_summary = if p079_canonical_paths.is_some() {
                                         p079_sanitized_event_label(
                                             &capped_req_id,
@@ -6271,35 +5897,24 @@ impl AcpTransportSession {
                                             "ACP: failed to send permission grant: {e}"
                                         );
                                     } else {
-                                        // SEC-P079-001: in P079 repair mode suppress the raw grant
-                                        // JSON payload to prevent provider-controlled optionId from
-                                        // leaking into the runtime receipt alongside grant_summary.
-                                        let grant_payload = if p079_canonical_paths.is_some() {
-                                            None
-                                        } else {
-                                            json_for_runtime_receipt(&grant)
-                                        };
+                                        let grant_payload = p079_canonical_paths
+                                            .is_none()
+                                            .then(|| json_for_runtime_receipt(&grant))
+                                            .flatten();
                                         runtime_receipt.note_permission_grant_sent(
                                             &capped_req_id,
                                             Some(grant_summary.clone()),
                                             grant_payload,
                                         );
+                                        let is_err = grant.get("error").is_some();
                                         record_prompt_progress_detail_for_session(
                                             req,
                                             &progress_sink,
                                             &self.session_id,
                                             AcpPromptProgressKind::MeaningfulProgress,
-                                            Some(if grant.get("error").is_some() {
-                                                "Permission preflight denied".to_string()
-                                            } else {
-                                                "Permission granted".to_string()
-                                            }),
+                                            Some(if is_err { "Permission preflight denied" } else { "Permission granted" }.to_string()),
                                             Some(grant_summary.clone()),
-                                            Some(if grant.get("error").is_some() {
-                                                "permission_preflight_denied".to_string()
-                                            } else {
-                                                "permission_grant".to_string()
-                                            }),
+                                            Some(if is_err { "permission_preflight_denied" } else { "permission_grant" }.to_string()),
                                         )
                                         .await;
                                         debug!(
@@ -6309,49 +5924,36 @@ impl AcpTransportSession {
                                         );
                                     }
                                     last_acp_progress = Instant::now();
-                                    if last_prompt_progress_reported
-                                        .map(|reported_at| {
-                                            reported_at.elapsed() >= PROMPT_PROGRESS_REPORT_INTERVAL
-                                        })
-                                        .unwrap_or(true)
-                                    {
-                                        self.record_prompt_progress(
-                                            req,
-                                            &progress_sink,
-                                            AcpPromptProgressKind::MeaningfulProgress,
-                                        )
-                                        .await;
-                                        last_prompt_progress_reported = Some(Instant::now());
-                                    }
+                                    self.maybe_report_progress(
+                                        req,
+                                        &progress_sink,
+                                        &mut last_prompt_progress_reported,
+                                        AcpPromptProgressKind::MeaningfulProgress,
+                                    )
+                                    .await;
                                 } else {
                                     runtime_receipt.note_permission_grant_failed(
                                         &capped_req_id,
-                                        Some(format!(
-                                            "id={capped_req_id};reason=no_supported_option"
-                                        )),
+                                        Some(format!("id={capped_req_id};reason=no_supported_option")),
                                     );
                                     if p079_canonical_paths.is_some() {
-                                        // SEC-P079-LOW-002: send explicit denial and terminate repair
-                                        // turn immediately — no allow_once means no safe grant path.
                                         warn!(
                                             session_id = %self.session_id,
                                             req_id = %capped_req_id,
                                             "ACP: P079 repair mode: no allow_once option; terminating repair turn (unsafe_continuation)"
                                         );
-                                        let denial = build_permission_denial(req_id);
-                                        if let Err(e) = send_ndjson(&mut self.stdin, &denial).await
-                                        {
-                                            warn!(
-                                                session_id = %self.session_id,
-                                                "P079 no_allow_once: failed to send denial: {e}"
-                                            );
-                                        }
-                                        return Err(self.unsafe_repair_error(
-                                            &mut runtime_receipt,
-                                            req,
-                                            format!("no_allow_once:{p079_safe_label}"),
-                                            || format!("p079_unsafe_continuation:no_allow_once_option:{p079_safe_label}"),
-                                        ));
+                                        return Err(self
+                                            .deny_p079_repair_turn(
+                                                &mut runtime_receipt,
+                                                req,
+                                                req_id,
+                                                &capped_req_id,
+                                                None,
+                                                "P079 no_allow_once",
+                                                format!("no_allow_once:{p079_safe_label}"),
+                                                format!("p079_unsafe_continuation:no_allow_once_option:{p079_safe_label}"),
+                                            )
+                                            .await);
                                     } else {
                                         warn!(
                                             session_id = %self.session_id,
@@ -6360,7 +5962,7 @@ impl AcpTransportSession {
                                         );
                                     }
                                 }
-                            } // P079-SEC-HIGH-001: close non-posture-violation else branch
+                            }
                         }
                         continue;
                     }
@@ -6403,20 +6005,13 @@ impl AcpTransportSession {
                         if let Some(chunk) = extract_text_chunk(&parsed) {
                             if !strip_ansi(&chunk).trim().is_empty() {
                                 last_acp_progress = Instant::now();
-                                if last_prompt_progress_reported
-                                    .map(|reported_at| {
-                                        reported_at.elapsed() >= PROMPT_PROGRESS_REPORT_INTERVAL
-                                    })
-                                    .unwrap_or(true)
-                                {
-                                    self.record_prompt_progress(
-                                        req,
-                                        &progress_sink,
-                                        AcpPromptProgressKind::MeaningfulProgress,
-                                    )
-                                    .await;
-                                    last_prompt_progress_reported = Some(Instant::now());
-                                }
+                                self.maybe_report_progress(
+                                    req,
+                                    &progress_sink,
+                                    &mut last_prompt_progress_reported,
+                                    AcpPromptProgressKind::MeaningfulProgress,
+                                )
+                                .await;
                             }
                             push_streamed_transcript_chunk(
                                 &mut streamed_text,
@@ -6446,7 +6041,8 @@ impl AcpTransportSession {
                     if parsed.get("error").is_some() {
                         let err_msg = parsed["error"]["message"].as_str().unwrap_or("ACP error");
                         let jsonrpc_error_code = parsed["error"]["code"].as_i64();
-                        let provider_failure = codex_local_activity
+                        let provider_failure = local_activity
+                            .codex
                             .as_mut()
                             .and_then(|monitor| monitor.quota_failure_event_from_session_store())
                             .unwrap_or_else(|| {
@@ -6893,6 +6489,10 @@ impl Drop for AcpTransportSession {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::Write;
+
     fn expected_output_spec() -> ExpectedOutputSpec {
         ExpectedOutputSpec {
             output_name: String::new(),
@@ -6905,362 +6505,207 @@ mod tests {
         }
     }
 
-    use super::*;
-    use std::io::Write;
+    fn expected_output(name: &str, path: &str, label: &str) -> ExpectedOutputSpec {
+        ExpectedOutputSpec {
+            output_name: name.to_string(),
+            target_path: path.to_string(),
+            display_label: label.to_string(),
+            ..expected_output_spec()
+        }
+    }
+
+    fn expected_output_with_root(
+        name: &str,
+        path: &str,
+        label: &str,
+        max_bytes: u64,
+        contract_id: Option<&str>,
+    ) -> ExpectedOutputSpec {
+        ExpectedOutputSpec {
+            max_bytes,
+            aggregate_acceptance_cap_bytes: if max_bytes < 1024 { 64 } else { 4096 },
+            contract_id: contract_id.map(str::to_string),
+            authorized_roots: vec![domain::discovery::AuthorizedRoot {
+                root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot,
+                root_path: "/tmp/run".to_string(),
+            }],
+            ..expected_output(name, path, label)
+        }
+    }
+
+    fn test_tracker() -> RuntimeReceiptTracker {
+        RuntimeReceiptTracker::new(chrono::Utc::now(), Instant::now())
+    }
+
+    fn build_failed_receipt(
+        tracker: &RuntimeReceiptTracker,
+        provider: &str,
+        phase: &str,
+    ) -> AcpRuntimeReceipt {
+        tracker.build(
+            provider,
+            None,
+            "provider-session-1",
+            None,
+            false,
+            false,
+            "failed",
+            Some(phase.to_string()),
+        )
+    }
+
+    fn claude_session_fixture() -> (tempfile::TempDir, std::fs::File, ClaudeLocalActivityMonitor) {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let path = tempdir.path().join("session.jsonl");
+        let file = std::fs::File::create(&path).expect("transcript");
+        let monitor = ClaudeLocalActivityMonitor::new_for_path(path);
+        (tempdir, file, monitor)
+    }
+
+    fn append_line(file: &mut std::fs::File, line: &str) {
+        writeln!(file, "{line}").expect("write line");
+        file.flush().expect("flush line");
+    }
+
+    fn sdk_msg(message: Value) -> Value {
+        json!({"method": "_claude/sdkMessage", "params": {"message": message}})
+    }
+
+    fn session_update_msg(session_id: &str, update: Value) -> Value {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session_id, "update": update}})
+    }
+
+    fn p079_write_params(input: Value, options: Value) -> Value {
+        json!({"toolCall": {"name": "write_file", "input": input}, "options": options})
+    }
 
     #[test]
     fn client_request_ids_are_namespaced_strings() {
         let initialize_id = format_client_request_id("initialize", 1);
         let prompt_id = format_client_request_id("session-prompt", 3);
-
         assert_eq!(initialize_id, "chainworks-initialize-1");
         assert_eq!(prompt_id, "chainworks-session-prompt-3");
-        assert!(
-            initialize_id.parse::<u64>().is_err(),
-            "client request ids must not reuse the small numeric namespace that providers may also emit"
-        );
+        assert!(initialize_id.parse::<u64>().is_err());
     }
 
     #[test]
     fn normalize_jsonrpc_id_accepts_numbers_and_strings() {
+        assert_eq!(normalize_jsonrpc_id(&json!(2)), Some("2".to_string()));
         assert_eq!(
-            normalize_jsonrpc_id(&serde_json::json!(2)),
-            Some("2".to_string())
-        );
-        assert_eq!(
-            normalize_jsonrpc_id(&serde_json::json!("chainworks-session-new-2")),
+            normalize_jsonrpc_id(&json!("chainworks-session-new-2")),
             Some("chainworks-session-new-2".to_string())
         );
-        assert_eq!(normalize_jsonrpc_id(&serde_json::json!(null)), None);
+        assert_eq!(normalize_jsonrpc_id(&json!(null)), None);
     }
 
     #[test]
     fn permission_summaries_normalize_jsonrpc_ids() {
-        let params = serde_json::json!({
-            "toolCall": {
-                "title": "Open file"
-            },
-            "options": [
-                {"kind": "allow_once", "optionId": "allow_once"}
-            ]
-        });
-        let grant = build_permission_grant(&serde_json::json!(2), &params).expect("grant");
-
-        assert_eq!(
-            summarize_permission_request(&serde_json::json!(2), &params),
-            "id=2;title=Open file;options=allow_once"
-        );
-        assert_eq!(
-            summarize_permission_grant(&grant),
-            "id=2;selected=allow_once"
-        );
+        let params = json!({"toolCall": {"title": "Open file"}, "options": [{"kind": "allow_once", "optionId": "allow_once"}]});
+        let grant = build_permission_grant(&json!(2), &params).expect("grant");
+        assert_eq!(summarize_permission_request(&json!(2), &params), "id=2;title=Open file;options=allow_once");
+        assert_eq!(summarize_permission_grant(&grant), "id=2;selected=allow_once");
     }
 
     #[test]
     fn permission_grant_preserves_provider_request_id_shape() {
-        let params = serde_json::json!({
-            "options": [
-                {"kind": "allow_once", "optionId": "allow_once"}
-            ]
-        });
-
-        let numeric_grant =
-            build_permission_grant(&serde_json::json!(2), &params).expect("grant should exist");
-        assert_eq!(numeric_grant["id"], serde_json::json!(2));
-
-        let string_grant =
-            build_permission_grant(&serde_json::json!("provider-request-2"), &params)
-                .expect("grant should exist");
-        assert_eq!(string_grant["id"], serde_json::json!("provider-request-2"));
+        let params = json!({"options": [{"kind": "allow_once", "optionId": "allow_once"}]});
+        assert_eq!(build_permission_grant(&json!(2), &params).expect("grant")["id"], json!(2));
+        assert_eq!(
+            build_permission_grant(&json!("provider-request-2"), &params).expect("grant")["id"],
+            json!("provider-request-2")
+        );
     }
 
     #[test]
     fn permission_grant_keeps_allow_once_before_non_read_only_allow_always() {
-        let params = serde_json::json!({
-            "options": [
-                {"kind": "allow_once", "name": "Yes", "optionId": "Yes"},
-                {"kind": "reject_once", "name": "No", "optionId": "No"},
-                {
-                    "kind": "allow_always",
-                    "name": "Always allow (\"/workspace/implementation/plan.md\")",
-                    "optionId": "Always allow (\"/workspace/implementation/plan.md\")"
-                },
-                {
-                    "kind": "allow_always",
-                    "name": "Always allow (\"/workspace/implementation/*\")",
-                    "optionId": "Always allow (\"/workspace/implementation/*\")"
-                }
-            ]
-        });
-
-        let grant =
-            build_permission_grant(&serde_json::json!(2), &params).expect("grant should exist");
-
-        assert_eq!(grant["id"], serde_json::json!(2));
-        assert_eq!(
-            grant["result"]["outcome"]["optionId"],
-            serde_json::json!("Yes")
-        );
+        let params = json!({"options": [
+            {"kind": "allow_once", "name": "Yes", "optionId": "Yes"},
+            {"kind": "reject_once", "name": "No", "optionId": "No"},
+            {"kind": "allow_always", "name": "Always allow (\"/workspace/implementation/plan.md\")", "optionId": "Always allow (\"/workspace/implementation/plan.md\")"},
+            {"kind": "allow_always", "name": "Always allow (\"/workspace/implementation/*\")", "optionId": "Always allow (\"/workspace/implementation/*\")"}
+        ]});
+        let grant = build_permission_grant(&json!(2), &params).expect("grant should exist");
+        assert_eq!(grant["id"], json!(2));
+        assert_eq!(grant["result"]["outcome"]["optionId"], json!("Yes"));
     }
 
     #[test]
     fn permission_grant_prefers_read_only_allow_always_to_avoid_repeated_junie_roundtrips() {
-        let params = serde_json::json!({
-            "options": [
-                {"kind": "allow_once", "name": "Yes", "optionId": "Yes"},
-                {"kind": "reject_once", "name": "No", "optionId": "No"},
-                {
-                    "kind": "allow_always",
-                    "name": "Always allow all read-only commands (ls, cat, grep, etc.)",
-                    "optionId": "Always allow all read-only commands (ls, cat, grep, etc.)"
-                }
-            ]
-        });
-
-        let grant =
-            build_permission_grant(&serde_json::json!(2), &params).expect("grant should exist");
-
-        assert_eq!(grant["id"], serde_json::json!(2));
-        assert_eq!(
-            grant["result"]["outcome"]["optionId"],
-            serde_json::json!("Always allow all read-only commands (ls, cat, grep, etc.)")
-        );
+        let ro = "Always allow all read-only commands (ls, cat, grep, etc.)";
+        let params = json!({"options": [
+            {"kind": "allow_once", "name": "Yes", "optionId": "Yes"},
+            {"kind": "reject_once", "name": "No", "optionId": "No"},
+            {"kind": "allow_always", "name": ro, "optionId": ro}
+        ]});
+        let grant = build_permission_grant(&json!(2), &params).expect("grant should exist");
+        assert_eq!(grant["id"], json!(2));
+        assert_eq!(grant["result"]["outcome"]["optionId"], json!(ro));
     }
 
     #[test]
     fn runtime_receipt_captures_permission_payload_and_post_grant_outcome() {
-        let started_wall = chrono::Utc::now();
-        let started_mono = Instant::now();
-        let mut tracker = RuntimeReceiptTracker::new(started_wall, started_mono);
-        let params = serde_json::json!({
-            "toolCall": {
-                "title": "Open file",
-                "kind": "terminal"
-            },
-            "options": [
-                {"kind": "allow_once", "optionId": "allow_once"}
-            ]
-        });
-        let grant = build_permission_grant(&serde_json::json!(2), &params).expect("grant");
-        let request_id = "2";
-
-        tracker.note_permission_request(
-            request_id,
-            Some(summarize_permission_request(&serde_json::json!(2), &params)),
-            json_for_runtime_receipt(&params),
-        );
-        tracker.note_permission_grant_sent(
-            request_id,
-            Some(summarize_permission_grant(&grant)),
-            json_for_runtime_receipt(&grant),
-        );
-        tracker.note_post_grant_event(
-            "session/update:tool_call",
-            Some("method=session/update".to_string()),
-        );
-
-        let receipt = tracker.build(
-            "junie",
-            None,
-            "provider-session-1",
-            None,
-            false,
-            false,
-            "failed",
-            Some("progress_timeout".to_string()),
-        );
-
-        let roundtrip = receipt
-            .permission_roundtrips
-            .into_iter()
-            .next()
-            .expect("permission roundtrip");
-        assert_eq!(roundtrip.request_id, "2");
-        assert_eq!(
-            roundtrip.request_summary.as_deref(),
-            Some("id=2;title=Open file;options=allow_once")
-        );
-        assert!(roundtrip
-            .request_payload
-            .as_deref()
-            .is_some_and(|payload| payload.contains("\"title\":\"Open file\"")));
-        assert!(roundtrip
-            .grant_payload
-            .as_deref()
-            .is_some_and(|payload| payload.contains("\"optionId\":\"allow_once\"")));
-        assert_eq!(
-            roundtrip.first_post_grant_event_kind.as_deref(),
-            Some("session/update:tool_call")
-        );
-        assert_eq!(
-            roundtrip.first_post_grant_event_detail.as_deref(),
-            Some("method=session/update")
-        );
-        assert_eq!(
-            roundtrip.outcome.as_deref(),
-            Some("post_grant_activity_observed")
-        );
+        let mut tracker = test_tracker();
+        let params = json!({"toolCall": {"title": "Open file", "kind": "terminal"}, "options": [{"kind": "allow_once", "optionId": "allow_once"}]});
+        let grant = build_permission_grant(&json!(2), &params).expect("grant");
+        tracker.note_permission_request("2", Some(summarize_permission_request(&json!(2), &params)), json_for_runtime_receipt(&params));
+        tracker.note_permission_grant_sent("2", Some(summarize_permission_grant(&grant)), json_for_runtime_receipt(&grant));
+        tracker.note_post_grant_event("session/update:tool_call", Some("method=session/update".to_string()));
+        let rt = build_failed_receipt(&tracker, "junie", "progress_timeout")
+            .permission_roundtrips.into_iter().next().expect("permission roundtrip");
+        assert_eq!(rt.request_id, "2");
+        assert_eq!(rt.request_summary.as_deref(), Some("id=2;title=Open file;options=allow_once"));
+        assert!(rt.request_payload.as_deref().is_some_and(|p| p.contains("\"title\":\"Open file\"")));
+        assert!(rt.grant_payload.as_deref().is_some_and(|p| p.contains("\"optionId\":\"allow_once\"")));
+        assert_eq!(rt.first_post_grant_event_kind.as_deref(), Some("session/update:tool_call"));
+        assert_eq!(rt.first_post_grant_event_detail.as_deref(), Some("method=session/update"));
+        assert_eq!(rt.outcome.as_deref(), Some("post_grant_activity_observed"));
     }
 
     #[test]
     fn runtime_receipt_records_claude_local_activity_summary() {
-        let tempdir = tempfile::tempdir().expect("tempdir");
-        let transcript_path = tempdir.path().join("session.jsonl");
-        let mut file = std::fs::File::create(&transcript_path).expect("transcript");
-        let mut monitor = ClaudeLocalActivityMonitor::new_for_path(transcript_path);
-        writeln!(
-            file,
-            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background with ID: bttluot5u. Output is being written to: /tmp/tasks/bttluot5u.output","is_error":false}}]}},"toolUseResult":{{"backgroundTaskId":"bttluot5u"}}}}"#
-        )
-        .expect("write background task result");
-        file.flush().expect("flush background task");
-        monitor.poll(Instant::now()).expect("poll");
-
-        let started_wall = chrono::Utc::now();
-        let started_mono = Instant::now();
-        let mut tracker = RuntimeReceiptTracker::new(started_wall, started_mono);
-        note_claude_local_activity_receipt_event(&mut tracker, Some(&monitor));
-
-        let receipt = tracker.build(
-            "claude",
-            None,
-            "provider-session-1",
-            None,
-            false,
-            false,
-            "failed",
-            Some("idle_timeout".to_string()),
+        let (_dir, mut file, mut monitor) = claude_session_fixture();
+        append_line(
+            &mut file,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background with ID: bttluot5u. Output is being written to: /tmp/tasks/bttluot5u.output","is_error":false}]},"toolUseResult":{"backgroundTaskId":"bttluot5u"}}"#,
         );
-
-        assert!(receipt.last_events.iter().any(|event| {
-            event.kind == "provider_local_activity_summary"
-                && event
-                    .detail
-                    .as_deref()
-                    .is_some_and(|detail| detail.contains("open_background_tasks=1"))
+        monitor.poll(Instant::now()).expect("poll");
+        let mut tracker = test_tracker();
+        note_claude_local_activity_receipt_event(&mut tracker, Some(&monitor));
+        let receipt = build_failed_receipt(&tracker, "claude", "idle_timeout");
+        assert!(receipt.last_events.iter().any(|e| {
+            e.kind == "provider_local_activity_summary"
+                && e.detail.as_deref().is_some_and(|d| d.contains("open_background_tasks=1"))
         }));
     }
 
     #[test]
     fn runtime_receipt_persists_sanitized_claude_sdk_boundary_events() {
-        let started_wall = chrono::Utc::now();
-        let started_mono = Instant::now();
-        let mut tracker = RuntimeReceiptTracker::new(started_wall, started_mono);
-        tracker
-            .configure_claude_diagnostics(Some("/tmp/claude-sdk-debug/agent-exec.log".to_string()));
-
+        let mut tracker = test_tracker();
+        tracker.configure_claude_diagnostics(Some("/tmp/claude-sdk-debug/agent-exec.log".to_string()));
         for message in [
-            serde_json::json!({
-                "method": "_claude/sdkMessage",
-                "params": {"message": {
-                    "type": "stream_event",
-                    "event": {
-                        "type": "content_block_start",
-                        "index": 3,
-                        "content_block": {
-                            "type": "tool_use",
-                            "id": "toolu_14",
-                            "name": "Write",
-                            "input": {"file_path": "/secret/path", "content": "secret-body"}
-                        }
-                    }
-                }}
-            }),
-            serde_json::json!({
-                "method": "_claude/sdkMessage",
-                "params": {"message": {
-                    "type": "assistant",
-                    "uuid": "assistant-uuid",
-                    "message": {
-                        "id": "msg_14",
-                        "stop_reason": "tool_use",
-                        "content": [{
-                            "type": "tool_use",
-                            "id": "toolu_14",
-                            "name": "Write",
-                            "input": {"content": "secret-body"}
-                        }]
-                    }
-                }}
-            }),
-            serde_json::json!({
-                "method": "_claude/sdkMessage",
-                "params": {"message": {"type": "result", "subtype": "success"}}
-            }),
-            serde_json::json!({
-                "method": "_claude/sdkMessage",
-                "params": {"message": {
-                    "type": "system",
-                    "subtype": "session_state_changed",
-                    "state": "idle"
-                }}
-            }),
+            sdk_msg(json!({"type": "stream_event", "event": {"type": "content_block_start", "index": 3, "content_block": {"type": "tool_use", "id": "toolu_14", "name": "Write", "input": {"file_path": "/secret/path", "content": "secret-body"}}}})),
+            sdk_msg(json!({"type": "assistant", "uuid": "assistant-uuid", "message": {"id": "msg_14", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_14", "name": "Write", "input": {"content": "secret-body"}}]}})),
+            sdk_msg(json!({"type": "result", "subtype": "success"})),
+            sdk_msg(json!({"type": "system", "subtype": "session_state_changed", "state": "idle"})),
         ] {
             assert!(tracker.note_claude_sdk_message(&message));
         }
-
-        let receipt = tracker.build(
-            "claude",
-            None,
-            "provider-session-1",
-            None,
-            false,
-            false,
-            "failed",
-            Some("progress_timeout".to_string()),
-        );
-        let diagnostics = receipt.claude_diagnostics.expect("Claude diagnostics");
-
-        assert_eq!(diagnostics.raw_sdk_message_count, 4);
-        assert_eq!(diagnostics.stream_event_count, 1);
-        assert_eq!(diagnostics.assistant_count, 1);
-        assert_eq!(diagnostics.result_count, 1);
-        assert_eq!(diagnostics.session_state_changed_count, 1);
-        assert!(diagnostics.result_seen);
-        assert!(diagnostics.idle_seen);
-        assert_eq!(
-            diagnostics.last_stream_event_type.as_deref(),
-            Some("content_block_start")
-        );
-        assert_eq!(
-            diagnostics.debug_file_path.as_deref(),
-            Some("/tmp/claude-sdk-debug/agent-exec.log")
-        );
-        let serialized = serde_json::to_string(&diagnostics).expect("serialize diagnostics");
-        assert!(serialized.contains("tool_name=Write"));
-        assert!(serialized.contains("tool_use_id=toolu_14"));
-        assert!(!serialized.contains("secret-body"));
-        assert!(!serialized.contains("/secret/path"));
+        let d = build_failed_receipt(&tracker, "claude", "progress_timeout")
+            .claude_diagnostics.expect("Claude diagnostics");
+        assert_eq!((d.raw_sdk_message_count, d.stream_event_count, d.assistant_count, d.result_count, d.session_state_changed_count), (4, 1, 1, 1, 1));
+        assert!(d.result_seen && d.idle_seen);
+        assert_eq!(d.last_stream_event_type.as_deref(), Some("content_block_start"));
+        assert_eq!(d.debug_file_path.as_deref(), Some("/tmp/claude-sdk-debug/agent-exec.log"));
+        let serialized = serde_json::to_string(&d).expect("serialize diagnostics");
+        assert!(serialized.contains("tool_name=Write") && serialized.contains("tool_use_id=toolu_14"));
+        assert!(!serialized.contains("secret-body") && !serialized.contains("/secret/path"));
     }
 
     #[test]
     fn claude_sdk_content_stream_extends_watchdog_but_usage_does_not() {
-        let content_delta = serde_json::json!({
-            "method": "_claude/sdkMessage",
-            "params": {"message": {
-                "type": "stream_event",
-                "event": {
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": {"type": "text_delta", "text": "private output"}
-                }
-            }}
-        });
-        let usage_update = serde_json::json!({
-            "method": "_claude/sdkMessage",
-            "params": {"message": {
-                "type": "stream_event",
-                "event": {"type": "message_delta", "usage": {"output_tokens": 1}}
-            }}
-        });
-        let assistant_message = serde_json::json!({
-            "method": "_claude/sdkMessage",
-            "params": {"message": {
-                "type": "assistant",
-                "message": {"content": [{"type": "text", "text": "private output"}]}
-            }}
-        });
-
+        let content_delta = sdk_msg(json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "private output"}}}));
+        let usage_update = sdk_msg(json!({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 1}}}));
+        let assistant_message = sdk_msg(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "private output"}]}}));
         assert!(claude_sdk_message_extends_watchdog(&content_delta));
         assert!(claude_sdk_message_extends_watchdog(&assistant_message));
         assert!(!claude_sdk_message_extends_watchdog(&usage_update));
@@ -7270,40 +6715,18 @@ mod tests {
     fn claude_watchdog_cancel_receipt_distinguishes_terminal_flush() {
         assert_eq!(
             session_cancel_notification("provider-session-1"),
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "method": "session/cancel",
-                "params": {"sessionId": "provider-session-1"}
-            })
+            json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "provider-session-1"}})
         );
-
-        let started_wall = chrono::Utc::now();
-        let started_mono = Instant::now();
-        let mut tracker = RuntimeReceiptTracker::new(started_wall, started_mono);
+        let mut tracker = test_tracker();
         tracker.configure_claude_diagnostics(None);
         tracker.note_claude_watchdog_cancel_sent(true);
         tracker.note_claude_cancel_drain_message();
         tracker.note_claude_cancel_flush_observed("cancelled");
-
-        let receipt = tracker.build(
-            "claude",
-            None,
-            "provider-session-1",
-            None,
-            false,
-            false,
-            "failed",
-            Some("progress_timeout".to_string()),
-        );
-        let diagnostics = receipt.claude_diagnostics.expect("Claude diagnostics");
-        assert!(diagnostics.cancel_sent_on_watchdog);
-        assert!(diagnostics.cancel_send_succeeded);
-        assert!(diagnostics.cancel_flush_observed);
-        assert_eq!(diagnostics.cancel_drain_message_count, 1);
-        assert_eq!(
-            diagnostics.cancel_terminal_status.as_deref(),
-            Some("cancelled")
-        );
+        let d = build_failed_receipt(&tracker, "claude", "progress_timeout")
+            .claude_diagnostics.expect("Claude diagnostics");
+        assert!(d.cancel_sent_on_watchdog && d.cancel_send_succeeded && d.cancel_flush_observed);
+        assert_eq!(d.cancel_drain_message_count, 1);
+        assert_eq!(d.cancel_terminal_status.as_deref(), Some("cancelled"));
     }
 
     #[tokio::test]
@@ -7311,355 +6734,120 @@ mod tests {
         let (client, server) = tokio::io::duplex(16 * 1024);
         let (client_read, mut client_write) = tokio::io::split(client);
         let (server_read, mut server_write) = tokio::io::split(server);
-        let mut reader = BufReader::new(client_read);
-        let mut server_reader = BufReader::new(server_read);
-
+        let (mut reader, mut server_reader) = (BufReader::new(client_read), BufReader::new(server_read));
         let server_task = tokio::spawn(async move {
             let mut cancel_line = String::new();
-            server_reader
-                .read_line(&mut cancel_line)
-                .await
-                .expect("read cancel");
-            assert_eq!(
-                serde_json::from_str::<Value>(cancel_line.trim()).expect("cancel json"),
-                session_cancel_notification("provider-session-1")
-            );
+            server_reader.read_line(&mut cancel_line).await.expect("read cancel");
+            assert_eq!(serde_json::from_str::<Value>(cancel_line.trim()).expect("cancel json"), session_cancel_notification("provider-session-1"));
             for message in [
-                serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "method": "_claude/sdkMessage",
-                    "params": {"message": {"type": "result", "subtype": "success"}}
-                }),
-                serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "method": "_claude/sdkMessage",
-                    "params": {"message": {
-                        "type": "system",
-                        "subtype": "session_state_changed",
-                        "state": "idle"
-                    }}
-                }),
-                serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": "chainworks-session-prompt-7",
-                    "result": {"stopReason": "cancelled"}
-                }),
+                json!({"jsonrpc": "2.0", "method": "_claude/sdkMessage", "params": {"message": {"type": "result", "subtype": "success"}}}),
+                json!({"jsonrpc": "2.0", "method": "_claude/sdkMessage", "params": {"message": {"type": "system", "subtype": "session_state_changed", "state": "idle"}}}),
+                json!({"jsonrpc": "2.0", "id": "chainworks-session-prompt-7", "result": {"stopReason": "cancelled"}}),
             ] {
-                server_write
-                    .write_all(format!("{}\n", message).as_bytes())
-                    .await
-                    .expect("write diagnostic response");
+                server_write.write_all(format!("{message}\n").as_bytes()).await.expect("write");
             }
         });
-
-        let mut tracker = RuntimeReceiptTracker::new(chrono::Utc::now(), Instant::now());
+        let mut tracker = test_tracker();
         tracker.configure_claude_diagnostics(None);
-        cancel_and_drain_claude_watchdog(
-            &mut reader,
-            &mut client_write,
-            "provider-session-1",
-            "chainworks-session-prompt-7",
-            16 * 1024,
-            Duration::from_secs(1),
-            &mut tracker,
-        )
-        .await
-        .expect("cancel drain");
+        cancel_and_drain_claude_watchdog(&mut reader, &mut client_write, "provider-session-1", "chainworks-session-prompt-7", 16 * 1024, Duration::from_secs(1), &mut tracker)
+            .await.expect("cancel drain");
         server_task.await.expect("server task");
-
-        let diagnostics = tracker
-            .claude_diagnostics
-            .expect("Claude diagnostics after cancel drain");
-        assert!(diagnostics.cancel_send_succeeded);
-        assert!(diagnostics.result_seen);
-        assert!(diagnostics.idle_seen);
-        assert!(diagnostics.cancel_flush_observed);
-        assert_eq!(diagnostics.cancel_drain_message_count, 3);
-        assert_eq!(
-            diagnostics.cancel_terminal_status.as_deref(),
-            Some("cancelled")
-        );
+        let d = tracker.claude_diagnostics.expect("Claude diagnostics after cancel drain");
+        assert!(d.cancel_send_succeeded && d.result_seen && d.idle_seen && d.cancel_flush_observed);
+        assert_eq!(d.cancel_drain_message_count, 3);
+        assert_eq!(d.cancel_terminal_status.as_deref(), Some("cancelled"));
     }
 
     #[test]
     fn runtime_receipt_marks_permission_timeout_without_post_grant_event() {
-        let started_wall = chrono::Utc::now();
-        let started_mono = Instant::now();
-        let mut tracker = RuntimeReceiptTracker::new(started_wall, started_mono);
-        let params = serde_json::json!({
-            "toolCall": {
-                "title": "Open file"
-            },
-            "options": [
-                {"kind": "allow_once", "optionId": "allow_once"}
-            ]
-        });
-        let grant = build_permission_grant(&serde_json::json!(2), &params).expect("grant");
-        tracker.note_permission_request(
-            "2",
-            Some(summarize_permission_request(&serde_json::json!(2), &params)),
-            json_for_runtime_receipt(&params),
-        );
-        tracker.note_permission_grant_sent(
-            "2",
-            Some(summarize_permission_grant(&grant)),
-            json_for_runtime_receipt(&grant),
-        );
-
-        let receipt = tracker.build(
-            "junie",
-            None,
-            "provider-session-1",
-            None,
-            false,
-            false,
-            "failed",
-            Some("idle_timeout".to_string()),
-        );
-
-        let roundtrip = receipt
-            .permission_roundtrips
-            .into_iter()
-            .next()
-            .expect("permission roundtrip");
-        assert_eq!(
-            roundtrip.outcome.as_deref(),
-            Some("timed_out_without_post_grant_event")
-        );
+        let mut tracker = test_tracker();
+        let params = json!({"toolCall": {"title": "Open file"}, "options": [{"kind": "allow_once", "optionId": "allow_once"}]});
+        let grant = build_permission_grant(&json!(2), &params).expect("grant");
+        tracker.note_permission_request("2", Some(summarize_permission_request(&json!(2), &params)), json_for_runtime_receipt(&params));
+        tracker.note_permission_grant_sent("2", Some(summarize_permission_grant(&grant)), json_for_runtime_receipt(&grant));
+        let rt = build_failed_receipt(&tracker, "junie", "idle_timeout")
+            .permission_roundtrips.into_iter().next().expect("permission roundtrip");
+        assert_eq!(rt.outcome.as_deref(), Some("timed_out_without_post_grant_event"));
     }
 
     #[test]
     fn stderr_epipe_is_diagnostic_warning() {
-        assert!(stderr_line_is_diagnostic_warning(
-            "ACP write error: Error: write EPIPE"
-        ));
+        assert!(stderr_line_is_diagnostic_warning("ACP write error: Error: write EPIPE"));
         assert!(stderr_line_is_diagnostic_warning("code: 'EPIPE'"));
         assert!(!stderr_line_is_diagnostic_warning("ordinary debug detail"));
     }
 
     #[test]
     fn claude_local_activity_detects_open_tool_use_as_progress() {
-        let tempdir = tempfile::tempdir().expect("tempdir");
-        let transcript_path = tempdir.path().join("session.jsonl");
-        let mut file = std::fs::File::create(&transcript_path).expect("transcript");
-        let mut monitor = ClaudeLocalActivityMonitor::new_for_path(transcript_path);
-        writeln!(
-            file,
-            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"toolu_1","name":"Bash","input":{{"command":"./scripts/test-gate.sh proposal-066"}}}}]}}}}"#
-        )
-        .expect("write transcript");
-        file.flush().expect("flush transcript");
-
-        let observation = monitor.poll(Instant::now()).expect("poll");
-
-        assert!(observation.should_extend_watchdog);
-        assert_eq!(monitor.summary().event_count, 1);
-        assert_eq!(monitor.summary().tool_uses, 1);
-        assert_eq!(monitor.open_tool_use_count(), 1);
-
-        let observation = monitor.poll(Instant::now()).expect("poll");
-        assert!(
-            observation.should_extend_watchdog,
-            "an unresolved Claude tool_use keeps the provider locally active while ACP is quiet"
-        );
+        let (_dir, mut file, mut monitor) = claude_session_fixture();
+        append_line(&mut file, r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"./scripts/test-gate.sh proposal-066"}}]}}"#);
+        let obs = monitor.poll(Instant::now()).expect("poll");
+        assert!(obs.should_extend_watchdog);
+        assert_eq!((monitor.summary().event_count, monitor.summary().tool_uses, monitor.open_tool_use_count()), (1, 1, 1));
+        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
     }
 
     #[test]
     fn claude_local_activity_clears_open_tool_use_on_tool_result() {
-        let tempdir = tempfile::tempdir().expect("tempdir");
-        let transcript_path = tempdir.path().join("session.jsonl");
-        let mut file = std::fs::File::create(&transcript_path).expect("transcript");
-        let mut monitor = ClaudeLocalActivityMonitor::new_for_path(transcript_path.clone());
-        writeln!(
-            file,
-            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"toolu_1","name":"Bash","input":{{"command":"./scripts/test-gate.sh proposal-066"}}}}]}}}}"#
-        )
-        .expect("write tool_use");
-        file.flush().expect("flush tool_use");
-
-        assert!(
-            monitor
-                .poll(Instant::now())
-                .expect("poll")
-                .should_extend_watchdog
-        );
-
-        writeln!(
-            file,
-            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_1","content":"done"}}]}}}}"#
-        )
-        .expect("write tool_result");
-        file.flush().expect("flush transcript");
-
-        let observation = monitor.poll(Instant::now()).expect("poll");
-
-        assert!(observation.should_extend_watchdog);
-        assert_eq!(monitor.summary().tool_results, 1);
-        assert_eq!(monitor.open_tool_use_count(), 0);
-
-        let observation = monitor.poll(Instant::now()).expect("poll");
-        assert!(
-            !observation.should_extend_watchdog,
-            "after tool_result and no new JSONL entries, Claude local activity no longer masks ACP silence"
-        );
+        let (_dir, mut file, mut monitor) = claude_session_fixture();
+        append_line(&mut file, r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"./scripts/test-gate.sh proposal-066"}}]}}"#);
+        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
+        append_line(&mut file, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"done"}]}}"#);
+        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
+        assert_eq!((monitor.summary().tool_results, monitor.open_tool_use_count()), (1, 0));
+        assert!(!monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
     }
 
     #[test]
     fn claude_local_activity_tracks_background_task_after_tool_result() {
-        let tempdir = tempfile::tempdir().expect("tempdir");
-        let transcript_path = tempdir.path().join("session.jsonl");
-        let mut file = std::fs::File::create(&transcript_path).expect("transcript");
-        let mut monitor = ClaudeLocalActivityMonitor::new_for_path(transcript_path.clone());
-        writeln!(
-            file,
-            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"toolu_1","name":"Bash","input":{{"command":"./scripts/test-gate.sh proposal-086"}}}}]}}}}"#
-        )
-        .expect("write tool_use");
-        file.flush().expect("flush tool_use");
-
-        assert!(
-            monitor
-                .poll(Instant::now())
-                .expect("poll")
-                .should_extend_watchdog
-        );
-
-        writeln!(
-            file,
-            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background with ID: bttluot5u. Output is being written to: /tmp/tasks/bttluot5u.output","is_error":false}}]}},"toolUseResult":{{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"bttluot5u","assistantAutoBackgrounded":false}}}}"#
-        )
-        .expect("write background task result");
-        file.flush().expect("flush transcript");
-
-        let observation = monitor.poll(Instant::now()).expect("poll");
-
-        assert!(observation.should_extend_watchdog);
+        let (_dir, mut file, mut monitor) = claude_session_fixture();
+        append_line(&mut file, r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"./scripts/test-gate.sh proposal-086"}}]}}"#);
+        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
+        append_line(&mut file, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background with ID: bttluot5u. Output is being written to: /tmp/tasks/bttluot5u.output","is_error":false}]},"toolUseResult":{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"bttluot5u","assistantAutoBackgrounded":false}}"#);
+        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
         assert_eq!(monitor.open_tool_use_count(), 0);
-        assert!(
-            monitor
-                .summary_for_error()
-                .contains("open_background_tasks=1"),
-            "summary should expose the open Claude background task"
-        );
-
-        let observation = monitor.poll(Instant::now()).expect("poll");
-        assert!(
-            observation.should_extend_watchdog,
-            "an unresolved Claude background task keeps the provider locally active while ACP is quiet"
-        );
+        assert!(monitor.summary_for_error().contains("open_background_tasks=1"));
+        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
     }
 
     #[test]
     fn claude_local_activity_clears_background_task_on_terminal_status() {
-        let tempdir = tempfile::tempdir().expect("tempdir");
-        let transcript_path = tempdir.path().join("session.jsonl");
-        let mut file = std::fs::File::create(&transcript_path).expect("transcript");
-        let mut monitor = ClaudeLocalActivityMonitor::new_for_path(transcript_path.clone());
-        writeln!(
-            file,
-            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background with ID: bttluot5u. Output is being written to: /tmp/tasks/bttluot5u.output","is_error":false}}]}},"toolUseResult":{{"backgroundTaskId":"bttluot5u"}}}}"#
-        )
-        .expect("write background task result");
-        file.flush().expect("flush background task");
-
-        assert!(
-            monitor
-                .poll(Instant::now())
-                .expect("poll")
-                .should_extend_watchdog
-        );
-        assert!(monitor
-            .summary_for_error()
-            .contains("open_background_tasks=1"));
-
-        writeln!(
-            file,
-            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","content":"TaskOutput bttluot5u completed","is_error":false}}]}},"toolUseResult":{{"backgroundTaskId":"bttluot5u","status":"completed"}}}}"#
-        )
-        .expect("write terminal background task result");
-        file.flush().expect("flush terminal task");
-
-        let observation = monitor.poll(Instant::now()).expect("poll");
-
-        assert!(observation.should_extend_watchdog);
-        assert!(monitor
-            .summary_for_error()
-            .contains("open_background_tasks=0"));
-
-        let observation = monitor.poll(Instant::now()).expect("poll");
-        assert!(
-            !observation.should_extend_watchdog,
-            "after terminal TaskOutput and no new JSONL entries, Claude local activity no longer masks ACP silence"
-        );
+        let (_dir, mut file, mut monitor) = claude_session_fixture();
+        append_line(&mut file, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background with ID: bttluot5u. Output is being written to: /tmp/tasks/bttluot5u.output","is_error":false}]},"toolUseResult":{"backgroundTaskId":"bttluot5u"}}"#);
+        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
+        assert!(monitor.summary_for_error().contains("open_background_tasks=1"));
+        append_line(&mut file, r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"TaskOutput bttluot5u completed","is_error":false}]},"toolUseResult":{"backgroundTaskId":"bttluot5u","status":"completed"}}"#);
+        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
+        assert!(monitor.summary_for_error().contains("open_background_tasks=0"));
+        assert!(!monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
     }
 
     #[test]
     fn claude_local_activity_missing_or_still_jsonl_does_not_extend_watchdog() {
         let tempdir = tempfile::tempdir().expect("tempdir");
-        let transcript_path = tempdir.path().join("missing-session.jsonl");
-        let mut monitor = ClaudeLocalActivityMonitor::new_for_path(transcript_path);
-
-        let observation = monitor.poll(Instant::now()).expect("poll");
-
-        assert!(!observation.should_extend_watchdog);
-        assert_eq!(monitor.summary().event_count, 0);
-        assert_eq!(monitor.open_tool_use_count(), 0);
+        let mut monitor = ClaudeLocalActivityMonitor::new_for_path(tempdir.path().join("missing-session.jsonl"));
+        assert!(!monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
+        assert_eq!((monitor.summary().event_count, monitor.open_tool_use_count()), (0, 0));
     }
 
     #[test]
     fn open_provider_local_work_uses_bounded_progress_grace() {
-        assert_eq!(
-            local_activity_progress_timeout_limit(false),
-            PROGRESS_TIMEOUT,
-            "ordinary provider progress still uses the five-minute deadline"
-        );
-        assert_eq!(
-            local_activity_progress_timeout_limit(true),
-            POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT,
-            "unresolved provider-local work receives the bounded grace window"
-        );
-        assert_eq!(
-            local_activity_timeout_decision(true, PROGRESS_TIMEOUT, false,),
-            AcpSilenceDeadlineDecision::WarnGrace
-        );
-        assert_eq!(
-            local_activity_timeout_decision(true, POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT, true,),
-            AcpSilenceDeadlineDecision::Timeout
-        );
+        assert_eq!(local_activity_progress_timeout_limit(false), PROGRESS_TIMEOUT);
+        assert_eq!(local_activity_progress_timeout_limit(true), POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT);
+        assert_eq!(local_activity_timeout_decision(true, PROGRESS_TIMEOUT, false), AcpSilenceDeadlineDecision::WarnGrace);
+        assert_eq!(local_activity_timeout_decision(true, POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT, true), AcpSilenceDeadlineDecision::Timeout);
     }
 
     #[test]
     fn codex_session_store_credits_exhausted_becomes_provider_quota() {
         let tempdir = tempfile::tempdir().expect("tempdir");
         let session_path = tempdir.path().join("codex-session.jsonl");
-        std::fs::write(
-            &session_path,
-            serde_json::json!({
-                "type": "event_msg",
-                "payload": {
-                    "type": "token_count",
-                    "rate_limits": {
-                        "limit_id": "gpt-5.6-usage",
-                        "credits": {
-                            "has_credits": false,
-                            "balance": "0",
-                            "unlimited": false
-                        }
-                    }
-                }
-            })
-            .to_string()
-                + "\n",
-        )
-        .expect("write codex session store");
-
-        let failure =
-            codex_session_store_credits_exhausted_failure(&session_path).expect("quota failure");
-
+        let line = json!({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"limit_id": "gpt-5.6-usage", "credits": {"has_credits": false, "balance": "0", "unlimited": false}}}});
+        std::fs::write(&session_path, format!("{line}\n")).expect("write");
+        let failure = codex_session_store_credits_exhausted_failure(&session_path).expect("quota failure");
         assert_eq!(failure.failure_phase, "provider_quota");
         assert!(failure.message.contains("Codex credits exhausted"));
-        assert!(failure.detail.contains("codex_credits_exhausted"));
-        assert!(failure.detail.contains("limit_id=gpt-5.6-usage"));
+        assert!(failure.detail.contains("codex_credits_exhausted") && failure.detail.contains("limit_id=gpt-5.6-usage"));
     }
 
     #[test]
@@ -7668,16 +6856,12 @@ mod tests {
         let workspace_root = tempdir.path().join("workspace");
         let historical_root = workspace_root.join(".forge-codex-acp");
         for index in 0..513 {
-            std::fs::create_dir_all(historical_root.join(format!("historical-{index}")))
-                .expect("create historical runtime home");
+            std::fs::create_dir_all(historical_root.join(format!("historical-{index}"))).expect("create");
         }
-
         let runtime_home = tempdir.path().join("runtime-home");
         let session_path = runtime_home.join("sessions/codex-session-1.jsonl");
-        std::fs::create_dir_all(session_path.parent().expect("session parent"))
-            .expect("create exact runtime home");
-        std::fs::write(&session_path, "{}\n").expect("write exact session store");
-
+        std::fs::create_dir_all(session_path.parent().expect("parent")).expect("create");
+        std::fs::write(&session_path, "{}\n").expect("write");
         let req = ExecutionRequest {
             run_id: domain::ids::RunId::new(),
             stage_id: "stage-1".to_string(),
@@ -7691,16 +6875,10 @@ mod tests {
             owner_kind: "stage_execution".to_string(),
             ..crate::test_requests::execution_request()
         };
-
-        let mut monitor =
-            CodexLocalActivityMonitor::for_request(&req, "session-1").expect("Codex monitor");
+        let mut monitor = CodexLocalActivityMonitor::for_request(&req, "session-1").expect("Codex monitor");
         assert_eq!(monitor.candidate_roots.first(), Some(&runtime_home));
-
         monitor.ensure_session_path();
-        assert_eq!(
-            monitor.session_path.as_deref(),
-            Some(session_path.as_path())
-        );
+        assert_eq!(monitor.session_path.as_deref(), Some(session_path.as_path()));
     }
 
     #[test]
@@ -7708,31 +6886,13 @@ mod tests {
         let tempdir = tempfile::tempdir().expect("tempdir");
         let session_path = tempdir.path().join("codex-session.jsonl");
         let mut monitor = CodexLocalActivityMonitor::new_for_path(session_path.clone());
-        let output = "Original token count: 2479089\nTotal output lines: 5097";
-        std::fs::write(
-            &session_path,
-            serde_json::json!({
-                "type": "response_item",
-                "payload": {
-                    "type": "function_call_output",
-                    "call_id": "call-1",
-                    "output": output
-                }
-            })
-            .to_string()
-                + "\n",
-        )
-        .expect("write codex session store");
-
-        monitor.poll(Instant::now()).expect("poll codex store");
-        let failure = monitor
-            .provider_failure_event_from_local_activity()
-            .expect("tool-output pathology failure");
-
+        let line = json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call-1", "output": "Original token count: 2479089\nTotal output lines: 5097"}});
+        std::fs::write(&session_path, format!("{line}\n")).expect("write");
+        monitor.poll(Instant::now()).expect("poll");
+        let failure = monitor.provider_failure_event_from_local_activity().expect("failure");
         assert_eq!(failure.failure_phase, "codex_tool_session_control_failure");
         assert!(failure.message.contains("codex_unbounded_tool_output"));
-        assert!(failure.detail.contains("max_original_token_count=2479089"));
-        assert!(failure.detail.contains("max_total_output_lines=5097"));
+        assert!(failure.detail.contains("max_original_token_count=2479089") && failure.detail.contains("max_total_output_lines=5097"));
     }
 
     #[test]
@@ -7740,63 +6900,22 @@ mod tests {
         let tempdir = tempfile::tempdir().expect("tempdir");
         let session_path = tempdir.path().join("codex-session.jsonl");
         let mut monitor = CodexLocalActivityMonitor::new_for_path(session_path.clone());
-        let wait_call = serde_json::json!({
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "name": "wait_agent",
-                "call_id": "wait-1"
-            }
-        });
-        std::fs::write(&session_path, format!("{wait_call}\n"))
-            .expect("write Codex wait-agent call");
-
-        let observation = monitor.poll(Instant::now()).expect("poll wait-agent call");
-        assert!(observation.should_extend_watchdog);
-        assert!(observation.has_open_local_activity);
-        assert!(monitor
-            .summary_for_error()
-            .contains("open_background_agent_waits=1"));
-
-        let wait_result = serde_json::json!({
-            "type": "response_item",
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "wait-1",
-                "output": "reviewer completed"
-            }
-        });
-        std::fs::write(&session_path, format!("{wait_call}\n{wait_result}\n"))
-            .expect("write Codex wait-agent result");
-
-        let observation = monitor
-            .poll(Instant::now())
-            .expect("poll wait-agent result");
-        assert!(observation.should_extend_watchdog);
-        assert!(!observation.has_open_local_activity);
-        assert!(monitor
-            .summary_for_error()
-            .contains("background_agent_waits_finished=1"));
-
-        let observation = monitor
-            .poll(Instant::now())
-            .expect("poll settled wait-agent result");
-        assert!(!observation.should_extend_watchdog);
+        let wait_call = json!({"type": "response_item", "payload": {"type": "function_call", "name": "wait_agent", "call_id": "wait-1"}});
+        std::fs::write(&session_path, format!("{wait_call}\n")).expect("write");
+        let obs = monitor.poll(Instant::now()).expect("poll");
+        assert!(obs.should_extend_watchdog && obs.has_open_local_activity);
+        assert!(monitor.summary_for_error().contains("open_background_agent_waits=1"));
+        let wait_result = json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "wait-1", "output": "reviewer completed"}});
+        std::fs::write(&session_path, format!("{wait_call}\n{wait_result}\n")).expect("write");
+        let obs = monitor.poll(Instant::now()).expect("poll");
+        assert!(obs.should_extend_watchdog && !obs.has_open_local_activity);
+        assert!(monitor.summary_for_error().contains("background_agent_waits_finished=1"));
+        assert!(!monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
     }
 
     #[test]
     fn proposal_053_acp_prompt_metadata_uses_discovery_filesystem_fake() {
-        let output_path = "/tmp/run/proposal_review.json";
-        let expected_output = ExpectedOutputSpec {
-            output_name: "proposal_review".to_string(),
-            target_path: output_path.to_string(),
-            display_label: "Proposal review".to_string(),
-            authorized_roots: vec![domain::discovery::AuthorizedRoot {
-                root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot,
-                root_path: "/tmp/run".to_string(),
-            }],
-            ..expected_output_spec()
-        };
+        let expected_output = expected_output_with_root("proposal_review", "/tmp/run/proposal_review.json", "Proposal review", 1024, None);
         let agent_execution_id = domain::ids::AgentExecutionId::new();
         let context = PrePromptExpectedOutputContext {
             agent_execution_id: agent_execution_id.to_string(),
@@ -7832,67 +6951,23 @@ mod tests {
             owner_kind: "stage_execution".to_string(),
             ..crate::test_requests::execution_request()
         };
-
-        let captured = capture_pre_prompt_expected_outputs(&fake, &req, &context);
-
-        assert_eq!(captured, vec![metadata]);
+        assert_eq!(capture_pre_prompt_expected_outputs(&fake, &req, &context), vec![metadata]);
     }
 
     #[test]
     fn output_envelope_extraction_caps_declared_payload_before_settlement() {
-        let output_path = "/tmp/run/proposal_review.json";
-        let expected_outputs = vec![ExpectedOutputSpec {
-            output_name: "proposal_review".to_string(),
-            target_path: output_path.to_string(),
-            display_label: "Proposal review".to_string(),
-            max_bytes: 8,
-            aggregate_acceptance_cap_bytes: 64,
-            authorized_roots: vec![domain::discovery::AuthorizedRoot {
-                root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot,
-                root_path: "/tmp/run".to_string(),
-            }],
-            ..expected_output_spec()
-        }];
-        let stream =
-            format!("{OUTPUT_START_MARKER}proposal_review>>>1234567890abcdef{OUTPUT_END_MARKER}");
-
+        let expected_outputs = vec![expected_output_with_root("proposal_review", "/tmp/run/proposal_review.json", "Proposal review", 8, None)];
+        let stream = format!("{OUTPUT_START_MARKER}proposal_review>>>1234567890abcdef{OUTPUT_END_MARKER}");
         let artifacts = extract_output_envelopes(&stream, &expected_outputs);
-
         assert_eq!(artifacts.len(), 1);
-        assert_eq!(artifacts[0].name, "proposal_review");
-        assert_eq!(artifacts[0].content, b"123456789");
-        assert_eq!(
-            artifacts[0].source_kind,
-            DiscoveredArtifactSourceKind::ProviderEnvelope
-        );
+        assert_eq!((artifacts[0].name.as_str(), artifacts[0].content.as_slice(), artifacts[0].source_kind), ("proposal_review", b"123456789".as_slice(), DiscoveredArtifactSourceKind::ProviderEnvelope));
     }
 
     #[test]
     fn proposal_090_provider_authored_failure_envelope_is_not_extracted_as_output() {
-        let expected_outputs = vec![ExpectedOutputSpec {
-            output_name: "implementation_progress".to_string(),
-            target_path: "/tmp/run/implementation/progress.md".to_string(),
-            display_label: "Implementation progress".to_string(),
-            contract_id: Some("implementation_progress".to_string()),
-            authorized_roots: vec![domain::discovery::AuthorizedRoot {
-                root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot,
-                root_path: "/tmp/run".to_string(),
-            }],
-            ..expected_output_spec()
-        }];
-        let provider_claim = r#"{
-          "code_writer_engine_failure_v1": {
-            "provider": "junie",
-            "completion_boundary_subtype": "junie_progress_without_terminal_handoff",
-            "public_message": "provider-authored claim"
-          }
-        }"#;
-        let unknown_schema = r#"{
-          "CHAINWORKS_OUTPUT_V2": {
-            "implementation_progress": "not authoritative"
-          }
-        }"#;
-
+        let expected_outputs = vec![expected_output_with_root("implementation_progress", "/tmp/run/implementation/progress.md", "Implementation progress", 1024, Some("implementation_progress"))];
+        let provider_claim = r#"{"code_writer_engine_failure_v1":{"provider":"junie","completion_boundary_subtype":"junie_progress_without_terminal_handoff","public_message":"provider-authored claim"}}"#;
+        let unknown_schema = r#"{"CHAINWORKS_OUTPUT_V2":{"implementation_progress":"not authoritative"}}"#;
         assert!(extract_output_envelopes(provider_claim, &expected_outputs).is_empty());
         assert!(extract_output_envelopes(unknown_schema, &expected_outputs).is_empty());
     }
@@ -7901,1068 +6976,378 @@ mod tests {
     fn streamed_transcript_accumulation_is_capped_with_marker() {
         let mut transcript = "a".repeat(MAX_STREAMED_TRANSCRIPT_BYTES - 4);
         let mut truncated = false;
-
         push_streamed_transcript_chunk(&mut transcript, "bbbbbbbb", &mut truncated);
-
-        assert!(truncated);
-        assert!(transcript.len() <= MAX_STREAMED_TRANSCRIPT_BYTES);
-        assert!(transcript.ends_with(STREAMED_TRANSCRIPT_TRUNCATION_MARKER));
-
-        let len_after_truncation = transcript.len();
+        assert!(truncated && transcript.len() <= MAX_STREAMED_TRANSCRIPT_BYTES && transcript.ends_with(STREAMED_TRANSCRIPT_TRUNCATION_MARKER));
+        let len_after = transcript.len();
         push_streamed_transcript_chunk(&mut transcript, "ignored", &mut truncated);
-        assert_eq!(transcript.len(), len_after_truncation);
+        assert_eq!(transcript.len(), len_after);
     }
 
     #[test]
     fn prompt_error_is_returned_as_failure_transcript() {
-        let transcript = transcript_with_prompt_error(
-            String::new(),
-            "Internal error: You've hit your limit · resets 11:40pm (Asia/Nicosia)",
-        )
-        .expect("prompt error should be preserved");
-
-        assert!(transcript.contains("ACP session/prompt error"));
-        assert!(transcript.contains("hit your limit"));
+        let transcript = transcript_with_prompt_error(String::new(), "Internal error: You've hit your limit · resets 11:40pm (Asia/Nicosia)").expect("preserved");
+        assert!(transcript.contains("ACP session/prompt error") && transcript.contains("hit your limit"));
     }
 
     #[test]
     fn prompt_error_appends_to_existing_streamed_transcript() {
-        let transcript = transcript_with_prompt_error("partial progress".into(), "quota exceeded")
-            .expect("prompt error should be preserved");
-
-        assert!(transcript.starts_with("partial progress\n\nACP session/prompt error"));
-        assert!(transcript.ends_with("quota exceeded"));
+        let transcript = transcript_with_prompt_error("partial progress".into(), "quota exceeded").expect("preserved");
+        assert!(transcript.starts_with("partial progress\n\nACP session/prompt error") && transcript.ends_with("quota exceeded"));
     }
 
     #[test]
     fn final_prompt_response_output_field_is_captured_as_text() {
-        let parsed = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "result": {
-                "stopReason": "end_turn",
-                "sessionId": "codex-session",
-                "output": [
-                    {
-                        "type": "text",
-                        "text": "<<<CHAINWORKS_OUTPUT:implementation_progress>>>{\"status\":\"done\"}<<<END_CHAINWORKS_OUTPUT>>>"
-                    }
-                ]
-            }
-        });
-
-        let chunk = extract_text_chunk(&parsed).expect("final output text should be captured");
-
-        assert!(chunk.contains("<<<CHAINWORKS_OUTPUT:implementation_progress>>>"));
+        let parsed = json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn", "sessionId": "codex-session", "output": [{"type": "text", "text": "<<<CHAINWORKS_OUTPUT:implementation_progress>>>{\"status\":\"done\"}<<<END_CHAINWORKS_OUTPUT>>>"}]}});
+        assert!(extract_text_chunk(&parsed).expect("captured").contains("<<<CHAINWORKS_OUTPUT:implementation_progress>>>"));
     }
 
     #[test]
     fn codex_read_and_search_updates_count_as_meaningful_provider_activity() {
-        let read_update = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "codex-session",
-                "update": {
-                    "type": "read",
-                    "path": "Chainworks Forge/Support/PreviewSupport.swift"
-                }
-            }
-        });
-        let search_update = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "codex-session",
-                "update": {
-                    "type": "search",
-                    "query": "proposal_implementation_auditor"
-                }
-            }
-        });
-        let unknown_update = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "codex-session",
-                "update": {
-                    "type": "unknown"
-                }
-            }
-        });
-
-        assert_eq!(
-            session_update_observation(&read_update),
-            ("provider_activity", true, Some("read".to_string()))
-        );
-        assert_eq!(
-            session_update_observation(&search_update),
-            ("provider_activity", true, Some("search".to_string()))
-        );
-        assert_eq!(
-            session_update_observation(&unknown_update),
-            ("other", false, Some("unknown".to_string()))
-        );
+        let read = session_update_msg("codex-session", json!({"type": "read", "path": "Chainworks Forge/Support/PreviewSupport.swift"}));
+        let search = session_update_msg("codex-session", json!({"type": "search", "query": "proposal_implementation_auditor"}));
+        let unknown = session_update_msg("codex-session", json!({"type": "unknown"}));
+        assert_eq!(session_update_observation(&read), ("provider_activity", true, Some("read".to_string())));
+        assert_eq!(session_update_observation(&search), ("provider_activity", true, Some("search".to_string())));
+        assert_eq!(session_update_observation(&unknown), ("other", false, Some("unknown".to_string())));
     }
 
     #[test]
     fn codex_acp_thought_chunk_preserves_declared_session_update_kind() {
-        let thought_update = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "codex-session",
-                "update": {
-                    "sessionUpdate": "agent_thought_chunk",
-                    "content": {
-                        "type": "text",
-                        "text": "**Planning manual baseline comparison**"
-                    }
-                }
-            }
-        });
-
-        assert_eq!(
-            session_update_observation(&thought_update),
-            (
-                "agent_thought_chunk",
-                true,
-                Some("agent_thought_chunk,text".to_string())
-            )
-        );
-        assert_eq!(
-            timeline_title_for_update("agent_thought_chunk"),
-            "Agent thought"
-        );
+        let thought = session_update_msg("codex-session", json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "**Planning manual baseline comparison**"}}));
+        assert_eq!(session_update_observation(&thought), ("agent_thought_chunk", true, Some("agent_thought_chunk,text".to_string())));
+        assert_eq!(timeline_title_for_update("agent_thought_chunk"), "Agent thought");
     }
 
     #[test]
     fn meaningful_session_updates_refresh_progress_deadline() {
-        assert!(session_update_refreshes_progress_deadline(
-            "provider_activity",
-            true
-        ));
-        assert!(session_update_refreshes_progress_deadline(
-            "tool_call",
-            true
-        ));
-        assert!(session_update_refreshes_progress_deadline(
-            "tool_call_update",
-            true
-        ));
-        assert!(session_update_refreshes_progress_deadline(
-            "text_chunk",
-            true
-        ));
+        for kind in ["provider_activity", "tool_call", "tool_call_update", "text_chunk"] {
+            assert!(session_update_refreshes_progress_deadline(kind, true));
+        }
         assert!(!session_update_refreshes_progress_deadline("other", false));
     }
 
     #[test]
     fn antigravity_capacity_prompt_error_is_provider_quota() {
-        let failure = classify_prompt_error_response(
-            "antigravity",
-            Some(500),
-            "You have exhausted your capacity on this model.",
-        );
-
-        assert_eq!(failure.failure_phase, "provider_quota");
-        assert!(failure.message.contains("provider quota/capacity failure"));
-        assert!(failure.detail.contains("jsonrpc_error_code=500"));
+        let f = classify_prompt_error_response("antigravity", Some(500), "You have exhausted your capacity on this model.");
+        assert_eq!(f.failure_phase, "provider_quota");
+        assert!(f.message.contains("provider quota/capacity failure") && f.detail.contains("jsonrpc_error_code=500"));
     }
 
     #[test]
     fn claude_session_limit_prompt_error_is_provider_quota() {
-        let failure = classify_prompt_error_response(
-            "claude",
-            Some(-32603),
-            "Internal error: You've hit your session limit · resets 8pm (Asia/Nicosia)",
-        );
-
-        assert_eq!(failure.failure_phase, "provider_quota");
-        assert!(failure.message.contains("provider quota/capacity failure"));
-        assert!(failure.detail.contains("jsonrpc_error_code=-32603"));
+        let f = classify_prompt_error_response("claude", Some(-32603), "Internal error: You've hit your session limit · resets 8pm (Asia/Nicosia)");
+        assert_eq!(f.failure_phase, "provider_quota");
+        assert!(f.message.contains("provider quota/capacity failure") && f.detail.contains("jsonrpc_error_code=-32603"));
     }
 
     #[test]
     fn proposal_089_completion_capture_uses_assistant_text_chunks_not_tool_or_thought_chunks() {
-        let thought = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "junie-session",
-                "update": {
-                    "sessionUpdate": "agent_thought_chunk",
-                    "content": {"type": "text", "text": "Task: Return JSON object"}
-                }
-            }
-        });
-        let tool = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "junie-session",
-                "update": {
-                    "sessionUpdate": "tool_call",
-                    "title": "Open CHAINWORKS_OUTPUT",
-                    "content": [{"type": "content", "content": {"type": "text", "text": "CHAINWORKS_OUTPUT"}}]
-                }
-            }
-        });
-        let message = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "junie-session",
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {
-                        "type": "text",
-                        "text": "{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"not_run\",\"commands\":[]}}}"
-                    }
-                }
-            }
-        });
-        let claude_text_chunk = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "claude-session",
-                "update": {
-                    "sessionUpdate": "text_chunk",
-                    "content": {
-                        "type": "text",
-                        "text": "{\"CHAINWORKS_OUTPUT\":{\"proposal_review_ui\":{\"decision\":\"approve\"}}}"
-                    }
-                }
-            }
-        });
-
+        let thought = session_update_msg("junie-session", json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Task: Return JSON object"}}));
+        let tool = session_update_msg("junie-session", json!({"sessionUpdate": "tool_call", "title": "Open CHAINWORKS_OUTPUT", "content": [{"type": "content", "content": {"type": "text", "text": "CHAINWORKS_OUTPUT"}}]}));
+        let msg_text = "{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"not_run\",\"commands\":[]}}}";
+        let claude_text = "{\"CHAINWORKS_OUTPUT\":{\"proposal_review_ui\":{\"decision\":\"approve\"}}}";
+        let message = session_update_msg("junie-session", json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": msg_text}}));
+        let claude = session_update_msg("claude-session", json!({"sessionUpdate": "text_chunk", "content": {"type": "text", "text": claude_text}}));
         assert_eq!(extract_agent_message_chunk(&thought), None);
         assert_eq!(extract_agent_message_chunk(&tool), None);
-        assert_eq!(
-            extract_agent_message_chunk(&message).as_deref(),
-            Some(
-                "{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"not_run\",\"commands\":[]}}}"
-            )
-        );
-        assert_eq!(
-            extract_agent_message_chunk(&claude_text_chunk).as_deref(),
-            Some("{\"CHAINWORKS_OUTPUT\":{\"proposal_review_ui\":{\"decision\":\"approve\"}}}")
-        );
+        assert_eq!(extract_agent_message_chunk(&message).as_deref(), Some(msg_text));
+        assert_eq!(extract_agent_message_chunk(&claude).as_deref(), Some(claude_text));
     }
 
     #[test]
-    fn proposal_088_completion_capture_prefers_terminal_final_response_after_large_streamed_prelude(
-    ) {
-        let expected_outputs = vec![ExpectedOutputSpec {
-            output_name: "implementation_progress".to_string(),
-            target_path: "/tmp/run/implementation/progress.json".to_string(),
-            display_label: "Implementation progress".to_string(),
-            ..expected_output_spec()
-        }];
+    fn proposal_088_completion_capture_prefers_terminal_final_response_after_large_streamed_prelude() {
+        let expected_outputs = vec![expected_output("implementation_progress", "/tmp/run/implementation/progress.json", "Implementation progress")];
         let mut capture = CompletionTextCapture::default();
         capture.push_streamed_update(&"p".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 512));
-        capture.set_terminal_final_response(
-            "done\n<<<CHAINWORKS_OUTPUT:implementation_progress>>>{\"status\":\"done\"}<<<END_CHAINWORKS_OUTPUT>>>",
-        );
-
+        capture.set_terminal_final_response("done\n<<<CHAINWORKS_OUTPUT:implementation_progress>>>{\"status\":\"done\"}<<<END_CHAINWORKS_OUTPUT>>>");
         let selected = capture.select_extraction_input();
-        let artifacts =
-            extract_output_envelopes(selected.text.as_deref().unwrap(), &expected_outputs);
-
-        assert_eq!(
-            selected.metadata.capture_source,
-            Some(crate::AcpCompletionCaptureSource::TerminalFinalResponse)
-        );
-        assert_eq!(selected.metadata.completion_text_truncated, false);
-        assert_eq!(selected.metadata.extraction_input_truncated, false);
-        assert_eq!(artifacts.len(), 1);
-        assert_eq!(artifacts[0].name, "implementation_progress");
+        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &expected_outputs);
+        assert_eq!(selected.metadata.capture_source, Some(AcpCompletionCaptureSource::TerminalFinalResponse));
+        assert!(!selected.metadata.completion_text_truncated && !selected.metadata.extraction_input_truncated);
+        assert_eq!((artifacts.len(), artifacts[0].name.as_str()), (1, "implementation_progress"));
     }
 
     #[test]
     fn provider_session_store_final_response_is_used_before_streamed_tail() {
-        let expected_outputs = vec![ExpectedOutputSpec {
-            output_name: "tests_result".to_string(),
-            target_path: "/tmp/run/implementation/tests-result.json".to_string(),
-            display_label: "Tests result".to_string(),
-            ..expected_output_spec()
-        }];
+        let expected_outputs = vec![expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "Tests result")];
         let mut capture = CompletionTextCapture::default();
-        capture.push_streamed_update(
-            "\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"stale\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>",
-        );
-        capture.set_provider_session_store_final_response(
-            "\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"passed\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>",
-        );
-
+        capture.push_streamed_update("\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"stale\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>");
+        capture.set_provider_session_store_final_response("\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"passed\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>");
         let selected = capture.select_extraction_input();
-        let artifacts =
-            extract_output_envelopes(selected.text.as_deref().unwrap(), &expected_outputs);
-
-        assert_eq!(
-            selected.metadata.capture_source,
-            Some(crate::AcpCompletionCaptureSource::ProviderSessionStoreFinalResponse)
-        );
-        assert_eq!(artifacts.len(), 1);
-        assert_eq!(artifacts[0].name, "tests_result");
-        let content =
-            std::str::from_utf8(&artifacts[0].content).expect("artifact content is utf-8");
-        assert!(content.contains("\"passed\""));
+        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &expected_outputs);
+        assert_eq!(selected.metadata.capture_source, Some(AcpCompletionCaptureSource::ProviderSessionStoreFinalResponse));
+        assert_eq!((artifacts.len(), artifacts[0].name.as_str()), (1, "tests_result"));
+        assert!(std::str::from_utf8(&artifacts[0].content).expect("utf-8").contains("\"passed\""));
     }
 
     #[test]
-    fn proposal_088_completion_capture_streamed_tail_finds_output_after_large_prelude_without_terminal_text(
-    ) {
-        let expected_outputs = vec![ExpectedOutputSpec {
-            output_name: "tests_result".to_string(),
-            target_path: "/tmp/run/implementation/tests-result.json".to_string(),
-            display_label: "Tests result".to_string(),
-            ..expected_output_spec()
-        }];
+    fn proposal_088_completion_capture_streamed_tail_finds_output_after_large_prelude_without_terminal_text() {
+        let expected_outputs = vec![expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "Tests result")];
         let mut capture = CompletionTextCapture::default();
         capture.push_streamed_update(&"p".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 512));
-        capture.push_streamed_update(
-            "\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"passed\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>",
-        );
-
-        let selected = capture.select_extraction_input_with_capped_stream(
-            Some(&"p".repeat(MAX_STREAMED_TRANSCRIPT_BYTES)),
-            true,
-        );
-        let artifacts =
-            extract_output_envelopes(selected.text.as_deref().unwrap(), &expected_outputs);
-
-        assert_eq!(
-            selected.metadata.capture_source,
-            Some(crate::AcpCompletionCaptureSource::StreamedUpdateTail)
-        );
-        assert!(selected.metadata.completion_text_truncated);
-        assert!(selected.metadata.extraction_input_truncated);
-        assert_eq!(artifacts.len(), 1);
-        assert_eq!(artifacts[0].name, "tests_result");
+        capture.push_streamed_update("\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"passed\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>");
+        let selected = capture.select_extraction_input_with_capped_stream(Some(&"p".repeat(MAX_STREAMED_TRANSCRIPT_BYTES)), true);
+        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &expected_outputs);
+        assert_eq!(selected.metadata.capture_source, Some(AcpCompletionCaptureSource::StreamedUpdateTail));
+        assert!(selected.metadata.completion_text_truncated && selected.metadata.extraction_input_truncated);
+        assert_eq!((artifacts.len(), artifacts[0].name.as_str()), (1, "tests_result"));
     }
 
     #[test]
     fn proposal_088_completion_capture_reports_truncated_extraction_input_metadata() {
         let mut capture = CompletionTextCapture::default();
-        capture.set_terminal_final_response(&format!(
-            "{}tail",
-            "x".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 128)
-        ));
-
+        capture.set_terminal_final_response(&format!("{}tail", "x".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 128)));
         let selected = capture.select_extraction_input();
         let text = selected.text.expect("truncated capture text");
-
-        assert_eq!(
-            selected.metadata.capture_status,
-            crate::AcpCompletionCaptureStatus::Captured
-        );
-        assert_eq!(
-            selected.metadata.capture_source,
-            Some(crate::AcpCompletionCaptureSource::TerminalFinalResponse)
-        );
-        assert_eq!(
-            selected.metadata.raw_byte_limit,
-            COMPLETION_CAPTURE_RAW_BYTE_LIMIT as u64
-        );
-        assert_eq!(
-            selected.metadata.captured_byte_count,
-            COMPLETION_CAPTURE_RAW_BYTE_LIMIT as u64
-        );
-        assert!(selected.metadata.completion_text_truncated);
-        assert!(selected.metadata.extraction_input_truncated);
+        assert_eq!(selected.metadata.capture_status, AcpCompletionCaptureStatus::Captured);
+        assert_eq!(selected.metadata.capture_source, Some(AcpCompletionCaptureSource::TerminalFinalResponse));
+        assert_eq!(selected.metadata.raw_byte_limit, COMPLETION_CAPTURE_RAW_BYTE_LIMIT as u64);
+        assert_eq!(selected.metadata.captured_byte_count, COMPLETION_CAPTURE_RAW_BYTE_LIMIT as u64);
+        assert!(selected.metadata.completion_text_truncated && selected.metadata.extraction_input_truncated);
         assert_eq!(text.len(), COMPLETION_CAPTURE_RAW_BYTE_LIMIT);
-        let expected_sha256 = sha256_hex(text.as_bytes());
-        assert_eq!(
-            selected.metadata.extraction_input_sha256.as_deref(),
-            Some(expected_sha256.as_str())
-        );
+        assert_eq!(selected.metadata.extraction_input_sha256.as_deref(), Some(sha256_hex(text.as_bytes()).as_str()));
     }
 
     #[test]
     fn proposal_088_completion_capture_classifies_empty_terminal_final_response() {
         let mut capture = CompletionTextCapture::default();
         capture.set_terminal_final_response("   \n\t");
-
         let selected = capture.select_extraction_input();
-
         assert_eq!(selected.text, None);
-        assert_eq!(
-            selected.metadata.capture_status,
-            crate::AcpCompletionCaptureStatus::Absent
-        );
-        assert_eq!(
-            selected.metadata.absence_reason,
-            Some(crate::AcpCompletionAbsenceReason::TerminalResponseWithoutText)
-        );
+        assert_eq!(selected.metadata.capture_status, AcpCompletionCaptureStatus::Absent);
+        assert_eq!(selected.metadata.absence_reason, Some(AcpCompletionAbsenceReason::TerminalResponseWithoutText));
     }
 
     #[test]
     fn json_chainworks_output_extraction_caps_declared_payload_before_settlement() {
         let output_path = "/tmp/run/implementation/progress.md";
-        let expected_outputs = vec![ExpectedOutputSpec {
-            output_name: "implementation_progress".to_string(),
-            target_path: output_path.to_string(),
-            display_label: "Implementation progress".to_string(),
-            max_bytes: 4,
-            aggregate_acceptance_cap_bytes: 64,
-            authorized_roots: vec![domain::discovery::AuthorizedRoot {
-                root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot,
-                root_path: "/tmp/run".to_string(),
-            }],
-            ..expected_output_spec()
-        }];
-        let stream = serde_json::json!({
-            "CHAINWORKS_OUTPUT": {
-                output_path: "abcdef",
-            }
-        })
-        .to_string();
-
+        let expected_outputs = vec![expected_output_with_root("implementation_progress", output_path, "Implementation progress", 4, None)];
+        let stream = json!({"CHAINWORKS_OUTPUT": {output_path: "abcdef"}}).to_string();
         let artifacts = extract_output_envelopes(&stream, &expected_outputs);
-
         assert_eq!(artifacts.len(), 1);
-        assert_eq!(artifacts[0].name, output_path);
-        assert_eq!(artifacts[0].content, b"abcde");
-        assert_eq!(
-            artifacts[0].source_kind,
-            DiscoveredArtifactSourceKind::ChainworksOutput
-        );
+        assert_eq!((artifacts[0].name.as_str(), artifacts[0].content.as_slice(), artifacts[0].source_kind), (output_path, b"abcde".as_slice(), DiscoveredArtifactSourceKind::ChainworksOutput));
     }
 
     #[test]
     fn json_chainworks_output_is_extracted_from_fenced_final_text_with_trailing_prose() {
-        let expected_outputs = vec![ExpectedOutputSpec {
-            output_name: "tests_result".to_string(),
-            target_path: "/tmp/run/implementation/tests-result.json".to_string(),
-            display_label: "tests result".to_string(),
-            ..expected_output_spec()
-        }];
+        let expected_outputs = vec![expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "tests result")];
         let stream = "done\n```json\n{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"passed\",\"commands\":[]}}}\n```\nthanks";
-
         let artifacts = extract_output_envelopes(stream, &expected_outputs);
-
-        assert_eq!(artifacts.len(), 1);
-        assert_eq!(artifacts[0].name, "tests_result");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&artifacts[0].content).unwrap(),
-            serde_json::json!({"status": "passed", "commands": []})
-        );
-        assert_eq!(
-            artifacts[0].source_kind,
-            DiscoveredArtifactSourceKind::ChainworksOutput
-        );
+        assert_eq!((artifacts.len(), artifacts[0].name.as_str(), artifacts[0].source_kind), (1, "tests_result", DiscoveredArtifactSourceKind::ChainworksOutput));
+        assert_eq!(serde_json::from_slice::<Value>(&artifacts[0].content).unwrap(), json!({"status": "passed", "commands": []}));
     }
 
     #[test]
     fn stringified_json_chainworks_output_is_extracted_from_final_text() {
-        let expected_outputs = vec![ExpectedOutputSpec {
-            output_name: "implementation_self_assessment".to_string(),
-            target_path: "/tmp/run/implementation/self-assessment.json".to_string(),
-            display_label: "implementation self assessment".to_string(),
-            ..expected_output_spec()
-        }];
-        let stream = serde_json::json!(
-            "{\"CHAINWORKS_OUTPUT\":{\"implementation_self_assessment\":{\"status\":\"needs_code_fixes\",\"remaining_code_tasks\":[]}}}"
-        )
-        .to_string();
-
+        let expected_outputs = vec![expected_output("implementation_self_assessment", "/tmp/run/implementation/self-assessment.json", "implementation self assessment")];
+        let stream = json!("{\"CHAINWORKS_OUTPUT\":{\"implementation_self_assessment\":{\"status\":\"needs_code_fixes\",\"remaining_code_tasks\":[]}}}").to_string();
         let artifacts = extract_output_envelopes(&stream, &expected_outputs);
-
-        assert_eq!(artifacts.len(), 1);
-        assert_eq!(artifacts[0].name, "implementation_self_assessment");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&artifacts[0].content).unwrap(),
-            serde_json::json!({"status": "needs_code_fixes", "remaining_code_tasks": []})
-        );
-        assert_eq!(
-            artifacts[0].source_kind,
-            DiscoveredArtifactSourceKind::ChainworksOutput
-        );
+        assert_eq!((artifacts.len(), artifacts[0].name.as_str(), artifacts[0].source_kind), (1, "implementation_self_assessment", DiscoveredArtifactSourceKind::ChainworksOutput));
+        assert_eq!(serde_json::from_slice::<Value>(&artifacts[0].content).unwrap(), json!({"status": "needs_code_fixes", "remaining_code_tasks": []}));
     }
 
     #[test]
     fn labeled_expected_output_json_fences_are_extracted_without_chainworks_envelope() {
         let expected_outputs = vec![
-            ExpectedOutputSpec {
-                output_name: "implementation_progress".to_string(),
-                target_path: "/tmp/run/implementation/progress.json".to_string(),
-                display_label: "implementation progress".to_string(),
-                contract_id: Some("implementation_progress".to_string()),
-                ..expected_output_spec()
-            },
-            ExpectedOutputSpec {
-                output_name: "implementation_self_assessment".to_string(),
-                target_path: "/tmp/run/implementation/self-assessment.json".to_string(),
-                display_label: "implementation self assessment".to_string(),
-                contract_id: Some("implementation_self_assessment_v2".to_string()),
-                ..expected_output_spec()
-            },
-            ExpectedOutputSpec {
-                output_name: "tests_result".to_string(),
-                target_path: "/tmp/run/implementation/tests-result.json".to_string(),
-                display_label: "tests result".to_string(),
-                contract_id: Some("tests_result".to_string()),
-                ..expected_output_spec()
-            },
+            ExpectedOutputSpec { contract_id: Some("implementation_progress".into()), ..expected_output("implementation_progress", "/tmp/run/implementation/progress.json", "implementation progress") },
+            ExpectedOutputSpec { contract_id: Some("implementation_self_assessment_v2".into()), ..expected_output("implementation_self_assessment", "/tmp/run/implementation/self-assessment.json", "implementation self assessment") },
+            ExpectedOutputSpec { contract_id: Some("tests_result".into()), ..expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "tests result") },
         ];
-        let stream = r#"
-Implementation progress:
-```json
-{"status":"in_progress","summary":"continued P084","completed_tasks":[],"remaining_tasks":["swift readback"]}
-```
-
-implementation_self_assessment
-```json
-{"status":"needs_code_fixes","implementation_complete":false,"verification_green":true,"remaining_code_tasks":[],"handoff_tasks":[],"known_risks":[],"tests_run":[],"docs_impacted":[]}
-```
-
-Tests result:
-```json
-{"status":"passed","commands":["./scripts/test-gate.sh proposal-084"],"failures":[]}
-```
-"#;
-
+        let stream = "\nImplementation progress:\n```json\n{\"status\":\"in_progress\",\"summary\":\"continued P084\",\"completed_tasks\":[],\"remaining_tasks\":[\"swift readback\"]}\n```\n\nimplementation_self_assessment\n```json\n{\"status\":\"needs_code_fixes\",\"implementation_complete\":false,\"verification_green\":true,\"remaining_code_tasks\":[],\"handoff_tasks\":[],\"known_risks\":[],\"tests_run\":[],\"docs_impacted\":[]}\n```\n\nTests result:\n```json\n{\"status\":\"passed\",\"commands\":[\"./scripts/test-gate.sh proposal-084\"],\"failures\":[]}\n```\n";
         let artifacts = extract_output_envelopes(stream, &expected_outputs);
-
-        for output_name in [
-            "implementation_progress",
-            "implementation_self_assessment",
-            "tests_result",
-        ] {
-            assert!(
-                artifacts
-                    .iter()
-                    .any(|artifact| artifact.name == output_name),
-                "missing labeled output {output_name}: {artifacts:?}"
-            );
+        for name in ["implementation_progress", "implementation_self_assessment", "tests_result"] {
+            assert!(artifacts.iter().any(|a| a.name == name), "missing labeled output {name}: {artifacts:?}");
         }
     }
 
-    // SEC-P079-HIGH-001: p079_path_parents_have_no_symlinks must also reject paths where
-    // the final file component is a symlink (not only parent directories).
-    // Uses canonicalized tempdir path to avoid macOS /var → /private/var parent symlink.
     #[tokio::test]
     async fn sec_high_001_path_check_rejects_symlinked_final_component() {
         use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().unwrap();
-        // Canonicalize the tempdir path to resolve platform-level symlinks (e.g. macOS /var→/private/var)
-        // so that parent-component walks do not spuriously fail on platform symlinks.
         let canon_dir = dir.path().canonicalize().unwrap();
         let real_file = canon_dir.join("real_output.json");
         std::fs::write(&real_file, b"original").unwrap();
-        // Create a symlink that points at the real file (same directory — no parent symlink).
         let symlink_path = canon_dir.join("declared_output.json");
         symlink(&real_file, &symlink_path).unwrap();
-        // The final component is a symlink; p079_path_parents_have_no_symlinks must return false.
-        let result = p079_path_parents_have_no_symlinks(symlink_path.to_str().unwrap()).await;
-        assert!(
-            !result,
-            "p079_path_parents_have_no_symlinks must return false when final component is a symlink"
-        );
-        // A non-existent file on a canon path must return true (no symlink present on final component).
-        let new_output = canon_dir.join("new_output.json");
-        let result_new = p079_path_parents_have_no_symlinks(new_output.to_str().unwrap()).await;
-        assert!(
-            result_new,
-            "p079_path_parents_have_no_symlinks must return true for a non-existent file (no symlink) on canon path"
-        );
+        assert!(!p079_path_parents_have_no_symlinks(symlink_path.to_str().unwrap()).await);
+        assert!(p079_path_parents_have_no_symlinks(canon_dir.join("new_output.json").to_str().unwrap()).await);
     }
 
     #[test]
     fn sec_med_001_sanitized_event_label_excludes_provider_controlled_content() {
-        // SEC-MED-001: p079_sanitized_event_label must not include provider-controlled title
-        // or option IDs that could carry credentials, tokens, or absolute paths.
         let label = p079_sanitized_event_label("42", "fs_write_canonical_output_path");
-        assert!(label.contains("id=42"), "label must include request id");
-        assert!(
-            label.contains("resource_kind="),
-            "label must include resource_kind"
-        );
-        // Must NOT include "title=" which would include provider-controlled text.
-        assert!(
-            !label.contains("title="),
-            "sanitized label must not include provider-controlled title"
-        );
-        // Must NOT include "options=" which would include provider-controlled option IDs.
-        assert!(
-            !label.contains("options="),
-            "sanitized label must not include provider-controlled options"
-        );
+        assert!(label.contains("id=42") && label.contains("resource_kind="));
+        assert!(!label.contains("title=") && !label.contains("options="));
     }
 
     #[test]
     fn sec_med_001_sanitized_label_with_credential_like_resource_kind_is_safe() {
-        // SEC-MED-001: even if a resource_kind string were adversarial (which it can't be
-        // since it comes from p079_classify_resource_kind_from_tool, a server-side function),
-        // the label format does not embed arbitrary provider strings.
         let label = p079_sanitized_event_label("req-99", "fs_write_canonical_output_path");
-        // The label is bounded and does not include raw permission params.
-        assert!(!label.is_empty());
-        // Key invariant: label never contains path separators from provider data.
-        assert!(
-            !label.contains("/Users/"),
-            "label must not contain filesystem paths"
-        );
-        assert!(
-            !label.contains("Bearer "),
-            "label must not contain bearer tokens"
-        );
+        assert!(!label.is_empty() && !label.contains("/Users/") && !label.contains("Bearer "));
     }
-
-    // SEC-P079-001 regression tests for build_p079_repair_permission_grant.
-    // These verify that during a P079 repair turn, the transport ONLY selects allow_once
-    // options and never grants allow_always, even when allow_always is offered first.
-    // This enforces the single-use posture required by the approved proposal.
 
     #[test]
     fn sec_p079_001_repair_grant_selects_allow_once_when_both_options_present() {
-        // SEC-P079-001: even if allow_always is listed first, build_p079_repair_permission_grant
-        // must select allow_once. Never grant persistent access during a P079 repair turn.
-        let params = serde_json::json!({
-            "toolCall": {
-                "name": "write_file",
-                "input": {"file_path": "/tmp/.chainworks/proposals/current/proposal.md"}
-            },
-            "options": [
-                {
-                    "kind": "allow_always",
-                    "optionId": "Always allow write_file",
-                    "name": "Always allow write_file"
-                },
-                {
-                    "kind": "allow_once",
-                    "optionId": "allow_once",
-                    "name": "Allow once"
-                }
-            ]
-        });
-
-        let grant = build_p079_repair_permission_grant(&serde_json::json!(5), &params)
-            .expect("grant must be Some when allow_once is available");
-
-        // Must select allow_once, never allow_always.
-        assert_eq!(grant["id"], serde_json::json!(5));
-        assert_eq!(
-            grant["result"]["outcome"]["optionId"],
-            serde_json::json!("allow_once"),
-            "SEC-P079-001: P079 repair grant must select allow_once, not allow_always"
+        let params = p079_write_params(
+            json!({"file_path": "/tmp/.chainworks/proposals/current/proposal.md"}),
+            json!([{"kind": "allow_always", "optionId": "Always allow write_file", "name": "Always allow write_file"}, {"kind": "allow_once", "optionId": "allow_once", "name": "Allow once"}]),
         );
+        let grant = build_p079_repair_permission_grant(&json!(5), &params).expect("grant");
+        assert_eq!((&grant["id"], &grant["result"]["outcome"]["optionId"]), (&json!(5), &json!("allow_once")));
     }
 
     #[test]
     fn sec_p079_001_repair_grant_returns_none_when_only_allow_always_offered() {
-        // SEC-P079-001: if the provider offers only allow_always (no allow_once option),
-        // build_p079_repair_permission_grant must return None so the caller can fail closed.
-        // Granting allow_always during a repair turn violates the P079 posture.
-        let params = serde_json::json!({
-            "toolCall": {
-                "name": "write_file",
-                "input": {"file_path": "/tmp/.chainworks/proposals/current/proposal.md"}
-            },
-            "options": [
-                {
-                    "kind": "allow_always",
-                    "optionId": "Always allow write_file",
-                    "name": "Always allow write_file"
-                }
-            ]
-        });
-
-        let grant = build_p079_repair_permission_grant(&serde_json::json!(6), &params);
-        assert!(
-            grant.is_none(),
-            "SEC-P079-001: P079 repair grant must return None (fail closed) when no allow_once option exists"
+        let params = p079_write_params(
+            json!({"file_path": "/tmp/.chainworks/proposals/current/proposal.md"}),
+            json!([{"kind": "allow_always", "optionId": "Always allow write_file", "name": "Always allow write_file"}]),
         );
+        assert!(build_p079_repair_permission_grant(&json!(6), &params).is_none());
     }
 
     #[test]
     fn sec_p079_001_repair_grant_returns_none_when_no_options() {
-        // SEC-P079-001: empty options list must return None (fail closed).
-        let params = serde_json::json!({
-            "toolCall": {"name": "write_file"},
-            "options": []
-        });
-        let grant = build_p079_repair_permission_grant(&serde_json::json!(7), &params);
-        assert!(
-            grant.is_none(),
-            "SEC-P079-001: P079 repair grant must return None when options list is empty"
-        );
+        let params = json!({"toolCall": {"name": "write_file"}, "options": []});
+        assert!(build_p079_repair_permission_grant(&json!(7), &params).is_none());
     }
 
     #[test]
     fn sec_p079_001_repair_grant_selects_correct_allow_once_option_id() {
-        // SEC-P079-001: the optionId returned must exactly match the allow_once option's ID,
-        // not a hardcoded string. Providers may use custom allow_once optionIds.
-        let params = serde_json::json!({
-            "toolCall": {"name": "write_file"},
-            "options": [
-                {"kind": "reject_once", "optionId": "No", "name": "No"},
-                {"kind": "allow_once", "optionId": "Yes", "name": "Yes, once"}
-            ]
-        });
-        let grant = build_p079_repair_permission_grant(&serde_json::json!(8), &params)
-            .expect("grant must be Some when allow_once is available");
-        assert_eq!(
-            grant["result"]["outcome"]["optionId"],
-            serde_json::json!("Yes"),
-            "SEC-P079-001: optionId must match the provider's allow_once option, not a hardcoded string"
-        );
+        let params = json!({"toolCall": {"name": "write_file"}, "options": [{"kind": "reject_once", "optionId": "No", "name": "No"}, {"kind": "allow_once", "optionId": "Yes", "name": "Yes, once"}]});
+        let grant = build_p079_repair_permission_grant(&json!(8), &params).expect("grant");
+        assert_eq!(grant["result"]["outcome"]["optionId"], json!("Yes"));
     }
-
-    // SEC-P079-002 regression tests for p079_sanitize_method_name / p079_extract_decision_fields.
-    // These verify that provider-controlled tool names are sanitized before storage in
-    // permission_decisions.method, preventing log injection, newline injection, or token leakage.
 
     #[test]
     fn sec_p079_002_extract_decision_fields_strips_newlines_from_tool_name() {
-        // SEC-P079-002: a provider sending a tool name with embedded newlines (log injection)
-        // must have them stripped before the name reaches permission_decisions.method storage.
-        // The newline is removed, preventing a single field from spanning log lines.
-        let params = serde_json::json!({
-            "toolCall": {
-                "name": "write_file\nX-Injected-Header: evil",
-                "input": {"file_path": "/tmp/output.json"}
-            }
-        });
-        let (tool_name, _path) = p079_extract_decision_fields(&params);
-        assert!(
-            !tool_name.contains('\n'),
-            "SEC-P079-002: newlines must be stripped from provider-controlled tool name"
-        );
-        assert!(
-            !tool_name.contains('\r'),
-            "SEC-P079-002: carriage returns must be stripped from provider-controlled tool name"
-        );
-        // After stripping the newline the value is a single concatenated string —
-        // no log line break is possible.
-        assert!(
-            tool_name.starts_with("write_file"),
-            "legitimate tool name prefix must be preserved after sanitization"
-        );
+        let (tool_name, _) = p079_extract_decision_fields(&json!({"toolCall": {"name": "write_file\nX-Injected-Header: evil", "input": {"file_path": "/tmp/output.json"}}}));
+        assert!(!tool_name.contains('\n') && !tool_name.contains('\r') && tool_name.starts_with("write_file"));
     }
 
     #[test]
     fn sec_p079_002_extract_decision_fields_strips_control_chars_from_tool_name() {
-        // SEC-P079-002: carriage returns, tabs, and other ASCII control characters
-        // must be stripped from the tool name.
-        let params = serde_json::json!({
-            "toolCall": {
-                "name": "write_file\r\n\t\x07crafted",
-                "input": {"file_path": "/tmp/output.json"}
-            }
-        });
-        let (tool_name, _path) = p079_extract_decision_fields(&params);
-        assert!(
-            !tool_name.chars().any(|c| c.is_ascii_control()),
-            "SEC-P079-002: all ASCII control characters must be stripped from tool name"
-        );
+        let (tool_name, _) = p079_extract_decision_fields(&json!({"toolCall": {"name": "write_file\r\n\t\x07crafted", "input": {"file_path": "/tmp/output.json"}}}));
+        assert!(!tool_name.chars().any(|c| c.is_ascii_control()));
     }
 
     #[test]
     fn sec_p079_002_extract_decision_fields_caps_tool_name_length() {
-        // SEC-P079-002: very long tool names (potential amplification attack) must be
-        // capped at MAX_METHOD_BYTES to prevent resource bloat in readback.
-        let long_name = "x".repeat(512);
-        let params = serde_json::json!({
-            "toolCall": {
-                "name": long_name,
-                "input": {"file_path": "/tmp/output.json"}
-            }
-        });
-        let (tool_name, _path) = p079_extract_decision_fields(&params);
-        assert!(
-            tool_name.len() <= 128,
-            "SEC-P079-002: tool name must be capped at 128 bytes; got {} bytes",
-            tool_name.len()
-        );
+        let (tool_name, _) = p079_extract_decision_fields(&json!({"toolCall": {"name": "x".repeat(512), "input": {"file_path": "/tmp/output.json"}}}));
+        assert!(tool_name.len() <= 128);
     }
 
     #[test]
     fn sec_p079_002_sanitize_method_name_preserves_legitimate_tool_names() {
-        // SEC-P079-002: sanitization must not corrupt normal, clean tool names.
-        assert_eq!(p079_sanitize_method_name("write_file"), "write_file");
-        assert_eq!(
-            p079_sanitize_method_name("str_replace_editor"),
-            "str_replace_editor"
-        );
-        assert_eq!(p079_sanitize_method_name("create_file"), "create_file");
-        assert_eq!(p079_sanitize_method_name(""), "");
+        for name in ["write_file", "str_replace_editor", "create_file", ""] {
+            assert_eq!(p079_sanitize_method_name(name), name);
+        }
     }
 
     #[test]
     fn sec_p079_002_sanitize_method_name_utf8_safe_truncation_no_panic() {
-        // SEC-P079-002: truncation at 128 bytes must not panic on multibyte UTF-8 characters.
-        // Build a string with 4-byte UTF-8 emoji (🔥 = \u{1F525}) that crosses the 128-byte boundary.
-        // 32 * 4 = 128 bytes exactly, then add one more emoji so len() > 128.
-        let emoji = "🔥";
-        let s: String = emoji.repeat(33); // 33 * 4 = 132 bytes
-        let result = p079_sanitize_method_name(&s);
-        // Must not panic and must be <= 128 bytes.
-        assert!(
-            result.len() <= 128,
-            "Truncation exceeded 128 bytes: {}",
-            result.len()
-        );
-        // Must be valid UTF-8 (String guarantees this, but verify round-trip).
-        assert!(std::str::from_utf8(result.as_bytes()).is_ok());
+        let result = p079_sanitize_method_name(&"🔥".repeat(33));
+        assert!(result.len() <= 128 && std::str::from_utf8(result.as_bytes()).is_ok());
     }
 
     #[test]
     fn sec_p079_002_sanitize_method_name_redacts_absolute_path() {
-        // SEC-P079-002: absolute paths embedded as tool names must be redacted.
-        let result = p079_sanitize_method_name("/Users/user/.ssh/id_rsa");
-        assert_eq!(result, "[REDACTED_PATH]");
+        assert_eq!(p079_sanitize_method_name("/Users/user/.ssh/id_rsa"), "[REDACTED_PATH]");
     }
 
     #[test]
     fn sec_p079_002_sanitize_method_name_redacts_bearer_credential() {
-        // SEC-P079-002: bearer token patterns in tool names must be redacted.
-        let result = p079_sanitize_method_name("Bearer eyJhbGciOiJIUzI1NiJ9");
-        assert_eq!(result, "[REDACTED_CREDENTIAL]");
+        assert_eq!(p079_sanitize_method_name("Bearer eyJhbGciOiJIUzI1NiJ9"), "[REDACTED_CREDENTIAL]");
     }
 
-    // SEC-P079-MED-004: embedded absolute paths (not just leading slash) must be redacted.
     #[test]
     fn sec_p079_med_004_sanitize_method_name_redacts_embedded_path() {
-        // Tool name like "write_file_/Users/user/.ssh/id_rsa" was previously not redacted
-        // because starts_with('/') is false. Now caught by embedded /Users/ check.
-        let result = p079_sanitize_method_name("write_file_/Users/user/.ssh/id_rsa");
-        assert_eq!(
-            result, "[REDACTED_PATH]",
-            "embedded /Users/ path must be redacted"
-        );
-        let result2 = p079_sanitize_method_name("read_/home/admin/credentials.json");
-        assert_eq!(
-            result2, "[REDACTED_PATH]",
-            "embedded /home/ path must be redacted"
-        );
-        let result3 = p079_sanitize_method_name("cat_/etc/passwd");
-        assert_eq!(
-            result3, "[REDACTED_PATH]",
-            "embedded /etc/ path must be redacted"
-        );
-    }
-
-    // SEC-P079-MED-004: common API token prefixes in tool names must be redacted.
-    #[test]
-    fn sec_p079_med_004_sanitize_method_name_redacts_common_token_prefixes() {
-        let cases = [
-            ("sk-ant-api123456789abcdef", "[REDACTED_CREDENTIAL]"),
-            ("sk-proj-secretvalue12345", "[REDACTED_CREDENTIAL]"),
-            ("ghp_abcdef1234567890ghij", "[REDACTED_CREDENTIAL]"),
-            ("xoxb-123456789-abcdef", "[REDACTED_CREDENTIAL]"),
-            ("AKIA1234567890ABCDEF", "[REDACTED_CREDENTIAL]"),
-            ("github_pat_secrettoken", "[REDACTED_CREDENTIAL]"),
-        ];
-        for (input, expected) in &cases {
-            let result = p079_sanitize_method_name(input);
-            assert_eq!(
-                result, *expected,
-                "token prefix in '{input}' must be redacted to '{expected}'"
-            );
+        for input in ["write_file_/Users/user/.ssh/id_rsa", "read_/home/admin/credentials.json", "cat_/etc/passwd"] {
+            assert_eq!(p079_sanitize_method_name(input), "[REDACTED_PATH]");
         }
     }
 
-    // SEC-P079-POSTURE: p079_posture_denied must deny ambiguous multi-path requests.
+    #[test]
+    fn sec_p079_med_004_sanitize_method_name_redacts_common_token_prefixes() {
+        for input in ["sk-ant-api123456789abcdef", "sk-proj-secretvalue12345", "ghp_abcdef1234567890ghij", "xoxb-123456789-abcdef", "AKIA1234567890ABCDEF", "github_pat_secrettoken"] {
+            assert_eq!(p079_sanitize_method_name(input), "[REDACTED_CREDENTIAL]");
+        }
+    }
+
     #[test]
     fn sec_p079_posture_denied_rejects_ambiguous_multi_path_request() {
         let canonical = vec!["/canonical/output.md".to_string()];
-        // Two different path fields with different values — ambiguous; must deny.
-        let params = serde_json::json!({
-            "toolCall": {
-                "name": "write_file",
-                "input": {
-                    "file_path": "/canonical/output.md",
-                    "path": "/other/non_canonical.md"
-                }
-            }
-        });
-        assert!(
-            p079_posture_denied(&params, &canonical),
-            "ambiguous multi-path must be denied"
-        );
+        let params = json!({"toolCall": {"name": "write_file", "input": {"file_path": "/canonical/output.md", "path": "/other/non_canonical.md"}}});
+        assert!(p079_posture_denied(&params, &canonical));
     }
 
     #[test]
     fn sec_p079_posture_denied_allows_single_canonical_path() {
         let canonical = vec!["/canonical/output.md".to_string()];
-        let params = serde_json::json!({
-            "toolCall": {
-                "name": "write_file",
-                "input": { "file_path": "/canonical/output.md" }
-            }
-        });
-        assert!(
-            !p079_posture_denied(&params, &canonical),
-            "single canonical path must be allowed"
-        );
+        let params = json!({"toolCall": {"name": "write_file", "input": {"file_path": "/canonical/output.md"}}});
+        assert!(!p079_posture_denied(&params, &canonical));
     }
 
     #[test]
     fn sec_p079_posture_denied_allows_duplicate_path_fields_with_same_value() {
         let canonical = vec!["/canonical/output.md".to_string()];
-        // Multiple path fields but all the same value — not ambiguous.
-        let params = serde_json::json!({
-            "toolCall": {
-                "name": "write_file",
-                "input": {
-                    "file_path": "/canonical/output.md",
-                    "path": "/canonical/output.md"
-                }
-            }
-        });
-        assert!(
-            !p079_posture_denied(&params, &canonical),
-            "same value in multiple fields must be allowed"
-        );
+        let params = json!({"toolCall": {"name": "write_file", "input": {"file_path": "/canonical/output.md", "path": "/canonical/output.md"}}});
+        assert!(!p079_posture_denied(&params, &canonical));
     }
 
     #[test]
     fn sec_p079_posture_denied_denies_canonical_first_with_non_canonical_second() {
         let canonical = vec!["/canonical/output.md".to_string()];
-        // Canonical path first but a non-canonical path in a secondary field.
-        let params = serde_json::json!({
-            "toolCall": {
-                "name": "write_file",
-                "input": {
-                    "file_path": "/canonical/output.md",
-                    "new_file_path": "/etc/passwd"
-                }
-            }
-        });
-        assert!(
-            p079_posture_denied(&params, &canonical),
-            "canonical first + non-canonical second must be denied"
-        );
+        let params = json!({"toolCall": {"name": "write_file", "input": {"file_path": "/canonical/output.md", "new_file_path": "/etc/passwd"}}});
+        assert!(p079_posture_denied(&params, &canonical));
     }
 
-    // SEC-ACP-002: all provider-supplied request IDs are hashed unconditionally so
-    // token-shaped values never reach runtime receipts or non-operator readback surfaces.
     #[test]
     fn sec_acp_002_provider_request_id_always_hashed() {
-        let token_shaped = [
-            "sk-abc12",
-            "ghp_1234567",
-            "github_pat_abcde",
-            "xoxb-short",
-            "AKIA1234",
-            "short",
-            "a",
-            "abc-123",
-        ];
-        for raw in &token_shaped {
+        for raw in ["sk-abc12", "ghp_1234567", "github_pat_abcde", "xoxb-short", "AKIA1234", "short", "a", "abc-123"] {
             let result = cap_provider_request_id(raw);
-            // Every provider-supplied ID, including short alphanumeric ones, must be hashed.
-            assert!(
-                result.starts_with("pid-"),
-                "provider id '{raw}' must be hashed to pid-<hash>, got '{result}'"
-            );
-            // The output must not be the raw ID itself.
-            assert_ne!(
-                result, *raw,
-                "raw provider id '{raw}' must not pass through unchanged"
-            );
+            assert!(result.starts_with("pid-") && result != raw);
         }
-        // Same input must produce the same hash (deterministic).
-        assert_eq!(
-            cap_provider_request_id("sk-abc12"),
-            cap_provider_request_id("sk-abc12"),
-        );
-        // Different inputs must produce different hashes.
-        assert_ne!(
-            cap_provider_request_id("sk-abc12"),
-            cap_provider_request_id("ghp_1234567"),
-        );
+        assert_eq!(cap_provider_request_id("sk-abc12"), cap_provider_request_id("sk-abc12"));
+        assert_ne!(cap_provider_request_id("sk-abc12"), cap_provider_request_id("ghp_1234567"));
     }
 
-    // SEC-P079-MED-004: legitimate tool names must still pass through unchanged.
     #[test]
     fn sec_p079_med_004_sanitize_method_name_preserves_safe_tool_names() {
-        let safe_names = [
-            "write_file",
-            "str_replace_editor",
-            "bash",
-            "read_file",
-            "list_directory",
-            "create_file_editor",
-        ];
-        for name in &safe_names {
-            let result = p079_sanitize_method_name(name);
-            assert_eq!(
-                result, *name,
-                "safe tool name '{name}' must pass through unchanged"
-            );
+        for name in ["write_file", "str_replace_editor", "bash", "read_file", "list_directory", "create_file_editor"] {
+            assert_eq!(p079_sanitize_method_name(name), name);
         }
     }
 
     #[test]
     fn permission_preflight_denies_broad_rg_with_typed_error() {
-        let params = serde_json::json!({
-            "toolCall": {
-                "title": "Run command",
-                "command": "rg prompt_stream_failed ."
-            },
-            "options": [
-                {"kind": "allow_once", "optionId": "allow_once"},
-                {"kind": "reject_once", "optionId": "reject_once"}
-            ]
+        let params = json!({
+            "toolCall": {"title": "Run command", "command": "rg prompt_stream_failed ."},
+            "options": [{"kind": "allow_once", "optionId": "allow_once"}, {"kind": "reject_once", "optionId": "reject_once"}]
         });
-
-        let response =
-            build_permission_grant(&serde_json::json!(7), &params).expect("typed denial");
-
-        assert_eq!(response["id"], serde_json::json!(7));
-        assert_eq!(
-            response["error"]["data"]["classification"],
-            "tool_output_budget_preflight_denied"
-        );
-        assert_eq!(
-            response["error"]["data"]["preflightCode"],
-            "tool_output_budget_preflight_denied"
-        );
-        assert!(response["error"]["message"].as_str().is_some_and(
-            |message| message.contains("rg prompt_stream_failed control-plane/crates/acp/src")
-        ));
+        let response = build_permission_grant(&json!(7), &params).expect("typed denial");
+        assert_eq!(response["id"], json!(7));
+        assert_eq!(response["error"]["data"]["classification"], "tool_output_budget_preflight_denied");
+        assert_eq!(response["error"]["data"]["preflightCode"], "tool_output_budget_preflight_denied");
+        assert!(response["error"]["message"].as_str().is_some_and(|m| m.contains("rg prompt_stream_failed control-plane/crates/acp/src")));
     }
 
     #[test]
     fn codex_local_activity_classifies_cumulative_tool_output_budget() {
-        let mut monitor =
-            CodexLocalActivityMonitor::new_for_path(PathBuf::from("/tmp/nonexistent.jsonl"));
+        let mut monitor = CodexLocalActivityMonitor::new_for_path(PathBuf::from("/tmp/nonexistent.jsonl"));
         let output = "x".repeat((domain::tool_policy::DEFAULT_TOOL_OUTPUT_MAX_BYTES as usize) + 1);
-        let payload = serde_json::json!({
-            "type": "function_call_output",
-            "call_id": "call_rg",
-            "output": output,
-        });
-
-        assert!(monitor.observe_function_call_output(&payload));
-        let failure = monitor
-            .provider_failure_event_from_local_activity()
-            .expect("budget failure");
+        assert!(monitor.observe_function_call_output(&json!({"type": "function_call_output", "call_id": "call_rg", "output": output})));
+        let failure = monitor.provider_failure_event_from_local_activity().expect("budget failure");
         assert_eq!(failure.failure_phase, "tool_output_budget_exceeded");
         assert!(failure.detail.contains("tool_output_budget_exceeded"));
-        assert!(monitor
-            .summary_for_error()
-            .contains("cumulative_function_output_bytes="));
+        assert!(monitor.summary_for_error().contains("cumulative_function_output_bytes="));
     }
 
     #[test]
     fn codex_local_activity_classifies_wrapper_truncation_marker_as_budget_exceeded() {
-        let mut monitor =
-            CodexLocalActivityMonitor::new_for_path(PathBuf::from("/tmp/nonexistent.jsonl"));
-        let payload = serde_json::json!({
-            "type": "function_call_output",
-            "call_id": "call_rg",
-            "output": "line-2000\ntool_output_budget_exceeded: output truncated by Chainworks safe-search guard\n",
-        });
-
+        let mut monitor = CodexLocalActivityMonitor::new_for_path(PathBuf::from("/tmp/nonexistent.jsonl"));
+        let payload = json!({"type": "function_call_output", "call_id": "call_rg", "output": "line-2000\ntool_output_budget_exceeded: output truncated by Chainworks safe-search guard\n"});
         assert!(monitor.observe_function_call_output(&payload));
-        let failure = monitor
-            .provider_failure_event_from_local_activity()
-            .expect("wrapper truncation marker should be budget evidence");
+        let failure = monitor.provider_failure_event_from_local_activity().expect("budget evidence");
         assert_eq!(failure.failure_phase, "tool_output_budget_exceeded");
         assert!(failure.detail.contains("tool_output_budget_exceeded"));
     }
