@@ -3,46 +3,36 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var runsModel: P031ThinReadDashboardModel
     @ObservedObject var workbench: RunsWorkbenchPresentationModel
-    // P036: return target from blocked/failed run that opened System Readiness.
     var returnRunID: String? = nil
     var onClearReturnRunID: (() -> Void)? = nil
     @State private var selectedSegment: Segment = .readiness
     @State private var showDiagnosticsDetail = false
     @State private var antigravityInstallation: AntigravityInstallationReadback?
-    
+
     enum Segment: String, CaseIterable {
         case readiness = "System readiness"
         case provider = "Provider"
     }
-    
+
     var body: some View {
         VStack(spacing: 0) {
             Picker("Segment", selection: $selectedSegment) {
-                ForEach(Segment.allCases, id: \.self) { segment in
-                    Text(segment.rawValue).tag(segment)
-                }
+                ForEach(Segment.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
-            .pickerStyle(.segmented)
-            .padding()
-            
+            .pickerStyle(.segmented).padding()
             Divider()
-            
             Group {
                 switch selectedSegment {
-                case .readiness:
-                    systemReadinessView
-                case .provider:
-                    providerSettingsView
+                case .readiness: systemReadinessView
+                case .provider: providerSettingsView
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .accessibilityIdentifier("settings-view")
-        .onReceive(NotificationCenter.default.publisher(for: .chainworksOpenSystemReadiness)) { _ in
-            selectedSegment = .readiness
-        }
+        .onReceive(NotificationCenter.default.publisher(for: .chainworksOpenSystemReadiness)) { _ in selectedSegment = .readiness }
     }
-    
+
     private var systemReadinessView: some View {
         List {
             Section("Overall readiness") {
@@ -50,18 +40,15 @@ struct SettingsView: View {
                     Text("Status")
                     Spacer()
                     if workbench.freshnessAndHealth?.isReadinessDeferred == true {
-                        Label("Readiness pending", systemImage: "clock.badge.questionmark")
-                            .foregroundStyle(.secondary)
+                        Label("Readiness pending", systemImage: "clock.badge.questionmark").foregroundStyle(.secondary)
                     } else if workbench.freshnessAndHealth?.isSystemReady == true {
-                        Label("Ready", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(ForgeStatusColor.success)
+                        Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(ForgeStatusColor.success)
                     } else {
-                        Label("Check diagnostics", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(ForgeStatusColor.warning)
+                        Label("Check diagnostics", systemImage: "exclamationmark.triangle.fill").foregroundStyle(ForgeStatusColor.warning)
                     }
                 }
             }
-            
+
             Section {
                 DisclosureGroup("Diagnostics and configuration paths") {
                     VStack(alignment: .leading, spacing: 10) {
@@ -72,76 +59,57 @@ struct SettingsView: View {
                 }
             }
             .accessibilityIdentifier("settings-diagnostics-section")
-            
+
             Section("Provider health") {
                 LabeledContent("Antigravity CLI", value: antigravityInstallation?.availabilityLabel ?? "Unknown")
                 if showDiagnosticsDetail, let path = antigravityInstallation?.path {
-                    LabeledContent("Antigravity executable", value: path)
-                        .textSelection(.enabled)
+                    LabeledContent("Antigravity executable", value: path).textSelection(.enabled)
                 }
                 if let readback = runsModel.schedulerHealth, !readback.activeProviders.isEmpty {
-                    ForEach(readback.activeProviders) { provider in
-                        LabeledContent(provider.providerFamily, value: "\(provider.activeCount) active")
-                    }
+                    ForEach(readback.activeProviders) { LabeledContent($0.providerFamily, value: "\($0.activeCount) active") }
                 } else {
-                    Text("No providers reported")
-                        .foregroundStyle(.secondary)
+                    Text("No providers reported").foregroundStyle(.secondary)
                 }
             }
-            
+
             Section("Readiness") {
                 LabeledContent("Server status", value: workbench.freshnessAndHealth?.daemonHealth ?? "Unknown")
                 LabeledContent("MCP hub", value: workbench.freshnessAndHealth?.mcpHubStatus ?? "Unknown")
                 LabeledContent("Capabilities", value: workbench.freshnessAndHealth?.capabilitiesStatus ?? "Pending")
             }
-            
+
             Section("Scheduler health") {
                 if let schedulerLabel = workbench.freshnessAndHealth?.schedulerHealth {
                     LabeledContent("Status", value: schedulerLabel)
                 } else {
-                    Text("Waiting for scheduler readback...")
-                        .foregroundStyle(.secondary)
+                    Text("Waiting for scheduler readback...").foregroundStyle(.secondary)
                 }
             }
-            
+
             Section("Daemon connection") {
                 if let daemon = runsModel.daemonLifecycle {
                     LabeledContent("Mode", value: daemon.state?.rawValue.capitalized ?? "Unknown")
                     LabeledContent("Uptime", value: "\(daemon.uptimeSeconds ?? 0)s")
-                    // M4: PID is diagnostic-only and should not be surfaced by default
-                    if showDiagnosticsDetail {
-                        LabeledContent("PID", value: "\(daemon.pid ?? 0)")
-                    }
+                    if showDiagnosticsDetail { LabeledContent("PID", value: "\(daemon.pid ?? 0)") }
                 } else {
-                    Text("Daemon disconnected or unavailable")
-                        .foregroundStyle(ForgeStatusColor.error)
+                    Text("Daemon disconnected or unavailable").foregroundStyle(ForgeStatusColor.error)
                 }
             }
 
-            // P036: return target — shown when the operator navigated here from a specific run.
             if let runID = returnRunID {
                 let returnTitle = runsModel.runsHome?.rows.first(where: { $0.runID == runID })?.title
                 Section("Context") {
                     Button {
-                        NotificationCenter.default.post(
-                            name: .chainworksOpenRunInRunsHome,
-                            object: runID
-                        )
+                        NotificationCenter.default.post(name: .chainworksOpenRunInRunsHome, object: runID)
                         onClearReturnRunID?()
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Return to run")
-                                    .font(.body)
-                                if let title = returnTitle {
-                                    Text(title)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                                Text("Return to run").font(.body)
+                                if let title = returnTitle { Text(title).font(.caption).foregroundStyle(.secondary) }
                             }
                             Spacer()
-                            Image(systemName: "arrow.uturn.left")
-                                .foregroundStyle(Color.accentColor)
+                            Image(systemName: "arrow.uturn.left").foregroundStyle(Color.accentColor)
                         }
                     }
                     .buttonStyle(.plain)
@@ -153,9 +121,7 @@ struct SettingsView: View {
             if let blocked = runsModel.runsHome?.rows.filter({ $0.lane == .blocked }), !blocked.isEmpty {
                 Section("Actionable runs") {
                     ForEach(blocked, id: \.runID) { run in
-                        Button {
-                            NotificationCenter.default.post(name: .chainworksOpenRunInRunsHome, object: run.runID)
-                        } label: {
+                        Button { NotificationCenter.default.post(name: .chainworksOpenRunInRunsHome, object: run.runID) } label: {
                             HStack {
                                 VStack(alignment: .leading) {
                                     Text(run.title)
@@ -169,7 +135,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            
+
             Section {
                 Toggle("Show diagnostics detail", isOn: $showDiagnosticsDetail)
                     .accessibilityIdentifier("settings-diagnostics-detail-toggle")
@@ -201,8 +167,7 @@ struct SettingsView: View {
                     ForEach(readback.activeProviders) { provider in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(provider.providerFamily)
-                                    .font(ForgeTypography.cardTitle)
+                                Text(provider.providerFamily).font(ForgeTypography.cardTitle)
                                 Spacer()
                                 StatusCapsule(
                                     text: "\(provider.activeCount) active",
@@ -211,9 +176,7 @@ struct SettingsView: View {
                                     size: .small
                                 )
                             }
-                            Text("Control-plane provider family")
-                                .font(ForgeTypography.supporting)
-                                .foregroundStyle(ForgeColor.Text.secondary)
+                            Text("Control-plane provider family").font(ForgeTypography.supporting).foregroundStyle(ForgeColor.Text.secondary)
                         }
                         .padding(.vertical, 4)
                     }
@@ -230,27 +193,16 @@ struct SettingsView: View {
                 LabeledContent("Daemon", value: workbench.freshnessAndHealth?.daemonHealth ?? "Unknown")
                 LabeledContent("Scheduler", value: workbench.freshnessAndHealth?.schedulerHealth ?? "Unavailable")
                 LabeledContent("Capabilities", value: workbench.freshnessAndHealth?.capabilitiesStatus ?? "Pending")
-                Button("Refresh provider diagnostics") {
-                    Task {
-                        await runsModel.refreshDaemonLifecycle()
-                    }
-                }
+                Button("Refresh provider diagnostics") { Task { await runsModel.refreshDaemonLifecycle() } }
             }
         }
         .listStyle(.inset)
         .accessibilityIdentifier("provider-settings-view")
     }
-    
+
     private func redactedPath(_ path: String) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if path.hasPrefix(home) {
-            return "~" + path.dropFirst(home.count)
-        }
-        // M1: mask non-$HOME absolute paths to avoid leaking workspace structure
-        // (e.g. /Volumes/…, /var/…, /private/…)
-        if path.hasPrefix("/") {
-            return "<redacted>"
-        }
-        return path
+        if path.hasPrefix(home) { return "~" + path.dropFirst(home.count) }
+        return path.hasPrefix("/") ? "<redacted>" : path
     }
 }

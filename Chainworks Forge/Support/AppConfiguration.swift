@@ -8,46 +8,19 @@ struct AppConfiguration: Codable, Equatable, Sendable {
     var supportBundleExportPath: String?
     var activeConfigurationSource: ConfigurationSource
 
-    init(
-        runStorageBasePath: String,
-        worktreeBasePath: String?,
-        workflowSourcePath: String,
-        agentCatalogSourcePath: String,
-        supportBundleExportPath: String?,
-        activeConfigurationSource: ConfigurationSource
-    ) {
-        self.runStorageBasePath = runStorageBasePath
-        self.worktreeBasePath = worktreeBasePath
-        self.workflowSourcePath = workflowSourcePath
-        self.agentCatalogSourcePath = agentCatalogSourcePath
-        self.supportBundleExportPath = supportBundleExportPath
-        self.activeConfigurationSource = activeConfigurationSource
-    }
-
-    var runStorageBaseURL: URL {
-        URL(fileURLWithPath: runStorageBasePath, isDirectory: true)
-    }
-
-    var workflowSourceURL: URL {
-        URL(fileURLWithPath: workflowSourcePath)
-    }
-
-    var agentCatalogSourceURL: URL {
-        URL(fileURLWithPath: agentCatalogSourcePath)
-    }
+    var runStorageBaseURL: URL { URL(fileURLWithPath: runStorageBasePath, isDirectory: true) }
+    var workflowSourceURL: URL { URL(fileURLWithPath: workflowSourcePath) }
+    var agentCatalogSourceURL: URL { URL(fileURLWithPath: agentCatalogSourcePath) }
 
     static func seededDefault() -> AppConfiguration {
         let repoRoot = defaultRepositoryRoot()
         let supportRoot = defaultSupportRoot()
-        let runStorage = supportRoot.appendingPathComponent("runs", isDirectory: true)
-        let exportRoot = supportRoot.appendingPathComponent("exports", isDirectory: true)
-
         return AppConfiguration(
-            runStorageBasePath: runStorage.path,
+            runStorageBasePath: supportRoot.appendingPathComponent("runs", isDirectory: true).path,
             worktreeBasePath: supportRoot.appendingPathComponent("worktrees", isDirectory: true).path,
             workflowSourcePath: repoRoot.appendingPathComponent("examples/workflows/workflow.yaml").path,
             agentCatalogSourcePath: repoRoot.appendingPathComponent("examples/agents/agents.yaml").path,
-            supportBundleExportPath: exportRoot.path,
+            supportBundleExportPath: supportRoot.appendingPathComponent("exports", isDirectory: true).path,
             activeConfigurationSource: .persistedSettings
         )
     }
@@ -67,21 +40,15 @@ struct AppConfiguration: Codable, Equatable, Sendable {
         allowsDocumentsFallback: Bool,
         sourceFilePath: String
     ) -> URL {
-        let fileManager = FileManager.default
         let candidates = candidateRepositoryRoots(
             currentDirectoryPath: currentDirectoryPath,
             bundleURL: bundleURL,
             allowsDocumentsFallback: allowsDocumentsFallback,
             sourceFilePath: sourceFilePath
         )
-
-        if let repoRoot = candidates.first(where: {
-            fileManager.fileExists(atPath: $0.appendingPathComponent("examples/agents/agents.yaml").path)
-        }) {
-            return repoRoot
-        }
-
-        return candidates[0]
+        return candidates.first {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent("examples/agents/agents.yaml").path)
+        } ?? candidates[0]
     }
 
     static func candidateRepositoryRoots(
@@ -90,32 +57,25 @@ struct AppConfiguration: Codable, Equatable, Sendable {
         allowsDocumentsFallback: Bool = AppConfiguration.allowsDocumentsFallbackForCurrentProcess,
         sourceFilePath: String = #filePath
     ) -> [URL] {
-        let fileManager = FileManager.default
         var candidates: [URL] = []
-
         func append(_ url: URL?) {
-            guard let url else { return }
-            let standardized = url.standardizedFileURL
-            if candidates.contains(where: { $0.standardizedFileURL == standardized }) {
-                return
-            }
+            guard let standardized = url?.standardizedFileURL,
+                  !candidates.contains(where: { $0.standardizedFileURL == standardized }) else { return }
             candidates.append(standardized)
         }
 
-        if let override = ProcessInfo.processInfo.environment["CHAINWORKS_REPOSITORY_ROOT"],
-           !override.isEmpty {
+        if let override = ProcessInfo.processInfo.environment["CHAINWORKS_REPOSITORY_ROOT"], !override.isEmpty {
             append(URL(fileURLWithPath: override, isDirectory: true))
         }
 
         let currentDirectoryURL = URL(fileURLWithPath: currentDirectoryPath, isDirectory: true)
+        let currentPath = currentDirectoryURL.standardizedFileURL.path
         let sourceRepositoryRoot = repositoryRootDerivedFromSourcePath(sourceFilePath)
+        let sourcePath = sourceRepositoryRoot.standardizedFileURL.path
         let authorizedRoots = SecurityScopedAccess.authorizedRepositoryRoots()
 
-        if authorizedRoots.contains(where: {
-            currentDirectoryURL.standardizedFileURL.path == $0.path
-                || currentDirectoryURL.standardizedFileURL.path.hasPrefix($0.path + "/")
-        }) || currentDirectoryURL.standardizedFileURL.path == sourceRepositoryRoot.standardizedFileURL.path
-            || currentDirectoryURL.standardizedFileURL.path.hasPrefix(sourceRepositoryRoot.standardizedFileURL.path + "/") {
+        if authorizedRoots.contains(where: { currentPath == $0.path || currentPath.hasPrefix($0.path + "/") })
+            || currentPath == sourcePath || currentPath.hasPrefix(sourcePath + "/") {
             append(currentDirectoryURL)
         }
 
@@ -128,26 +88,14 @@ struct AppConfiguration: Codable, Equatable, Sendable {
             append(bundleURL.deletingLastPathComponent().deletingLastPathComponent())
         }
 
-        if allowsDocumentsFallback {
-            let documentsFallback = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-                .appendingPathComponent("Documents/Chainworks Forge", isDirectory: true)
-            if SecurityScopedAccess.hasBookmark(for: documentsFallback) {
-                append(documentsFallback)
-            }
-        }
-
-        if candidates.isEmpty {
-            append(URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true))
-        }
-
+        if allowsDocumentsFallback, let fallback = bookmarkedDocumentsFallback() { append(fallback) }
+        if candidates.isEmpty { append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)) }
         return candidates
     }
 
     static func repositoryRootDerivedFromSourcePath(_ sourceFilePath: String = #filePath) -> URL {
         URL(fileURLWithPath: sourceFilePath, isDirectory: false)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 
     static func preferredExampleURL(
@@ -158,69 +106,56 @@ struct AppConfiguration: Codable, Equatable, Sendable {
         allowsDocumentsFallback: Bool = AppConfiguration.allowsDocumentsFallbackForCurrentProcess,
         sourceFilePath: String = #filePath
     ) -> URL? {
-        let trimmedRelativePath = repoRelativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-
+        let trimmed = repoRelativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         var candidates: [URL?] = [configuredURL]
         let sourceRepositoryRoot = repositoryRootDerivedFromSourcePath(sourceFilePath)
         let currentDirectoryURL = URL(fileURLWithPath: currentDirectoryPath, isDirectory: true)
+        let currentPath = currentDirectoryURL.standardizedFileURL.path
+        let sourcePath = sourceRepositoryRoot.standardizedFileURL.path
 
-        if currentDirectoryURL.standardizedFileURL.path == sourceRepositoryRoot.standardizedFileURL.path
-            || currentDirectoryURL.standardizedFileURL.path.hasPrefix(sourceRepositoryRoot.standardizedFileURL.path + "/")
-            || SecurityScopedAccess.hasBookmark(for: currentDirectoryURL) {
-            candidates.append(currentDirectoryURL.appendingPathComponent(trimmedRelativePath))
+        if currentPath == sourcePath || currentPath.hasPrefix(sourcePath + "/") || SecurityScopedAccess.hasBookmark(for: currentDirectoryURL) {
+            candidates.append(currentDirectoryURL.appendingPathComponent(trimmed))
         }
-
-        candidates.append(sourceRepositoryRoot.appendingPathComponent(trimmedRelativePath))
-        candidates.append(contentsOf: SecurityScopedAccess.authorizedRepositoryRoots().map {
-            $0.appendingPathComponent(trimmedRelativePath)
-        })
+        candidates.append(sourceRepositoryRoot.appendingPathComponent(trimmed))
+        candidates.append(contentsOf: SecurityScopedAccess.authorizedRepositoryRoots().map { $0.appendingPathComponent(trimmed) })
         candidates.append(defaultRepositoryRoot(
-                currentDirectoryPath: currentDirectoryPath,
-                bundleURL: nil,
-                allowsDocumentsFallback: allowsDocumentsFallback,
-                sourceFilePath: sourceFilePath
-        ).appendingPathComponent(trimmedRelativePath))
-
-        if allowsDocumentsFallback {
-            let documentsFallback = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-                .appendingPathComponent("Documents/Chainworks Forge", isDirectory: true)
-            if SecurityScopedAccess.hasBookmark(for: documentsFallback) {
-                candidates.append(documentsFallback.appendingPathComponent(trimmedRelativePath))
-            }
+            currentDirectoryPath: currentDirectoryPath,
+            bundleURL: nil,
+            allowsDocumentsFallback: allowsDocumentsFallback,
+            sourceFilePath: sourceFilePath
+        ).appendingPathComponent(trimmed))
+        if allowsDocumentsFallback, let fallback = bookmarkedDocumentsFallback() {
+            candidates.append(fallback.appendingPathComponent(trimmed))
         }
-
         candidates.append(bundledURL)
 
-        return candidates.first { candidate in
-            guard let candidate else { return false }
-            return SecurityScopedAccess.fileExists(at: candidate)
-        } ?? nil
+        return candidates.compactMap { $0 }.first { SecurityScopedAccess.fileExists(at: $0) }
+    }
+
+    private static func bookmarkedDocumentsFallback() -> URL? {
+        let fallback = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Documents/Chainworks Forge", isDirectory: true)
+        return SecurityScopedAccess.hasBookmark(for: fallback) ? fallback : nil
     }
 
     static func defaultSupportRoot() -> URL {
-        let fileManager = FileManager.default
-
+        let fm = FileManager.default
         if ProcessInfo.processInfo.environment["CHAINWORKS_IN_MEMORY_STORE"] == "1" {
-            let base = fileManager.temporaryDirectory
-                .appendingPathComponent("ChainworksForgeSupport", isDirectory: true)
-            if let sessionID = ProcessInfo.processInfo.environment["CHAINWORKS_UI_TEST_SESSION_ID"],
-               !sessionID.isEmpty {
+            let base = fm.temporaryDirectory.appendingPathComponent("ChainworksForgeSupport", isDirectory: true)
+            if let sessionID = ProcessInfo.processInfo.environment["CHAINWORKS_UI_TEST_SESSION_ID"], !sessionID.isEmpty {
                 return base.appendingPathComponent(sessionID, isDirectory: true)
             }
             return base
         }
-
-        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         return appSupport.appendingPathComponent("Chainworks Forge", isDirectory: true)
     }
 
     static var allowsDocumentsFallbackForCurrentProcess: Bool {
-        let environment = ProcessInfo.processInfo.environment
-        return environment["CHAINWORKS_IN_MEMORY_STORE"] != "1"
-            && environment["CHAINWORKS_UI_TEST_SESSION_ID"] == nil
-            && environment["CHAINWORKS_UI_TEST_INITIAL_TAB"] == nil
+        let env = ProcessInfo.processInfo.environment
+        return env["CHAINWORKS_IN_MEMORY_STORE"] != "1"
+            && env["CHAINWORKS_UI_TEST_SESSION_ID"] == nil
+            && env["CHAINWORKS_UI_TEST_INITIAL_TAB"] == nil
     }
 }
 
@@ -231,12 +166,9 @@ enum ConfigurationSource: String, Codable, CaseIterable, Sendable {
 
     var displayName: String {
         switch self {
-        case .persistedSettings:
-            return "Persisted Settings"
-        case .seededFromEnv:
-            return "Seeded from Environment"
-        case .developmentEnvOverride:
-            return "Development Env Override"
+        case .persistedSettings: "Persisted Settings"
+        case .seededFromEnv: "Seeded from Environment"
+        case .developmentEnvOverride: "Development Env Override"
         }
     }
 }

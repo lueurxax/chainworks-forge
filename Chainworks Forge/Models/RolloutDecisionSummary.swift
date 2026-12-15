@@ -2,12 +2,8 @@ import Foundation
 
 struct RolloutDecisionSummary: Codable, Equatable, Sendable {
     let schemaVersion: String
-    let authoritativeRecordID: String?
-    let runID: String?
-    let proposalID: String?
-    let proposalRevisionID: String?
-    let status: String
-    let backendDecision: String
+    let authoritativeRecordID, runID, proposalID, proposalRevisionID: String?
+    let status, backendDecision: String
     let failureReasons: [String]
     let waiverState: String
     let waiverExpiresAt: String?
@@ -16,162 +12,99 @@ struct RolloutDecisionSummary: Codable, Equatable, Sendable {
     let holdConditions: [String]
     let rollbackDisposition: RollbackDisposition
     let enabledState: String
-    let disabledReasonCode: String?
-    let actionID: String?
-    let operatorMessage: String
-    let sourceLane: String
-    let projectionIntegrity: String
+    let disabledReasonCode, actionID: String?
+    let operatorMessage, sourceLane, projectionIntegrity: String
     let cutoverPolicyRevision: String?
     let diagnosticRedaction: String
     let nextSteps: [String]
     let updatedAt: String?
 
     struct RollbackDisposition: Codable, Equatable, Sendable {
-        let mode: String
-        let dataLossRisk: String
+        let mode, dataLossRisk: String
         let steps: [String]
 
         enum CodingKeys: String, CodingKey {
-            case mode
+            case mode, steps
             case dataLossRisk = "data_loss_risk"
-            case steps
         }
 
         enum GraphQLCodingKeys: String, CodingKey {
-            case mode
-            case dataLossRisk
-            case steps
+            case mode, dataLossRisk, steps
         }
-
     }
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion = "schema_version"
-        case authoritativeRecordID = "authoritative_record_id"
-        case runID = "run_id"
-        case proposalID = "proposal_id"
-        case proposalRevisionID = "proposal_revision_id"
         case status
-        case backendDecision = "backend_decision"
-        case failureReasons = "failure_reasons"
-        case waiverState = "waiver_state"
-        case waiverExpiresAt = "waiver_expires_at"
-        case enforcementMode = "enforcement_mode"
-        case enforcementModeReason = "enforcement_mode_reason"
-        case holdConditions = "hold_conditions"
-        case rollbackDisposition = "rollback_disposition"
-        case enabledState = "enabled_state"
-        case disabledReasonCode = "disabled_reason_code"
-        case actionID = "action_id"
-        case operatorMessage = "operator_message"
-        case sourceLane = "source_lane"
-        case projectionIntegrity = "projection_integrity"
-        case cutoverPolicyRevision = "cutover_policy_revision"
-        case diagnosticRedaction = "diagnostic_redaction"
-        case nextSteps = "next_steps"
-        case updatedAt = "updated_at"
+        case schemaVersion = "schema_version", authoritativeRecordID = "authoritative_record_id"
+        case runID = "run_id", proposalID = "proposal_id", proposalRevisionID = "proposal_revision_id"
+        case backendDecision = "backend_decision", failureReasons = "failure_reasons"
+        case waiverState = "waiver_state", waiverExpiresAt = "waiver_expires_at"
+        case enforcementMode = "enforcement_mode", enforcementModeReason = "enforcement_mode_reason"
+        case holdConditions = "hold_conditions", rollbackDisposition = "rollback_disposition"
+        case enabledState = "enabled_state", disabledReasonCode = "disabled_reason_code"
+        case actionID = "action_id", operatorMessage = "operator_message"
+        case sourceLane = "source_lane", projectionIntegrity = "projection_integrity"
+        case cutoverPolicyRevision = "cutover_policy_revision", diagnosticRedaction = "diagnostic_redaction"
+        case nextSteps = "next_steps", updatedAt = "updated_at"
     }
 
     enum GraphQLCodingKeys: String, CodingKey {
-        case schemaVersion
-        case authoritativeRecordID = "authoritativeRecordId"
-        case runID = "runId"
-        case proposalID = "proposalId"
-        case proposalRevisionID = "proposalRevisionId"
-        case status
-        case backendDecision
-        case failureReasons
-        case waiverState
-        case waiverExpiresAt
-        case enforcementMode
-        case enforcementModeReason
-        case holdConditions
-        case rollbackDisposition
-        case enabledState
-        case disabledReasonCode
-        case actionID = "actionId"
-        case operatorMessage
-        case sourceLane
-        case projectionIntegrity
-        case cutoverPolicyRevision
-        case diagnosticRedaction
-        case nextSteps
-        case updatedAt
+        case schemaVersion, status, backendDecision, failureReasons, waiverState, waiverExpiresAt
+        case enforcementMode, enforcementModeReason, holdConditions, rollbackDisposition
+        case enabledState, disabledReasonCode, operatorMessage, sourceLane, projectionIntegrity
+        case cutoverPolicyRevision, diagnosticRedaction, nextSteps, updatedAt
+        case authoritativeRecordID = "authoritativeRecordId", runID = "runId", proposalID = "proposalId"
+        case proposalRevisionID = "proposalRevisionId", actionID = "actionId"
     }
+}
 
+private nonisolated struct DualWireCodingKey: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+    init(_ raw: String) { self.stringValue = raw }
 }
 
 extension RolloutDecisionSummary {
     init(from decoder: Decoder) throws {
-        if let container = try? decoder.container(keyedBy: CodingKeys.self),
-           container.contains(.schemaVersion) {
-            self.schemaVersion = try container.decode(String.self, forKey: .schemaVersion)
-            self.authoritativeRecordID = try container.decodeIfPresent(String.self, forKey: .authoritativeRecordID)
-            self.runID = try container.decodeIfPresent(String.self, forKey: .runID)
-            self.proposalID = try container.decodeIfPresent(String.self, forKey: .proposalID)
-            self.proposalRevisionID = try container.decodeIfPresent(String.self, forKey: .proposalRevisionID)
-            self.status = try container.decode(String.self, forKey: .status)
-            self.backendDecision = try container.decode(String.self, forKey: .backendDecision)
-            self.failureReasons = try container.decode([String].self, forKey: .failureReasons)
-            self.waiverState = try container.decode(String.self, forKey: .waiverState)
-            self.waiverExpiresAt = try container.decodeIfPresent(String.self, forKey: .waiverExpiresAt)
-            self.enforcementMode = try container.decode(String.self, forKey: .enforcementMode)
-            self.enforcementModeReason = try container.decodeIfPresent(String.self, forKey: .enforcementModeReason)
-            self.holdConditions = try container.decode([String].self, forKey: .holdConditions)
-            self.rollbackDisposition = try container.decode(RollbackDisposition.self, forKey: .rollbackDisposition)
-            self.enabledState = try container.decode(String.self, forKey: .enabledState)
-            self.disabledReasonCode = try container.decodeIfPresent(String.self, forKey: .disabledReasonCode)
-            self.actionID = try container.decodeIfPresent(String.self, forKey: .actionID)
-            self.operatorMessage = try container.decode(String.self, forKey: .operatorMessage)
-            self.sourceLane = try container.decode(String.self, forKey: .sourceLane)
-            self.projectionIntegrity = try container.decode(String.self, forKey: .projectionIntegrity)
-            self.cutoverPolicyRevision = try container.decodeIfPresent(String.self, forKey: .cutoverPolicyRevision)
-            self.diagnosticRedaction = try container.decode(String.self, forKey: .diagnosticRedaction)
-            self.nextSteps = try container.decode([String].self, forKey: .nextSteps)
-            self.updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
-            return
-        }
+        let c = try decoder.container(keyedBy: DualWireCodingKey.self)
+        let isSnake = c.contains(DualWireCodingKey("schema_version"))
+        func k(_ snake: String, _ camel: String) -> DualWireCodingKey { DualWireCodingKey(isSnake ? snake : camel) }
 
-        let container = try decoder.container(keyedBy: GraphQLCodingKeys.self)
-        self.schemaVersion = try container.decode(String.self, forKey: .schemaVersion)
-        self.authoritativeRecordID = try container.decodeIfPresent(String.self, forKey: .authoritativeRecordID)
-        self.runID = try container.decodeIfPresent(String.self, forKey: .runID)
-        self.proposalID = try container.decodeIfPresent(String.self, forKey: .proposalID)
-        self.proposalRevisionID = try container.decodeIfPresent(String.self, forKey: .proposalRevisionID)
-        self.status = try container.decode(String.self, forKey: .status)
-        self.backendDecision = try container.decode(String.self, forKey: .backendDecision)
-        self.failureReasons = try container.decode([String].self, forKey: .failureReasons)
-        self.waiverState = try container.decode(String.self, forKey: .waiverState)
-        self.waiverExpiresAt = try container.decodeIfPresent(String.self, forKey: .waiverExpiresAt)
-        self.enforcementMode = try container.decode(String.self, forKey: .enforcementMode)
-        self.enforcementModeReason = try container.decodeIfPresent(String.self, forKey: .enforcementModeReason)
-        self.holdConditions = try container.decode([String].self, forKey: .holdConditions)
-        self.rollbackDisposition = try container.decode(RollbackDisposition.self, forKey: .rollbackDisposition)
-        self.enabledState = try container.decode(String.self, forKey: .enabledState)
-        self.disabledReasonCode = try container.decodeIfPresent(String.self, forKey: .disabledReasonCode)
-        self.actionID = try container.decodeIfPresent(String.self, forKey: .actionID)
-        self.operatorMessage = try container.decode(String.self, forKey: .operatorMessage)
-        self.sourceLane = try container.decode(String.self, forKey: .sourceLane)
-        self.projectionIntegrity = try container.decode(String.self, forKey: .projectionIntegrity)
-        self.cutoverPolicyRevision = try container.decodeIfPresent(String.self, forKey: .cutoverPolicyRevision)
-        self.diagnosticRedaction = try container.decode(String.self, forKey: .diagnosticRedaction)
-        self.nextSteps = try container.decode([String].self, forKey: .nextSteps)
-        self.updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
+        schemaVersion = try c.decode(String.self, forKey: k("schema_version", "schemaVersion"))
+        authoritativeRecordID = try c.decodeIfPresent(String.self, forKey: k("authoritative_record_id", "authoritativeRecordId"))
+        runID = try c.decodeIfPresent(String.self, forKey: k("run_id", "runId"))
+        proposalID = try c.decodeIfPresent(String.self, forKey: k("proposal_id", "proposalId"))
+        proposalRevisionID = try c.decodeIfPresent(String.self, forKey: k("proposal_revision_id", "proposalRevisionId"))
+        status = try c.decode(String.self, forKey: DualWireCodingKey("status"))
+        backendDecision = try c.decode(String.self, forKey: k("backend_decision", "backendDecision"))
+        failureReasons = try c.decode([String].self, forKey: k("failure_reasons", "failureReasons"))
+        waiverState = try c.decode(String.self, forKey: k("waiver_state", "waiverState"))
+        waiverExpiresAt = try c.decodeIfPresent(String.self, forKey: k("waiver_expires_at", "waiverExpiresAt"))
+        enforcementMode = try c.decode(String.self, forKey: k("enforcement_mode", "enforcementMode"))
+        enforcementModeReason = try c.decodeIfPresent(String.self, forKey: k("enforcement_mode_reason", "enforcementModeReason"))
+        holdConditions = try c.decode([String].self, forKey: k("hold_conditions", "holdConditions"))
+        rollbackDisposition = try c.decode(RollbackDisposition.self, forKey: k("rollback_disposition", "rollbackDisposition"))
+        enabledState = try c.decode(String.self, forKey: k("enabled_state", "enabledState"))
+        disabledReasonCode = try c.decodeIfPresent(String.self, forKey: k("disabled_reason_code", "disabledReasonCode"))
+        actionID = try c.decodeIfPresent(String.self, forKey: k("action_id", "actionId"))
+        operatorMessage = try c.decode(String.self, forKey: k("operator_message", "operatorMessage"))
+        sourceLane = try c.decode(String.self, forKey: k("source_lane", "sourceLane"))
+        projectionIntegrity = try c.decode(String.self, forKey: k("projection_integrity", "projectionIntegrity"))
+        cutoverPolicyRevision = try c.decodeIfPresent(String.self, forKey: k("cutover_policy_revision", "cutoverPolicyRevision"))
+        diagnosticRedaction = try c.decode(String.self, forKey: k("diagnostic_redaction", "diagnosticRedaction"))
+        nextSteps = try c.decode([String].self, forKey: k("next_steps", "nextSteps"))
+        updatedAt = try c.decodeIfPresent(String.self, forKey: k("updated_at", "updatedAt"))
     }
 }
 
 extension RolloutDecisionSummary.RollbackDisposition {
     init(from decoder: Decoder) throws {
-        if let container = try? decoder.container(keyedBy: CodingKeys.self),
-           container.contains(.dataLossRisk) {
-            self.mode = try container.decode(String.self, forKey: .mode)
-            self.dataLossRisk = try container.decode(String.self, forKey: .dataLossRisk)
-            self.steps = try container.decodeIfPresent([String].self, forKey: .steps) ?? []
-            return
-        }
-        let container = try decoder.container(keyedBy: GraphQLCodingKeys.self)
-        self.mode = try container.decode(String.self, forKey: .mode)
-        self.dataLossRisk = try container.decode(String.self, forKey: .dataLossRisk)
-        self.steps = try container.decodeIfPresent([String].self, forKey: .steps) ?? []
+        let c = try decoder.container(keyedBy: DualWireCodingKey.self)
+        let isSnake = c.contains(DualWireCodingKey("data_loss_risk"))
+        mode = try c.decode(String.self, forKey: DualWireCodingKey("mode"))
+        dataLossRisk = try c.decode(String.self, forKey: DualWireCodingKey(isSnake ? "data_loss_risk" : "dataLossRisk"))
+        steps = try c.decodeIfPresent([String].self, forKey: DualWireCodingKey("steps")) ?? []
     }
 }

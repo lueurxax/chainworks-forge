@@ -1,31 +1,22 @@
 import Foundation
 
 enum SkillType: String, Codable, Sendable {
-    case external
-    case inline
-    case builtin
+    case external, inline, builtin
 
     init?(catalogType: String) {
         switch catalogType {
-        case "external_skill":
-            self = .external
-        case "inline_skill":
-            self = .inline
-        case "builtin_agent":
-            self = .builtin
-        default:
-            return nil
+        case "external_skill": self = .external
+        case "inline_skill": self = .inline
+        case "builtin_agent": self = .builtin
+        default: return nil
         }
     }
 
     var catalogType: String {
         switch self {
-        case .external:
-            return "external_skill"
-        case .inline:
-            return "inline_skill"
-        case .builtin:
-            return "builtin_agent"
+        case .external: "external_skill"
+        case .inline: "inline_skill"
+        case .builtin: "builtin_agent"
         }
     }
 }
@@ -35,28 +26,17 @@ enum SkillInjectionPolicy: String, Codable, Sendable {
 }
 
 struct SkillBundleManifest: Codable, Sendable, Hashable {
-    let references: [String]
-    let assets: [String]
-    let evals: [String]
-    let agents: [String]
-
-    var hasCompanions: Bool {
-        !references.isEmpty || !assets.isEmpty || !evals.isEmpty || !agents.isEmpty
-    }
+    let references, assets, evals, agents: [String]
+    var hasCompanions: Bool { !references.isEmpty || !assets.isEmpty || !evals.isEmpty || !agents.isEmpty }
 }
 
 struct ResolvedSkill: Codable, Sendable, Hashable {
     let id: String
     let type: SkillType
-    let resolvedContent: String
-    let contentHash: String
-    let injectedContent: String
-    let injectedContentHash: String
-    let sourcePath: String?
-    let sourceDescription: String?
+    let resolvedContent, contentHash, injectedContent, injectedContentHash: String
+    let sourcePath, sourceDescription: String?
     let bundleManifest: SkillBundleManifest?
-    let role: String?
-    let specializationSummary: String?
+    let role, specializationSummary: String?
     let injectionPolicy: SkillInjectionPolicy
 
     var contentSummary: String {
@@ -64,8 +44,7 @@ struct ResolvedSkill: Codable, Sendable, Hashable {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\n\n", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard normalized.count > 200 else { return normalized }
-        return String(normalized.prefix(200)) + "..."
+        return normalized.count > 200 ? String(normalized.prefix(200)) + "..." : normalized
     }
 }
 
@@ -83,26 +62,16 @@ enum SkillResolutionError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .skillNotFound(let skillID):
-            return "Skill '\(skillID)' not found in catalog"
-        case .unsupportedSkillType(let type, let skillID):
-            return "Skill '\(skillID)' uses unsupported type '\(type)'"
-        case .emptyInlineDescription(let skillID):
-            return "Inline skill '\(skillID)' has an empty description"
-        case .externalPathMissing(let skillID):
-            return "External skill '\(skillID)' is missing a path"
-        case .skillBundleNotFound(let path, let skillID):
-            return "External skill '\(skillID)' bundle not found at \(path)"
-        case .skillEntryPointMissing(let path, let skillID):
-            return "External skill '\(skillID)' is missing SKILL.md under \(path)"
-        case .emptyExternalSkill(let path, let skillID):
-            return "External skill '\(skillID)' has empty SKILL.md content at \(path)"
-        case .unknownBuiltin(let name, let skillID):
-            return "Builtin skill '\(skillID)' references unknown builtin '\(name)'"
-        case .unresolvedEnvironmentVariable(let variable, let path, let skillID):
-            return "External skill '\(skillID)' path '\(path)' depends on unset environment variable '\(variable)'"
-        case .missingRequiredSpecialization(let skillID, let role):
-            return "Skill '\(skillID)' requires a specialization mapping for role '\(role)'"
+        case .skillNotFound(let skillID): "Skill '\(skillID)' not found in catalog"
+        case .unsupportedSkillType(let type, let skillID): "Skill '\(skillID)' uses unsupported type '\(type)'"
+        case .emptyInlineDescription(let skillID): "Inline skill '\(skillID)' has an empty description"
+        case .externalPathMissing(let skillID): "External skill '\(skillID)' is missing a path"
+        case .skillBundleNotFound(let path, let skillID): "External skill '\(skillID)' bundle not found at \(path)"
+        case .skillEntryPointMissing(let path, let skillID): "External skill '\(skillID)' is missing SKILL.md under \(path)"
+        case .emptyExternalSkill(let path, let skillID): "External skill '\(skillID)' has empty SKILL.md content at \(path)"
+        case .unknownBuiltin(let name, let skillID): "Builtin skill '\(skillID)' references unknown builtin '\(name)'"
+        case .unresolvedEnvironmentVariable(let variable, let path, let skillID): "External skill '\(skillID)' path '\(path)' depends on unset environment variable '\(variable)'"
+        case .missingRequiredSpecialization(let skillID, let role): "Skill '\(skillID)' requires a specialization mapping for role '\(role)'"
         }
     }
 }

@@ -17,14 +17,10 @@ enum SettingsTransferError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsupportedSchema(let version):
-            return "Settings schema version \(version) is not supported"
-        case .missingPlaceholders(let placeholders):
-            return "Imported settings require credentials: \(placeholders.joined(separator: ", "))"
-        case .invalidConfiguration(let reason):
-            return "Imported settings are invalid: \(reason)"
-        case .unsupportedProviderFamily(let family):
-            return "Imported settings reference unsupported provider family '\(family)'"
+        case .unsupportedSchema(let version): "Settings schema version \(version) is not supported"
+        case .missingPlaceholders(let placeholders): "Imported settings require credentials: \(placeholders.joined(separator: ", "))"
+        case .invalidConfiguration(let reason): "Imported settings are invalid: \(reason)"
+        case .unsupportedProviderFamily(let family): "Imported settings reference unsupported provider family '\(family)'"
         }
     }
 }
@@ -36,26 +32,18 @@ struct SettingsTransferService {
     let readConfiguration: @MainActor () -> AppConfiguration
     let applyConfiguration: @MainActor (AppConfiguration) -> Void
     let providerSettingsStore: ProviderSettingsStore
-    /// The caller resolves existing credentials; importing never seeds or fabricates them.
     let credentialValue: @MainActor (String) throws -> String?
 
     func exportSettings(to directory: URL? = nil) throws -> URL {
         let appConfiguration = readConfiguration()
         let outputDirectory = directory
-            ?? (appConfiguration.supportBundleExportPath.map {
-                URL(fileURLWithPath: $0, isDirectory: true)
-            } ?? AppConfiguration.defaultSupportRoot().appendingPathComponent("exports", isDirectory: true))
+            ?? appConfiguration.supportBundleExportPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? AppConfiguration.defaultSupportRoot().appendingPathComponent("exports", isDirectory: true)
         SecurityScopedAccess.remember(url: outputDirectory, kind: .supportBundleRoot)
 
-        let placeholders: [String] = providerSettingsStore.settings.configuredProviders.compactMap { provider in
-            switch provider.authMode {
-            case .none:
-                return nil
-            case .apiKey, .sessionToken:
-                return "provider.\(provider.id.uuidString)"
-            }
+        let placeholders: [String] = providerSettingsStore.settings.configuredProviders.compactMap {
+            $0.authMode == .none ? nil : "provider.\($0.id.uuidString)"
         }
-
         let package = ExportableSettingsPackage(
             transferSchemaVersion: Self.currentSchemaVersion,
             appConfiguration: appConfiguration,
@@ -64,7 +52,6 @@ struct SettingsTransferService {
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
             secretPlaceholders: placeholders
         )
-
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
@@ -92,40 +79,23 @@ struct SettingsTransferService {
         guard package.transferSchemaVersion == Self.currentSchemaVersion else {
             throw SettingsTransferError.unsupportedSchema(package.transferSchemaVersion)
         }
-
         try validate(package: package)
 
-        let missingSecrets = package.secretPlaceholders.filter {
-            ((try? credentialValue($0)) ?? "").isEmpty
-        }
-
-        if !missingSecrets.isEmpty {
-            throw SettingsTransferError.missingPlaceholders(missingSecrets)
-        }
+        let missingSecrets = package.secretPlaceholders.filter { ((try? credentialValue($0)) ?? "").isEmpty }
+        if !missingSecrets.isEmpty { throw SettingsTransferError.missingPlaceholders(missingSecrets) }
 
         try providerSettingsStore.replace(with: package.providerSettings)
         applyConfiguration(package.appConfiguration)
-
         return warnings
     }
 
     private func validate(package: ExportableSettingsPackage) throws {
-        let appConfiguration = package.appConfiguration
-        guard !appConfiguration.runStorageBasePath.isEmpty else {
-            throw SettingsTransferError.invalidConfiguration("runStorageBasePath is empty")
-        }
-        guard !appConfiguration.workflowSourcePath.isEmpty else {
-            throw SettingsTransferError.invalidConfiguration("workflowSourcePath is empty")
-        }
-        guard !appConfiguration.agentCatalogSourcePath.isEmpty else {
-            throw SettingsTransferError.invalidConfiguration("agentCatalogSourcePath is empty")
-        }
-
-        let configuredProviders = package.providerSettings.configuredProviders
-        for provider in configuredProviders {
-            if ProviderFamily(rawValue: provider.family.rawValue) == nil {
-                throw SettingsTransferError.unsupportedProviderFamily(provider.family.rawValue)
-            }
+        let cfg = package.appConfiguration
+        guard !cfg.runStorageBasePath.isEmpty else { throw SettingsTransferError.invalidConfiguration("runStorageBasePath is empty") }
+        guard !cfg.workflowSourcePath.isEmpty else { throw SettingsTransferError.invalidConfiguration("workflowSourcePath is empty") }
+        guard !cfg.agentCatalogSourcePath.isEmpty else { throw SettingsTransferError.invalidConfiguration("agentCatalogSourcePath is empty") }
+        for provider in package.providerSettings.configuredProviders where ProviderFamily(rawValue: provider.family.rawValue) == nil {
+            throw SettingsTransferError.unsupportedProviderFamily(provider.family.rawValue)
         }
     }
 }

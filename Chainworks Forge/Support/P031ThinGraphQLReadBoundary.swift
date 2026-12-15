@@ -971,108 +971,65 @@ struct P088ImplementationCompletionPresentation: Equatable, Sendable {
 }
 
 enum P088ImplementationCompletionPresenter {
-  nonisolated static func presentationIfPresent(
-    for readback: P088ImplementationCompletionReadModel?
-  ) -> P088ImplementationCompletionPresentation? {
-    guard let readback, readback.status.value != "not_attempted" else {
-      return nil
-    }
+  nonisolated static func presentationIfPresent(for readback: P088ImplementationCompletionReadModel?) -> P088ImplementationCompletionPresentation? {
+    guard let readback, readback.status.value != "not_attempted" else { return nil }
     return presentation(for: readback)
   }
 
-  nonisolated static func presentation(
-    for readback: P088ImplementationCompletionReadModel
-  ) -> P088ImplementationCompletionPresentation {
+  nonisolated static func presentation(for readback: P088ImplementationCompletionReadModel) -> P088ImplementationCompletionPresentation {
+    let trim = P031ThinPresentationFormatting.trimmed
     let statusLabel = P031ThinPresentationFormatting.titleCase(readback.status.value)
     let compactSignalLabel = "Implementation Completion: \(statusLabel)"
-    let failureClassLabel = normalizedText(readback.failureClass).map { "Failure class: \($0)" }
-    let workChangeKindLabel = normalizedText(readback.workChangeKind).map { "Work change: \($0)" }
-    let outputFreshnessLabel = [
-      "\(readback.freshRequiredOutputCount) fresh",
-      "\(readback.staleRequiredOutputCount) stale",
-      "\(readback.missingRequiredOutputCount) missing",
-      "\(readback.controlPlaneOutputCount) control-plane",
-    ].joined(separator: ", ")
-    let evidencePath = normalizedText(readback.receiptArtifactPath)
-      ?? normalizedText(readback.failedStageEvidencePath)
+    let failureClassLabel = trim(readback.failureClass).map { "Failure class: \($0)" }
+    let workChangeKindLabel = trim(readback.workChangeKind).map { "Work change: \($0)" }
+    let outputFreshness = "\(readback.freshRequiredOutputCount) fresh, \(readback.staleRequiredOutputCount) stale, \(readback.missingRequiredOutputCount) missing, \(readback.controlPlaneOutputCount) control-plane"
+    let evidencePath = trim(readback.receiptArtifactPath) ?? trim(readback.failedStageEvidencePath)
     let evidencePathLabel = evidencePath.map { "Evidence: \($0)" }
-    let nextOperatorActionLabel =
-      "Next: \(P031ThinPresentationFormatting.titleCase(readback.nextOperatorAction.value))"
-    let capturedCount = readback.completionTextCaptures.filter {
-      $0.completionTextStatus == "captured"
-    }.count
-    let absentCount = readback.completionTextCaptures.filter {
-      $0.completionTextStatus != "captured"
-    }.count
+    let nextOperatorActionLabel = "Next: \(P031ThinPresentationFormatting.titleCase(readback.nextOperatorAction.value))"
+    let capturedCount = readback.completionTextCaptures.filter { $0.completionTextStatus == "captured" }.count
+    let absentCount = readback.completionTextCaptures.count - capturedCount
 
     let diagnosticRows = [
-      failureClassLabel,
-      workChangeKindLabel,
-      normalizedText(readback.activationSource).map { "Activation: \($0)" },
+      failureClassLabel, workChangeKindLabel,
+      trim(readback.activationSource).map { "Activation: \($0)" },
       "Ingestion boundary: \(readback.ingestionBoundaryFailure.value)",
       "Completion turn: \(readback.completionTurnAttempted ? "attempted" : "not attempted") / \(readback.completionTurnResult.value)",
-      normalizedText(readback.terminalResponseStatus).map { "Terminal response: \($0)" },
-      "Outputs: \(readback.freshRequiredOutputCount) fresh, \(readback.staleRequiredOutputCount) stale, \(readback.missingRequiredOutputCount) missing, \(readback.controlPlaneOutputCount) control-plane",
+      trim(readback.terminalResponseStatus).map { "Terminal response: \($0)" },
+      "Outputs: \(outputFreshness)",
       "Capture: \(capturedCount) captured, \(absentCount) absent",
-      evidencePathLabel,
-      nextOperatorActionLabel,
+      evidencePathLabel, nextOperatorActionLabel,
     ].compactMap { $0 }
 
     let copyItems = [
-      readback.receiptArtifactPath.map {
-        P031DiagnosticCopyItem(label: "Receipt path", value: $0)
-      },
-      readback.failedStageEvidencePath.map {
-        P031DiagnosticCopyItem(label: "Failed-stage evidence path", value: $0)
-      },
+      readback.receiptArtifactPath.map { P031DiagnosticCopyItem(label: "Receipt path", value: $0) },
+      readback.failedStageEvidencePath.map { P031DiagnosticCopyItem(label: "Failed-stage evidence path", value: $0) },
     ].compactMap { $0 }
 
     return P088ImplementationCompletionPresentation(
-      compactSignalLabel: compactSignalLabel,
-      statusLabel: statusLabel,
-      failureClassLabel: failureClassLabel,
-      workChangeKindLabel: workChangeKindLabel,
-      outputFreshnessLabel: "Outputs: \(outputFreshnessLabel)",
-      primaryEvidencePath: evidencePath,
-      evidencePathLabel: evidencePathLabel,
-      nextOperatorActionLabel: nextOperatorActionLabel,
-      diagnosticRows: diagnosticRows,
-      copyItems: copyItems,
-      accessibilityLabel: ([compactSignalLabel, failureClassLabel, workChangeKindLabel,
-                            "Outputs: \(outputFreshnessLabel)", evidencePathLabel,
-                            nextOperatorActionLabel] as [String?]).compactMap { $0 }.joined(separator: ", "),
+      compactSignalLabel: compactSignalLabel, statusLabel: statusLabel,
+      failureClassLabel: failureClassLabel, workChangeKindLabel: workChangeKindLabel,
+      outputFreshnessLabel: "Outputs: \(outputFreshness)", primaryEvidencePath: evidencePath,
+      evidencePathLabel: evidencePathLabel, nextOperatorActionLabel: nextOperatorActionLabel,
+      diagnosticRows: diagnosticRows, copyItems: copyItems,
+      accessibilityLabel: [compactSignalLabel, failureClassLabel, workChangeKindLabel, "Outputs: \(outputFreshness)", evidencePathLabel, nextOperatorActionLabel].compactMap { $0 }.joined(separator: ", "),
       visualState: visualState(for: readback.status.value)
     )
   }
 
   private nonisolated static func visualState(for status: String) -> P088ImplementationCompletionVisualState {
     switch status {
-    case "succeeded", "not_attempted":
-      return .positive
-    case "partial_evidence", "repair_succeeded":
-      return .warning
-    case "failed", "repair_failed":
-      return .blocking
-    default:
-      return .neutral
+    case "succeeded", "not_attempted": .positive
+    case "partial_evidence", "repair_succeeded": .warning
+    case "failed", "repair_failed": .blocking
+    default: .neutral
     }
   }
-
-  private nonisolated static func normalizedText(_ value: String?) -> String? {
-    let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed?.isEmpty == false ? trimmed : nil
-  }
 }
 
-enum P078SideEffectReadbackVisualState: Equatable, Sendable {
-  case neutral
-  case blocking
-}
+enum P078SideEffectReadbackVisualState: Equatable, Sendable { case neutral, blocking }
 
 struct P078SideEffectReadbackPresentation: Equatable, Sendable {
-  let compactSignalLabel: String
-  let statusLabel: String
-  let nextOperatorActionLabel: String
+  let compactSignalLabel, statusLabel, nextOperatorActionLabel: String
   let diagnosticRows: [String]
   let copyItems: [P031DiagnosticCopyItem]
   let accessibilityLabel: String
@@ -1080,45 +1037,26 @@ struct P078SideEffectReadbackPresentation: Equatable, Sendable {
 }
 
 enum P078SideEffectReadbackPresenter {
-  nonisolated static func presentationIfPresent(
-    for readback: SideEffectReadbackSummary?
-  ) -> P078SideEffectReadbackPresentation? {
-    guard let readback, readback.blocked || readback.unresolvedCount > 0 else {
-      return nil
-    }
+  nonisolated static func presentationIfPresent(for readback: SideEffectReadbackSummary?) -> P078SideEffectReadbackPresentation? {
+    guard let readback, readback.blocked || readback.unresolvedCount > 0 else { return nil }
     return presentation(for: readback)
   }
 
-  nonisolated static func presentation(
-    for readback: SideEffectReadbackSummary
-  ) -> P078SideEffectReadbackPresentation {
+  nonisolated static func presentation(for readback: SideEffectReadbackSummary) -> P078SideEffectReadbackPresentation {
     let first = readback.effects.first
     let action = first?.operatorNextAction ?? "effects.inspect"
     let compact = "Release Side Effects: \(readback.unresolvedCount) unresolved"
-    let rows = readback.effects.flatMap { effect in
-      [
-        "\(effect.effectKind): \(effect.status)",
-        "Blocked: \(effect.blockedReason)",
-        "Next: \(effect.operatorNextAction)",
-        effect.reportPath.map { "Evidence: \($0)" },
-      ].compactMap { $0 }
-    }
-    let copyItems = readback.effects.flatMap { effect in
-      [
-        P031DiagnosticCopyItem(label: "Effect ID", value: effect.id),
-        effect.reportPath.map { P031DiagnosticCopyItem(label: "Evidence path", value: $0) },
-      ].compactMap { $0 }
-    }
-
     return P078SideEffectReadbackPresentation(
       compactSignalLabel: compact,
       statusLabel: readback.blocked ? "Release blocked" : "Release side effects clear",
       nextOperatorActionLabel: "Next: \(action)",
-      diagnosticRows: rows,
-      copyItems: copyItems,
-      accessibilityLabel: ([compact, first?.blockedReason, "Next: \(action)"] as [String?])
-        .compactMap { $0 }
-        .joined(separator: ", "),
+      diagnosticRows: readback.effects.flatMap { e in
+        ["\(e.effectKind): \(e.status)", "Blocked: \(e.blockedReason)", "Next: \(e.operatorNextAction)", e.reportPath.map { "Evidence: \($0)" }].compactMap { $0 }
+      },
+      copyItems: readback.effects.flatMap { e in
+        [P031DiagnosticCopyItem(label: "Effect ID", value: e.id), e.reportPath.map { P031DiagnosticCopyItem(label: "Evidence path", value: $0) }].compactMap { $0 }
+      },
+      accessibilityLabel: [compact, first?.blockedReason, "Next: \(action)"].compactMap { $0 }.joined(separator: ", "),
       visualState: readback.blocked ? .blocking : .neutral
     )
   }
@@ -3160,100 +3098,56 @@ enum P086ContinuationReadbackPresenter {
 }
 
 enum P077CloseoutReadinessPresenter {
-  nonisolated static func presentation(
-    for summary: P077CloseoutReadinessSummaryReadModel
-  ) -> P077CloseoutReadinessPresentation {
+  nonisolated static func presentation(for summary: P077CloseoutReadinessSummaryReadModel) -> P077CloseoutReadinessPresentation {
     let state = displayState(for: summary)
     let statusLabel = statusText(for: state, summary: summary)
     let primaryUnblockText = primaryUnblock(for: state, summary: summary)
-    let modeLabel = "Mode: \(P031ThinPresentationFormatting.titleCase(summary.readinessMode))"
-    let modeExplainerText =
-      "Closeout readiness mode: \(P031ThinPresentationFormatting.titleCase(summary.readinessMode)). This view is read-only; closeout actions run through governed CLI, MCP, orchestrator, or approval paths."
+    let modeTitle = P031ThinPresentationFormatting.titleCase(summary.readinessMode)
+    let modeLabel = "Mode: \(modeTitle)"
+    let modeExplainerText = "Closeout readiness mode: \(modeTitle). This view is read-only; closeout actions run through governed CLI, MCP, orchestrator, or approval paths."
     let generationCopyValue = summary.hasGenerationID ? summary.readinessGenerationID : nil
-    let generationText = generationCopyValue == nil
-      ? "No generation yet"
-      : "Generation \(summary.generationDisplayID)"
-    let detailText = detailText(for: state, summary: summary, generationText: generationText)
-    let secondaryBlockerRows = secondaryBlockers(for: state, summary: summary)
-    let diagnosticRows = diagnostics(for: state, summary: summary, generationText: generationText)
+    let generationText = generationCopyValue == nil ? "No generation yet" : "Generation \(summary.generationDisplayID)"
     let recoveryLifecycleText = recoveryLifecycle(for: state, summary: summary)
-    let recoveryLifecycleAcknowledgementText = recoveryAcknowledgement(for: state, summary: summary)
-    let recoveryLifecycleCorrelationText = recoveryCorrelation(for: summary)
-    let recoveryLifecycleFreshnessBudgetText = recoveryFreshnessBudget(for: state, summary: summary)
-    let recoveryLifecycleActionRows = recoveryActions(for: state, summary: summary)
-    let recoveryLifecycleCopyTemplate = recoveryCopyTemplate(
-      for: state,
-      summary: summary,
-      primaryUnblockText: primaryUnblockText
-    )
-    let recoveryLifecycleAccessibilityLabel = [
-      "Recovery lifecycle, non-dismissible",
-      recoveryLifecycleText,
-      recoveryLifecycleAcknowledgementText,
-      recoveryLifecycleCorrelationText,
-      recoveryLifecycleFreshnessBudgetText,
-      "Actions: \(recoveryLifecycleActionRows.joined(separator: ", "))",
-    ].joined(separator: ". ")
-    let backlinkRouteLabel = backlinkRoute(for: state, summary: summary)
-    let backlinkRouteAccessibilityLabel =
-      "Closeout readiness readback route: \(backlinkRouteLabel)"
-    let focusReturnLabel = "Returns focus to Closeout Readiness after copy or diagnostics dismissal."
-    let copyFailureFallbackText =
-      "Copy failed. Generation \(summary.generationDisplayID) remains visible in diagnostics."
-    let voiceOverAnnouncementPolicy =
-      "No automatic repeating announcements; VoiceOver reads compact signal, card summary, and diagnostics on demand."
-    let keyboardTraversalOrder = [
-      "compact signal",
-      "diagnostics",
-      "copy generation id",
-      "primary unblock",
-      "recovery lifecycle",
-      "copy recovery template",
-      "readback route",
-      "mode explainer",
-    ]
-    let compactSignalLabel = "Closeout: \(statusLabel)"
-    let cardAccessibilityParts = [
-      "Closeout readiness",
-      statusLabel,
-      primaryUnblockText,
-      modeLabel,
-      generationText,
-      recoveryLifecycleText,
-    ]
+    let recoveryAck = recoveryAcknowledgement(for: state, summary: summary)
+    let recoveryCorr = recoveryCorrelation(for: summary)
+    let recoveryBudget = recoveryFreshnessBudget(for: state, summary: summary)
+    let recoveryActionRows = recoveryActions(for: state, summary: summary)
+    let backlink = backlinkRoute(for: state, summary: summary)
 
     return P077CloseoutReadinessPresentation(
       statusLabel: statusLabel,
-      compactSignalLabel: compactSignalLabel,
-      detailText: detailText,
+      compactSignalLabel: "Closeout: \(statusLabel)",
+      detailText: detailText(for: state, summary: summary, generationText: generationText),
       primaryUnblockText: primaryUnblockText,
-      secondaryBlockerRows: secondaryBlockerRows,
+      secondaryBlockerRows: secondaryBlockers(for: state, summary: summary),
       modeLabel: modeLabel,
       modeExplainerText: modeExplainerText,
-      diagnosticRows: diagnosticRows,
+      diagnosticRows: diagnostics(for: state, summary: summary, generationText: generationText),
       recoveryLifecycleText: recoveryLifecycleText,
-      recoveryLifecycleAcknowledgementText: recoveryLifecycleAcknowledgementText,
-      recoveryLifecycleCorrelationText: recoveryLifecycleCorrelationText,
-      recoveryLifecycleFreshnessBudgetText: recoveryLifecycleFreshnessBudgetText,
-      recoveryLifecycleActionRows: recoveryLifecycleActionRows,
-      recoveryLifecycleCopyTemplate: recoveryLifecycleCopyTemplate,
-      recoveryLifecycleAccessibilityLabel: recoveryLifecycleAccessibilityLabel,
-      backlinkRouteLabel: backlinkRouteLabel,
-      backlinkRouteAccessibilityLabel: backlinkRouteAccessibilityLabel,
-      focusReturnLabel: focusReturnLabel,
-      copyFailureFallbackText: copyFailureFallbackText,
-      voiceOverAnnouncementPolicy: voiceOverAnnouncementPolicy,
-      keyboardTraversalOrder: keyboardTraversalOrder,
+      recoveryLifecycleAcknowledgementText: recoveryAck,
+      recoveryLifecycleCorrelationText: recoveryCorr,
+      recoveryLifecycleFreshnessBudgetText: recoveryBudget,
+      recoveryLifecycleActionRows: recoveryActionRows,
+      recoveryLifecycleCopyTemplate: recoveryCopyTemplate(for: state, summary: summary, primaryUnblockText: primaryUnblockText),
+      recoveryLifecycleAccessibilityLabel: [
+        "Recovery lifecycle, non-dismissible", recoveryLifecycleText, recoveryAck, recoveryCorr, recoveryBudget,
+        "Actions: \(recoveryActionRows.joined(separator: ", "))",
+      ].joined(separator: ". "),
+      backlinkRouteLabel: backlink,
+      backlinkRouteAccessibilityLabel: "Closeout readiness readback route: \(backlink)",
+      focusReturnLabel: "Returns focus to Closeout Readiness after copy or diagnostics dismissal.",
+      copyFailureFallbackText: "Copy failed. Generation \(summary.generationDisplayID) remains visible in diagnostics.",
+      voiceOverAnnouncementPolicy: "No automatic repeating announcements; VoiceOver reads compact signal, card summary, and diagnostics on demand.",
+      keyboardTraversalOrder: [
+        "compact signal", "diagnostics", "copy generation id", "primary unblock",
+        "recovery lifecycle", "copy recovery template", "readback route", "mode explainer",
+      ],
       generationDisplayID: summary.generationDisplayID,
       generationCopyValue: generationCopyValue,
-      generationCopyAccessibilityLabel: generationCopyValue == nil
-        ? "No closeout readiness generation id to copy"
-        : "Copy closeout readiness generation id \(summary.generationDisplayID)",
-      diagnosticsAccessibilityLabel:
-        "Show closeout readiness diagnostics for \(statusLabel)",
-      compactActivationAccessibilityLabel:
-        "Closeout readiness compact signal, \(statusLabel), \(primaryUnblockText)",
-      cardAccessibilityLabel: cardAccessibilityParts.joined(separator: ", "),
+      generationCopyAccessibilityLabel: generationCopyValue == nil ? "No closeout readiness generation id to copy" : "Copy closeout readiness generation id \(summary.generationDisplayID)",
+      diagnosticsAccessibilityLabel: "Show closeout readiness diagnostics for \(statusLabel)",
+      compactActivationAccessibilityLabel: "Closeout readiness compact signal, \(statusLabel), \(primaryUnblockText)",
+      cardAccessibilityLabel: ["Closeout readiness", statusLabel, primaryUnblockText, modeLabel, generationText, recoveryLifecycleText].joined(separator: ", "),
       modeExplainerAccessibilityLabel: modeExplainerText,
       visualState: visualState(for: state, summary: summary)
     )
@@ -3469,302 +3363,146 @@ struct P031DaemonLifecyclePresentation: Equatable, Sendable {
 
 enum P031RunsHomePresenter {
   nonisolated static func presentation(
-    for runs: [P031RunRowReadModel],
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date,
-    writePathGuideState: P031ExternalWritePathGuideState,
-    showFirstRunOrientation: Bool
+    for runs: [P031RunRowReadModel], currentFreshness: P031FreshnessSnapshot, checkedAt: Date,
+    writePathGuideState: P031ExternalWritePathGuideState, showFirstRunOrientation: Bool
   ) -> P031RunsHomePresentation {
     let rows = runs.map(rowPresentation)
-    let freshness = P031ThinPresentationFormatting.freshnessSnapshot(
-      currentFreshness: currentFreshness,
-      checkedAt: checkedAt,
-      states: runs.map(\.freshnessState)
-    )
     return P031RunsHomePresentation(
-      orientation: showFirstRunOrientation
-        ? P031FirstRunOrientationPresenter.presentation(writePathGuideState: writePathGuideState)
-        : nil,
+      orientation: showFirstRunOrientation ? P031FirstRunOrientationPresenter.presentation(writePathGuideState: writePathGuideState) : nil,
       rows: rows,
-      freshness: freshness,
+      freshness: P031ThinPresentationFormatting.freshnessSnapshot(currentFreshness: currentFreshness, checkedAt: checkedAt, states: runs.map(\.freshnessState)),
       refreshFeedbackText: P031ReadRefreshPresenter.feedbackText(for: .runsHome),
-      emptyStateTitle: rows.isEmpty ? "No runs" : nil,
-      errorDescription: nil
+      emptyStateTitle: rows.isEmpty ? "No runs" : nil, errorDescription: nil
     )
   }
 
   nonisolated static func errorPresentation(
-    error: Error,
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date,
-    writePathGuideState: P031ExternalWritePathGuideState,
-    showFirstRunOrientation: Bool
+    error: Error, currentFreshness: P031FreshnessSnapshot, checkedAt: Date,
+    writePathGuideState: P031ExternalWritePathGuideState, showFirstRunOrientation: Bool
   ) -> P031RunsHomePresentation {
-    P031RunsHomePresentation(
-      orientation: showFirstRunOrientation
-        ? P031FirstRunOrientationPresenter.presentation(writePathGuideState: writePathGuideState)
-        : nil,
-      rows: [],
-      freshness: WorkflowFreshnessReducer.reduce(
-        currentFreshness,
-        event: .refreshFailed(checkedAt: checkedAt, reason: P031ReadErrorPresenter.description(for: error))
-      ),
+    let (freshness, desc) = P031ThinPresentationFormatting.failedFreshness(error: error, current: currentFreshness, checkedAt: checkedAt)
+    return P031RunsHomePresentation(
+      orientation: showFirstRunOrientation ? P031FirstRunOrientationPresenter.presentation(writePathGuideState: writePathGuideState) : nil,
+      rows: [], freshness: freshness,
       refreshFeedbackText: P031ReadRefreshPresenter.feedbackText(for: .runsHome),
-      emptyStateTitle: nil,
-      errorDescription: P031ReadErrorPresenter.description(for: error)
+      emptyStateTitle: nil, errorDescription: desc
     )
   }
 
-  nonisolated static func rowPresentation(for run: P031RunRowReadModel)
-    -> P031RunsHomeRowPresentation
-  {
-    let trimmedIdeaTitle = run.ideaTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+  nonisolated static func rowPresentation(for run: P031RunRowReadModel) -> P031RunsHomeRowPresentation {
+    let ideaTitle = P031ThinPresentationFormatting.trimmed(run.ideaTitle)
     let workflowTitle = run.workflowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-    let ideaTitle = trimmedIdeaTitle.flatMap { $0.isEmpty ? nil : $0 }
-    let displayTitle =
-      ideaTitle ?? (workflowTitle.isEmpty ? "Untitled workflow" : workflowTitle)
-    let workflowLabel =
-      ideaTitle != nil && !workflowTitle.isEmpty
-      ? "Workflow: \(workflowTitle)"
-      : nil
+    let displayTitle = ideaTitle ?? (workflowTitle.isEmpty ? "Untitled workflow" : workflowTitle)
+    let workflowLabel = ideaTitle != nil && !workflowTitle.isEmpty ? "Workflow: \(workflowTitle)" : nil
     let statusLabel = P031ThinPresentationFormatting.titleCase(run.status)
-    let progressLabel: String?
-    if let completedStages = run.completedStages, let totalStages = run.totalStages {
-      progressLabel = "\(completedStages)/\(totalStages) stages"
-    } else {
-      progressLabel = nil
-    }
+    let progressLabel = run.completedStages.flatMap { c in run.totalStages.map { "\(c)/\($0) stages" } }
     let pendingApprovals = run.pendingApprovals ?? 0
-    let pendingApprovalsLabel =
-      pendingApprovals > 0
-      ? "\(pendingApprovals) approvals pending"
-      : nil
-    let closeoutReadiness = run.closeoutReadinessSummary.map {
-      P077CloseoutReadinessPresenter.presentation(for: $0)
-    }
-    let implementationCompletion = P088ImplementationCompletionPresenter.presentationIfPresent(
-      for: run.implementationCompletion
-    )
-    let sideEffectReadback = P078SideEffectReadbackPresenter.presentationIfPresent(
-      for: run.sideEffectReadback
-    )
+    let pendingApprovalsLabel = pendingApprovals > 0 ? "\(pendingApprovals) approvals pending" : nil
+    let closeout = run.closeoutReadinessSummary.map { P077CloseoutReadinessPresenter.presentation(for: $0) }
+    let impl = P088ImplementationCompletionPresenter.presentationIfPresent(for: run.implementationCompletion)
+    let sideEffects = P078SideEffectReadbackPresenter.presentationIfPresent(for: run.sideEffectReadback)
     let accessibilityParts = [
-      displayTitle,
-      workflowLabel,
-      statusLabel,
-      progressLabel,
-      pendingApprovalsLabel,
-      closeoutReadiness?.compactSignalLabel,
-      implementationCompletion?.compactSignalLabel,
-      sideEffectReadback?.compactSignalLabel,
+      displayTitle, workflowLabel, statusLabel, progressLabel, pendingApprovalsLabel,
+      closeout?.compactSignalLabel, impl?.compactSignalLabel, sideEffects?.compactSignalLabel,
       P031ThinPresentationFormatting.freshnessAccessibilityLabel(run.freshnessState),
     ].compactMap { $0 }
 
     return P031RunsHomeRowPresentation(
-      runID: run.id,
-      title: displayTitle,
-      workflowLabel: workflowLabel,
-      statusLabel: statusLabel,
-      progressLabel: progressLabel,
-      pendingApprovalsLabel: pendingApprovalsLabel,
-      closeoutReadinessSignalLabel: closeoutReadiness?.compactSignalLabel,
-      implementationCompletionSignalLabel: implementationCompletion?.compactSignalLabel,
-      sideEffectSignalLabel: sideEffectReadback?.compactSignalLabel,
-      freshnessState: run.freshnessState,
-      accessibilityLabel: accessibilityParts.joined(separator: ", "),
-      rawStatus: run.status,
-      failedStages: run.failedStages ?? 0,
-      pendingApprovals: pendingApprovals
+      runID: run.id, title: displayTitle, workflowLabel: workflowLabel, statusLabel: statusLabel,
+      progressLabel: progressLabel, pendingApprovalsLabel: pendingApprovalsLabel,
+      closeoutReadinessSignalLabel: closeout?.compactSignalLabel,
+      implementationCompletionSignalLabel: impl?.compactSignalLabel,
+      sideEffectSignalLabel: sideEffects?.compactSignalLabel,
+      freshnessState: run.freshnessState, accessibilityLabel: accessibilityParts.joined(separator: ", "),
+      rawStatus: run.status, failedStages: run.failedStages ?? 0, pendingApprovals: pendingApprovals
     )
   }
 }
 
 enum P031RunStatusSubscriptionPresenter {
-  nonisolated static func presentation(
-    for event: P031RunStatusChangedReadModel,
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date
-  ) -> P031RunStatusSubscriptionPresentation {
+  nonisolated static func presentation(for event: P031RunStatusChangedReadModel, currentFreshness: P031FreshnessSnapshot, checkedAt: Date) -> P031RunStatusSubscriptionPresentation {
     let statusLabel = P031ThinPresentationFormatting.titleCase(event.status)
-    let badgeLabels = P031ThinPresentationFormatting.uniqueLabels(
-      [
-        event.projectionLag == true ? "Projection lag" : nil,
-        P031ThinPresentationFormatting.freshnessAccessibilityLabel(event.freshnessState),
-      ].compactMap { $0 })
-    let freshness = WorkflowFreshnessReducer.reduce(
-      currentFreshness,
-      event: .serverStateReceived(event.freshnessState, checkedAt: checkedAt, reason: nil)
-    )
-    let accessibilityParts =
-      [
-        event.id,
-        statusLabel,
-      ] + badgeLabels
-
+    let badgeLabels = P031ThinPresentationFormatting.uniqueLabels([
+      event.projectionLag == true ? "Projection lag" : nil,
+      P031ThinPresentationFormatting.freshnessAccessibilityLabel(event.freshnessState),
+    ].compactMap { $0 })
     return P031RunStatusSubscriptionPresentation(
-      runID: event.id,
-      statusLabel: statusLabel,
-      badgeLabels: badgeLabels,
-      freshness: freshness,
-      accessibilityLabel: accessibilityParts.joined(separator: ", ")
+      runID: event.id, statusLabel: statusLabel, badgeLabels: badgeLabels,
+      freshness: WorkflowFreshnessReducer.reduce(currentFreshness, event: .serverStateReceived(event.freshnessState, checkedAt: checkedAt, reason: nil)),
+      accessibilityLabel: ([event.id, statusLabel] + badgeLabels).joined(separator: ", ")
     )
   }
 }
 
 enum P031RuntimeTimelineEventPresenter {
-  nonisolated static func presentation(
-    for event: P031RuntimeTimelineEventReadModel
-  ) -> P031RuntimeTimelineEventPresentation? {
-    guard let timestamp = P031ReadBoundaryDateParser.date(from: event.timestamp) else {
-      return nil
-    }
-    let title = normalized(event.title) ?? title(for: event.eventKind)
-    let detail = normalized(event.detail) ?? event.eventKind
-    let rawDetail = normalized(event.rawDetail) ?? detail
-    let surfaceLabel = normalized(event.surfaceLabel) ?? event.eventKind
+  nonisolated static func presentation(for event: P031RuntimeTimelineEventReadModel) -> P031RuntimeTimelineEventPresentation? {
+    guard let timestamp = P031ReadBoundaryDateParser.date(from: event.timestamp) else { return nil }
+    let trim = P031ThinPresentationFormatting.trimmed
+    let detail = trim(event.detail) ?? event.eventKind
+    let surfaceLabel = trim(event.surfaceLabel) ?? event.eventKind
     return P031RuntimeTimelineEventPresentation(
-      id: normalized(event.id) ?? [
-        event.runID,
-        event.stageID,
-        event.agentID,
-        event.sessionGenerationID ?? "session",
-        event.eventKind,
-        event.timestamp,
-      ].joined(separator: ":"),
-      runID: event.runID,
-      stageID: normalized(event.stageID),
-      agentID: event.agentID,
-      provider: event.provider,
-      eventKind: event.eventKind,
-      title: title,
-      detail: detail,
-      surfaceLabel: surfaceLabel,
-      sessionGenerationID: normalized(event.sessionGenerationID),
-      timestamp: timestamp,
-      rawDetail: rawDetail,
-      rawDetailBytes: event.rawDetailBytes,
-      rawDetailTruncated: event.rawDetailTruncated ?? false,
-      rawDetailHandle: normalized(event.rawDetailHandle),
-      rawDetailDigest: normalized(event.rawDetailDigest),
-      fullRawAvailable: event.fullRawAvailable ?? false,
-      detailDigest: normalized(event.detailDigest),
-      detailCharCount: event.detailCharCount ?? detail.count,
+      id: trim(event.id) ?? [event.runID, event.stageID, event.agentID, event.sessionGenerationID ?? "session", event.eventKind, event.timestamp].joined(separator: ":"),
+      runID: event.runID, stageID: trim(event.stageID), agentID: event.agentID, provider: event.provider,
+      eventKind: event.eventKind, title: trim(event.title) ?? title(for: event.eventKind),
+      detail: detail, surfaceLabel: surfaceLabel, sessionGenerationID: trim(event.sessionGenerationID),
+      timestamp: timestamp, rawDetail: trim(event.rawDetail) ?? detail, rawDetailBytes: event.rawDetailBytes,
+      rawDetailTruncated: event.rawDetailTruncated ?? false, rawDetailHandle: trim(event.rawDetailHandle),
+      rawDetailDigest: trim(event.rawDetailDigest), fullRawAvailable: event.fullRawAvailable ?? false,
+      detailDigest: trim(event.detailDigest), detailCharCount: event.detailCharCount ?? detail.count,
       chunkCount: event.chunkCount,
-      isStreaming: event.isStreaming ?? Self.isStreaming(eventKind: event.eventKind, surfaceLabel: surfaceLabel),
-      isTerminal: event.isTerminal ?? Self.isTerminal(eventKind: event.eventKind, surfaceLabel: surfaceLabel),
-      stateLabel: normalized(event.stateLabel),
+      isStreaming: event.isStreaming ?? (surfaceLabel == "text_chunk" || surfaceLabel == "agent_message_chunk" || event.eventKind == "meaningful_progress"),
+      isTerminal: event.isTerminal ?? (surfaceLabel == "final_response" || surfaceLabel == "agent_summary" || event.eventKind == "session_completed" || event.eventKind == "session_failed"),
+      stateLabel: trim(event.stateLabel),
       terminalOutcome: event.terminalOutcome ?? (event.eventKind == "session_failed" ? "failed" : (event.eventKind == "session_cancelled" ? "cancelled" : (event.eventKind == "session_completed" ? "completed" : nil))),
-      receivedAt: Date(),
-      gapDetected: event.gapDetected ?? false,
-      requiresFullRefetch: event.requiresFullRefetch ?? false
+      receivedAt: Date(), gapDetected: event.gapDetected ?? false, requiresFullRefetch: event.requiresFullRefetch ?? false
     )
-  }
-
-  nonisolated private static func isStreaming(eventKind: String, surfaceLabel: String) -> Bool {
-    surfaceLabel == "text_chunk"
-      || surfaceLabel == "agent_message_chunk"
-      || eventKind == "meaningful_progress"
-  }
-
-  nonisolated private static func isTerminal(eventKind: String, surfaceLabel: String) -> Bool {
-    surfaceLabel == "final_response"
-      || surfaceLabel == "agent_summary"
-      || eventKind == "session_completed"
-      || eventKind == "session_failed"
   }
 
   nonisolated private static func title(for eventKind: String) -> String {
     switch eventKind {
-    case "prompt_sent": return "Prompt sent"
-    case "meaningful_progress": return "Runtime update"
-    case "session_completed": return "Session completed"
-    case "session_failed": return "Session failed"
-    default:
-      return eventKind
-        .replacingOccurrences(of: "_", with: " ")
-        .capitalized
+    case "prompt_sent": "Prompt sent"
+    case "meaningful_progress": "Runtime update"
+    case "session_completed": "Session completed"
+    case "session_failed": "Session failed"
+    default: eventKind.replacingOccurrences(of: "_", with: " ").capitalized
     }
-  }
-
-  nonisolated private static func normalized(_ value: String?) -> String? {
-    let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed?.isEmpty == false ? trimmed : nil
   }
 }
 
 enum P031ApprovalInboxPresenter {
   nonisolated static func presentation(
-    for approvals: [P031ApprovalReadModel],
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date,
+    for approvals: [P031ApprovalReadModel], currentFreshness: P031FreshnessSnapshot, checkedAt: Date,
     writePathGuideState: P031ExternalWritePathGuideState
   ) -> P031ApprovalInboxPresentation {
-    let rows = approvals.map {
-      rowPresentation(for: $0, writePathGuideState: writePathGuideState)
-    }
+    let rows = approvals.map { rowPresentation(for: $0, writePathGuideState: writePathGuideState) }
     return P031ApprovalInboxPresentation(
       rows: rows,
-      freshness: P031ThinPresentationFormatting.freshnessSnapshot(
-        currentFreshness: currentFreshness,
-        checkedAt: checkedAt,
-        states: approvals.map(\.freshnessState)
-      ),
+      freshness: P031ThinPresentationFormatting.freshnessSnapshot(currentFreshness: currentFreshness, checkedAt: checkedAt, states: approvals.map(\.freshnessState)),
       refreshFeedbackText: P031ReadRefreshPresenter.feedbackText(for: .approvalsQueue),
-      emptyStateTitle: rows.isEmpty ? "No pending approvals" : nil,
-      errorDescription: nil
+      emptyStateTitle: rows.isEmpty ? "No pending approvals" : nil, errorDescription: nil
     )
   }
 
-  nonisolated static func errorPresentation(
-    error: Error,
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date
-  ) -> P031ApprovalInboxPresentation {
-    P031ApprovalInboxPresentation(
-      rows: [],
-      freshness: WorkflowFreshnessReducer.reduce(
-        currentFreshness,
-        event: .refreshFailed(checkedAt: checkedAt, reason: P031ReadErrorPresenter.description(for: error))
-      ),
+  nonisolated static func errorPresentation(error: Error, currentFreshness: P031FreshnessSnapshot, checkedAt: Date) -> P031ApprovalInboxPresentation {
+    let (freshness, desc) = P031ThinPresentationFormatting.failedFreshness(error: error, current: currentFreshness, checkedAt: checkedAt)
+    return P031ApprovalInboxPresentation(
+      rows: [], freshness: freshness,
       refreshFeedbackText: P031ReadRefreshPresenter.feedbackText(for: .approvalsQueue),
-      emptyStateTitle: nil,
-      errorDescription: P031ReadErrorPresenter.description(for: error)
+      emptyStateTitle: nil, errorDescription: desc
     )
   }
 
-  nonisolated static func rowPresentation(
-    for approval: P031ApprovalReadModel,
-    writePathGuideState: P031ExternalWritePathGuideState
-  ) -> P031ApprovalInboxRowPresentation {
-    let diagnostic = ApprovalDiagnosticPresenter.presentation(
-      for: approval,
-      externalWritePathGuideState: writePathGuideState
-    )
-    let accessibilityParts = [
-      diagnostic.title,
-      diagnostic.body,
-      approval.runID,
-      approval.stageID,
-    ]
-    // P085: derive actionability through the canonical affordance presenter, which checks
-    // durable decision state, writePathState, and availableActions before granting actionable.
+  nonisolated static func rowPresentation(for approval: P031ApprovalReadModel, writePathGuideState: P031ExternalWritePathGuideState) -> P031ApprovalInboxRowPresentation {
+    let diagnostic = ApprovalDiagnosticPresenter.presentation(for: approval, externalWritePathGuideState: writePathGuideState)
     let p085Affordance = P085AffordancePresenter.approvalAffordance(for: approval)
-    let canApprove: Bool
-    if case .actionable = p085Affordance.approveAvailability { canApprove = true } else { canApprove = false }
-    let canReject: Bool
-    if case .actionable = p085Affordance.rejectAvailability { canReject = true } else { canReject = false }
-
+    let canApprove = { if case .actionable = p085Affordance.approveAvailability { return true }; return false }()
+    let canReject = { if case .actionable = p085Affordance.rejectAvailability { return true }; return false }()
     return P031ApprovalInboxRowPresentation(
-      approvalID: approval.id,
-      title: diagnostic.title,
-      body: diagnostic.body,
-      canApprove: canApprove,
-      canReject: canReject,
-      actionLabel: diagnostic.actionLabel,
-      followUpID: diagnostic.followUpID,
-      copyItems: diagnostic.copyItems,
+      approvalID: approval.id, title: diagnostic.title, body: diagnostic.body,
+      canApprove: canApprove, canReject: canReject, actionLabel: diagnostic.actionLabel,
+      followUpID: diagnostic.followUpID, copyItems: diagnostic.copyItems,
       freshnessState: approval.freshnessState,
-      accessibilityLabel: accessibilityParts.joined(separator: ", "),
+      accessibilityLabel: [diagnostic.title, diagnostic.body, approval.runID, approval.stageID].joined(separator: ", "),
       affordance: p085Affordance
     )
   }
@@ -3772,139 +3510,69 @@ enum P031ApprovalInboxPresenter {
 
 enum P031RunDetailPresenter {
   nonisolated static func presentation(
-    for detail: P031RunDetailReadModel,
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date,
+    for detail: P031RunDetailReadModel, currentFreshness: P031FreshnessSnapshot, checkedAt: Date,
     writePathGuideState: P031ExternalWritePathGuideState = .unavailable
   ) -> P031RunDetailPresentation {
     let run = detail.run
     let runRow = run.map(P031RunsHomePresenter.rowPresentation)
-    let title = runRow?.title ?? "Run unavailable"
-    let workflowLabel = runRow?.workflowLabel
-    let statusLabel =
-      run.map { P031ThinPresentationFormatting.titleCase($0.status) } ?? "Unavailable"
-    let stageTransitions = detail.stages.map { P031StageTransitionPresenter.presentation(for: $0) }
-    let stageTopology = detail.runStageTopology.map(P031StageTopologyPresenter.presentation)
-    let approvalRows = detail.approvalsForRun.map {
-      P031ApprovalInboxPresenter.rowPresentation(
-        for: $0,
-        writePathGuideState: writePathGuideState
-      )
-    }
-    let artifactRows = detail.ordinaryArtifacts.map(P031ArtifactPresenter.presentation)
     let stageByExecutionID = Dictionary(uniqueKeysWithValues: detail.stages.map { ($0.id, $0) })
     let stageWindowsByStageID = stageExecutionWindowsByStageID(detail.stages)
     let artifactViewerRows = detail.ordinaryArtifacts.map { artifact in
-      let sourceStage = artifact.sourceStageExecutionID.flatMap { stageByExecutionID[$0] }
-      return P031ArtifactViewerPresenter.presentation(
-        for: artifact,
-        stage: sourceStage ?? stageExecution(for: artifact, windowsByStageID: stageWindowsByStageID)
-      )
-    }
-    let reportRows = detail.reportMetadata.map(ReportMetadataRowPresenter.presentation)
-    let activeAgentTimelineEntries = activeAgentTimelineEntries(
-      from: detail.activeAgentExecutions,
-      stageByExecutionID: stageByExecutionID,
-      topology: detail.runStageTopology
-    )
-    let progressLabel: String?
-    if let completedStages = run?.completedStages, let totalStages = run?.totalStages {
-      progressLabel = "\(completedStages)/\(totalStages) stages"
-    } else {
-      progressLabel = nil
+      let stage = artifact.sourceStageExecutionID.flatMap { stageByExecutionID[$0] }
+        ?? stageExecution(for: artifact, windowsByStageID: stageWindowsByStageID)
+      return P031ArtifactViewerPresenter.presentation(for: artifact, stage: stage)
     }
     let pendingApprovals = run?.pendingApprovals ?? 0
-    let pendingApprovalsLabel = pendingApprovals > 0 ? "\(pendingApprovals) approvals pending" : nil
-    let closeoutReadiness = run?.closeoutReadinessSummary.map {
-      P077CloseoutReadinessPresenter.presentation(for: $0)
-    }
-    let implementationCompletion = P088ImplementationCompletionPresenter.presentationIfPresent(
-      for: run?.implementationCompletion
-    )
-    let sideEffectReadback = P078SideEffectReadbackPresenter.presentationIfPresent(
-      for: run?.sideEffectReadback
-    )
-    let continuationReadback = P086ContinuationReadbackPresenter.presentationIfPresent(
-      records: detail.continuations,
-      metrics: detail.continuationMetricsSummary
-    )
-    let outputContractRepair = P031OutputContractRepairReadbackPresenter.presentationIfPresent(
-      from: detail.stages
-    )
-    let escalationChains = detail.runEscalationReadback?.chains ?? []
-    let escalationTraceJSONRedacted = detail.runEscalationReadback?.chains.compactMap {
-      $0.escalationTraceJSONRedacted
-    }.first
-    let emptyStateTitle: String?
-    switch run {
-    case .some:
-      emptyStateTitle = nil
-    case .none:
-      emptyStateTitle = "Run unavailable"
-    }
 
     return P031RunDetailPresentation(
-      title: title,
+      title: runRow?.title ?? "Run unavailable",
       runID: run?.id,
-      workflowLabel: workflowLabel,
-      statusLabel: statusLabel,
-      progressLabel: progressLabel,
-      pendingApprovalsLabel: pendingApprovalsLabel,
+      workflowLabel: runRow?.workflowLabel,
+      statusLabel: run.map { P031ThinPresentationFormatting.titleCase($0.status) } ?? "Unavailable",
+      progressLabel: run?.completedStages.flatMap { c in run?.totalStages.map { "\(c)/\($0) stages" } },
+      pendingApprovalsLabel: pendingApprovals > 0 ? "\(pendingApprovals) approvals pending" : nil,
       rolloutDecisionSummary: run?.rolloutDecisionSummary,
       ideaContext: P031IdeaContextPresenter.presentation(for: detail.idea, fallbackRun: run),
-      stageTransitions: stageTransitions,
-      stageTopology: stageTopology,
-      approvalRows: approvalRows,
-      artifactRows: artifactRows,
+      stageTransitions: detail.stages.map { P031StageTransitionPresenter.presentation(for: $0) },
+      stageTopology: detail.runStageTopology.map(P031StageTopologyPresenter.presentation),
+      approvalRows: detail.approvalsForRun.map { P031ApprovalInboxPresenter.rowPresentation(for: $0, writePathGuideState: writePathGuideState) },
+      artifactRows: detail.ordinaryArtifacts.map(P031ArtifactPresenter.presentation),
       artifactViewerRows: artifactViewerRows,
-      reportRows: reportRows,
-      activeAgentTimelineEntries: activeAgentTimelineEntries,
+      reportRows: detail.reportMetadata.map(ReportMetadataRowPresenter.presentation),
+      activeAgentTimelineEntries: activeAgentTimelineEntries(from: detail.activeAgentExecutions, stageByExecutionID: stageByExecutionID, topology: detail.runStageTopology),
       catalogContext: run.map(P031CatalogContextPresenter.presentation),
-      closeoutReadiness: closeoutReadiness,
-      implementationCompletion: implementationCompletion,
-      sideEffectReadback: sideEffectReadback,
-      continuationReadback: continuationReadback,
-      outputContractRepair: outputContractRepair,
-      escalationChains: escalationChains,
-      escalationTraceJSONRedacted: escalationTraceJSONRedacted,
+      closeoutReadiness: run?.closeoutReadinessSummary.map { P077CloseoutReadinessPresenter.presentation(for: $0) },
+      implementationCompletion: P088ImplementationCompletionPresenter.presentationIfPresent(for: run?.implementationCompletion),
+      sideEffectReadback: P078SideEffectReadbackPresenter.presentationIfPresent(for: run?.sideEffectReadback),
+      continuationReadback: P086ContinuationReadbackPresenter.presentationIfPresent(records: detail.continuations, metrics: detail.continuationMetricsSummary),
+      outputContractRepair: P031OutputContractRepairReadbackPresenter.presentationIfPresent(from: detail.stages),
+      escalationChains: detail.runEscalationReadback?.chains ?? [],
+      escalationTraceJSONRedacted: detail.runEscalationReadback?.chains.compactMap(\.escalationTraceJSONRedacted).first,
       stageExecutions: detail.stages.flatMap(\.executions),
-      freshness: P031ThinPresentationFormatting.freshnessSnapshot(
-        currentFreshness: currentFreshness,
-        checkedAt: checkedAt,
-        states: detail.freshnessStates
-      ),
+      freshness: P031ThinPresentationFormatting.freshnessSnapshot(currentFreshness: currentFreshness, checkedAt: checkedAt, states: detail.freshnessStates),
       refreshFeedbackText: P031ReadRefreshPresenter.feedbackText(for: .runDetail),
-      emptyStateTitle: emptyStateTitle,
-      errorDescription: nil,
-      rawStatus: run?.status ?? "unavailable",
-      failedStages: run?.failedStages ?? 0
+      emptyStateTitle: { if case .none = run { return "Run unavailable" }; return nil }(),
+      errorDescription: nil, rawStatus: run?.status ?? "unavailable", failedStages: run?.failedStages ?? 0
     )
   }
 
   nonisolated private enum P031OutputContractRepairReadbackPresenter {
-    static func presentationIfPresent(
-      from stages: [P031StageReadModel]
-    ) -> OutputContractRepairPresentation? {
-      stages
-        .flatMap(\.executions)
-        .compactMap { $0.outputContractRepair }
-        .sorted { lhs, rhs in
-          severityRank(lhs.status) < severityRank(rhs.status)
-        }
-        .first
+    static func presentationIfPresent(from stages: [P031StageReadModel]) -> OutputContractRepairPresentation? {
+      stages.flatMap(\.executions).compactMap(\.outputContractRepair)
+        .min { severityRank($0.status) < severityRank($1.status) }
         .map(OutputContractRepairPresenter.presentation)
     }
 
     private static func severityRank(_ status: OutputContractRepairStatus) -> Int {
       switch status {
-      case .blocked: return 0
-      case .failed: return 1
-      case .inProgress: return 2
-      case .recovered: return 3
-      case .skipped: return 4
-      case .cancelled: return 5
-      case .notAttempted: return 6
-      case .unknownDiagnostic: return 7
+      case .blocked: 0
+      case .failed: 1
+      case .inProgress: 2
+      case .recovered: 3
+      case .skipped: 4
+      case .cancelled: 5
+      case .notAttempted: 6
+      case .unknownDiagnostic: 7
       }
     }
   }
@@ -3915,157 +3583,65 @@ enum P031RunDetailPresenter {
     topology: [P031RunStageTopologyReadModel]
   ) -> [P031ActiveAgentTimelinePresentation] {
     let policy = CodexModelVariantPolicyLoader.loadBundled()
+    let trim = P031ThinPresentationFormatting.trimmed
     return executions.compactMap { execution in
       guard execution.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "running",
-        execution.completedAt == nil,
-        let startedAt = P031ReadBoundaryDateParser.date(from: execution.startedAt)
-      else {
-        return nil
-      }
+            execution.completedAt == nil,
+            let startedAt = P031ReadBoundaryDateParser.date(from: execution.startedAt)
+      else { return nil }
 
       let stage = stageByExecutionID[execution.stageExecutionID]
-      let providerModel = [execution.provider, execution.model]
-        .compactMap { value -> String? in
-          let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-          return trimmed.isEmpty ? nil : trimmed
-        }
-        .joined(separator: " ")
-      let stageLabel = execution.stageLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        ?? stage?.label.trimmingCharacters(in: .whitespacesAndNewlines)
-      let detail = [
-        providerModel.isEmpty ? nil : "Running via \(providerModel)",
-        stageLabel?.isEmpty == false ? "Active in \(stageLabel!)" : nil,
-      ]
-        .compactMap { $0 }
-        .joined(separator: " · ")
-      let derivedTitle = execution.agentID
-        .replacingOccurrences(of: "_", with: " ")
-        .split(separator: " ")
-        .map { $0.prefix(1).uppercased() + $0.dropFirst() }
-        .joined(separator: " ")
-      let title = execution.agentTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-      let timestamp = P031ReadBoundaryDateParser.date(from: execution.lastEventAt) ?? startedAt
-      let candidates: [P031PlannedAssignmentCandidate]
-      if let stageID = stage?.stageID {
-        candidates = topology
-          .filter { $0.stageID == stageID }
-          .flatMap(\.occurrences)
-          .map {
-            P031PlannedAssignmentCandidate(
-              agentID: $0.agentID,
-              provider: $0.provider,
-              model: $0.model,
-              effort: $0.effort
-            )
-          }
-      } else {
-        candidates = []
-      }
-      let plannedAssignment = P031PlannedAssignmentMatcher.presentation(
-        agentID: execution.agentID,
-        provider: execution.provider,
-        model: execution.model,
-        candidates: candidates,
-        policy: policy
-      )
+      let providerModel = [execution.provider, execution.model].compactMap(trim).joined(separator: " ")
+      let stageLabel = trim(execution.stageLabel) ?? trim(stage?.label)
+      let detail = [providerModel.isEmpty ? nil : "Running via \(providerModel)", stageLabel.map { "Active in \($0)" }].compactMap { $0 }.joined(separator: " · ")
+      let derivedTitle = execution.agentID.replacingOccurrences(of: "_", with: " ").split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+      let candidates = stage.map { s in
+        topology.filter { $0.stageID == s.stageID }.flatMap(\.occurrences)
+          .map { P031PlannedAssignmentCandidate(agentID: $0.agentID, provider: $0.provider, model: $0.model, effort: $0.effort) }
+      } ?? []
+      let plannedAssignment = P031PlannedAssignmentMatcher.presentation(agentID: execution.agentID, provider: execution.provider, model: execution.model, candidates: candidates, policy: policy)
 
       return P031ActiveAgentTimelinePresentation(
         id: "active-agent-\(execution.id)",
-        title: title?.isEmpty == false ? title! : (derivedTitle.isEmpty ? execution.agentID : derivedTitle),
+        title: trim(execution.agentTitle) ?? (derivedTitle.isEmpty ? execution.agentID : derivedTitle),
         detail: detail.isEmpty ? "Agent is running" : detail,
-        timestamp: timestamp,
-        stageID: stage?.stageID,
-        providerID: execution.provider,
-        modelID: execution.model,
-        plannedAssignment: plannedAssignment,
-        stageLabel: stageLabel?.isEmpty == false ? stageLabel : nil,
-        taskLabel: execution.taskLabel,
-        status: execution.status,
-        eventCount: execution.eventCount,
-        selectionOrder: execution.selectionOrder,
-        selectionUnavailableReason: execution.selectionUnavailableReason,
-        agentID: execution.agentID,
+        timestamp: P031ReadBoundaryDateParser.date(from: execution.lastEventAt) ?? startedAt,
+        stageID: stage?.stageID, providerID: execution.provider, modelID: execution.model,
+        plannedAssignment: plannedAssignment, stageLabel: stageLabel, taskLabel: execution.taskLabel,
+        status: execution.status, eventCount: execution.eventCount, selectionOrder: execution.selectionOrder,
+        selectionUnavailableReason: execution.selectionUnavailableReason, agentID: execution.agentID,
         sessionID: execution.sessionGenerationID ?? execution.sessionLineageID,
-        agentExecutionID: execution.id,
-        stageExecutionID: execution.stageExecutionID,
-        attemptIndex: stage?.attemptNumber ?? 1
+        agentExecutionID: execution.id, stageExecutionID: execution.stageExecutionID, attemptIndex: stage?.attemptNumber ?? 1
       )
     }
   }
 
-  nonisolated static func errorPresentation(
-    error: Error,
-    currentFreshness: P031FreshnessSnapshot,
-    checkedAt: Date
-  ) -> P031RunDetailPresentation {
-    P031RunDetailPresentation(
-      title: "Run unavailable",
-      runID: nil,
-      workflowLabel: nil,
-      statusLabel: "Unavailable",
-      progressLabel: nil,
-      pendingApprovalsLabel: nil,
-      rolloutDecisionSummary: nil,
-      ideaContext: nil,
-      stageTransitions: [],
-      approvalRows: [],
-      artifactRows: [],
-      artifactViewerRows: [],
-      reportRows: [],
-      catalogContext: nil,
-      closeoutReadiness: nil,
-      implementationCompletion: nil,
-      sideEffectReadback: nil,
-      continuationReadback: nil,
-      freshness: WorkflowFreshnessReducer.reduce(
-        currentFreshness,
-        event: .refreshFailed(checkedAt: checkedAt, reason: P031ReadErrorPresenter.description(for: error))
-      ),
+  nonisolated static func errorPresentation(error: Error, currentFreshness: P031FreshnessSnapshot, checkedAt: Date) -> P031RunDetailPresentation {
+    let (freshness, desc) = P031ThinPresentationFormatting.failedFreshness(error: error, current: currentFreshness, checkedAt: checkedAt)
+    return P031RunDetailPresentation(
+      title: "Run unavailable", runID: nil, workflowLabel: nil, statusLabel: "Unavailable",
+      progressLabel: nil, pendingApprovalsLabel: nil, rolloutDecisionSummary: nil, ideaContext: nil,
+      stageTransitions: [], approvalRows: [], artifactRows: [], artifactViewerRows: [], reportRows: [],
+      catalogContext: nil, closeoutReadiness: nil, implementationCompletion: nil, sideEffectReadback: nil,
+      continuationReadback: nil, freshness: freshness,
       refreshFeedbackText: P031ReadRefreshPresenter.feedbackText(for: .runDetail),
-      emptyStateTitle: nil,
-      errorDescription: P031ReadErrorPresenter.description(for: error),
-      rawStatus: "unavailable",
-      failedStages: 0
+      emptyStateTitle: nil, errorDescription: desc, rawStatus: "unavailable", failedStages: 0
     )
   }
 
-  private nonisolated static func stageExecutionWindowsByStageID(
-    _ stages: [P031StageReadModel]
-  ) -> [String: [P031StageExecutionWindow]] {
-    let stagesWithStart = stages.compactMap { stage -> (stage: P031StageReadModel, startedAt: Date)? in
-      guard let startedAt = P031ReadBoundaryDateParser.date(from: stage.startedAt) else {
-        return nil
-      }
-      return (stage, startedAt)
-    }
-    let grouped = Dictionary(grouping: stagesWithStart, by: { $0.stage.stageID })
-    return grouped.mapValues { entries in
-      let sorted = entries.sorted {
-        if $0.startedAt != $1.startedAt {
-          return $0.startedAt < $1.startedAt
-        }
-        return $0.stage.isEarlierExecution(than: $1.stage)
-      }
-      return sorted.enumerated().map { index, entry in
-        P031StageExecutionWindow(
-          stage: entry.stage,
-          startedAt: entry.startedAt,
-          nextStartedAt: sorted.indices.contains(index + 1) ? sorted[index + 1].startedAt : nil
-        )
+  private nonisolated static func stageExecutionWindowsByStageID(_ stages: [P031StageReadModel]) -> [String: [P031StageExecutionWindow]] {
+    let withStart = stages.compactMap { s in P031ReadBoundaryDateParser.date(from: s.startedAt).map { (stage: s, startedAt: $0) } }
+    return Dictionary(grouping: withStart, by: { $0.stage.stageID }).mapValues { entries in
+      let sorted = entries.sorted { $0.startedAt != $1.startedAt ? $0.startedAt < $1.startedAt : $0.stage.isEarlierExecution(than: $1.stage) }
+      return sorted.enumerated().map { i, e in
+        P031StageExecutionWindow(stage: e.stage, startedAt: e.startedAt, nextStartedAt: sorted.indices.contains(i + 1) ? sorted[i + 1].startedAt : nil)
       }
     }
   }
 
-  private nonisolated static func stageExecution(
-    for artifact: P031ArtifactReadModel,
-    windowsByStageID: [String: [P031StageExecutionWindow]]
-  ) -> P031StageReadModel? {
-    guard let createdAt = P031ReadBoundaryDateParser.date(from: artifact.createdAt),
-      let windows = windowsByStageID[artifact.stageID]
-    else {
-      return nil
-    }
-    return windows.last(where: { $0.contains(createdAt) })?.stage
+  private nonisolated static func stageExecution(for artifact: P031ArtifactReadModel, windowsByStageID: [String: [P031StageExecutionWindow]]) -> P031StageReadModel? {
+    guard let createdAt = P031ReadBoundaryDateParser.date(from: artifact.createdAt), let windows = windowsByStageID[artifact.stageID] else { return nil }
+    return windows.last { $0.contains(createdAt) }?.stage
   }
 }
 

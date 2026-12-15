@@ -1,7 +1,5 @@
 import Foundation
 
-// MARK: - Full Workflow Definition
-
 nonisolated struct WorkflowDefinition: Codable, Sendable {
     let schemaVersion: Int
     let workflow: WorkflowMeta
@@ -15,40 +13,23 @@ nonisolated struct WorkflowDefinition: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case workflow, discovery, variables, scoring, states
-        case schemaVersion = "schema_version"
-        case failurePolicy = "failure_policy"
-        case initialState = "initial_state"
-        // state_order is intentionally not in CodingKeys; it is populated by YAMLParser
-        // from the YAML mapping key order, not from an explicit schema field.
+        case schemaVersion = "schema_version", failurePolicy = "failure_policy", initialState = "initial_state"
     }
 
     init(
-        schemaVersion: Int,
-        workflow: WorkflowMeta,
-        discovery: DiscoveryConfig? = nil,
-        variables: [String: AnyCodableValue]?,
-        failurePolicy: FailurePolicy?,
-        scoring: ScoringConfig?,
-        initialState: String,
-        states: [String: WorkflowState]
+        schemaVersion: Int, workflow: WorkflowMeta, discovery: DiscoveryConfig? = nil,
+        variables: [String: AnyCodableValue]?, failurePolicy: FailurePolicy?, scoring: ScoringConfig?,
+        initialState: String, states: [String: WorkflowState]
     ) {
-        self.schemaVersion = schemaVersion
-        self.workflow = workflow
-        self.discovery = discovery
-        self.variables = variables
-        self.failurePolicy = failurePolicy
-        self.scoring = scoring
-        self.initialState = initialState
-        self.states = states
+        self.schemaVersion = schemaVersion; self.workflow = workflow; self.discovery = discovery
+        self.variables = variables; self.failurePolicy = failurePolicy; self.scoring = scoring
+        self.initialState = initialState; self.states = states
     }
 }
 
 struct DiscoveryConfig: Codable, Sendable {
     let legacyBroadDiscoveryPolicy: LegacyBroadDiscoveryPolicy?
-
-    enum CodingKeys: String, CodingKey {
-        case legacyBroadDiscoveryPolicy = "legacy_broad_discovery_policy"
-    }
+    enum CodingKeys: String, CodingKey { case legacyBroadDiscoveryPolicy = "legacy_broad_discovery_policy" }
 }
 
 enum LegacyBroadDiscoveryPolicy: String, Codable, Sendable {
@@ -57,8 +38,7 @@ enum LegacyBroadDiscoveryPolicy: String, Codable, Sendable {
 }
 
 struct WorkflowMeta: Codable, Sendable {
-    let id: String
-    let name: String
+    let id, name: String
     let usesAgentCatalog: String?
     let description: String
     let ideaInput: IdeaInputConfig?
@@ -67,9 +47,7 @@ struct WorkflowMeta: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, description, execution
-        case usesAgentCatalog = "uses_agent_catalog"
-        case ideaInput = "idea_input"
-        case requiredProviders = "required_providers"
+        case usesAgentCatalog = "uses_agent_catalog", ideaInput = "idea_input", requiredProviders = "required_providers"
     }
 }
 
@@ -77,53 +55,31 @@ struct WorkflowState: Codable, Sendable {
     let label: String
     let type: String?
     let owner: String
-    let approval: String?
-    let approvalPolicy: String?
-    let run: RunBlock?
-    let runAfterApproval: RunBlock?
+    let approval, approvalPolicy: String?
+    let run, runAfterApproval: RunBlock?
     let loop: LoopConfig?
     let transitions: [Transition]?
 
     enum CodingKeys: String, CodingKey {
         case label, type, owner, approval, run, loop, transitions
-        case approvalPolicy = "approval_policy"
-        case runAfterApproval = "run_after_approval"
+        case approvalPolicy = "approval_policy", runAfterApproval = "run_after_approval"
     }
 
     init(
-        label: String,
-        type: String?,
-        owner: String,
-        approval: String?,
-        approvalPolicy: String? = nil,
-        run: RunBlock?,
-        runAfterApproval: RunBlock?,
-        loop: LoopConfig?,
-        transitions: [Transition]?
+        label: String, type: String?, owner: String, approval: String?, approvalPolicy: String? = nil,
+        run: RunBlock?, runAfterApproval: RunBlock?, loop: LoopConfig?, transitions: [Transition]?
     ) {
-        self.label = label
-        self.type = type
-        self.owner = owner
-        self.approval = approval
-        self.approvalPolicy = approvalPolicy
-        self.run = run
-        self.runAfterApproval = runAfterApproval
-        self.loop = loop
-        self.transitions = transitions
+        self.label = label; self.type = type; self.owner = owner; self.approval = approval
+        self.approvalPolicy = approvalPolicy; self.run = run; self.runAfterApproval = runAfterApproval
+        self.loop = loop; self.transitions = transitions
     }
 }
 
-struct RunBlock: Codable, Sendable {
-    let sequence: [AgentTask]?
-    let parallel: [AgentTask]?
-    let then: [AgentTask]?
-}
+struct RunBlock: Codable, Sendable { let sequence, parallel, then: [AgentTask]? }
 
 struct AgentTask: Codable, Sendable {
-    let agent: String
-    let task: String
-    let inputs: [String]?
-    let outputs: [String]?
+    let agent, task: String
+    let inputs, outputs: [String]?
     let outputPolicies: [String: OutputPolicyDefinition]?
 
     enum CodingKeys: String, CodingKey {
@@ -131,27 +87,14 @@ struct AgentTask: Codable, Sendable {
         case outputPolicies = "output_policies"
     }
 
-    init(
-        agent: String,
-        task: String,
-        inputs: [String]?,
-        outputs: [String]?,
-        outputPolicies: [String: OutputPolicyDefinition]? = nil
-    ) {
-        self.agent = agent
-        self.task = task
-        self.inputs = inputs
-        self.outputs = outputs
-        self.outputPolicies = outputPolicies
+    init(agent: String, task: String, inputs: [String]?, outputs: [String]?, outputPolicies: [String: OutputPolicyDefinition]? = nil) {
+        self.agent = agent; self.task = task; self.inputs = inputs; self.outputs = outputs; self.outputPolicies = outputPolicies
     }
 }
 
 struct OutputPolicyDefinition: Codable, Sendable {
     let reusePolicy: OutputReusePolicyDefinition?
-
-    enum CodingKeys: String, CodingKey {
-        case reusePolicy = "reuse_policy"
-    }
+    enum CodingKeys: String, CodingKey { case reusePolicy = "reuse_policy" }
 }
 
 enum OutputReusePolicyDefinition: String, Codable, Sendable {
@@ -159,127 +102,79 @@ enum OutputReusePolicyDefinition: String, Codable, Sendable {
     case allowUnchangedExisting = "allow_unchanged_existing"
 }
 
-struct Transition: Codable, Sendable {
-    let to: String
-    let when: String
-}
-
-struct LoopConfig: Codable, Sendable {
-    let counter: String
-    let max: String
-}
+struct Transition: Codable, Sendable { let to, when: String }
+struct LoopConfig: Codable, Sendable { let counter, max: String }
 
 struct FailurePolicy: Codable, Sendable {
-    let onError: String
-    let onLoopBudgetExhausted: String
+    let onError, onLoopBudgetExhausted: String
     let preserveArtifacts: Bool
 
     enum CodingKeys: String, CodingKey {
-        case onError = "on_error"
-        case onLoopBudgetExhausted = "on_loop_budget_exhausted"
-        case preserveArtifacts = "preserve_artifacts"
+        case onError = "on_error", onLoopBudgetExhausted = "on_loop_budget_exhausted", preserveArtifacts = "preserve_artifacts"
     }
 }
 
 struct ExecutionConfig: Codable, Sendable {
     let singleActiveRunPerIdea: Bool
     let resumePolicy: String
-    /// Proposal 011 (REQ-004): when true, the workflow requires a valid project directory.
     let requiresProjectAccess: Bool
 
     enum CodingKeys: String, CodingKey {
-        case singleActiveRunPerIdea = "single_active_run_per_idea"
-        case resumePolicy = "resume_policy"
-        case requiresProjectAccess = "requires_project_access"
+        case singleActiveRunPerIdea = "single_active_run_per_idea", resumePolicy = "resume_policy", requiresProjectAccess = "requires_project_access"
     }
 
-    init(
-        singleActiveRunPerIdea: Bool,
-        resumePolicy: String,
-        requiresProjectAccess: Bool = false
-    ) {
-        self.singleActiveRunPerIdea = singleActiveRunPerIdea
-        self.resumePolicy = resumePolicy
-        self.requiresProjectAccess = requiresProjectAccess
+    init(singleActiveRunPerIdea: Bool, resumePolicy: String, requiresProjectAccess: Bool = false) {
+        self.singleActiveRunPerIdea = singleActiveRunPerIdea; self.resumePolicy = resumePolicy; self.requiresProjectAccess = requiresProjectAccess
     }
 
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        singleActiveRunPerIdea = try container.decode(Bool.self, forKey: .singleActiveRunPerIdea)
-        resumePolicy = try container.decode(String.self, forKey: .resumePolicy)
-        requiresProjectAccess = try container.decodeIfPresent(Bool.self, forKey: .requiresProjectAccess) ?? false
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        singleActiveRunPerIdea = try c.decode(Bool.self, forKey: .singleActiveRunPerIdea)
+        resumePolicy = try c.decode(String.self, forKey: .resumePolicy)
+        requiresProjectAccess = try c.decodeIfPresent(Bool.self, forKey: .requiresProjectAccess) ?? false
     }
 }
 
-struct IdeaInputConfig: Codable, Sendable {
-    let mode: String
-}
-
-struct ScoringConfig: Codable, Sendable {
-    let proposal: ProposalScoring?
-    let implementation: ImplementationScoring?
-}
+struct IdeaInputConfig: Codable, Sendable { let mode: String }
+struct ScoringConfig: Codable, Sendable { let proposal: ProposalScoring?; let implementation: ImplementationScoring? }
 
 struct ProposalScoring: Codable, Sendable {
     let aggregateFormula: String?
     let passWhen: [String]?
-
-    enum CodingKeys: String, CodingKey {
-        case aggregateFormula = "aggregate_formula"
-        case passWhen = "pass_when"
-    }
+    enum CodingKeys: String, CodingKey { case aggregateFormula = "aggregate_formula", passWhen = "pass_when" }
 }
 
 struct ImplementationScoring: Codable, Sendable {
     let implementedWhen: [String]?
-
-    enum CodingKeys: String, CodingKey {
-        case implementedWhen = "implemented_when"
-    }
+    enum CodingKeys: String, CodingKey { case implementedWhen = "implemented_when" }
 }
 
-// MARK: - Type-erased Codable value
-
 enum AnyCodableValue: Codable, Sendable {
-    case string(String)
-    case int(Int)
-    case double(Double)
-    case bool(Bool)
-    case array([AnyCodableValue])
-    case dictionary([String: AnyCodableValue])
-    case null
+    case string(String), int(Int), double(Double), bool(Bool)
+    case array([AnyCodableValue]), dictionary([String: AnyCodableValue]), null
 
     init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            self = .null
-        } else if let value = try? container.decode(Bool.self) {
-            self = .bool(value)
-        } else if let value = try? container.decode(Int.self) {
-            self = .int(value)
-        } else if let value = try? container.decode(Double.self) {
-            self = .double(value)
-        } else if let value = try? container.decode(String.self) {
-            self = .string(value)
-        } else if let value = try? container.decode([AnyCodableValue].self) {
-            self = .array(value)
-        } else if let value = try? container.decode([String: AnyCodableValue].self) {
-            self = .dictionary(value)
-        } else {
-            throw DecodingError.typeMismatch(AnyCodableValue.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Unsupported type"))
-        }
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let v = try? c.decode(Bool.self) { self = .bool(v) }
+        else if let v = try? c.decode(Int.self) { self = .int(v) }
+        else if let v = try? c.decode(Double.self) { self = .double(v) }
+        else if let v = try? c.decode(String.self) { self = .string(v) }
+        else if let v = try? c.decode([AnyCodableValue].self) { self = .array(v) }
+        else if let v = try? c.decode([String: AnyCodableValue].self) { self = .dictionary(v) }
+        else { throw DecodingError.typeMismatch(AnyCodableValue.self, .init(codingPath: decoder.codingPath, debugDescription: "Unsupported type")) }
     }
 
     func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
+        var c = encoder.singleValueContainer()
         switch self {
-        case .string(let v): try container.encode(v)
-        case .int(let v): try container.encode(v)
-        case .double(let v): try container.encode(v)
-        case .bool(let v): try container.encode(v)
-        case .array(let v): try container.encode(v)
-        case .dictionary(let v): try container.encode(v)
-        case .null: try container.encodeNil()
+        case .string(let v): try c.encode(v)
+        case .int(let v): try c.encode(v)
+        case .double(let v): try c.encode(v)
+        case .bool(let v): try c.encode(v)
+        case .array(let v): try c.encode(v)
+        case .dictionary(let v): try c.encode(v)
+        case .null: try c.encodeNil()
         }
     }
 }

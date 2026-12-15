@@ -1638,15 +1638,15 @@ final class P031ThinReadDashboardModel: ObservableObject {
         await refreshEscalationAttentionSnapshots(for: availableRunIDs)
     }
 
+    private func recordTaskAttempt(_ taskID: String, result: String, blockedReason: String? = nil) {
+        P036UICounters.shared.recordOperatorTaskAttempt(taskID: taskID, result: result, blockedReason: blockedReason)
+    }
+
     func selectRun(_ runID: String) {
         guard selectedRunID != runID else { return }
         selectionEpoch += 1
         let currentSelectionEpoch = selectionEpoch
-        P036UICounters.shared.recordOperatorTaskAttempt(
-            taskID: "runs.select_run",
-            result: "started",
-            blockedReason: nil
-        )
+        recordTaskAttempt("runs.select_run", result: "started")
         selectedRunID = runID
         runDetail = nil
         isTopologyStaleAfterReconnect = false
@@ -1659,11 +1659,7 @@ final class P031ThinReadDashboardModel: ObservableObject {
 
     func loadArtifactPreview(artifactID: String) async -> P031ArtifactViewerPresentation? {
         let preview = await loadArtifactPreviewAction(artifactID)
-        P036UICounters.shared.recordOperatorTaskAttempt(
-            taskID: "runs.load_artifact_preview",
-            result: preview == nil ? "blocked" : "succeeded",
-            blockedReason: preview == nil ? "payload_unavailable" : nil
-        )
+        recordTaskAttempt("runs.load_artifact_preview", result: preview == nil ? "blocked" : "succeeded", blockedReason: preview == nil ? "payload_unavailable" : nil)
         return preview
     }
 
@@ -1671,17 +1667,11 @@ final class P031ThinReadDashboardModel: ObservableObject {
         await resolveTimelineRawDetailAction(handle)
     }
 
-    func isResolvingApproval(_ approvalID: String) -> Bool {
-        resolvingApprovalIDs.contains(approvalID)
-    }
+    func isResolvingApproval(_ approvalID: String) -> Bool { resolvingApprovalIDs.contains(approvalID) }
 
     func settleApproval(_ approvalID: String, action: P072ApprovalDecisionAction) async {
         guard !resolvingApprovalIDs.contains(approvalID) else {
-            P036UICounters.shared.recordOperatorTaskAttempt(
-                taskID: "runs.settle_approval",
-                result: "blocked",
-                blockedReason: "already_resolving"
-            )
+            recordTaskAttempt("runs.settle_approval", result: "blocked", blockedReason: "already_resolving")
             return
         }
         resolvingApprovalIDs.insert(approvalID)
@@ -1690,32 +1680,18 @@ final class P031ThinReadDashboardModel: ObservableObject {
 
         if let error = await settleApprovalAction(approvalID, action) {
             approvalActionError = error
-            P036UICounters.shared.recordOperatorTaskAttempt(
-                taskID: "runs.settle_approval",
-                result: "blocked",
-                blockedReason: "write_failed"
-            )
+            recordTaskAttempt("runs.settle_approval", result: "blocked", blockedReason: "write_failed")
             return
         }
-        P036UICounters.shared.recordOperatorTaskAttempt(
-            taskID: "runs.settle_approval",
-            result: "succeeded",
-            blockedReason: nil
-        )
+        recordTaskAttempt("runs.settle_approval", result: "succeeded")
         await refreshAll()
     }
 
-    func restartDaemonForSchemaMismatch() async {
-        await restartDaemonForUpdateRequired()
-    }
+    func restartDaemonForSchemaMismatch() async { await restartDaemonForUpdateRequired() }
 
     func restartDaemonForUpdateRequired() async {
         guard !isRestartingDaemon else {
-            P036UICounters.shared.recordOperatorTaskAttempt(
-                taskID: "system.restart_daemon",
-                result: "blocked",
-                blockedReason: "already_restarting"
-            )
+            recordTaskAttempt("system.restart_daemon", result: "blocked", blockedReason: "already_restarting")
             return
         }
         isRestartingDaemon = true
@@ -1724,18 +1700,10 @@ final class P031ThinReadDashboardModel: ObservableObject {
 
         if let error = await restartDaemonAction() {
             daemonRestartError = error
-            P036UICounters.shared.recordOperatorTaskAttempt(
-                taskID: "system.restart_daemon",
-                result: "blocked",
-                blockedReason: "restart_failed"
-            )
+            recordTaskAttempt("system.restart_daemon", result: "blocked", blockedReason: "restart_failed")
             return
         }
-        P036UICounters.shared.recordOperatorTaskAttempt(
-            taskID: "system.restart_daemon",
-            result: "succeeded",
-            blockedReason: nil
-        )
+        recordTaskAttempt("system.restart_daemon", result: "succeeded")
         await refreshAll()
     }
 
@@ -1743,9 +1711,7 @@ final class P031ThinReadDashboardModel: ObservableObject {
         let presentation = await loadDaemonLifecycleAction(daemonFreshness)
         daemonFreshness = presentation.freshness
         daemonLifecycle = presentation
-
-        let schedulerResult = await loadSchedulerHealthAction()
-        schedulerHealth = schedulerResult
+        schedulerHealth = await loadSchedulerHealthAction()
     }
 
     private func loadRunDetail(for runID: String, expectedSelectionEpoch: Int? = nil) async {
@@ -2289,74 +2255,37 @@ private struct TimelineEntryRow: View {
     @AccessibilityFocusState private var isAccessibilityFocused: Bool
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous)
         cardContent
             .padding(ForgeSpacing.small)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous))
-            .onTapGesture {
-                onToggleExpanded()
-            }
-            .background(ForgeColor.Surface.elevated, in: RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous)
-                    .strokeBorder(tint.opacity(isExpanded ? 0.46 : 0.20), lineWidth: isExpanded ? 1.5 : 1)
-            )
+            .contentShape(shape)
+            .onTapGesture { onToggleExpanded() }
+            .background(ForgeColor.Surface.elevated, in: shape)
+            .overlay(shape.strokeBorder(tint.opacity(isExpanded ? 0.46 : 0.20), lineWidth: isExpanded ? 1.5 : 1))
             .focusable(true)
             .focused($isFocused)
             .accessibilityFocused($isAccessibilityFocused)
             .onAppear {
-                if focusedEntryID == entry.id {
-                    isFocused = true
-                    isAccessibilityFocused = true
-                }
+                if focusedEntryID == entry.id { isFocused = true; isAccessibilityFocused = true }
             }
-            .onChange(of: isFocused) { focused in
-                handleFocusChanged(focused)
-            }
-            .onChange(of: isAccessibilityFocused) { focused in
-                handleAccessibilityFocusChanged(focused)
-            }
-            .onChange(of: focusedEntryID) { targetID in
-                handleTargetFocusChanged(targetID)
-            }
-            .onKeyPress(.space) {
-                onToggleExpanded()
-                return .handled
-            }
-            .onKeyPress(.return) {
-                onToggleExpanded()
-                return .handled
-            }
+            .onChange(of: isFocused) { _, focused in handleFocusChanged(focused) }
+            .onChange(of: isAccessibilityFocused) { _, focused in handleAccessibilityFocusChanged(focused) }
+            .onChange(of: focusedEntryID) { _, targetID in handleTargetFocusChanged(targetID) }
+            .onKeyPress(.space) { onToggleExpanded(); return .handled }
+            .onKeyPress(.return) { onToggleExpanded(); return .handled }
             .onHover { isHovering = $0 }
             .help(metadataHelp)
             .contextMenu {
-                rowContextMenu
+                Button("Copy event ID") { copyToPasteboard(entry.id) }
+                Button(rawCopyLabel) { Task { await copyRawDetail() } }
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("p093-timeline-entry")
-            .overlay(alignment: .topLeading) {
-                accessibilityMarkers
-            }
-            .task(id: isExpanded) {
-                if isExpanded {
-                    await resolveRawDetailIfNeeded()
-                }
-            }
+            .overlay(alignment: .topLeading) { accessibilityMarkers }
+            .task(id: isExpanded) { if isExpanded { await resolveRawDetailIfNeeded() } }
             .id(entry.id)
-            .transition(reduceMotion ? .opacity : .asymmetric(
-                insertion: .push(from: .bottom).combined(with: .opacity),
-                removal: .opacity
-            ))
-    }
-
-    @ViewBuilder
-    private var rowContextMenu: some View {
-        Button("Copy event ID") {
-            copyToPasteboard(entry.id)
-        }
-        Button(rawCopyLabel) {
-            Task { await copyRawDetail() }
-        }
+            .transition(reduceMotion ? .opacity : .asymmetric(insertion: .push(from: .bottom).combined(with: .opacity), removal: .opacity))
     }
 
     @ViewBuilder
@@ -2368,9 +2297,7 @@ private struct TimelineEntryRow: View {
             if !isExpanded && entry.isTerminal && isResponseEntry {
                 P031AccessibilityMarker(identifier: "p093-timeline-collapsed-terminal-summary-\(entry.id)")
             }
-            if isExpanded {
-                P031AccessibilityMarker(identifier: "p093-timeline-expanded-\(entry.id)")
-            }
+            if isExpanded { P031AccessibilityMarker(identifier: "p093-timeline-expanded-\(entry.id)") }
             if isExpanded && !expandedDetail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 P031AccessibilityMarker(identifier: "p093-timeline-detail-non-empty")
             }
@@ -2382,258 +2309,156 @@ private struct TimelineEntryRow: View {
         VStack(alignment: .leading, spacing: ForgeSpacing.compact) {
             HStack(alignment: .firstTextBaseline, spacing: ForgeSpacing.compact) {
                 Button {
-                    isFocused = true
-                    isAccessibilityFocused = true
-                    onToggleExpanded()
+                    isFocused = true; isAccessibilityFocused = true; onToggleExpanded()
                 } label: {
-                    Image(systemName: isExpanded ? "chevron.down.circle.fill" : "chevron.right.circle")
-                        .imageScale(.small)
+                    Image(systemName: isExpanded ? "chevron.down.circle.fill" : "chevron.right.circle").imageScale(.small)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(tint)
+                .buttonStyle(.plain).foregroundStyle(tint)
                 .accessibilityLabel(isExpanded ? "Collapse Timeline event" : "Expand Timeline event")
                 .accessibilityIdentifier("p093-timeline-toggle")
 
-                Image(systemName: iconName)
-                    .foregroundStyle(tint)
-                    .accessibilityHidden(true)
-
-                Text(entry.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(ForgeColor.Text.primary)
-                    .lineLimit(1)
+                Image(systemName: iconName).foregroundStyle(tint).accessibilityHidden(true)
+                Text(entry.title).font(.subheadline.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary).lineLimit(1)
 
                 if let status = statusCapsuleSpec {
                     StatusCapsule(text: status.text, color: status.color, icon: status.icon, size: .small)
                         .accessibilityLabel("Timeline status \(status.text)")
                         .accessibilityIdentifier("p093-timeline-status-badge")
                 }
-
                 Spacer(minLength: ForgeSpacing.small)
-
-                Text(entry.surfaceLabel)
-                    .font(.caption2)
-                    .foregroundStyle(ForgeColor.Text.secondary)
-                    .lineLimit(1)
+                Text(entry.surfaceLabel).font(.caption2).foregroundStyle(ForgeColor.Text.secondary).lineLimit(1)
             }
 
             if isExpanded {
                 expandedControls
-                P093FormattedTimelineDetail(
-                    result: formatterCache.render(
-                        event: entry,
-                        detail: expandedDetail,
-                        detailDigest: entry.detailDigest,
-                        detailCharCount: entry.detailCharCount,
-                        chunkCount: entry.chunkCount
-                    )
-                )
-                    .frame(
-                        minHeight: P093TimelineFormattedResult.expandedMinimumHeight(for: expandedDetail),
-                        maxHeight: 420,
-                        alignment: .top
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .transaction { transaction in
-                        transaction.animation = nil
-                    }
-                    .accessibilityIdentifier("p093-timeline-formatted-detail")
+                P093FormattedTimelineDetail(result: formatterCache.render(
+                    event: entry, detail: expandedDetail, detailDigest: entry.detailDigest,
+                    detailCharCount: entry.detailCharCount, chunkCount: entry.chunkCount
+                ))
+                .frame(minHeight: P093TimelineFormattedResult.expandedMinimumHeight(for: expandedDetail), maxHeight: 420, alignment: .top)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .transaction { $0.animation = nil }
+                .accessibilityIdentifier("p093-timeline-formatted-detail")
             } else if !entry.detail.isEmpty {
                 Text(collapsedDetail)
-                    .font(.caption)
-                    .foregroundStyle(ForgeColor.Text.secondary)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: false)
-                    .frame(maxHeight: 64, alignment: .top)
-                    .clipped()
+                    .font(.caption).foregroundStyle(ForgeColor.Text.secondary)
+                    .lineLimit(3).fixedSize(horizontal: false, vertical: false)
+                    .frame(maxHeight: 64, alignment: .top).clipped()
             }
 
             HStack(spacing: ForgeSpacing.small) {
                 if let providerID = entry.providerID, !providerID.isEmpty {
-                    Text(providerID)
-                        .accessibilityLabel("Provider \(providerID)")
-                        .accessibilityIdentifier("p093-timeline-provider-badge")
+                    Text(providerID).accessibilityLabel("Provider \(providerID)").accessibilityIdentifier("p093-timeline-provider-badge")
                 }
                 if let agentID = entry.agentID, !agentID.isEmpty {
-                    Text(agentID)
-                        .accessibilityLabel("Agent \(agentID)")
-                        .accessibilityIdentifier("p093-timeline-agent-badge")
+                    Text(agentID).accessibilityLabel("Agent \(agentID)").accessibilityIdentifier("p093-timeline-agent-badge")
                 }
-                Button {
-                    copyToPasteboard(entry.id)
-                } label: {
-                    Label(shortID(entry.id), systemImage: "doc.on.doc")
-                        .labelStyle(.titleAndIcon)
+                Button { copyToPasteboard(entry.id) } label: {
+                    Label(shortID(entry.id), systemImage: "doc.on.doc").labelStyle(.titleAndIcon)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Copy Timeline event ID")
-                .accessibilityIdentifier("p093-timeline-copy-id")
+                .accessibilityLabel("Copy Timeline event ID").accessibilityIdentifier("p093-timeline-copy-id")
                 .help("Copy Timeline event ID")
-
-                if isHovering || isFocused {
-                    metadataText
-                }
+                if isHovering || isFocused { metadataText }
             }
-            .font(.caption2)
-            .foregroundStyle(ForgeColor.Text.tertiary)
-            .lineLimit(1)
+            .font(.caption2).foregroundStyle(ForgeColor.Text.tertiary).lineLimit(1)
         }
     }
 
     private var expandedControls: some View {
-        HStack(spacing: ForgeSpacing.compact) {
-            Button {
-                copyToPasteboard(entry.id)
-            } label: {
-                Label("Copy ID", systemImage: "doc.on.doc")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .accessibilityLabel("Copy Timeline event ID")
-            .accessibilityIdentifier("p093-timeline-copy-id")
+        let matchingArtifacts = artifacts.filter { P103TimelineComposer.matchesArtifact(entry: entry, artifact: $0) }
+        return HStack(spacing: ForgeSpacing.compact) {
+            Button { copyToPasteboard(entry.id) } label: { Label("Copy ID", systemImage: "doc.on.doc") }
+                .buttonStyle(.bordered).controlSize(.small)
+                .accessibilityLabel("Copy Timeline event ID").accessibilityIdentifier("p093-timeline-copy-id")
 
-            Button {
-                Task { await copyRawDetail() }
-            } label: {
-                Label(rawCopyLabel, systemImage: "doc.text")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .accessibilityLabel(rawCopyLabel)
-            .disabled(isResolvingRawDetail)
+            Button { Task { await copyRawDetail() } } label: { Label(rawCopyLabel, systemImage: "doc.text") }
+                .buttonStyle(.bordered).controlSize(.small)
+                .accessibilityLabel(rawCopyLabel).disabled(isResolvingRawDetail)
 
             if let rawDetailStatusLabel {
-                Text(rawDetailStatusLabel)
-                    .font(.caption2)
-                    .foregroundStyle(ForgeColor.Text.tertiary)
-            }
-
-            // UI-001 & API-003: Settled output artifact actions (filtered by full execution lineage)
-            let matchingArtifacts = artifacts.filter { artifact in
-                P103TimelineComposer.matchesArtifact(entry: entry, artifact: artifact)
+                Text(rawDetailStatusLabel).font(.caption2).foregroundStyle(ForgeColor.Text.tertiary)
             }
             if !matchingArtifacts.isEmpty {
                 ForEach(matchingArtifacts, id: \.artifactID) { artifact in
                     Button {
-                        if let onSelectArtifact {
-                            onSelectArtifact(artifact.artifactID)
-                        } else {
-                            copyToPasteboard(artifact.contractID)
-                        }
-                    } label: {
-                        Label(artifact.title, systemImage: "doc")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                        if let onSelectArtifact { onSelectArtifact(artifact.artifactID) } else { copyToPasteboard(artifact.contractID) }
+                    } label: { Label(artifact.title, systemImage: "doc") }
+                    .buttonStyle(.bordered).controlSize(.small)
                     .help("Contract: \(artifact.contractID)")
                     .accessibilityLabel("Artifact \(artifact.title)")
                     .accessibilityIdentifier("p103-artifact-chip-\(artifact.artifactID)")
                     .contextMenu {
-                        Button("Copy contract ID") {
-                            copyToPasteboard(artifact.contractID)
-                        }
-                        Button("Copy artifact ID") {
-                            copyToPasteboard(artifact.artifactID)
-                        }
+                        Button("Copy contract ID") { copyToPasteboard(artifact.contractID) }
+                        Button("Copy artifact ID") { copyToPasteboard(artifact.artifactID) }
                     }
                 }
             } else if entry.isTerminal {
-                Text("No artifacts produced")
-                    .font(.caption2)
-                    .foregroundStyle(ForgeColor.Text.tertiary)
+                Text("No artifacts produced").font(.caption2).foregroundStyle(ForgeColor.Text.tertiary)
                     .accessibilityIdentifier("p103-no-artifacts-label")
             }
-
             Spacer(minLength: 0)
         }
         .overlay(alignment: .topLeading) {
-            Color.clear
-                .frame(width: 1, height: 1)
-                .accessibilityIdentifier("p093-timeline-expanded-controls")
+            Color.clear.frame(width: 1, height: 1).accessibilityIdentifier("p093-timeline-expanded-controls")
         }
     }
 
     private var iconName: String {
         switch entry.kind {
-        case .text: return "text.alignleft"
-        case .mergedTool: return "hammer"
-        case .sessionEvent: return "person.2.fill"
-        case .agentSummary: return "doc.text.magnifyingglass"
-        case .policyWarning: return "exclamationmark.shield"
-        case .implementationCompletion: return "flag.checkered"
-        case .persisted: return "tray.full"
+        case .text: "text.alignleft"
+        case .mergedTool: "hammer"
+        case .sessionEvent: "person.2.fill"
+        case .agentSummary: "doc.text.magnifyingglass"
+        case .policyWarning: "exclamationmark.shield"
+        case .implementationCompletion: "flag.checkered"
+        case .persisted: "tray.full"
         }
     }
 
     private var tint: Color {
         switch entry.kind {
-        case .implementationCompletion: return ForgeStatusColor.success
-        case .policyWarning: return ForgeStatusColor.approval
-        case .sessionEvent: return ForgeStatusColor.running
-        case .agentSummary: return ForgeStatusColor.neutral
-        case .persisted: return ForgeColor.Brand.accent
-        case .mergedTool: return ForgeStatusColor.warning
-        case .text: return ForgeStatusColor.neutral
+        case .implementationCompletion: ForgeStatusColor.success
+        case .policyWarning: ForgeStatusColor.approval
+        case .sessionEvent: ForgeStatusColor.running
+        case .agentSummary, .text: ForgeStatusColor.neutral
+        case .persisted: ForgeColor.Brand.accent
+        case .mergedTool: ForgeStatusColor.warning
         }
     }
 
     private var previewDetail: String {
-        guard isResponseEntry else { return entry.detail }
-        let limit = 16_000
-        guard entry.detail.count > limit else { return entry.detail }
-        return "...\n" + String(entry.detail.suffix(limit))
+        guard isResponseEntry, entry.detail.count > 16_000 else { return entry.detail }
+        return "...\n" + String(entry.detail.suffix(16_000))
     }
 
     private var collapsedDetail: String {
         guard isResponseEntry else { return previewDetail }
-        if entry.isTerminal {
-            return entry.detail
-        }
+        if entry.isTerminal { return entry.detail }
         if entry.isStreaming {
-            return streamingResponseSummary
+            let chunks = entry.chunkCount ?? 1
+            let chunkText = "\(chunks) chunk\(chunks == 1 ? "" : "s")"
+            return entry.rawDetailBytes.map { "Response streaming · \(chunkText) · \($0) byte\($0 == 1 ? "" : "s") retained" }
+                ?? "Response streaming · \(chunkText)"
         }
         return previewDetail
     }
 
-    private var streamingResponseSummary: String {
-        let chunks = entry.chunkCount ?? 1
-        let chunkText = "\(chunks) chunk\(chunks == 1 ? "" : "s")"
-        guard let bytes = entry.rawDetailBytes else {
-            return "Response streaming · \(chunkText)"
-        }
-        return "Response streaming · \(chunkText) · \(bytes) byte\(bytes == 1 ? "" : "s") retained"
-    }
-
-    private var expandedDetail: String {
-        resolvedFullRawDetail ?? retainedRawDetail
-    }
-
-    private var retainedRawDetail: String {
-        entry.rawDetail?.isEmpty == false ? entry.rawDetail! : entry.detail
-    }
+    private var expandedDetail: String { resolvedFullRawDetail ?? (entry.rawDetail?.isEmpty == false ? entry.rawDetail! : entry.detail) }
 
     private var rawCopyLabel: String {
         resolvedFullRawDetail != nil || (entry.fullRawAvailable && !entry.rawDetailTruncated)
-            ? "Copy full raw content"
-            : "Copy retained raw content"
+            ? "Copy full raw content" : "Copy retained raw content"
     }
 
     private var rawDetailStatusLabel: String? {
-        if isResolvingRawDetail {
-            return "Resolving full raw content"
-        }
-        if let rawDetailResolutionStatus, rawDetailResolutionStatus != .available {
-            let reason = rawDetailResolutionErrorReason.map(rawDetailErrorLabel(for:))
-                ?? rawDetailResolutionStatus.rawValue
+        if isResolvingRawDetail { return "Resolving full raw content" }
+        if let status = rawDetailResolutionStatus, status != .available {
+            let reason = rawDetailResolutionErrorReason.map { $0 == .digestValidationFailed ? "digest_mismatch" : $0.rawValue } ?? status.rawValue
             return "Full raw content unavailable: \(reason)"
         }
-        if entry.rawDetailTruncated && resolvedFullRawDetail == nil {
-            return "Full raw content unavailable"
-        }
-        if let rawDetailResolutionStatus {
-            return "Raw detail: \(rawDetailResolutionStatus.rawValue)"
-        }
-        return nil
+        if entry.rawDetailTruncated && resolvedFullRawDetail == nil { return "Full raw content unavailable" }
+        return rawDetailResolutionStatus.map { "Raw detail: \($0.rawValue)" }
     }
 
     private var statusCapsuleSpec: (text: String, color: Color, icon: String)? {
@@ -4412,64 +4237,53 @@ struct P103TimelineProofSurface: View {
 }
 #endif
 
+private extension View {
+    func p036MutedCardSurface() -> some View {
+        padding(20).background(Color.primary.opacity(0.03)).cornerRadius(12)
+    }
+
+    func p036OverviewSubcard(
+        cornerRadius: CGFloat = 10,
+        fill: Color = ForgeColor.Surface.elevated,
+        border: Color = ForgeColor.Surface.border,
+        lineWidth: CGFloat = 1,
+        padding: CGFloat = 12
+    ) -> some View {
+        self.padding(padding)
+            .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill))
+            .overlay { RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(border, lineWidth: lineWidth) }
+    }
+}
+
 private struct P036SystemReadinessCard: View {
     let health: RunsWorkbenchPresentationModel.FreshnessHealth
 
     var body: some View {
+        let rows: [(String, String)] = [
+            ("Daemon", health.daemonHealth), ("MCP Hub", health.mcpHubStatus), ("Capabilities", health.capabilitiesStatus),
+        ] + (health.schedulerHealth.map { [("Scheduler", $0)] } ?? []) + [("Freshness", health.freshness)]
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("System readiness")
-                    .font(ForgeTypography.sectionHeader)
+                Text("System readiness").font(ForgeTypography.sectionHeader)
                 Spacer()
                 if health.isReadinessDeferred {
-                    Label("Readiness pending", systemImage: "clock.badge.questionmark")
-                        .foregroundStyle(.secondary)
+                    Label("Readiness pending", systemImage: "clock.badge.questionmark").foregroundStyle(.secondary)
                         .accessibilityIdentifier("readiness-deferred")
                 } else if health.isSystemReady {
-                    Label("Ready", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(ForgeStatusColor.success)
+                    Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(ForgeStatusColor.success)
                 } else {
-                    Label("Action required", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(ForgeStatusColor.warning)
+                    Label("Action required", systemImage: "exclamationmark.triangle.fill").foregroundStyle(ForgeStatusColor.warning)
                 }
             }
-
             Divider()
-
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
-                GridRow {
-                    Text("Daemon")
-                    Text(health.daemonHealth)
-                        .foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text("MCP Hub")
-                    Text(health.mcpHubStatus)
-                        .foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text("Capabilities")
-                    Text(health.capabilitiesStatus)
-                        .foregroundStyle(.secondary)
-                }
-                if let scheduler = health.schedulerHealth {
-                    GridRow {
-                        Text("Scheduler")
-                        Text(scheduler)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                GridRow {
-                    Text("Freshness")
-                    Text(health.freshness)
-                        .foregroundStyle(.secondary)
+                ForEach(rows, id: \.0) { label, value in
+                    GridRow { Text(label); Text(value).foregroundStyle(.secondary) }
                 }
             }
             .font(.subheadline)
         }
-        .padding(20)
-        .background(Color.primary.opacity(0.03))
-        .cornerRadius(12)
+        .p036MutedCardSurface()
     }
 }
 
@@ -4482,55 +4296,30 @@ private struct P036RunDetailSummaryCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(header.title)
-                        .font(.title2.weight(.bold))
-                    Text(header.status)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    Text(header.title).font(.title2.weight(.bold))
+                    Text(header.status).font(.subheadline).foregroundStyle(.secondary)
                     if let runID = header.runID {
-                        runIDCopyControl(runID)
+                        let shortID = runID.count > 5 ? "\(runID.prefix(5))..." : String(runID.prefix(5))
+                        Button {
+                            #if os(macOS)
+                            copyToHostPasteboard(runID); copyFeedback = "Copied full run ID"
+                            #endif
+                        } label: {
+                            Label("Run \(shortID)", systemImage: "doc.on.doc").labelStyle(.titleAndIcon)
+                        }
+                        .buttonStyle(.bordered).controlSize(.small).font(.caption.weight(.semibold))
+                        .foregroundStyle(ForgeColor.Text.secondary)
+                        .help(copyFeedback ?? "Copy full run ID: \(runID)")
+                        .accessibilityLabel("Copy run ID \(runID)")
+                        .accessibilityIdentifier("run-overview-copy-run-id")
                     }
                 }
                 Spacer()
-
-                Button(action: onCheckSystemReadiness) {
-                        Label("Check readiness", systemImage: "checkmark.shield")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                Button(action: onCheckSystemReadiness) { Label("Check readiness", systemImage: "checkmark.shield") }
+                    .buttonStyle(.bordered).controlSize(.small)
             }
         }
-        .padding(20)
-        .background(Color.primary.opacity(0.03))
-        .cornerRadius(12)
-    }
-
-    private func runIDCopyControl(_ runID: String) -> some View {
-        Button {
-            copyRunID(runID)
-        } label: {
-            Label("Run \(shortRunID(runID))", systemImage: "doc.on.doc")
-                .labelStyle(.titleAndIcon)
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(ForgeColor.Text.secondary)
-        .help(copyFeedback ?? "Copy full run ID: \(runID)")
-        .accessibilityLabel("Copy run ID \(runID)")
-        .accessibilityIdentifier("run-overview-copy-run-id")
-    }
-
-    private func shortRunID(_ runID: String) -> String {
-        let prefix = String(runID.prefix(5))
-        return runID.count > 5 ? "\(prefix)..." : prefix
-    }
-
-    private func copyRunID(_ runID: String) {
-        #if os(macOS)
-        copyToHostPasteboard(runID)
-        copyFeedback = "Copied full run ID"
-        #endif
+        .p036MutedCardSurface()
     }
 }
 
@@ -4540,91 +4329,44 @@ private struct P036OverviewCommandCenterCard: View {
     let artifacts: [RunsWorkbenchPresentationModel.ArtifactReportRow]
     let recoveryEvidence: [RunsWorkbenchPresentationModel.RecoveryEvidenceRow]
 
-    private var markedCurrentStage: RunsWorkbenchPresentationModel.StageCard? {
-        map.stages.first(where: \.isCurrent)
-    }
-
+    private var markedCurrentStage: RunsWorkbenchPresentationModel.StageCard? { map.stages.first(where: \.isCurrent) }
     private var currentStage: RunsWorkbenchPresentationModel.StageCard? {
-        markedCurrentStage
-            ?? map.stages.first(where: { $0.status == "active" })
-            ?? map.stages.first(where: { $0.status == "blocked" })
+        markedCurrentStage ?? map.stages.first(where: { $0.status == "active" }) ?? map.stages.first(where: { $0.status == "blocked" })
     }
-
-    private var currentStageIndex: Int? {
-        guard let currentStage else { return nil }
-        return map.stages.firstIndex(where: { $0.id == currentStage.id })
-    }
-
     private var previousStage: RunsWorkbenchPresentationModel.StageCard? {
-        if let currentStageIndex {
-            return map.stages[..<currentStageIndex].last(where: { $0.status == "terminal" })
+        if let idx = currentStage.flatMap({ c in map.stages.firstIndex { $0.id == c.id } }) {
+            return map.stages[..<idx].last { $0.status == "terminal" }
         }
-        return map.stages.last(where: { $0.status == "terminal" })
+        return map.stages.last { $0.status == "terminal" }
     }
-
-    private var nextTransitions: [RunsWorkbenchPresentationModel.StageTransition] {
-        Array((currentStage?.transitions ?? []).prefix(4))
-    }
-
     private var latestCompletedStageArtifacts: [RunsWorkbenchPresentationModel.ArtifactReportRow] {
         guard let previousStage else { return [] }
         let rows = artifacts.filter { $0.presentation.stageID == previousStage.id }
-        guard !rows.isEmpty else { return [] }
-        let latestIteration = rows.map { $0.presentation.iteration ?? -1 }.max() ?? -1
-        let iterationRows = rows.filter { ($0.presentation.iteration ?? -1) == latestIteration }
-        let latestAttempt = iterationRows.map { $0.presentation.attemptNumber ?? -1 }.max() ?? -1
-        return Array(iterationRows
-            .filter { ($0.presentation.attemptNumber ?? -1) == latestAttempt }
-            .prefix(5))
+        guard let latestIter = rows.map({ $0.presentation.iteration ?? -1 }).max() else { return [] }
+        let iterRows = rows.filter { ($0.presentation.iteration ?? -1) == latestIter }
+        let latestAtt = iterRows.map { $0.presentation.attemptNumber ?? -1 }.max() ?? -1
+        return Array(iterRows.filter { ($0.presentation.attemptNumber ?? -1) == latestAtt }.prefix(5))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ForgeSectionHeader(
-                title: "Run focus",
-                subtitle: "Current stage, immediate context, and latest evidence",
-                symbol: "scope"
-            )
-
+            ForgeSectionHeader(title: "Run focus", subtitle: "Current stage, immediate context, and latest evidence", symbol: "scope")
             if map.stages.isEmpty {
-                ForgeEmptyState(
-                    title: "No stage readback",
-                    systemImage: "scope",
-                    description: "The control plane has not returned stage topology for this run yet."
-                )
+                ForgeEmptyState(title: "No stage readback", systemImage: "scope", description: "The control plane has not returned stage topology for this run yet.")
             } else {
-                P036OverviewStageSnapshotCard(
-                    title: "Current stage",
-                    stage: currentStage,
-                    fallback: "No active stage is marked in readback.",
-                    emphasis: .primary
-                )
-
+                P036OverviewStageSnapshotCard(title: "Current stage", stage: currentStage, fallback: "No active stage is marked in readback.", emphasis: .primary)
                 P036ActiveAgentsReadbackCard(
                     title: "Agents in work",
                     subtitle: markedCurrentStage.map { "Current stage · \($0.title)" } ?? "No current topology stage",
-                    agents: activeAgents,
-                    stageID: markedCurrentStage?.id,
+                    agents: activeAgents, stageID: markedCurrentStage?.id,
                     emptyText: "No active agent executions for the current stage."
                 )
-
                 HStack(alignment: .top, spacing: 12) {
-                    P036OverviewStageSnapshotCard(
-                        title: "Previous outcome",
-                        stage: previousStage,
-                        fallback: "No completed stage before the current one.",
-                        emphasis: .secondary
-                    )
-
-                    P036OverviewNextStagesCard(transitions: nextTransitions)
+                    P036OverviewStageSnapshotCard(title: "Previous outcome", stage: previousStage, fallback: "No completed stage before the current one.", emphasis: .secondary)
+                    P036OverviewNextStagesCard(transitions: Array((currentStage?.transitions ?? []).prefix(4)))
                 }
-
                 HStack(alignment: .top, spacing: 12) {
-                    P036OverviewArtifactsCard(
-                        stage: previousStage,
-                        rows: latestCompletedStageArtifacts
-                    )
-
+                    P036OverviewArtifactsCard(stage: previousStage, rows: latestCompletedStageArtifacts)
                     P036OverviewRecoveryDigest(rows: recoveryEvidence)
                 }
             }
@@ -4637,11 +4379,11 @@ private struct P036OverviewCommandCenterCard: View {
 private enum P036StageStatusStyle {
     static func resolve(_ status: String) -> (label: String, color: Color, icon: String) {
         switch status {
-        case "terminal": return ("Completed", ForgeStatusColor.success, "checkmark.circle.fill")
-        case "active": return ("Running", ForgeStatusColor.running, "play.circle.fill")
-        case "blocked": return ("Blocked", ForgeStatusColor.error, "exclamationmark.octagon.fill")
-        case "pending": return ("Pending", ForgeStatusColor.neutral, "clock.fill")
-        default: return ("Unavailable", ForgeStatusColor.neutral, "questionmark.circle.fill")
+        case "terminal": ("Completed", ForgeStatusColor.success, "checkmark.circle.fill")
+        case "active": ("Running", ForgeStatusColor.running, "play.circle.fill")
+        case "blocked": ("Blocked", ForgeStatusColor.error, "exclamationmark.octagon.fill")
+        case "pending": ("Pending", ForgeStatusColor.neutral, "clock.fill")
+        default: ("Unavailable", ForgeStatusColor.neutral, "questionmark.circle.fill")
         }
     }
 }
@@ -4651,13 +4393,8 @@ private struct P036MetadataChipRow: View {
     var body: some View {
         HStack(spacing: 6) {
             ForEach(chips, id: \.self) { chip in
-                Text(chip)
-                    .font(ForgeTypography.micro)
-                    .foregroundStyle(ForgeColor.Text.secondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(ForgeColor.Surface.muted, in: Capsule())
+                Text(chip).font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary).lineLimit(1)
+                    .padding(.horizontal, 7).padding(.vertical, 3).background(ForgeColor.Surface.muted, in: Capsule())
             }
         }
     }
@@ -4665,7 +4402,6 @@ private struct P036MetadataChipRow: View {
 
 private struct P036OverviewStageSnapshotCard: View {
     enum Emphasis { case primary, secondary }
-
     let title: String
     let stage: RunsWorkbenchPresentationModel.StageCard?
     let fallback: String
@@ -4677,39 +4413,34 @@ private struct P036OverviewStageSnapshotCard: View {
                 if emphasis == .primary {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 12) {
-                            stageHeader(stage)
-                            occurrenceStack(for: stage, limit: 3)
+                            stageHeader(stage); occurrenceStack(for: stage, limit: 3)
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         liveFacts(for: stage)
                     }
                 } else {
                     stageHeader(stage)
-                    let chips = metadataChips(for: stage)
+                    let chips = [stage.iterationText, stage.attemptText, stage.approvalRequired ? "Approval" : nil,
+                                 stage.artifactCount > 0 ? "\(stage.artifactCount) artifacts" : nil,
+                                 stage.communicationCount > 0 ? "\(stage.communicationCount) events" : nil]
+                        .compactMap { $0 }.filter { !$0.isEmpty }
                     if !chips.isEmpty { P036MetadataChipRow(chips: chips) }
                     Divider()
                     occurrenceStack(for: stage, limit: 2)
                 }
             } else {
-                Text(fallback)
-                    .font(ForgeTypography.body)
-                    .foregroundStyle(ForgeColor.Text.secondary)
+                Text(fallback).font(ForgeTypography.body).foregroundStyle(ForgeColor.Text.secondary)
                     .frame(maxWidth: .infinity, minHeight: 86, alignment: .topLeading)
             }
         }
-        .padding(emphasis == .primary ? 14 : 12)
         .frame(maxWidth: .infinity, minHeight: emphasis == .primary ? 184 : 156, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: emphasis == .primary ? 12 : 10, style: .continuous)
-                .fill(emphasis == .primary ? ForgeStatusColor.running.opacity(0.07) : ForgeColor.Surface.elevated)
+        .p036OverviewSubcard(
+            cornerRadius: emphasis == .primary ? 12 : 10,
+            fill: emphasis == .primary ? ForgeStatusColor.running.opacity(0.07) : ForgeColor.Surface.elevated,
+            border: emphasis == .primary ? ForgeStatusColor.running.opacity(0.72) : ForgeColor.Surface.border,
+            lineWidth: emphasis == .primary ? 2 : 1,
+            padding: emphasis == .primary ? 14 : 12
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: emphasis == .primary ? 12 : 10, style: .continuous)
-                .strokeBorder(
-                    emphasis == .primary ? ForgeStatusColor.running.opacity(0.72) : ForgeColor.Surface.border,
-                    lineWidth: emphasis == .primary ? 2 : 1
-                )
-        }
     }
 
     private func stageHeader(_ stage: RunsWorkbenchPresentationModel.StageCard) -> some View {
@@ -4719,22 +4450,14 @@ private struct P036OverviewStageSnapshotCard: View {
                 .font(ForgeTypography.body.monospacedDigit().weight(.semibold))
                 .foregroundStyle(emphasis == .primary ? ForgeStatusColor.running : ForgeColor.Text.tertiary)
                 .frame(width: 30, alignment: .leading)
-
             VStack(alignment: .leading, spacing: 5) {
-                Text(title.uppercased())
-                    .font(ForgeTypography.micro.weight(.semibold))
-                    .foregroundStyle(ForgeColor.Text.tertiary)
+                Text(title.uppercased()).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
                 Text(stage.title)
                     .font(emphasis == .primary ? ForgeTypography.sectionHeader : ForgeTypography.body.weight(.semibold))
-                    .foregroundStyle(ForgeColor.Text.primary)
-                    .lineLimit(emphasis == .primary ? 2 : 3)
+                    .foregroundStyle(ForgeColor.Text.primary).lineLimit(emphasis == .primary ? 2 : 3)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(stage.ownerAgentTitle)
-                    .font(ForgeTypography.micro)
-                    .foregroundStyle(ForgeColor.Text.secondary)
-                    .lineLimit(1)
+                Text(stage.ownerAgentTitle).font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary).lineLimit(1)
             }
-
             Spacer(minLength: 8)
             StatusCapsule(text: style.label, color: style.color, icon: style.icon, size: .small)
         }
@@ -4744,51 +4467,37 @@ private struct P036OverviewStageSnapshotCard: View {
     private func occurrenceStack(for stage: RunsWorkbenchPresentationModel.StageCard, limit: Int) -> some View {
         if stage.occurrences.isEmpty {
             Text(stage.status == "terminal" ? "No agent rows in latest readback." : "No active agent rows in latest readback.")
-                .font(ForgeTypography.supporting)
-                .foregroundStyle(ForgeColor.Text.tertiary)
+                .font(ForgeTypography.supporting).foregroundStyle(ForgeColor.Text.tertiary)
         } else {
             VStack(alignment: .leading, spacing: 7) {
                 ForEach(stage.occurrences.prefix(limit)) { P036StageOccurrenceRow(occurrence: $0) }
                 if stage.hiddenOccurrenceCount > 0 {
-                    Text("+ \(stage.hiddenOccurrenceCount) more")
-                        .font(ForgeTypography.micro)
-                        .foregroundStyle(ForgeColor.Text.tertiary)
+                    Text("+ \(stage.hiddenOccurrenceCount) more").font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
                 }
             }
         }
     }
 
     private func liveFacts(for stage: RunsWorkbenchPresentationModel.StageCard) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let facts: [(String, String)] = [
+            ("Owner", stage.ownerAgentTitle),
+            ("Iteration", stage.iterationText.flatMap { $0.isEmpty ? nil : $0 } ?? "—"),
+            ("Attempt", stage.attemptText.flatMap { $0.isEmpty ? nil : $0 } ?? "—"),
+            ("Artifacts", "\(stage.artifactCount)"), ("Events", "\(stage.communicationCount)"),
+        ]
+        return VStack(alignment: .leading, spacing: 8) {
             Text("LIVE FACTS").font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
-            factRow("Owner", stage.ownerAgentTitle)
-            factRow("Iteration", stage.iterationText.flatMap { $0.isEmpty ? nil : $0 } ?? "—")
-            factRow("Attempt", stage.attemptText.flatMap { $0.isEmpty ? nil : $0 } ?? "—")
-            factRow("Artifacts", "\(stage.artifactCount)")
-            factRow("Events", "\(stage.communicationCount)")
+            ForEach(facts, id: \.0) { label, value in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(label).font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
+                    Spacer(minLength: 8)
+                    Text(value).font(ForgeTypography.micro.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(ForgeColor.Text.primary).lineLimit(1).truncationMode(.middle)
+                }
+            }
         }
-        .padding(12)
         .frame(width: 190, alignment: .topLeading)
-        .background(ForgeColor.Surface.elevated.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ForgeColor.Surface.border, lineWidth: 1) }
-    }
-
-    private func factRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(label).font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
-            Spacer(minLength: 8)
-            Text(value).font(ForgeTypography.micro.monospacedDigit().weight(.semibold))
-                .foregroundStyle(ForgeColor.Text.primary).lineLimit(1).truncationMode(.middle)
-        }
-    }
-
-    private func metadataChips(for stage: RunsWorkbenchPresentationModel.StageCard) -> [String] {
-        [
-            stage.iterationText, stage.attemptText,
-            stage.approvalRequired ? "Approval" : nil,
-            stage.artifactCount > 0 ? "\(stage.artifactCount) artifacts" : nil,
-            stage.communicationCount > 0 ? "\(stage.communicationCount) events" : nil,
-        ].compactMap { $0 }.filter { !$0.isEmpty }
+        .p036OverviewSubcard(fill: ForgeColor.Surface.elevated.opacity(0.72))
     }
 }
 
@@ -4798,127 +4507,62 @@ private struct P036OverviewNextStagesCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("NEXT ROUTES")
-                    .font(ForgeTypography.micro.weight(.semibold))
-                    .foregroundStyle(ForgeColor.Text.tertiary)
+                Text("NEXT ROUTES").font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
                 Spacer(minLength: 8)
                 if !transitions.isEmpty {
                     Text("\(transitions.count) route\(transitions.count == 1 ? "" : "s")")
-                        .font(ForgeTypography.micro.monospacedDigit())
-                        .foregroundStyle(ForgeColor.Text.tertiary)
+                        .font(ForgeTypography.micro.monospacedDigit()).foregroundStyle(ForgeColor.Text.tertiary)
                 }
             }
-
             if transitions.isEmpty {
-                Text("No next route in topology readback.")
-                    .font(ForgeTypography.body)
-                    .foregroundStyle(ForgeColor.Text.secondary)
+                Text("No next route in topology readback.").font(ForgeTypography.body).foregroundStyle(ForgeColor.Text.secondary)
                     .frame(maxWidth: .infinity, minHeight: 86, alignment: .topLeading)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(transitions) { transition in
                         let route = routePresentation(for: transition)
                         HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: route.iconName)
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(route.color)
-                                .frame(width: 18, height: 22)
-
+                            Image(systemName: route.iconName).font(.system(size: 16, weight: .semibold)).foregroundStyle(route.color).frame(width: 18, height: 22)
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Text(route.label)
-                                        .font(ForgeTypography.micro.weight(.semibold))
-                                        .foregroundStyle(route.color)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(route.color.opacity(0.14), in: Capsule())
+                                    Text(route.label).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(route.color).lineLimit(1)
+                                        .padding(.horizontal, 7).padding(.vertical, 2).background(route.color.opacity(0.14), in: Capsule())
                                     Spacer(minLength: 6)
                                 }
-
-                                Text(transition.toLabel)
-                                    .font(ForgeTypography.body.weight(.semibold))
-                                    .foregroundStyle(ForgeColor.Text.primary)
-                                    .lineLimit(2)
-                                Text(route.summary)
-                                    .font(ForgeTypography.micro)
-                                    .foregroundStyle(ForgeColor.Text.secondary)
-                                    .lineLimit(2)
+                                Text(transition.toLabel).font(ForgeTypography.body.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary).lineLimit(2)
+                                Text(route.summary).font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary).lineLimit(2)
                             }
                         }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                         .background(ForgeColor.Surface.muted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                 }
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, minHeight: 156, alignment: .topLeading)
-        .background(ForgeColor.Surface.elevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ForgeColor.Surface.border, lineWidth: 1)
-        }
+        .p036OverviewSubcard()
     }
 
-    private struct RoutePresentation {
-        let label: String
-        let summary: String
-        let iconName: String
-        let color: Color
-    }
-
-    private func routePresentation(for transition: RunsWorkbenchPresentationModel.StageTransition) -> RoutePresentation {
-        let target = transition.toLabel.lowercased()
-        let detail = (transition.detail ?? "").lowercased()
-
+    private func routePresentation(for transition: RunsWorkbenchPresentationModel.StageTransition) -> (label: String, summary: String, iconName: String, color: Color) {
+        let target = transition.toLabel.lowercased(), detail = (transition.detail ?? "").lowercased()
         if target.contains("continued") || target.contains("refined") || detail.contains("needs_code_fixes") || detail.contains("invalid") {
-            return RoutePresentation(
-                label: "Fix path",
-                summary: "Used when review finds code-owned fixes, invalid output, or remaining implementation work.",
-                iconName: "arrow.uturn.left.circle.fill",
-                color: ForgeStatusColor.warning
-            )
+            return ("Fix path", "Used when review finds code-owned fixes, invalid output, or remaining implementation work.", "arrow.uturn.left.circle.fill", ForgeStatusColor.warning)
         }
-
         if target.contains("manual release") || target.contains("workflow complete") || detail.contains("complete") || detail.contains("handoff_required") {
-            return RoutePresentation(
-                label: "Ready path",
-                summary: "Used when implementation is complete or the remaining work is a downstream handoff.",
-                iconName: "arrow.right.circle.fill",
-                color: ForgeStatusColor.success
-            )
+            return ("Ready path", "Used when implementation is complete or the remaining work is a downstream handoff.", "arrow.right.circle.fill", ForgeStatusColor.success)
         }
-
         if target.contains("approval") || detail.contains("approval") {
-            return RoutePresentation(
-                label: "Approval path",
-                summary: "Routes to an explicit operator decision before execution continues.",
-                iconName: "checkmark.seal.fill",
-                color: ForgeStatusColor.approval
-            )
+            return ("Approval path", "Routes to an explicit operator decision before execution continues.", "checkmark.seal.fill", ForgeStatusColor.approval)
         }
-
-        return RoutePresentation(
-            label: "Conditional path",
-            summary: readableCondition(from: transition.detail),
-            iconName: "arrow.right.circle.fill",
-            color: ForgeStatusColor.running
-        )
+        return ("Conditional path", readableCondition(from: transition.detail), "arrow.right.circle.fill", ForgeStatusColor.running)
     }
 
     private func readableCondition(from detail: String?) -> String {
-        guard let detail, !detail.isEmpty else {
-            return "Available when the current stage transition condition passes."
-        }
+        guard let detail, !detail.isEmpty else { return "Available when the current stage transition condition passes." }
         let normalized = detail
             .replacingOccurrences(of: "implementation_self_assessment_v2.status", with: "self-assessment status")
-            .replacingOccurrences(of: "==", with: "is")
-            .replacingOccurrences(of: "||", with: "or")
-            .replacingOccurrences(of: "&&", with: "and")
-            .replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: "'", with: "")
+            .replacingOccurrences(of: "==", with: "is").replacingOccurrences(of: "||", with: "or")
+            .replacingOccurrences(of: "&&", with: "and").replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "'", with: "")
         return "When \(normalized)"
     }
 }
@@ -4929,49 +4573,30 @@ private struct P036OverviewArtifactsCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Latest completed-stage artifacts")
-                .font(ForgeTypography.body.weight(.semibold))
-                .foregroundStyle(ForgeColor.Text.primary)
-            Text(stage.map { "From \($0.title)" } ?? "No completed stage selected")
-                .font(ForgeTypography.micro)
-                .foregroundStyle(ForgeColor.Text.secondary)
-                .lineLimit(1)
-
+            Text("Latest completed-stage artifacts").font(ForgeTypography.body.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary)
+            Text(stage.map { "From \($0.title)" } ?? "No completed stage selected").font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary).lineLimit(1)
             if rows.isEmpty {
                 Text("No latest-iteration artifacts returned for the previous completed stage.")
-                    .font(ForgeTypography.micro)
-                    .foregroundStyle(ForgeColor.Text.tertiary)
+                    .font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
                     .frame(maxWidth: .infinity, minHeight: 54, alignment: .topLeading)
             } else {
                 VStack(spacing: 6) {
                     ForEach(rows) { row in
                         HStack(spacing: 8) {
-                            Image(systemName: "doc.text")
-                                .foregroundStyle(ForgeColor.Text.secondary)
-                            Text(row.title)
-                                .font(ForgeTypography.micro.weight(.semibold))
-                                .foregroundStyle(ForgeColor.Text.primary)
-                                .lineLimit(1)
+                            Image(systemName: "doc.text").foregroundStyle(ForgeColor.Text.secondary)
+                            Text(row.title).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary).lineLimit(1)
                             Spacer(minLength: 8)
                             Text(row.payloadAvailability.rawValue.replacingOccurrences(of: "_", with: " "))
-                                .font(ForgeTypography.micro)
-                                .foregroundStyle(ForgeColor.Text.secondary)
-                                .lineLimit(1)
+                                .font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary).lineLimit(1)
                         }
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6).padding(.horizontal, 8)
                         .background(ForgeColor.Surface.muted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                 }
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(ForgeColor.Surface.elevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ForgeColor.Surface.border, lineWidth: 1)
-        }
+        .p036OverviewSubcard()
     }
 }
 
@@ -4980,47 +4605,30 @@ private struct P036OverviewRecoveryDigest: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Recovery evidence")
-                .font(ForgeTypography.body.weight(.semibold))
-                .foregroundStyle(ForgeColor.Text.primary)
+            Text("Recovery evidence").font(ForgeTypography.body.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary)
             Text(rows.isEmpty ? "No recovery facts" : "\(rows.count) diagnostic row\(rows.count == 1 ? "" : "s")")
-                .font(ForgeTypography.micro)
-                .foregroundStyle(ForgeColor.Text.secondary)
-
+                .font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary)
             if rows.isEmpty {
-                Text("Nothing to review.")
-                    .font(ForgeTypography.micro)
-                    .foregroundStyle(ForgeColor.Text.tertiary)
+                Text("Nothing to review.").font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
                     .frame(maxWidth: .infinity, minHeight: 54, alignment: .topLeading)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(rows.prefix(3)) { row in
-                        Label(row.title, systemImage: "bandage.fill")
-                            .font(ForgeTypography.micro)
-                            .foregroundStyle(ForgeColor.Text.secondary)
-                            .lineLimit(2)
+                        Label(row.title, systemImage: "bandage.fill").font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary).lineLimit(2)
                     }
                     if rows.count > 3 {
-                        Text("+ \(rows.count - 3) more")
-                            .font(ForgeTypography.micro)
-                            .foregroundStyle(ForgeColor.Text.tertiary)
+                        Text("+ \(rows.count - 3) more").font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
                     }
                 }
             }
         }
-        .padding(12)
         .frame(width: 260, alignment: .topLeading)
-        .background(ForgeColor.Surface.elevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ForgeColor.Surface.border, lineWidth: 1)
-        }
+        .p036OverviewSubcard()
     }
 }
 
 private struct P036ActiveAgentsReadbackCard: View {
-    let title: String
-    let subtitle: String
+    let title, subtitle: String
     let agents: [RunsWorkbenchPresentationModel.ActiveTimelineAgent]
     let stageID: String?
     let emptyText: String
@@ -5032,41 +4640,24 @@ private struct P036ActiveAgentsReadbackCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title.uppercased())
-                    .font(ForgeTypography.micro.weight(.semibold))
-                    .foregroundStyle(ForgeColor.Text.tertiary)
-                Text(subtitle)
-                    .font(ForgeTypography.micro)
-                    .foregroundStyle(ForgeColor.Text.secondary)
-                    .lineLimit(1)
+                Text(title.uppercased()).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
+                Text(subtitle).font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary).lineLimit(1)
                 Spacer()
                 if !visibleAgents.isEmpty {
-                    Text("\(visibleAgents.count) active")
-                        .font(ForgeTypography.micro.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(ForgeStatusColor.running)
+                    Text("\(visibleAgents.count) active").font(ForgeTypography.micro.monospacedDigit().weight(.semibold)).foregroundStyle(ForgeStatusColor.running)
                 }
             }
-
             if visibleAgents.isEmpty {
-                Text(emptyText)
-                    .font(ForgeTypography.supporting)
-                    .foregroundStyle(ForgeColor.Text.tertiary)
+                Text(emptyText).font(ForgeTypography.supporting).foregroundStyle(ForgeColor.Text.tertiary)
                     .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
             } else {
                 VStack(alignment: .leading, spacing: 7) {
-                    ForEach(visibleAgents) { agent in
-                        P036ActiveAgentReadbackRow(agent: agent)
-                    }
+                    ForEach(visibleAgents) { P036ActiveAgentReadbackRow(agent: $0) }
                 }
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(ForgeColor.Surface.elevated.opacity(0.72), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(ForgeColor.Surface.border, lineWidth: 1)
-        }
+        .p036OverviewSubcard(cornerRadius: 8, fill: ForgeColor.Surface.elevated.opacity(0.72))
     }
 }
 
@@ -5882,7 +5473,6 @@ private struct P103StageGroupView: View {
 
 private struct P103AgentLaneView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     let lane: TimelineAgentLane
     let expandedEntryID: String?
     var focusedEntryID: String? = nil
@@ -5895,24 +5485,17 @@ private struct P103AgentLaneView: View {
     var onFocusEntry: ((String?) -> Void)? = nil
     var onSelectArtifact: ((String) -> Void)? = nil
 
-    @State private var isOlderExpanded: Bool = false
-    @State private var isPulsing: Bool = false
+    @State private var isOlderExpanded = false
+    @State private var isPulsing = false
     private let recentLimit = 5
 
     private func compoundAccessibilityLabel(now: Date = Date()) -> String {
-        var parts: [String] = [
-            "Agent \(lane.title)",
-            "Stage \(lane.effectiveStageLabel)",
-            "Attempt \(lane.attemptIndex)",
-            "Turn \(lane.turnState.description)",
-            "Status \(lane.status.capitalized)",
-            "\(lane.eventCount) event\(lane.eventCount == 1 ? "" : "s")"
+        var parts = [
+            "Agent \(lane.title)", "Stage \(lane.effectiveStageLabel)", "Attempt \(lane.attemptIndex)",
+            "Turn \(lane.turnState.description)", "Status \(lane.status.capitalized)",
+            "\(lane.eventCount) event\(lane.eventCount == 1 ? "" : "s")",
         ]
-        if let silenceText = TimelineSilenceFormatter.silenceLabel(
-            lastObservedReceiptAt: lane.lastObservedReceiptAt,
-            isConnected: observationState.isConnected,
-            now: now
-        ) {
+        if let silenceText = TimelineSilenceFormatter.silenceLabel(lastObservedReceiptAt: lane.lastObservedReceiptAt, isConnected: observationState.isConnected, now: now) {
             parts.append(silenceText)
         }
         if let escalationSummary = lane.escalationSummary, lane.isEscalating || lane.isPaused {
@@ -5921,78 +5504,39 @@ private struct P103AgentLaneView: View {
         return parts.joined(separator: ", ")
     }
 
-    private var recentEntries: [RunsWorkbenchPresentationModel.TimelineEntry] {
-        Array(lane.entries.prefix(recentLimit))
-    }
-
-    private var olderEntries: [RunsWorkbenchPresentationModel.TimelineEntry] {
-        Array(lane.entries.dropFirst(recentLimit))
-    }
-
-    private var olderEntriesContainHeld: Bool {
-        olderEntries.contains(where: { heldEntryIDs.contains($0.id) })
-    }
+    private var recentEntries: [RunsWorkbenchPresentationModel.TimelineEntry] { Array(lane.entries.prefix(recentLimit)) }
+    private var olderEntries: [RunsWorkbenchPresentationModel.TimelineEntry] { Array(lane.entries.dropFirst(recentLimit)) }
 
     private var laneBackgroundColor: Color {
-        if lane.turnState.isStreaming {
-            return ForgeColor.Brand.accent.opacity(0.04)
-        } else if lane.turnState.isWorking {
-            return ForgeColor.Brand.accent.opacity(0.02)
-        } else if lane.turnState.isSettled {
-            return ForgeColor.Surface.elevated
-        } else if lane.turnState.isUnattributed {
-            return ForgeColor.Surface.muted.opacity(0.5)
-        } else {
-            return Color.clear
-        }
+        if lane.turnState.isStreaming { return ForgeColor.Brand.accent.opacity(0.04) }
+        if lane.turnState.isWorking { return ForgeColor.Brand.accent.opacity(0.02) }
+        if lane.turnState.isSettled { return ForgeColor.Surface.elevated }
+        if lane.turnState.isUnattributed { return ForgeColor.Surface.muted.opacity(0.5) }
+        return .clear
     }
 
     private var laneBorderColor: Color {
-        if lane.turnState.isStreaming {
-            let opacity = reduceMotion ? 0.35 : (isPulsing ? 0.75 : 0.35)
-            return ForgeColor.Brand.accent.opacity(opacity)
-        } else if lane.turnState.isWorking {
-            let opacity = reduceMotion ? 0.30 : (isPulsing ? 0.60 : 0.30)
-            return ForgeColor.Brand.accent.opacity(opacity)
-        } else if lane.turnState.isUnattributed {
-            return ForgeStatusColor.warning.opacity(0.4)
-        } else if lane.turnState.isSettled {
-            return Color.clear
-        } else {
-            return ForgeColor.Surface.border
-        }
-    }
-
-    private var laneBorderWidth: CGFloat {
-        lane.turnState.isSettled ? 0 : 1
+        if lane.turnState.isStreaming { return ForgeColor.Brand.accent.opacity(reduceMotion ? 0.35 : (isPulsing ? 0.75 : 0.35)) }
+        if lane.turnState.isWorking { return ForgeColor.Brand.accent.opacity(reduceMotion ? 0.30 : (isPulsing ? 0.60 : 0.30)) }
+        if lane.turnState.isUnattributed { return ForgeStatusColor.warning.opacity(0.4) }
+        return lane.turnState.isSettled ? .clear : ForgeColor.Surface.border
     }
 
     @ViewBuilder
     private var turnStatusCapsule: some View {
         switch lane.turnState {
         case .liveWorkTurn(let isStreaming):
-            if isStreaming {
-                StatusCapsule(text: "Live turn", color: ForgeStatusColor.running)
-            } else {
-                StatusCapsule(text: "Working", color: ForgeStatusColor.neutral)
-            }
+            StatusCapsule(text: isStreaming ? "Live turn" : "Working", color: isStreaming ? ForgeStatusColor.running : ForgeStatusColor.neutral)
         case .settledOutput(let isTerminal):
             if isTerminal {
-                let statusLower = lane.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if statusLower == "failed" {
-                    StatusCapsule(text: "Failed", color: ForgeStatusColor.error)
-                } else if statusLower == "cancelled" {
-                    StatusCapsule(text: "Cancelled", color: ForgeStatusColor.cancelled)
-                } else if statusLower == "completed" {
-                    StatusCapsule(text: "Completed", color: ForgeStatusColor.success)
-                } else {
-                    StatusCapsule(text: "Settled", color: ForgeStatusColor.neutral)
-                }
+                let s = lane.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let spec: (String, Color) = s == "failed" ? ("Failed", ForgeStatusColor.error)
+                    : s == "cancelled" ? ("Cancelled", ForgeStatusColor.cancelled)
+                    : s == "completed" ? ("Completed", ForgeStatusColor.success) : ("Settled", ForgeStatusColor.neutral)
+                StatusCapsule(text: spec.0, color: spec.1)
             }
-        case .supersededAttempt(let supersededByAttempt):
-            StatusCapsule(text: "Superseded by Attempt \(supersededByAttempt)", color: ForgeStatusColor.neutral)
-        case .unattributed:
-            StatusCapsule(text: "Unattributed", color: ForgeStatusColor.warning)
+        case .supersededAttempt(let n): StatusCapsule(text: "Superseded by Attempt \(n)", color: ForgeStatusColor.neutral)
+        case .unattributed: StatusCapsule(text: "Unattributed", color: ForgeStatusColor.warning)
         }
     }
 
@@ -6000,40 +5544,20 @@ private struct P103AgentLaneView: View {
     private var laneHeader: some View {
         TimelineView(.periodic(from: .now, by: 1.0)) { (timeline: TimelineViewDefaultContext) in
             HStack(spacing: ForgeSpacing.small) {
-                Text(lane.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(ForgeColor.Text.primary)
-                if let providerID = lane.providerID {
-                    Text(providerID)
-                        .font(.caption2)
-                        .foregroundStyle(ForgeColor.Text.secondary)
+                Text(lane.title).font(.caption.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary)
+                if let providerID = lane.providerID { Text(providerID).font(.caption2).foregroundStyle(ForgeColor.Text.secondary) }
+                if let silenceText = TimelineSilenceFormatter.silenceLabel(lastObservedReceiptAt: lane.lastObservedReceiptAt, isConnected: observationState.isConnected, now: timeline.date) {
+                    Text(silenceText).font(.caption2).foregroundStyle(ForgeColor.Text.tertiary).accessibilityIdentifier("timeline-silence-label")
                 }
-                if let silenceText = TimelineSilenceFormatter.silenceLabel(
-                    lastObservedReceiptAt: lane.lastObservedReceiptAt,
-                    isConnected: observationState.isConnected,
-                    now: timeline.date
-                ) {
-                    Text(silenceText)
-                        .font(.caption2)
-                        .foregroundStyle(ForgeColor.Text.tertiary)
-                        .accessibilityIdentifier("timeline-silence-label")
-                }
-
                 if lane.isEscalating || lane.isPaused {
                     StatusCapsule(text: lane.escalationSummary ?? "Escalating", color: ForgeStatusColor.warning)
                 }
-
                 turnStatusCapsule
-
                 Spacer()
-                Text("\(lane.eventCount) event\(lane.eventCount == 1 ? "" : "s")")
-                    .font(.caption2)
-                    .foregroundStyle(ForgeColor.Text.tertiary)
+                Text("\(lane.eventCount) event\(lane.eventCount == 1 ? "" : "s")").font(.caption2).foregroundStyle(ForgeColor.Text.tertiary)
             }
-            .padding(.horizontal, ForgeSpacing.small)
-            .padding(.vertical, ForgeSpacing.compact)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(compoundAccessibilityLabel(now: timeline.date))
+            .padding(.horizontal, ForgeSpacing.small).padding(.vertical, ForgeSpacing.compact)
+            .accessibilityElement(children: .combine).accessibilityLabel(compoundAccessibilityLabel(now: timeline.date))
         }
     }
 
@@ -6042,32 +5566,23 @@ private struct P103AgentLaneView: View {
             entry: entry, displayOrder: displayOrder, isExpanded: expandedEntryID == entry.id,
             focusedEntryID: focusedEntryID, artifacts: artifacts,
             resolveTimelineRawDetail: resolveTimelineRawDetail, formatterCache: formatterCache,
-            onToggleExpanded: { onToggleEntry(entry.id) },
-            onFocusChanged: onFocusEntry, onSelectArtifact: onSelectArtifact
+            onToggleExpanded: { onToggleEntry(entry.id) }, onFocusChanged: onFocusEntry, onSelectArtifact: onSelectArtifact
         )
     }
 
     private var shouldPulse: Bool { (lane.isStreaming || lane.turnState.isWorking) && !reduceMotion }
 
     var body: some View {
+        let olderHeld = olderEntries.contains { heldEntryIDs.contains($0.id) }
         VStack(alignment: .leading, spacing: ForgeSpacing.compact) {
             laneHeader
-
-            ForEach(Array(recentEntries.enumerated()), id: \.element.id) { index, entry in
-                entryRow(entry, displayOrder: index)
-            }
-
+            ForEach(Array(recentEntries.enumerated()), id: \.element.id) { index, entry in entryRow(entry, displayOrder: index) }
             if !olderEntries.isEmpty {
-                DisclosureGroup(
-                    isExpanded: Binding(get: { isOlderExpanded || olderEntriesContainHeld }, set: { isOlderExpanded = $0 })
-                ) {
-                    ForEach(Array(olderEntries.enumerated()), id: \.element.id) { index, entry in
-                        entryRow(entry, displayOrder: recentLimit + index)
-                    }
+                DisclosureGroup(isExpanded: Binding(get: { isOlderExpanded || olderHeld }, set: { isOlderExpanded = $0 })) {
+                    ForEach(Array(olderEntries.enumerated()), id: \.element.id) { index, entry in entryRow(entry, displayOrder: recentLimit + index) }
                 } label: {
                     Text("Show \(olderEntries.count) earlier event\(olderEntries.count == 1 ? "" : "s") in attempt \(lane.attemptIndex)")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(ForgeColor.Text.secondary)
+                        .font(.caption2.weight(.medium)).foregroundStyle(ForgeColor.Text.secondary)
                 }
                 .accessibilityIdentifier("p103-lane-history-accordion-\(lane.key.stringValue)")
             }
@@ -6075,24 +5590,17 @@ private struct P103AgentLaneView: View {
         .padding(ForgeSpacing.small)
         .opacity(lane.turnState.isSuperseded ? 0.65 : 1.0)
         .background(laneBackgroundColor, in: RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous).strokeBorder(laneBorderColor, lineWidth: laneBorderWidth))
+        .overlay(RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous).strokeBorder(laneBorderColor, lineWidth: lane.turnState.isSettled ? 0 : 1))
         .onChange(of: shouldPulse, initial: true) { _, active in
-            if active {
-                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { isPulsing = true }
-            } else {
-                isPulsing = false
-            }
+            if active { withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { isPulsing = true } }
+            else { isPulsing = false }
         }
     }
 }
 
 private struct TimelineAgentOption: Identifiable, Equatable {
-    let id: String
-    let title: String
-    let providerID: String?
-    let stageID: String?
-    let stageLabel: String?
-    let taskLabel: String?
+    let id, title: String
+    let providerID, stageID, stageLabel, taskLabel: String?
     let status: String
     let sessionID: String?
     let latestAt: Date
@@ -6110,50 +5618,26 @@ private struct TimelineAgentSelector: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(options) { option in
-                    Button {
-                        onSelect(option.id)
-                    } label: {
+                    let detail = selectorDetailLabel(for: option), status = selectionStatusLabel(for: option), activity = latestActivityLabel(for: option)
+                    Button { onSelect(option.id) } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(option.title.isEmpty ? option.id.replacingOccurrences(of: "_", with: " ").capitalized : option.title)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(ForgeColor.Text.primary)
+                                    .font(.caption.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary)
                                 if let providerID = option.providerID, !providerID.isEmpty {
-                                    Text(providerID)
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(ForgeColor.Text.secondary)
+                                    Text(providerID).font(.caption2.weight(.medium)).foregroundStyle(ForgeColor.Text.secondary)
                                 }
                             }
-                            Text(selectorDetailLabel(for: option))
-                                .font(.caption2)
-                                .foregroundStyle(ForgeColor.Text.tertiary)
-                                .lineLimit(1)
-                            HStack(spacing: 6) {
-                                Text(selectionStatusLabel(for: option))
-                                Text(latestActivityLabel(for: option))
-                            }
-                            .font(.caption2)
-                            .foregroundStyle(ForgeColor.Text.tertiary)
-                            .lineLimit(1)
+                            Text(detail).font(.caption2).foregroundStyle(ForgeColor.Text.tertiary).lineLimit(1)
+                            HStack(spacing: 6) { Text(status); Text(activity) }
+                                .font(.caption2).foregroundStyle(ForgeColor.Text.tertiary).lineLimit(1)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(
-                            ForgeColor.Surface.muted,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(
-                                    option.id == selectedAgentID ? ForgeColor.Brand.accent : Color.clear,
-                                    lineWidth: 1
-                                )
-                        )
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(ForgeColor.Surface.muted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(option.id == selectedAgentID ? ForgeColor.Brand.accent : .clear, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(
-                        "Timeline agent \(option.id), provider \(option.providerID ?? "unknown"), \(selectorDetailLabel(for: option)), \(selectionStatusLabel(for: option)), \(latestActivityLabel(for: option))"
-                    )
+                    .accessibilityLabel("Timeline agent \(option.id), provider \(option.providerID ?? "unknown"), \(detail), \(status), \(activity)")
                     .accessibilityIdentifier("p093-active-agent-option-\(option.id)")
                 }
             }
@@ -6162,23 +5646,13 @@ private struct TimelineAgentSelector: View {
     }
 
     private func selectorDetailLabel(for option: TimelineAgentOption) -> String {
-        if let taskLabel = option.taskLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !taskLabel.isEmpty {
-            return taskLabel
+        for raw in [option.taskLabel, option.stageLabel] {
+            if let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
         }
-        if let stageLabel = option.stageLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !stageLabel.isEmpty {
-            return stageLabel
-        }
-        if let sessionSummary = sessionSummaryLabel(for: option) {
-            return sessionSummary
+        if let sid = option.sessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+            return "Session \(sid.count > 8 ? String(sid.prefix(8)) : sid)"
         }
         return "\(option.eventCount) event\(option.eventCount == 1 ? "" : "s")"
-    }
-
-    private func sessionSummaryLabel(for option: TimelineAgentOption) -> String? {
-        guard let sessionID = option.sessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sessionID.isEmpty else {
-            return nil
-        }
-        return "Session \(shortSessionID(sessionID))"
     }
 
     private func selectionStatusLabel(for option: TimelineAgentOption) -> String {
@@ -6191,19 +5665,9 @@ private struct TimelineAgentSelector: View {
 
     private func latestActivityLabel(for option: TimelineAgentOption) -> String {
         let age = max(0, Int(Date().timeIntervalSince(option.latestAt)))
-        if age < 60 {
-            return "Latest \(age)s ago"
-        }
+        if age < 60 { return "Latest \(age)s ago" }
         let minutes = age / 60
-        if minutes < 60 {
-            return "Latest \(minutes)m ago"
-        }
-        return "Latest \(minutes / 60)h ago"
-    }
-
-    private func shortSessionID(_ id: String) -> String {
-        guard id.count > 8 else { return id }
-        return String(id.prefix(8))
+        return minutes < 60 ? "Latest \(minutes)m ago" : "Latest \(minutes / 60)h ago"
     }
 }
 
@@ -6212,118 +5676,58 @@ private struct P036ApprovalWorkbenchCard: View {
     let onApprove: (String) async -> Void
     let onReject: (String) async -> Void
     let resolvingIDs: Set<String>
-
-    // Operator-local priority order for the approval queue (macOS 27 drag-to-reorder).
-    // Ephemeral, view-side only — never written back to the server; reconciled against the
-    // latest `rows` on every refresh so it survives projection updates by approval ID.
     @State private var orderedRows: [RunsWorkbenchPresentationModel.ApprovalRow] = []
 
     private func reconcileOrder() {
         let incomingByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         var next = orderedRows.compactMap { incomingByID[$0.id] }
         let known = Set(next.map(\.id))
-        for row in rows where !known.contains(row.id) {
-            next.append(row)
-        }
+        next.append(contentsOf: rows.filter { !known.contains($0.id) })
         orderedRows = next
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Pending approvals")
-                .font(ForgeTypography.sectionHeader)
-
+            Text("Pending approvals").font(ForgeTypography.sectionHeader)
             if rows.isEmpty {
-                Text("No pending approvals for this run.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                Text("No pending approvals for this run.").font(.subheadline).foregroundStyle(.secondary)
             } else {
                 if orderedRows.count > 1 {
-                    Label("Drag to prioritize · swipe for actions", systemImage: "arrow.up.arrow.down")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    Label("Drag to prioritize · swipe for actions", systemImage: "arrow.up.arrow.down").font(.caption2).foregroundStyle(.secondary)
                 }
                 VStack(spacing: 8) {
                     ForEach(orderedRows) { row in
+                        let isResolving = resolvingIDs.contains(row.id)
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(row.title)
-                                    .font(.subheadline.weight(.medium))
-                                if let body = row.body {
-                                    Text(body)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(3)
-                                }
-                                // PC-001: follow-up reference (e.g. ticket or issue ID)
-                                if let followUpID = row.followUpID {
-                                    Label(followUpID, systemImage: "link")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                if let deferred = row.deferredState {
-                                    Text(deferred.displayLabel)
-                                        .font(.caption2)
-                                    .foregroundStyle(deferred.tint)
-                                }
+                                Text(row.title).font(.subheadline.weight(.medium))
+                                if let body = row.body { Text(body).font(.caption).foregroundStyle(.secondary).lineLimit(3) }
+                                if let followUpID = row.followUpID { Label(followUpID, systemImage: "link").font(.caption2).foregroundStyle(.secondary) }
+                                if let deferred = row.deferredState { Text(deferred.displayLabel).font(.caption2).foregroundStyle(deferred.tint) }
                             }
                             Spacer()
-
                             HStack(spacing: 8) {
-                                // PC-001: diagnostic copy menu when copy items are available
                                 if !row.copyItems.isEmpty {
                                     Menu {
-                                        ForEach(row.copyItems, id: \.label) { item in
-                                            Button(item.label) { copyToHostPasteboard(item.value) }
-                                        }
-                                    } label: {
-                                        Image(systemName: "doc.on.doc")
-                                            .imageScale(.small)
-                                    }
-                                    .menuStyle(.borderlessButton)
-                                    .controlSize(.small)
-                                    .help("Copy diagnostic details")
+                                        ForEach(row.copyItems, id: \.label) { item in Button(item.label) { copyToHostPasteboard(item.value) } }
+                                    } label: { Image(systemName: "doc.on.doc").imageScale(.small) }
+                                    .menuStyle(.borderlessButton).controlSize(.small).help("Copy diagnostic details")
                                 }
-
-                                Button("Reject") {
-                                    Task { await onReject(row.id) }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .tint(ForgeStatusColor.error)
-                                .disabled(!row.canReject || resolvingIDs.contains(row.id))
-                                .help(row.rejectDisabledReason ?? "")
-                                .accessibilityIdentifier("approval-reject-button")
-
-                                Button("Approve") {
-                                    Task { await onApprove(row.id) }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .tint(ForgeStatusColor.success)
-                                .disabled(!row.canApprove || resolvingIDs.contains(row.id))
-                                .help(row.approveDisabledReason ?? "")
-                                .accessibilityIdentifier("approval-approve-button")
+                                Button("Reject") { Task { await onReject(row.id) } }
+                                    .buttonStyle(.bordered).controlSize(.small).tint(ForgeStatusColor.error)
+                                    .disabled(!row.canReject || isResolving).help(row.rejectDisabledReason ?? "")
+                                    .accessibilityIdentifier("approval-reject-button")
+                                Button("Approve") { Task { await onApprove(row.id) } }
+                                    .buttonStyle(.borderedProminent).controlSize(.small).tint(ForgeStatusColor.success)
+                                    .disabled(!row.canApprove || isResolving).help(row.approveDisabledReason ?? "")
+                                    .accessibilityIdentifier("approval-approve-button")
                             }
                         }
-                        .padding(10)
-                        .background(Color.primary.opacity(0.04))
-                        .cornerRadius(8)
+                        .padding(10).background(Color.primary.opacity(0.04)).cornerRadius(8)
                         .accessibilityLabel(row.accessibilityLabel)
-                        // macOS 27 swipe actions outside List — quick approve/reject.
-                        // Full-swipe disabled: these are consequential, require a tap on
-                        // the revealed action rather than a single fling.
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button("Reject", role: .destructive) {
-                                Task { await onReject(row.id) }
-                            }
-                            .disabled(!row.canReject || resolvingIDs.contains(row.id))
-
-                            Button("Approve") {
-                                Task { await onApprove(row.id) }
-                            }
-                            .tint(ForgeStatusColor.success)
-                            .disabled(!row.canApprove || resolvingIDs.contains(row.id))
+                            Button("Reject", role: .destructive) { Task { await onReject(row.id) } }.disabled(!row.canReject || isResolving)
+                            Button("Approve") { Task { await onApprove(row.id) } }.tint(ForgeStatusColor.success).disabled(!row.canApprove || isResolving)
                         }
                     }
                     .forgeReorderableWhenAvailable()
@@ -6339,9 +5743,7 @@ private struct P036ApprovalWorkbenchCard: View {
 
 private extension View {
     @ViewBuilder
-    func p036ApprovalReorderContainer(
-        orderedRows: Binding<[RunsWorkbenchPresentationModel.ApprovalRow]>
-    ) -> some View {
+    func p036ApprovalReorderContainer(orderedRows: Binding<[RunsWorkbenchPresentationModel.ApprovalRow]>) -> some View {
         #if compiler(>=6.4)
         if #available(macOS 27.0, *) {
             reorderContainer(for: RunsWorkbenchPresentationModel.ApprovalRow.self) { difference in
@@ -6349,9 +5751,7 @@ private extension View {
                 difference.apply(to: &rows)
                 orderedRows.wrappedValue = rows
             }
-        } else {
-            self
-        }
+        } else { self }
         #else
         self
         #endif
@@ -6360,40 +5760,36 @@ private extension View {
 
 private struct P036ArtifactWorkbenchCard: View {
     let rows: [RunsWorkbenchPresentationModel.ArtifactReportRow]
-
     private let visibleRowLimit = 24
 
-    private var visibleRows: ArraySlice<RunsWorkbenchPresentationModel.ArtifactReportRow> {
-        rows.prefix(visibleRowLimit)
-    }
-
-    private var hiddenRowCount: Int {
-        max(0, rows.count - visibleRows.count)
-    }
-
     var body: some View {
+        let visibleRows = rows.prefix(visibleRowLimit)
+        let hiddenRowCount = max(0, rows.count - visibleRows.count)
         VStack(alignment: .leading, spacing: 12) {
             ForgeSectionHeader(
                 title: "Artifacts and reports",
                 subtitle: rows.isEmpty ? "No durable outputs yet" : "\(rows.count) durable output\(rows.count == 1 ? "" : "s")",
                 symbol: "doc.text"
             )
-
             if rows.isEmpty {
-                Text("No artifacts available.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                Text("No artifacts available.").font(.subheadline).foregroundStyle(.secondary)
             } else {
                 VStack(spacing: 8) {
                     ForEach(visibleRows) { row in
-                        ArtifactRowView(row: row)
+                        let color = availabilityColor(row.payloadAvailability)
+                        HStack {
+                            Label(row.title, systemImage: "doc.fill").font(.subheadline)
+                            Spacer()
+                            Text(row.payloadAvailability.rawValue.capitalized)
+                                .font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(color.opacity(0.15)).foregroundStyle(color).clipShape(Capsule())
+                        }
+                        .padding(10).background(Color.primary.opacity(0.04)).cornerRadius(8)
                     }
                     if hiddenRowCount > 0 {
                         Text("\(hiddenRowCount) more durable output\(hiddenRowCount == 1 ? "" : "s") available in artifact detail")
-                            .font(ForgeTypography.micro)
-                            .foregroundStyle(ForgeColor.Text.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, 2)
+                            .font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 2)
                     }
                 }
             }
@@ -6401,41 +5797,13 @@ private struct P036ArtifactWorkbenchCard: View {
         .forgePanel()
     }
 
-    private struct ArtifactRowView: View {
-        let row: RunsWorkbenchPresentationModel.ArtifactReportRow
-
-        var body: some View {
-            HStack {
-                Label(row.title, systemImage: "doc.fill")
-                    .font(.subheadline)
-                Spacer()
-                availabilityBadge(row.payloadAvailability)
-            }
-            .padding(10)
-            .background(Color.primary.opacity(0.04))
-            .cornerRadius(8)
-        }
-
-        @ViewBuilder
-        private func availabilityBadge(_ availability: RunsWorkbenchPresentationModel.ArtifactPayloadAvailability) -> some View {
-            let color = availabilityColor(availability)
-            Text(availability.rawValue.capitalized)
-                .font(.caption2)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(color.opacity(0.15))
-                .foregroundStyle(color)
-                .clipShape(Capsule())
-        }
-
-        private func availabilityColor(_ availability: RunsWorkbenchPresentationModel.ArtifactPayloadAvailability) -> Color {
-            switch availability {
-            case .available: return ForgeStatusColor.success
-            case .metadataOnly: return ForgeStatusColor.running
-            case .generating: return ForgeStatusColor.warning
-            case .deferred: return .secondary
-            case .unavailable, .unknown: return ForgeStatusColor.error
-            }
+    private func availabilityColor(_ availability: RunsWorkbenchPresentationModel.ArtifactPayloadAvailability) -> Color {
+        switch availability {
+        case .available: ForgeStatusColor.success
+        case .metadataOnly: ForgeStatusColor.running
+        case .generating: ForgeStatusColor.warning
+        case .deferred: .secondary
+        case .unavailable, .unknown: ForgeStatusColor.error
         }
     }
 }
@@ -6450,18 +5818,11 @@ private struct P036RecoveryEvidenceCard: View {
                 subtitle: rows.isEmpty ? "No recovery facts yet" : "\(rows.count) diagnostic row\(rows.count == 1 ? "" : "s")",
                 symbol: "bandage"
             )
-
             if rows.isEmpty {
-                Text("No recovery evidence found.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                Text("No recovery evidence found.").font(.subheadline).foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(rows) { row in
-                        Label(row.title, systemImage: "bandage.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
+                    ForEach(rows) { Label($0.title, systemImage: "bandage.fill").font(.subheadline).foregroundStyle(.secondary) }
                 }
             }
         }
@@ -6469,114 +5830,67 @@ private struct P036RecoveryEvidenceCard: View {
     }
 }
 
-// MARK: - P046 Session Observability Card
-
-// Renders P046 session observability readback in the selected-run overview tab.
-// Shows lineage list, KPI summary, health warnings, and generic MCP reset guidance.
-// Hides itself when P046 is unavailable (schema absent or rollback mode).
 private struct P046SessionObservabilityCard: View {
     @ObservedObject var model: P046SessionObservabilityModel
 
     var body: some View {
         switch model.availability {
-        case .unavailable:
-            EmptyView()
-        case .unknown:
-            if model.isLoading {
-                loadingShell
-            } else {
-                EmptyView()
-            }
-        case .available:
-            contentCard
+        case .unavailable: EmptyView()
+        case .unknown: if model.isLoading { loadingShell } else { EmptyView() }
+        case .available: contentCard
         }
     }
 
     private var loadingShell: some View {
         HStack(spacing: 10) {
             ProgressView().controlSize(.small)
-            Text("Loading session observability…")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            Text("Loading session observability…").font(.subheadline).foregroundStyle(.secondary)
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.03))
-        .cornerRadius(12)
+        .frame(maxWidth: .infinity, alignment: .leading).p036MutedCardSurface()
         .accessibilityIdentifier("p046-session-observability-loading")
     }
 
     private var contentCard: some View {
         VStack(alignment: .leading, spacing: 16) {
-            headerRow
-            if let health = model.health {
-                healthSection(health)
+            HStack {
+                Text("Session Observability").font(.headline)
+                if model.isStale { Label("Stale", systemImage: "arrow.clockwise").font(.caption).foregroundStyle(.orange) }
+                Spacer()
+                if let kpi = model.kpiSummary {
+                    Text("\(kpi.lineageCount) lineage\(kpi.lineageCount == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                }
             }
-            if !model.lineages.isEmpty {
-                lineagesSection
-            }
+            if let health = model.health { healthSection(health) }
+            if !model.lineages.isEmpty { lineagesSection }
             if let kpi = model.kpiSummary {
-                kpiRow(kpi)
+                HStack(spacing: 20) {
+                    kpiChip("Active", value: "\(kpi.activeGenerationCount)")
+                    if let closed = kpi.closedGenerationCount { kpiChip("Closed", value: "\(closed)") }
+                    if let turns = kpi.totalTurnCount { kpiChip("Turns", value: "\(turns)") }
+                    Spacer()
+                }
             }
-            if shouldShowResetGuidance {
+            if model.health?.state == "WARNING" || model.health?.state == "CRITICAL" {
                 Text("Suggested MCP action: use the MCP session reset capability.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("p046-mcp-reset-guidance")
+                    .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("p046-mcp-reset-guidance")
             }
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.03))
-        .cornerRadius(12)
+        .frame(maxWidth: .infinity, alignment: .leading).p036MutedCardSurface()
         .accessibilityIdentifier("p046-session-observability-card")
     }
 
-    private var shouldShowResetGuidance: Bool {
-        guard let state = model.health?.state else { return false }
-        return state == "WARNING" || state == "CRITICAL"
-    }
-
-    private var headerRow: some View {
-        HStack {
-            Text("Session Observability")
-                .font(.headline)
-            if model.isStale {
-                Label("Stale", systemImage: "arrow.clockwise")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-            Spacer()
-            if let kpi = model.kpiSummary {
-                Text("\(kpi.lineageCount) lineage\(kpi.lineageCount == 1 ? "" : "s")")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    @ViewBuilder
     private func healthSection(_ health: P046SessionHealthReadModel) -> some View {
         let style = healthStyle(health.state)
-        VStack(alignment: .leading, spacing: 6) {
-            Label(style.label, systemImage: style.icon)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(style.color)
-            if !health.warnings.isEmpty {
-                ForEach(health.warnings, id: \.reasonCode) { warning in
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(severityColor(warning.severity))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(warning.reasonCode.replacingOccurrences(of: "_", with: " ").capitalized)
-                                .font(.caption.weight(.medium))
-                            if let message = warning.message {
-                                Text(message)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+        return VStack(alignment: .leading, spacing: 6) {
+            Label(style.label, systemImage: style.icon).font(.subheadline.weight(.medium)).foregroundStyle(style.color)
+            ForEach(health.warnings, id: \.reasonCode) { warning in
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.caption)
+                        .foregroundStyle(warning.severity == "INFO" ? .blue : healthStyle(warning.severity).color)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(warning.reasonCode.replacingOccurrences(of: "_", with: " ").capitalized).font(.caption.weight(.medium))
+                        if let message = warning.message {
+                            Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -6586,58 +5900,30 @@ private struct P046SessionObservabilityCard: View {
 
     private var lineagesSection: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Agent Sessions")
-                .font(.subheadline.weight(.medium))
+            Text("Agent Sessions").font(.subheadline.weight(.medium))
             ForEach(model.lineages) { lineage in
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(lineageColor(lineage.healthState))
-                        .frame(width: 7, height: 7)
+                    Circle().fill(lineageColor(lineage.healthState)).frame(width: 7, height: 7)
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 4) {
-                            Text(lineage.agentId)
-                                .font(.caption.weight(.medium))
+                            Text(lineage.agentId).font(.caption.weight(.medium))
                             if let scope = lineage.sessionReuseScope {
-                                Text("·")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-                                Text(scope)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                Text("·").font(.caption).foregroundStyle(.tertiary)
+                                Text(scope).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         if let count = lineage.generationCount {
-                            Text("\(count) generation\(count == 1 ? "" : "s")")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            Text("\(count) generation\(count == 1 ? "" : "s")").font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
                     if lineage.activeGenerationId != nil {
-                        Text("active")
-                            .font(.caption2)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 2)
-                            .background(Color.green.opacity(0.12))
-                            .foregroundStyle(.green)
-                            .cornerRadius(4)
+                        Text("active").font(.caption2).padding(.horizontal, 4).padding(.vertical, 2)
+                            .background(Color.green.opacity(0.12)).foregroundStyle(.green).cornerRadius(4)
                     }
                 }
                 .padding(.vertical, 1)
             }
-        }
-    }
-
-    private func kpiRow(_ kpi: P046SessionKpiSummaryReadModel) -> some View {
-        HStack(spacing: 20) {
-            kpiChip("Active", value: "\(kpi.activeGenerationCount)")
-            if let closed = kpi.closedGenerationCount {
-                kpiChip("Closed", value: "\(closed)")
-            }
-            if let turns = kpi.totalTurnCount {
-                kpiChip("Turns", value: "\(turns)")
-            }
-            Spacer()
         }
     }
 
@@ -6650,20 +5936,16 @@ private struct P046SessionObservabilityCard: View {
 
     private func healthStyle(_ state: String) -> (label: String, icon: String, color: Color) {
         switch state {
-        case "HEALTHY": return ("Healthy", "checkmark.circle.fill", .green)
-        case "WARNING": return ("Warning", "exclamationmark.triangle", .orange)
-        case "CRITICAL": return ("Critical", "xmark.circle.fill", .red)
-        default: return ("Unknown", "questionmark.circle", .secondary)
+        case "HEALTHY": ("Healthy", "checkmark.circle.fill", .green)
+        case "WARNING": ("Warning", "exclamationmark.triangle", .orange)
+        case "CRITICAL": ("Critical", "xmark.circle.fill", .red)
+        default: ("Unknown", "questionmark.circle", .secondary)
         }
     }
 
-    private func severityColor(_ severity: String) -> Color {
-        severity == "INFO" ? .blue : healthStyle(severity).color
-    }
-
     private func lineageColor(_ healthState: String?) -> Color {
-        guard let state = healthState else { return Color(nsColor: .secondaryLabelColor) }
-        return ["HEALTHY", "WARNING", "CRITICAL"].contains(state) ? healthStyle(state).color : Color(nsColor: .secondaryLabelColor)
+        guard let state = healthState, ["HEALTHY", "WARNING", "CRITICAL"].contains(state) else { return Color(nsColor: .secondaryLabelColor) }
+        return healthStyle(state).color
     }
 }
 

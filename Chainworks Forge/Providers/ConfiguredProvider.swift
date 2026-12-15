@@ -1,7 +1,5 @@
 import Foundation
 
-/// Serialized machine settings retained for migration and package transfer.
-/// Live provider dispatch and health authority remain in the Rust control plane.
 struct ConfiguredProvider: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
     var family: ProviderFamily
@@ -15,68 +13,35 @@ struct ConfiguredProvider: Identifiable, Codable, Equatable, Sendable {
     var isEnabled: Bool
 
     init(
-        id: UUID = UUID(),
-        family: ProviderFamily,
-        displayName: String,
-        transport: ProviderTransport,
-        endpoint: String? = nil,
-        authMode: ProviderAuthMode,
-        defaultModel: String? = nil,
-        capabilities: ProviderCapabilities? = nil,
-        adapterVersion: String = "v1",
-        isEnabled: Bool = true
+        id: UUID = UUID(), family: ProviderFamily, displayName: String, transport: ProviderTransport,
+        endpoint: String? = nil, authMode: ProviderAuthMode, defaultModel: String? = nil,
+        capabilities: ProviderCapabilities? = nil, adapterVersion: String = "v1", isEnabled: Bool = true
     ) {
-        self.id = id
-        self.family = family
-        self.displayName = displayName
-        self.transport = transport
-        self.endpoint = endpoint
-        self.authMode = authMode
-        self.defaultModel = defaultModel
+        self.id = id; self.family = family; self.displayName = displayName; self.transport = transport
+        self.endpoint = endpoint; self.authMode = authMode; self.defaultModel = defaultModel
         self.capabilities = capabilities ?? .default(for: family)
-        self.adapterVersion = adapterVersion
-        self.isEnabled = isEnabled
+        self.adapterVersion = adapterVersion; self.isEnabled = isEnabled
     }
 }
 
 enum ProviderDefaults {
     static func defaultModel(for family: ProviderFamily) -> String {
         switch family {
-        case .codexACP:
-            return "gpt-5"
-        case .claudeACP:
-            return "sonnet"
-        case .antigravityACP:
-            return "gemini-4-hydrogen"
-        case .auggie:
-            return "auggie-default"
-        case .junie:
-            return "junie-default"
+        case .codexACP: "gpt-5"
+        case .claudeACP: "sonnet"
+        case .antigravityACP: "gemini-4-hydrogen"
+        case .auggie: "auggie-default"
+        case .junie: "junie-default"
         }
     }
 
-    static func canonicalModel(
-        _ model: String?,
-        for family: ProviderFamily,
-        transport: ProviderTransport? = nil
-    ) -> String? {
-        guard let model else { return nil }
-        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        let lower = trimmed.lowercased()
-        switch family {
-        case .claudeACP:
-            if lower.hasPrefix("claude-opus") || lower.hasPrefix("anthropic/claude-opus") || lower.hasPrefix("anthropic.claude-opus") {
-                return "opus"
-            }
-            if lower.hasPrefix("claude-sonnet") || lower.hasPrefix("anthropic/claude-sonnet") || lower.hasPrefix("anthropic.claude-sonnet") {
-                return "sonnet"
-            }
-        case .codexACP, .antigravityACP, .auggie, .junie:
-            break
+    static func canonicalModel(_ model: String?, for family: ProviderFamily, transport: ProviderTransport? = nil) -> String? {
+        guard let trimmed = model?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        if family == .claudeACP {
+            let lower = trimmed.lowercased()
+            if ["claude-opus", "anthropic/claude-opus", "anthropic.claude-opus"].contains(where: lower.hasPrefix) { return "opus" }
+            if ["claude-sonnet", "anthropic/claude-sonnet", "anthropic.claude-sonnet"].contains(where: lower.hasPrefix) { return "sonnet" }
         }
-
         return trimmed
     }
 
@@ -87,186 +52,104 @@ enum ProviderDefaults {
     static func model(_ model: String, isCompatibleWith family: ProviderFamily) -> Bool {
         let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lower.isEmpty else { return true }
-
-        let expectedPrefixes: [String]
-        switch family {
-        case .codexACP:
-            expectedPrefixes = ["gpt", "codex", "o1", "o3", "o4"]
-        case .claudeACP:
-            expectedPrefixes = ["claude", "anthropic", "sonnet", "opus", "default"]
-        case .antigravityACP:
-            expectedPrefixes = ["gemini-", "claude-"]
-        case .auggie:
-            expectedPrefixes = ["auggie"]
-        case .junie:
-            expectedPrefixes = ["junie"]
+        let expectedPrefixes: [String] = switch family {
+        case .codexACP: ["gpt", "codex", "o1", "o3", "o4"]
+        case .claudeACP: ["claude", "anthropic", "sonnet", "opus", "default"]
+        case .antigravityACP: ["gemini-", "claude-"]
+        case .auggie: ["auggie"]
+        case .junie: ["junie"]
         }
-
-        return expectedPrefixes.contains { lower.hasPrefix($0) }
+        return expectedPrefixes.contains(where: lower.hasPrefix)
     }
 }
 
 enum ProviderFamily: String, Codable, CaseIterable, Sendable {
-    case codexACP
-    case claudeACP
-    case antigravityACP
-    case auggie
-    case junie
+    case codexACP, claudeACP, antigravityACP, auggie, junie
 
     var runtimeProviderIdentifier: String {
         switch self {
-        case .codexACP:
-            return "codex_acp"
-        case .claudeACP:
-            return "claude_acp"
-        case .antigravityACP:
-            return "antigravity_acp"
-        case .auggie:
-            return "auggie"
-        case .junie:
-            return "junie"
+        case .codexACP: "codex_acp"
+        case .claudeACP: "claude_acp"
+        case .antigravityACP: "antigravity_acp"
+        case .auggie: "auggie"
+        case .junie: "junie"
         }
     }
 
     var displayName: String {
         switch self {
-        case .codexACP:
-            return "Codex ACP"
-        case .claudeACP:
-            return "Claude ACP"
-        case .antigravityACP:
-            return "Antigravity"
-        case .auggie:
-            return "Auggie"
-        case .junie:
-            return "Junie"
+        case .codexACP: "Codex ACP"
+        case .claudeACP: "Claude ACP"
+        case .antigravityACP: "Antigravity"
+        case .auggie: "Auggie"
+        case .junie: "Junie"
         }
     }
 
     static func from(runtimeIdentifier: String) -> ProviderFamily? {
         switch runtimeIdentifier {
-        case "codexACP", "codex_acp", "codex-acp", "codex":
-            return .codexACP
-        case "claudeACP", "claude_acp", "claude-acp", "claude", "claude_code", "claude-code":
-            return .claudeACP
-        case "antigravityACP", "antigravity", "antigravity_acp", "antigravity_cli_acp":
-            return .antigravityACP
-        case "auggie":
-            return .auggie
-        case "junie":
-            return .junie
-        default:
-            return nil
+        case "codexACP", "codex_acp", "codex-acp", "codex": .codexACP
+        case "claudeACP", "claude_acp", "claude-acp", "claude", "claude_code", "claude-code": .claudeACP
+        case "antigravityACP", "antigravity", "antigravity_acp", "antigravity_cli_acp": .antigravityACP
+        case "auggie": .auggie
+        case "junie": .junie
+        default: nil
         }
     }
 }
 
 enum ProviderTransport: String, Codable, CaseIterable, Sendable {
-    case cli
-    case localBridge
-    case httpAPI
+    case cli, localBridge, httpAPI
 
     var displayName: String {
         switch self {
-        case .cli:
-            return "CLI"
-        case .localBridge:
-            return "Local Bridge"
-        case .httpAPI:
-            return "HTTP API"
+        case .cli: "CLI"
+        case .localBridge: "Local Bridge"
+        case .httpAPI: "HTTP API"
         }
     }
 }
 
 enum ProviderAuthMode: String, Codable, CaseIterable, Sendable {
-    case none
-    case apiKey
-    case sessionToken
+    case none, apiKey, sessionToken
 
     var displayName: String {
         switch self {
-        case .none:
-            return "None"
-        case .apiKey:
-            return "API Key"
-        case .sessionToken:
-            return "Session Token"
+        case .none: "None"
+        case .apiKey: "API Key"
+        case .sessionToken: "Session Token"
         }
     }
 }
 
 struct ProviderCapabilities: Codable, Equatable, Sendable {
-    var supportsStreaming: Bool
-    var supportsTools: Bool
-    var supportsStructuredOutput: Bool
-    var supportsEffortControl: Bool
-    var supportsSessionResume: Bool
-    var supportsFileEditing: Bool
-    var supportsSandboxHints: Bool
-    var supportsMCPReconciliation: Bool
+    var supportsStreaming, supportsTools, supportsStructuredOutput, supportsEffortControl: Bool
+    var supportsSessionResume, supportsFileEditing, supportsSandboxHints, supportsMCPReconciliation: Bool
 
     static func `default`(for family: ProviderFamily) -> ProviderCapabilities {
         switch family {
         case .codexACP:
-            return ProviderCapabilities(
-                supportsStreaming: true,
-                supportsTools: true,
-                supportsStructuredOutput: false,
-                supportsEffortControl: false,
-                supportsSessionResume: true,
-                supportsFileEditing: true,
-                supportsSandboxHints: false,
-                supportsMCPReconciliation: false
-            )
+            .init(supportsStreaming: true, supportsTools: true, supportsStructuredOutput: false, supportsEffortControl: false, supportsSessionResume: true, supportsFileEditing: true, supportsSandboxHints: false, supportsMCPReconciliation: false)
         case .claudeACP:
-            return ProviderCapabilities(
-                supportsStreaming: true,
-                supportsTools: true,
-                supportsStructuredOutput: true,
-                supportsEffortControl: true,
-                supportsSessionResume: true,
-                supportsFileEditing: true,
-                supportsSandboxHints: true,
-                supportsMCPReconciliation: true
-            )
+            .init(supportsStreaming: true, supportsTools: true, supportsStructuredOutput: true, supportsEffortControl: true, supportsSessionResume: true, supportsFileEditing: true, supportsSandboxHints: true, supportsMCPReconciliation: true)
         case .antigravityACP:
-            return ProviderCapabilities(
-                supportsStreaming: true,
-                supportsTools: true,
-                supportsStructuredOutput: false,
-                supportsEffortControl: true,
-                supportsSessionResume: false,
-                supportsFileEditing: true,
-                supportsSandboxHints: false,
-                supportsMCPReconciliation: false
-            )
+            .init(supportsStreaming: true, supportsTools: true, supportsStructuredOutput: false, supportsEffortControl: true, supportsSessionResume: false, supportsFileEditing: true, supportsSandboxHints: false, supportsMCPReconciliation: false)
         case .auggie, .junie:
-            return ProviderCapabilities(
-                supportsStreaming: true,
-                supportsTools: true,
-                supportsStructuredOutput: false,
-                supportsEffortControl: false,
-                supportsSessionResume: false,
-                supportsFileEditing: true,
-                supportsSandboxHints: false,
-                supportsMCPReconciliation: false
-            )
+            .init(supportsStreaming: true, supportsTools: true, supportsStructuredOutput: false, supportsEffortControl: false, supportsSessionResume: false, supportsFileEditing: true, supportsSandboxHints: false, supportsMCPReconciliation: false)
         }
     }
 
-    /// Check whether a RuntimeProfile.requires token is satisfied by this capability set.
     func satisfies(_ token: String) -> Bool {
         switch token {
-        case "streaming": return supportsStreaming
-        case "tools": return supportsTools
-        case "structured_output": return supportsStructuredOutput
-        case "effort_control": return supportsEffortControl
-        case "session_resume": return supportsSessionResume
-        case "file_editing": return supportsFileEditing
-        case "sandbox_hints": return supportsSandboxHints
-        case "mcp_reconciliation": return supportsMCPReconciliation
-        case "permission_callbacks": return supportsTools  // permission callbacks are available wherever tools are
-        default: return false
+        case "streaming": supportsStreaming
+        case "tools", "permission_callbacks": supportsTools
+        case "structured_output": supportsStructuredOutput
+        case "effort_control": supportsEffortControl
+        case "session_resume": supportsSessionResume
+        case "file_editing": supportsFileEditing
+        case "sandbox_hints": supportsSandboxHints
+        case "mcp_reconciliation": supportsMCPReconciliation
+        default: false
         }
     }
 }

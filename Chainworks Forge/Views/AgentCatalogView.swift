@@ -17,11 +17,7 @@ struct AgentCatalogView: View {
 
     private var effectiveURL: URL? { overrideURL ?? catalogURL }
 
-    init(
-        catalogURL: URL?,
-        initialSelectedAgentID: String? = nil,
-        selectionState: Binding<String?>? = nil
-    ) {
+    init(catalogURL: URL?, initialSelectedAgentID: String? = nil, selectionState: Binding<String?>? = nil) {
         self.catalogURL = catalogURL
         self.initialSelectedAgentID = initialSelectedAgentID
         self.selectionState = selectionState
@@ -40,14 +36,12 @@ struct AgentCatalogView: View {
                         .padding(.vertical, 4)
                     }
                 }
-                .padding()
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             case .loaded(let catalog, let issues):
                 VStack(spacing: 0) {
                     if let selectedAgent = resolvedSelectedAgent(in: catalog) {
-                        Color.clear
-                            .frame(width: 1, height: 1)
+                        Color.clear.frame(width: 1, height: 1)
                             .accessibilityIdentifier("agent-catalog-selected-\(selectedAgent.id)")
                     }
                     summaryStrip(catalog: catalog, issues: issues)
@@ -62,16 +56,13 @@ struct AgentCatalogView: View {
                                             Label(agent.backendProfile, systemImage: "server.rack")
                                             Label(agent.permissionProfile, systemImage: "lock.shield")
                                         }
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
+                                        .font(.caption2).foregroundStyle(.tertiary)
                                     }
                                     .accessibilityIdentifier("agent-catalog-agent-\(agent.id)")
                                     .tag(Optional(agent.id))
                                 }
                             }
                         }
-
-                        // Validation issues section
                         if !issues.isEmpty {
                             Section("Validation Issues (\(issues.count))") {
                                 ForEach(issues) { issue in
@@ -80,9 +71,7 @@ struct AgentCatalogView: View {
                                             .foregroundStyle(issue.severity == .error ? .red : .yellow)
                                         VStack(alignment: .leading) {
                                             Text(issue.message).font(.caption)
-                                            if let loc = issue.location {
-                                                Text(loc).font(.caption2).foregroundStyle(.tertiary)
-                                            }
+                                            if let loc = issue.location { Text(loc).font(.caption2).foregroundStyle(.tertiary) }
                                         }
                                     }
                                 }
@@ -92,50 +81,25 @@ struct AgentCatalogView: View {
                 }
 
             case .fileNotFound(let path):
-                ForgeEmptyState(
-                    title: "File Not Found",
-                    systemImage: "doc.questionmark",
-                    description: path,
-                    actionTitle: "Open File\u{2026}",
-                    action: { openFilePicker() }
-                )
-
+                ForgeEmptyState(title: "File Not Found", systemImage: "doc.questionmark", description: path, actionTitle: "Open File\u{2026}", action: openFilePicker)
             case .decodeError(let path, let error):
-                ForgeEmptyState(
-                    title: "Decode Error",
-                    systemImage: "exclamationmark.triangle",
-                    description: "\(path)\n\n\(error.localizedDescription)",
-                    actionTitle: "Retry",
-                    action: { loadCatalog() }
-                )
+                ForgeEmptyState(title: "Decode Error", systemImage: "exclamationmark.triangle", description: "\(path)\n\n\(error.localizedDescription)", actionTitle: "Retry", action: loadCatalog)
             }
         } detail: {
-            switch state {
-            case .loaded(let catalog, _):
-                if let selectedAgent = resolvedSelectedAgent(in: catalog) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Color.clear
-                            .frame(width: 1, height: 1)
-                            .accessibilityIdentifier("agent-catalog-selected-\(selectedAgent.id)")
-                        agentDetail(selectedAgent, catalog: catalog)
-                    }
-                } else {
-                    Text("Select an agent")
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("agent-catalog-detail-placeholder")
+            if case .loaded(let catalog, _) = state, let selectedAgent = resolvedSelectedAgent(in: catalog) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(width: 1, height: 1)
+                        .accessibilityIdentifier("agent-catalog-selected-\(selectedAgent.id)")
+                    agentDetail(selectedAgent, catalog: catalog)
                 }
-
-            case .loading, .fileNotFound, .decodeError:
-                Text("Select an agent")
-                    .foregroundStyle(.secondary)
+            } else {
+                Text("Select an agent").foregroundStyle(.secondary)
                     .accessibilityIdentifier("agent-catalog-detail-placeholder")
             }
         }
         .navigationSplitViewColumnWidth(min: 200, ideal: 250)
         .accessibilityIdentifier("agent-catalog-view")
-        .onChange(of: selectedAgentID) {
-            selectionState?.wrappedValue = selectedAgentID
-        }
+        .onChange(of: selectedAgentID) { selectionState?.wrappedValue = selectedAgentID }
         .task { loadCatalog() }
     }
 
@@ -150,21 +114,16 @@ struct AgentCatalogView: View {
         let color: Color = errorCount > 0 ? .red : (warnCount > 0 ? .yellow : .green)
 
         return HStack {
-            Image(systemName: errorCount > 0 ? "xmark.circle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(color)
+            Image(systemName: errorCount > 0 ? "xmark.circle.fill" : "checkmark.circle.fill").foregroundStyle(color)
             Text("\(catalog.agents.count) agents \u{00B7} \(catalog.backendProfiles.count) backends \u{00B7} \(catalog.permissionProfiles.count) permissions")
                 .accessibilityIdentifier("agent-catalog-count")
             Spacer()
             if errorCount > 0 || warnCount > 0 {
-                Text("\(errorCount) errors, \(warnCount) warnings")
-                    .foregroundStyle(color)
+                Text("\(errorCount) errors, \(warnCount) warnings").foregroundStyle(color)
             }
         }
         .accessibilityElement(children: .contain)
-        .font(.caption)
-        .padding(.horizontal)
-        .padding(.vertical, 6)
-        .background(color.opacity(0.1))
+        .font(.caption).padding(.horizontal).padding(.vertical, 6).background(color.opacity(0.1))
     }
 
     private func agentDetail(_ agent: AgentDefinition, catalog: AgentCatalog) -> some View {
@@ -179,19 +138,12 @@ struct AgentCatalogView: View {
                 if let profile = catalog.backendProfiles[agent.backendProfile] {
                     LabeledContent("Provider", value: profile.provider)
                     LabeledContent("Model", value: profile.model)
-                    if let effort = profile.effort {
-                        LabeledContent("Effort", value: effort)
-                    }
+                    if let effort = profile.effort { LabeledContent("Effort", value: effort) }
                     LabeledContent("Max Turns", value: "\(profile.maxTurns)")
                 }
             }
-            Section("Permissions") {
-                LabeledContent("Profile", value: agent.permissionProfile)
-            }
-            if agent.xcodeBrokerRequired == true
-                || agent.xcodeShimInjectionSignal == true
-                || agent.requiresXcodeHostExecution == true
-            {
+            Section("Permissions") { LabeledContent("Profile", value: agent.permissionProfile) }
+            if agent.xcodeBrokerRequired == true || agent.xcodeShimInjectionSignal == true || agent.requiresXcodeHostExecution == true {
                 Section("Infrastructure") {
                     if let required = agent.xcodeBrokerRequired {
                         LabeledContent("Xcode Broker Required", value: required ? "Yes" : "No")
@@ -206,20 +158,16 @@ struct AgentCatalogView: View {
                             .accessibilityIdentifier("infrastructure-requires-xcode-host-execution")
                     }
                     if agent.xcodeBrokerRequired == true {
-                        Text("First use may require one Xcode consent interaction.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Text("First use may require one Xcode consent interaction.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
             Section("Skill") {
                 LabeledContent("Ref", value: agent.skillRef)
-                if let role = agent.skillRole {
-                    LabeledContent("Role", value: role)
-                }
-                if let resolvedSkill = resolveSkill(for: agent, catalog: catalog) {
-                    Color.clear
-                        .frame(width: 1, height: 1)
+                if let role = agent.skillRole { LabeledContent("Role", value: role) }
+                switch resolveSkillResult(for: agent, catalog: catalog) {
+                case .success(let resolvedSkill):
+                    Color.clear.frame(width: 1, height: 1)
                         .accessibilityIdentifier("agent-catalog-skill-section-\(agent.id)")
                     LabeledContent("Type", value: resolvedSkill.type.catalogType)
                     if let sourcePath = resolvedSkill.sourcePath {
@@ -229,68 +177,41 @@ struct AgentCatalogView: View {
                     }
                     LabeledContent("Content Hash", value: resolvedSkill.contentHash)
                     LabeledContent("Injected Hash", value: resolvedSkill.injectedContentHash)
-                    if let summary = resolvedSkill.specializationSummary {
-                        LabeledContent("Specialization", value: summary)
-                    }
+                    if let summary = resolvedSkill.specializationSummary { LabeledContent("Specialization", value: summary) }
                     if let manifest = resolvedSkill.bundleManifest, manifest.hasCompanions {
-                        LabeledContent(
-                            "Bundle Companions",
-                            value: "\(manifest.references.count) refs, \(manifest.assets.count) assets, \(manifest.evals.count) evals, \(manifest.agents.count) agents"
-                        )
+                        LabeledContent("Bundle Companions", value: "\(manifest.references.count) refs, \(manifest.assets.count) assets, \(manifest.evals.count) evals, \(manifest.agents.count) agents")
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Content Preview")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(resolvedSkill.contentSummary)
-                            .font(.system(.body, design: .monospaced))
-                            .textSelection(.enabled)
+                        Text("Content Preview").font(.caption).foregroundStyle(.secondary)
+                        Text(resolvedSkill.contentSummary).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                             .accessibilityIdentifier("agent-catalog-skill-preview-\(agent.id)")
                     }
-                } else if let error = resolveSkillError(for: agent, catalog: catalog) {
-                    Text(error.localizedDescription)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                case .failure(let error):
+                    Text(error.localizedDescription).font(.caption).foregroundStyle(.red)
+                case nil:
+                    EmptyView()
                 }
             }
-            Section("Inputs") {
-                if agent.inputs.isEmpty {
-                    Text("None").foregroundStyle(.secondary)
-                } else {
-                    ForEach(agent.inputs, id: \.self) { input in
-                        Text(input).font(.system(.body, design: .monospaced))
-                    }
-                }
-            }
-            Section("Outputs") {
-                if agent.outputs.isEmpty {
-                    Text("None").foregroundStyle(.secondary)
-                } else {
-                    ForEach(agent.outputs, id: \.self) { output in
-                        Text(output).font(.system(.body, design: .monospaced))
-                    }
-                }
-            }
-            if let contract = agent.outputContract {
-                Section("Output Contract") {
-                    LabeledContent("Contract", value: contract)
-                }
-            }
-            Section("Prompt") {
-                Text(agent.prompt)
-                    .font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled)
+            monospacedListSection("Inputs", items: agent.inputs)
+            monospacedListSection("Outputs", items: agent.outputs)
+            if let contract = agent.outputContract { Section("Output Contract") { LabeledContent("Contract", value: contract) } }
+            Section("Prompt") { Text(agent.prompt).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
+        }
+        .formStyle(.grouped).navigationTitle(agent.title)
+    }
+
+    private func monospacedListSection(_ title: String, items: [String]) -> some View {
+        Section(title) {
+            if items.isEmpty {
+                Text("None").foregroundStyle(.secondary)
+            } else {
+                ForEach(items, id: \.self) { Text($0).font(.system(.body, design: .monospaced)) }
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle(agent.title)
     }
 
     private func loadCatalog() {
-        guard let url = effectiveURL else {
-            state = .fileNotFound("No catalog URL configured")
-            return
-        }
+        guard let url = effectiveURL else { state = .fileNotFound("No catalog URL configured"); return }
         do {
             let catalog = try YAMLParser.loadAgentCatalog(from: url)
             let issues = YAMLValidator.validateBackendProfileRefs(catalog)
@@ -304,12 +225,8 @@ struct AgentCatalogView: View {
             selectionState?.wrappedValue = selectedAgentID
         } catch let error as YAMLParserError {
             switch error {
-            case .fileNotFound(let path):
-                state = .fileNotFound(path)
-            case .fileReadFailed(let path, let inner):
-                state = .decodeError(path, inner)
-            case .decodingFailed(let path, let inner):
-                state = .decodeError(path, inner)
+            case .fileNotFound(let path): state = .fileNotFound(path)
+            case .fileReadFailed(let path, let inner), .decodingFailed(let path, let inner): state = .decodeError(path, inner)
             }
         } catch {
             state = .decodeError(url.path, error)
@@ -329,55 +246,21 @@ struct AgentCatalogView: View {
         #endif
     }
 
-    private func rawExcerpt(at path: String) -> String? {
-        guard let content = try? SecurityScopedAccess.loadString(from: URL(fileURLWithPath: path)) else {
-            return nil
-        }
-        let lines = content.components(separatedBy: .newlines)
-        return lines.prefix(50).joined(separator: "\n")
-    }
-
     private func resolvedInitialSelection(in catalog: AgentCatalog) -> String? {
-        if let selectedAgentID,
-           catalog.agents.contains(where: { $0.id == selectedAgentID }) {
-            return selectedAgentID
-        }
-        if let initialSelectedAgentID,
-           catalog.agents.contains(where: { $0.id == initialSelectedAgentID }) {
-            return initialSelectedAgentID
+        for candidate in [selectedAgentID, initialSelectedAgentID].compactMap({ $0 }) {
+            if catalog.agents.contains(where: { $0.id == candidate }) { return candidate }
         }
         return catalog.agents.first?.id
     }
 
     private func resolvedSelectedAgent(in catalog: AgentCatalog) -> AgentDefinition? {
-        guard let selectedAgentID else { return nil }
-        return catalog.agents.first(where: { $0.id == selectedAgentID })
+        selectedAgentID.flatMap { id in catalog.agents.first { $0.id == id } }
     }
 
-    private func resolveSkill(for agent: AgentDefinition, catalog: AgentCatalog) -> ResolvedSkill? {
+    private func resolveSkillResult(for agent: AgentDefinition, catalog: AgentCatalog) -> Result<ResolvedSkill, Error>? {
         guard let skillRef = catalog.skills[agent.skillRef] else { return nil }
-        let context = SkillResolverContext(catalogBaseURL: effectiveURL)
-        return try? SkillResolver.resolve(
-            skillID: agent.skillRef,
-            skillRef: skillRef,
-            skillRole: agent.skillRole,
-            context: context
-        )
-    }
-
-    private func resolveSkillError(for agent: AgentDefinition, catalog: AgentCatalog) -> Error? {
-        guard let skillRef = catalog.skills[agent.skillRef] else { return nil }
-        let context = SkillResolverContext(catalogBaseURL: effectiveURL)
-        do {
-            _ = try SkillResolver.resolve(
-                skillID: agent.skillRef,
-                skillRef: skillRef,
-                skillRole: agent.skillRole,
-                context: context
-            )
-            return nil
-        } catch {
-            return error
+        return Result {
+            try SkillResolver.resolve(skillID: agent.skillRef, skillRef: skillRef, skillRole: agent.skillRole, context: SkillResolverContext(catalogBaseURL: effectiveURL))
         }
     }
 }
