@@ -4,216 +4,64 @@ import Testing
 
 // MARK: - Fixtures
 
-private let disabledPayloadJSON = #"""
-{
-  "schema_version": "temp_artifact_inventory_v1",
-  "status": "disabled",
-  "enabled_state": "disabled",
-  "mode": "disabled",
-  "disabled_reason_code": "mode_disabled",
-  "generated_at": "2026-01-01T00:00:00Z",
-  "limits_applied": {"limit": 500, "timeout_ms": 5000, "scan_deadline_at": null, "queue_wait_ms": 0},
-  "summary": {
-    "artifact_tree_count": 0, "estimated_bytes": "0",
-    "active_or_recent_count": 0, "terminal_candidate_count": 0,
-    "orphan_candidate_count": 0, "legacy_unmanaged_count": 0,
-    "scan_error_count": 0, "dry_run_candidate_count": 0, "truncated": false,
-    "queue_wait_ms": 0
-  },
-  "rows": [],
-  "errors": [],
-  "mutation_guard": {
-    "status": "skipped",
-    "checked_at": "2026-01-01T00:00:00Z",
-    "no_delete": true,
-    "no_prune": true,
-    "no_chmod": true,
-    "no_persist": true,
-    "no_retry": true
-  }
+private func makeInventoryJSON(
+    status: String, enabledState: String, mode: String, disabledReasonCode: String? = nil,
+    generatedAt: String = "2026-06-28T12:00:00Z", scanDeadlineAt: String? = nil, queueWaitMs: Int = 0,
+    artifactTreeCount: Int = 0, estimatedBytes: String = "0", activeOrRecentCount: Int = 0,
+    dryRunCandidateCount: Int = 0, rows: String = "[]", errors: String = "[]", dryRun: String? = nil,
+    mutationGuardStatus: String = "skipped", mutationGuardCheckedAt: String = "2026-06-28T12:00:00Z"
+) -> String {
+    let reason = disabledReasonCode.map { "\"\($0)\"" } ?? "null"
+    let deadline = scanDeadlineAt.map { "\"\($0)\"" } ?? "null"
+    let dryRunField = dryRun.map { ",\"dry_run\": \($0)" } ?? ""
+    return """
+    {"schema_version":"temp_artifact_inventory_v1","status":"\(status)","enabled_state":"\(enabledState)","mode":"\(mode)","disabled_reason_code":\(reason),"generated_at":"\(generatedAt)","limits_applied":{"limit":500,"timeout_ms":5000,"scan_deadline_at":\(deadline),"queue_wait_ms":\(queueWaitMs)},"summary":{"artifact_tree_count":\(artifactTreeCount),"estimated_bytes":"\(estimatedBytes)","active_or_recent_count":\(activeOrRecentCount),"terminal_candidate_count":0,"orphan_candidate_count":0,"legacy_unmanaged_count":0,"scan_error_count":0,"dry_run_candidate_count":\(dryRunCandidateCount),"truncated":false,"queue_wait_ms":\(queueWaitMs)},"rows":\(rows),"errors":\(errors)\(dryRunField),"mutation_guard":{"status":"\(mutationGuardStatus)","checked_at":"\(mutationGuardCheckedAt)","no_delete":true,"no_prune":true,"no_chmod":true,"no_persist":true,"no_retry":true}}
+    """
 }
-"""#
 
-private let completeRowPayloadJSON = #"""
-{
-  "schema_version": "temp_artifact_inventory_v1",
-  "status": "complete",
-  "enabled_state": "enabled",
-  "mode": "operator_visible",
-  "disabled_reason_code": null,
-  "generated_at": "2026-06-28T12:00:00Z",
-  "limits_applied": {"limit": 500, "timeout_ms": 5000, "scan_deadline_at": "2026-06-28T12:00:05Z", "queue_wait_ms": 10},
-  "summary": {
-    "artifact_tree_count": 1, "estimated_bytes": "2147483648",
-    "active_or_recent_count": 1, "terminal_candidate_count": 0,
-    "orphan_candidate_count": 0, "legacy_unmanaged_count": 0,
-    "scan_error_count": 0, "dry_run_candidate_count": 1, "truncated": false,
-    "queue_wait_ms": 10
-  },
-  "rows": [
-    {
-      "path_display": "<redacted>/runs/abc123",
-      "path_hash": "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
-      "path_hash_short": "aabbccddeeff",
-      "correlation_key": "aabbccddeeff",
-      "root_kind": "run_meta_root",
-      "artifact_kind": null,
-      "manifest_state": null,
-      "lifecycle_classification": "active_or_recent",
-      "dry_run_recommendation": "would_keep_active",
-      "estimated_size_bytes": "2147483648",
-      "last_touched_at": "2026-06-28T11:00:00Z",
-      "active_process_evidence": null,
-      "owner": null,
-      "owner_inference": null,
-      "status_token": "active",
-      "generated_at": "2026-06-28T12:00:00Z",
-      "partial_errors": []
-    }
-  ],
-  "errors": [],
-  "dry_run": {
-    "generated_at": "2026-06-28T12:00:00Z",
-    "mutation_guard": {
-      "status": "pass",
-      "checked_at": "2026-06-28T12:00:00Z",
-      "no_delete": true,
-      "no_prune": true,
-      "no_chmod": true,
-      "no_persist": true,
-      "no_retry": true
-    },
-    "recommendation_counts": {"would_keep_active": 1}
-  },
-  "mutation_guard": {
-    "status": "pass",
-    "checked_at": "2026-06-28T12:00:00Z",
-    "no_delete": true,
-    "no_prune": true,
-    "no_chmod": true,
-    "no_persist": true,
-    "no_retry": true
-  }
+private func makeCompleteRowJSON(rootKind: String, lifecycle: String, recommendation: String) -> String {
+    """
+    [{"path_display":"<redacted>/runs/abc123","path_hash":"aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899","path_hash_short":"aabbccddeeff","correlation_key":"aabbccddeeff","root_kind":"\(rootKind)","artifact_kind":null,"manifest_state":null,"lifecycle_classification":"\(lifecycle)","dry_run_recommendation":"\(recommendation)","estimated_size_bytes":"2147483648","last_touched_at":"2026-06-28T11:00:00Z","active_process_evidence":null,"owner":null,"owner_inference":null,"status_token":"active","generated_at":"2026-06-28T12:00:00Z","partial_errors":[]}]
+    """
 }
-"""#
 
-/// Mirrors the exact wire shape the production `TempArtifactInventoryGraphQLFetcher`
-/// actually receives: field *keys* are already snake_case (the GraphQL query document
-/// aliases every field to its canonical name), but every enum-typed field *value* is
-/// SCREAMING_SNAKE_CASE — async-graphql's wire casing for the typed backend enums
-/// (`InventoryStatus`, `EnabledState`, `RootKind`, `LifecycleClassification`,
-/// `DryRunRecommendation`, `InventoryErrorCode`, `MutationGuardStatus`). Regression
-/// fixture for the GraphQL/Swift enum-casing wire mismatch: without normalization,
-/// decoding this exact shape would leave `status == "COMPLETE"` etc., which never
-/// matches the lowercase literals `ViewModel.viewState` switches on.
-private let graphqlCasedCompletePayloadJSON = #"""
-{
-  "schema_version": "temp_artifact_inventory_v1",
-  "status": "COMPLETE",
-  "enabled_state": "ENABLED",
-  "mode": "OPERATOR_VISIBLE",
-  "disabled_reason_code": null,
-  "generated_at": "2026-06-28T12:00:00Z",
-  "limits_applied": {"limit": 500, "timeout_ms": 5000, "scan_deadline_at": "2026-06-28T12:00:05Z", "queue_wait_ms": 10},
-  "summary": {
-    "artifact_tree_count": 1, "estimated_bytes": "2147483648",
-    "active_or_recent_count": 1, "terminal_candidate_count": 0,
-    "orphan_candidate_count": 0, "legacy_unmanaged_count": 0,
-    "scan_error_count": 0, "dry_run_candidate_count": 1, "truncated": false,
-    "queue_wait_ms": 10
-  },
-  "rows": [
-    {
-      "path_display": "<redacted>/runs/abc123",
-      "path_hash": "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
-      "path_hash_short": "aabbccddeeff",
-      "correlation_key": "aabbccddeeff",
-      "root_kind": "RUN_META_ROOT",
-      "artifact_kind": null,
-      "manifest_state": null,
-      "lifecycle_classification": "ACTIVE_OR_RECENT",
-      "dry_run_recommendation": "WOULD_KEEP_ACTIVE",
-      "estimated_size_bytes": "2147483648",
-      "last_touched_at": "2026-06-28T11:00:00Z",
-      "active_process_evidence": null,
-      "owner": null,
-      "owner_inference": null,
-      "status_token": "active",
-      "generated_at": "2026-06-28T12:00:00Z",
-      "partial_errors": []
-    }
-  ],
-  "errors": [],
-  "dry_run": {
-    "generated_at": "2026-06-28T12:00:00Z",
-    "mutation_guard": {
-      "status": "PASS",
-      "checked_at": "2026-06-28T12:00:00Z"
-    },
-    "recommendation_counts": {"would_keep_active": 1}
-  },
-  "mutation_guard": {
-    "status": "PASS",
-    "checked_at": "2026-06-28T12:00:00Z",
-    "no_delete": true,
-    "no_prune": true,
-    "no_chmod": true,
-    "no_persist": true,
-    "no_retry": true
-  }
-}
-"""#
+private let disabledPayloadJSON = makeInventoryJSON(
+    status: "disabled", enabledState: "disabled", mode: "disabled", disabledReasonCode: "mode_disabled",
+    generatedAt: "2026-01-01T00:00:00Z", mutationGuardStatus: "skipped", mutationGuardCheckedAt: "2026-01-01T00:00:00Z"
+)
 
-/// Same GraphQL SCREAMING_SNAKE_CASE wire shape as above, but for the terminal
-/// statuses the real backend actually returns for a disabled/degraded scan
-/// (DISABLED, RESOURCE_EXHAUSTED, TIMEOUT, CANCELLED) — the exact values the
-/// audit/prepush review reports flagged as falling through to the wrong UI state.
+private let completeRowPayloadJSON = makeInventoryJSON(
+    status: "complete", enabledState: "enabled", mode: "operator_visible",
+    scanDeadlineAt: "2026-06-28T12:00:05Z", queueWaitMs: 10, artifactTreeCount: 1,
+    estimatedBytes: "2147483648", activeOrRecentCount: 1, dryRunCandidateCount: 1,
+    rows: makeCompleteRowJSON(rootKind: "run_meta_root", lifecycle: "active_or_recent", recommendation: "would_keep_active"),
+    dryRun: #"{"generated_at":"2026-06-28T12:00:00Z","mutation_guard":{"status":"pass","checked_at":"2026-06-28T12:00:00Z","no_delete":true,"no_prune":true,"no_chmod":true,"no_persist":true,"no_retry":true},"recommendation_counts":{"would_keep_active":1}}"#,
+    mutationGuardStatus: "pass"
+)
+
+private let graphqlCasedCompletePayloadJSON = makeInventoryJSON(
+    status: "COMPLETE", enabledState: "ENABLED", mode: "OPERATOR_VISIBLE",
+    scanDeadlineAt: "2026-06-28T12:00:05Z", queueWaitMs: 10, artifactTreeCount: 1,
+    estimatedBytes: "2147483648", activeOrRecentCount: 1, dryRunCandidateCount: 1,
+    rows: makeCompleteRowJSON(rootKind: "RUN_META_ROOT", lifecycle: "ACTIVE_OR_RECENT", recommendation: "WOULD_KEEP_ACTIVE"),
+    dryRun: #"{"generated_at":"2026-06-28T12:00:00Z","mutation_guard":{"status":"PASS","checked_at":"2026-06-28T12:00:00Z"},"recommendation_counts":{"would_keep_active":1}}"#,
+    mutationGuardStatus: "PASS"
+)
+
 private func graphqlCasedTerminalPayloadJSON(status: String, errorCode: String?) -> String {
-    let errorsJSON: String
-    if let errorCode {
-        errorsJSON = #"[{"code": "\#(errorCode)", "message": "<redacted>", "root_kind": null}]"#
-    } else {
-        errorsJSON = "[]"
-    }
-    return #"""
-        {
-          "schema_version": "temp_artifact_inventory_v1",
-          "status": "\#(status)",
-          "enabled_state": "ENABLED",
-          "mode": "OPERATOR_VISIBLE",
-          "disabled_reason_code": null,
-          "generated_at": "2026-06-28T12:00:00Z",
-          "limits_applied": {"limit": 500, "timeout_ms": 5000, "scan_deadline_at": null, "queue_wait_ms": 0},
-          "summary": {
-            "artifact_tree_count": 0, "estimated_bytes": "0",
-            "active_or_recent_count": 0, "terminal_candidate_count": 0,
-            "orphan_candidate_count": 0, "legacy_unmanaged_count": 0,
-            "scan_error_count": 0, "dry_run_candidate_count": 0, "truncated": false,
-            "queue_wait_ms": 0
-          },
-          "rows": [],
-          "errors": \#(errorsJSON),
-          "mutation_guard": {
-            "status": "SKIPPED",
-            "checked_at": "2026-06-28T12:00:00Z",
-            "no_delete": true,
-            "no_prune": true,
-            "no_chmod": true,
-            "no_persist": true,
-            "no_retry": true
-          }
-        }
-        """#
+    let errorsJSON = errorCode.map { #"[{"code":"\#($0)","message":"<redacted>","root_kind":null}]"# } ?? "[]"
+    return makeInventoryJSON(
+        status: status, enabledState: "ENABLED", mode: "OPERATOR_VISIBLE",
+        errors: errorsJSON, mutationGuardStatus: "SKIPPED"
+    )
 }
 
-// MARK: - Immediate fetcher stubs
+// MARK: - Fetcher & announcer stubs
 
 private struct SnapshotFetcher: TempArtifactInventoryFetching {
     let payload: String
-
     func fetchInventory(runID: String) async -> Result<TempArtifactInventoryResponse, Error> {
-        let response = try! JSONDecoder().decode(TempArtifactInventoryResponse.self, from: Data(payload.utf8))
-        return .success(response)
+        .success(try! decodeJSON(TempArtifactInventoryResponse.self, payload))
     }
 }
 
@@ -221,15 +69,12 @@ private struct OperatorVisibleCapabilityDisabledRefreshFetcher: TempArtifactInve
     func fetchInventory(runID: String) async -> Result<TempArtifactInventoryResponse, Error> {
         await SnapshotFetcher(payload: disabledPayloadJSON).fetchInventory(runID: runID)
     }
-
     func fetchInventoryCapability(runID: String) async -> Result<TempArtifactInventoryResponse, Error> {
         await SnapshotFetcher(payload: completeRowPayloadJSON).fetchInventory(runID: runID)
     }
 }
 
-private struct NullAnnouncer: TempArtifactAccessibilityAnnouncing {
-    @MainActor func announce(_ message: String) {}
-}
+private struct NullAnnouncer: TempArtifactAccessibilityAnnouncing { @MainActor func announce(_ message: String) {} }
 
 @MainActor
 private final class SpyAnnouncer: TempArtifactAccessibilityAnnouncing {
@@ -237,36 +82,21 @@ private final class SpyAnnouncer: TempArtifactAccessibilityAnnouncing {
     func announce(_ message: String) { messages.append(message) }
 }
 
-private enum P089TestFetchError: Error {
-    case failed
-}
+private enum P089TestFetchError: Error { case failed }
 
 private struct CancellationAcknowledgingFetcher: TempArtifactInventoryFetching {
     func fetchInventory(runID: String) async -> Result<TempArtifactInventoryResponse, Error> {
-        do {
-            try await Task.sleep(for: .seconds(30))
-            return .failure(P089TestFetchError.failed)
-        } catch {
-            // Returning after Task cancellation models URLSession completing its
-            // cancellation path and therefore acknowledges the transport close.
-            return .failure(error)
-        }
+        do { try await Task.sleep(for: .seconds(30)); return .failure(P089TestFetchError.failed) }
+        catch { return .failure(error) }
     }
 }
 
 @MainActor
 private final class SequencedFetcher: TempArtifactInventoryFetching {
     private var results: [Result<TempArtifactInventoryResponse, Error>]
-
-    init(results: [Result<TempArtifactInventoryResponse, Error>]) {
-        self.results = results
-    }
-
+    init(results: [Result<TempArtifactInventoryResponse, Error>]) { self.results = results }
     func fetchInventory(runID: String) async -> Result<TempArtifactInventoryResponse, Error> {
-        if results.isEmpty {
-            return .failure(P089TestFetchError.failed)
-        }
-        return results.removeFirst()
+        results.isEmpty ? .failure(P089TestFetchError.failed) : results.removeFirst()
     }
 }
 
@@ -275,7 +105,6 @@ private final class SequencedFetcher: TempArtifactInventoryFetching {
 @MainActor
 @Suite("P089TempArtifactInventory", .serialized, .tags(.fast))
 struct P089TempArtifactInventoryTests {
-
     private func makeInventoryModel(
         _ fetcher: any TempArtifactInventoryFetching,
         announcer: (any TempArtifactAccessibilityAnnouncing)? = nil
@@ -283,102 +112,91 @@ struct P089TempArtifactInventoryTests {
         TempArtifactInventoryViewModel(fetcher: fetcher, announcer: announcer ?? NullAnnouncer())
     }
 
+    private func decode(_ json: String) throws -> TempArtifactInventoryResponse {
+        try decodeJSON(TempArtifactInventoryResponse.self, json)
+    }
+
+    private func yieldTwice() async { await Task.yield(); await Task.yield() }
+
     // MARK: - Visibility store
 
     @Test("Visibility store defaults to false when key is absent")
     func visibilityStoreDefaultsToFalse() throws {
-        let suiteName = "p089-vis-store-test-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let store = TempArtifactDiagnosticsVisibilityStore(defaults: defaults)
-        #expect(store.isVisible == false)
+        try withTemporaryUserDefaults(prefix: "p089-vis-store-test") { defaults in
+            #expect(TempArtifactDiagnosticsVisibilityStore(defaults: defaults).isVisible == false)
+        }
     }
 
     @Test("Visibility store reflects setVisible(true)")
     func visibilityStoreSetTrue() throws {
-        let suiteName = "p089-vis-store-test-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let store = TempArtifactDiagnosticsVisibilityStore(defaults: defaults)
-        store.setVisible(true)
-        #expect(store.isVisible == true)
+        try withTemporaryUserDefaults(prefix: "p089-vis-store-test") { defaults in
+            let store = TempArtifactDiagnosticsVisibilityStore(defaults: defaults)
+            store.setVisible(true)
+            #expect(store.isVisible == true)
+        }
     }
 
     @Test("Visibility store reflects setVisible(false) after true")
     func visibilityStoreRoundTrip() throws {
-        let suiteName = "p089-vis-store-test-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let store = TempArtifactDiagnosticsVisibilityStore(defaults: defaults)
-        store.setVisible(true)
-        store.setVisible(false)
-        #expect(store.isVisible == false)
+        try withTemporaryUserDefaults(prefix: "p089-vis-store-test") { defaults in
+            let store = TempArtifactDiagnosticsVisibilityStore(defaults: defaults)
+            store.setVisible(true)
+            store.setVisible(false)
+            #expect(store.isVisible == false)
+        }
     }
 
     @Test("Visibility store domain is com.chainworks.forge")
-    func visibilityStoreDomain() {
-        #expect(TempArtifactDiagnosticsVisibilityStore.domain == "com.chainworks.forge")
-    }
+    func visibilityStoreDomain() { #expect(TempArtifactDiagnosticsVisibilityStore.domain == "com.chainworks.forge") }
 
     @Test("Visibility store key is TempArtifactDiagnosticsVisible")
-    func visibilityStoreKey() {
-        #expect(TempArtifactDiagnosticsVisibilityStore.visibilityKey == "TempArtifactDiagnosticsVisible")
-    }
+    func visibilityStoreKey() { #expect(TempArtifactDiagnosticsVisibilityStore.visibilityKey == "TempArtifactDiagnosticsVisible") }
 
     @Test("Backend visibility fails closed until capability mode is known")
     func backendVisibilityFailsClosedBeforeCapabilityReadback() {
-        let viewModel = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
-        #expect(viewModel.backendVisibilityMode == nil)
-        #expect(viewModel.isBackendAuthorizedForVisibleSurface == false)
+        let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
+        #expect(vm.backendVisibilityMode == nil)
+        #expect(vm.isBackendAuthorizedForVisibleSurface == false)
     }
 
     @Test("operator_visible capability authorizes the surface without accepting scan rows")
     func operatorVisibleCapabilityAuthorizesSurface() async {
-        let viewModel = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
-        viewModel.resolveBackendVisibility(runID: "run-1")
-        await Task.yield()
-        await Task.yield()
-        #expect(viewModel.backendVisibilityMode == "operator_visible")
-        #expect(viewModel.isBackendAuthorizedForVisibleSurface)
-        #expect(viewModel.lastAcceptedPayload == nil)
-        #expect(viewModel.viewState == .firstLoad)
+        let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
+        vm.resolveBackendVisibility(runID: "run-1")
+        await yieldTwice()
+        #expect(vm.backendVisibilityMode == "operator_visible")
+        #expect(vm.isBackendAuthorizedForVisibleSurface)
+        #expect(vm.lastAcceptedPayload == nil)
+        #expect(vm.viewState == .firstLoad)
     }
 
     @Test("disabled capability keeps the surface hidden")
     func disabledCapabilityKeepsSurfaceHidden() async {
-        let viewModel = makeInventoryModel(SnapshotFetcher(payload: disabledPayloadJSON))
-        viewModel.resolveBackendVisibility(runID: "run-1")
-        await Task.yield()
-        await Task.yield()
-        #expect(viewModel.backendVisibilityMode == "disabled")
-        #expect(viewModel.isBackendAuthorizedForVisibleSurface == false)
+        let vm = makeInventoryModel(SnapshotFetcher(payload: disabledPayloadJSON))
+        vm.resolveBackendVisibility(runID: "run-1")
+        await yieldTwice()
+        #expect(vm.backendVisibilityMode == "disabled")
+        #expect(vm.isBackendAuthorizedForVisibleSurface == false)
     }
 
     @Test("Accepted refresh mode revokes stale operator-visible capability")
     func acceptedRefreshModeRevokesStaleCapability() async {
-        let viewModel = makeInventoryModel(OperatorVisibleCapabilityDisabledRefreshFetcher())
+        let vm = makeInventoryModel(OperatorVisibleCapabilityDisabledRefreshFetcher())
+        vm.resolveBackendVisibility(runID: "run-1")
+        for _ in 0..<20 where vm.backendVisibilityMode == nil { await Task.yield() }
+        #expect(vm.backendVisibilityMode == "operator_visible")
 
-        viewModel.resolveBackendVisibility(runID: "run-1")
-        for _ in 0..<20 where viewModel.backendVisibilityMode == nil {
-            await Task.yield()
-        }
-        #expect(viewModel.backendVisibilityMode == "operator_visible")
-
-        viewModel.beginRefresh(runID: "run-1")
-        for _ in 0..<20 where viewModel.inFlightGenerationID != nil {
-            await Task.yield()
-        }
-
-        #expect(viewModel.backendVisibilityMode == "disabled")
-        #expect(viewModel.isBackendAuthorizedForVisibleSurface == false)
+        vm.beginRefresh(runID: "run-1")
+        for _ in 0..<20 where vm.inFlightGenerationID != nil { await Task.yield() }
+        #expect(vm.backendVisibilityMode == "disabled")
+        #expect(vm.isBackendAuthorizedForVisibleSurface == false)
     }
 
     // MARK: - DTO decoding
 
     @Test("Disabled payload decodes to correct fields")
     func disabledPayloadDecodes() throws {
-        let data = try #require(disabledPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
+        let response = try decode(disabledPayloadJSON)
         #expect(response.schemaVersion == "temp_artifact_inventory_v1")
         #expect(response.status == "disabled")
         #expect(response.enabledState == "disabled")
@@ -393,8 +211,7 @@ struct P089TempArtifactInventoryTests {
 
     @Test("Complete payload decodes rows with all required fields")
     func completePayloadDecodesRows() throws {
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
+        let response = try decode(completeRowPayloadJSON)
         #expect(response.status == "complete")
         #expect(response.rows.count == 1)
         let row = response.rows[0]
@@ -406,19 +223,9 @@ struct P089TempArtifactInventoryTests {
         #expect(row.partialErrors.isEmpty)
     }
 
-    // MARK: - GraphQL SCREAMING_SNAKE_CASE enum wire-casing regression
-
     @Test("GraphQL-cased COMPLETE payload decodes to canonical lowercase enum fields")
     func graphqlCasedCompletePayloadDecodesToCanonicalLowercase() throws {
-        // Regression for the audit/prepush-flagged GraphQL/Swift wire mismatch:
-        // the GraphQL lane emits enum values as SCREAMING_SNAKE_CASE
-        // (async-graphql's default enum wire casing), not the canonical
-        // lowercase snake_case the MCP/report/receipt lanes emit. Decoding must
-        // normalize every enum-typed field so `ViewModel.viewState` — which
-        // switches on the lowercase canonical literals — resolves identically
-        // regardless of which lane the payload came from.
-        let data = try #require(graphqlCasedCompletePayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
+        let response = try decode(graphqlCasedCompletePayloadJSON)
         #expect(response.status == "complete")
         #expect(response.enabledState == "enabled")
         #expect(response.mutationGuard.status == "pass")
@@ -439,141 +246,75 @@ struct P089TempArtifactInventoryTests {
             ("CANCELLED", "CANCELLED", "partialTimeoutCancelled"),
         ]
     )
-    func graphqlCasedTerminalStatusesResolveCorrectViewState(
-        status: String,
-        errorCode: String?,
-        expectedState: String
-    ) async throws {
-        let json = graphqlCasedTerminalPayloadJSON(status: status, errorCode: errorCode)
-        let data = try #require(json.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        // Decoding must normalize the status (and, when present, the error code)
-        // to canonical lowercase — asserting this directly is what would have
-        // caught the wire mismatch before it ever reached the view model.
+    func graphqlCasedTerminalStatusesResolveCorrectViewState(status: String, errorCode: String?, expectedState: String) async throws {
+        let response = try decode(graphqlCasedTerminalPayloadJSON(status: status, errorCode: errorCode))
         #expect(response.status == status.lowercased())
-        if let errorCode {
-            #expect(response.errors.first?.code == errorCode.lowercased())
-        }
+        if let errorCode { #expect(response.errors.first?.code == errorCode.lowercased()) }
 
-        let fetcher = SequencedFetcher(results: [.success(response)])
-        let viewModel = makeInventoryModel(fetcher)
-        viewModel.beginRefresh(runID: "test-run")
-        await Task.yield()
-        await Task.yield()
+        let vm = makeInventoryModel(SequencedFetcher(results: [.success(response)]))
+        vm.beginRefresh(runID: "test-run")
+        await yieldTwice()
 
         switch expectedState {
         case "disabled":
-            guard case .disabled = viewModel.viewState else {
-                Issue.record("expected .disabled, got \(viewModel.viewState)")
-                return
-            }
-        case "busy":
-            #expect(viewModel.viewState == .busy)
-        case "partialTimeoutCancelled":
-            #expect(viewModel.viewState == .partialTimeoutCancelled)
-        default:
-            Issue.record("unhandled expected state \(expectedState)")
+            guard case .disabled = vm.viewState else { Issue.record("expected .disabled, got \(vm.viewState)"); return }
+        case "busy": #expect(vm.viewState == .busy)
+        case "partialTimeoutCancelled": #expect(vm.viewState == .partialTimeoutCancelled)
+        default: Issue.record("unhandled expected state \(expectedState)")
         }
     }
 
     @Test("Decoded row identity uses path_hash when it is a valid 64-char hex string")
     func rowIdentityUsesPathHashWhenValid() throws {
-        // completeRowPayloadJSON's fixture row has a 64-hex-char path_hash distinct
-        // from its (12-char) correlation_key, so this exercises the real proposal
-        // contract: path_hash takes priority whenever it is present and valid.
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        let row = response.rows[0]
+        let row = try decode(completeRowPayloadJSON).rows[0]
         #expect(row.pathHash.count == 64)
         #expect(row.pathHash != row.correlationKey)
-        let identity = TempArtifactRowIdentity.from(row: row)
-        #expect(identity.value == row.pathHash)
+        #expect(TempArtifactRowIdentity.from(row: row).value == row.pathHash)
         #expect(row.id == row.pathHash)
     }
 
     @Test("Decoded row identity falls back to correlationKey when path_hash is not valid 64-char hex")
     func rowIdentityFallsBackToCorrelationKey() {
-        let identity = TempArtifactInventoryResponse.Row.stableIdentity(
-            pathHash: "too-short",
-            correlationKey: "fallback-correlation-key"
-        )
-        #expect(identity == "fallback-correlation-key")
+        #expect(TempArtifactInventoryResponse.Row.stableIdentity(pathHash: "too-short", correlationKey: "fallback-correlation-key") == "fallback-correlation-key")
     }
 
     @Test("Summary estimated bytes can hold over-2GB decimal string")
     func summaryBytesOver2GB() throws {
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
+        let response = try decode(completeRowPayloadJSON)
         #expect(response.summary.estimatedBytes == "2147483648")
-        let parsed = UInt64(response.summary.estimatedBytes)
-        #expect(parsed == 2_147_483_648)
+        #expect(UInt64(response.summary.estimatedBytes) == 2_147_483_648)
     }
 
     @Test("isValidByteCountString accepts zero and positive decimals, rejects malformed values")
     func byteCountStringValidation() {
-        #expect(isValidByteCountString("0"))
-        #expect(isValidByteCountString("1"))
-        #expect(isValidByteCountString("2147483648"))
-        #expect(!isValidByteCountString("-1"))
-        #expect(!isValidByteCountString("01"))
-        #expect(!isValidByteCountString(""))
-        #expect(!isValidByteCountString(" "))
-        #expect(!isValidByteCountString("1.5"))
-        #expect(!isValidByteCountString("1e10"))
+        for valid in ["0", "1", "2147483648"] { #expect(isValidByteCountString(valid)) }
+        for invalid in ["-1", "01", "", " ", "1.5", "1e10"] { #expect(!isValidByteCountString(invalid)) }
     }
 
-    @Test(
-        "Decoding rejects malformed estimated_bytes instead of accepting any string",
-        arguments: ["-1", "01", "", " ", "1.5"]
-    )
+    @Test("Decoding rejects malformed estimated_bytes instead of accepting any string", arguments: ["-1", "01", "", " ", "1.5"])
     func decodingRejectsMalformedSummaryByteCount(malformed: String) throws {
-        let json = """
-        {
-          "schema_version": "temp_artifact_inventory_v1",
-          "status": "complete",
-          "enabled_state": "enabled",
-          "mode": "operator_visible",
-          "disabled_reason_code": null,
-          "generated_at": "2026-06-28T12:00:00Z",
-          "limits_applied": {"limit": 500, "timeout_ms": 5000, "scan_deadline_at": null, "queue_wait_ms": 0},
-          "summary": {
-            "artifact_tree_count": 0, "estimated_bytes": "\(malformed)",
-            "active_or_recent_count": 0, "terminal_candidate_count": 0,
-            "orphan_candidate_count": 0, "legacy_unmanaged_count": 0,
-            "scan_error_count": 0, "dry_run_candidate_count": 0, "truncated": false,
-            "queue_wait_ms": 0
-          },
-          "rows": [], "errors": [],
-          "mutation_guard": {
-            "status": "skipped", "checked_at": "2026-01-01T00:00:00Z",
-            "no_delete": true, "no_prune": true, "no_chmod": true, "no_persist": true, "no_retry": true
-          }
-        }
-        """
-        let data = try #require(json.data(using: .utf8))
-        #expect(throws: (any Error).self) {
-            try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        }
+        let json = makeInventoryJSON(
+            status: "complete", enabledState: "enabled", mode: "operator_visible",
+            estimatedBytes: malformed, mutationGuardStatus: "skipped", mutationGuardCheckedAt: "2026-01-01T00:00:00Z"
+        )
+        #expect(throws: (any Error).self) { try decode(json) }
     }
 
     @Test("Mutation guard is present in disabled payload")
     func mutationGuardPresentInDisabledPayload() throws {
-        let data = try #require(disabledPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        #expect(response.mutationGuard.status == "skipped")
-        #expect(response.mutationGuard.checkedAt == "2026-01-01T00:00:00Z")
-        #expect(response.mutationGuard.noDelete == true)
-        #expect(response.mutationGuard.noPrune == true)
-        #expect(response.mutationGuard.noChmod == true)
-        #expect(response.mutationGuard.noPersist == true)
-        #expect(response.mutationGuard.noRetry == true)
+        let guardInfo = try decode(disabledPayloadJSON).mutationGuard
+        #expect(guardInfo.status == "skipped")
+        #expect(guardInfo.checkedAt == "2026-01-01T00:00:00Z")
+        #expect(guardInfo.noDelete == true)
+        #expect(guardInfo.noPrune == true)
+        #expect(guardInfo.noChmod == true)
+        #expect(guardInfo.noPersist == true)
+        #expect(guardInfo.noRetry == true)
     }
 
     @Test("DryRun mutation guard is pass in complete payload")
     func dryRunMutationGuardPassInCompletePayload() throws {
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        let dryRun = try #require(response.dryRun)
+        let dryRun = try #require(try decode(completeRowPayloadJSON).dryRun)
         #expect(dryRun.mutationGuard.status == "pass")
         #expect(dryRun.mutationGuard.noDelete == true)
         #expect(dryRun.recommendationCounts?["would_keep_active"] == 1)
@@ -592,24 +333,17 @@ struct P089TempArtifactInventoryTests {
     @Test("Right-click targeting prefers context row without changing keyboard selection")
     func rightClickTargetingPrefersContextRow() {
         let keyboardSelection = "keyboard-row"
-        let target = TempArtifactContextMenuTargeting.targetID(
-            contextSelection: ["right-click-row"],
-            keyboardSelection: keyboardSelection
-        )
+        let target = TempArtifactContextMenuTargeting.targetID(contextSelection: ["right-click-row"], keyboardSelection: keyboardSelection)
         #expect(target == "right-click-row")
         #expect(keyboardSelection == "keyboard-row")
     }
 
     @Test("Context copy falls back to keyboard selection when menu has no row")
     func rightClickTargetingFallsBackToKeyboardSelection() {
-        let target = TempArtifactContextMenuTargeting.targetID(
-            contextSelection: [],
-            keyboardSelection: "keyboard-row"
-        )
-        #expect(target == "keyboard-row")
+        #expect(TempArtifactContextMenuTargeting.targetID(contextSelection: [], keyboardSelection: "keyboard-row") == "keyboard-row")
     }
 
-    // MARK: - View model initial state
+    // MARK: - View model state
 
     @MainActor
     @Test("View model initial state is firstLoad")
@@ -639,9 +373,7 @@ struct P089TempArtifactInventoryTests {
         let vm = makeInventoryModel(SnapshotFetcher(payload: disabledPayloadJSON))
         vm.beginRefresh(runID: "run-1")
         vm.cancelRefresh()
-        for _ in 0..<20 where vm.inFlightGenerationID != nil {
-            await Task.yield()
-        }
+        for _ in 0..<20 where vm.inFlightGenerationID != nil { await Task.yield() }
         #expect(vm.inFlightGenerationID == nil)
     }
 
@@ -655,10 +387,7 @@ struct P089TempArtifactInventoryTests {
         await Task.yield()
 
         vm.cancelRefresh()
-        for _ in 0..<50 where vm.inFlightGenerationID != nil {
-            await Task.yield()
-        }
-
+        for _ in 0..<50 where vm.inFlightGenerationID != nil { await Task.yield() }
         #expect(vm.inFlightGenerationID == nil)
         #expect(vm.viewState == .partialTimeoutCancelled)
         #expect(vm.topLevelErrors.map(\.code) == ["cancelled"])
@@ -668,11 +397,8 @@ struct P089TempArtifactInventoryTests {
     @MainActor
     @Test("selectRow enables copy command")
     func selectRowEnablesCopyCommand() throws {
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
         let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
-        let row = response.rows[0]
-        vm.selectRow(row)
+        vm.selectRow(try decode(completeRowPayloadJSON).rows[0])
         #expect(vm.focusedCopyCommandEnabled == true)
         #expect(vm.selectedRowIdentity != nil)
     }
@@ -680,10 +406,8 @@ struct P089TempArtifactInventoryTests {
     @MainActor
     @Test("selectRow(nil) disables copy command")
     func deselectRowDisablesCopyCommand() throws {
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
         let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
-        vm.selectRow(response.rows[0])
+        vm.selectRow(try decode(completeRowPayloadJSON).rows[0])
         vm.selectRow(nil)
         #expect(vm.focusedCopyCommandEnabled == false)
         #expect(vm.selectedRowIdentity == nil)
@@ -703,10 +427,8 @@ struct P089TempArtifactInventoryTests {
     @MainActor
     @Test("onFocusTransfer disables copy command without clearing selection")
     func onFocusTransferDisablesCopyCommand() throws {
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
         let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
-        vm.selectRow(response.rows[0])
+        vm.selectRow(try decode(completeRowPayloadJSON).rows[0])
         vm.onFocusTransfer()
         #expect(vm.focusedCopyCommandEnabled == false)
         #expect(vm.selectedRowIdentity != nil)
@@ -719,27 +441,21 @@ struct P089TempArtifactInventoryTests {
         vm.setSceneActivity(isVisible: true, isFocused: true)
         vm.beginRefresh(runID: "run-1")
         #expect(vm.inFlightGenerationID != nil)
-
         vm.onFocusTransfer()
-
         #expect(vm.inFlightGenerationID == nil)
         #expect(vm.viewState == .firstLoad)
-        await Task.yield()
-        await Task.yield()
+        await yieldTwice()
         #expect(announcer.messages.isEmpty)
     }
 
     @MainActor
     @Test("beginRefresh preserves selectedRowIdentity — stale rows stay selectable")
     func beginRefreshPreservesSelectedRowIdentity() throws {
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
         let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
-        vm.selectRow(response.rows[0])
+        vm.selectRow(try decode(completeRowPayloadJSON).rows[0])
         #expect(vm.selectedRowIdentity != nil)
         #expect(vm.focusedCopyCommandEnabled == true)
         vm.beginRefresh(runID: "run-1")
-        // Selection must be preserved while the new generation is in flight.
         #expect(vm.selectedRowIdentity != nil)
         #expect(vm.focusedCopyCommandEnabled == true)
         vm.cancelRefresh()
@@ -748,53 +464,40 @@ struct P089TempArtifactInventoryTests {
     @MainActor
     @Test("cancelRefresh preserves selectedRowIdentity — stale rows stay selectable")
     func cancelRefreshPreservesSelectedRowIdentity() throws {
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
         let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON))
-        vm.selectRow(response.rows[0])
+        vm.selectRow(try decode(completeRowPayloadJSON).rows[0])
         vm.beginRefresh(runID: "run-1")
         vm.cancelRefresh()
-        // After cancel the selection must still be set; copy must remain enabled when row is in display set.
         #expect(vm.selectedRowIdentity != nil)
     }
 
     @MainActor
     @Test("Failed refresh preserves prior rows as stale")
     func failedRefreshPreservesPriorRowsAsStale() async throws {
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
-        let fetcher = SequencedFetcher(results: [
-            .success(response),
-            .failure(P089TestFetchError.failed),
-        ])
-        let vm = makeInventoryModel(fetcher)
+        let response = try decode(completeRowPayloadJSON)
+        let vm = makeInventoryModel(SequencedFetcher(results: [.success(response), .failure(P089TestFetchError.failed)]))
 
         vm.beginRefresh(runID: "run-1")
-        await Task.yield()
-        await Task.yield()
+        await yieldTwice()
         #expect(vm.viewState == .completeWithRows)
         #expect(vm.displayRows.count == 1)
 
         vm.beginRefresh(runID: "run-1")
         #expect(vm.viewState == .loadingOverStale)
-        await Task.yield()
-        await Task.yield()
-
+        await yieldTwice()
         #expect(vm.viewState == .error)
         #expect(vm.displayRows.count == 1)
         #expect(vm.displayRows.first?.pathHash == response.rows[0].pathHash)
         #expect(vm.isDisplayingStaleRows == true)
     }
 
-    // MARK: - Pasteboard writer spy
+    // MARK: - Pasteboard writer spy & disabled stub
 
     @MainActor
     @Test("Pasteboard writer spy records write call")
     func pasteboardWriterSpyRecordsCall() throws {
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
         let spy = TempArtifactRowPasteboardWriterSpy()
-        spy.writeRedactedRow(response.rows[0], stale: false)
+        spy.writeRedactedRow(try decode(completeRowPayloadJSON).rows[0], stale: false)
         #expect(spy.writeCalls.count == 1)
         #expect(spy.writeCalls[0].stale == false)
     }
@@ -802,85 +505,57 @@ struct P089TempArtifactInventoryTests {
     @MainActor
     @Test("Pasteboard writer spy records stale flag")
     func pasteboardWriterSpyRecordsStaleFlag() throws {
-        let data = try #require(completeRowPayloadJSON.data(using: .utf8))
-        let response = try JSONDecoder().decode(TempArtifactInventoryResponse.self, from: data)
         let spy = TempArtifactRowPasteboardWriterSpy()
-        spy.writeRedactedRow(response.rows[0], stale: true)
+        spy.writeRedactedRow(try decode(completeRowPayloadJSON).rows[0], stale: true)
         #expect(spy.writeCalls[0].stale == true)
     }
 
-    // MARK: - Disabled stub fetcher
-
     @Test("Disabled stub fetcher returns disabled status payload")
     func disabledStubFetcherReturnsDisabledPayload() async throws {
-        let fetcher = TempArtifactInventoryFetcherDisabledStub()
-        let result = await fetcher.fetchInventory(runID: "test-run")
-        switch result {
+        switch await TempArtifactInventoryFetcherDisabledStub().fetchInventory(runID: "test-run") {
         case .success(let response):
             #expect(response.status == "disabled")
-                #expect(response.enabledState == "disabled")
-                #expect(response.schemaVersion == "temp_artifact_inventory_v1")
-                #expect(response.mutationGuard.status == "skipped")
-                #expect(response.mutationGuard.noDelete == true)
-            case .failure(let error):
-                Issue.record("Expected success, got failure: \(error)")
-            }
+            #expect(response.enabledState == "disabled")
+            #expect(response.schemaVersion == "temp_artifact_inventory_v1")
+            #expect(response.mutationGuard.status == "skipped")
+            #expect(response.mutationGuard.noDelete == true)
+        case .failure(let error):
+            Issue.record("Expected success, got failure: \(error)")
+        }
     }
 
     // MARK: - Status-specific accessibility announcements
 
+    private func assertAnnouncement(fetcher: any TempArtifactInventoryFetching, active: Bool = true, expected: [String]) async {
+        let announcer = SpyAnnouncer()
+        let vm = makeInventoryModel(fetcher, announcer: announcer)
+        if active { vm.setSceneActivity(isVisible: true, isFocused: true) }
+        vm.beginRefresh(runID: "run-1")
+        await yieldTwice()
+        #expect(announcer.messages == expected)
+    }
+
     @MainActor
     @Test("Complete payload announces item count, not a generic success message")
     func completeAnnouncementIncludesItemCount() async throws {
-        let announcer = SpyAnnouncer()
-        let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON), announcer: announcer)
-        vm.setSceneActivity(isVisible: true, isFocused: true)
-        vm.beginRefresh(runID: "run-1")
-        await Task.yield()
-        await Task.yield()
-        #expect(announcer.messages == ["Temporary artifact inventory complete. 1 item found."])
+        await assertAnnouncement(fetcher: SnapshotFetcher(payload: completeRowPayloadJSON), expected: ["Temporary artifact inventory complete. 1 item found."])
     }
 
     @MainActor
     @Test("Disabled payload announces disabled, not inventory-complete")
     func disabledAnnouncementDoesNotClaimSuccess() async throws {
-        // Regression: the prior implementation always announced "inventory
-        // complete" regardless of status, so a disabled backend told VoiceOver
-        // users a scan had succeeded.
-        let announcer = SpyAnnouncer()
-        let vm = makeInventoryModel(SnapshotFetcher(payload: disabledPayloadJSON), announcer: announcer)
-        vm.setSceneActivity(isVisible: true, isFocused: true)
-        vm.beginRefresh(runID: "run-1")
-        await Task.yield()
-        await Task.yield()
-        #expect(announcer.messages == ["Temporary artifact inventory is disabled."])
+        await assertAnnouncement(fetcher: SnapshotFetcher(payload: disabledPayloadJSON), expected: ["Temporary artifact inventory is disabled."])
     }
 
     @MainActor
     @Test("Transport failure announces a terminal failure, not silence")
     func transportFailureAnnouncesFailure() async {
-        // Regression: the prior `.failure` branch never announced anything, so a
-        // total transport failure was indistinguishable from "still loading" to
-        // VoiceOver users.
-        let announcer = SpyAnnouncer()
-        let fetcher = SequencedFetcher(results: [.failure(P089TestFetchError.failed)])
-        let vm = makeInventoryModel(fetcher, announcer: announcer)
-        vm.setSceneActivity(isVisible: true, isFocused: true)
-        vm.beginRefresh(runID: "run-1")
-        await Task.yield()
-        await Task.yield()
-        #expect(announcer.messages == ["Temporary artifact inventory failed to load."])
+        await assertAnnouncement(fetcher: SequencedFetcher(results: [.failure(P089TestFetchError.failed)]), expected: ["Temporary artifact inventory failed to load."])
     }
 
     @MainActor
     @Test("Terminal announcement is suppressed when the scene cannot announce")
     func announcementSuppressedWhenSceneCannotAnnounce() async {
-        let announcer = SpyAnnouncer()
-        let vm = makeInventoryModel(SnapshotFetcher(payload: completeRowPayloadJSON), announcer: announcer)
-        // No setSceneActivity call: sceneCanAnnounce defaults to false.
-        vm.beginRefresh(runID: "run-1")
-        await Task.yield()
-        await Task.yield()
-        #expect(announcer.messages.isEmpty)
+        await assertAnnouncement(fetcher: SnapshotFetcher(payload: completeRowPayloadJSON), active: false, expected: [])
     }
 }
