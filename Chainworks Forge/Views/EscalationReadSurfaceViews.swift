@@ -2,11 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 
-enum EscalationDensity: String, Sendable {
-    case compact
-    case standard
-    case detailed
-}
+enum EscalationDensity: String, Sendable { case compact, standard, detailed }
 
 enum EscalationPresentationStyle {
     nonisolated static let statusLabelLimit = 24
@@ -31,26 +27,16 @@ enum EscalationPresentationStyle {
     static func accentColor(for snapshot: EscalationSnapshot) -> Color {
         if let first = snapshot.activeChains.first,
            first.currentTierKindRaw == EscalationTierKindCode.sameBackendRetry.rawValue {
-            if first.statusRaw == "paused" || first.statusRaw == "exhausted" {
-                return .orange
-            }
-            if first.statusRaw == "active" || first.triggerRaw != nil {
-                return .accentColor
-            }
+            if first.statusRaw == "paused" || first.statusRaw == "exhausted" { return .orange }
+            if first.statusRaw == "active" || first.triggerRaw != nil { return .accentColor }
         }
         if snapshot.isKillSwitchEngaged || snapshot.isPolicyDrift { return .orange }
         if snapshot.pausedChainCount > 0 { return .yellow }
-        if snapshot.hasActiveEscalation { return .accentColor }
-        return .secondary
+        return snapshot.hasActiveEscalation ? .accentColor : .secondary
     }
 
-    nonisolated static func tierLabel(for chain: EscalationChainStateDTO) -> String {
-        chain.currentTierId ?? "Tier 0"
-    }
-
-    nonisolated static func triggerLabel(for chain: EscalationChainStateDTO) -> String {
-        chain.triggerRaw ?? "Standard Execution"
-    }
+    nonisolated static func tierLabel(for chain: EscalationChainStateDTO) -> String { chain.currentTierId ?? "Tier 0" }
+    nonisolated static func triggerLabel(for chain: EscalationChainStateDTO) -> String { chain.triggerRaw ?? "Standard Execution" }
 
     nonisolated static func middleTruncated(_ value: String, limit: Int) -> String {
         guard limit > 3, value.count > limit else { return value }
@@ -62,131 +48,77 @@ enum EscalationPresentationStyle {
 
     nonisolated static func countdownLabel(until rawDate: String?, now: Date = Date()) -> String? {
         guard let rawDate, let target = parseDate(rawDate) else { return nil }
-        let seconds = max(0, Int(target.timeIntervalSince(now).rounded(.down)))
-        if seconds == 0 { return "Ready to retry" }
-        if seconds < 60 { return "\(seconds)s" }
-        if seconds < 3_600 {
-            return "\(seconds / 60):\(String(format: "%02d", seconds % 60))"
-        }
-        if seconds < 86_400 {
-            return "\(seconds / 3_600):\(String(format: "%02d", (seconds % 3_600) / 60)):\(String(format: "%02d", seconds % 60))"
-        }
-        return "\(seconds / 86_400)d \((seconds % 86_400) / 3_600)h"
+        let s = max(0, Int(target.timeIntervalSince(now).rounded(.down)))
+        if s == 0 { return "Ready to retry" }
+        if s < 60 { return "\(s)s" }
+        if s < 3_600 { return "\(s / 60):\(String(format: "%02d", s % 60))" }
+        if s < 86_400 { return "\(s / 3_600):\(String(format: "%02d", (s % 3_600) / 60)):\(String(format: "%02d", s % 60))" }
+        return "\(s / 86_400)d \((s % 86_400) / 3_600)h"
     }
 
     nonisolated static func durationLabel(createdAt: String, updatedAt: String) -> String? {
         guard let created = parseDate(createdAt), let updated = parseDate(updatedAt) else { return nil }
-        let seconds = max(0, Int(updated.timeIntervalSince(created).rounded()))
-        if seconds < 60 { return "\(seconds)s" }
-        if seconds < 3_600 { return "\(seconds / 60)m \(seconds % 60)s" }
-        return "\(seconds / 3_600)h \((seconds % 3_600) / 60)m"
+        let s = max(0, Int(updated.timeIntervalSince(created).rounded()))
+        if s < 60 { return "\(s)s" }
+        if s < 3_600 { return "\(s / 60)m \(s % 60)s" }
+        return "\(s / 3_600)h \((s % 3_600) / 60)m"
     }
 
     nonisolated private static func parseDate(_ raw: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: raw) {
-            return date
-        }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: raw)
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = f.date(from: raw) { return date }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: raw)
     }
 
     nonisolated static func isShadowLineageRow(_ chain: EscalationChainStateDTO) -> Bool {
-        chain.statusRaw == "shadow_only"
-            || chain.statusRaw == "shadow"
-            || chain.featureFlagState == "shadow"
-            || chain.triggerRaw?.contains("shadow") == true
-            || chain.pauseReasonRaw?.contains("shadow") == true
+        chain.statusRaw == "shadow_only" || chain.statusRaw == "shadow" || chain.featureFlagState == "shadow"
+            || chain.triggerRaw?.contains("shadow") == true || chain.pauseReasonRaw?.contains("shadow") == true
     }
 
     nonisolated static func pauseTitle(for reason: String?) -> String {
         switch reason {
-        case EscalationPauseReasonCode.escalationKillSwitchEngaged.rawValue:
-            return "Escalation kill switch engaged"
-        case EscalationPauseReasonCode.escalationPolicyDrift.rawValue:
-            return "Escalation policy drift"
-        case EscalationPauseReasonCode.capacityProbeFailed.rawValue:
-            return "Capacity probe failed"
-        case EscalationPauseReasonCode.providerSessionForceDetached.rawValue:
-            return "Provider session force detached"
-        case EscalationPauseReasonCode.escalationRecoveryInconsistent.rawValue:
-            return "Escalation recovery inconsistent"
-        case EscalationPauseReasonCode.escalationChainExhausted.rawValue:
-            return "Escalation chain exhausted"
-        case .some(let value):
-            return value.replacingOccurrences(of: "_", with: " ")
-        case .none:
-            return "Escalation paused"
+        case EscalationPauseReasonCode.escalationKillSwitchEngaged.rawValue: return "Escalation kill switch engaged"
+        case EscalationPauseReasonCode.escalationPolicyDrift.rawValue: return "Escalation policy drift"
+        case EscalationPauseReasonCode.capacityProbeFailed.rawValue: return "Capacity probe failed"
+        case EscalationPauseReasonCode.providerSessionForceDetached.rawValue: return "Provider session force detached"
+        case EscalationPauseReasonCode.escalationRecoveryInconsistent.rawValue: return "Escalation recovery inconsistent"
+        case EscalationPauseReasonCode.escalationChainExhausted.rawValue: return "Escalation chain exhausted"
+        case .some(let value): return value.replacingOccurrences(of: "_", with: " ")
+        case .none: return "Escalation paused"
         }
     }
 
     nonisolated static func accessibilitySummary(for snapshot: EscalationSnapshot) -> String {
         let state = stateLabel(for: snapshot)
-        guard let first = snapshot.activeChains.first else {
-            return "\(state), no escalation chain"
-        }
-        return [
-            state,
-            "tier \(tierLabel(for: first))",
-            "trigger \(triggerLabel(for: first))",
-            "policy \(first.policyId)",
-            "ledger \(first.id)",
-        ].joined(separator: ", ")
+        guard let first = snapshot.activeChains.first else { return "\(state), no escalation chain" }
+        return [state, "tier \(tierLabel(for: first))", "trigger \(triggerLabel(for: first))", "policy \(first.policyId)", "ledger \(first.id)"].joined(separator: ", ")
     }
 }
 
 enum EscalationSymbolCatalog {
-    nonisolated static let requiredSymbolNames: [String] = [
-        "pause.circle.fill",
-        "exclamationmark.triangle.fill",
-        "clock.badge.exclamationmark",
-        "arrow.triangle.2.circlepath",
-        "switch.2",
-        "person.2.badge.gearshape",
-        "pause.circle",
-        "eye",
-        "terminal",
+    nonisolated static let requiredSymbolNames = [
+        "pause.circle.fill", "exclamationmark.triangle.fill", "clock.badge.exclamationmark",
+        "arrow.triangle.2.circlepath", "switch.2", "person.2.badge.gearshape",
+        "pause.circle", "eye", "terminal",
     ]
 }
 
 struct EscalationStatusCapsulePresentation: Equatable {
-    let stateLabel: String
-    let tierLabel: String?
-    let triggerLabel: String?
-    let accessibilityLabel: String
-    let helpText: String
+    let stateLabel: String, tierLabel: String?, triggerLabel: String?, accessibilityLabel: String, helpText: String
 
-    static func presentation(
-        for snapshot: EscalationSnapshot,
-        density: EscalationDensity
-    ) -> EscalationStatusCapsulePresentation {
+    static func presentation(for snapshot: EscalationSnapshot, density: EscalationDensity) -> EscalationStatusCapsulePresentation {
         let state = EscalationPresentationStyle.stateLabel(for: snapshot)
         guard let first = snapshot.activeChains.first else {
             return EscalationStatusCapsulePresentation(
-                stateLabel: state,
-                tierLabel: nil,
-                triggerLabel: nil,
-                accessibilityLabel: EscalationPresentationStyle.accessibilitySummary(for: snapshot),
-                helpText: state
+                stateLabel: state, tierLabel: nil, triggerLabel: nil,
+                accessibilityLabel: EscalationPresentationStyle.accessibilitySummary(for: snapshot), helpText: state
             )
         }
-
-        let tier = EscalationPresentationStyle.middleTruncated(
-            EscalationPresentationStyle.tierLabel(for: first),
-            limit: EscalationPresentationStyle.statusLabelLimit
-        )
-        let trigger = EscalationPresentationStyle.middleTruncated(
-            EscalationPresentationStyle.triggerLabel(for: first),
-            limit: EscalationPresentationStyle.statusLabelLimit
-        )
-        let fullParts = [
-            state,
-            EscalationPresentationStyle.tierLabel(for: first),
-            EscalationPresentationStyle.triggerLabel(for: first),
-            first.policyId,
-            first.id,
-        ]
+        let tier = EscalationPresentationStyle.middleTruncated(EscalationPresentationStyle.tierLabel(for: first), limit: EscalationPresentationStyle.statusLabelLimit)
+        let trigger = EscalationPresentationStyle.middleTruncated(EscalationPresentationStyle.triggerLabel(for: first), limit: EscalationPresentationStyle.statusLabelLimit)
+        let fullParts = [state, EscalationPresentationStyle.tierLabel(for: first), EscalationPresentationStyle.triggerLabel(for: first), first.policyId, first.id]
         return EscalationStatusCapsulePresentation(
             stateLabel: state,
             tierLabel: density == .compact ? nil : tier,
@@ -202,33 +134,29 @@ struct EscalationStatusCapsule: View {
     let density: EscalationDensity
 
     var body: some View {
-        let presentation = EscalationStatusCapsulePresentation.presentation(for: snapshot, density: density)
+        let p = EscalationStatusCapsulePresentation.presentation(for: snapshot, density: density)
+        let accent = EscalationPresentationStyle.accentColor(for: snapshot)
         HStack(spacing: 5) {
-            Label(presentation.stateLabel, systemImage: EscalationPresentationStyle.stateSymbol(for: snapshot))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(EscalationPresentationStyle.accentColor(for: snapshot).opacity(0.14), in: Capsule())
-            if let tierLabel = presentation.tierLabel {
-                Text("•")
-                    .foregroundStyle(.secondary)
-                Text(tierLabel)
-                    .lineLimit(1)
+            Label(p.stateLabel, systemImage: EscalationPresentationStyle.stateSymbol(for: snapshot))
+                .padding(.horizontal, 7).padding(.vertical, 3)
+                .background(accent.opacity(0.14), in: Capsule())
+            if let tierLabel = p.tierLabel {
+                Text("•").foregroundStyle(.secondary)
+                Text(tierLabel).lineLimit(1)
             }
-            if let triggerLabel = presentation.triggerLabel {
-                Text("•")
-                    .foregroundStyle(.secondary)
-                Text(triggerLabel)
-                    .lineLimit(1)
+            if let triggerLabel = p.triggerLabel {
+                Text("•").foregroundStyle(.secondary)
+                Text(triggerLabel).lineLimit(1)
             }
         }
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
-            .padding(.horizontal, density == .compact ? 0 : 2)
-            .padding(.vertical, 2)
-            .foregroundStyle(EscalationPresentationStyle.accentColor(for: snapshot))
-            .help(presentation.helpText)
-            .accessibilityLabel(presentation.accessibilityLabel)
-            .accessibilityIdentifier("p058-escalation-status-capsule-\(density.rawValue)")
+        .font(.caption.weight(.semibold))
+        .lineLimit(1)
+        .padding(.horizontal, density == .compact ? 0 : 2)
+        .padding(.vertical, 2)
+        .foregroundStyle(accent)
+        .help(p.helpText)
+        .accessibilityLabel(p.accessibilityLabel)
+        .accessibilityIdentifier("p058-escalation-status-capsule-\(density.rawValue)")
     }
 }
 
@@ -239,39 +167,26 @@ struct EscalationBannerStack: View {
     var onOpenRunbook: ((String) -> Void)?
 
     var body: some View {
-        let presentation = EscalationBannerStackPresentation.presentation(
-            for: snapshot,
-            density: density,
-            onReviewDrift: onReviewDrift,
-            onOpenRunbook: onOpenRunbook
-        )
+        let p = EscalationBannerStackPresentation.presentation(for: snapshot, density: density, onReviewDrift: onReviewDrift, onOpenRunbook: onOpenRunbook)
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(presentation.visibleBanners, id: \.id) { banner in
+            ForEach(p.visibleBanners, id: \.id) { banner in
                 HStack(spacing: 10) {
-                    Image(systemName: banner.symbol)
-                        .foregroundStyle(banner.color)
+                    Image(systemName: banner.symbol).foregroundStyle(banner.color)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(banner.title)
-                            .font(.subheadline.weight(.semibold))
-                        Text(banner.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Text(banner.title).font(.subheadline.weight(.semibold))
+                        Text(banner.subtitle).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if let actionTitle = banner.actionTitle {
-                        Button(actionTitle) {
-                            banner.action()
-                        }
-                        .buttonStyle(.bordered)
+                        Button(actionTitle) { banner.action() }.buttonStyle(.bordered)
                     }
-                    if presentation.suppressedCount > 0, banner.id == presentation.visibleBanners.last?.id {
-                        Text("+\(presentation.suppressedCount)")
+                    if p.suppressedCount > 0, banner.id == p.visibleBanners.last?.id {
+                        Text("+\(p.suppressedCount)")
                             .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, 6).padding(.vertical, 3)
                             .background(.secondary.opacity(0.14), in: Capsule())
-                            .help(presentation.suppressedTooltip)
-                            .accessibilityLabel("\(presentation.suppressedCount) additional escalation banners: \(presentation.suppressedTooltip)")
+                            .help(p.suppressedTooltip)
+                            .accessibilityLabel("\(p.suppressedCount) additional escalation banners: \(p.suppressedTooltip)")
                     }
                 }
                 .padding(10)
@@ -284,105 +199,63 @@ struct EscalationBannerStack: View {
 }
 
 struct EscalationBannerStackPresentation {
-    let visibleBanners: [EscalationBanner]
-    let suppressedCount: Int
-    let suppressedTooltip: String
+    let visibleBanners: [EscalationBanner], suppressedCount: Int, suppressedTooltip: String
 
     static func presentation(
-        for snapshot: EscalationSnapshot,
-        density: EscalationDensity,
-        onReviewDrift: (() -> Void)? = nil,
-        onOpenRunbook: ((String) -> Void)? = nil
+        for snapshot: EscalationSnapshot, density: EscalationDensity,
+        onReviewDrift: (() -> Void)? = nil, onOpenRunbook: ((String) -> Void)? = nil
     ) -> EscalationBannerStackPresentation {
-        let all = banners(for: snapshot, onReviewDrift: onReviewDrift, onOpenRunbook: onOpenRunbook)
-        let visible = density == .compact ? Array(all.prefix(1)) : all
-        let suppressed = density == .compact ? Array(all.dropFirst()) : []
-        return EscalationBannerStackPresentation(
-            visibleBanners: visible,
-            suppressedCount: suppressed.count,
-            suppressedTooltip: suppressed.map(\.title).joined(separator: ", ")
-        )
-    }
-
-    private static func banners(
-        for snapshot: EscalationSnapshot,
-        onReviewDrift: (() -> Void)?,
-        onOpenRunbook: ((String) -> Void)?
-    ) -> [EscalationBanner] {
-        var result: [EscalationBanner] = []
+        var all: [EscalationBanner] = []
         if snapshot.isKillSwitchEngaged {
-            result.append(EscalationBanner(
-                id: "kill_switch",
-                symbol: "pause.circle.fill",
-                color: .orange,
+            all.append(EscalationBanner(
+                id: "kill_switch", symbol: "pause.circle.fill", color: .orange,
                 title: "Escalation disabled by kill switch",
                 subtitle: "Existing ledger readback remains visible; scheduling stays on primary.",
-                actionTitle: nil,
-                action: {}
+                actionTitle: nil, action: {}
             ))
         }
         if snapshot.isPolicyDrift {
-            result.append(EscalationBanner(
-                id: "policy_drift",
-                symbol: "exclamationmark.triangle.fill",
-                color: .orange,
+            all.append(EscalationBanner(
+                id: "policy_drift", symbol: "exclamationmark.triangle.fill", color: .orange,
                 title: "Escalation policy drift",
                 subtitle: "Review frozen and current policy hashes through the external operator workflow.",
-                actionTitle: "Review drift",
-                action: { onReviewDrift?() }
+                actionTitle: "Review drift", action: { onReviewDrift?() }
             ))
         }
         if let chain = snapshot.activeChains.first(where: { $0.statusRaw == "paused" || $0.statusRaw == "exhausted" }) {
-            result.append(EscalationBanner(
-                id: "pause_\(chain.id)",
-                symbol: "clock.badge.exclamationmark",
-                color: .yellow,
+            all.append(EscalationBanner(
+                id: "pause_\(chain.id)", symbol: "clock.badge.exclamationmark", color: .yellow,
                 title: EscalationPresentationStyle.pauseTitle(for: chain.pauseReasonRaw),
                 subtitle: chain.operatorActionHint ?? "Open the runbook before resuming or cancelling.",
                 actionTitle: chain.runbookAnchor == nil ? nil : "Open runbook",
-                action: {
-                    if let runbook = chain.runbookAnchor {
-                        onOpenRunbook?(runbook)
-                    }
-                }
+                action: { if let runbook = chain.runbookAnchor { onOpenRunbook?(runbook) } }
             ))
         }
-        return result
+        let visible = density == .compact ? Array(all.prefix(1)) : all
+        let suppressed = density == .compact ? Array(all.dropFirst()) : []
+        return EscalationBannerStackPresentation(
+            visibleBanners: visible, suppressedCount: suppressed.count,
+            suppressedTooltip: suppressed.map(\.title).joined(separator: ", ")
+        )
     }
 }
 
 struct EscalationBanner {
-    let id: String
-    let symbol: String
-    let color: Color
-    let title: String
-    let subtitle: String
-    let actionTitle: String?
-    let action: () -> Void
+    let id: String, symbol: String, color: Color, title: String, subtitle: String, actionTitle: String?, action: () -> Void
 }
 
 struct EscalationLineageDisplayRow: Equatable, Identifiable {
-    let id: String
-    let chains: [EscalationChainStateDTO]
-    let title: String
-    let subtitle: String
-    let detail: String?
-    let attemptLabel: String
-    let durationLabel: String?
-    let expandedDetails: [String]
-    let symbol: String
-    let isShadow: Bool
-    let isRetryCollapse: Bool
+    let id: String, chains: [EscalationChainStateDTO], title: String, subtitle: String, detail: String?
+    let attemptLabel: String, durationLabel: String?, expandedDetails: [String], symbol: String
+    let isShadow: Bool, isRetryCollapse: Bool
     var supportsDisclosure: Bool { !expandedDetails.isEmpty }
 
     static func rows(from chains: [EscalationChainStateDTO]) -> [EscalationLineageDisplayRow] {
         var result: [EscalationLineageDisplayRow] = []
         var index = chains.startIndex
-
         while index < chains.endIndex {
             let chain = chains[index]
-            if chain.currentTierKindRaw == EscalationTierKindCode.sameBackendRetry.rawValue,
-               let tierID = chain.currentTierId {
+            if chain.currentTierKindRaw == EscalationTierKindCode.sameBackendRetry.rawValue, let tierID = chain.currentTierId {
                 var group: [EscalationChainStateDTO] = []
                 var cursor = index
                 while cursor < chains.endIndex,
@@ -396,67 +269,41 @@ struct EscalationLineageDisplayRow: Equatable, Identifiable {
                     let maxAttempt = group.map(\.chainAttemptIndex).max() ?? group.count
                     result.append(EscalationLineageDisplayRow(
                         id: "retry-collapse-\(tierID)-\(group.first?.id ?? chain.id)-\(group.count)",
-                        chains: group,
-                        title: "Retry \(group.count) / \(maxAttempt)",
+                        chains: group, title: "Retry \(group.count) / \(maxAttempt)",
                         subtitle: "\(tierID) • \(EscalationPresentationStyle.triggerLabel(for: latest))",
-                        detail: latest.pauseReasonRaw,
-                        attemptLabel: "#\(latest.chainAttemptIndex)",
-                        durationLabel: EscalationPresentationStyle.durationLabel(
-                            createdAt: group.first?.createdAt ?? latest.createdAt,
-                            updatedAt: latest.updatedAt
-                        ),
-                        expandedDetails: expandedDetails(for: latest),
-                        symbol: "arrow.triangle.2.circlepath",
-                        isShadow: group.contains(where: EscalationPresentationStyle.isShadowLineageRow),
-                        isRetryCollapse: true
+                        detail: latest.pauseReasonRaw, attemptLabel: "#\(latest.chainAttemptIndex)",
+                        durationLabel: EscalationPresentationStyle.durationLabel(createdAt: group.first?.createdAt ?? latest.createdAt, updatedAt: latest.updatedAt),
+                        expandedDetails: expandedDetails(for: latest), symbol: "arrow.triangle.2.circlepath",
+                        isShadow: group.contains(where: EscalationPresentationStyle.isShadowLineageRow), isRetryCollapse: true
                     ))
                     index = cursor
                     continue
                 }
             }
-
             result.append(EscalationLineageDisplayRow(
-                id: chain.id,
-                chains: [chain],
-                title: EscalationPresentationStyle.tierLabel(for: chain),
+                id: chain.id, chains: [chain], title: EscalationPresentationStyle.tierLabel(for: chain),
                 subtitle: "\(chain.statusRaw) • \(EscalationPresentationStyle.triggerLabel(for: chain))",
-                detail: chain.pauseReasonRaw,
-                attemptLabel: "#\(chain.chainAttemptIndex)",
+                detail: chain.pauseReasonRaw, attemptLabel: "#\(chain.chainAttemptIndex)",
                 durationLabel: EscalationPresentationStyle.durationLabel(createdAt: chain.createdAt, updatedAt: chain.updatedAt),
-                expandedDetails: expandedDetails(for: chain),
-                symbol: symbol(for: chain),
-                isShadow: EscalationPresentationStyle.isShadowLineageRow(chain),
-                isRetryCollapse: false
+                expandedDetails: expandedDetails(for: chain), symbol: symbol(for: chain),
+                isShadow: EscalationPresentationStyle.isShadowLineageRow(chain), isRetryCollapse: false
             ))
             index = chains.index(after: index)
         }
-
         return result
     }
 
     private static func expandedDetails(for chain: EscalationChainStateDTO) -> [String] {
-        [
-            "ledger \(chain.id)",
-            "policy \(chain.policyId)",
-            "stage \(chain.stageId)",
-            "agent \(chain.agentId)",
-            "redaction v1",
-            "trace \(chain.traceUnavailableReasonRaw ?? "available")",
-        ]
+        ["ledger \(chain.id)", "policy \(chain.policyId)", "stage \(chain.stageId)", "agent \(chain.agentId)", "redaction v1", "trace \(chain.traceUnavailableReasonRaw ?? "available")"]
     }
 
     private static func symbol(for chain: EscalationChainStateDTO) -> String {
         switch chain.currentTierKindRaw {
-        case EscalationTierKindCode.sameBackendRetry.rawValue:
-            return "arrow.triangle.2.circlepath"
-        case EscalationTierKindCode.backendProfile.rawValue:
-            return "switch.2"
-        case EscalationTierKindCode.leadMediation.rawValue:
-            return "person.2.badge.gearshape"
-        case EscalationTierKindCode.pause.rawValue:
-            return "pause.circle"
-        default:
-            return "circle"
+        case EscalationTierKindCode.sameBackendRetry.rawValue: return "arrow.triangle.2.circlepath"
+        case EscalationTierKindCode.backendProfile.rawValue: return "switch.2"
+        case EscalationTierKindCode.leadMediation.rawValue: return "person.2.badge.gearshape"
+        case EscalationTierKindCode.pause.rawValue: return "pause.circle"
+        default: return "circle"
         }
     }
 }
@@ -467,24 +314,16 @@ struct EscalationLineageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Escalation lineage")
-                .font(.headline)
+            Text("Escalation lineage").font(.headline)
             if snapshot.activeChains.isEmpty {
-                Text("No escalation policy activity")
-                    .foregroundStyle(.secondary)
+                Text("No escalation policy activity").foregroundStyle(.secondary)
             } else {
                 ForEach(EscalationLineageDisplayRow.rows(from: snapshot.activeChains)) { row in
                     EscalationLineageRowView(
                         row: row,
                         isExpanded: Binding(
                             get: { expandedRows.contains(row.id) },
-                            set: { isExpanded in
-                                if isExpanded {
-                                    expandedRows.insert(row.id)
-                                } else {
-                                    expandedRows.remove(row.id)
-                                }
-                            }
+                            set: { if $0 { expandedRows.insert(row.id) } else { expandedRows.remove(row.id) } }
                         )
                     )
                 }
@@ -506,22 +345,15 @@ private struct EscalationLineageRowView: View {
                         if row.isRetryCollapse {
                             ForEach(row.chains, id: \.id) { chain in
                                 Text("\(chain.currentTierId ?? "retry") • \(chain.statusRaw) • \(EscalationPresentationStyle.triggerLabel(for: chain))")
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
+                                    .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
                             }
                         }
                         ForEach(row.expandedDetails, id: \.self) { detail in
-                            Text(detail)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            Text(detail).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                     .padding(.top, 4)
-                } label: {
-                    rowBody
-                }
+                } label: { rowBody }
             } else {
                 rowBody
             }
@@ -534,11 +366,7 @@ private struct EscalationLineageRowView: View {
         .background(.secondary.opacity(row.isShadow ? 0.045 : 0.08), in: RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .leading) {
             if row.isShadow {
-                Rectangle()
-                    .stroke(style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 1)
-                    .padding(.vertical, 6)
+                Rectangle().stroke(style: StrokeStyle(lineWidth: 1, dash: [4, 4])).foregroundStyle(.secondary).frame(width: 1).padding(.vertical, 6)
             }
         }
         .opacity(row.isShadow ? 0.5 : 1)
@@ -546,42 +374,21 @@ private struct EscalationLineageRowView: View {
 
     private var rowBody: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 10) {
-                symbol
-                titleBlock
-                Spacer()
-                trailingFacts
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    symbol
-                    titleBlock
-                }
-                trailingFacts
-            }
+            HStack(alignment: .top, spacing: 10) { symbol; titleBlock; Spacer(); trailingFacts }
+            VStack(alignment: .leading, spacing: 6) { HStack(spacing: 8) { symbol; titleBlock }; trailingFacts }
         }
     }
 
     private var symbol: some View {
-        Image(systemName: row.isShadow ? "eye" : row.symbol)
-            .foregroundStyle(color)
-            .frame(width: 18)
+        Image(systemName: row.isShadow ? "eye" : row.symbol).foregroundStyle(color).frame(width: 18)
     }
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(row.title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(2)
-            Text(row.subtitle)
-                .font(row.isShadow ? .caption.italic() : .caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            Text(row.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+            Text(row.subtitle).font(row.isShadow ? .caption.italic() : .caption).foregroundStyle(.secondary).lineLimit(2)
             if let detail = row.detail {
-                Text(detail)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                Text(detail).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(2)
             }
         }
     }
@@ -589,85 +396,47 @@ private struct EscalationLineageRowView: View {
     private var trailingFacts: some View {
         VStack(alignment: .trailing, spacing: 3) {
             Text(row.attemptLabel)
-            if let durationLabel = row.durationLabel {
-                Text(durationLabel)
-            }
+            if let durationLabel = row.durationLabel { Text(durationLabel) }
         }
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
+        .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
     }
 
     private var color: Color {
         guard let first = row.chains.first else { return .secondary }
-        if first.statusRaw == "paused" || first.statusRaw == "exhausted" {
-            return .orange
-        }
-        if first.triggerRaw != nil {
-            return .accentColor
-        }
-        return .secondary
+        if first.statusRaw == "paused" || first.statusRaw == "exhausted" { return .orange }
+        return first.triggerRaw != nil ? .accentColor : .secondary
     }
 
     private var accessibilityLabel: String {
-        [
-            row.isRetryCollapse ? "collapsed retry lineage" : "escalation lineage",
-            row.title,
-            row.subtitle,
-            row.detail,
-            row.attemptLabel,
-            row.durationLabel,
-            row.isShadow ? "shadow row" : nil,
-        ]
-        .compactMap { $0 }
-        .joined(separator: ", ")
+        [row.isRetryCollapse ? "collapsed retry lineage" : "escalation lineage", row.title, row.subtitle, row.detail, row.attemptLabel, row.durationLabel, row.isShadow ? "shadow row" : nil]
+            .compactMap { $0 }.joined(separator: ", ")
     }
 }
 
 struct EscalationPauseCardPresentation: Equatable {
-    let title: String
-    let body: String
-    let countdownLabel: String?
-    let metadata: String
-    let accessibilityLabel: String
+    let title: String, body: String, countdownLabel: String?, metadata: String, accessibilityLabel: String
 
     static func presentation(for chain: EscalationChainStateDTO, now: Date = Date()) -> EscalationPauseCardPresentation {
         let title = EscalationPresentationStyle.pauseTitle(for: chain.pauseReasonRaw)
         let countdown = EscalationPresentationStyle.countdownLabel(until: chain.waitingRetryAfterUntil, now: now)
         let metadata = "Policy \(chain.policyId) • Tier \(chain.currentTierId ?? "Tier 0") • Trigger \(chain.triggerRaw ?? "none")"
         return EscalationPauseCardPresentation(
-            title: title,
-            body: chain.operatorActionHint ?? "Review the escalation runbook before taking action.",
-            countdownLabel: countdown,
-            metadata: metadata,
+            title: title, body: chain.operatorActionHint ?? "Review the escalation runbook before taking action.",
+            countdownLabel: countdown, metadata: metadata,
             accessibilityLabel: [title, countdown, metadata].compactMap { $0 }.joined(separator: ", ")
         )
     }
 
     func layout(forWidth width: CGFloat) -> EscalationPauseCardLayout {
         if width < 280 {
-            return EscalationPauseCardLayout(
-                mode: .oneLineSummary,
-                summary: [title, countdownLabel].compactMap { $0 }.joined(separator: " • ")
-            )
+            return EscalationPauseCardLayout(mode: .oneLineSummary, summary: [title, countdownLabel].compactMap { $0 }.joined(separator: " • "))
         }
-        if width < 360 {
-            return EscalationPauseCardLayout(mode: .minimumReadable, summary: title)
-        }
-        return EscalationPauseCardLayout(mode: .standard, summary: title)
+        return EscalationPauseCardLayout(mode: width < 360 ? .minimumReadable : .standard, summary: title)
     }
 }
 
-struct EscalationPauseCardLayout: Equatable {
-    let mode: EscalationPauseCardLayoutMode
-    let summary: String
-}
-
-enum EscalationPauseCardLayoutMode: Equatable {
-    case oneLineSummary
-    case minimumReadable
-    case standard
-}
+struct EscalationPauseCardLayout: Equatable { let mode: EscalationPauseCardLayoutMode; let summary: String }
+enum EscalationPauseCardLayoutMode: Equatable { case oneLineSummary, minimumReadable, standard }
 
 struct EscalationPauseCard: View {
     let chain: EscalationChainStateDTO
@@ -675,114 +444,55 @@ struct EscalationPauseCard: View {
     var onCopyDiagnostic: ((String) -> Void)?
 
     var body: some View {
-        let presentation = EscalationPauseCardPresentation.presentation(for: chain)
+        let p = EscalationPauseCardPresentation.presentation(for: chain)
         ViewThatFits(in: .horizontal) {
-            pauseCardStandard(presentation)
-            pauseCardMinimum(presentation)
-            Label(
-                presentation.layout(forWidth: 279).summary,
-                systemImage: "pause.circle.fill"
-            )
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label(p.title, systemImage: "pause.circle.fill").font(.headline)
+                    Spacer()
+                    Text(p.countdownLabel ?? chain.statusRaw).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                Text(p.body).font(.subheadline).foregroundStyle(.secondary)
+                HStack {
+                    if let runbook = chain.runbookAnchor { Button("Open runbook") { onOpenRunbook?(runbook) } }
+                    Button("Copy diagnostic bundle") { onCopyDiagnostic?(diagnosticBundle) }
+                }.buttonStyle(.bordered)
+                Text(p.metadata).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Label(p.title, systemImage: "pause.circle.fill").font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(p.countdownLabel ?? chain.statusRaw).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                Text(p.metadata).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Label(p.layout(forWidth: 279).summary, systemImage: "pause.circle.fill").font(.caption.weight(.semibold)).lineLimit(1)
         }
         .padding(12)
         .frame(minWidth: 240, idealWidth: 480, minHeight: 44, alignment: .leading)
         .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(presentation.accessibilityLabel)
+        .accessibilityLabel(p.accessibilityLabel)
         .accessibilityIdentifier("p058-escalation-pause-card")
-    }
-
-    private func pauseCardStandard(_ presentation: EscalationPauseCardPresentation) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label(presentation.title, systemImage: "pause.circle.fill")
-                    .font(.headline)
-                Spacer()
-                Text(presentation.countdownLabel ?? chain.statusRaw)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            Text(presentation.body)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            affordanceRow
-            Text(presentation.metadata)
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-        }
-    }
-
-    private func pauseCardMinimum(_ presentation: EscalationPauseCardPresentation) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Label(presentation.title, systemImage: "pause.circle.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text(presentation.countdownLabel ?? chain.statusRaw)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            Text(presentation.metadata)
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-    }
-
-    private var affordanceRow: some View {
-        HStack {
-            if let runbook = chain.runbookAnchor {
-                Button("Open runbook") { onOpenRunbook?(runbook) }
-            }
-            Button("Copy diagnostic bundle") { onCopyDiagnostic?(diagnosticBundle) }
-        }
-        .buttonStyle(.bordered)
     }
 
     private var diagnosticBundle: String {
         [
-            "ledger_id": chain.id,
-            "run_id": chain.runId,
-            "stage_id": chain.stageId,
-            "agent_id": chain.agentId,
-            "policy_id": chain.policyId,
-            "pause_reason": chain.pauseReasonRaw ?? "",
-        ]
-        .map { "\($0.key)=\($0.value)" }
-        .joined(separator: "\n")
+            "ledger_id": chain.id, "run_id": chain.runId, "stage_id": chain.stageId,
+            "agent_id": chain.agentId, "policy_id": chain.policyId, "pause_reason": chain.pauseReasonRaw ?? "",
+        ].map { "\($0.key)=\($0.value)" }.joined(separator: "\n")
     }
 }
 
 struct EscalationCommandMirrorPresentation: Equatable {
-    let title: String
-    let fullTitle: String
-    let subtitle: String
-    let stateBadge: String?
-    let disabledReason: String?
-    let helpText: String
-    let accessibilityLabel: String
-    let accessibilityHint: String
+    let title: String, fullTitle: String, subtitle: String, stateBadge: String?, disabledReason: String?
+    let helpText: String, accessibilityLabel: String, accessibilityHint: String
 
-    static func presentation(
-        title: String,
-        subtitle: String,
-        stateBadge: String? = nil,
-        disabledReason: String? = nil
-    ) -> EscalationCommandMirrorPresentation {
-        let displayedTitle = EscalationPresentationStyle.middleTruncated(
-            title,
-            limit: EscalationPresentationStyle.commandTitleLimit
-        )
+    static func presentation(title: String, subtitle: String, stateBadge: String? = nil, disabledReason: String? = nil) -> EscalationCommandMirrorPresentation {
         let effectiveSubtitle = disabledReason ?? subtitle
         return EscalationCommandMirrorPresentation(
-            title: displayedTitle,
-            fullTitle: title,
-            subtitle: effectiveSubtitle,
-            stateBadge: stateBadge,
-            disabledReason: disabledReason,
+            title: EscalationPresentationStyle.middleTruncated(title, limit: EscalationPresentationStyle.commandTitleLimit),
+            fullTitle: title, subtitle: effectiveSubtitle, stateBadge: stateBadge, disabledReason: disabledReason,
             helpText: [title, effectiveSubtitle, stateBadge].compactMap { $0 }.joined(separator: " • "),
             accessibilityLabel: [title, stateBadge, effectiveSubtitle].compactMap { $0 }.joined(separator: ", "),
             accessibilityHint: disabledReason ?? "Copies the mirrored operator command"
@@ -791,80 +501,37 @@ struct EscalationCommandMirrorPresentation: Equatable {
 }
 
 struct EscalationCommandMirrorRow: View {
-    let title: String
-    let subtitle: String
-    let command: String
+    let title: String, subtitle: String, command: String
     var stateBadge: String?
     var disabledReason: String?
     var onCopyCommand: ((String) -> Void)?
 
-    private var presentation: EscalationCommandMirrorPresentation {
-        EscalationCommandMirrorPresentation.presentation(
-            title: title,
-            subtitle: subtitle,
-            stateBadge: stateBadge,
-            disabledReason: disabledReason
-        )
-    }
-
-    private var subtitleColor: Color {
-        disabledReason == nil ? .secondary : .orange
-    }
-
     var body: some View {
+        let p = EscalationCommandMirrorPresentation.presentation(title: title, subtitle: subtitle, stateBadge: stateBadge, disabledReason: disabledReason)
         HStack(alignment: .center, spacing: 10) {
-            commandIcon
-            commandText
+            Image(systemName: "terminal").foregroundStyle(.secondary).frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(p.title).font(.subheadline.weight(.semibold)).help(p.fullTitle)
+                    if let badge = p.stateBadge {
+                        Text(badge).font(.caption2.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(.secondary.opacity(0.12), in: Capsule())
+                    }
+                }
+                Text(p.subtitle).font(.caption).foregroundStyle(disabledReason == nil ? Color.secondary : Color.orange).lineLimit(2)
+            }
             Spacer()
-            copyButton
+            Button("Copy command") { onCopyCommand?(command) }
+                .buttonStyle(.bordered).disabled(disabledReason != nil)
+                .accessibilityLabel("Copy escalation command for \(p.fullTitle)")
         }
         .padding(10)
         .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        .help(presentation.helpText)
+        .help(p.helpText)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(presentation.accessibilityLabel)
-        .accessibilityHint(presentation.accessibilityHint)
+        .accessibilityLabel(p.accessibilityLabel)
+        .accessibilityHint(p.accessibilityHint)
         .accessibilityIdentifier("p058-escalation-command-row")
-    }
-
-    private var commandIcon: some View {
-        Image(systemName: "terminal")
-            .foregroundStyle(.secondary)
-            .frame(width: 18)
-    }
-
-    private var commandText: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            commandTitleRow
-            Text(presentation.subtitle)
-                .font(.caption)
-                .foregroundStyle(subtitleColor)
-                .lineLimit(2)
-        }
-    }
-
-    private var commandTitleRow: some View {
-        HStack(spacing: 6) {
-            Text(presentation.title)
-                .font(.subheadline.weight(.semibold))
-                .help(presentation.fullTitle)
-            if let stateBadge = presentation.stateBadge {
-                Text(stateBadge)
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(.secondary.opacity(0.12), in: Capsule())
-            }
-        }
-    }
-
-    private var copyButton: some View {
-        Button("Copy command") {
-            onCopyCommand?(command)
-        }
-        .buttonStyle(.bordered)
-        .disabled(disabledReason != nil)
-        .accessibilityLabel("Copy escalation command for \(presentation.fullTitle)")
     }
 }
 
@@ -874,16 +541,11 @@ struct EscalationCommandMirrorList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Operator commands")
-                .font(.headline)
+            Text("Operator commands").font(.headline)
             ForEach(commandRows, id: \.command) { row in
                 EscalationCommandMirrorRow(
-                    title: row.title,
-                    subtitle: row.subtitle,
-                    command: row.command,
-                    stateBadge: row.stateBadge,
-                    disabledReason: row.disabledReason,
-                    onCopyCommand: onCopyCommand
+                    title: row.title, subtitle: row.subtitle, command: row.command,
+                    stateBadge: row.stateBadge, disabledReason: row.disabledReason, onCopyCommand: onCopyCommand
                 )
             }
         }
@@ -893,17 +555,10 @@ struct EscalationCommandMirrorList: View {
     private var commandRows: [(title: String, subtitle: String, command: String, stateBadge: String?, disabledReason: String?)] {
         snapshot.activeChains.compactMap { chain in
             guard let reason = chain.pauseReasonRaw else { return nil }
-            let title = EscalationPresentationStyle.pauseTitle(for: reason)
-            let command = [
-                "reports.get",
-                "run_id=\(chain.runId)",
-                "stage_id=\(chain.stageId)",
-                "ledger_id=\(chain.id)",
-            ].joined(separator: " ")
             return (
-                title: title,
+                title: EscalationPresentationStyle.pauseTitle(for: reason),
                 subtitle: chain.operatorActionHint ?? "Inspect the escalation readback before taking action.",
-                command: command,
+                command: "reports.get run_id=\(chain.runId) stage_id=\(chain.stageId) ledger_id=\(chain.id)",
                 stateBadge: chain.statusRaw,
                 disabledReason: chain.statusRaw == "paused" ? nil : "Unavailable while escalation state is \(chain.statusRaw)."
             )
@@ -912,50 +567,28 @@ struct EscalationCommandMirrorList: View {
 }
 
 enum EscalationScreenState: String, CaseIterable, Sendable {
-    case unavailable
-    case subscribing
-    case ready
-    case stale
-    case disconnected
-    case decodeFailed
-    case paused
-    case drift
-    case killSwitch
+    case unavailable, subscribing, ready, stale, disconnected, decodeFailed, paused, drift, killSwitch
 }
 
 enum EscalationScreenStateMatrix {
     static func states(for snapshot: EscalationSnapshot) -> [EscalationScreenState] {
         var states: [EscalationScreenState] = []
         switch snapshot.readPipelineState {
-        case .unavailable:
-            states.append(.unavailable)
-        case .subscribing:
-            states.append(.subscribing)
-        case .ready:
-            states.append(.ready)
-        case .stale:
-            states.append(.stale)
-        case .transportDisconnected:
-            states.append(.disconnected)
-        case .decodeFailed:
-            states.append(.decodeFailed)
+        case .unavailable: states.append(.unavailable)
+        case .subscribing: states.append(.subscribing)
+        case .ready: states.append(.ready)
+        case .stale: states.append(.stale)
+        case .transportDisconnected: states.append(.disconnected)
+        case .decodeFailed: states.append(.decodeFailed)
         }
-        if snapshot.pausedChainCount > 0 {
-            states.append(.paused)
-        }
-        if snapshot.isPolicyDrift {
-            states.append(.drift)
-        }
-        if snapshot.isKillSwitchEngaged {
-            states.append(.killSwitch)
-        }
+        if snapshot.pausedChainCount > 0 { states.append(.paused) }
+        if snapshot.isPolicyDrift { states.append(.drift) }
+        if snapshot.isKillSwitchEngaged { states.append(.killSwitch) }
         return states
     }
 
     static func accessibilityLabel(for snapshot: EscalationSnapshot) -> String {
-        states(for: snapshot)
-            .map(\.rawValue)
-            .joined(separator: ", ")
+        states(for: snapshot).map(\.rawValue).joined(separator: ", ")
     }
 }
 
@@ -965,72 +598,51 @@ struct EscalationMenuBarList: View {
     var onShowAllPausedRuns: (() -> Void)?
 
     var body: some View {
-        let presentation = EscalationMenuBarPresenter.presentation(for: snapshots)
+        let p = EscalationMenuBarPresenter.presentation(for: snapshots)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("Escalation attention")
-                    .font(.headline)
+                Text("Escalation attention").font(.headline)
                 Spacer()
-                if presentation.aggregateCount > 0 {
-                    Text("\(presentation.aggregateCount)")
+                if p.aggregateCount > 0 {
+                    Text("\(p.aggregateCount)")
                         .font(.caption.monospacedDigit().weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(.secondary.opacity(0.14), in: Capsule())
-                        .accessibilityLabel("\(presentation.aggregateCount) runs require escalation attention")
+                        .accessibilityLabel("\(p.aggregateCount) runs require escalation attention")
                 }
             }
-            if presentation.rows.isEmpty {
-                Text(presentation.emptyTitle)
-                    .foregroundStyle(.secondary)
+            if p.rows.isEmpty {
+                Text(p.emptyTitle).foregroundStyle(.secondary)
             } else {
-                ForEach(presentation.rows) { row in
-                    Button {
-                        onOpenRun?(row.runId)
-                    } label: {
+                ForEach(p.rows) { row in
+                    Button { onOpenRun?(row.runId) } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: row.symbol)
-                                .foregroundStyle(row.accentColor)
-                                .frame(width: 18)
+                            Image(systemName: row.symbol).foregroundStyle(row.accentColor).frame(width: 18)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
-                                    Text(row.runLabel)
-                                        .font(.caption.weight(.semibold))
-                                        .lineLimit(1)
-                                    Text(row.stateLabel)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(row.accentColor)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
+                                    Text(row.runLabel).font(.caption.weight(.semibold)).lineLimit(1)
+                                    Text(row.stateLabel).font(.caption2.weight(.semibold)).foregroundStyle(row.accentColor)
+                                        .padding(.horizontal, 5).padding(.vertical, 2)
                                         .background(row.accentColor.opacity(0.12), in: Capsule())
                                 }
-                                Text(row.detailLabel)
-                                    .font(.caption.weight(.semibold))
-                                    .lineLimit(1)
-                                Text(row.secondaryLabel)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                Text(row.detailLabel).font(.caption.weight(.semibold)).lineLimit(1)
+                                Text(row.secondaryLabel).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(row.accessibilityLabel)
                 }
-                if presentation.overflowCount > 0 {
-                    Button {
-                        onShowAllPausedRuns?()
-                    } label: {
+                if p.overflowCount > 0 {
+                    Button { onShowAllPausedRuns?() } label: {
                         HStack(spacing: 6) {
-                            Text(presentation.overflowTitle)
-                            Text("+\(presentation.overflowCount)")
-                                .foregroundStyle(.secondary)
-                        }
-                        .font(.caption2.weight(.semibold))
+                            Text(p.overflowTitle)
+                            Text("+\(p.overflowCount)").foregroundStyle(.secondary)
+                        }.font(.caption2.weight(.semibold))
                     }
                     .buttonStyle(.plain)
                     .disabled(onShowAllPausedRuns == nil)
-                    .accessibilityLabel("\(presentation.overflowCount) additional escalation runs. Show all paused runs.")
+                    .accessibilityLabel("\(p.overflowCount) additional escalation runs. Show all paused runs.")
                 }
             }
         }
@@ -1041,130 +653,66 @@ struct EscalationMenuBarList: View {
 }
 
 struct EscalationMenuBarPresentation: Equatable {
-    let rows: [EscalationMenuBarRow]
-    let overflowCount: Int
-    let overflowRunIDs: [String]
-    let aggregateCount: Int
-    let emptyTitle: String
-    let overflowTitle: String
+    let rows: [EscalationMenuBarRow], overflowCount: Int, overflowRunIDs: [String]
+    let aggregateCount: Int, emptyTitle: String, overflowTitle: String
 }
 
 struct EscalationMenuBarRow: Identifiable, Equatable {
-    let id: String
-    let runId: String
-    let runLabel: String
-    let stateLabel: String
-    let detailLabel: String
-    let secondaryLabel: String
-    let symbol: String
-    let accentRole: EscalationMenuBarAccentRole
-    let accessibilityLabel: String
+    let id: String, runId: String, runLabel: String, stateLabel: String, detailLabel: String
+    let secondaryLabel: String, symbol: String, accentRole: EscalationMenuBarAccentRole, accessibilityLabel: String
 
     var accentColor: Color {
         switch accentRole {
-        case .orange:
-            return .orange
-        case .yellow:
-            return .yellow
-        case .accent:
-            return .accentColor
-        case .secondary:
-            return .secondary
+        case .orange: return .orange
+        case .yellow: return .yellow
+        case .accent: return .accentColor
+        case .secondary: return .secondary
         }
     }
 }
 
-enum EscalationMenuBarAccentRole: String, Equatable, Sendable {
-    case orange
-    case yellow
-    case accent
-    case secondary
-}
+enum EscalationMenuBarAccentRole: String, Equatable, Sendable { case orange, yellow, accent, secondary }
 
 enum EscalationMenuBarPresenter {
     nonisolated static let rowLimit = 5
 
-    nonisolated static func presentation(
-        for snapshots: [EscalationSnapshot],
-        limit: Int = rowLimit
-    ) -> EscalationMenuBarPresentation {
+    nonisolated static func presentation(for snapshots: [EscalationSnapshot], limit: Int = rowLimit) -> EscalationMenuBarPresentation {
         let visibleLimit = max(limit, 0)
-        let attention = snapshots
-            .filter(isAttentionSnapshot)
-            .sorted(by: compare)
-        let rows = attention
-            .prefix(visibleLimit)
-            .map(row)
+        let attention = snapshots.filter(isAttentionSnapshot).sorted {
+            let (l, r) = (latestUpdatedAt($0), latestUpdatedAt($1))
+            return l != r ? l > r : $0.runId < $1.runId
+        }
         let overflow = attention.dropFirst(visibleLimit)
         return EscalationMenuBarPresentation(
-            rows: rows,
-            overflowCount: overflow.count,
-            overflowRunIDs: overflow.map(\.runId),
-            aggregateCount: attention.count,
-            emptyTitle: "No paused escalation runs",
-            overflowTitle: "Show all paused runs..."
+            rows: attention.prefix(visibleLimit).map(row),
+            overflowCount: overflow.count, overflowRunIDs: overflow.map(\.runId),
+            aggregateCount: attention.count, emptyTitle: "No paused escalation runs", overflowTitle: "Show all paused runs..."
         )
     }
 
-    nonisolated static func isAttentionSnapshot(_ snapshot: EscalationSnapshot) -> Bool {
-        snapshot.pausedChainCount > 0
-            || snapshot.isPolicyDrift
-            || snapshot.isKillSwitchEngaged
-            || snapshot.hasActiveEscalation
+    nonisolated static func isAttentionSnapshot(_ s: EscalationSnapshot) -> Bool {
+        s.pausedChainCount > 0 || s.isPolicyDrift || s.isKillSwitchEngaged || s.hasActiveEscalation
     }
 
-    nonisolated private static func compare(_ lhs: EscalationSnapshot, _ rhs: EscalationSnapshot) -> Bool {
-        let left = latestUpdatedAt(lhs)
-        let right = latestUpdatedAt(rhs)
-        if left != right {
-            return left > right
-        }
-        return lhs.runId < rhs.runId
-    }
-
-    nonisolated private static func latestUpdatedAt(_ snapshot: EscalationSnapshot) -> String {
-        snapshot.activeChains.map(\.updatedAt).max() ?? ""
-    }
+    nonisolated private static func latestUpdatedAt(_ s: EscalationSnapshot) -> String { s.activeChains.map(\.updatedAt).max() ?? "" }
 
     nonisolated private static func row(for snapshot: EscalationSnapshot) -> EscalationMenuBarRow {
         let first = snapshot.activeChains.first
-        let runLabel = compactRunLabel(snapshot.runId)
         let stateLabel = EscalationPresentationStyle.stateLabel(for: snapshot)
         let tier = first.map(EscalationPresentationStyle.tierLabel(for:)) ?? "No tier"
         let trigger = first.map(EscalationPresentationStyle.triggerLabel(for:)) ?? "no trigger"
         let paused = snapshot.pausedChainCount > 0 ? "\(snapshot.pausedChainCount) paused" : "no pause"
-        let updated = latestUpdatedAt(snapshot)
-        let detail = [tier, trigger].joined(separator: " / ")
-        let secondary = [paused, updated].filter { !$0.isEmpty }.joined(separator: " / ")
+        let role: EscalationMenuBarAccentRole = (snapshot.isKillSwitchEngaged || snapshot.isPolicyDrift) ? .orange
+            : snapshot.pausedChainCount > 0 ? .yellow
+            : snapshot.hasActiveEscalation ? .accent : .secondary
         return EscalationMenuBarRow(
-            id: snapshot.runId,
-            runId: snapshot.runId,
-            runLabel: runLabel,
-            stateLabel: stateLabel,
-            detailLabel: detail,
-            secondaryLabel: secondary,
-            symbol: EscalationPresentationStyle.stateSymbol(for: snapshot),
-            accentRole: accentRole(for: snapshot),
-            accessibilityLabel: [
-                "Open escalation run \(snapshot.runId)",
-                stateLabel,
-                tier,
-                trigger,
-                paused,
-            ].joined(separator: ", ")
+            id: snapshot.runId, runId: snapshot.runId,
+            runLabel: snapshot.runId.count > 12 ? "\(snapshot.runId.prefix(8))..." : snapshot.runId,
+            stateLabel: stateLabel, detailLabel: "\(tier) / \(trigger)",
+            secondaryLabel: [paused, latestUpdatedAt(snapshot)].filter { !$0.isEmpty }.joined(separator: " / "),
+            symbol: EscalationPresentationStyle.stateSymbol(for: snapshot), accentRole: role,
+            accessibilityLabel: ["Open escalation run \(snapshot.runId)", stateLabel, tier, trigger, paused].joined(separator: ", ")
         )
-    }
-
-    nonisolated private static func compactRunLabel(_ runId: String) -> String {
-        guard runId.count > 12 else { return runId }
-        return "\(runId.prefix(8))..."
-    }
-
-    nonisolated private static func accentRole(for snapshot: EscalationSnapshot) -> EscalationMenuBarAccentRole {
-        if snapshot.isKillSwitchEngaged || snapshot.isPolicyDrift { return .orange }
-        if snapshot.pausedChainCount > 0 { return .yellow }
-        if snapshot.hasActiveEscalation { return .accent }
-        return .secondary
     }
 }
 
@@ -1183,17 +731,11 @@ struct EscalationTraceTimeline: View {
         DisclosureGroup("Trace", isExpanded: $isExpanded) {
             if let traceJSONRedacted, !traceJSONRedacted.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(traceJSONRedacted)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .lineLimit(12)
-                    Button("Copy escalation trace") {
-                        EscalationTracePasteboardWriter.copy(redactedTraceJSON: traceJSONRedacted)
-                    }
+                    Text(traceJSONRedacted).font(.system(.caption, design: .monospaced)).textSelection(.enabled).lineLimit(12)
+                    Button("Copy escalation trace") { EscalationTracePasteboardWriter.copy(redactedTraceJSON: traceJSONRedacted) }
                 }
             } else {
-                Text("Trace is unavailable for this escalation state.")
-                    .foregroundStyle(.secondary)
+                Text("Trace is unavailable for this escalation state.").foregroundStyle(.secondary)
             }
         }
         .accessibilityIdentifier("p058-escalation-trace-timeline")
@@ -1202,42 +744,27 @@ struct EscalationTraceTimeline: View {
 
 enum EscalationTracePasteboardWriter {
     static func copy(redactedTraceJSON: String, pasteboard: NSPasteboard = .general) {
-        let data = Data(redactedTraceJSON.utf8)
-        // SEC-P083-MED-002: use currentHostOnly to prevent Universal Clipboard leakage of diagnostic data.
         pasteboard.prepareForNewContents(with: .currentHostOnly)
         pasteboard.setString(redactedTraceJSON, forType: .string)
-        pasteboard.setData(data, forType: NSPasteboard.PasteboardType("public.json"))
+        pasteboard.setData(Data(redactedTraceJSON.utf8), forType: NSPasteboard.PasteboardType("public.json"))
     }
 }
 
 struct DriftReviewPresentation: Equatable {
-    let rows: [DriftReviewRow]
-    let isEmpty: Bool
-    let handoffDetails: String
+    let rows: [DriftReviewRow], isEmpty: Bool, handoffDetails: String
 
     static func presentation(
-        runID: String,
-        frozenPolicyHash: String,
-        currentPolicyHash: String,
-        acknowledgementCommand: String,
-        frozenTierIds: [String] = [],
-        currentTierIds: [String] = [],
-        frozenTriggers: [String] = [],
-        currentTriggers: [String] = [],
-        frozenMaxChainAttempts: Int? = nil,
-        currentMaxChainAttempts: Int? = nil
+        runID: String, frozenPolicyHash: String, currentPolicyHash: String, acknowledgementCommand: String,
+        frozenTierIds: [String] = [], currentTierIds: [String] = [],
+        frozenTriggers: [String] = [], currentTriggers: [String] = [],
+        frozenMaxChainAttempts: Int? = nil, currentMaxChainAttempts: Int? = nil
     ) -> DriftReviewPresentation {
-        var rows: [DriftReviewRow] = [
+        var rows = [
             DriftReviewRow(label: "Run", frozen: runID, current: runID, badge: "context"),
-            DriftReviewRow(
-                label: "Policy hash",
-                frozen: frozenPolicyHash,
-                current: currentPolicyHash,
-                badge: frozenPolicyHash == currentPolicyHash ? "unchanged" : "changed"
-            ),
+            DriftReviewRow(label: "Policy hash", frozen: frozenPolicyHash, current: currentPolicyHash, badge: frozenPolicyHash == currentPolicyHash ? "unchanged" : "changed"),
         ]
-        rows.append(contentsOf: diffRows(label: "Tier", frozen: frozenTierIds, current: currentTierIds))
-        rows.append(contentsOf: diffRows(label: "Trigger", frozen: frozenTriggers, current: currentTriggers))
+        rows += diffRows(label: "Tier", frozen: frozenTierIds, current: currentTierIds)
+        rows += diffRows(label: "Trigger", frozen: frozenTriggers, current: currentTriggers)
         if frozenMaxChainAttempts != currentMaxChainAttempts {
             rows.append(DriftReviewRow(
                 label: "Max chain attempts",
@@ -1246,70 +773,66 @@ struct DriftReviewPresentation: Equatable {
                 badge: "changed"
             ))
         }
-
         let handoff = [
-            "run_id=\(runID)",
-            "frozen_policy_hash=\(frozenPolicyHash)",
-            "current_policy_hash=\(currentPolicyHash)",
-            "acknowledgement_command=\(acknowledgementCommand)",
+            "run_id=\(runID)", "frozen_policy_hash=\(frozenPolicyHash)",
+            "current_policy_hash=\(currentPolicyHash)", "acknowledgement_command=\(acknowledgementCommand)",
         ].joined(separator: "\n")
-        return DriftReviewPresentation(
-            rows: rows,
-            isEmpty: rows.count <= 2 && frozenPolicyHash == currentPolicyHash,
-            handoffDetails: handoff
-        )
+        return DriftReviewPresentation(rows: rows, isEmpty: rows.count <= 2 && frozenPolicyHash == currentPolicyHash, handoffDetails: handoff)
     }
 
     private static func diffRows(label: String, frozen: [String], current: [String]) -> [DriftReviewRow] {
-        let frozenSet = Set(frozen)
-        let currentSet = Set(current)
-        let removed = frozenSet.subtracting(currentSet).sorted().map {
-            DriftReviewRow(label: label, frozen: $0, current: "missing", badge: "removed")
-        }
-        let added = currentSet.subtracting(frozenSet).sorted().map {
-            DriftReviewRow(label: label, frozen: "missing", current: $0, badge: "added")
-        }
-        let retained = frozenSet.intersection(currentSet).sorted().map {
-            DriftReviewRow(label: label, frozen: $0, current: $0, badge: "unchanged")
-        }
-        return removed + added + retained
+        let (f, c) = (Set(frozen), Set(current))
+        return f.subtracting(c).sorted().map { DriftReviewRow(label: label, frozen: $0, current: "missing", badge: "removed") }
+            + c.subtracting(f).sorted().map { DriftReviewRow(label: label, frozen: "missing", current: $0, badge: "added") }
+            + f.intersection(c).sorted().map { DriftReviewRow(label: label, frozen: $0, current: $0, badge: "unchanged") }
     }
 }
 
 struct DriftReviewRow: Equatable, Identifiable {
     var id: String { "\(label)-\(frozen)-\(current)-\(badge)" }
-    let label: String
-    let frozen: String
-    let current: String
-    let badge: String
+    let label: String, frozen: String, current: String, badge: String
 }
 
 struct DriftReviewSheet: View {
     var runID: String = "unknown"
-    let frozenPolicyHash: String
-    let currentPolicyHash: String
-    let acknowledgementCommand: String
-    var frozenTierIds: [String] = []
-    var currentTierIds: [String] = []
-    var frozenTriggers: [String] = []
-    var currentTriggers: [String] = []
-    var frozenMaxChainAttempts: Int?
-    var currentMaxChainAttempts: Int?
+    let frozenPolicyHash: String, currentPolicyHash: String, acknowledgementCommand: String
+    var frozenTierIds: [String] = [], currentTierIds: [String] = []
+    var frozenTriggers: [String] = [], currentTriggers: [String] = []
+    var frozenMaxChainAttempts: Int?, currentMaxChainAttempts: Int?
     var onClose: () -> Void
     var onCopyCommand: ((String) -> Void)?
     var onOpenExternalWorkflow: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Escalation policy drift")
-                .font(.title3.weight(.semibold))
-            driftContent
-            Text("Acknowledgement is handled outside the macOS read surface.")
-                .foregroundStyle(.secondary)
-            Text(presentation.handoffDetails)
-                .font(.system(.caption, design: .monospaced))
-                .textSelection(.enabled)
-            actionRow
+            Text("Escalation policy drift").font(.title3.weight(.semibold))
+            if presentation.isEmpty {
+                Text("Drift cleared while this sheet was open.").foregroundStyle(.secondary)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
+                    GridRow {
+                        Text("Field").foregroundStyle(.secondary); Text("Frozen").foregroundStyle(.secondary)
+                        Text("Current").foregroundStyle(.secondary); Text("Delta").foregroundStyle(.secondary)
+                    }
+                    ForEach(presentation.rows) { row in
+                        GridRow {
+                            Text(row.label)
+                            Text(row.frozen).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            Text(row.current).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            Text(row.badge).font(.caption.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 2)
+                                .background(.secondary.opacity(0.12), in: Capsule())
+                        }
+                    }
+                }
+            }
+            Text("Acknowledgement is handled outside the macOS read surface.").foregroundStyle(.secondary)
+            Text(presentation.handoffDetails).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            HStack {
+                Button("Copy acknowledgement command") { onCopyCommand?(acknowledgementCommand) }
+                Button("Open external workflow") { onOpenExternalWorkflow?() }
+                Spacer()
+                Button("Close", action: onClose).keyboardShortcut(.cancelAction)
+            }
         }
         .padding(20)
         .frame(minWidth: 520)
@@ -1317,78 +840,15 @@ struct DriftReviewSheet: View {
         .accessibilityIdentifier("p058-drift-review-sheet")
     }
 
-    var presentationForTesting: DriftReviewPresentation {
-        presentation
-    }
+    var presentationForTesting: DriftReviewPresentation { presentation }
 
     private var presentation: DriftReviewPresentation {
         DriftReviewPresentation.presentation(
-            runID: runID,
-            frozenPolicyHash: frozenPolicyHash,
-            currentPolicyHash: currentPolicyHash,
-            acknowledgementCommand: acknowledgementCommand,
-            frozenTierIds: frozenTierIds,
-            currentTierIds: currentTierIds,
-            frozenTriggers: frozenTriggers,
-            currentTriggers: currentTriggers,
-            frozenMaxChainAttempts: frozenMaxChainAttempts,
-            currentMaxChainAttempts: currentMaxChainAttempts
+            runID: runID, frozenPolicyHash: frozenPolicyHash, currentPolicyHash: currentPolicyHash,
+            acknowledgementCommand: acknowledgementCommand, frozenTierIds: frozenTierIds, currentTierIds: currentTierIds,
+            frozenTriggers: frozenTriggers, currentTriggers: currentTriggers,
+            frozenMaxChainAttempts: frozenMaxChainAttempts, currentMaxChainAttempts: currentMaxChainAttempts
         )
-    }
-
-    @ViewBuilder
-    private var driftContent: some View {
-        if presentation.isEmpty {
-            Text("Drift cleared while this sheet was open.")
-                .foregroundStyle(.secondary)
-        } else {
-            driftGrid
-        }
-    }
-
-    private var driftGrid: some View {
-        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
-            GridRow {
-                Text("Field").foregroundStyle(.secondary)
-                Text("Frozen").foregroundStyle(.secondary)
-                Text("Current").foregroundStyle(.secondary)
-                Text("Delta").foregroundStyle(.secondary)
-            }
-            ForEach(presentation.rows) { row in
-                driftGridRow(row)
-            }
-        }
-    }
-
-    private func driftGridRow(_ row: DriftReviewRow) -> some View {
-        GridRow {
-            Text(row.label)
-            Text(row.frozen)
-                .font(.system(.caption, design: .monospaced))
-                .textSelection(.enabled)
-            Text(row.current)
-                .font(.system(.caption, design: .monospaced))
-                .textSelection(.enabled)
-            Text(row.badge)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(.secondary.opacity(0.12), in: Capsule())
-        }
-    }
-
-    private var actionRow: some View {
-        HStack {
-            Button("Copy acknowledgement command") {
-                onCopyCommand?(acknowledgementCommand)
-            }
-            Button("Open external workflow") {
-                onOpenExternalWorkflow?()
-            }
-            Spacer()
-            Button("Close", action: onClose)
-                .keyboardShortcut(.cancelAction)
-        }
     }
 }
 
@@ -1418,29 +878,17 @@ struct EscalationInspectorAdapterView: View {
     private let chains: [EscalationChainStateDTO]
     private let traceJSONRedacted: String?
 
-    init(
-        runID: String,
-        chains: [EscalationChainStateDTO],
-        traceJSONRedacted: String?
-    ) {
-        _adapter = StateObject(
-            wrappedValue: EscalationReadAdapterRegistry.shared.adapter(for: runID)
-        )
+    init(runID: String, chains: [EscalationChainStateDTO], traceJSONRedacted: String?) {
+        _adapter = StateObject(wrappedValue: EscalationReadAdapterRegistry.shared.adapter(for: runID))
         self.chains = chains
         self.traceJSONRedacted = traceJSONRedacted
     }
 
     var body: some View {
         EscalationInspector(snapshot: adapter.snapshot, traceJSONRedacted: traceJSONRedacted)
-            .onAppear {
-                EscalationReadAdapterRegistry.shared.retainAdapter(for: adapter.runId)
-            }
-            .onDisappear {
-                EscalationReadAdapterRegistry.shared.releaseAdapter(for: adapter.runId)
-            }
-            .task(id: chains) {
-                adapter.applyChains(chains)
-            }
+            .onAppear { EscalationReadAdapterRegistry.shared.retainAdapter(for: adapter.runId) }
+            .onDisappear { EscalationReadAdapterRegistry.shared.releaseAdapter(for: adapter.runId) }
+            .task(id: chains) { adapter.applyChains(chains) }
             .accessibilityIdentifier("p058-escalation-inspector-adapter")
     }
 }

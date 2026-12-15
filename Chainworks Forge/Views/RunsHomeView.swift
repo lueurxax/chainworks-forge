@@ -4,23 +4,52 @@ import Combine
 import AppKit
 #endif
 
+@discardableResult
+private func copyToHostPasteboard(_ value: String) -> Bool {
+    #if os(macOS)
+    let pasteboard = NSPasteboard.general
+    pasteboard.prepareForNewContents(with: .currentHostOnly)
+    return pasteboard.setString(value, forType: .string)
+    #else
+    return true
+    #endif
+}
+
+private extension P031RuntimeTimelineEventPresentation {
+    func toTimelineEntry(includeEventKind: Bool) -> RunsWorkbenchPresentationModel.TimelineEntry {
+        let resolvedOutcome = includeEventKind
+            ? (terminalOutcome ?? (eventKind == "session_failed" ? "failed" : (eventKind == "session_cancelled" ? "cancelled" : (eventKind == "session_completed" ? "completed" : nil))))
+            : nil
+        return RunsWorkbenchPresentationModel.TimelineEntry(
+            id: id,
+            kind: RunsWorkbenchPresentationModel.TimelineEntryKind(rawValue: surfaceLabel) ?? .sessionEvent,
+            title: title, detail: detail, timestamp: timestamp,
+            displayTime: timestamp.formatted(date: .omitted, time: .standard),
+            stageID: stageID, surfaceLabel: surfaceLabel, agentID: agentID,
+            sessionID: sessionGenerationID, isCollapsed: false,
+            rawDetail: rawDetail, rawDetailBytes: rawDetailBytes,
+            rawDetailTruncated: rawDetailTruncated, rawDetailHandle: rawDetailHandle,
+            rawDetailDigest: rawDetailDigest, fullRawAvailable: fullRawAvailable,
+            detailDigest: detailDigest, detailCharCount: detailCharCount, chunkCount: chunkCount,
+            isStreaming: isStreaming, isTerminal: isTerminal, stateLabel: stateLabel,
+            providerID: provider, attemptIndex: attemptIndex,
+            agentExecutionID: agentExecutionID, stageExecutionID: stageExecutionID,
+            receivedAt: receivedAt, terminalOutcome: resolvedOutcome,
+            eventKind: includeEventKind ? eventKind : nil
+        )
+    }
+}
+
 struct RunsHomeView: View {
     @StateObject private var model: P031ThinReadDashboardModel
-    // P046: transient MainActor session observability state; never persisted to SwiftData.
-    // Owned here as the selected-run detail coordinator per Phase 3 requirement.
     @StateObject private var p046Model: P046SessionObservabilityModel
-    // P083: identity-ambiguous provider sessions requiring manual identity verification.
     @StateObject private var p083SessionsModel: P083IdentityHoldSessionsModel
     @ObservedObject var workbench: RunsWorkbenchPresentationModel
     @State private var selectedRunDetailTab: P031RunDetailTab = .overview
     @State private var focusedArtifactStageID: String?
     @State private var selectedViewerArtifactID: String? = nil
     @State private var closeoutReadinessScrollRequest = 0
-    // Full-chrome redesign (macOS 27): trailing Inspector pane visibility.
     @State private var isInspectorPresented = false
-    @FocusState private var closeoutReadinessFocus: P077CloseoutReadinessFocus?
-    // PC-003: sidebar lane filter context — set when a deep-link or banner routes here
-    // specifically to surface waiting approvals. Cleared when the user manually selects any run.
     @State private var focusedLaneID: String? = nil
     private let waitingApprovalLaneID = "waiting"
     private let escalationAttentionLaneID = "escalation_attention"
@@ -28,7 +57,6 @@ struct RunsHomeView: View {
     @MainActor
     init(workbench: RunsWorkbenchPresentationModel) {
         let model = P031ThinReadDashboardModel.bootstrap()
-        // Share the same endpoint for P046/P083 session observability reads.
         let endpoint = DaemonClientEndpoint.operatorDefault()
         let p046Store = P031GraphQLWorkflowReadStore(
             readTransport: P031URLSessionGraphQLReadTransport(endpoint: endpoint),
@@ -58,39 +86,24 @@ struct RunsHomeView: View {
 
     var body: some View {
         NavigationSplitView {
-            runsSidebar
-                .navigationSplitViewColumnWidth(min: 280, ideal: 320)
+            runsSidebar.navigationSplitViewColumnWidth(min: 280, ideal: 320)
         } detail: {
             runDetailPane
         }
         .inspector(isPresented: $isInspectorPresented) {
-            RunInspectorView(
-                model: model,
-                workbench: workbench,
-                onOpenRecovery: {
-                    selectedRunDetailTab = .system
-                    closeoutReadinessScrollRequest += 1
-                }
-            )
+            RunInspectorView(model: model, workbench: workbench) {
+                selectedRunDetailTab = .system
+                closeoutReadinessScrollRequest += 1
+            }
             .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
         }
         .accessibilityIdentifier("runs-home-owner-view")
-        .task {
-            await model.loadIfNeeded()
-        }
-        // P046/P083: drive session observability for the currently selected run.
-        // Capability discovery and gating happen inside the model before any P046
-        // documents are issued. On run change the prior task is cancelled automatically
-        // by SwiftUI's .task(id:) semantics; here we use onChange for the same effect.
+        .task { await model.loadIfNeeded() }
         .onChange(of: model.selectedRunID) { _, newRunID in
             p046Model.updateSelectedRun(newRunID)
             p083SessionsModel.updateSelectedRun(newRunID)
         }
         .toolbar {
-            // P0XX (macOS 27 toolbar): freshness is a low-priority status item — when the
-            // window narrows it is the first to collapse into the system overflow menu,
-            // leaving the primary action in place. `contentMarginsRemoved()` lets the
-            // capsule sit flush in the bar.
             if let freshness = model.runsHome?.freshness {
                 ToolbarItem(placement: .automatic) {
                     P031FreshnessBadge(snapshot: freshness)
@@ -100,27 +113,17 @@ struct RunsHomeView: View {
                 .forgeContentMarginsRemovedWhenAvailable()
             }
 
-            // Primary action — high priority so it always stays in the bar regardless of
-            // how far the window is resized. Keeps the "Refresh" label that UI tests query.
             ToolbarItem(placement: .primaryAction) {
-                Button {
-                    Task { await model.refreshAll() }
-                } label: {
-                    if model.isLoading {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
+                Button { Task { await model.refreshAll() } } label: {
+                    if model.isLoading { ProgressView().controlSize(.small) }
+                    else { Label("Refresh", systemImage: "arrow.clockwise") }
                 }
                 .disabled(model.isLoading)
             }
             .forgeVisibilityPriority(.high)
 
             ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    runCommandButtons
-                } label: {
+                Menu { runCommandButtons } label: {
                     Label("Run Actions", systemImage: "play.circle")
                 }
                 .disabled(!p083RunCommandState.hasSelectedRun)
@@ -128,12 +131,8 @@ struct RunsHomeView: View {
             }
             .forgeVisibilityPriority(.high)
 
-            // Full-chrome redesign (macOS 27): toggle the trailing Inspector pane.
-            // High priority so it never collapses into the overflow menu.
             ToolbarItem(placement: .primaryAction) {
-                Button {
-                    isInspectorPresented.toggle()
-                } label: {
+                Button { isInspectorPresented.toggle() } label: {
                     Label("Inspector", systemImage: "sidebar.trailing")
                 }
                 .help("Toggle the run inspector")
@@ -144,10 +143,8 @@ struct RunsHomeView: View {
         .focusedSceneValue(\.p083RunCommandState, p083RunCommandState)
         .focusedSceneValue(\.p083RunCommandActions, p083RunCommandActions)
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("chainworks.selectRunDetailTab"))) { notification in
-            guard
-                let userInfo = notification.userInfo,
-                let rawValue = userInfo["tab"] as? String,
-                let tab = P031RunDetailTab(rawValue: rawValue)
+            guard let rawValue = notification.userInfo?["tab"] as? String,
+                  let tab = P031RunDetailTab(rawValue: rawValue)
             else {
                 #if DEBUG
                 if let rawValue = notification.userInfo?["tab"] as? String {
@@ -214,76 +211,67 @@ struct RunsHomeView: View {
         }
     }
 
-    /// P083 UI action boundary: Mark Process Absent is an MCP-only lifecycle command.
-    /// Copies operator guidance to the pasteboard so the operator can issue the command
-    /// through the approved MCP tool path rather than through governed SwiftUI.
     private func p083CopyMarkProcessAbsentGuidance(providerSessionId: String) {
-        let session = p083SessionsModel.sessions.first { $0.id == providerSessionId }
-        let cancellationEpoch = session?.cancellationEpoch.map(String.init) ?? "<cancellation-epoch>"
-        let guidance = """
+        let epoch = p083SessionsModel.sessions.first { $0.id == providerSessionId }?.cancellationEpoch.map(String.init) ?? "<cancellation-epoch>"
+        copyToHostPasteboard("""
             P083 Mark Process Absent — use the MCP tool:
             Tool: provider_session.mark_process_absent
             provider_session_id: \(providerSessionId)
-            cancellation_epoch: \(cancellationEpoch)
+            cancellation_epoch: \(epoch)
             caller_request_id: <lowercase-uuidv4>
 
             This command must be issued through the approved MCP operator command path.
-            """
-        #if canImport(AppKit)
-        let pasteboard = NSPasteboard.general
-        pasteboard.prepareForNewContents(with: .currentHostOnly)
-        pasteboard.setString(guidance, forType: .string)
-        #endif
+            """)
     }
 
     private func p083CopyLifecycleCommandGuidance(_ toolName: String) {
         let runID = model.selectedRunID ?? "<select-run>"
-        let guidance = """
+        copyToHostPasteboard("""
             P083 lifecycle command — use the approved operator command path:
             Tool: \(toolName)
             run_id: \(runID)
 
             The SwiftUI shell exposes this command placement but does not bypass the backend lifecycle authority.
-            """
-        #if canImport(AppKit)
-        let pasteboard = NSPasteboard.general
-        pasteboard.prepareForNewContents(with: .currentHostOnly)
-        pasteboard.setString(guidance, forType: .string)
-        #endif
+            """)
     }
 
     private func p083CopyIdentityDiagnosticGuidance() {
         let sessionID = p083SessionsModel.sessions.first?.id ?? "<select-provider-session>"
-        let guidance = """
+        copyToHostPasteboard("""
             P083 Copy Diagnostic — use the focused provider-session diagnostic:
             provider_session_id: \(sessionID)
 
             Select the held provider session banner to copy the full process identity payload.
-            """
-        #if canImport(AppKit)
-        let pasteboard = NSPasteboard.general
-        pasteboard.prepareForNewContents(with: .currentHostOnly)
-        pasteboard.setString(guidance, forType: .string)
-        #endif
+            """)
+    }
+
+    private func p083IdentityInbox(proxy: ScrollViewProxy) -> some View {
+        P083IdentityAmbiguousInboxView(
+            sessions: p083SessionsModel.sessions,
+            onRetryIdentityCheck: { _ in p083SessionsModel.refreshCurrentRun() },
+            onMarkProcessAbsent: { p083CopyMarkProcessAbsentGuidance(providerSessionId: $0) },
+            onOpenProviderSessionEvidence: { _ in
+                selectedRunDetailTab = .overview
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    proxy.scrollTo("p083-provider-session-evidence-anchor", anchor: .top)
+                }
+            }
+        )
     }
 
     private func runRow(row: P031RunsHomeRowPresentation) -> some View {
         Button {
             selectedRunDetailTab = .overview
             focusedArtifactStageID = nil
-            focusedLaneID = nil  // PC-003: clear filter context on manual selection
+            focusedLaneID = nil
             model.selectRun(row.runID)
         } label: {
-            P031RunsHomeRowCard(
-                row: row,
-                isSelected: model.selectedRunID == row.runID
-            )
+            P031RunsHomeRowCard(row: row, isSelected: model.selectedRunID == row.runID)
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
     }
 
-    // PC-003: extracted to break up the type-checker load in runsSidebar body.
     @ViewBuilder
     private func laneSectionHeader(for lane: RunsWorkbenchPresentationModel.SidebarLane) -> some View {
         if focusedLaneID == lane.id {
@@ -293,6 +281,14 @@ struct RunsHomeView: View {
                 .accessibilityIdentifier("lane-focused-\(lane.id)")
         } else {
             Text(lane.title)
+        }
+    }
+
+    private func focusWaitingApprovalLane() {
+        focusedLaneID = waitingApprovalLaneID
+        if let firstRun = workbench.sidebarLanes.first(where: { $0.id == waitingApprovalLaneID })?.runs.first {
+            selectedRunDetailTab = .approvals
+            model.selectRun(firstRun.runID)
         }
     }
 
@@ -308,7 +304,7 @@ struct RunsHomeView: View {
                 P031AccessibilityMarker(identifier: "p058-escalation-attention-runs-view")
             }
             if workbench.sidebarLanes.isEmpty {
-                Section {
+                Section("Runs") {
                     if model.isLoading {
                         VStack(alignment: .leading, spacing: 8) {
                             ForgeSkeleton.text(width: 120)
@@ -323,8 +319,6 @@ struct RunsHomeView: View {
                             description: model.runsHome?.errorDescription ?? model.runsHome?.refreshFeedbackText ?? ""
                         )
                     }
-                } header: {
-                    Text("Runs")
                 }
             } else if focusedLaneID == escalationAttentionLaneID {
                 Section {
@@ -337,9 +331,7 @@ struct RunsHomeView: View {
                         )
                         .padding(.vertical, 8)
                     } else {
-                        ForEach(rows, id: \.runID) { row in
-                            runRow(row: row)
-                        }
+                        ForEach(rows, id: \.runID, content: runRow)
                     }
                 } header: {
                     Label("Escalation attention", systemImage: "scope")
@@ -350,9 +342,7 @@ struct RunsHomeView: View {
             } else {
                 ForEach(workbench.sidebarLanes) { lane in
                     Section {
-                        ForEach(lane.runs, id: \.runID) { row in
-                            runRow(row: row)
-                        }
+                        ForEach(lane.runs, id: \.runID, content: runRow)
                     } header: {
                         laneSectionHeader(for: lane)
                     }
@@ -361,12 +351,8 @@ struct RunsHomeView: View {
         }
         .listStyle(.sidebar)
         .accessibilityIdentifier("runs-home-list")
-        .onReceive(model.$runDetail.compactMap { $0 }) { newValue in
-            workbench.populate(from: newValue)
-        }
-        .onReceive(model.$approvalInbox.compactMap { $0 }) { newValue in
-            workbench.populate(from: newValue)
-        }
+        .onReceive(model.$runDetail.compactMap { $0 }) { workbench.populate(from: $0) }
+        .onReceive(model.$approvalInbox.compactMap { $0 }) { workbench.populate(from: $0) }
         .onReceive(NotificationCenter.default.publisher(for: .chainworksOpenRunInRunsHome)) { notification in
             if let runID = notification.object as? String {
                 selectedRunDetailTab = .overview
@@ -374,33 +360,13 @@ struct RunsHomeView: View {
                 model.selectRun(runID)
             }
         }
-        // PC-003: approvals deep-link → Runs focused on waiting approval lane.
-        // Always set focusedLaneID so the sidebar shows the filter context even when
-        // no run is currently waiting (the empty-state message remains informative).
-        // focusedLaneID is kept set so the sidebar-lane publisher below can
-        // replay the selection once lanes populate (fixes the startup notification race).
         .onReceive(NotificationCenter.default.publisher(for: .chainworksFocusWaitingApprovalLane)) { _ in
-            focusedLaneID = waitingApprovalLaneID
-            if let waitingLane = workbench.sidebarLanes.first(where: { $0.id == waitingApprovalLaneID }),
-               let firstRun = waitingLane.runs.first {
-                selectedRunDetailTab = .approvals
-                model.selectRun(firstRun.runID)
-            }
+            focusWaitingApprovalLane()
         }
-        // PC-003 workbench-flag race fix: ContentView sets pendingFocusWaitingApprovalLane before
-        // switching tabs so the flag is present when RunsHomeView mounts. initial:true fires on
-        // first render covering the tab-switch case where the notification fires before the view
-        // is in the hierarchy. The handler sets focusedLaneID so the lanes-change fallback below
-        // still auto-selects if lanes haven't loaded yet when this fires.
         .onChange(of: workbench.pendingFocusWaitingApprovalLane, initial: true) {
             guard workbench.pendingFocusWaitingApprovalLane else { return }
             workbench.clearFocusWaitingApprovalLane()
-            focusedLaneID = waitingApprovalLaneID
-            if let waitingLane = workbench.sidebarLanes.first(where: { $0.id == waitingApprovalLaneID }),
-               let firstRun = waitingLane.runs.first {
-                selectedRunDetailTab = .approvals
-                model.selectRun(firstRun.runID)
-            }
+            focusWaitingApprovalLane()
         }
         .onReceive(NotificationCenter.default.publisher(for: .chainworksFocusEscalationAttentionRuns)) { _ in
             focusEscalationAttentionLane()
@@ -410,13 +376,10 @@ struct RunsHomeView: View {
             workbench.clearFocusEscalationAttentionLane()
             focusEscalationAttentionLane()
         }
-        // PC-003 lanes-change fallback: if focusedLaneID was set (by notification or workbench flag)
-        // before lanes populated, auto-select once lanes arrive.
         .onReceive(workbench.$sidebarLanes) { sidebarLanes in
             guard model.selectedRunID == nil else { return }
             if focusedLaneID == waitingApprovalLaneID,
-               let waitingLane = sidebarLanes.first(where: { $0.id == waitingApprovalLaneID }),
-               let firstRun = waitingLane.runs.first {
+               let firstRun = sidebarLanes.first(where: { $0.id == waitingApprovalLaneID })?.runs.first {
                 selectedRunDetailTab = .approvals
                 model.selectRun(firstRun.runID)
             } else if focusedLaneID == escalationAttentionLaneID,
@@ -426,11 +389,10 @@ struct RunsHomeView: View {
             }
         }
         .onChange(of: model.escalationAttentionSnapshots) {
-            guard focusedLaneID == escalationAttentionLaneID, model.selectedRunID == nil else { return }
-            if let firstRun = escalationAttentionRows.first {
-                selectedRunDetailTab = .overview
-                model.selectRun(firstRun.runID)
-            }
+            guard focusedLaneID == escalationAttentionLaneID, model.selectedRunID == nil,
+                  let firstRun = escalationAttentionRows.first else { return }
+            selectedRunDetailTab = .overview
+            model.selectRun(firstRun.runID)
         }
     }
 
@@ -438,9 +400,7 @@ struct RunsHomeView: View {
         escalationAttentionRows(from: workbench.sidebarLanes)
     }
 
-    private func escalationAttentionRows(
-        from lanes: [RunsWorkbenchPresentationModel.SidebarLane]
-    ) -> [P031RunsHomeRowPresentation] {
+    private func escalationAttentionRows(from lanes: [RunsWorkbenchPresentationModel.SidebarLane]) -> [P031RunsHomeRowPresentation] {
         let attentionRunIDs = Set(model.escalationAttentionSnapshots.map(\.runId))
         guard !attentionRunIDs.isEmpty else { return [] }
         return lanes.flatMap(\.runs).filter { attentionRunIDs.contains($0.runID) }
@@ -460,9 +420,7 @@ struct RunsHomeView: View {
 
             if let runDetail = model.runDetail {
                 Picker("Run section", selection: $selectedRunDetailTab) {
-                    ForEach(P031RunDetailTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
-                    }
+                    ForEach(P031RunDetailTab.allCases) { tab in Text(tab.title).tag(tab) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -490,27 +448,13 @@ struct RunsHomeView: View {
 
     @ViewBuilder
     private var runDetailAlert: some View {
-        if let message = model.daemonSchemaMismatchMessage {
+        if let message = model.daemonSchemaMismatchMessage ?? model.daemonBuildMismatchMessage {
             P031DaemonUpdateRequiredCard(
-                title: "Daemon schema mismatch",
+                title: model.daemonSchemaMismatchMessage != nil ? "Daemon schema mismatch" : "Daemon update required",
                 message: message,
                 restartError: model.daemonRestartError,
                 isRestarting: model.isRestartingDaemon,
-                onRestart: {
-                    Task { await model.restartDaemonForUpdateRequired() }
-                }
-            )
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-        } else if let message = model.daemonBuildMismatchMessage {
-            P031DaemonUpdateRequiredCard(
-                title: "Daemon update required",
-                message: message,
-                restartError: model.daemonRestartError,
-                isRestarting: model.isRestartingDaemon,
-                onRestart: {
-                    Task { await model.restartDaemonForUpdateRequired() }
-                }
+                onRestart: { Task { await model.restartDaemonForUpdateRequired() } }
             )
             .padding(.horizontal, 20)
             .padding(.top, 20)
@@ -538,112 +482,43 @@ struct RunsHomeView: View {
                     switch selectedRunDetailTab {
                     case .overview:
                         if let header = workbench.summaryHeader {
-                            P036RunDetailSummaryCard(
-                                header: header,
-                                onCheckSystemReadiness: {
-                                    NotificationCenter.default.post(
-                                        name: .chainworksOpenSystemReadiness,
-                                        object: nil
-                                    )
-                                }
-                            )
+                            P036RunDetailSummaryCard(header: header) {
+                                NotificationCenter.default.post(name: .chainworksOpenSystemReadiness, object: nil)
+                            }
                         }
-
-                        if !workbench.inlineApprovals.isEmpty {
-                            P036ApprovalWorkbenchCard(
-                                rows: workbench.inlineApprovals,
-                                onApprove: { id in await model.settleApproval(id, action: .approve) },
-                                onReject: { id in await model.settleApproval(id, action: .reject(reason: "inline_ui_reject")) },
-                                resolvingIDs: model.resolvingApprovalIDs
-                            )
-                        }
-
+                        if !workbench.inlineApprovals.isEmpty { approvalCard }
                         if let stageMap = workbench.stageMap {
                             P036OverviewCommandCenterCard(
-                                map: stageMap,
-                                activeAgents: workbench.activeTimelineAgents,
-                                artifacts: workbench.artifactsAndReports,
-                                recoveryEvidence: workbench.recoveryEvidence
+                                map: stageMap, activeAgents: workbench.activeTimelineAgents,
+                                artifacts: workbench.artifactsAndReports, recoveryEvidence: workbench.recoveryEvidence
                             )
                         }
-
                         if let continuationReadback = runDetail.continuationReadback {
                             P086ContinuationReadbackCard(presentation: continuationReadback)
                         }
-
                         if !workbench.artifactsAndReports.isEmpty {
                             P036ArtifactWorkbenchCard(rows: workbench.artifactsAndReports)
                         }
-
                         if !workbench.recoveryEvidence.isEmpty {
                             P036RecoveryEvidenceCard(rows: workbench.recoveryEvidence)
                         }
-
-                        if let health = workbench.freshnessAndHealth {
-                            P036SystemReadinessCard(health: health)
-                        }
-
-                        // P083: id anchors this card for Open Provider Session Evidence scroll navigation.
+                        if let health = workbench.freshnessAndHealth { P036SystemReadinessCard(health: health) }
                         P046SessionObservabilityCard(model: p046Model)
                             .id("p083-provider-session-evidence-anchor")
-
-                        // P083: identity-ambiguous sessions that require manual process identity
-                        // verification before shutdown proceeds. Per manual_process_identity_check_ui_v1.
-                        P083IdentityAmbiguousInboxView(
-                            sessions: p083SessionsModel.sessions,
-                            onRetryIdentityCheck: { _ in p083SessionsModel.refreshCurrentRun() },
-                            onMarkProcessAbsent: { sessionId in
-                                // P083 UI action boundary: Mark Process Absent routes through the
-                                // external MCP operator command path per ui-action-boundary.md.
-                                // Copy the MCP guidance to the pasteboard for the operator.
-                                p083CopyMarkProcessAbsentGuidance(providerSessionId: sessionId)
-                            },
-                            onOpenProviderSessionEvidence: { _ in
-                                // Navigate to the overview tab (where P046SessionObservabilityCard lives)
-                                // and scroll to the session evidence anchor per manual_process_identity_check_ui_v1.
-                                selectedRunDetailTab = .overview
-                                withAnimation(.easeInOut(duration: 0.16)) {
-                                    proxy.scrollTo("p083-provider-session-evidence-anchor", anchor: .top)
-                                }
-                            }
-                        )
+                        p083IdentityInbox(proxy: proxy)
 
                     case .stages:
-                        if let stageMap = workbench.stageMap {
-                            P036StageMapCard(map: stageMap)
-                        }
-                        // P083 manual_process_identity_check_ui_v1: stage detail provider-session
-                        // row surface. Banner shows for any held identity_ambiguous session
-                        // associated with the current run, regardless of which stage owns it.
-                        if !p083SessionsModel.sessions.isEmpty {
-                            P083IdentityAmbiguousInboxView(
-                                sessions: p083SessionsModel.sessions,
-                                onRetryIdentityCheck: { _ in p083SessionsModel.refreshCurrentRun() },
-                                onMarkProcessAbsent: { sessionId in
-                                    p083CopyMarkProcessAbsentGuidance(providerSessionId: sessionId)
-                                },
-                                onOpenProviderSessionEvidence: { _ in
-                                    selectedRunDetailTab = .overview
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        proxy.scrollTo("p083-provider-session-evidence-anchor", anchor: .top)
-                                    }
-                                }
-                            )
-                        }
+                        if let stageMap = workbench.stageMap { P036StageMapCard(map: stageMap) }
+                        if !p083SessionsModel.sessions.isEmpty { p083IdentityInbox(proxy: proxy) }
                     case .artifacts:
                         P031ArtifactViewerCard(
                             rows: runDetail.artifactViewerRows,
                             focusedStageID: focusedArtifactStageID,
-                            loadArtifactPreview: { id in await model.loadArtifactPreview(artifactID: id) },
+                            loadArtifactPreview: { await model.loadArtifactPreview(artifactID: $0) },
                             externalSelectedArtifactID: $selectedViewerArtifactID
                         )
                     case .approvals:
-                        P036ApprovalWorkbenchCard(
-                            rows: workbench.inlineApprovals,
-                            onApprove: { id in await model.settleApproval(id, action: .approve) },
-                            onReject: { id in await model.settleApproval(id, action: .reject(reason: "inline_ui_reject")) },
-                            resolvingIDs: model.resolvingApprovalIDs
-                        )
+                        approvalCard
                     case .timeline:
                         P036TimelineWorkbenchCard(
                             entries: timelineEntriesForSelectedRun(),
@@ -657,15 +532,9 @@ struct RunsHomeView: View {
                             inspectionHold: model.timelineInspectionHold,
                             observationState: model.timelineObservationState,
                             receiptWatermarks: model.timelineReceiptWatermarks,
-                            resolveTimelineRawDetail: { handle in
-                                await model.resolveTimelineRawDetail(handle: handle)
-                            },
-                            onInspectEntryChanged: { entryID in
-                                model.updateTimelineInspectionHold(entryID: entryID)
-                            },
-                            onFocusEntryChanged: { entryID in
-                                model.updateTimelineFocusedHold(entryID: entryID)
-                            },
+                            resolveTimelineRawDetail: { await model.resolveTimelineRawDetail(handle: $0) },
+                            onInspectEntryChanged: { model.updateTimelineInspectionHold(entryID: $0) },
+                            onFocusEntryChanged: { model.updateTimelineFocusedHold(entryID: $0) },
                             onSelectArtifact: { artifactID in
                                 selectedViewerArtifactID = artifactID
                                 selectedRunDetailTab = .artifacts
@@ -673,58 +542,31 @@ struct RunsHomeView: View {
                         )
                     case .reports:
                         P031ReportMetadataCard(rows: workbench.reportRows)
-                        if let runID = runDetail.runID {
-                            TempArtifactInventoryView(runID: runID)
-                        }
+                        if let runID = runDetail.runID { TempArtifactInventoryView(runID: runID) }
                     case .system:
-                        if let health = workbench.freshnessAndHealth {
-                            P036SystemReadinessCard(health: health)
-                        }
+                        if let health = workbench.freshnessAndHealth { P036SystemReadinessCard(health: health) }
                         if let runID = runDetail.runID, !runDetail.escalationChains.isEmpty {
                             EscalationInspectorAdapterView(
-                                runID: runID,
-                                chains: runDetail.escalationChains,
+                                runID: runID, chains: runDetail.escalationChains,
                                 traceJSONRedacted: runDetail.escalationTraceJSONRedacted
                             )
                         }
                         P031DaemonLifecycleCard(presentation: model.daemonLifecycle)
-                        // P083 manual_process_identity_check_ui_v1: recovery inbox item surface.
-                        // The system tab is the recovery context where operators investigate
-                        // held provider sessions alongside daemon lifecycle state.
-                        if !p083SessionsModel.sessions.isEmpty {
-                            P083IdentityAmbiguousInboxView(
-                                sessions: p083SessionsModel.sessions,
-                                onRetryIdentityCheck: { _ in p083SessionsModel.refreshCurrentRun() },
-                                onMarkProcessAbsent: { sessionId in
-                                    p083CopyMarkProcessAbsentGuidance(providerSessionId: sessionId)
-                                },
-                                onOpenProviderSessionEvidence: { _ in
-                                    selectedRunDetailTab = .overview
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        proxy.scrollTo("p083-provider-session-evidence-anchor", anchor: .top)
-                                    }
-                                }
-                            )
-                        }
+                        if !p083SessionsModel.sessions.isEmpty { p083IdentityInbox(proxy: proxy) }
                     }
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 20)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            // macOS 27: enables `swipeActions` on rows that live outside a List
-            // (e.g. the approval workbench cards in this scroll view).
             .forgeSwipeActionsContainerWhenAvailable()
             .overlay(alignment: .bottomTrailing) {
                 if selectedRunDetailTab == .timeline && (model.timelineInspectionHold.isHolding || !model.timelineInspectionHold.heldEntryIDs.isEmpty) {
                     Button {
                         model.clearTimelineInspectionHold()
-                        withAnimation {
-                            proxy.scrollTo("live-timeline-bottom", anchor: .bottom)
-                        }
+                        withAnimation { proxy.scrollTo("live-timeline-bottom", anchor: .bottom) }
                     } label: {
-                        Label("Follow live", systemImage: "arrow.down.to.line")
-                            .font(.caption.weight(.medium))
+                        Label("Follow live", systemImage: "arrow.down.to.line").font(.caption.weight(.medium))
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -742,66 +584,18 @@ struct RunsHomeView: View {
         }
     }
 
-    private func activateCloseoutReadinessFromCompactSignal() {
-        selectedRunDetailTab = .overview
-        DispatchQueue.main.async {
-            closeoutReadinessScrollRequest += 1
-        }
-    }
-
-    private func focusCloseoutPrimaryUnblock() {
-        selectedRunDetailTab = .overview
-        DispatchQueue.main.async {
-            closeoutReadinessScrollRequest += 1
-        }
+    private var approvalCard: some View {
+        P036ApprovalWorkbenchCard(
+            rows: workbench.inlineApprovals,
+            onApprove: { await model.settleApproval($0, action: .approve) },
+            onReject: { await model.settleApproval($0, action: .reject(reason: "inline_ui_reject")) },
+            resolvingIDs: model.resolvingApprovalIDs
+        )
     }
 
     private func timelineEntriesForSelectedRun() -> [RunsWorkbenchPresentationModel.TimelineEntry] {
-        let liveEntries = model.runtimeTimelineEvents.map { event in
-            RunsWorkbenchPresentationModel.TimelineEntry(
-                id: event.id,
-                kind: RunsWorkbenchPresentationModel.TimelineEntryKind(rawValue: event.surfaceLabel) ?? .sessionEvent,
-                title: event.title,
-                detail: event.detail,
-                timestamp: event.timestamp,
-                displayTime: event.timestamp.formatted(date: .omitted, time: .standard),
-                stageID: event.stageID,
-                surfaceLabel: event.surfaceLabel,
-                agentID: event.agentID,
-                sessionID: event.sessionGenerationID,
-                isCollapsed: false,
-                rawDetail: event.rawDetail,
-                rawDetailBytes: event.rawDetailBytes,
-                rawDetailTruncated: event.rawDetailTruncated,
-                rawDetailHandle: event.rawDetailHandle,
-                rawDetailDigest: event.rawDetailDigest,
-                fullRawAvailable: event.fullRawAvailable,
-                detailDigest: event.detailDigest,
-                detailCharCount: event.detailCharCount,
-                chunkCount: event.chunkCount,
-                isStreaming: event.isStreaming,
-                isTerminal: event.isTerminal,
-                stateLabel: event.stateLabel,
-                providerID: event.provider,
-                attemptIndex: event.attemptIndex,
-                agentExecutionID: event.agentExecutionID,
-                stageExecutionID: event.stageExecutionID,
-                receivedAt: event.receivedAt,
-                terminalOutcome: event.terminalOutcome ?? (event.eventKind == "session_failed" ? "failed" : (event.eventKind == "session_cancelled" ? "cancelled" : (event.eventKind == "session_completed" ? "completed" : nil))),
-                eventKind: event.eventKind
-            )
-        }
+        let liveEntries = model.runtimeTimelineEvents.map { $0.toTimelineEntry(includeEventKind: true) }
         return liveEntries.isEmpty ? workbench.timelineEntries : liveEntries
-    }
-
-    private func artifactCountsByStageID(
-        for runDetail: P031RunDetailPresentation
-    ) -> [String: Int] {
-        Dictionary(
-            grouping: runDetail.artifactViewerRows,
-            by: { $0.stageExecutionID ?? $0.stageID }
-        )
-        .mapValues { $0.count }
     }
 }
 
@@ -831,6 +625,54 @@ struct P036RuntimeTimelineBuffer {
         record(event, selectedRunID: selectedRunID, inspectionHold: &dummyHold)
     }
 
+    private static func copyEvent(
+        from base: P031RuntimeTimelineEventPresentation,
+        id: String? = nil,
+        stageID: String?? = nil,
+        title: String? = nil,
+        detail: String? = nil,
+        surfaceLabel: String? = nil,
+        sessionGenerationID: String?? = nil,
+        rawDetail: String?? = nil,
+        rawDetailBytes: Int?? = nil,
+        rawDetailTruncated: Bool? = nil,
+        rawDetailHandle: String?? = nil,
+        rawDetailDigest: String?? = nil,
+        fullRawAvailable: Bool? = nil,
+        detailCharCount: Int?? = nil,
+        chunkCount: Int?? = nil,
+        isStreaming: Bool? = nil,
+        isTerminal: Bool? = nil,
+        stateLabel: String?? = nil,
+        terminalOutcome: String?? = nil,
+        attemptIndex: Int?? = nil,
+        agentExecutionID: String?? = nil,
+        stageExecutionID: String?? = nil,
+        receivedAt: Date? = nil
+    ) -> P031RuntimeTimelineEventPresentation {
+        P031RuntimeTimelineEventPresentation(
+            id: id ?? base.id, runID: base.runID, stageID: stageID ?? base.stageID,
+            agentID: base.agentID, provider: base.provider, eventKind: base.eventKind,
+            title: title ?? base.title, detail: detail ?? base.detail,
+            surfaceLabel: surfaceLabel ?? base.surfaceLabel,
+            sessionGenerationID: sessionGenerationID ?? base.sessionGenerationID,
+            timestamp: base.timestamp, rawDetail: rawDetail ?? base.rawDetail,
+            rawDetailBytes: rawDetailBytes ?? base.rawDetailBytes,
+            rawDetailTruncated: rawDetailTruncated ?? base.rawDetailTruncated,
+            rawDetailHandle: rawDetailHandle ?? base.rawDetailHandle,
+            rawDetailDigest: rawDetailDigest ?? base.rawDetailDigest,
+            fullRawAvailable: fullRawAvailable ?? base.fullRawAvailable,
+            detailDigest: base.detailDigest, detailCharCount: detailCharCount ?? base.detailCharCount,
+            chunkCount: chunkCount ?? base.chunkCount, isStreaming: isStreaming ?? base.isStreaming,
+            isTerminal: isTerminal ?? base.isTerminal, stateLabel: stateLabel ?? base.stateLabel,
+            terminalOutcome: terminalOutcome ?? base.terminalOutcome,
+            attemptIndex: attemptIndex ?? base.attemptIndex,
+            agentExecutionID: agentExecutionID ?? base.agentExecutionID,
+            stageExecutionID: stageExecutionID ?? base.stageExecutionID,
+            receivedAt: receivedAt ?? base.receivedAt
+        )
+    }
+
     mutating func record(
         _ event: P031RuntimeTimelineEventPresentation,
         selectedRunID: String?,
@@ -842,14 +684,9 @@ struct P036RuntimeTimelineBuffer {
         guard selectedRunID == event.runID else { return }
 
         let attribution = correlator.attribute(
-            stageID: event.stageID,
-            agentID: event.agentID,
-            sessionGenerationID: event.sessionGenerationID,
-            eventKind: event.eventKind,
-            isTerminal: event.isTerminal,
-            surfaceLabel: event.surfaceLabel,
-            durableStageAttempt: durableStageAttempt,
-            explicitAttemptIndex: event.attemptIndex
+            stageID: event.stageID, agentID: event.agentID, sessionGenerationID: event.sessionGenerationID,
+            eventKind: event.eventKind, isTerminal: event.isTerminal, surfaceLabel: event.surfaceLabel,
+            durableStageAttempt: durableStageAttempt, explicitAttemptIndex: event.attemptIndex
         )
 
         var attributedEvent = event
@@ -857,242 +694,134 @@ struct P036RuntimeTimelineBuffer {
             attributedEvent = attributedEvent.withAttemptIndex(attemptNumber)
         }
 
-        // API-001: Enrich execution lineage from activeAgentTimelineEntries using the correlator-derived attemptIndex
         if (attributedEvent.stageExecutionID == nil || attributedEvent.agentExecutionID == nil),
            let attempt = attributedEvent.attemptIndex,
-           !isTopologyStaleAfterReconnect {
-            if let matching = activeAgentTimelineEntries.first(where: {
-                $0.agentID == attributedEvent.agentID &&
-                (attributedEvent.stageID == nil || $0.stageID == attributedEvent.stageID) &&
-                (attributedEvent.sessionGenerationID == nil || $0.sessionID == attributedEvent.sessionGenerationID) &&
-                attempt == ($0.attemptIndex ?? 1)
-            }) {
-                attributedEvent = attributedEvent.withExecutionLineage(
-                    stageExecutionID: attributedEvent.stageExecutionID ?? matching.stageExecutionID,
-                    agentExecutionID: attributedEvent.agentExecutionID ?? (matching.agentExecutionID ?? matching.id)
-                )
-            }
+           !isTopologyStaleAfterReconnect,
+           let matching = activeAgentTimelineEntries.first(where: {
+               $0.agentID == attributedEvent.agentID
+                   && (attributedEvent.stageID == nil || $0.stageID == attributedEvent.stageID)
+                   && (attributedEvent.sessionGenerationID == nil || $0.sessionID == attributedEvent.sessionGenerationID)
+                   && attempt == ($0.attemptIndex ?? 1)
+           }) {
+            attributedEvent = attributedEvent.withExecutionLineage(
+                stageExecutionID: attributedEvent.stageExecutionID ?? matching.stageExecutionID,
+                agentExecutionID: attributedEvent.agentExecutionID ?? (matching.agentExecutionID ?? matching.id)
+            )
         }
 
         if let attempt = attributedEvent.attemptIndex {
-            let stageExecID = attributedEvent.stageExecutionID ?? attributedEvent.stageID ?? "unknown_stage"
-            let agentExecID = attributedEvent.agentExecutionID ?? attributedEvent.agentID
-            let key = P103TimelineComposer.LanePartitionKey(stageExecutionID: stageExecID, agentExecutionID: agentExecID, attemptIndex: attempt)
+            let key = P103TimelineComposer.LanePartitionKey(
+                stageExecutionID: attributedEvent.stageExecutionID ?? attributedEvent.stageID ?? "unknown_stage",
+                agentExecutionID: attributedEvent.agentExecutionID ?? attributedEvent.agentID,
+                attemptIndex: attempt
+            )
             let receiptDate = attributedEvent.receivedAt
-            if let existing = receiptWatermarks[key] {
-                receiptWatermarks[key] = max(existing, receiptDate)
-            } else {
-                receiptWatermarks[key] = receiptDate
-            }
+            receiptWatermarks[key] = receiptWatermarks[key].map { max($0, receiptDate) } ?? receiptDate
             if let explicitStage = attributedEvent.stageExecutionID, let explicitAgent = attributedEvent.agentExecutionID {
-                let explicitKey = P103TimelineComposer.LanePartitionKey(stageExecutionID: explicitStage, agentExecutionID: explicitAgent, attemptIndex: attempt)
-                receiptWatermarks[explicitKey] = receiptDate
+                receiptWatermarks[P103TimelineComposer.LanePartitionKey(stageExecutionID: explicitStage, agentExecutionID: explicitAgent, attemptIndex: attempt)] = receiptDate
             }
         }
 
-        // REL-002 & P1-01: Unattributed ambiguous events remain unattached and unmerged
         if attribution.isUnattributed {
-            let standaloneEvent = P031RuntimeTimelineEventPresentation(
-                id: attributedEvent.id,
-                runID: attributedEvent.runID,
-                stageID: attributedEvent.stageID,
-                agentID: attributedEvent.agentID,
-                provider: attributedEvent.provider,
-                eventKind: attributedEvent.eventKind,
-                title: attributedEvent.title,
-                detail: attributedEvent.detail.isEmpty ? (attributedEvent.eventKind == "session_failed" ? "Session failed" : (attributedEvent.eventKind == "session_completed" ? "Session completed" : attributedEvent.detail)) : attributedEvent.detail,
-                surfaceLabel: attributedEvent.surfaceLabel,
-                sessionGenerationID: attributedEvent.sessionGenerationID,
-                timestamp: attributedEvent.timestamp,
-                rawDetail: attributedEvent.rawDetail,
-                rawDetailBytes: attributedEvent.rawDetailBytes,
-                rawDetailTruncated: attributedEvent.rawDetailTruncated,
-                rawDetailHandle: attributedEvent.rawDetailHandle,
-                rawDetailDigest: attributedEvent.rawDetailDigest,
-                fullRawAvailable: attributedEvent.fullRawAvailable,
-                detailDigest: attributedEvent.detailDigest,
-                detailCharCount: attributedEvent.detailCharCount,
-                chunkCount: 1,
-                isStreaming: false,
-                isTerminal: attributedEvent.isTerminal,
-                stateLabel: attributedEvent.stateLabel,
-                attemptIndex: nil,
-                agentExecutionID: attributedEvent.agentExecutionID,
-                stageExecutionID: attributedEvent.stageExecutionID,
-                receivedAt: attributedEvent.receivedAt
-            )
-            append(standaloneEvent, inspectionHold: &inspectionHold)
+            let fallbackDetail = attributedEvent.detail.isEmpty
+                ? (attributedEvent.eventKind == "session_failed" ? "Session failed" : (attributedEvent.eventKind == "session_completed" ? "Session completed" : attributedEvent.detail))
+                : attributedEvent.detail
+            append(Self.copyEvent(from: attributedEvent, detail: fallbackDetail, chunkCount: .some(1), isStreaming: false, terminalOutcome: .some(nil), attemptIndex: .some(nil)), inspectionHold: &inspectionHold)
             return
         }
 
         if attributedEvent.surfaceLabel == "final_response" {
-            collapseResponseChunks(
-                matching: attributedEvent,
-                fallbackTerminalEvent: attributedEvent,
-                terminalDetailOverride: attributedEvent.detail,
-                inspectionHold: &inspectionHold
-            )
+            collapseResponseChunks(matching: attributedEvent, fallbackTerminalEvent: attributedEvent, terminalDetailOverride: attributedEvent.detail, inspectionHold: &inspectionHold)
             return
         }
-
         if attributedEvent.eventKind == "session_completed" || attributedEvent.eventKind == "session_failed" {
-            collapseResponseChunks(
-                matching: attributedEvent,
-                fallbackTerminalEvent: attributedEvent,
-                terminalDetailOverride: nil,
-                inspectionHold: &inspectionHold
-            )
+            collapseResponseChunks(matching: attributedEvent, fallbackTerminalEvent: attributedEvent, terminalDetailOverride: nil, inspectionHold: &inspectionHold)
             return
         }
-
         if Self.isResponseChunk(attributedEvent) {
             mergeResponseChunk(attributedEvent, inspectionHold: &inspectionHold)
             return
         }
-
         if Self.isProviderActionCompletion(attributedEvent) {
             collapseProviderActionCompletion(attributedEvent, inspectionHold: &inspectionHold)
             return
         }
-
         append(attributedEvent, inspectionHold: &inspectionHold)
     }
 
-    private mutating func append(
-        _ event: P031RuntimeTimelineEventPresentation,
-        inspectionHold: inout TimelineInspectionHold
-    ) {
+    private mutating func append(_ event: P031RuntimeTimelineEventPresentation, inspectionHold: inout TimelineInspectionHold) {
         events.append(event)
         trimToVisibleLimit(retainingEntryIDs: inspectionHold.heldEntryIDs)
     }
 
     private mutating func trimToVisibleLimit(retainingEntryIDs: Set<String> = []) {
         while events.count > 40 {
-            if let removableIndex = events.indices.first(where: { index in
-                let candidate = events[index]
-                if retainingEntryIDs.contains(candidate.id) {
-                    return false
-                }
-                return !Self.isResponseChunk(candidate)
-            }) {
-                events.remove(at: removableIndex)
-            } else if let removableIndex = events.indices.first(where: { index in
-                let candidate = events[index]
-                if retainingEntryIDs.contains(candidate.id) {
-                    return false
-                }
-                return true
-            }) {
-                events.remove(at: removableIndex)
+            if let idx = events.indices.first(where: { !retainingEntryIDs.contains(events[$0].id) && !Self.isResponseChunk(events[$0]) })
+                ?? events.indices.first(where: { !retainingEntryIDs.contains(events[$0].id) }) {
+                events.remove(at: idx)
             } else {
                 break
             }
         }
     }
 
-    private mutating func mergeResponseChunk(
-        _ event: P031RuntimeTimelineEventPresentation,
-        inspectionHold: inout TimelineInspectionHold
-    ) {
-        guard let existingIndex = events.indices.reversed().first(where: { index in
-            let existing = events[index]
-            return Self.isResponseChunk(existing)
-                && Self.matchesAgentSession(existing, terminalEvent: event)
-        })
-        else {
+    private mutating func mergeResponseChunk(_ event: P031RuntimeTimelineEventPresentation, inspectionHold: inout TimelineInspectionHold) {
+        guard let existingIndex = events.indices.reversed().first(where: {
+            Self.isResponseChunk(events[$0]) && Self.matchesAgentSession(events[$0], terminalEvent: event)
+        }) else {
             append(Self.normalizedResponseChunk(event), inspectionHold: &inspectionHold)
             return
         }
 
         let previous = events.remove(at: existingIndex)
-        let previousRawDetail = previous.rawDetail ?? previous.detail
-        let incomingRawDetail = event.rawDetail ?? event.detail
-        let combinedRawDetail = previousRawDetail + incomingRawDetail
-        let rawDetailWasTruncated = previous.rawDetailTruncated
-            || event.rawDetailTruncated
-            || combinedRawDetail.utf8.count > Self.retainedRawResponseDetailLimitBytes
-        let rawDetail = Self.boundedRawResponseDetail(combinedRawDetail)
-        let rawDetailBytes = Self.combinedRawDetailBytes(previous.rawDetailBytes, event.rawDetailBytes)
-        let rawDetailHandle = event.rawDetailHandle ?? previous.rawDetailHandle
-        append(P031RuntimeTimelineEventPresentation(
-            id: previous.id,
-            runID: event.runID,
-            stageID: event.stageID ?? previous.stageID,
-            agentID: event.agentID,
-            provider: event.provider,
-            eventKind: event.eventKind,
-            title: event.title,
+        let combinedRaw = (previous.rawDetail ?? previous.detail) + (event.rawDetail ?? event.detail)
+        let truncated = previous.rawDetailTruncated || event.rawDetailTruncated || combinedRaw.utf8.count > Self.retainedRawResponseDetailLimitBytes
+        let rawDetail = Self.boundedRawResponseDetail(combinedRaw)
+        let handle = event.rawDetailHandle ?? previous.rawDetailHandle
+        append(Self.copyEvent(
+            from: event, id: previous.id, stageID: .some(event.stageID ?? previous.stageID),
             detail: Self.boundedLiveResponseDetail(rawDetail),
-            surfaceLabel: event.surfaceLabel,
-            sessionGenerationID: previous.sessionGenerationID ?? event.sessionGenerationID,
-            timestamp: event.timestamp,
-            rawDetail: rawDetail,
-            rawDetailBytes: rawDetailBytes,
-            rawDetailTruncated: rawDetailWasTruncated,
-            rawDetailHandle: rawDetailHandle,
-            rawDetailDigest: event.rawDetailDigest ?? previous.rawDetailDigest,
-            fullRawAvailable: !rawDetailWasTruncated
-                || (rawDetailHandle != nil && event.fullRawAvailable && previous.fullRawAvailable),
-            detailDigest: event.detailDigest ?? previous.detailDigest,
-            detailCharCount: rawDetail.count,
-            chunkCount: (previous.chunkCount ?? 1) + (event.chunkCount ?? 1),
-            isStreaming: true,
-            isTerminal: false,
-            stateLabel: event.stateLabel ?? previous.stateLabel,
-            terminalOutcome: event.terminalOutcome ?? previous.terminalOutcome,
-            attemptIndex: event.attemptIndex ?? previous.attemptIndex,
-            agentExecutionID: event.agentExecutionID ?? previous.agentExecutionID,
-            stageExecutionID: event.stageExecutionID ?? previous.stageExecutionID,
+            sessionGenerationID: .some(previous.sessionGenerationID ?? event.sessionGenerationID),
+            rawDetail: .some(rawDetail),
+            rawDetailBytes: .some(Self.combinedRawDetailBytes(previous.rawDetailBytes, event.rawDetailBytes)),
+            rawDetailTruncated: truncated, rawDetailHandle: .some(handle),
+            rawDetailDigest: .some(event.rawDetailDigest ?? previous.rawDetailDigest),
+            fullRawAvailable: !truncated || (handle != nil && event.fullRawAvailable && previous.fullRawAvailable),
+            detailCharCount: .some(rawDetail.count),
+            chunkCount: .some((previous.chunkCount ?? 1) + (event.chunkCount ?? 1)),
+            isStreaming: true, isTerminal: false,
+            stateLabel: .some(event.stateLabel ?? previous.stateLabel),
+            terminalOutcome: .some(event.terminalOutcome ?? previous.terminalOutcome),
+            attemptIndex: .some(event.attemptIndex ?? previous.attemptIndex),
+            agentExecutionID: .some(event.agentExecutionID ?? previous.agentExecutionID),
+            stageExecutionID: .some(event.stageExecutionID ?? previous.stageExecutionID),
             receivedAt: max(previous.receivedAt, event.receivedAt)
         ), inspectionHold: &inspectionHold)
     }
 
-    private mutating func collapseProviderActionCompletion(
-        _ event: P031RuntimeTimelineEventPresentation,
-        inspectionHold: inout TimelineInspectionHold
-    ) {
+    private mutating func collapseProviderActionCompletion(_ event: P031RuntimeTimelineEventPresentation, inspectionHold: inout TimelineInspectionHold) {
         guard let incomingIdentity = Self.providerActionIdentity(for: event),
-              let existingIndex = events.indices.reversed().first(where: { index in
-                  let existing = events[index]
-                  return Self.isProviderActionInProgress(existing)
-                      && Self.matchesAgentSession(existing, terminalEvent: event)
-                      && Self.providerActionIdentity(for: existing) == incomingIdentity
-              })
-        else {
+              let existingIndex = events.indices.reversed().first(where: {
+                  Self.isProviderActionInProgress(events[$0])
+                      && Self.matchesAgentSession(events[$0], terminalEvent: event)
+                      && Self.providerActionIdentity(for: events[$0]) == incomingIdentity
+              }) else {
             append(event, inspectionHold: &inspectionHold)
             return
         }
 
         let previous = events.remove(at: existingIndex)
         inspectionHold.transferID(from: previous.id, to: event.id)
-        append(P031RuntimeTimelineEventPresentation(
-            id: event.id,
-            runID: event.runID,
-            stageID: event.stageID ?? previous.stageID,
-            agentID: event.agentID,
-            provider: event.provider,
-            eventKind: event.eventKind,
-            title: event.title,
-            detail: event.detail,
-            surfaceLabel: event.surfaceLabel,
-            sessionGenerationID: event.sessionGenerationID ?? previous.sessionGenerationID,
-            timestamp: event.timestamp,
-            rawDetail: event.rawDetail ?? event.detail,
-            rawDetailBytes: event.rawDetailBytes,
-            rawDetailTruncated: event.rawDetailTruncated,
-            rawDetailHandle: event.rawDetailHandle,
-            rawDetailDigest: event.rawDetailDigest,
-            fullRawAvailable: event.fullRawAvailable,
-            detailDigest: event.detailDigest,
-            detailCharCount: event.detailCharCount,
-            chunkCount: event.chunkCount,
-            isStreaming: false,
-            isTerminal: true,
-            stateLabel: event.stateLabel ?? previous.stateLabel,
-            attemptIndex: event.attemptIndex ?? previous.attemptIndex,
-            agentExecutionID: event.agentExecutionID ?? previous.agentExecutionID,
-            stageExecutionID: event.stageExecutionID ?? previous.stageExecutionID,
-            receivedAt: event.receivedAt
+        append(Self.copyEvent(
+            from: event, stageID: .some(event.stageID ?? previous.stageID),
+            sessionGenerationID: .some(event.sessionGenerationID ?? previous.sessionGenerationID),
+            rawDetail: .some(event.rawDetail ?? event.detail),
+            isStreaming: false, isTerminal: true,
+            stateLabel: .some(event.stateLabel ?? previous.stateLabel),
+            terminalOutcome: .some(nil),
+            attemptIndex: .some(event.attemptIndex ?? previous.attemptIndex),
+            agentExecutionID: .some(event.agentExecutionID ?? previous.agentExecutionID),
+            stageExecutionID: .some(event.stageExecutionID ?? previous.stageExecutionID)
         ), inspectionHold: &inspectionHold)
     }
 
@@ -1102,96 +831,43 @@ struct P036RuntimeTimelineBuffer {
         terminalDetailOverride: String?,
         inspectionHold: inout TimelineInspectionHold
     ) {
-        let matchingChunks = events.filter { existing in
-            Self.isResponseChunk(existing)
-                && Self.matchesAgentSession(existing, terminalEvent: terminalEvent)
-        }
-        let rawDetail = Self.accumulatedResponseDetail(
-            for: matchingChunks,
-            override: terminalDetailOverride
-        )
-        let effectiveDetail: String
-        if !rawDetail.isEmpty {
-            effectiveDetail = rawDetail
-        } else if !fallbackTerminalEvent.detail.isEmpty {
-            effectiveDetail = fallbackTerminalEvent.detail
-        } else if fallbackTerminalEvent.eventKind == "session_failed" {
-            effectiveDetail = "Session failed"
-        } else {
-            effectiveDetail = "Session completed"
-        }
-
-        let structuredSummaryCandidate: String?
-        if let override = terminalDetailOverride, !override.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            structuredSummaryCandidate = override.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else if !fallbackTerminalEvent.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            structuredSummaryCandidate = fallbackTerminalEvent.detail.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            structuredSummaryCandidate = nil
-        }
-
-        let summaryDetail = Self.summaryDetail(
-            for: matchingChunks,
-            rawDetail: effectiveDetail,
-            structuredSummary: structuredSummaryCandidate
-        )
-        let rawDetailWasTruncated = matchingChunks.contains(where: \.rawDetailTruncated)
-            || effectiveDetail.utf8.count >= Self.retainedRawResponseDetailLimitBytes
-        let rawDetailBytes = Self.accumulatedRawDetailBytes(
-            for: matchingChunks,
-            fallback: fallbackTerminalEvent
-        )
-
+        let matchingChunks = events.filter { Self.isResponseChunk($0) && Self.matchesAgentSession($0, terminalEvent: terminalEvent) }
+        let rawDetail = Self.accumulatedResponseDetail(for: matchingChunks, override: terminalDetailOverride)
+        let effectiveDetail = !rawDetail.isEmpty ? rawDetail
+            : (!fallbackTerminalEvent.detail.isEmpty ? fallbackTerminalEvent.detail
+                : (fallbackTerminalEvent.eventKind == "session_failed" ? "Session failed" : "Session completed"))
+        let trimmedOverride = terminalDetailOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedFallback = fallbackTerminalEvent.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        let structuredSummaryCandidate = (trimmedOverride?.isEmpty == false ? trimmedOverride : nil)
+            ?? (trimmedFallback.isEmpty ? nil : trimmedFallback)
+        let summaryDetail = Self.summaryDetail(for: matchingChunks, rawDetail: effectiveDetail, structuredSummary: structuredSummaryCandidate)
+        let truncated = matchingChunks.contains(where: \.rawDetailTruncated) || effectiveDetail.utf8.count >= Self.retainedRawResponseDetailLimitBytes
         let summaryID = "\(fallbackTerminalEvent.id):response-summary"
-        for chunk in matchingChunks {
-            inspectionHold.transferID(from: chunk.id, to: summaryID)
-        }
-
-        events.removeAll { existing in
-            Self.isResponseChunk(existing)
-                && Self.matchesAgentSession(existing, terminalEvent: terminalEvent)
-        }
+        for chunk in matchingChunks { inspectionHold.transferID(from: chunk.id, to: summaryID) }
+        events.removeAll { Self.isResponseChunk($0) && Self.matchesAgentSession($0, terminalEvent: terminalEvent) }
 
         let lastChunk = matchingChunks.last ?? fallbackTerminalEvent
-        append(
-            P031RuntimeTimelineEventPresentation(
-                id: summaryID,
-                runID: fallbackTerminalEvent.runID,
-                stageID: lastChunk.stageID ?? fallbackTerminalEvent.stageID,
-                agentID: fallbackTerminalEvent.agentID,
-                provider: fallbackTerminalEvent.provider,
-                eventKind: fallbackTerminalEvent.eventKind,
-                title: fallbackTerminalEvent.eventKind == "session_failed"
-                    ? "Agent response failed"
-                    : "Agent response complete",
-                detail: summaryDetail,
-                surfaceLabel: "agent_summary",
-                sessionGenerationID: lastChunk.sessionGenerationID ?? fallbackTerminalEvent.sessionGenerationID,
-                timestamp: fallbackTerminalEvent.timestamp,
-                rawDetail: effectiveDetail,
-                rawDetailBytes: rawDetailBytes,
-                rawDetailTruncated: rawDetailWasTruncated,
-                rawDetailHandle: lastChunk.rawDetailHandle ?? fallbackTerminalEvent.rawDetailHandle,
-                rawDetailDigest: lastChunk.rawDetailDigest ?? fallbackTerminalEvent.rawDetailDigest,
-                fullRawAvailable: !rawDetailWasTruncated
-                    || ((lastChunk.rawDetailHandle ?? fallbackTerminalEvent.rawDetailHandle) != nil
-                        && lastChunk.fullRawAvailable
-                        && fallbackTerminalEvent.fullRawAvailable),
-                detailDigest: fallbackTerminalEvent.detailDigest,
-                detailCharCount: effectiveDetail.count,
-                chunkCount: matchingChunks.reduce(0) { total, chunk in
-                    total + (chunk.chunkCount ?? 1)
-                },
-                isStreaming: false,
-                isTerminal: true,
-                stateLabel: fallbackTerminalEvent.stateLabel ?? lastChunk.stateLabel,
-                attemptIndex: fallbackTerminalEvent.attemptIndex ?? lastChunk.attemptIndex,
-                agentExecutionID: fallbackTerminalEvent.agentExecutionID ?? lastChunk.agentExecutionID,
-                stageExecutionID: fallbackTerminalEvent.stageExecutionID ?? lastChunk.stageExecutionID,
-                receivedAt: fallbackTerminalEvent.receivedAt
-            ),
-            inspectionHold: &inspectionHold
-        )
+        let handle = lastChunk.rawDetailHandle ?? fallbackTerminalEvent.rawDetailHandle
+        append(Self.copyEvent(
+            from: fallbackTerminalEvent, id: summaryID,
+            stageID: .some(lastChunk.stageID ?? fallbackTerminalEvent.stageID),
+            title: fallbackTerminalEvent.eventKind == "session_failed" ? "Agent response failed" : "Agent response complete",
+            detail: summaryDetail, surfaceLabel: "agent_summary",
+            sessionGenerationID: .some(lastChunk.sessionGenerationID ?? fallbackTerminalEvent.sessionGenerationID),
+            rawDetail: .some(effectiveDetail),
+            rawDetailBytes: .some(Self.accumulatedRawDetailBytes(for: matchingChunks, fallback: fallbackTerminalEvent)),
+            rawDetailTruncated: truncated, rawDetailHandle: .some(handle),
+            rawDetailDigest: .some(lastChunk.rawDetailDigest ?? fallbackTerminalEvent.rawDetailDigest),
+            fullRawAvailable: !truncated || (handle != nil && lastChunk.fullRawAvailable && fallbackTerminalEvent.fullRawAvailable),
+            detailCharCount: .some(effectiveDetail.count),
+            chunkCount: .some(matchingChunks.reduce(0) { $0 + ($1.chunkCount ?? 1) }),
+            isStreaming: false, isTerminal: true,
+            stateLabel: .some(fallbackTerminalEvent.stateLabel ?? lastChunk.stateLabel),
+            terminalOutcome: .some(nil),
+            attemptIndex: .some(fallbackTerminalEvent.attemptIndex ?? lastChunk.attemptIndex),
+            agentExecutionID: .some(fallbackTerminalEvent.agentExecutionID ?? lastChunk.agentExecutionID),
+            stageExecutionID: .some(fallbackTerminalEvent.stageExecutionID ?? lastChunk.stageExecutionID)
+        ), inspectionHold: &inspectionHold)
     }
 
     private static func isResponseChunk(_ event: P031RuntimeTimelineEventPresentation) -> Bool {
@@ -1199,9 +875,7 @@ struct P036RuntimeTimelineBuffer {
     }
 
     private static func isProviderAction(_ event: P031RuntimeTimelineEventPresentation) -> Bool {
-        event.surfaceLabel == "provider_activity"
-            || event.surfaceLabel == "tool_call"
-            || event.surfaceLabel == "tool_call_update"
+        event.surfaceLabel == "provider_activity" || event.surfaceLabel == "tool_call" || event.surfaceLabel == "tool_call_update"
     }
 
     private static func isProviderActionInProgress(_ event: P031RuntimeTimelineEventPresentation) -> Bool {
@@ -1213,18 +887,13 @@ struct P036RuntimeTimelineBuffer {
     }
 
     private static func providerActionIdentity(for event: P031RuntimeTimelineEventPresentation) -> String? {
-        let tokens = event.detail.components(separatedBy: CharacterSet.whitespacesAndNewlines.union(
-            CharacterSet(charactersIn: "·'\"`()[]{}")
-        ))
-        let pathTokens = tokens.compactMap { rawToken -> String? in
-            let token = rawToken.trimmingCharacters(in: CharacterSet(charactersIn: ",;:"))
-            guard token.contains("/") || token.contains(".") else { return nil }
-            return token.split(separator: "/").last.map(String.init)
+        let tokens = event.detail.components(separatedBy: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "·'\"`()[]{}")))
+        let pathTokens = tokens.compactMap { raw -> String? in
+            let t = raw.trimmingCharacters(in: CharacterSet(charactersIn: ",;:"))
+            guard t.contains("/") || t.contains(".") else { return nil }
+            return t.split(separator: "/").last.map(String.init)
         }
-        if let lastPath = pathTokens.last, !lastPath.isEmpty {
-            return lastPath
-        }
-
+        if let lastPath = pathTokens.last, !lastPath.isEmpty { return lastPath }
         let normalized = event.detail
             .replacingOccurrences(of: "in_progress", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "completed", with: "", options: .caseInsensitive)
@@ -1237,63 +906,29 @@ struct P036RuntimeTimelineBuffer {
         return boundedRawDetailBytes(lhs + rhs)
     }
 
-    private static func accumulatedRawDetailBytes(
-        for chunks: [P031RuntimeTimelineEventPresentation],
-        fallback: P031RuntimeTimelineEventPresentation
-    ) -> Int? {
-        guard !chunks.isEmpty else {
-            return boundedRawDetailBytes(fallback.rawDetailBytes)
-        }
+    private static func accumulatedRawDetailBytes(for chunks: [P031RuntimeTimelineEventPresentation], fallback: P031RuntimeTimelineEventPresentation) -> Int? {
+        guard !chunks.isEmpty else { return boundedRawDetailBytes(fallback.rawDetailBytes) }
         var total = 0
         for chunk in chunks {
-            guard let rawDetailBytes = chunk.rawDetailBytes else {
-                return nil
-            }
-            total += rawDetailBytes
+            guard let bytes = chunk.rawDetailBytes else { return nil }
+            total += bytes
         }
         return boundedRawDetailBytes(total)
     }
 
-    private static func boundedRawDetailBytes(_ bytes: Int?) -> Int? {
-        bytes.map { min($0, retainedRawResponseDetailLimitBytes) }
-    }
+    private static func boundedRawDetailBytes(_ bytes: Int?) -> Int? { bytes.map { min($0, retainedRawResponseDetailLimitBytes) } }
 
-    private static func normalizedResponseChunk(
-        _ event: P031RuntimeTimelineEventPresentation
-    ) -> P031RuntimeTimelineEventPresentation {
-        let incomingRawDetail = event.rawDetail ?? event.detail
-        let rawDetailWasTruncated = event.rawDetailTruncated
-            || incomingRawDetail.utf8.count > Self.retainedRawResponseDetailLimitBytes
-        let rawDetail = Self.boundedRawResponseDetail(incomingRawDetail)
-        return P031RuntimeTimelineEventPresentation(
-            id: event.id,
-            runID: event.runID,
-            stageID: event.stageID,
-            agentID: event.agentID,
-            provider: event.provider,
-            eventKind: event.eventKind,
-            title: event.title,
-            detail: Self.boundedLiveResponseDetail(rawDetail),
-            surfaceLabel: event.surfaceLabel,
-            sessionGenerationID: event.sessionGenerationID,
-            timestamp: event.timestamp,
-            rawDetail: rawDetail,
-            rawDetailBytes: Self.boundedRawDetailBytes(event.rawDetailBytes),
-            rawDetailTruncated: rawDetailWasTruncated,
-            rawDetailHandle: event.rawDetailHandle,
-            rawDetailDigest: event.rawDetailDigest,
-            fullRawAvailable: !rawDetailWasTruncated
-                || (event.rawDetailHandle != nil && event.fullRawAvailable),
-            detailDigest: event.detailDigest,
-            detailCharCount: rawDetail.count,
-            chunkCount: event.chunkCount ?? 1,
-            isStreaming: true,
-            isTerminal: false,
-            stateLabel: event.stateLabel,
-            attemptIndex: event.attemptIndex,
-            agentExecutionID: event.agentExecutionID,
-            stageExecutionID: event.stageExecutionID,
-            receivedAt: event.receivedAt
+    private static func normalizedResponseChunk(_ event: P031RuntimeTimelineEventPresentation) -> P031RuntimeTimelineEventPresentation {
+        let incomingRaw = event.rawDetail ?? event.detail
+        let truncated = event.rawDetailTruncated || incomingRaw.utf8.count > Self.retainedRawResponseDetailLimitBytes
+        let rawDetail = Self.boundedRawResponseDetail(incomingRaw)
+        return copyEvent(
+            from: event, detail: Self.boundedLiveResponseDetail(rawDetail),
+            rawDetail: .some(rawDetail), rawDetailBytes: .some(Self.boundedRawDetailBytes(event.rawDetailBytes)),
+            rawDetailTruncated: truncated,
+            fullRawAvailable: !truncated || (event.rawDetailHandle != nil && event.fullRawAvailable),
+            detailCharCount: .some(rawDetail.count), chunkCount: .some(event.chunkCount ?? 1),
+            isStreaming: true, isTerminal: false, terminalOutcome: .some(nil)
         )
     }
 
@@ -1474,53 +1109,12 @@ enum P031RuntimeTimelineSubscriptionLoop {
 }
 
 enum P031RunDetailTab: String, CaseIterable, Identifiable {
-    case overview
-    case stages
-    case artifacts
-    case approvals
-    case timeline
-    case reports
-    case system
-
+    case overview, stages, artifacts, approvals, timeline, reports, system
     var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .overview:
-            return "Overview"
-        case .stages:
-            return "Stages"
-        case .artifacts:
-            return "Artifacts"
-        case .approvals:
-            return "Approvals"
-        case .timeline:
-            return "Timeline"
-        case .reports:
-            return "Reports"
-        case .system:
-            return "System"
-        }
-    }
+    var title: String { rawValue.capitalized }
 }
 
-private enum P077CloseoutReadinessAnchor: Hashable {
-    case card
-}
-
-private enum P077CloseoutReadinessFocus: Hashable {
-    case compactSignal
-    case diagnosticsTrigger
-    case copyGeneration
-    case primaryUnblock
-    case secondaryBlocker(String)
-    case copyFallback
-    case recoveryLifecycle
-    case copyRecoveryTemplate
-    case recoveryCopyFeedback
-    case backlinkRoute
-    case modeExplainer
-}
+private enum P077CloseoutReadinessAnchor: Hashable { case card }
 
 nonisolated final class P081ApprovalActionAttemptStore: @unchecked Sendable {
     private let defaults: UserDefaults
@@ -1686,43 +1280,8 @@ final class P031ThinReadDashboardModel: ObservableObject {
     private var escalationAttentionObserverID: UUID?
 
     func updateTimelineInspectionHold(entryID: String?) {
-        if let entryID {
-            let entry = runtimeTimelineEvents.first(where: { $0.id == entryID })
-            timelineInspectionHold.updateForInspected(entry: entry.map { ev in
-                RunsWorkbenchPresentationModel.TimelineEntry(
-                    id: ev.id,
-                    kind: RunsWorkbenchPresentationModel.TimelineEntryKind(rawValue: ev.surfaceLabel) ?? .sessionEvent,
-                    title: ev.title,
-                    detail: ev.detail,
-                    timestamp: ev.timestamp,
-                    displayTime: ev.timestamp.formatted(date: .omitted, time: .standard),
-                    stageID: ev.stageID,
-                    surfaceLabel: ev.surfaceLabel,
-                    agentID: ev.agentID,
-                    sessionID: ev.sessionGenerationID,
-                    isCollapsed: false,
-                    rawDetail: ev.rawDetail,
-                    rawDetailBytes: ev.rawDetailBytes,
-                    rawDetailTruncated: ev.rawDetailTruncated,
-                    rawDetailHandle: ev.rawDetailHandle,
-                    rawDetailDigest: ev.rawDetailDigest,
-                    fullRawAvailable: ev.fullRawAvailable,
-                    detailDigest: ev.detailDigest,
-                    detailCharCount: ev.detailCharCount,
-                    chunkCount: ev.chunkCount,
-                    isStreaming: ev.isStreaming,
-                    isTerminal: ev.isTerminal,
-                    stateLabel: ev.stateLabel,
-                    providerID: ev.provider,
-                    attemptIndex: ev.attemptIndex,
-                    agentExecutionID: ev.agentExecutionID,
-                    stageExecutionID: ev.stageExecutionID,
-                    receivedAt: ev.receivedAt
-                )
-            })
-        } else {
-            timelineInspectionHold.updateForInspected(entry: nil)
-        }
+        let entry = entryID.flatMap { id in runtimeTimelineEvents.first { $0.id == id } }
+        timelineInspectionHold.updateForInspected(entry: entry?.toTimelineEntry(includeEventKind: false))
     }
 
     func updateTimelineFocusedHold(entryID: String?) {
@@ -1876,418 +1435,151 @@ final class P031ThinReadDashboardModel: ObservableObject {
     }
 
 #if DEBUG
+    nonisolated private static func emptyStream<T>() -> AsyncThrowingStream<T, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
     static func testLoaded(runDetail: P031RunDetailPresentation) -> P031ThinReadDashboardModel {
-        let freshness = runDetail.freshness
-        let selectedRunID = runDetail.runID ?? "test-run"
-        let runsHome = P031RunsHomePresentation(
-            orientation: nil,
-            rows: [],
-            freshness: freshness,
-            refreshFeedbackText: runDetail.refreshFeedbackText,
-            emptyStateTitle: nil,
-            errorDescription: nil
-        )
-        let approvals = P031ApprovalInboxPresentation(
-            rows: [],
-            freshness: freshness,
-            refreshFeedbackText: "No pending approvals",
-            emptyStateTitle: "No approvals",
-            errorDescription: nil
-        )
-        let daemon = P031DaemonLifecyclePresentation(
-            state: .ready,
-            buildSHA: nil,
-            pid: nil,
-            uptimeSeconds: nil,
-            title: "Control plane daemon",
-            detailLabel: "Test fixture",
-            badgeLabels: ["Running"],
-            copyItems: [],
-            freshness: freshness,
-            refreshFeedbackText: "Live projection",
-            errorDescription: nil
-        )
+        let f = runDetail.freshness
         return P031ThinReadDashboardModel(
-            runsHome: runsHome,
+            runsHome: P031RunsHomePresentation(orientation: nil, rows: [], freshness: f, refreshFeedbackText: runDetail.refreshFeedbackText, emptyStateTitle: nil, errorDescription: nil),
             runDetail: runDetail,
-            approvalInbox: approvals,
-            daemonLifecycle: daemon,
-            selectedRunID: selectedRunID
+            approvalInbox: P031ApprovalInboxPresentation(rows: [], freshness: f, refreshFeedbackText: "No pending approvals", emptyStateTitle: "No approvals", errorDescription: nil),
+            daemonLifecycle: P031DaemonLifecyclePresentation(state: .ready, buildSHA: nil, pid: nil, uptimeSeconds: nil, title: "Control plane daemon", detailLabel: "Test fixture", badgeLabels: ["Running"], copyItems: [], freshness: f, refreshFeedbackText: "Live projection", errorDescription: nil),
+            selectedRunID: runDetail.runID ?? "test-run"
         )
     }
 
-    static func previewLoaded() -> P031ThinReadDashboardModel {
-        previewLoaded(includeCloseoutReadiness: false)
-    }
-
-    static func previewLoadedWithCloseoutReadiness() -> P031ThinReadDashboardModel {
-        previewLoaded(includeCloseoutReadiness: true)
-    }
+    static func previewLoaded() -> P031ThinReadDashboardModel { previewLoaded(includeCloseoutReadiness: false) }
+    static func previewLoadedWithCloseoutReadiness() -> P031ThinReadDashboardModel { previewLoaded(includeCloseoutReadiness: true) }
 
     private static func previewLoaded(includeCloseoutReadiness: Bool) -> P031ThinReadDashboardModel {
         let freshness = P031FreshnessSnapshot(state: .live, lastCheckedAt: Date())
         let runID = "preview-run-proposal-review"
-        let artifacts = previewArtifacts(freshness: freshness)
-        let detail = previewRunDetail(
-            runID: runID,
-            freshness: freshness,
-            artifacts: artifacts,
-            includeCloseoutReadiness: includeCloseoutReadiness
-        )
-        let closeoutSignal = detail.closeoutReadiness?.compactSignalLabel
+        let detail = previewRunDetail(runID: runID, freshness: freshness, artifacts: previewArtifacts(freshness: freshness), includeCloseoutReadiness: includeCloseoutReadiness)
         let runsHome = P031RunsHomePresentation(
             orientation: nil,
             rows: [
                 P031RunsHomeRowPresentation(
-                    runID: runID,
-                    title: "Proposal review run",
-                    workflowLabel: "chainworks_proposal_review",
-                    statusLabel: "Running",
-                    progressLabel: "13 stages, 48 artifacts",
-                    pendingApprovalsLabel: nil,
-                    closeoutReadinessSignalLabel: closeoutSignal,
+                    runID: runID, title: "Proposal review run", workflowLabel: "chainworks_proposal_review",
+                    statusLabel: "Running", progressLabel: "13 stages, 48 artifacts", pendingApprovalsLabel: nil,
+                    closeoutReadinessSignalLabel: detail.closeoutReadiness?.compactSignalLabel,
                     implementationCompletionSignalLabel: detail.implementationCompletion?.compactSignalLabel,
                     sideEffectSignalLabel: detail.sideEffectReadback?.compactSignalLabel,
-                    freshnessState: .live,
-                    accessibilityLabel: "Proposal review run, running",
-                    rawStatus: "running",
-                    failedStages: 0,
-                    pendingApprovals: 0
+                    freshnessState: .live, accessibilityLabel: "Proposal review run, running",
+                    rawStatus: "running", failedStages: 0, pendingApprovals: 0
                 ),
                 P031RunsHomeRowPresentation(
-                    runID: "preview-run-implementation",
-                    title: "Implementation closeout",
-                    workflowLabel: "chainworks_implementation",
-                    statusLabel: "Completed",
-                    progressLabel: "9 stages, 31 artifacts",
-                    pendingApprovalsLabel: nil,
-                    closeoutReadinessSignalLabel: nil,
-                    freshnessState: .live,
+                    runID: "preview-run-implementation", title: "Implementation closeout", workflowLabel: "chainworks_implementation",
+                    statusLabel: "Completed", progressLabel: "9 stages, 31 artifacts", pendingApprovalsLabel: nil,
+                    closeoutReadinessSignalLabel: nil, freshnessState: .live,
                     accessibilityLabel: "Implementation closeout, completed",
-                    rawStatus: "completed",
-                    failedStages: 0,
-                    pendingApprovals: 0
+                    rawStatus: "completed", failedStages: 0, pendingApprovals: 0
                 ),
             ],
-            freshness: freshness,
-            refreshFeedbackText: "Live projection",
-            emptyStateTitle: nil,
-            errorDescription: nil
+            freshness: freshness, refreshFeedbackText: "Live projection", emptyStateTitle: nil, errorDescription: nil
         )
-        let approvals = P031ApprovalInboxPresentation(
-            rows: [],
-            freshness: freshness,
-            refreshFeedbackText: "No pending approvals",
-            emptyStateTitle: "No approvals",
-            errorDescription: nil
-        )
-        let daemon = P031DaemonLifecyclePresentation(
-            state: .ready,
-            buildSHA: "preview",
-            pid: 1234,
-            uptimeSeconds: 3600,
-            title: "Control plane daemon",
-            detailLabel: "Running on local GraphQL endpoint",
-            badgeLabels: ["Running", "Live"],
-            copyItems: [],
-            freshness: freshness,
-            refreshFeedbackText: "Live projection",
-            errorDescription: nil
-        )
-        return P031ThinReadDashboardModel(
-            runsHome: runsHome,
-            runDetail: detail,
-            approvalInbox: approvals,
-            daemonLifecycle: daemon,
-            selectedRunID: runID
-        )
+        let approvals = P031ApprovalInboxPresentation(rows: [], freshness: freshness, refreshFeedbackText: "No pending approvals", emptyStateTitle: "No approvals", errorDescription: nil)
+        let daemon = P031DaemonLifecyclePresentation(state: .ready, buildSHA: "preview", pid: 1234, uptimeSeconds: 3600, title: "Control plane daemon", detailLabel: "Running on local GraphQL endpoint", badgeLabels: ["Running", "Live"], copyItems: [], freshness: freshness, refreshFeedbackText: "Live projection", errorDescription: nil)
+        return P031ThinReadDashboardModel(runsHome: runsHome, runDetail: detail, approvalInbox: approvals, daemonLifecycle: daemon, selectedRunID: runID)
     }
 
     private init(
-        runsHome: P031RunsHomePresentation,
-        runDetail: P031RunDetailPresentation,
-        approvalInbox: P031ApprovalInboxPresentation,
-        daemonLifecycle: P031DaemonLifecyclePresentation,
+        runsHome: P031RunsHomePresentation, runDetail: P031RunDetailPresentation,
+        approvalInbox: P031ApprovalInboxPresentation, daemonLifecycle: P031DaemonLifecyclePresentation,
         selectedRunID: String
     ) {
         loadRunsHomeAction = { _, _ in runsHome }
         loadRunDetailAction = { _, _ in runDetail }
-        loadArtifactPreviewAction = { artifactID in
-            runDetail.artifactViewerRows.first { $0.artifactID == artifactID }
-        }
+        loadArtifactPreviewAction = { id in runDetail.artifactViewerRows.first { $0.artifactID == id } }
         resolveTimelineRawDetailAction = { _ in
-            P031TimelineRawDetailReadModel(
-                status: .missing,
-                rawDetail: nil,
-                rawDetailBytes: nil,
-                rawDetailDigest: nil,
-                errorReason: .handleNotFound
-            )
+            P031TimelineRawDetailReadModel(status: .missing, rawDetail: nil, rawDetailBytes: nil, rawDetailDigest: nil, errorReason: .handleNotFound)
         }
         loadApprovalInboxAction = { _ in approvalInbox }
         loadDaemonLifecycleAction = { _ in daemonLifecycle }
-        subscribeRunStatusAction = { _, _ in
-            AsyncThrowingStream { continuation in
-                continuation.finish()
-            }
-        }
-        subscribeAllRunStatusAction = { _ in
-            AsyncThrowingStream { continuation in
-                continuation.finish()
-            }
-        }
-        subscribeRuntimeTimelineAction = { _ in
-            AsyncThrowingStream { continuation in
-                continuation.finish()
-            }
-        }
-        subscribeRuntimeTimelineStreamAction = { _ in
-            AsyncThrowingStream { continuation in
-                continuation.finish()
-            }
-        }
+        subscribeRunStatusAction = { _, _ in Self.emptyStream() }
+        subscribeAllRunStatusAction = { _ in Self.emptyStream() }
+        subscribeRuntimeTimelineAction = { _ in Self.emptyStream() }
+        subscribeRuntimeTimelineStreamAction = { _ in Self.emptyStream() }
         settleApprovalAction = { _, _ in nil }
         restartDaemonAction = { nil }
         bundledDaemonBuildSHAAction = { "preview" }
         loadSchedulerHealthAction = { nil }
         runtimeTimelineFlushInterval = 2.0
-
-        self.runsHome = runsHome
-        self.runDetail = runDetail
-        self.approvalInbox = approvalInbox
-        self.daemonLifecycle = daemonLifecycle
-        self.selectedRunID = selectedRunID
-        runsFreshness = runsHome.freshness
-        runDetailFreshness = runDetail.freshness
-        approvalFreshness = approvalInbox.freshness
-        daemonFreshness = daemonLifecycle.freshness
+        self.runsHome = runsHome; self.runDetail = runDetail; self.approvalInbox = approvalInbox
+        self.daemonLifecycle = daemonLifecycle; self.selectedRunID = selectedRunID
+        runsFreshness = runsHome.freshness; runDetailFreshness = runDetail.freshness
+        approvalFreshness = approvalInbox.freshness; daemonFreshness = daemonLifecycle.freshness
         didLoad = true
     }
 
     private static func previewRunDetail(
-        runID: String,
-        freshness: P031FreshnessSnapshot,
-        artifacts: [P031ArtifactViewerPresentation],
-        includeCloseoutReadiness: Bool = false
+        runID: String, freshness: P031FreshnessSnapshot,
+        artifacts: [P031ArtifactViewerPresentation], includeCloseoutReadiness: Bool = false
     ) -> P031RunDetailPresentation {
         let transitions = [
-            P031StageTransitionPresentation(
-                stageExecutionID: "stage-iteration-11-attempt-1",
-                stageTitle: "Proposal reviewed",
-                statusText: "Skipped",
-                attemptText: "Iteration 11, attempt 1",
-                startedLabel: "Started: 2026-05-09 09:12",
-                completedLabel: "Completed: 2026-05-09 09:12",
-                durationLabel: "Duration: 8s",
-                connectorState: .pending,
-                evidenceLabels: ["Artifacts", "Skipped"],
-                accessibilityLabel: "Proposal reviewed, iteration 11 attempt 1, skipped"
-            ),
-            P031StageTransitionPresentation(
-                stageExecutionID: "stage-iteration-11-attempt-6",
-                stageTitle: "Proposal reviewed",
-                statusText: "Completed",
-                attemptText: "Iteration 11, attempt 6",
-                startedLabel: "Started: 2026-05-09 09:30",
-                completedLabel: "Completed: 2026-05-09 09:34",
-                durationLabel: "Duration: 4m 18s",
-                connectorState: .completed,
-                evidenceLabels: ["Artifacts", "Validation", "Completed"],
-                accessibilityLabel: "Proposal reviewed, iteration 11 attempt 6, completed"
-            ),
-            P031StageTransitionPresentation(
-                stageExecutionID: "stage-iteration-13-attempt-1",
-                stageTitle: "Proposal reviewed",
-                statusText: "Running",
-                attemptText: "Iteration 13, attempt 1",
-                startedLabel: "Started: 2026-05-09 10:02",
-                completedLabel: nil,
-                durationLabel: "Duration: 2m 41s",
-                connectorState: .running,
-                evidenceLabels: ["Artifacts"],
-                accessibilityLabel: "Proposal reviewed, iteration 13 attempt 1, running"
-            ),
+            P031StageTransitionPresentation(stageExecutionID: "stage-iteration-11-attempt-1", stageTitle: "Proposal reviewed", statusText: "Skipped", attemptText: "Iteration 11, attempt 1", startedLabel: "Started: 2026-05-09 09:12", completedLabel: "Completed: 2026-05-09 09:12", durationLabel: "Duration: 8s", connectorState: .pending, evidenceLabels: ["Artifacts", "Skipped"], accessibilityLabel: "Proposal reviewed, iteration 11 attempt 1, skipped"),
+            P031StageTransitionPresentation(stageExecutionID: "stage-iteration-11-attempt-6", stageTitle: "Proposal reviewed", statusText: "Completed", attemptText: "Iteration 11, attempt 6", startedLabel: "Started: 2026-05-09 09:30", completedLabel: "Completed: 2026-05-09 09:34", durationLabel: "Duration: 4m 18s", connectorState: .completed, evidenceLabels: ["Artifacts", "Validation", "Completed"], accessibilityLabel: "Proposal reviewed, iteration 11 attempt 6, completed"),
+            P031StageTransitionPresentation(stageExecutionID: "stage-iteration-13-attempt-1", stageTitle: "Proposal reviewed", statusText: "Running", attemptText: "Iteration 13, attempt 1", startedLabel: "Started: 2026-05-09 10:02", completedLabel: nil, durationLabel: "Duration: 2m 41s", connectorState: .running, evidenceLabels: ["Artifacts"], accessibilityLabel: "Proposal reviewed, iteration 13 attempt 1, running"),
         ]
         return P031RunDetailPresentation(
-            title: "Proposal review run",
-            workflowLabel: "chainworks_proposal_review",
-            statusLabel: "Running",
-            progressLabel: "3 visible stages, 48 artifacts",
-            pendingApprovalsLabel: nil,
-            rolloutDecisionSummary: nil,
-            ideaContext: P031IdeaContextPresentation(
-                id: "idea-preview",
-                title: "Improve artifact navigation",
-                statusLabel: "In review",
-                projectKey: "P031",
-                body: "Make repeated artifacts understandable across iterations and attempts.",
-                createdAt: "2026-04-30",
-                archivedAt: nil,
-                accessibilityLabel: "Improve artifact navigation"
-            ),
-            stageTransitions: transitions,
-            approvalRows: [],
-            artifactRows: [],
-            artifactViewerRows: artifacts,
-            reportRows: [],
-            catalogContext: P031CatalogContextPresentation(
-                workflowID: "chainworks_proposal_review",
-                workflowTitle: "Proposal review",
-                workflowSnapshotHash: "preview-workflow",
-                catalogSnapshotHash: "preview-catalog",
-                statusText: "Catalog snapshot available",
-                accessibilityLabel: "Proposal review catalog snapshot available"
-            ),
-            closeoutReadiness: includeCloseoutReadiness
-                ? previewCloseoutReadiness(runID: runID)
-                : nil,
+            title: "Proposal review run", workflowLabel: "chainworks_proposal_review", statusLabel: "Running",
+            progressLabel: "3 visible stages, 48 artifacts", pendingApprovalsLabel: nil, rolloutDecisionSummary: nil,
+            ideaContext: P031IdeaContextPresentation(id: "idea-preview", title: "Improve artifact navigation", statusLabel: "In review", projectKey: "P031", body: "Make repeated artifacts understandable across iterations and attempts.", createdAt: "2026-04-30", archivedAt: nil, accessibilityLabel: "Improve artifact navigation"),
+            stageTransitions: transitions, approvalRows: [], artifactRows: [], artifactViewerRows: artifacts, reportRows: [],
+            catalogContext: P031CatalogContextPresentation(workflowID: "chainworks_proposal_review", workflowTitle: "Proposal review", workflowSnapshotHash: "preview-workflow", catalogSnapshotHash: "preview-catalog", statusText: "Catalog snapshot available", accessibilityLabel: "Proposal review catalog snapshot available"),
+            closeoutReadiness: includeCloseoutReadiness ? previewCloseoutReadiness(runID: runID) : nil,
             implementationCompletion: previewImplementationCompletion(),
-            freshness: freshness,
-            refreshFeedbackText: "Live projection",
-            emptyStateTitle: nil,
-            errorDescription: nil,
-            rawStatus: "running",
-            failedStages: 0
+            freshness: freshness, refreshFeedbackText: "Live projection", emptyStateTitle: nil, errorDescription: nil,
+            rawStatus: "running", failedStages: 0
         )
     }
 
     private static func previewCloseoutReadiness(runID: String) -> P077CloseoutReadinessPresentation? {
         let json = """
-        {
-          "run_id": "\(runID)",
-          "stage_id": "state_9_implementation_reviewed",
-          "readiness_status": "not_ready",
-          "readiness_decision": "return_to_code_refine",
-          "readiness_generation_id": "abcdef1234567890",
-          "readiness_mode": "enforcement",
-          "gate_status": "failed",
-          "gate_generation_id": "gateabcdef123456",
-          "audit_status": "not_ready",
-          "diagnostic_reason": "proposal-077 gate failed",
-          "primary_unblock": "Fix implementation blockers",
-          "code_blocker_count": 2,
-          "handoff_count": 0,
-          "risk_settlement_required": false,
-          "accepted_risk_count": 0,
-          "fingerprint_hash": "sha256:fixture",
-          "summary": "Fix implementation blockers",
-          "synthesized_at": "2026-05-06T09:55:45Z",
-          "is_applicable": true
-        }
+        {"run_id":"\(runID)","stage_id":"state_9_implementation_reviewed","readiness_status":"not_ready","readiness_decision":"return_to_code_refine","readiness_generation_id":"abcdef1234567890","readiness_mode":"enforcement","gate_status":"failed","gate_generation_id":"gateabcdef123456","audit_status":"not_ready","diagnostic_reason":"proposal-077 gate failed","primary_unblock":"Fix implementation blockers","code_blocker_count":2,"handoff_count":0,"risk_settlement_required":false,"accepted_risk_count":0,"fingerprint_hash":"sha256:fixture","summary":"Fix implementation blockers","synthesized_at":"2026-05-06T09:55:45Z","is_applicable":true}
         """
         guard let data = json.data(using: .utf8),
               let summary = try? JSONDecoder().decode(P077CloseoutReadinessSummaryReadModel.self, from: data)
-        else {
-            return nil
-        }
+        else { return nil }
         return P077CloseoutReadinessPresenter.presentation(for: summary)
     }
 
     private static func previewImplementationCompletion() -> P088ImplementationCompletionPresentation {
-        P088ImplementationCompletionPresenter.presentation(
-            for: P088ImplementationCompletionReadModel(
-                status: .known(value: "partial_evidence"),
-                failureClass: "work_completed_missing_current_attempt_outputs",
-                workChangeKind: "current_attempt_diff",
-                activationSource: "declared_output_settlement_failed",
-                ingestionBoundaryFailure: .known(value: "chainworks_output_not_extracted"),
-                completionTurnAttempted: true,
-                completionTurnResult: .known(value: "failed_missing_outputs"),
-                terminalResponseStatus: "completed",
-                completionTextCaptures: [],
-                freshRequiredOutputCount: 1,
-                staleRequiredOutputCount: 1,
-                missingRequiredOutputCount: 2,
-                controlPlaneOutputCount: 1,
-                receiptArtifactPath: ".chainworks/p088/receipt.json",
-                failedStageEvidencePath: ".chainworks/p088/failed-stage.json",
-                nextOperatorAction: .known(value: "fix_chainworks_output_extraction")
-            )
-        )
+        P088ImplementationCompletionPresenter.presentation(for: P088ImplementationCompletionReadModel(
+            status: .known(value: "partial_evidence"), failureClass: "work_completed_missing_current_attempt_outputs",
+            workChangeKind: "current_attempt_diff", activationSource: "declared_output_settlement_failed",
+            ingestionBoundaryFailure: .known(value: "chainworks_output_not_extracted"), completionTurnAttempted: true,
+            completionTurnResult: .known(value: "failed_missing_outputs"), terminalResponseStatus: "completed",
+            completionTextCaptures: [], freshRequiredOutputCount: 1, staleRequiredOutputCount: 1,
+            missingRequiredOutputCount: 2, controlPlaneOutputCount: 1,
+            receiptArtifactPath: ".chainworks/p088/receipt.json", failedStageEvidencePath: ".chainworks/p088/failed-stage.json",
+            nextOperatorAction: .known(value: "fix_chainworks_output_extraction")
+        ))
     }
 
-    private static func previewArtifacts(
-        freshness: P031FreshnessSnapshot
-    ) -> [P031ArtifactViewerPresentation] {
+    private static func previewArtifacts(freshness: P031FreshnessSnapshot) -> [P031ArtifactViewerPresentation] {
         [
-            previewArtifact(
-                id: "artifact-review-summary-11-1",
-                stageID: "state_4_proposal_reviewed",
-                stageExecutionID: "stage-iteration-11-attempt-1",
-                iteration: 11,
-                attempt: 1,
-                title: "proposal_review_summary",
-                contractID: "proposal_review_summary_v2",
-                content: "# Review summary\n\nSkipped attempt retained its artifact set for audit history.",
-                freshness: freshness
-            ),
-            previewArtifact(
-                id: "artifact-review-summary-11-6",
-                stageID: "state_4_proposal_reviewed",
-                stageExecutionID: "stage-iteration-11-attempt-6",
-                iteration: 11,
-                attempt: 6,
-                title: "proposal_review_summary",
-                contractID: "proposal_review_summary_v2",
-                content: "# Review summary\n\nThe latest completed attempt includes validation and closeout notes.",
-                freshness: freshness
-            ),
-            previewArtifact(
-                id: "artifact-review-corpus-11-6",
-                stageID: "state_4_proposal_reviewed",
-                stageExecutionID: "stage-iteration-11-attempt-6",
-                iteration: 11,
-                attempt: 6,
-                title: "review_corpus_bundle",
-                contractID: "review_corpus_bundle_v1",
-                content: "{\n  \"documents\": 12,\n  \"latestReport\": \"proposal_review_summary\"\n}",
-                freshness: freshness
-            ),
-            previewArtifact(
-                id: "artifact-review-summary-13-1",
-                stageID: "state_4_proposal_reviewed",
-                stageExecutionID: "stage-iteration-13-attempt-1",
-                iteration: 13,
-                attempt: 1,
-                title: "proposal_review_summary",
-                contractID: "proposal_review_summary_v2",
-                content: "# Running review\n\nThis attempt is still collecting artifacts.",
-                freshness: freshness
-            ),
+            previewArtifact(id: "artifact-review-summary-11-1", stageID: "state_4_proposal_reviewed", stageExecutionID: "stage-iteration-11-attempt-1", iteration: 11, attempt: 1, title: "proposal_review_summary", contractID: "proposal_review_summary_v2", content: "# Review summary\n\nSkipped attempt retained its artifact set for audit history.", freshness: freshness),
+            previewArtifact(id: "artifact-review-summary-11-6", stageID: "state_4_proposal_reviewed", stageExecutionID: "stage-iteration-11-attempt-6", iteration: 11, attempt: 6, title: "proposal_review_summary", contractID: "proposal_review_summary_v2", content: "# Review summary\n\nThe latest completed attempt includes validation and closeout notes.", freshness: freshness),
+            previewArtifact(id: "artifact-review-corpus-11-6", stageID: "state_4_proposal_reviewed", stageExecutionID: "stage-iteration-11-attempt-6", iteration: 11, attempt: 6, title: "review_corpus_bundle", contractID: "review_corpus_bundle_v1", content: "{\n  \"documents\": 12,\n  \"latestReport\": \"proposal_review_summary\"\n}", freshness: freshness),
+            previewArtifact(id: "artifact-review-summary-13-1", stageID: "state_4_proposal_reviewed", stageExecutionID: "stage-iteration-13-attempt-1", iteration: 13, attempt: 1, title: "proposal_review_summary", contractID: "proposal_review_summary_v2", content: "# Running review\n\nThis attempt is still collecting artifacts.", freshness: freshness),
         ]
     }
 
     private static func previewArtifact(
-        id: String,
-        stageID: String,
-        stageExecutionID: String,
-        iteration: Int,
-        attempt: Int,
-        title: String,
-        contractID: String,
-        content: String,
-        freshness: P031FreshnessSnapshot
+        id: String, stageID: String, stageExecutionID: String, iteration: Int, attempt: Int,
+        title: String, contractID: String, content: String, freshness: P031FreshnessSnapshot
     ) -> P031ArtifactViewerPresentation {
-        P031ArtifactViewerPresentation(
-            artifactID: id,
-            stageID: stageID,
-            stageExecutionID: stageExecutionID,
-            stageLabel: "Proposal reviewed",
-            iteration: iteration,
-            attemptNumber: attempt,
-            agentID: "lead_orchestrator",
-            contractID: contractID,
-            format: title == "review_corpus_bundle" ? "json" : "markdown",
-            title: title,
-            subtitle: "\(contractID) / \(title == "review_corpus_bundle" ? "json" : "markdown") / lead_orchestrator",
-            renderMode: title == "review_corpus_bundle" ? .json : .markdown,
-            payloadState: .available,
-            preparedPreview: ArtifactPreviewPolicy.prepare(
-                content: content,
-                intent: title == "review_corpus_bundle" ? .jsonTree(rescuedFrom: nil) : .markdownDocument
-            ),
-            unavailableReason: nil,
-            freshnessState: freshness.state,
+        let isJSON = title == "review_corpus_bundle"
+        let fmt = isJSON ? "json" : "markdown"
+        return P031ArtifactViewerPresentation(
+            artifactID: id, stageID: stageID, stageExecutionID: stageExecutionID, stageLabel: "Proposal reviewed",
+            iteration: iteration, attemptNumber: attempt, agentID: "lead_orchestrator", contractID: contractID,
+            format: fmt, title: title, subtitle: "\(contractID) / \(fmt) / lead_orchestrator",
+            renderMode: isJSON ? .json : .markdown, payloadState: .available,
+            preparedPreview: ArtifactPreviewPolicy.prepare(content: content, intent: isJSON ? .jsonTree(rescuedFrom: nil) : .markdownDocument),
+            unavailableReason: nil, freshnessState: freshness.state,
             accessibilityLabel: "\(title), iteration \(iteration), attempt \(attempt)"
         )
     }
@@ -2573,13 +1865,27 @@ final class P031ThinReadDashboardModel: ObservableObject {
         }
     }
 
+    private func handleTimelineReconnectOrGap(runID: String, expectedSelectionEpoch: Int) {
+        isTopologyStaleAfterReconnect = true
+        runtimeTimelineBuffer.invalidateUnprovenAttribution()
+        reconnectDetailTask?.cancel()
+        reconnectDetailTask = Task { [weak self] in
+            await self?.loadRunDetail(for: runID, expectedSelectionEpoch: expectedSelectionEpoch)
+        }
+    }
+
     private func startRuntimeTimelineSubscription(for runID: String) {
         guard subscribedRuntimeTimelineRunID != runID || runtimeTimelineSubscriptionTask == nil || runtimeTimelineSubscriptionTask?.isCancelled == true else { return }
         runtimeTimelineSubscriptionTask?.cancel()
         subscribedRuntimeTimelineRunID = runID
         subscriptionEpoch += 1
-        let thisSubscriptionEpoch = subscriptionEpoch
-        let thisSelectionEpoch = selectionEpoch
+        let thisSubEpoch = subscriptionEpoch
+        let thisSelEpoch = selectionEpoch
+        let isCurrent: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.selectedRunID == runID && self.subscribedRuntimeTimelineRunID == runID
+                && self.subscriptionEpoch == thisSubEpoch && self.selectionEpoch == thisSelEpoch
+        }
         resetRuntimeTimelineBuffer()
         timelineObservationState = .connecting
         runtimeTimelineSubscriptionTask = Task { [weak self] in
@@ -2587,49 +1893,19 @@ final class P031ThinReadDashboardModel: ObservableObject {
             await P031RuntimeTimelineSubscriptionLoop.run(
                 runID: runID,
                 reconnectDelayNanoseconds: self.runtimeTimelineReconnectDelayNanoseconds,
-                shouldContinue: { [weak self] in
-                    guard let self else { return false }
-                    return self.selectedRunID == runID
-                        && self.subscribedRuntimeTimelineRunID == runID
-                        && self.subscriptionEpoch == thisSubscriptionEpoch
-                        && self.selectionEpoch == thisSelectionEpoch
-                },
+                shouldContinue: isCurrent,
                 subscribeStream: self.subscribeRuntimeTimelineStreamAction,
                 onConnectionStateChanged: { [weak self] state in
-                    guard let self else { return }
-                    guard self.selectedRunID == runID,
-                          self.subscribedRuntimeTimelineRunID == runID,
-                          self.subscriptionEpoch == thisSubscriptionEpoch,
-                          self.selectionEpoch == thisSelectionEpoch else {
-                        return
-                    }
+                    guard let self, isCurrent() else { return }
                     self.timelineObservationState = state
                     if state.isReconnecting {
-                        self.isTopologyStaleAfterReconnect = true
-                        self.runtimeTimelineBuffer.invalidateUnprovenAttribution()
-                        self.reconnectDetailTask?.cancel()
-                        self.reconnectDetailTask = Task { [weak self] in
-                            guard let self else { return }
-                            await self.loadRunDetail(for: runID, expectedSelectionEpoch: thisSelectionEpoch)
-                        }
+                        self.handleTimelineReconnectOrGap(runID: runID, expectedSelectionEpoch: thisSelEpoch)
                     }
                 },
                 onEvent: { [weak self] event in
-                    guard let self else { return }
-                    guard self.selectedRunID == runID,
-                          self.subscribedRuntimeTimelineRunID == runID,
-                          self.subscriptionEpoch == thisSubscriptionEpoch,
-                          self.selectionEpoch == thisSelectionEpoch else {
-                        return
-                    }
+                    guard let self, isCurrent() else { return }
                     if event.gapDetected {
-                        self.isTopologyStaleAfterReconnect = true
-                        self.runtimeTimelineBuffer.invalidateUnprovenAttribution()
-                        self.reconnectDetailTask?.cancel()
-                        self.reconnectDetailTask = Task { [weak self] in
-                            guard let self else { return }
-                            await self.loadRunDetail(for: runID, expectedSelectionEpoch: thisSelectionEpoch)
-                        }
+                        self.handleTimelineReconnectOrGap(runID: runID, expectedSelectionEpoch: thisSelEpoch)
                     }
                     self.recordRuntimeTimelineEvent(event)
                 }
@@ -3127,50 +2403,10 @@ private struct TimelineEntryRow: View {
                     .foregroundStyle(ForgeColor.Text.primary)
                     .lineLimit(1)
 
-                if entry.isStreaming {
-                    StatusCapsule(
-                        text: "Streaming",
-                        color: ForgeStatusColor.running,
-                        icon: "waveform",
-                        size: .small
-                    )
-                    .accessibilityLabel("Timeline status Streaming")
-                    .accessibilityIdentifier("p093-timeline-status-badge")
-                } else if entry.isTerminal {
-                    let isFailed = entry.terminalOutcome == "failed"
-                        || entry.eventKind == "session_failed"
-                        || entry.surfaceLabel == "session_failed"
-                    let isCancelled = entry.terminalOutcome == "cancelled"
-                        || entry.eventKind == "session_cancelled"
-                        || entry.surfaceLabel == "session_cancelled"
-                    if isFailed {
-                        StatusCapsule(
-                            text: "Failed",
-                            color: ForgeStatusColor.error,
-                            icon: "xmark.circle",
-                            size: .small
-                        )
-                        .accessibilityLabel("Timeline status Failed")
+                if let status = statusCapsuleSpec {
+                    StatusCapsule(text: status.text, color: status.color, icon: status.icon, size: .small)
+                        .accessibilityLabel("Timeline status \(status.text)")
                         .accessibilityIdentifier("p093-timeline-status-badge")
-                    } else if isCancelled {
-                        StatusCapsule(
-                            text: "Cancelled",
-                            color: ForgeStatusColor.cancelled,
-                            icon: "slash.circle",
-                            size: .small
-                        )
-                        .accessibilityLabel("Timeline status Cancelled")
-                        .accessibilityIdentifier("p093-timeline-status-badge")
-                    } else {
-                        StatusCapsule(
-                            text: "Complete",
-                            color: ForgeStatusColor.neutral,
-                            icon: "checkmark.circle",
-                            size: .small
-                        )
-                        .accessibilityLabel("Timeline status Complete")
-                        .accessibilityIdentifier("p093-timeline-status-badge")
-                    }
                 }
 
                 Spacer(minLength: ForgeSpacing.small)
@@ -3400,43 +2636,30 @@ private struct TimelineEntryRow: View {
         return nil
     }
 
-    private func rawDetailErrorLabel(for reason: P031TimelineRawDetailErrorReason) -> String {
-        switch reason {
-        case .handleNotFound:
-            return "handle_not_found"
-        case .handleExpired:
-            return "handle_expired"
-        case .runNotAuthorized:
-            return "run_not_authorized"
-        case .eventNotAuthorized:
-            return "event_not_authorized"
-        case .storageUnavailable:
-            return "storage_unavailable"
-        case .digestValidationFailed:
-            return "digest_mismatch"
+    private var statusCapsuleSpec: (text: String, color: Color, icon: String)? {
+        if entry.isStreaming { return ("Streaming", ForgeStatusColor.running, "waveform") }
+        guard entry.isTerminal else { return nil }
+        if entry.terminalOutcome == "failed" || entry.eventKind == "session_failed" || entry.surfaceLabel == "session_failed" {
+            return ("Failed", ForgeStatusColor.error, "xmark.circle")
         }
+        if entry.terminalOutcome == "cancelled" || entry.eventKind == "session_cancelled" || entry.surfaceLabel == "session_cancelled" {
+            return ("Cancelled", ForgeStatusColor.cancelled, "slash.circle")
+        }
+        return ("Complete", ForgeStatusColor.neutral, "checkmark.circle")
+    }
+
+    private func rawDetailErrorLabel(for reason: P031TimelineRawDetailErrorReason) -> String {
+        reason == .digestValidationFailed ? "digest_mismatch" : reason.rawValue
     }
 
     private var metadataText: some View {
         HStack(spacing: ForgeSpacing.small) {
-            if let stageID = entry.stageID, !stageID.isEmpty {
-                Text(stageID)
-            }
-            if let stateLabel = entry.stateLabel, !stateLabel.isEmpty {
-                Text(stateLabel)
-            }
-            if let displayTime = entry.displayTime {
-                Text(displayTime).monospacedDigit()
-            }
-            if let rawDetailBytes = entry.rawDetailBytes {
-                Text("\(rawDetailBytes) bytes")
-            }
-            if entry.rawDetailTruncated {
-                Text("truncated")
-            }
-            if let rawDetailResolutionStatus {
-                Text(rawDetailResolutionStatus.rawValue)
-            }
+            if let stageID = entry.stageID, !stageID.isEmpty { Text(stageID) }
+            if let stateLabel = entry.stateLabel, !stateLabel.isEmpty { Text(stateLabel) }
+            if let displayTime = entry.displayTime { Text(displayTime).monospacedDigit() }
+            if let rawDetailBytes = entry.rawDetailBytes { Text("\(rawDetailBytes) bytes") }
+            if entry.rawDetailTruncated { Text("truncated") }
+            if let rawDetailResolutionStatus { Text(rawDetailResolutionStatus.rawValue) }
         }
         .accessibilityLabel(metadataHelp)
         .accessibilityIdentifier("p093-timeline-metadata")
@@ -3448,20 +2671,11 @@ private struct TimelineEntryRow: View {
             entry.agentID.map { "Agent: \($0)" },
             entry.providerID.map { "Provider: \($0)" },
             entry.displayTime.map { "Time: \($0)" },
-        ]
-            .compactMap { $0 }
-            .joined(separator: "\n")
+        ].compactMap { $0 }.joined(separator: "\n")
     }
 
-    private func shortID(_ id: String) -> String {
-        guard id.count > 12 else { return id }
-        return String(id.prefix(8)) + "..."
-    }
-
-    private func copyToPasteboard(_ value: String) {
-        NSPasteboard.general.prepareForNewContents(with: .currentHostOnly)
-        NSPasteboard.general.setString(value, forType: .string)
-    }
+    private func shortID(_ id: String) -> String { id.count > 12 ? String(id.prefix(8)) + "..." : id }
+    private func copyToPasteboard(_ value: String) { copyToHostPasteboard(value) }
 
     @MainActor
     private func copyRawDetail() async {
@@ -3471,23 +2685,17 @@ private struct TimelineEntryRow: View {
 
     @MainActor
     private func resolveRawDetailIfNeeded() async {
-        guard resolvedFullRawDetail == nil,
-              rawDetailResolutionStatus == nil,
+        guard resolvedFullRawDetail == nil, rawDetailResolutionStatus == nil,
               let handle = entry.rawDetailHandle?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !handle.isEmpty,
-              entry.fullRawAvailable
-        else {
-            return
-        }
+              !handle.isEmpty, entry.fullRawAvailable
+        else { return }
         isResolvingRawDetail = true
         let result = await resolveTimelineRawDetail(handle)
         isResolvingRawDetail = false
         rawDetailResolutionStatus = result.status
         rawDetailResolutionErrorReason = result.errorReason
-        guard result.status == .available,
-              let rawDetail = result.rawDetail,
-              result.rawDetailBytes == rawDetail.utf8.count,
-              resolverDigestMatches(result.rawDetailDigest)
+        guard result.status == .available, let rawDetail = result.rawDetail,
+              result.rawDetailBytes == rawDetail.utf8.count, resolverDigestMatches(result.rawDetailDigest)
         else {
             if result.status == .available {
                 rawDetailResolutionStatus = .digestMismatch
@@ -3499,45 +2707,28 @@ private struct TimelineEntryRow: View {
     }
 
     private func resolverDigestMatches(_ resolverDigest: String?) -> Bool {
-        guard let expectedDigest = entry.rawDetailDigest?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !expectedDigest.isEmpty
-        else {
-            return true
-        }
-        return resolverDigest == expectedDigest
+        guard let expected = entry.rawDetailDigest?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty else { return true }
+        return resolverDigest == expected
     }
 
     private func handleFocusChanged(_ focused: Bool) {
-        if focused {
-            onFocusChanged?(entry.id)
-        } else if focusedEntryID == entry.id && !isAccessibilityFocused {
-            onFocusChanged?(nil)
-        }
+        if focused { onFocusChanged?(entry.id) }
+        else if focusedEntryID == entry.id && !isAccessibilityFocused { onFocusChanged?(nil) }
     }
 
     private func handleAccessibilityFocusChanged(_ focused: Bool) {
-        if focused {
-            onFocusChanged?(entry.id)
-        } else if focusedEntryID == entry.id && !isFocused {
-            onFocusChanged?(nil)
-        }
+        if focused { onFocusChanged?(entry.id) }
+        else if focusedEntryID == entry.id && !isFocused { onFocusChanged?(nil) }
     }
 
     private func handleTargetFocusChanged(_ targetID: String?) {
         let shouldBeFocused = (targetID == entry.id)
-        if shouldBeFocused {
-            if !isFocused { isFocused = true }
-            if !isAccessibilityFocused { isAccessibilityFocused = true }
-        } else {
-            if isFocused { isFocused = false }
-            if isAccessibilityFocused { isAccessibilityFocused = false }
-        }
+        if isFocused != shouldBeFocused { isFocused = shouldBeFocused }
+        if isAccessibilityFocused != shouldBeFocused { isAccessibilityFocused = shouldBeFocused }
     }
 
     private var isResponseEntry: Bool {
-        entry.surfaceLabel == "text_chunk"
-            || entry.surfaceLabel == "agent_message_chunk"
-            || entry.surfaceLabel == "agent_summary"
+        entry.surfaceLabel == "text_chunk" || entry.surfaceLabel == "agent_message_chunk" || entry.surfaceLabel == "agent_summary"
     }
 }
 
@@ -3840,6 +3031,11 @@ private struct P093FormattedTimelineDetail: View {
         }
     }
 
+    private static func cappedCodeBlock(_ text: String) -> P093TimelineFormattedResult.Block {
+        let capped = P093TimelineFormattedResult.capped(text, utf8Limit: P093TimelineFormattedResult.codeBlockPreviewLimit)
+        return .code(capped.truncated ? capped.text + "\nPreview truncated" : capped.text)
+    }
+
     fileprivate static func blocks(from detail: String) -> [P093TimelineFormattedResult.Block] {
         let lines = detail.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var blocks: [P093TimelineFormattedResult.Block] = []
@@ -3849,108 +3045,54 @@ private struct P093FormattedTimelineDetail: View {
 
         func flushText() {
             let text = current.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty {
-                blocks.append(contentsOf: plainTextBlocks(from: text))
-            }
+            if !text.isEmpty { blocks.append(contentsOf: plainTextBlocks(from: text)) }
             current.removeAll()
         }
-
         func flushCode() {
             let text = code.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty {
-                let capped = P093TimelineFormattedResult.capped(
-                    text,
-                    utf8Limit: P093TimelineFormattedResult.codeBlockPreviewLimit
-                )
-                blocks.append(.code(capped.truncated ? capped.text + "\nPreview truncated" : capped.text))
-            }
+            if !text.isEmpty { blocks.append(cappedCodeBlock(text)) }
             code.removeAll()
         }
 
         for line in lines {
             if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                if inCode {
-                    flushCode()
-                } else {
-                    flushText()
-                }
+                if inCode { flushCode() } else { flushText() }
                 inCode.toggle()
                 continue
             }
-            if inCode {
-                code.append(line)
-            } else {
-                current.append(line)
-            }
+            if inCode { code.append(line) } else { current.append(line) }
         }
-
-        if inCode {
-            flushCode()
-        } else {
-            flushText()
-        }
+        if inCode { flushCode() } else { flushText() }
         return blocks.isEmpty ? [.text(detail)] : blocks
     }
 
     private static func plainTextBlocks(from text: String) -> [P093TimelineFormattedResult.Block] {
-        if let prettyJSON = prettyPrintedJSON(text) {
-            return [.code(prettyJSON)]
-        }
-
-        if looksLikeChainworksOutputJSON(text) {
-            let capped = P093TimelineFormattedResult.capped(
-                text.trimmingCharacters(in: .whitespacesAndNewlines),
-                utf8Limit: P093TimelineFormattedResult.codeBlockPreviewLimit
-            )
-            return [.code(capped.truncated ? capped.text + "\nPreview truncated" : capped.text)]
-        }
-
-        if let markerBlocks = chainworksOutputBlocks(from: text) {
-            return markerBlocks
-        }
-
+        if let prettyJSON = prettyPrintedJSON(text) { return [.code(prettyJSON)] }
+        if looksLikeChainworksOutputJSON(text) { return [cappedCodeBlock(text.trimmingCharacters(in: .whitespacesAndNewlines))] }
+        if let markerBlocks = chainworksOutputBlocks(from: text) { return markerBlocks }
         return [.text(text)]
     }
 
     private static func chainworksOutputBlocks(from text: String) -> [P093TimelineFormattedResult.Block]? {
-        guard let markerRange = chainworksOutputMarkerRange(in: text) else {
-            return nil
-        }
-
+        guard let markerRange = chainworksOutputMarkerRange(in: text) else { return nil }
         var blocks: [P093TimelineFormattedResult.Block] = []
-        let preface = String(text[..<markerRange.lowerBound])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !preface.isEmpty {
-            blocks.append(.text(preface))
-        }
+        let preface = String(text[..<markerRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !preface.isEmpty { blocks.append(.text(preface)) }
         blocks.append(.text("CHAINWORKS_OUTPUT"))
 
-        let payload = String(text[markerRange.upperBound...])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !payload.isEmpty else {
-            return blocks
-        }
+        let payload = String(text[markerRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !payload.isEmpty else { return blocks }
 
         if let prettyJSON = prettyPrintedJSON(payload) {
             blocks.append(.code(prettyJSON))
         } else if let extracted = firstPrettyPrintedJSONFragment(in: payload) {
-            let prefix = String(payload[..<extracted.range.lowerBound])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !prefix.isEmpty {
-                blocks.append(.text(prefix))
-            }
+            let prefix = String(payload[..<extracted.range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty { blocks.append(.text(prefix)) }
             blocks.append(.code(extracted.prettyJSON))
-            let suffix = String(payload[extracted.range.upperBound...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !suffix.isEmpty {
-                blocks.append(.text(suffix))
-            }
+            let suffix = String(payload[extracted.range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !suffix.isEmpty { blocks.append(.text(suffix)) }
         } else {
-            let capped = P093TimelineFormattedResult.capped(
-                payload,
-                utf8Limit: P093TimelineFormattedResult.codeBlockPreviewLimit
-            )
-            blocks.append(.code(capped.truncated ? capped.text + "\nPreview truncated" : capped.text))
+            blocks.append(cappedCodeBlock(payload))
         }
         return blocks
     }
@@ -4234,13 +3376,7 @@ private struct P078SideEffectReadbackCard: View {
     }
 
     private func copy(_ item: P031DiagnosticCopyItem) {
-#if os(macOS)
-        NSPasteboard.general.prepareForNewContents(with: .currentHostOnly)
-        let didCopy = NSPasteboard.general.setString(item.value, forType: .string)
-        copyFeedback = didCopy ? "Copied \(item.label.lowercased())" : "Copy failed"
-#else
-        copyFeedback = "Copied \(item.label.lowercased())"
-#endif
+        copyFeedback = copyToHostPasteboard(item.value) ? "Copied \(item.label.lowercased())" : "Copy failed"
     }
 }
 
@@ -4385,40 +3521,29 @@ private struct P031ArtifactViewerCard: View {
         .accessibilityIdentifier("p031-artifact-viewer-card")
     }
 
+    private func filterMenuPicker(
+        _ title: String, allLabel: String, options: [P031ArtifactFilterOption],
+        selection: Binding<String>
+    ) -> some View {
+        Picker(title, selection: selection) {
+            Text(allLabel).tag(Self.allFilterID)
+            ForEach(options) { Text($0.title).tag($0.id) }
+        }
+        .pickerStyle(.menu)
+    }
+
     private func filterControls(visibleCount: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                Picker("Stage", selection: $selectedStageID) {
-                    Text("All stages").tag(Self.allFilterID)
-                    ForEach(stageOptions) { option in
-                        Text(option.title).tag(option.id)
-                    }
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("p031-artifact-stage-filter")
-
-                Picker("Agent", selection: $selectedAgentID) {
-                    Text("All agents").tag(Self.allFilterID)
-                    ForEach(agentOptions) { option in
-                        Text(option.title).tag(option.id)
-                    }
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("p031-artifact-agent-filter")
-
-                Picker("Type", selection: $selectedTypeID) {
-                    Text("All types").tag(Self.allFilterID)
-                    ForEach(typeOptions) { option in
-                        Text(option.title).tag(option.id)
-                    }
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("p031-artifact-type-filter")
+                filterMenuPicker("Stage", allLabel: "All stages", options: stageOptions, selection: $selectedStageID)
+                    .accessibilityIdentifier("p031-artifact-stage-filter")
+                filterMenuPicker("Agent", allLabel: "All agents", options: agentOptions, selection: $selectedAgentID)
+                    .accessibilityIdentifier("p031-artifact-agent-filter")
+                filterMenuPicker("Type", allLabel: "All types", options: typeOptions, selection: $selectedTypeID)
+                    .accessibilityIdentifier("p031-artifact-type-filter")
 
                 Picker("Group", selection: $selectedGrouping) {
-                    ForEach(P031ArtifactGrouping.allCases) { grouping in
-                        Text(grouping.title).tag(grouping)
-                    }
+                    ForEach(P031ArtifactGrouping.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .frame(minWidth: 300, maxWidth: 360)
@@ -4427,11 +3552,9 @@ private struct P031ArtifactViewerCard: View {
                 Spacer(minLength: 8)
 
                 if filtersAreActive {
-                    Button("Reset", systemImage: "xmark.circle") {
-                        resetFilters()
-                    }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
+                    Button("Reset", systemImage: "xmark.circle") { resetFilters() }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
                 }
             }
 
@@ -4786,53 +3909,36 @@ private struct P031ArtifactViewerCard: View {
     }
 
     private func renderContext(for row: P031ArtifactViewerPresentation) -> ArtifactRenderContext? {
+        let format: ArtifactFormat?
         switch row.renderMode {
-        case .markdown:
-            return ArtifactRenderContext.explicitNamed(format: .markdown, artifactName: row.title)
-        case .json:
-            return ArtifactRenderContext.explicitNamed(format: .json, artifactName: row.title)
-        case .diff:
-            return ArtifactRenderContext.explicitNamed(format: .diff, artifactName: row.title)
-        case .plainText:
-            return ArtifactRenderContext.explicitNamed(format: .report, artifactName: row.title)
-        case .metadataOnly, .unavailable:
-            return nil
+        case .markdown: format = .markdown
+        case .json: format = .json
+        case .diff: format = .diff
+        case .plainText: format = .report
+        case .metadataOnly, .unavailable: format = nil
         }
+        return format.map { ArtifactRenderContext.explicitNamed(format: $0, artifactName: row.title) }
     }
 
     private func label(for row: P031ArtifactViewerPresentation) -> String {
         switch row.renderMode {
-        case .markdown:
-            return "Markdown"
-        case .json:
-            return "JSON"
-        case .diff:
-            return "Diff"
-        case .plainText:
-            return "Text"
-        case .metadataOnly:
-            return "Metadata"
-        case .unavailable:
-            return row.payloadState == .available ? "Open to preview" : "No preview"
+        case .markdown: return "Markdown"
+        case .json: return "JSON"
+        case .diff: return "Diff"
+        case .plainText: return "Text"
+        case .metadataOnly: return "Metadata"
+        case .unavailable: return row.payloadState == .available ? "Open to preview" : "No preview"
         }
     }
 
     private func symbol(for row: P031ArtifactViewerPresentation) -> String {
         switch row.renderMode {
-        case .markdown:
-            return "doc.richtext"
-        case .json:
-            return "curlybraces"
-        case .diff:
-            return "plusminus"
-        case .plainText:
-            return "doc.text"
-        case .metadataOnly:
-            return "info.circle"
-        case .unavailable:
-            return row.payloadState == .available
-                ? "doc.text.magnifyingglass"
-                : "exclamationmark.triangle"
+        case .markdown: return "doc.richtext"
+        case .json: return "curlybraces"
+        case .diff: return "plusminus"
+        case .plainText: return "doc.text"
+        case .metadataOnly: return "info.circle"
+        case .unavailable: return row.payloadState == .available ? "doc.text.magnifyingglass" : "exclamationmark.triangle"
         }
     }
 }
@@ -4849,38 +3955,17 @@ private struct P031ArtifactGroup: Identifiable, Equatable {
 }
 
 private enum P031ArtifactGrouping: String, CaseIterable, Identifiable {
-    case iteration
-    case stage
-    case agent
-    case type
-
+    case iteration, stage, agent, type
     var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .iteration:
-            return "Iteration"
-        case .stage:
-            return "Stage"
-        case .agent:
-            return "Agent"
-        case .type:
-            return "Type"
-        }
-    }
+    var title: String { rawValue.capitalized }
 
     func group(for row: P031ArtifactViewerPresentation) -> P031ArtifactGroup {
         switch self {
         case .iteration:
-            return P031ArtifactGroup(
-                id: iterationGroupID(for: row),
-                title: iterationGroupTitle(for: row),
-                rows: []
-            )
+            return P031ArtifactGroup(id: iterationGroupID(for: row), title: iterationGroupTitle(for: row), rows: [])
         case .stage:
             let label = row.stageLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = label?.isEmpty == false ? label! : "Stage \(row.stageID)"
-            return P031ArtifactGroup(id: "stage:\(row.stageID)", title: title, rows: [])
+            return P031ArtifactGroup(id: "stage:\(row.stageID)", title: label?.isEmpty == false ? label! : "Stage \(row.stageID)", rows: [])
         case .agent:
             let agent = row.agentID?.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = agent?.isEmpty == false ? agent! : "Unknown agent"
@@ -4892,165 +3977,56 @@ private enum P031ArtifactGrouping: String, CaseIterable, Identifiable {
     }
 
     func sortedGroups(_ groups: [P031ArtifactGroup]) -> [P031ArtifactGroup] {
-        guard self == .iteration else {
-            return groups
-        }
+        guard self == .iteration else { return groups }
         return groups.sorted { lhs, rhs in
-            let lhsKey = iterationSortKey(for: lhs)
-            let rhsKey = iterationSortKey(for: rhs)
-            if lhsKey.iteration != rhsKey.iteration {
-                return lhsKey.iteration < rhsKey.iteration
-            }
-            if lhsKey.attempt != rhsKey.attempt {
-                return lhsKey.attempt < rhsKey.attempt
-            }
-            return lhsKey.title.localizedStandardCompare(rhsKey.title) == .orderedAscending
+            let l = iterationSortKey(for: lhs), r = iterationSortKey(for: rhs)
+            if l.iteration != r.iteration { return l.iteration < r.iteration }
+            if l.attempt != r.attempt { return l.attempt < r.attempt }
+            return l.title.localizedStandardCompare(r.title) == .orderedAscending
         }
     }
 
     private func iterationGroupID(for row: P031ArtifactViewerPresentation) -> String {
-        guard let iteration = row.iteration else {
-            return "iteration:unknown"
-        }
-        let attempt = row.attemptNumber.map(String.init) ?? "unknown"
-        return "iteration:\(iteration):attempt:\(attempt)"
+        guard let iteration = row.iteration else { return "iteration:unknown" }
+        return "iteration:\(iteration):attempt:\(row.attemptNumber.map(String.init) ?? "unknown")"
     }
 
     private func iterationGroupTitle(for row: P031ArtifactViewerPresentation) -> String {
-        guard let iteration = row.iteration else {
-            return "Unknown iteration"
-        }
-        if let attempt = row.attemptNumber {
-            return "Iteration \(iteration), attempt \(attempt)"
-        }
-        return "Iteration \(iteration)"
+        guard let iteration = row.iteration else { return "Unknown iteration" }
+        return row.attemptNumber.map { "Iteration \(iteration), attempt \($0)" } ?? "Iteration \(iteration)"
     }
 
-    private func iterationSortKey(for group: P031ArtifactGroup) -> (
-        iteration: Int,
-        attempt: Int,
-        title: String
-    ) {
-        guard let row = group.rows.first, let iteration = row.iteration else {
-            return (Int.max, Int.max, group.title)
-        }
+    private func iterationSortKey(for group: P031ArtifactGroup) -> (iteration: Int, attempt: Int, title: String) {
+        guard let row = group.rows.first, let iteration = row.iteration else { return (Int.max, Int.max, group.title) }
         return (-iteration, -(row.attemptNumber ?? 0), group.title)
     }
 }
 
 private enum P031ArtifactTypeFilter: String, CaseIterable, Identifiable {
-    case summary
-    case review
-    case report
-    case diff
-    case diagnostic
-    case receipt
-    case transcript
-    case release
-    case delivery
-    case test
-    case markdown
-    case json
-    case text
-    case metadata
-    case unavailable
-    case other
-
+    case summary, review, report, diff, diagnostic, receipt, transcript, release
+    case delivery, test, markdown, json, text, metadata, unavailable, other
     var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .summary:
-            return "Summary"
-        case .review:
-            return "Review"
-        case .report:
-            return "Report"
-        case .diff:
-            return "Diff"
-        case .diagnostic:
-            return "Diagnostic"
-        case .receipt:
-            return "Receipt"
-        case .transcript:
-            return "Transcript"
-        case .release:
-            return "Release"
-        case .delivery:
-            return "Delivery"
-        case .test:
-            return "Test"
-        case .markdown:
-            return "Markdown"
-        case .json:
-            return "JSON"
-        case .text:
-            return "Text"
-        case .metadata:
-            return "Metadata"
-        case .unavailable:
-            return "Unavailable"
-        case .other:
-            return "Other"
-        }
-    }
+    var title: String { self == .json ? "JSON" : rawValue.capitalized }
 
     static func resolve(_ row: P031ArtifactViewerPresentation) -> P031ArtifactTypeFilter {
-        let haystack = [
-            row.title,
-            row.contractID,
-            row.subtitle,
-            row.format,
-        ]
-        .joined(separator: " ")
-        .lowercased()
-
-        if haystack.contains("summary") {
-            return .summary
-        }
-        if haystack.contains("review") {
-            return .review
-        }
-        if haystack.contains("report") {
-            return .report
-        }
-        if haystack.contains("diff") || haystack.contains("patch") || row.renderMode == .diff {
-            return .diff
-        }
-        if haystack.contains("diagnostic") || haystack.contains("trace")
-            || haystack.contains("debug") || haystack.contains("log") {
-            return .diagnostic
-        }
-        if haystack.contains("receipt") {
-            return .receipt
-        }
-        if haystack.contains("transcript") {
-            return .transcript
-        }
-        if haystack.contains("release") || haystack.contains("manifest") {
-            return .release
-        }
-        if haystack.contains("delivery") || haystack.contains("publish")
-            || haystack.contains("upload") {
-            return .delivery
-        }
-        if haystack.contains("test") {
-            return .test
-        }
-
+        let h = [row.title, row.contractID, row.subtitle, row.format].joined(separator: " ").lowercased()
+        if h.contains("summary") { return .summary }
+        if h.contains("review") { return .review }
+        if h.contains("report") { return .report }
+        if h.contains("diff") || h.contains("patch") || row.renderMode == .diff { return .diff }
+        if h.contains("diagnostic") || h.contains("trace") || h.contains("debug") || h.contains("log") { return .diagnostic }
+        if h.contains("receipt") { return .receipt }
+        if h.contains("transcript") { return .transcript }
+        if h.contains("release") || h.contains("manifest") { return .release }
+        if h.contains("delivery") || h.contains("publish") || h.contains("upload") { return .delivery }
+        if h.contains("test") { return .test }
         switch row.renderMode {
-        case .markdown:
-            return .markdown
-        case .json:
-            return .json
-        case .diff:
-            return .diff
-        case .plainText:
-            return .text
-        case .metadataOnly:
-            return .metadata
-        case .unavailable:
-            return .unavailable
+        case .markdown: return .markdown
+        case .json: return .json
+        case .diff: return .diff
+        case .plainText: return .text
+        case .metadataOnly: return .metadata
+        case .unavailable: return .unavailable
         }
     }
 }
@@ -5172,12 +4148,7 @@ private struct P031CopyItemsView: View {
         }
     }
 
-    private func copyToPasteboard(_ value: String) {
-        #if os(macOS)
-        NSPasteboard.general.prepareForNewContents(with: .currentHostOnly)
-        NSPasteboard.general.setString(value, forType: .string)
-        #endif
-    }
+    private func copyToPasteboard(_ value: String) { copyToHostPasteboard(value) }
 }
 
 private struct P031BadgeRow: View {
@@ -5200,30 +4171,16 @@ private struct P031FreshnessBadge: View {
     let label: String
     let tint: Color
 
-    init(snapshot: P031FreshnessSnapshot) {
-        self.init(state: snapshot.state)
-    }
+    init(snapshot: P031FreshnessSnapshot) { self.init(state: snapshot.state) }
 
     init(state: P031FreshnessState) {
         switch state {
-        case .live:
-            label = "Live"
-            tint = .green
-        case .refreshing:
-            label = "Refreshing"
-            tint = .blue
-        case .projectionLag:
-            label = "Projection lag"
-            tint = .orange
-        case .stale:
-            label = "Stale"
-            tint = .yellow
-        case .unavailable:
-            label = "Unavailable"
-            tint = .red
-        case .unauthorized:
-            label = "Unauthorized"
-            tint = .secondary
+        case .live: (label, tint) = ("Live", .green)
+        case .refreshing: (label, tint) = ("Refreshing", .blue)
+        case .projectionLag: (label, tint) = ("Projection lag", .orange)
+        case .stale: (label, tint) = ("Stale", .yellow)
+        case .unavailable: (label, tint) = ("Unavailable", .red)
+        case .unauthorized: (label, tint) = ("Unauthorized", .secondary)
         }
     }
 
@@ -5287,53 +4244,11 @@ private struct P036RunsHomePreviewHost: View {
 
 #Preview("Timeline Card") {
     P036TimelineWorkbenchCard(entries: [
-        RunsWorkbenchPresentationModel.TimelineEntry(
-            id: "agent-session",
-            kind: .sessionEvent,
-            title: "Code Writer",
-            detail: "Session started",
-            timestamp: Date(),
-            displayTime: "08:00",
-            stageID: "implementation_refined",
-            surfaceLabel: "session_event",
-            agentID: "code-writer",
-            sessionID: "session-active",
-            isCollapsed: false
-        ),
-        RunsWorkbenchPresentationModel.TimelineEntry(
-            id: "agent-tool",
-            kind: .mergedTool,
-            title: "Code Writer",
-            detail: "Tool: edit (running)",
-            timestamp: Date(),
-            displayTime: "08:01",
-            stageID: "implementation_refined",
-            surfaceLabel: "merged_tool",
-            agentID: "code-writer",
-            sessionID: "session-active",
-            isCollapsed: false
-        ),
-        RunsWorkbenchPresentationModel.TimelineEntry(
-            id: "completed-agent-noise",
-            kind: .text,
-            title: "Previous Agent",
-            detail: "Collapsed after completion",
-            timestamp: Date(),
-            displayTime: "07:58",
-            stageID: "implementation_reviewed",
-            surfaceLabel: "text",
-            agentID: "previous-agent",
-            sessionID: "session-complete",
-            isCollapsed: true
-        )
+        .init(id: "agent-session", kind: .sessionEvent, title: "Code Writer", detail: "Session started", timestamp: Date(), displayTime: "08:00", stageID: "implementation_refined", surfaceLabel: "session_event", agentID: "code-writer", sessionID: "session-active", isCollapsed: false),
+        .init(id: "agent-tool", kind: .mergedTool, title: "Code Writer", detail: "Tool: edit (running)", timestamp: Date(), displayTime: "08:01", stageID: "implementation_refined", surfaceLabel: "merged_tool", agentID: "code-writer", sessionID: "session-active", isCollapsed: false),
+        .init(id: "completed-agent-noise", kind: .text, title: "Previous Agent", detail: "Collapsed after completion", timestamp: Date(), displayTime: "07:58", stageID: "implementation_reviewed", surfaceLabel: "text", agentID: "previous-agent", sessionID: "session-complete", isCollapsed: true),
     ], activeAgents: [], resolveTimelineRawDetail: { _ in
-        P031TimelineRawDetailReadModel(
-            status: .missing,
-            rawDetail: nil,
-            rawDetailBytes: nil,
-            rawDetailDigest: nil,
-            errorReason: .handleNotFound
-        )
+        P031TimelineRawDetailReadModel(status: .missing, rawDetail: nil, rawDetailBytes: nil, rawDetailDigest: nil, errorReason: .handleNotFound)
     })
     .frame(width: 760)
     .padding()
@@ -5405,154 +4320,35 @@ struct P093TimelineProofSurface: View {
     }
 
     private var proofAgents: [RunsWorkbenchPresentationModel.ActiveTimelineAgent] {
-        let agents = [
-            RunsWorkbenchPresentationModel.ActiveTimelineAgent(
-                id: "code_writer",
-                title: "Code Writer",
-                providerID: "codex",
-                stageID: "state_10_implementation_refined",
-                stageLabel: "Implementation refined",
-                taskLabel: "refine_implementation",
-                status: "running",
-                sessionID: "session-p093-code-writer",
-                latestAt: Date(timeIntervalSince1970: 1_778_000_000),
-                eventCount: 2,
-                selectionOrder: 0,
-                selectionUnavailableReason: nil
-            ),
-            RunsWorkbenchPresentationModel.ActiveTimelineAgent(
-                id: "reviewer",
-                title: "Reviewer",
-                providerID: "claude",
-                stageID: "state_9_implementation_reviewed",
-                stageLabel: "Implementation reviewed",
-                taskLabel: "review_implementation",
-                status: "running",
-                sessionID: "session-p093-reviewer",
-                latestAt: Date(timeIntervalSince1970: 1_777_999_900),
-                eventCount: 1,
-                selectionOrder: 1,
-                selectionUnavailableReason: nil
-            ),
+        let agents: [RunsWorkbenchPresentationModel.ActiveTimelineAgent] = [
+            .init(id: "code_writer", title: "Code Writer", providerID: "codex", stageID: "state_10_implementation_refined", stageLabel: "Implementation refined", taskLabel: "refine_implementation", status: "running", sessionID: "session-p093-code-writer", latestAt: Date(timeIntervalSince1970: 1_778_000_000), eventCount: 2, selectionOrder: 0, selectionUnavailableReason: nil),
+            .init(id: "reviewer", title: "Reviewer", providerID: "claude", stageID: "state_9_implementation_reviewed", stageLabel: "Implementation reviewed", taskLabel: "review_implementation", status: "running", sessionID: "session-p093-reviewer", latestAt: Date(timeIntervalSince1970: 1_777_999_900), eventCount: 1, selectionOrder: 1, selectionUnavailableReason: nil),
         ]
         return singleAgentOnly ? Array(agents.prefix(1)) : agents
     }
 
     private var proofEntries: [RunsWorkbenchPresentationModel.TimelineEntry] {
-        let codeWriterEntries = [
-            RunsWorkbenchPresentationModel.TimelineEntry(
-                id: "rte_p093_prompt",
-                kind: .text,
-                title: "Prompt sent",
-                detail: p093TimelinePromptPreviewDetail,
-                timestamp: Date(timeIntervalSince1970: 1_778_000_010),
-                displayTime: "10:00:10",
-                stageID: "state_10_implementation_refined",
-                surfaceLabel: "operator_prompt",
-                agentID: "code_writer",
-                sessionID: "session-p093-code-writer",
-                isCollapsed: false,
-                rawDetail: p093TimelinePromptPreviewDetail,
-                rawDetailBytes: p093TimelinePromptPreviewDetail.utf8.count,
-                rawDetailTruncated: false,
-                rawDetailHandle: nil,
-                rawDetailDigest: "p093-proof-detail",
-                fullRawAvailable: true,
-                detailDigest: "p093-proof-detail",
-                detailCharCount: p093TimelinePromptPreviewDetail.count,
-                chunkCount: 1,
-                isStreaming: false,
-                isTerminal: true,
-                stateLabel: "state_10_implementation_refined",
-                providerID: "codex"
-            ),
-            RunsWorkbenchPresentationModel.TimelineEntry(
-                id: "rte_p093_tool",
-                kind: .mergedTool,
-                title: "Provider activity",
-                detail: "completed · rg -n \"TimelineEntryRow\" \"Chainworks Forge/Views/RunsHomeView.swift\"",
-                timestamp: Date(timeIntervalSince1970: 1_778_000_015),
-                displayTime: "10:00:15",
-                stageID: "state_10_implementation_refined",
-                surfaceLabel: "provider_activity",
-                agentID: "code_writer",
-                sessionID: "session-p093-code-writer",
-                isCollapsed: false,
-                isStreaming: false,
-                isTerminal: true,
-                stateLabel: "state_10_implementation_refined",
-                providerID: "codex"
-            ),
-            RunsWorkbenchPresentationModel.TimelineEntry(
-                id: "rte_p093_response",
-                kind: .text,
-                title: "Agent response complete",
-                detail: "Completed response summary: proposal review output ready.",
-                timestamp: Date(timeIntervalSince1970: 1_778_000_020),
-                displayTime: "10:00:20",
-                stageID: "state_10_implementation_refined",
-                surfaceLabel: "agent_summary",
-                agentID: "code_writer",
-                sessionID: "session-p093-code-writer",
-                isCollapsed: false,
-                rawDetail: """
-                Streaming response body with `inline code` and a short list.
+        let responseBody = """
+            Streaming response body with `inline code` and a short list.
 
-                - first
-                - second
+            - first
+            - second
 
-                ```json
-                {
-                  "contract": "proposal_review_v1",
-                  "verdict": "ready"
-                }
-                ```
-                """,
-                rawDetailBytes: """
-                Streaming response body with `inline code` and a short list.
-
-                - first
-                - second
-
-                ```json
-                {
-                  "contract": "proposal_review_v1",
-                  "verdict": "ready"
-                }
-                ```
-                """.utf8.count,
-                rawDetailTruncated: false,
-                rawDetailHandle: nil,
-                rawDetailDigest: "p093-proof-response-detail",
-                fullRawAvailable: true,
-                detailDigest: "p093-proof-response-detail",
-                detailCharCount: 164,
-                chunkCount: 4,
-                isStreaming: false,
-                isTerminal: true,
-                stateLabel: "state_10_implementation_refined",
-                providerID: "codex"
-            ),
+            ```json
+            {
+              "contract": "proposal_review_v1",
+              "verdict": "ready"
+            }
+            ```
+            """
+        let codeWriterEntries: [RunsWorkbenchPresentationModel.TimelineEntry] = [
+            .init(id: "rte_p093_prompt", kind: .text, title: "Prompt sent", detail: p093TimelinePromptPreviewDetail, timestamp: Date(timeIntervalSince1970: 1_778_000_010), displayTime: "10:00:10", stageID: "state_10_implementation_refined", surfaceLabel: "operator_prompt", agentID: "code_writer", sessionID: "session-p093-code-writer", isCollapsed: false, rawDetail: p093TimelinePromptPreviewDetail, rawDetailBytes: p093TimelinePromptPreviewDetail.utf8.count, rawDetailTruncated: false, rawDetailHandle: nil, rawDetailDigest: "p093-proof-detail", fullRawAvailable: true, detailDigest: "p093-proof-detail", detailCharCount: p093TimelinePromptPreviewDetail.count, chunkCount: 1, isStreaming: false, isTerminal: true, stateLabel: "state_10_implementation_refined", providerID: "codex"),
+            .init(id: "rte_p093_tool", kind: .mergedTool, title: "Provider activity", detail: "completed · rg -n \"TimelineEntryRow\" \"Chainworks Forge/Views/RunsHomeView.swift\"", timestamp: Date(timeIntervalSince1970: 1_778_000_015), displayTime: "10:00:15", stageID: "state_10_implementation_refined", surfaceLabel: "provider_activity", agentID: "code_writer", sessionID: "session-p093-code-writer", isCollapsed: false, isStreaming: false, isTerminal: true, stateLabel: "state_10_implementation_refined", providerID: "codex"),
+            .init(id: "rte_p093_response", kind: .text, title: "Agent response complete", detail: "Completed response summary: proposal review output ready.", timestamp: Date(timeIntervalSince1970: 1_778_000_020), displayTime: "10:00:20", stageID: "state_10_implementation_refined", surfaceLabel: "agent_summary", agentID: "code_writer", sessionID: "session-p093-code-writer", isCollapsed: false, rawDetail: responseBody, rawDetailBytes: responseBody.utf8.count, rawDetailTruncated: false, rawDetailHandle: nil, rawDetailDigest: "p093-proof-response-detail", fullRawAvailable: true, detailDigest: "p093-proof-response-detail", detailCharCount: 164, chunkCount: 4, isStreaming: false, isTerminal: true, stateLabel: "state_10_implementation_refined", providerID: "codex"),
         ]
         guard !singleAgentOnly else { return codeWriterEntries }
         return codeWriterEntries + [
-            RunsWorkbenchPresentationModel.TimelineEntry(
-                id: "rte_p093_reviewer",
-                kind: .text,
-                title: "Reviewer note",
-                detail: "Reviewer-only timeline entry.",
-                timestamp: Date(timeIntervalSince1970: 1_778_000_030),
-                displayTime: "10:00:30",
-                stageID: "state_9_implementation_reviewed",
-                surfaceLabel: "text_chunk",
-                agentID: "reviewer",
-                sessionID: "session-p093-reviewer",
-                isCollapsed: false,
-                isStreaming: true,
-                isTerminal: false,
-                stateLabel: "state_9_implementation_reviewed",
-                providerID: "claude"
-            ),
+            .init(id: "rte_p093_reviewer", kind: .text, title: "Reviewer note", detail: "Reviewer-only timeline entry.", timestamp: Date(timeIntervalSince1970: 1_778_000_030), displayTime: "10:00:30", stageID: "state_9_implementation_reviewed", surfaceLabel: "text_chunk", agentID: "reviewer", sessionID: "session-p093-reviewer", isCollapsed: false, isStreaming: true, isTerminal: false, stateLabel: "state_9_implementation_reviewed", providerID: "claude"),
         ]
     }
 }
@@ -5565,35 +4361,18 @@ struct P103TimelineProofSurface: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     P036TimelineWorkbenchCard(
-                        entries: proofEntries,
-                        activeAgents: proofAgents,
-                        stageCards: proofStages,
-                        artifactViewerRows: proofArtifacts,
+                        entries: proofEntries, activeAgents: proofAgents, stageCards: proofStages, artifactViewerRows: proofArtifacts,
                         resolveTimelineRawDetail: { _ in
-                            P031TimelineRawDetailReadModel(
-                                status: .available,
-                                rawDetail: "Proof details for P103",
-                                rawDetailBytes: 24,
-                                rawDetailDigest: "p103-proof-digest",
-                                errorReason: nil
-                            )
+                            P031TimelineRawDetailReadModel(status: .available, rawDetail: "Proof details for P103", rawDetailBytes: 24, rawDetailDigest: "p103-proof-digest", errorReason: nil)
                         },
-                        onSelectArtifact: { artifactID in
-                            selectedArtifactID = artifactID
-                        }
+                        onSelectArtifact: { selectedArtifactID = $0 }
                     )
 
                     if let selectedArtifactID {
                         P031ArtifactViewerCard(
-                            rows: proofArtifacts,
-                            focusedStageID: nil,
-                            loadArtifactPreview: { artifactID in
-                                proofArtifacts.first(where: { $0.artifactID == artifactID })
-                            },
-                            externalSelectedArtifactID: Binding(
-                                get: { selectedArtifactID },
-                                set: { self.selectedArtifactID = $0 }
-                            )
+                            rows: proofArtifacts, focusedStageID: nil,
+                            loadArtifactPreview: { id in proofArtifacts.first { $0.artifactID == id } },
+                            externalSelectedArtifactID: Binding(get: { selectedArtifactID }, set: { self.selectedArtifactID = $0 })
                         )
                     }
                 }
@@ -5601,157 +4380,33 @@ struct P103TimelineProofSurface: View {
             }
             .frame(minWidth: 920, minHeight: 620)
 
-            Color.clear
-                .frame(width: 1, height: 1)
+            Color.clear.frame(width: 1, height: 1)
                 .accessibilityIdentifier("ui-test-direct-surface-ready-p103_timeline_proof")
         }
     }
 
     private var proofStages: [RunsWorkbenchPresentationModel.StageCard] {
-        [
-            RunsWorkbenchPresentationModel.StageCard(
-                id: "stage-impl",
-                ordinal: 1,
-                title: "Implementation",
-                ownerAgentTitle: "Coder",
-                status: "running",
-                statusText: "In Progress",
-                isCurrent: true,
-                iterationText: "Iteration 1",
-                attemptText: "Attempt 1",
-                attemptNumber: 1,
-                startedLabel: "10:00:00",
-                completedLabel: nil,
-                durationLabel: "2m",
-                evidenceLabels: [],
-                artifactCount: 0,
-                communicationCount: 0,
-                approvalRequired: false,
-                occurrences: [],
-                hiddenOccurrenceCount: 0,
-                transitions: []
-            )
-        ]
+        [.init(id: "stage-impl", ordinal: 1, title: "Implementation", ownerAgentTitle: "Coder", status: "running", statusText: "In Progress", isCurrent: true, iterationText: "Iteration 1", attemptText: "Attempt 1", attemptNumber: 1, startedLabel: "10:00:00", completedLabel: nil, durationLabel: "2m", evidenceLabels: [], artifactCount: 0, communicationCount: 0, approvalRequired: false, occurrences: [], hiddenOccurrenceCount: 0, transitions: [])]
     }
 
     private var proofAgents: [RunsWorkbenchPresentationModel.ActiveTimelineAgent] {
         [
-            RunsWorkbenchPresentationModel.ActiveTimelineAgent(
-                id: "coder",
-                title: "Coder",
-                providerID: "codex",
-                stageID: "stage-impl",
-                stageLabel: "Implementation",
-                taskLabel: "write_code",
-                status: "running",
-                sessionID: "sess-coder",
-                latestAt: Date(timeIntervalSince1970: 1_778_000_020),
-                eventCount: 1,
-                selectionOrder: 0,
-                selectionUnavailableReason: nil
-            ),
-            RunsWorkbenchPresentationModel.ActiveTimelineAgent(
-                id: "reviewer",
-                title: "Reviewer",
-                providerID: "claude",
-                stageID: "stage-impl",
-                stageLabel: "Implementation",
-                taskLabel: "review_code",
-                status: "running",
-                sessionID: "sess-reviewer",
-                latestAt: Date(timeIntervalSince1970: 1_778_000_015),
-                eventCount: 1,
-                selectionOrder: 1,
-                selectionUnavailableReason: nil
-            )
+            .init(id: "coder", title: "Coder", providerID: "codex", stageID: "stage-impl", stageLabel: "Implementation", taskLabel: "write_code", status: "running", sessionID: "sess-coder", latestAt: Date(timeIntervalSince1970: 1_778_000_020), eventCount: 1, selectionOrder: 0, selectionUnavailableReason: nil),
+            .init(id: "reviewer", title: "Reviewer", providerID: "claude", stageID: "stage-impl", stageLabel: "Implementation", taskLabel: "review_code", status: "running", sessionID: "sess-reviewer", latestAt: Date(timeIntervalSince1970: 1_778_000_015), eventCount: 1, selectionOrder: 1, selectionUnavailableReason: nil),
         ]
     }
 
     private var proofEntries: [RunsWorkbenchPresentationModel.TimelineEntry] {
         [
-            RunsWorkbenchPresentationModel.TimelineEntry(
-                id: "rte_p103_coder_chunk",
-                kind: .sessionEvent,
-                title: "Code generated",
-                detail: "Writing Swift presentation model",
-                timestamp: Date(timeIntervalSince1970: 1_778_000_020),
-                displayTime: "10:00:20",
-                stageID: "stage-impl",
-                surfaceLabel: "final_response",
-                agentID: "coder",
-                sessionID: "sess-coder",
-                isCollapsed: false,
-                isStreaming: false,
-                isTerminal: true,
-                providerID: "codex",
-                attemptIndex: 1,
-                agentExecutionID: "exec-coder-1",
-                stageExecutionID: "stage-impl-1"
-            ),
-            RunsWorkbenchPresentationModel.TimelineEntry(
-                id: "rte_p103_reviewer_event",
-                kind: .sessionEvent,
-                title: "Review completed",
-                detail: "Architecture conformance verified",
-                timestamp: Date(timeIntervalSince1970: 1_778_000_015),
-                displayTime: "10:00:15",
-                stageID: "stage-impl",
-                surfaceLabel: "final_response",
-                agentID: "reviewer",
-                sessionID: "sess-reviewer",
-                isCollapsed: false,
-                isStreaming: false,
-                isTerminal: true,
-                providerID: "claude",
-                attemptIndex: 1,
-                agentExecutionID: "exec-reviewer-1",
-                stageExecutionID: "stage-impl-1"
-            )
+            .init(id: "rte_p103_coder_chunk", kind: .sessionEvent, title: "Code generated", detail: "Writing Swift presentation model", timestamp: Date(timeIntervalSince1970: 1_778_000_020), displayTime: "10:00:20", stageID: "stage-impl", surfaceLabel: "final_response", agentID: "coder", sessionID: "sess-coder", isCollapsed: false, isStreaming: false, isTerminal: true, providerID: "codex", attemptIndex: 1, agentExecutionID: "exec-coder-1", stageExecutionID: "stage-impl-1"),
+            .init(id: "rte_p103_reviewer_event", kind: .sessionEvent, title: "Review completed", detail: "Architecture conformance verified", timestamp: Date(timeIntervalSince1970: 1_778_000_015), displayTime: "10:00:15", stageID: "stage-impl", surfaceLabel: "final_response", agentID: "reviewer", sessionID: "sess-reviewer", isCollapsed: false, isStreaming: false, isTerminal: true, providerID: "claude", attemptIndex: 1, agentExecutionID: "exec-reviewer-1", stageExecutionID: "stage-impl-1"),
         ]
     }
 
     private var proofArtifacts: [P031ArtifactViewerPresentation] {
         [
-            P031ArtifactViewerPresentation(
-                artifactID: "art-p103-1",
-                stageID: "stage-impl",
-                stageExecutionID: "stage-impl-1",
-                stageLabel: "Implementation",
-                iteration: 1,
-                attemptNumber: 1,
-                agentID: "coder",
-                sourceAgentExecutionID: "exec-coder-1",
-                contractID: "contract-impl-patch",
-                format: "diff",
-                title: "Implementation Patch",
-                subtitle: "contract-impl-patch / diff / coder",
-                renderMode: .plainText,
-                payloadState: .available,
-                preparedPreview: nil,
-                unavailableReason: nil,
-                freshnessState: .live,
-                accessibilityLabel: "Implementation Patch, iteration 1, attempt 1"
-            ),
-            P031ArtifactViewerPresentation(
-                artifactID: "art-p103-2",
-                stageID: "stage-impl",
-                stageExecutionID: "stage-impl-1",
-                stageLabel: "Implementation",
-                iteration: 1,
-                attemptNumber: 1,
-                agentID: "reviewer",
-                sourceAgentExecutionID: "exec-reviewer-1",
-                contractID: "contract-review-notes",
-                format: "markdown",
-                title: "Review Notes",
-                subtitle: "contract-review-notes / markdown / reviewer",
-                renderMode: .plainText,
-                payloadState: .available,
-                preparedPreview: nil,
-                unavailableReason: nil,
-                freshnessState: .live,
-                accessibilityLabel: "Review Notes, iteration 1, attempt 1"
-            )
+            .init(artifactID: "art-p103-1", stageID: "stage-impl", stageExecutionID: "stage-impl-1", stageLabel: "Implementation", iteration: 1, attemptNumber: 1, agentID: "coder", sourceAgentExecutionID: "exec-coder-1", contractID: "contract-impl-patch", format: "diff", title: "Implementation Patch", subtitle: "contract-impl-patch / diff / coder", renderMode: .plainText, payloadState: .available, preparedPreview: nil, unavailableReason: nil, freshnessState: .live, accessibilityLabel: "Implementation Patch, iteration 1, attempt 1"),
+            .init(artifactID: "art-p103-2", stageID: "stage-impl", stageExecutionID: "stage-impl-1", stageLabel: "Implementation", iteration: 1, attemptNumber: 1, agentID: "reviewer", sourceAgentExecutionID: "exec-reviewer-1", contractID: "contract-review-notes", format: "markdown", title: "Review Notes", subtitle: "contract-review-notes / markdown / reviewer", renderMode: .plainText, payloadState: .available, preparedPreview: nil, unavailableReason: nil, freshnessState: .live, accessibilityLabel: "Review Notes, iteration 1, attempt 1"),
         ]
     }
 }
@@ -5873,8 +4528,7 @@ private struct P036RunDetailSummaryCard: View {
 
     private func copyRunID(_ runID: String) {
         #if os(macOS)
-        NSPasteboard.general.prepareForNewContents(with: .currentHostOnly)
-        NSPasteboard.general.setString(runID, forType: .string)
+        copyToHostPasteboard(runID)
         copyFeedback = "Copied full run ID"
         #endif
     }
@@ -5980,11 +4634,37 @@ private struct P036OverviewCommandCenterCard: View {
     }
 }
 
-private struct P036OverviewStageSnapshotCard: View {
-    enum Emphasis {
-        case primary
-        case secondary
+private enum P036StageStatusStyle {
+    static func resolve(_ status: String) -> (label: String, color: Color, icon: String) {
+        switch status {
+        case "terminal": return ("Completed", ForgeStatusColor.success, "checkmark.circle.fill")
+        case "active": return ("Running", ForgeStatusColor.running, "play.circle.fill")
+        case "blocked": return ("Blocked", ForgeStatusColor.error, "exclamationmark.octagon.fill")
+        case "pending": return ("Pending", ForgeStatusColor.neutral, "clock.fill")
+        default: return ("Unavailable", ForgeStatusColor.neutral, "questionmark.circle.fill")
+        }
     }
+}
+
+private struct P036MetadataChipRow: View {
+    let chips: [String]
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(chips, id: \.self) { chip in
+                Text(chip)
+                    .font(ForgeTypography.micro)
+                    .foregroundStyle(ForgeColor.Text.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(ForgeColor.Surface.muted, in: Capsule())
+            }
+        }
+    }
+}
+
+private struct P036OverviewStageSnapshotCard: View {
+    enum Emphasis { case primary, secondary }
 
     let title: String
     let stage: RunsWorkbenchPresentationModel.StageCard?
@@ -6001,12 +4681,12 @@ private struct P036OverviewStageSnapshotCard: View {
                             occurrenceStack(for: stage, limit: 3)
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
-
                         liveFacts(for: stage)
                     }
                 } else {
                     stageHeader(stage)
-                    chipRow(for: stage)
+                    let chips = metadataChips(for: stage)
+                    if !chips.isEmpty { P036MetadataChipRow(chips: chips) }
                     Divider()
                     occurrenceStack(for: stage, limit: 2)
                 }
@@ -6033,7 +4713,8 @@ private struct P036OverviewStageSnapshotCard: View {
     }
 
     private func stageHeader(_ stage: RunsWorkbenchPresentationModel.StageCard) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        let style = P036StageStatusStyle.resolve(stage.status)
+        return HStack(alignment: .top, spacing: 10) {
             Text(String(format: "%02d", stage.ordinal))
                 .font(ForgeTypography.body.monospacedDigit().weight(.semibold))
                 .foregroundStyle(emphasis == .primary ? ForgeStatusColor.running : ForgeColor.Text.tertiary)
@@ -6055,31 +4736,7 @@ private struct P036OverviewStageSnapshotCard: View {
             }
 
             Spacer(minLength: 8)
-
-            StatusCapsule(
-                text: statusLabel(for: stage.status),
-                color: statusColor(for: stage.status),
-                icon: statusIconName(for: stage.status),
-                size: .small
-            )
-        }
-    }
-
-    @ViewBuilder
-    private func chipRow(for stage: RunsWorkbenchPresentationModel.StageCard) -> some View {
-        let chips = metadataChips(for: stage)
-        if !chips.isEmpty {
-            HStack(spacing: 6) {
-                ForEach(chips, id: \.self) { chip in
-                    Text(chip)
-                        .font(ForgeTypography.micro)
-                        .foregroundStyle(ForgeColor.Text.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(ForgeColor.Surface.muted, in: Capsule())
-                }
-            }
+            StatusCapsule(text: style.label, color: style.color, icon: style.icon, size: .small)
         }
     }
 
@@ -6091,9 +4748,7 @@ private struct P036OverviewStageSnapshotCard: View {
                 .foregroundStyle(ForgeColor.Text.tertiary)
         } else {
             VStack(alignment: .leading, spacing: 7) {
-                ForEach(stage.occurrences.prefix(limit)) { occurrence in
-                    P036StageOccurrenceRow(occurrence: occurrence)
-                }
+                ForEach(stage.occurrences.prefix(limit)) { P036StageOccurrenceRow(occurrence: $0) }
                 if stage.hiddenOccurrenceCount > 0 {
                     Text("+ \(stage.hiddenOccurrenceCount) more")
                         .font(ForgeTypography.micro)
@@ -6105,81 +4760,35 @@ private struct P036OverviewStageSnapshotCard: View {
 
     private func liveFacts(for stage: RunsWorkbenchPresentationModel.StageCard) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("LIVE FACTS")
-                .font(ForgeTypography.micro.weight(.semibold))
-                .foregroundStyle(ForgeColor.Text.tertiary)
+            Text("LIVE FACTS").font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
             factRow("Owner", stage.ownerAgentTitle)
-            factRow("Iteration", displayValue(stage.iterationText))
-            factRow("Attempt", displayValue(stage.attemptText))
+            factRow("Iteration", stage.iterationText.flatMap { $0.isEmpty ? nil : $0 } ?? "—")
+            factRow("Attempt", stage.attemptText.flatMap { $0.isEmpty ? nil : $0 } ?? "—")
             factRow("Artifacts", "\(stage.artifactCount)")
             factRow("Events", "\(stage.communicationCount)")
         }
         .padding(12)
         .frame(width: 190, alignment: .topLeading)
         .background(ForgeColor.Surface.elevated.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ForgeColor.Surface.border, lineWidth: 1)
-        }
+        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ForgeColor.Surface.border, lineWidth: 1) }
     }
 
     private func factRow(_ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(label)
-                .font(ForgeTypography.micro)
-                .foregroundStyle(ForgeColor.Text.tertiary)
+            Text(label).font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
             Spacer(minLength: 8)
-            Text(value)
-                .font(ForgeTypography.micro.monospacedDigit().weight(.semibold))
-                .foregroundStyle(ForgeColor.Text.primary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            Text(value).font(ForgeTypography.micro.monospacedDigit().weight(.semibold))
+                .foregroundStyle(ForgeColor.Text.primary).lineLimit(1).truncationMode(.middle)
         }
-    }
-
-    private func displayValue(_ value: String?) -> String {
-        guard let value, !value.isEmpty else { return "—" }
-        return value
     }
 
     private func metadataChips(for stage: RunsWorkbenchPresentationModel.StageCard) -> [String] {
         [
-            stage.iterationText,
-            stage.attemptText,
+            stage.iterationText, stage.attemptText,
             stage.approvalRequired ? "Approval" : nil,
             stage.artifactCount > 0 ? "\(stage.artifactCount) artifacts" : nil,
-            stage.communicationCount > 0 ? "\(stage.communicationCount) events" : nil
+            stage.communicationCount > 0 ? "\(stage.communicationCount) events" : nil,
         ].compactMap { $0 }.filter { !$0.isEmpty }
-    }
-
-    private func statusColor(for status: String) -> Color {
-        switch status {
-        case "terminal": return ForgeStatusColor.success
-        case "active": return ForgeStatusColor.running
-        case "blocked": return ForgeStatusColor.error
-        case "pending": return ForgeStatusColor.neutral
-        default: return ForgeStatusColor.neutral
-        }
-    }
-
-    private func statusLabel(for status: String) -> String {
-        switch status {
-        case "terminal": return "Completed"
-        case "active": return "Running"
-        case "blocked": return "Blocked"
-        case "pending": return "Pending"
-        default: return "Unavailable"
-        }
-    }
-
-    private func statusIconName(for status: String) -> String {
-        switch status {
-        case "terminal": return "checkmark.circle.fill"
-        case "active": return "play.circle.fill"
-        case "blocked": return "exclamationmark.octagon.fill"
-        case "pending": return "clock.fill"
-        default: return "questionmark.circle.fill"
-        }
     }
 }
 
@@ -6759,6 +5368,7 @@ struct P036StageTopologyCard: View {
     }
 
     var body: some View {
+        let style = P036StageStatusStyle.resolve(stage.status)
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
                 Text(String(format: "%02d", stage.ordinal))
@@ -6779,34 +5389,16 @@ struct P036StageTopologyCard: View {
                 }
 
                 Spacer(minLength: 8)
-
-                StatusCapsule(
-                    text: statusLabel(for: stage.status),
-                    color: stageColor(for: stage.status),
-                    icon: statusIconName(for: stage.status),
-                    size: .small
-                )
+                StatusCapsule(text: style.label, color: style.color, icon: style.icon, size: .small)
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(stageHeaderAccessibilityLabel)
+            .accessibilityLabel("\(stage.ordinal). \(stage.title), \(stage.ownerAgentTitle), \(style.label), \(stageMetadata)")
 
-            HStack(spacing: 6) {
-                ForEach(stageMetadataChips, id: \.self) { label in
-                    Text(label)
-                        .font(ForgeTypography.micro)
-                        .foregroundStyle(ForgeColor.Text.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(ForgeColor.Surface.muted, in: Capsule())
-                }
-            }
-            .accessibilityHidden(true)
+            P036MetadataChipRow(chips: stageMetadataChips)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(stage.occurrences) { occurrence in
-                    P036StageOccurrenceRow(occurrence: occurrence)
-                }
+                ForEach(stage.occurrences) { P036StageOccurrenceRow(occurrence: $0) }
                 if stage.hiddenOccurrenceCount > 0 {
                     Text("+ \(stage.hiddenOccurrenceCount) more")
                         .font(ForgeTypography.micro)
@@ -6831,29 +5423,15 @@ struct P036StageTopologyCard: View {
                 }
             }
         }
-        .frame(
-            width: P036StageTopologyMetrics.cardWidth,
-            height: P036StageTopologyMetrics.slotHeight(units: heightUnits),
-            alignment: .topLeading
-        )
+        .frame(width: P036StageTopologyMetrics.cardWidth, height: P036StageTopologyMetrics.slotHeight(units: heightUnits), alignment: .topLeading)
         .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(stage.isCurrent ? ForgeStatusColor.running.opacity(0.08) : ForgeColor.Surface.elevated)
-        )
+        .background(RoundedRectangle(cornerRadius: 8).fill(stage.isCurrent ? ForgeStatusColor.running.opacity(0.08) : ForgeColor.Surface.elevated))
         .overlay {
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(
-                    stage.isCurrent ? ForgeStatusColor.running : ForgeColor.Surface.border,
-                    lineWidth: stage.isCurrent ? 2 : 1
-                )
+                .strokeBorder(stage.isCurrent ? ForgeStatusColor.running : ForgeColor.Surface.border, lineWidth: stage.isCurrent ? 2 : 1)
         }
         .modifier(P036RunningPulse(isActive: stage.status == "active" && stage.isCurrent))
         .accessibilityElement(children: .contain)
-    }
-
-    private var stageHeaderAccessibilityLabel: String {
-        "\(stage.ordinal). \(stage.title), \(stage.ownerAgentTitle), \(statusLabel(for: stage.status)), \(stageMetadata)"
     }
 
     private var stageMetadata: String {
@@ -6863,41 +5441,10 @@ struct P036StageTopologyCard: View {
 
     private var stageMetadataChips: [String] {
         [
-            stage.iterationText,
-            stage.attemptText,
+            stage.iterationText, stage.attemptText,
             stage.approvalRequired ? "Approval" : nil,
-            stage.artifactCount > 0 ? "\(stage.artifactCount) artifacts" : nil
+            stage.artifactCount > 0 ? "\(stage.artifactCount) artifacts" : nil,
         ].compactMap { $0 }.filter { !$0.isEmpty }
-    }
-
-    private func stageColor(for status: String) -> Color {
-        switch status {
-        case "terminal": return ForgeStatusColor.success
-        case "active": return ForgeStatusColor.running
-        case "blocked": return ForgeStatusColor.error
-        case "pending": return ForgeStatusColor.neutral
-        default: return ForgeStatusColor.neutral
-        }
-    }
-
-    private func statusLabel(for status: String) -> String {
-        switch status {
-        case "terminal": return "Completed"
-        case "active": return "Running"
-        case "blocked": return "Blocked"
-        case "pending": return "Pending"
-        default: return "Unavailable"
-        }
-    }
-
-    private func statusIconName(for status: String) -> String {
-        switch status {
-        case "terminal": return "checkmark.circle.fill"
-        case "active": return "play.circle.fill"
-        case "blocked": return "exclamationmark.octagon.fill"
-        case "pending": return "clock.fill"
-        default: return "questionmark.circle.fill"
-        }
     }
 }
 
@@ -7103,25 +5650,9 @@ private struct P036TimelineWorkbenchCard: View {
                             .accessibilityIdentifier("timeline-observation-warning-capsule")
                         }
                         Spacer()
-                        let isHeldFromFollowing = !followState.isFollowing
-                            || effectiveExpandedEntryID != nil
-                            || effectiveFocusedEntryID != nil
-                            || !heldEntryIDs.isEmpty
                         if isHeldFromFollowing {
-                            Button {
-                                localExpandedEntryID = nil
-                                localFocusedEntryID = nil
-                                onInspectEntryChanged?(nil)
-                                onFocusEntryChanged?(nil)
-                                followState = .following(laneKey: nil)
-                                forceScrollToNewest(proxy)
-                            } label: {
-                                Label("Follow live", systemImage: "arrow.down.to.line")
-                                    .font(.caption.weight(.medium))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .accessibilityIdentifier("timeline-follow-live-button")
+                            followLiveButton(proxy: proxy, prominent: false)
+                                .accessibilityIdentifier("timeline-follow-live-button")
                         }
                     }
                     Text(timelineSubtitle)
@@ -7139,57 +5670,36 @@ private struct P036TimelineWorkbenchCard: View {
                 }
 
                 if !stageGroups.isEmpty {
-                    // P103: Stage-grouped parallel agent execution lanes
                     VStack(alignment: .leading, spacing: ForgeSpacing.medium) {
                         ForEach(stageGroups) { group in
-                            let stageContainsInspectedOrFocusedEntry = group.agentLanes.contains { lane in
-                                lane.entries.contains { heldEntryIDs.contains($0.id) }
-                            }
-                            let isStageSettled: Bool = {
-                                let status = group.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                                return status == "completed" || status == "failed" || status == "cancelled" || status == "skipped" || status == "settled"
-                            }()
-                            let defaultCollapsed = (isStageSettled || !group.isCurrent)
-                            let isStageCollapsed = collapsedStageIDs.contains(group.id) || (!stageContainsInspectedOrFocusedEntry && defaultCollapsed && !collapsedStageIDs.contains("expanded_\(group.id)"))
+                            let hasHeld = group.agentLanes.contains { $0.entries.contains { heldEntryIDs.contains($0.id) } }
+                            let settledStatuses: Set<String> = ["completed", "failed", "cancelled", "skipped", "settled"]
+                            let defaultCollapsed = settledStatuses.contains(group.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) || !group.isCurrent
+                            let isStageCollapsed = collapsedStageIDs.contains(group.id) || (!hasHeld && defaultCollapsed && !collapsedStageIDs.contains("expanded_\(group.id)"))
                             P103StageGroupView(
-                                group: group,
-                                isStageCollapsed: isStageCollapsed,
-                                expandedEntryID: effectiveExpandedEntryID,
-                                focusedEntryID: effectiveFocusedEntryID,
-                                heldEntryIDs: heldEntryIDs,
-                                observationState: observationState,
-                                artifacts: artifactViewerRows,
-                                resolveTimelineRawDetail: resolveTimelineRawDetail,
+                                group: group, isStageCollapsed: isStageCollapsed,
+                                expandedEntryID: effectiveExpandedEntryID, focusedEntryID: effectiveFocusedEntryID,
+                                heldEntryIDs: heldEntryIDs, observationState: observationState,
+                                artifacts: artifactViewerRows, resolveTimelineRawDetail: resolveTimelineRawDetail,
                                 formatterCache: formatterCache,
                                 onToggleStageCollapse: {
                                     if isStageCollapsed {
-                                        collapsedStageIDs.remove(group.id)
-                                        collapsedStageIDs.insert("expanded_\(group.id)")
+                                        collapsedStageIDs.remove(group.id); collapsedStageIDs.insert("expanded_\(group.id)")
                                     } else {
-                                        collapsedStageIDs.insert(group.id)
-                                        collapsedStageIDs.remove("expanded_\(group.id)")
+                                        collapsedStageIDs.insert(group.id); collapsedStageIDs.remove("expanded_\(group.id)")
                                     }
                                 },
                                 onToggleEntry: { entryID, laneKey in
                                     let nextID = effectiveExpandedEntryID == entryID ? nil : entryID
                                     localExpandedEntryID = nextID
-                                    if let nextID {
-                                        followState = .inspecting(entryID: nextID)
-                                    } else {
-                                        // UI-001: If focus remains on this or another entry, stay in manualPaused hold
-                                        if effectiveFocusedEntryID != nil || !heldEntryIDs.isEmpty {
-                                            followState = .manualPaused(unseenEventCount: 0)
-                                        } else {
-                                            followState = .following(laneKey: laneKey)
-                                        }
-                                    }
+                                    if let nextID { followState = .inspecting(entryID: nextID) }
+                                    else if effectiveFocusedEntryID != nil || !heldEntryIDs.isEmpty { followState = .manualPaused(unseenEventCount: 0) }
+                                    else { followState = .following(laneKey: laneKey) }
                                     onInspectEntryChanged?(nextID)
                                 },
                                 onFocusEntry: { entryID in
                                     localFocusedEntryID = entryID
-                                    if entryID != nil {
-                                        followState = .manualPaused(unseenEventCount: 0)
-                                    }
+                                    if entryID != nil { followState = .manualPaused(unseenEventCount: 0) }
                                     onFocusEntryChanged?(entryID)
                                 },
                                 onSelectArtifact: onSelectArtifact
@@ -7207,30 +5717,18 @@ private struct P036TimelineWorkbenchCard: View {
                     GroupBox("Timeline") {
                         VStack(alignment: .leading, spacing: ForgeSpacing.compact) {
                             if agentOptions.count > 1 {
-                                TimelineAgentSelector(
-                                    options: agentOptions,
-                                    selectedAgentID: resolvedSelectedAgentID,
-                                    onSelect: { agentID in
-                                        selectedAgentID = agentID
-                                        localExpandedEntryID = nil
-                                        onInspectEntryChanged?(nil)
-                                    }
-                                )
+                                TimelineAgentSelector(options: agentOptions, selectedAgentID: resolvedSelectedAgentID) { agentID in
+                                    selectedAgentID = agentID; localExpandedEntryID = nil; onInspectEntryChanged?(nil)
+                                }
                             }
-
                             ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { index, entry in
                                 TimelineEntryRow(
-                                    entry: entry,
-                                    displayOrder: index,
-                                    isExpanded: effectiveExpandedEntryID == entry.id,
-                                    resolveTimelineRawDetail: resolveTimelineRawDetail,
-                                    formatterCache: formatterCache,
+                                    entry: entry, displayOrder: index, isExpanded: effectiveExpandedEntryID == entry.id,
+                                    resolveTimelineRawDetail: resolveTimelineRawDetail, formatterCache: formatterCache,
                                     onToggleExpanded: {
                                         let nextID = effectiveExpandedEntryID == entry.id ? nil : entry.id
                                         localExpandedEntryID = nextID
-                                        if let nextID {
-                                            followState = .inspecting(entryID: nextID)
-                                        }
+                                        if let nextID { followState = .inspecting(entryID: nextID) }
                                         onInspectEntryChanged?(nextID)
                                     },
                                     onSelectArtifact: onSelectArtifact
@@ -7242,57 +5740,49 @@ private struct P036TimelineWorkbenchCard: View {
                     .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.82), value: visibleEntries.map(\.id))
                 }
 
-                Color.clear
-                    .frame(height: 1)
-                    .id("live-timeline-bottom")
+                Color.clear.frame(height: 1).id("live-timeline-bottom")
             }
             .overlay(alignment: .bottomTrailing) {
-                let isHeldFromFollowing = !followState.isFollowing
-                    || effectiveExpandedEntryID != nil
-                    || effectiveFocusedEntryID != nil
-                    || !heldEntryIDs.isEmpty
                 if isHeldFromFollowing {
-                    Button {
-                        localExpandedEntryID = nil
-                        localFocusedEntryID = nil
-                        onInspectEntryChanged?(nil)
-                        onFocusEntryChanged?(nil)
-                        followState = .following(laneKey: nil)
-                        forceScrollToNewest(proxy)
-                    } label: {
-                        Label("Follow live", systemImage: "arrow.down.to.line")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .shadow(radius: 4)
-                    .padding(ForgeSpacing.medium)
-                    .accessibilityIdentifier("timeline-floating-follow-live-button")
+                    followLiveButton(proxy: proxy, prominent: true)
+                        .shadow(radius: 4)
+                        .padding(ForgeSpacing.medium)
+                        .accessibilityIdentifier("timeline-floating-follow-live-button")
                 }
             }
             .onChange(of: inspectedEntryID) { _, newValue in
-                if let newValue {
-                    localExpandedEntryID = newValue
-                } else if followState.isFollowing {
-                    scrollToNewestIfNotInspecting(proxy)
-                }
+                if let newValue { localExpandedEntryID = newValue }
+                else if followState.isFollowing { scrollToNewestIfNotInspecting(proxy) }
             }
-            .onChange(of: entries.count) {
-                scrollToNewestIfNotInspecting(proxy)
-            }
-            .onChange(of: entries.first?.id) {
-                scrollToNewestIfNotInspecting(proxy)
-            }
-            .onChange(of: entries.first?.chunkCount) {
-                scrollToNewestIfNotInspecting(proxy)
-            }
+            .onChange(of: entries.count) { scrollToNewestIfNotInspecting(proxy) }
+            .onChange(of: entries.first?.id) { scrollToNewestIfNotInspecting(proxy) }
+            .onChange(of: entries.first?.chunkCount) { scrollToNewestIfNotInspecting(proxy) }
         }
         .forgePanel()
         .overlay(alignment: .topLeading) {
-            Color.clear
-                .frame(width: 1, height: 1)
+            Color.clear.frame(width: 1, height: 1)
                 .accessibilityIdentifier("p036-timeline-workbench-card")
         }
+    }
+
+    private var isHeldFromFollowing: Bool {
+        !followState.isFollowing || effectiveExpandedEntryID != nil || effectiveFocusedEntryID != nil || !heldEntryIDs.isEmpty
+    }
+
+    @ViewBuilder
+    private func followLiveButton(proxy: ScrollViewProxy, prominent: Bool) -> some View {
+        let button = Button {
+            localExpandedEntryID = nil
+            localFocusedEntryID = nil
+            onInspectEntryChanged?(nil)
+            onFocusEntryChanged?(nil)
+            followState = .following(laneKey: nil)
+            forceScrollToNewest(proxy)
+        } label: {
+            Label("Follow live", systemImage: "arrow.down.to.line").font(.caption.weight(.medium))
+        }
+        .controlSize(.small)
+        if prominent { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
     }
 
     private var timelineSubtitle: String {
@@ -7300,9 +5790,7 @@ private struct P036TimelineWorkbenchCard: View {
             let totalEvents = stageGroups.reduce(0) { $0 + $1.totalEventCount }
             return "\(stageGroups.count) stage\(stageGroups.count == 1 ? "" : "s"), \(totalEvents) focused event\(totalEvents == 1 ? "" : "s") from active execution lanes."
         }
-        if visibleEntries.isEmpty {
-            return "Focused run-detail timeline from control-plane active-agent readback."
-        }
+        if visibleEntries.isEmpty { return "Focused run-detail timeline from control-plane active-agent readback." }
         return "\(visibleEntries.count) focused event\(visibleEntries.count == 1 ? "" : "s") from the selected active agent."
     }
 
@@ -7313,16 +5801,9 @@ private struct P036TimelineWorkbenchCard: View {
     }
 
     private func scrollToNewestIfNotInspecting(_ proxy: ScrollViewProxy) {
-        // P2-04 & UI-001: Auto-scroll is strictly paused when inspecting or focused or manually paused
-        guard effectiveExpandedEntryID == nil,
-              effectiveFocusedEntryID == nil,
-              heldEntryIDs.isEmpty,
-              !followState.isInspecting,
-              !followState.isManualPaused else { return }
-
-        withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.82)) {
-            proxy.scrollTo(visibleEntries.first?.id ?? stageGroups.first?.agentLanes.first?.entries.first?.id ?? "live-timeline-bottom", anchor: .top)
-        }
+        guard effectiveExpandedEntryID == nil, effectiveFocusedEntryID == nil, heldEntryIDs.isEmpty,
+              !followState.isInspecting, !followState.isManualPaused else { return }
+        forceScrollToNewest(proxy)
     }
 }
 
@@ -7556,49 +6037,32 @@ private struct P103AgentLaneView: View {
         }
     }
 
+    private func entryRow(_ entry: RunsWorkbenchPresentationModel.TimelineEntry, displayOrder: Int) -> some View {
+        TimelineEntryRow(
+            entry: entry, displayOrder: displayOrder, isExpanded: expandedEntryID == entry.id,
+            focusedEntryID: focusedEntryID, artifacts: artifacts,
+            resolveTimelineRawDetail: resolveTimelineRawDetail, formatterCache: formatterCache,
+            onToggleExpanded: { onToggleEntry(entry.id) },
+            onFocusChanged: onFocusEntry, onSelectArtifact: onSelectArtifact
+        )
+    }
+
+    private var shouldPulse: Bool { (lane.isStreaming || lane.turnState.isWorking) && !reduceMotion }
+
     var body: some View {
         VStack(alignment: .leading, spacing: ForgeSpacing.compact) {
             laneHeader
 
             ForEach(Array(recentEntries.enumerated()), id: \.element.id) { index, entry in
-                TimelineEntryRow(
-                    entry: entry,
-                    displayOrder: index,
-                    isExpanded: expandedEntryID == entry.id,
-                    focusedEntryID: focusedEntryID,
-                    artifacts: artifacts,
-                    resolveTimelineRawDetail: resolveTimelineRawDetail,
-                    formatterCache: formatterCache,
-                    onToggleExpanded: {
-                        onToggleEntry(entry.id)
-                    },
-                    onFocusChanged: onFocusEntry,
-                    onSelectArtifact: onSelectArtifact
-                )
+                entryRow(entry, displayOrder: index)
             }
 
             if !olderEntries.isEmpty {
                 DisclosureGroup(
-                    isExpanded: Binding(
-                        get: { isOlderExpanded || olderEntriesContainHeld },
-                        set: { isOlderExpanded = $0 }
-                    )
+                    isExpanded: Binding(get: { isOlderExpanded || olderEntriesContainHeld }, set: { isOlderExpanded = $0 })
                 ) {
                     ForEach(Array(olderEntries.enumerated()), id: \.element.id) { index, entry in
-                        TimelineEntryRow(
-                            entry: entry,
-                            displayOrder: recentLimit + index,
-                            isExpanded: expandedEntryID == entry.id,
-                            focusedEntryID: focusedEntryID,
-                            artifacts: artifacts,
-                            resolveTimelineRawDetail: resolveTimelineRawDetail,
-                            formatterCache: formatterCache,
-                            onToggleExpanded: {
-                                onToggleEntry(entry.id)
-                            },
-                            onFocusChanged: onFocusEntry,
-                            onSelectArtifact: onSelectArtifact
-                        )
+                        entryRow(entry, displayOrder: recentLimit + index)
                     }
                 } label: {
                     Text("Show \(olderEntries.count) earlier event\(olderEntries.count == 1 ? "" : "s") in attempt \(lane.attemptIndex)")
@@ -7610,41 +6074,11 @@ private struct P103AgentLaneView: View {
         }
         .padding(ForgeSpacing.small)
         .opacity(lane.turnState.isSuperseded ? 0.65 : 1.0)
-        .background(
-            laneBackgroundColor,
-            in: RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous)
-                .strokeBorder(
-                    laneBorderColor,
-                    lineWidth: laneBorderWidth
-                )
-        )
-        .onAppear {
-            let shouldPulse = (lane.isStreaming || lane.turnState.isWorking) && !reduceMotion
-            if shouldPulse {
-                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) {
-                    isPulsing = true
-                }
-            }
-        }
-        .onChange(of: lane.isStreaming) { _, streaming in
-            let shouldPulse = (streaming || lane.turnState.isWorking) && !reduceMotion
-            if shouldPulse {
-                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) {
-                    isPulsing = true
-                }
-            } else {
-                isPulsing = false
-            }
-        }
-        .onChange(of: lane.turnState.isWorking) { _, working in
-            let shouldPulse = (lane.isStreaming || working) && !reduceMotion
-            if shouldPulse {
-                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) {
-                    isPulsing = true
-                }
+        .background(laneBackgroundColor, in: RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous).strokeBorder(laneBorderColor, lineWidth: laneBorderWidth))
+        .onChange(of: shouldPulse, initial: true) { _, active in
+            if active {
+                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { isPulsing = true }
             } else {
                 isPulsing = false
             }
@@ -7840,12 +6274,7 @@ private struct P036ApprovalWorkbenchCard: View {
                                 if !row.copyItems.isEmpty {
                                     Menu {
                                         ForEach(row.copyItems, id: \.label) { item in
-                                            Button(item.label) {
-                                                #if os(macOS)
-                                                NSPasteboard.general.prepareForNewContents(with: .currentHostOnly)
-                                                NSPasteboard.general.setString(item.value, forType: .string)
-                                                #endif
-                                            }
+                                            Button(item.label) { copyToHostPasteboard(item.value) }
                                         }
                                     } label: {
                                         Image(systemName: "doc.on.doc")
@@ -8128,10 +6557,11 @@ private struct P046SessionObservabilityCard: View {
 
     @ViewBuilder
     private func healthSection(_ health: P046SessionHealthReadModel) -> some View {
+        let style = healthStyle(health.state)
         VStack(alignment: .leading, spacing: 6) {
-            Label(healthLabel(health.state), systemImage: healthIcon(health.state))
+            Label(style.label, systemImage: style.icon)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(healthColor(health.state))
+                .foregroundStyle(style.color)
             if !health.warnings.isEmpty {
                 ForEach(health.warnings, id: \.reasonCode) { warning in
                     HStack(alignment: .top, spacing: 6) {
@@ -8218,49 +6648,22 @@ private struct P046SessionObservabilityCard: View {
         }
     }
 
-    private func healthLabel(_ state: String) -> String {
+    private func healthStyle(_ state: String) -> (label: String, icon: String, color: Color) {
         switch state {
-        case "HEALTHY": return "Healthy"
-        case "WARNING": return "Warning"
-        case "CRITICAL": return "Critical"
-        default: return "Unknown"
-        }
-    }
-
-    private func healthIcon(_ state: String) -> String {
-        switch state {
-        case "HEALTHY": return "checkmark.circle.fill"
-        case "WARNING": return "exclamationmark.triangle"
-        case "CRITICAL": return "xmark.circle.fill"
-        default: return "questionmark.circle"
-        }
-    }
-
-    private func healthColor(_ state: String) -> Color {
-        switch state {
-        case "HEALTHY": return .green
-        case "WARNING": return .orange
-        case "CRITICAL": return .red
-        default: return .secondary
+        case "HEALTHY": return ("Healthy", "checkmark.circle.fill", .green)
+        case "WARNING": return ("Warning", "exclamationmark.triangle", .orange)
+        case "CRITICAL": return ("Critical", "xmark.circle.fill", .red)
+        default: return ("Unknown", "questionmark.circle", .secondary)
         }
     }
 
     private func severityColor(_ severity: String) -> Color {
-        switch severity {
-        case "INFO": return .blue
-        case "WARNING": return .orange
-        case "CRITICAL": return .red
-        default: return .secondary
-        }
+        severity == "INFO" ? .blue : healthStyle(severity).color
     }
 
     private func lineageColor(_ healthState: String?) -> Color {
-        switch healthState {
-        case "HEALTHY": return .green
-        case "WARNING": return .orange
-        case "CRITICAL": return .red
-        default: return Color(nsColor: .secondaryLabelColor)
-        }
+        guard let state = healthState else { return Color(nsColor: .secondaryLabelColor) }
+        return ["HEALTHY", "WARNING", "CRITICAL"].contains(state) ? healthStyle(state).color : Color(nsColor: .secondaryLabelColor)
     }
 }
 

@@ -8,10 +8,7 @@ import ServiceManagement
 #if os(macOS)
 private struct LaunchctlKickstartError: LocalizedError {
     let status: Int32
-
-    var errorDescription: String? {
-        "launchctl kickstart exited \(status)"
-    }
+    var errorDescription: String? { "launchctl kickstart exited \(status)" }
 }
 #endif
 
@@ -45,8 +42,7 @@ struct Chainworks_ForgeApp: App {
         registerDaemon: () -> Void
     ) -> String? {
         guard !isTestHost(for: environment) else { return nil }
-        let skipProviderSettings = isUIAutomationHost(for: environment)
-            || environment["CHAINWORKS_IN_MEMORY_STORE"] == "1"
+        let skipProviderSettings = isUIAutomationHost(for: environment) || environment["CHAINWORKS_IN_MEMORY_STORE"] == "1"
         #if DEBUG
         let fixture = uiTestProviderSettingsFileURL(for: environment)
         #else
@@ -65,10 +61,16 @@ struct Chainworks_ForgeApp: App {
               path.hasPrefix("/") else { return nil }
         let url = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
         let temporaryRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
-        guard url.path.hasPrefix(temporaryRoot + "/") else { return nil }
-        return url
+        return url.path.hasPrefix(temporaryRoot + "/") ? url : nil
     }
     #endif
+
+    private func navTabButton(_ tab: String, shortcut: KeyEquivalent) -> some View {
+        Button(tab) {
+            NotificationCenter.default.post(name: .chainworksSelectTab, object: tab, userInfo: ["tab": tab])
+        }
+        .keyboardShortcut(shortcut, modifiers: .command)
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -93,64 +95,27 @@ struct Chainworks_ForgeApp: App {
             }
         }
         .commands {
-            CommandGroup(replacing: .newItem) { }
+            CommandGroup(replacing: .newItem) {}
             CommandMenu("Navigation") {
-                Button("Runs") {
-                    NotificationCenter.default.post(
-                        name: .chainworksSelectTab,
-                        object: "Runs",
-                        userInfo: ["tab": "Runs"]
-                    )
-                }
-                .keyboardShortcut("1", modifiers: .command)
-                Button("Ideas") {
-                    NotificationCenter.default.post(
-                        name: .chainworksSelectTab,
-                        object: "Ideas",
-                        userInfo: ["tab": "Ideas"]
-                    )
-                }
-                .keyboardShortcut("2", modifiers: .command)
-                Button("Definitions") {
-                    NotificationCenter.default.post(
-                        name: .chainworksSelectTab,
-                        object: "Definitions",
-                        userInfo: ["tab": "Definitions"]
-                    )
-                }
-                .keyboardShortcut("3", modifiers: .command)
-                Button("Settings") {
-                    NotificationCenter.default.post(
-                        name: .chainworksSelectTab,
-                        object: "Settings",
-                        userInfo: ["tab": "Settings"]
-                    )
-                }
-                .keyboardShortcut("4", modifiers: .command)
+                navTabButton("Runs", shortcut: "1")
+                navTabButton("Ideas", shortcut: "2")
+                navTabButton("Definitions", shortcut: "3")
+                navTabButton("Settings", shortcut: "4")
             }
             P083RunCommands()
             TempArtifactInventoryCommands()
         }
         MenuBarExtra {
             EscalationMenuBarList(snapshots: notificationService.p058EscalationSnapshots) { runID in
-                NotificationCenter.default.post(
-                    name: .chainworksOpenRunInRunsHome,
-                    object: runID,
-                    userInfo: ["runID": runID]
-                )
+                NotificationCenter.default.post(name: .chainworksOpenRunInRunsHome, object: runID, userInfo: ["runID": runID])
             } onShowAllPausedRuns: {
-                NotificationCenter.default.post(
-                    name: .chainworksFocusEscalationAttentionRuns,
-                    object: nil
-                )
+                NotificationCenter.default.post(name: .chainworksFocusEscalationAttentionRuns, object: nil)
             }
         } label: {
             HStack(spacing: 4) {
                 Label(
                     "Escalation attention",
-                    systemImage: notificationService.p058EscalationAttentionCount > 0
-                        ? "clock.badge.exclamationmark"
-                        : "circle"
+                    systemImage: notificationService.p058EscalationAttentionCount > 0 ? "clock.badge.exclamationmark" : "circle"
                 )
                 if notificationService.p058EscalationAttentionCount > 0 {
                     Text("\(notificationService.p058EscalationAttentionCount)")
@@ -161,39 +126,19 @@ struct Chainworks_ForgeApp: App {
         .menuBarExtraStyle(.menu)
     }
 
-    static var shouldDisableWindowRestoration: Bool {
-        shouldDisableWindowRestoration(for: processEnvironment)
-    }
-
-    static func shouldDisableWindowRestoration(for environment: [String: String]) -> Bool {
-        environment["CHAINWORKS_ENABLE_WINDOW_RESTORATION"] != "1"
-    }
-
-    static func isTestHost(for environment: [String: String]) -> Bool {
-        environment.keys.contains("XCTestConfigurationFilePath")
-    }
-
-    static func isUIAutomationHost(for environment: [String: String]) -> Bool {
-        for key in environment.keys {
-            if key.hasPrefix("CHAINWORKS_UI_TEST") {
-                return true
-            }
-        }
-        return false
-    }
+    static var shouldDisableWindowRestoration: Bool { shouldDisableWindowRestoration(for: processEnvironment) }
+    static func shouldDisableWindowRestoration(for environment: [String: String]) -> Bool { environment["CHAINWORKS_ENABLE_WINDOW_RESTORATION"] != "1" }
+    static func isTestHost(for environment: [String: String]) -> Bool { environment.keys.contains("XCTestConfigurationFilePath") }
+    static func isUIAutomationHost(for environment: [String: String]) -> Bool { environment.keys.contains { $0.hasPrefix("CHAINWORKS_UI_TEST") } }
 
     private static func clearSavedWindowState() {
         #if os(macOS)
         NSApplication.shared.disableRelaunchOnLogin()
-        clearSavedWindowState(
-            bundleIdentifier: Bundle.main.bundleIdentifier ?? "xax.Chainworks-Forge"
-        )
+        clearSavedWindowState(bundleIdentifier: Bundle.main.bundleIdentifier ?? "xax.Chainworks-Forge")
         #endif
     }
 
-    static func applyWindowRestorationDefaults(
-        userDefaults: UserDefaults = .standard
-    ) {
+    static func applyWindowRestorationDefaults(userDefaults: UserDefaults = .standard) {
         userDefaults.set(false, forKey: "NSQuitAlwaysKeepsWindows")
         userDefaults.set(true, forKey: "ApplePersistenceIgnoreState")
     }
@@ -213,10 +158,7 @@ struct Chainworks_ForgeApp: App {
         fileManager: FileManager = .default,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) {
-        let url = savedApplicationStateURL(
-            bundleIdentifier: bundleIdentifier,
-            homeDirectory: homeDirectory
-        )
+        let url = savedApplicationStateURL(bundleIdentifier: bundleIdentifier, homeDirectory: homeDirectory)
         guard fileManager.fileExists(atPath: url.path) else { return }
         try? fileManager.removeItem(at: url)
     }
@@ -230,16 +172,11 @@ struct Chainworks_ForgeApp: App {
 
     @MainActor
     static func applyWindowRestorationPolicyToOpenWindows() {
-        for window in NSApp.windows {
-            applyWindowRestorationPolicy(to: window)
-        }
+        NSApp.windows.forEach(applyWindowRestorationPolicy(to:))
     }
     #endif
 
-    static func packagedDaemonAgentPlistURL(
-        in bundleURL: URL,
-        fileManager: FileManager = .default
-    ) -> URL? {
+    static func packagedDaemonAgentPlistURL(in bundleURL: URL, fileManager: FileManager = .default) -> URL? {
         let url = bundleURL
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("Library", isDirectory: true)
@@ -248,19 +185,13 @@ struct Chainworks_ForgeApp: App {
         return fileManager.fileExists(atPath: url.path) ? url : nil
     }
 
-    nonisolated static func bundledDaemonBuildSHA(
-        in bundleURL: URL,
-        fileManager: FileManager = .default
-    ) -> String? {
+    nonisolated static func bundledDaemonBuildSHA(in bundleURL: URL, fileManager: FileManager = .default) -> String? {
         let url = bundleURL
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("Resources", isDirectory: true)
             .appendingPathComponent("bundled-daemon-build-sha.txt", isDirectory: false)
         guard fileManager.fileExists(atPath: url.path),
-              let raw = try? String(contentsOf: url, encoding: .utf8)
-        else {
-            return nil
-        }
+              let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value
     }
@@ -268,67 +199,55 @@ struct Chainworks_ForgeApp: App {
     private static func registerPackagedDaemonAgentIfAvailable() {
         #if os(macOS)
         #if DEBUG
-        // The isolated UI fixture runs its own daemon. Leave the packaged service alone.
         guard DaemonClientEndpoint.uiTestFixturePath == nil else { return }
         #endif
         let plistName = "com.chainworks.forge.daemon.plist"
+        let label = "com.chainworks.forge.daemon"
         cleanupStaleDaemonLaunchAgents()
         guard packagedDaemonAgentPlistURL(in: Bundle.main.bundleURL) != nil else {
             ForgeLogger.app.error("Packaged daemon LaunchAgent plist is missing from Contents/Library/LaunchAgents")
             return
         }
         #if DEBUG
-        let label = "com.chainworks.forge.daemon"
         if launchdServiceIsRegistered(label: label) {
             kickstartPackagedDaemonAgentIfStopped(label: label)
             return
         }
         Task.detached {
-            do {
-                try await DebugPackagedDaemonProcess.shared.ensureStarted(
-                    bundleURL: Bundle.main.bundleURL
-                )
-            } catch {
-                ForgeLogger.app.error("Failed to start debug packaged daemon process: \(error.localizedDescription)")
-            }
+            do { try await DebugPackagedDaemonProcess.shared.ensureStarted(bundleURL: Bundle.main.bundleURL) }
+            catch { ForgeLogger.app.error("Failed to start debug packaged daemon process: \(error.localizedDescription)") }
             try? await SMAppService.agent(plistName: plistName).unregister()
         }
         #else
-        do {
-            try SMAppService.agent(plistName: plistName).register()
-        } catch {
-            ForgeLogger.app.error("Failed to register packaged daemon LaunchAgent: \(error.localizedDescription)")
-        }
-        let label = "com.chainworks.forge.daemon"
+        do { try SMAppService.agent(plistName: plistName).register() }
+        catch { ForgeLogger.app.error("Failed to register packaged daemon LaunchAgent: \(error.localizedDescription)") }
         kickstartPackagedDaemonAgentIfStopped(label: label)
         #endif
         #endif
     }
 
     #if os(macOS)
-    nonisolated static func launchctlKickstartArguments(
-        label: String,
-        uid: uid_t = getuid(),
-        force: Bool = false
-    ) -> [String] {
-        force
-            ? ["kickstart", "-k", "gui/\(uid)/\(label)"]
-            : ["kickstart", "gui/\(uid)/\(label)"]
+    nonisolated static func launchctlKickstartArguments(label: String, uid: uid_t = getuid(), force: Bool = false) -> [String] {
+        force ? ["kickstart", "-k", "gui/\(uid)/\(label)"] : ["kickstart", "gui/\(uid)/\(label)"]
     }
+
+    nonisolated static func launchctlBootoutArguments(label: String, uid: uid_t = getuid()) -> [String] {
+        ["bootout", "gui/\(uid)/\(label)"]
+    }
+
+    nonisolated static func staleDaemonLaunchAgentLabels() -> [String] { ["com.chainworks.forge.daemon.local-restart"] }
 
     static func restartPackagedDaemonAgent() async throws {
         let plistName = "com.chainworks.forge.daemon.plist"
-        cleanupStaleDaemonLaunchAgents()
         let label = "com.chainworks.forge.daemon"
+        cleanupStaleDaemonLaunchAgents()
         #if DEBUG
         if launchdServiceIsRegistered(label: label) {
             try await runLaunchctlKickstart(label: label, force: true)
             return
         }
         try await DebugPackagedDaemonProcess.shared.restart(bundleURL: Bundle.main.bundleURL)
-        Task.detached {
-            try? await SMAppService.agent(plistName: plistName).unregister()
-        }
+        Task.detached { try? await SMAppService.agent(plistName: plistName).unregister() }
         #else
         let service = SMAppService.agent(plistName: plistName)
         try? await service.unregister()
@@ -339,11 +258,8 @@ struct Chainworks_ForgeApp: App {
 
     private static func kickstartPackagedDaemonAgentIfStopped(label: String) {
         DispatchQueue.global(qos: .utility).async {
-            do {
-                try runLaunchctlKickstartSync(label: label, force: false)
-            } catch {
-                ForgeLogger.app.error("Failed to kickstart packaged daemon LaunchAgent: \(error.localizedDescription)")
-            }
+            do { try runLaunchctlSync(launchctlKickstartArguments(label: label, force: false)) }
+            catch { ForgeLogger.app.error("Failed to kickstart packaged daemon LaunchAgent: \(error.localizedDescription)") }
         }
     }
 
@@ -351,7 +267,7 @@ struct Chainworks_ForgeApp: App {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 do {
-                    try runLaunchctlKickstartSync(label: label, force: force)
+                    try runLaunchctlSync(launchctlKickstartArguments(label: label, force: force))
                     continuation.resume()
                 } catch {
                     continuation.resume(throwing: error)
@@ -360,88 +276,43 @@ struct Chainworks_ForgeApp: App {
         }
     }
 
-    private nonisolated static func runLaunchctlKickstartSync(label: String, force: Bool) throws {
+    private nonisolated static func runLaunchctlSync(_ arguments: [String], silenceOutput: Bool = false) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = launchctlKickstartArguments(label: label, force: force)
+        process.arguments = arguments
+        if silenceOutput {
+            process.standardOutput = Pipe()
+            process.standardError = Pipe()
+        }
         try process.run()
         process.waitUntilExit()
-        if process.terminationStatus != 0 {
-            throw LaunchctlKickstartError(status: process.terminationStatus)
-        }
-    }
-
-    nonisolated static func staleDaemonLaunchAgentLabels() -> [String] {
-        [
-            "com.chainworks.forge.daemon.local-restart",
-        ]
+        if process.terminationStatus != 0 { throw LaunchctlKickstartError(status: process.terminationStatus) }
     }
 
     private static func cleanupStaleDaemonLaunchAgents() {
         for label in staleDaemonLaunchAgentLabels() {
-            do {
-                try runLaunchctlBootoutSync(label: label)
-            } catch {
-                ForgeLogger.app.debug("Stale daemon LaunchAgent bootout skipped for \(label): \(error.localizedDescription)")
+            do { try runLaunchctlSync(launchctlBootoutArguments(label: label)) }
+            catch { ForgeLogger.app.debug("Stale daemon LaunchAgent bootout skipped for \(label): \(error.localizedDescription)") }
+            let url = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library", isDirectory: true)
+                .appendingPathComponent("LaunchAgents", isDirectory: true)
+                .appendingPathComponent("\(label).plist", isDirectory: false)
+            if FileManager.default.fileExists(atPath: url.path) {
+                do { try FileManager.default.removeItem(at: url) }
+                catch { ForgeLogger.app.debug("Stale daemon LaunchAgent plist removal skipped for \(label): \(error.localizedDescription)") }
             }
-            removeStaleDaemonLaunchAgentPlist(label: label)
-        }
-    }
-
-    nonisolated static func launchctlBootoutArguments(
-        label: String,
-        uid: uid_t = getuid()
-    ) -> [String] {
-        ["bootout", "gui/\(uid)/\(label)"]
-    }
-
-    private nonisolated static func runLaunchctlBootoutSync(label: String) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = launchctlBootoutArguments(label: label)
-        try process.run()
-        process.waitUntilExit()
-        if process.terminationStatus != 0 {
-            throw LaunchctlKickstartError(status: process.terminationStatus)
-        }
-    }
-
-    private static func removeStaleDaemonLaunchAgentPlist(label: String) {
-        let url = FileManager.default
-            .homeDirectoryForCurrentUser
-            .appendingPathComponent("Library", isDirectory: true)
-            .appendingPathComponent("LaunchAgents", isDirectory: true)
-            .appendingPathComponent("\(label).plist", isDirectory: false)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        do {
-            try FileManager.default.removeItem(at: url)
-        } catch {
-            ForgeLogger.app.debug("Stale daemon LaunchAgent plist removal skipped for \(label): \(error.localizedDescription)")
         }
     }
 
     private nonisolated static func launchdServiceIsRegistered(label: String) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = ["print", "gui/\(getuid())/\(label)"]
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
-        do {
-            try process.run()
-            process.waitUntilExit()
-            return process.terminationStatus == 0
-        } catch {
-            return false
-        }
+        (try? runLaunchctlSync(["print", "gui/\(getuid())/\(label)"], silenceOutput: true)) != nil
     }
     #endif
 }
 
 private struct UnitTestHostRootView: View {
     var body: some View {
-        Color.clear
-            .frame(width: 1, height: 1)
-            .accessibilityIdentifier("unit-test-host-root")
+        Color.clear.frame(width: 1, height: 1).accessibilityIdentifier("unit-test-host-root")
     }
 }
 
@@ -459,16 +330,10 @@ private extension Dictionary where Key == String, Value == String {
 #if os(macOS) && DEBUG
 private actor DebugPackagedDaemonProcess {
     static let shared = DebugPackagedDaemonProcess()
-
     private var process: Process?
 
     func ensureStarted(bundleURL: URL) throws {
-        if process?.isRunning == true {
-            return
-        }
-        if existingPackagedDaemonIsRunning() {
-            return
-        }
+        if process?.isRunning == true || existingPackagedDaemonIsRunning() { return }
         process = nil
         process = try startProcess(bundleURL: bundleURL)
     }
@@ -476,25 +341,21 @@ private actor DebugPackagedDaemonProcess {
     func restart(bundleURL: URL) async throws {
         if let process, process.isRunning {
             process.terminate()
-            let deadline = Date().addingTimeInterval(2)
-            while process.isRunning && Date() < deadline {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
-            if process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-            }
-        } else if let pid = existingPackagedDaemonPID(), packagedDaemonPIDIsRunning(pid) {
+            await waitAndForceKill(pid: process.processIdentifier) { process.isRunning }
+        } else if let pid = existingPackagedDaemonPID(), DaemonEndpointFile.defaultIsLiveDaemonPID(pid) {
             kill(pid, SIGTERM)
-            let deadline = Date().addingTimeInterval(2)
-            while packagedDaemonPIDIsRunning(pid) && Date() < deadline {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
-            if packagedDaemonPIDIsRunning(pid) {
-                kill(pid, SIGKILL)
-            }
+            await waitAndForceKill(pid: pid) { DaemonEndpointFile.defaultIsLiveDaemonPID(pid) }
         }
         process = nil
         process = try startProcess(bundleURL: bundleURL)
+    }
+
+    private func waitAndForceKill(pid: Int32, isRunning: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(2)
+        while isRunning() && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        if isRunning() { kill(pid, SIGKILL) }
     }
 
     private func startProcess(bundleURL: URL) throws -> Process {
@@ -507,13 +368,9 @@ private actor DebugPackagedDaemonProcess {
         }
 
         var environment = ProcessInfo.processInfo.environment
-        for (key, value) in Self.bundledDaemonEnvironment(bundleURL: bundleURL) {
-            environment[key] = value
-        }
+        for (key, value) in Self.bundledDaemonEnvironment(bundleURL: bundleURL) { environment[key] = value }
         environment["MODE"] = "packaged-app"
-        environment["PATH"] = DebugPackagedDaemonProcess.providerPath(
-            existing: environment["PATH"]
-        )
+        environment["PATH"] = Self.providerPath(existing: environment["PATH"])
 
         let process = Process()
         process.executableURL = executableURL
@@ -521,10 +378,7 @@ private actor DebugPackagedDaemonProcess {
         process.currentDirectoryURL = bundleURL.deletingLastPathComponent()
         process.terminationHandler = { process in
             Task { @MainActor in
-                DaemonProcessSupervisor.shared.record(
-                    status: process.terminationStatus,
-                    reason: process.terminationReason
-                )
+                DaemonProcessSupervisor.shared.record(status: process.terminationStatus, reason: process.terminationReason)
             }
         }
         try process.run()
@@ -535,101 +389,45 @@ private actor DebugPackagedDaemonProcess {
     private nonisolated static func bundledDaemonEnvironment(bundleURL: URL) -> [String: String] {
         let contentsURL = bundleURL.appendingPathComponent("Contents", isDirectory: true)
         let plistCandidates = [
-            contentsURL
-                .appendingPathComponent("Resources", isDirectory: true)
-                .appendingPathComponent("com.chainworks.forge.daemon.plist", isDirectory: false),
-            contentsURL
-                .appendingPathComponent("Library", isDirectory: true)
-                .appendingPathComponent("LaunchAgents", isDirectory: true)
-                .appendingPathComponent("com.chainworks.forge.daemon.plist", isDirectory: false)
+            contentsURL.appendingPathComponent("Resources", isDirectory: true).appendingPathComponent("com.chainworks.forge.daemon.plist", isDirectory: false),
+            contentsURL.appendingPathComponent("Library", isDirectory: true).appendingPathComponent("LaunchAgents", isDirectory: true).appendingPathComponent("com.chainworks.forge.daemon.plist", isDirectory: false),
         ]
-
         for plistURL in plistCandidates {
             guard let data = try? Data(contentsOf: plistURL),
-                  let plist = try? PropertyListSerialization.propertyList(
-                    from: data,
-                    options: [],
-                    format: nil
-                  ) as? [String: Any],
-                  let environment = plist["EnvironmentVariables"] as? [String: Any] else {
-                continue
-            }
-            return environment.reduce(into: [String: String]()) { result, entry in
-                if let value = entry.value as? String {
-                    result[entry.key] = value
-                }
-            }.mergingBundledDaemonBuildSHA(from: bundleURL)
+                  let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+                  let env = plist["EnvironmentVariables"] as? [String: Any] else { continue }
+            return env.compactMapValues { $0 as? String }.mergingBundledDaemonBuildSHA(from: bundleURL)
         }
-
         return [:].mergingBundledDaemonBuildSHA(from: bundleURL)
     }
 
     private func existingPackagedDaemonIsRunning() -> Bool {
-        guard let pid = existingPackagedDaemonPID() else { return false }
-        return packagedDaemonPIDIsRunning(pid)
+        existingPackagedDaemonPID().map(DaemonEndpointFile.defaultIsLiveDaemonPID) ?? false
     }
 
     private func existingPackagedDaemonPID() -> Int32? {
-        let pidURL = FileManager.default
-            .homeDirectoryForCurrentUser
-            .appendingPathComponent("Library", isDirectory: true)
-            .appendingPathComponent("Application Support", isDirectory: true)
-            .appendingPathComponent("Chainworks Forge", isDirectory: true)
-            .appendingPathComponent("daemon.pid", isDirectory: false)
-        guard let raw = try? String(contentsOf: pidURL, encoding: .utf8),
-              let pid = Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines))
-        else {
-            return nil
-        }
-        return pid
-    }
-
-    private func packagedDaemonPIDIsRunning(_ pid: Int32) -> Bool {
-        guard kill(pid, 0) == 0 else { return false }
-        var buffer = [CChar](repeating: 0, count: 4096)
-        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        guard length > 0 else { return false }
-        let bytes = buffer.prefix(Int(length)).prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-        let path = String(decoding: bytes, as: UTF8.self)
-        return path.hasSuffix("/chainworks-forge-daemon")
+        let pidURL = DaemonPortFile.appSupportDirectory().appendingPathComponent("daemon.pid", isDirectory: false)
+        guard let raw = try? String(contentsOf: pidURL, encoding: .utf8) else { return nil }
+        return Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private static func providerPath(existing: String?) -> String {
-        var components: [String] = []
-        if let existing, !existing.isEmpty {
-            components.append(contentsOf: existing.split(separator: ":").map(String.init))
-        }
-        components.append(contentsOf: [
-            "\(NSHomeDirectory())/.local/bin",
-            "\(NSHomeDirectory())/.cargo/bin",
-            "/opt/homebrew/bin",
-            "/opt/homebrew/sbin",
-            "/usr/local/bin",
-            "/usr/local/sbin",
-            "/usr/bin",
-            "/bin",
-            "/usr/sbin",
-            "/sbin",
-        ])
-
+        let defaults = [
+            "\(NSHomeDirectory())/.local/bin", "\(NSHomeDirectory())/.cargo/bin",
+            "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin",
+            "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+        ]
+        let existingParts = (existing ?? "").split(separator: ":").map(String.init)
         var seen = Set<String>()
-        return components.filter { path in
-            guard !path.isEmpty, !seen.contains(path) else { return false }
-            seen.insert(path)
-            return true
-        }
-        .joined(separator: ":")
+        return (existingParts + defaults).filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: ":")
     }
 }
 
 private enum DebugPackagedDaemonError: LocalizedError {
     case missingExecutable(String)
-
     var errorDescription: String? {
-        switch self {
-        case .missingExecutable(let path):
-            return "Debug packaged daemon executable is missing or not executable at \(path)"
-        }
+        if case .missingExecutable(let path) = self { return "Debug packaged daemon executable is missing or not executable at \(path)" }
+        return nil
     }
 }
 #endif
@@ -658,20 +456,14 @@ struct P083RunCommandActions {
     var exportText: () -> Void = {}
 }
 
-private struct P083RunCommandStateKey: FocusedValueKey {
-    typealias Value = P083RunCommandState
-}
-
-private struct P083RunCommandActionsKey: FocusedValueKey {
-    typealias Value = P083RunCommandActions
-}
+private struct P083RunCommandStateKey: FocusedValueKey { typealias Value = P083RunCommandState }
+private struct P083RunCommandActionsKey: FocusedValueKey { typealias Value = P083RunCommandActions }
 
 extension FocusedValues {
     var p083RunCommandState: P083RunCommandState? {
         get { self[P083RunCommandStateKey.self] }
         set { self[P083RunCommandStateKey.self] = newValue }
     }
-
     var p083RunCommandActions: P083RunCommandActions? {
         get { self[P083RunCommandActionsKey.self] }
         set { self[P083RunCommandActionsKey.self] = newValue }
@@ -724,5 +516,4 @@ struct P083RunCommands: Commands {
         }
     }
 }
-
 #endif

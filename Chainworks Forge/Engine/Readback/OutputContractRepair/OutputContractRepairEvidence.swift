@@ -1,33 +1,22 @@
 import Foundation
 
-// ---------------------------------------------------------------------------
-// P079: Contract-Aware Output Repair and Provider Fallback
-// Swift readback DTO module (APPLE-001, APPLE-R3-001)
-//
-// Decodes output_contract_repair.v1 evidence records from GraphQL or MCP responses.
-// Pre-P079 runs and executions without repair evidence decode as nil without throwing.
-// Unknown enum values map to .unknownDiagnostic(rawString) — the original provider
-// raw string is preserved in the associated value for inspector forensics (DEFECT-006).
-// The conservative fallback never authorizes output settlement, transition truth,
-// or operator-initiated dispatch.
-// ---------------------------------------------------------------------------
+// P079: Contract-Aware Output Repair and Provider Fallback (output_contract_repair.v1).
+// Unknown enum values map to .unknownDiagnostic(rawString) preserving the raw string.
 
-nonisolated private func p079CanonicalEnumRaw(_ raw: String) -> String {
-    raw.lowercased()
+nonisolated private func p079Decode<T>(_ decoder: Decoder, exact: Bool = false, _ map: [String: T], fallback: (String) -> T) throws -> T {
+    let raw = try decoder.singleValueContainer().decode(String.self)
+    return map[exact ? raw : raw.lowercased()] ?? fallback(raw)
+}
+
+nonisolated private func p079Encode(_ rawValue: String, to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
 }
 
 // MARK: - Top-level status enum (api-contract-r2-001)
 
 nonisolated enum OutputContractRepairStatus: Codable, Sendable, Equatable {
-    case notAttempted
-    case inProgress
-    case recovered
-    case blocked
-    case skipped
-    case cancelled
-    case failed
-    /// Conservative fallback for unknown future values. Never authorizes settlement.
-    /// The original provider raw string is preserved as the associated value for inspector forensics.
+    case notAttempted, inProgress, recovered, blocked, skipped, cancelled, failed
     case unknownDiagnostic(String)
 
     var rawValue: String {
@@ -44,36 +33,19 @@ nonisolated enum OutputContractRepairStatus: Codable, Sendable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
-        case "not_attempted": self = .notAttempted
-        case "in_progress": self = .inProgress
-        case "recovered": self = .recovered
-        case "blocked": self = .blocked
-        case "skipped": self = .skipped
-        case "cancelled": self = .cancelled
-        case "failed": self = .failed
-        default: self = .unknownDiagnostic(raw)
-        }
+        self = try p079Decode(decoder, [
+            "not_attempted": .notAttempted, "in_progress": .inProgress, "recovered": .recovered,
+            "blocked": .blocked, "skipped": .skipped, "cancelled": .cancelled, "failed": .failed,
+        ], fallback: Self.unknownDiagnostic)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
+    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
 }
 
 // MARK: - Presentation category (macos-r3-001)
 
 nonisolated enum PresentationCategory: Codable, Sendable, Equatable {
-    case informational
-    case recovered
-    case blocked
-    case skipped
-    case failed
-    case cancelled
-    /// Conservative fallback. Rendered as caution symbol; never authorizes settlement.
-    /// The original provider raw string is preserved as the associated value.
+    case informational, recovered, blocked, skipped, failed, cancelled
     case unknownDiagnostic(String)
 
     var rawValue: String {
@@ -89,35 +61,20 @@ nonisolated enum PresentationCategory: Codable, Sendable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
-        case "informational": self = .informational
-        case "recovered": self = .recovered
-        case "blocked": self = .blocked
-        case "skipped": self = .skipped
-        case "failed": self = .failed
-        case "cancelled": self = .cancelled
-        default: self = .unknownDiagnostic(raw)
-        }
+        self = try p079Decode(decoder, [
+            "informational": .informational, "recovered": .recovered, "blocked": .blocked,
+            "skipped": .skipped, "failed": .failed, "cancelled": .cancelled,
+        ], fallback: Self.unknownDiagnostic)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
+    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
 }
 
 // MARK: - Recommended next action (approved closed vocabulary)
 
 nonisolated enum RecommendedNextAction: Codable, Sendable, Equatable {
-    case `continue`
-    case inspectRepairEvidence
-    case configureFallbackPolicy
-    case operatorResolveApproval
-    case operatorResolveWorkflowConflict
-    case retryAfterTransportRestored
-    case cancelAcknowledged
-    case manualInvestigation
+    case `continue`, inspectRepairEvidence, configureFallbackPolicy, operatorResolveApproval
+    case operatorResolveWorkflowConflict, retryAfterTransportRestored, cancelAcknowledged, manualInvestigation
     case unknownDiagnostic(String)
 
     var rawValue: String {
@@ -135,35 +92,24 @@ nonisolated enum RecommendedNextAction: Codable, Sendable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
-        case "continue": self = .continue
-        case "inspect_repair_evidence": self = .inspectRepairEvidence
-        case "configure_fallback_policy": self = .configureFallbackPolicy
-        case "operator_resolve_approval": self = .operatorResolveApproval
-        case "operator_resolve_workflow_conflict": self = .operatorResolveWorkflowConflict
-        case "retry_after_transport_restored": self = .retryAfterTransportRestored
-        case "cancel_acknowledged": self = .cancelAcknowledged
-        case "manual_investigation": self = .manualInvestigation
-        default: self = .unknownDiagnostic(raw)
-        }
+        self = try p079Decode(decoder, [
+            "continue": .continue, "inspect_repair_evidence": .inspectRepairEvidence,
+            "configure_fallback_policy": .configureFallbackPolicy,
+            "operator_resolve_approval": .operatorResolveApproval,
+            "operator_resolve_workflow_conflict": .operatorResolveWorkflowConflict,
+            "retry_after_transport_restored": .retryAfterTransportRestored,
+            "cancel_acknowledged": .cancelAcknowledged, "manual_investigation": .manualInvestigation,
+        ], fallback: Self.unknownDiagnostic)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
+    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
 }
 
 // MARK: - Initial failure classification
 
 nonisolated enum InitialFailureClass: Codable, Sendable, Equatable {
-    case noOutputProduced
-    case emptyOutput
-    case missingRequiredOutputs
-    case invalidRequiredOutputs
-    case outputContractMismatch
-    case providerModeMismatch
+    case noOutputProduced, emptyOutput, missingRequiredOutputs, invalidRequiredOutputs
+    case outputContractMismatch, providerModeMismatch
     case unknownDiagnostic(String)
 
     var rawValue: String {
@@ -179,22 +125,16 @@ nonisolated enum InitialFailureClass: Codable, Sendable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
-        case "no_output_produced": self = .noOutputProduced
-        case "empty_output": self = .emptyOutput
-        case "missing_required_outputs": self = .missingRequiredOutputs
-        case "invalid_required_outputs": self = .invalidRequiredOutputs
-        case "output_contract_mismatch": self = .outputContractMismatch
-        case "provider_mode_mismatch": self = .providerModeMismatch
-        default: self = .unknownDiagnostic(raw)
-        }
+        self = try p079Decode(decoder, [
+            "no_output_produced": .noOutputProduced, "empty_output": .emptyOutput,
+            "missing_required_outputs": .missingRequiredOutputs,
+            "invalid_required_outputs": .invalidRequiredOutputs,
+            "output_contract_mismatch": .outputContractMismatch,
+            "provider_mode_mismatch": .providerModeMismatch,
+        ], fallback: Self.unknownDiagnostic)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
+    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
 }
 
 // MARK: - Adapter and provider family
@@ -216,22 +156,13 @@ nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
-        case "codex": self = .codex
-        case "claude": self = .claude
-        case "junie": self = .junie
-        case "auggie": self = .auggie
-        case "antigravity": self = .antigravity
-        case "fixture": self = .fixture
-        default: self = .unknownDiagnostic(raw)
-        }
+        self = try p079Decode(decoder, exact: true, [
+            "codex": .codex, "claude": .claude, "junie": .junie,
+            "auggie": .auggie, "antigravity": .antigravity, "fixture": .fixture,
+        ], fallback: Self.unknownDiagnostic)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
+    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
 }
 
 nonisolated enum OutputContractProviderFamily: Codable, Sendable, Equatable {
@@ -251,30 +182,19 @@ nonisolated enum OutputContractProviderFamily: Codable, Sendable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
-        case "codex": self = .codex
-        case "claude": self = .claude
-        case "junie": self = .junie
-        case "auggie": self = .auggie
-        case "antigravity": self = .antigravity
-        case "fixture": self = .fixture
-        default: self = .unknownDiagnostic(raw)
-        }
+        self = try p079Decode(decoder, exact: true, [
+            "codex": .codex, "claude": .claude, "junie": .junie,
+            "auggie": .auggie, "antigravity": .antigravity, "fixture": .fixture,
+        ], fallback: Self.unknownDiagnostic)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
+    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
 }
 
-// MARK: - Lease
+// MARK: - Lease, Budget, Required Output Binding
 
 nonisolated enum LeaseState: Codable, Sendable, Equatable {
-    case reserved
-    case promptSent
-    case settled
+    case reserved, promptSent, settled
     case unknownDiagnostic(String)
 
     var rawValue: String {
@@ -287,94 +207,48 @@ nonisolated enum LeaseState: Codable, Sendable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
-        case "reserved": self = .reserved
-        case "prompt_sent": self = .promptSent
-        case "settled": self = .settled
-        default: self = .unknownDiagnostic(raw)
-        }
+        self = try p079Decode(decoder, ["reserved": .reserved, "prompt_sent": .promptSent, "settled": .settled], fallback: Self.unknownDiagnostic)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
+    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
 }
 
 nonisolated struct OutputContractLease: Codable, Sendable, Equatable {
-    let key: String
-    let kind: String
-    let state: LeaseState
-    let settledResult: String?
-    let reclamationReason: String?
-    let ownerPrincipalId: String
-    /// RFC3339/ISO8601; decoder accepts with/without fractional seconds.
-    let acquiredAt: String
-    let expiresAt: String
-    let leaseSeconds: Int
+    let key: String, kind: String, state: LeaseState
+    let settledResult: String?, reclamationReason: String?, ownerPrincipalId: String
+    let acquiredAt: String, expiresAt: String, leaseSeconds: Int
 
     enum CodingKeys: String, CodingKey {
-        case key
-        case kind
-        case state
-        case settledResult = "settled_result"
-        case reclamationReason = "reclamation_reason"
-        case ownerPrincipalId = "owner_principal_id"
-        case acquiredAt = "acquired_at"
-        case expiresAt = "expires_at"
-        case leaseSeconds = "lease_seconds"
+        case key, kind, state
+        case settledResult = "settled_result", reclamationReason = "reclamation_reason"
+        case ownerPrincipalId = "owner_principal_id", acquiredAt = "acquired_at"
+        case expiresAt = "expires_at", leaseSeconds = "lease_seconds"
     }
 }
-
-// MARK: - Budget (v1: max 1 repair + 1 fallback per invocation)
 
 nonisolated struct OutputContractBudget: Codable, Sendable, Equatable {
-    let repairConsumed: Bool
-    let fallbackConsumed: Bool
-    /// Maximum repair attempts per invocation (always 1 in v1). Optional for pre-v1 compatibility.
-    let repairMaxPerInvocation: Int?
-    /// Maximum fallback attempts per invocation (always 1 in v1). Optional for pre-v1 compatibility.
-    let fallbackMaxPerInvocation: Int?
+    let repairConsumed: Bool, fallbackConsumed: Bool
+    let repairMaxPerInvocation: Int?, fallbackMaxPerInvocation: Int?
 
     enum CodingKeys: String, CodingKey {
-        case repairConsumed = "repair_consumed"
-        case fallbackConsumed = "fallback_consumed"
-        case repairMaxPerInvocation = "repair_max_per_invocation"
-        case fallbackMaxPerInvocation = "fallback_max_per_invocation"
+        case repairConsumed = "repair_consumed", fallbackConsumed = "fallback_consumed"
+        case repairMaxPerInvocation = "repair_max_per_invocation", fallbackMaxPerInvocation = "fallback_max_per_invocation"
     }
 }
 
-// MARK: - Required output binding (v1 closed schema: name, contract_id, canonical_path)
-
 nonisolated struct RequiredOutputBinding: Codable, Sendable, Equatable {
-    /// Logical output name as declared in the agent contract.
-    let name: String
-    let contractId: String
-    /// Absolute frozen canonical path from RunPlanSnapshot (never redacted in this field).
-    let canonicalPath: String
+    let name: String, contractId: String, canonicalPath: String
 
     enum CodingKeys: String, CodingKey {
-        case name
-        case contractId = "contract_id"
-        case canonicalPath = "canonical_path"
+        case name, contractId = "contract_id", canonicalPath = "canonical_path"
     }
 }
 
 // MARK: - Same-session repair
 
-/// Closed v1 result enum. `Attempted` is not a valid v1 value.
 nonisolated enum SameSessionRepairResult: Codable, Sendable, Equatable {
-    case notNeeded
-    case accepted
-    case rejectedInvalid
-    case unavailable
-    case skippedIneligible
-    case failedTransport
-    case budgetExhausted
-    case deadlineExceeded
-    case cancelled
-    case supersededIgnored
+    case notNeeded, accepted, rejectedInvalid, unavailable, skippedIneligible
+    case failedTransport, budgetExhausted, deadlineExceeded, cancelled, supersededIgnored
     case unknownDiagnostic(String)
 
     var rawValue: String {
@@ -394,56 +268,32 @@ nonisolated enum SameSessionRepairResult: Codable, Sendable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
-        case "not_needed": self = .notNeeded
-        case "accepted": self = .accepted
-        case "rejected_invalid": self = .rejectedInvalid
-        case "unavailable": self = .unavailable
-        case "skipped_ineligible": self = .skippedIneligible
-        case "failed_transport": self = .failedTransport
-        case "budget_exhausted": self = .budgetExhausted
-        case "deadline_exceeded": self = .deadlineExceeded
-        case "cancelled": self = .cancelled
-        case "superseded_ignored": self = .supersededIgnored
-        default: self = .unknownDiagnostic(raw)
-        }
+        self = try p079Decode(decoder, [
+            "not_needed": .notNeeded, "accepted": .accepted, "rejected_invalid": .rejectedInvalid,
+            "unavailable": .unavailable, "skipped_ineligible": .skippedIneligible,
+            "failed_transport": .failedTransport, "budget_exhausted": .budgetExhausted,
+            "deadline_exceeded": .deadlineExceeded, "cancelled": .cancelled,
+            "superseded_ignored": .supersededIgnored,
+        ], fallback: Self.unknownDiagnostic)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
+    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
 }
 
 nonisolated struct OutputContractRepairAttempt: Codable, Sendable, Equatable {
-    let result: SameSessionRepairResult
-    let turnCount: Int
-    let deadlineSeconds: Int?
-    let reason: String?
-    let repairAttemptId: String?
+    let result: SameSessionRepairResult, turnCount: Int
+    let deadlineSeconds: Int?, reason: String?, repairAttemptId: String?
 
     enum CodingKeys: String, CodingKey {
-        case result
-        case turnCount = "turn_count"
-        case deadlineSeconds = "deadline_seconds"
-        case reason
-        case repairAttemptId = "repair_attempt_id"
+        case result, reason
+        case turnCount = "turn_count", deadlineSeconds = "deadline_seconds", repairAttemptId = "repair_attempt_id"
     }
 }
 
 // MARK: - Transcript recovery
 
-/// Closed v1 result enum.
-/// `oversized_payload` and `unattributable_envelope` are subtypes under `unavailable` (sec-002).
 nonisolated enum TranscriptRecoveryResult: Codable, Sendable, Equatable {
-    case notNeeded
-    case accepted
-    case rejectedInvalid
-    case skippedIneligible
-    case failedTransport
-    case cancelled
-    case unavailable
+    case notNeeded, accepted, rejectedInvalid, skippedIneligible, failedTransport, cancelled, unavailable
     case unknownDiagnostic(String)
 
     var rawValue: String {
@@ -460,44 +310,26 @@ nonisolated enum TranscriptRecoveryResult: Codable, Sendable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
-        case "not_needed": self = .notNeeded
-        case "accepted": self = .accepted
-        case "rejected_invalid": self = .rejectedInvalid
-        case "skipped_ineligible": self = .skippedIneligible
-        case "failed_transport": self = .failedTransport
-        case "cancelled": self = .cancelled
-        case "unavailable": self = .unavailable
-        default: self = .unknownDiagnostic(raw)
-        }
+        self = try p079Decode(decoder, [
+            "not_needed": .notNeeded, "accepted": .accepted, "rejected_invalid": .rejectedInvalid,
+            "skipped_ineligible": .skippedIneligible, "failed_transport": .failedTransport,
+            "cancelled": .cancelled, "unavailable": .unavailable,
+        ], fallback: Self.unknownDiagnostic)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
+    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
 }
 
 nonisolated struct OutputContractTranscriptRecovery: Codable, Sendable, Equatable {
-    let result: TranscriptRecoveryResult
-    /// Subtype for `unavailable` result: `oversized_payload` or `unattributable_envelope`.
-    let resultSubtype: String?
-    let recoverySource: String?
-    let bytesExamined: Int?
-    let maxRecoveryPayloadBytes: Int
-    let maxJsonDepth: Int
-    let maxChunksExamined: Int
-    let recoveryParserVersion: String
+    let result: TranscriptRecoveryResult, resultSubtype: String?, recoverySource: String?
+    let bytesExamined: Int?, maxRecoveryPayloadBytes: Int, maxJsonDepth: Int
+    let maxChunksExamined: Int, recoveryParserVersion: String
 
     enum CodingKeys: String, CodingKey {
         case result
-        case resultSubtype = "result_subtype"
-        case recoverySource = "recovery_source"
-        case bytesExamined = "bytes_examined"
-        case maxRecoveryPayloadBytes = "max_recovery_payload_bytes"
-        case maxJsonDepth = "max_json_depth"
-        case maxChunksExamined = "max_chunks_examined"
+        case resultSubtype = "result_subtype", recoverySource = "recovery_source"
+        case bytesExamined = "bytes_examined", maxRecoveryPayloadBytes = "max_recovery_payload_bytes"
+        case maxJsonDepth = "max_json_depth", maxChunksExamined = "max_chunks_examined"
         case recoveryParserVersion = "recovery_parser_version"
     }
 }
@@ -505,18 +337,8 @@ nonisolated struct OutputContractTranscriptRecovery: Codable, Sendable, Equatabl
 // MARK: - Provider fallback
 
 nonisolated enum ProviderFallbackResult: Codable, Sendable, Equatable {
-    case notNeeded
-    case scheduled
-    case accepted
-    case rejectedInvalid
-    case unavailable
-    case skippedIneligible
-    case failedTransport
-    case deadlineExceeded
-    case cancelled
-    case budgetExhausted
-    case leaseContended
-    case supersededIgnored
+    case notNeeded, scheduled, accepted, rejectedInvalid, unavailable, skippedIneligible
+    case failedTransport, deadlineExceeded, cancelled, budgetExhausted, leaseContended, supersededIgnored
     case unknownDiagnostic(String)
 
     var rawValue: String {
@@ -538,75 +360,49 @@ nonisolated enum ProviderFallbackResult: Codable, Sendable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
-        case "not_needed": self = .notNeeded
-        case "scheduled": self = .scheduled
-        case "accepted": self = .accepted
-        case "rejected_invalid": self = .rejectedInvalid
-        case "unavailable": self = .unavailable
-        case "skipped_ineligible": self = .skippedIneligible
-        case "failed_transport": self = .failedTransport
-        case "deadline_exceeded": self = .deadlineExceeded
-        case "cancelled": self = .cancelled
-        case "budget_exhausted": self = .budgetExhausted
-        case "lease_contended": self = .leaseContended
-        case "superseded_ignored": self = .supersededIgnored
-        default: self = .unknownDiagnostic(raw)
-        }
+        self = try p079Decode(decoder, [
+            "not_needed": .notNeeded, "scheduled": .scheduled, "accepted": .accepted,
+            "rejected_invalid": .rejectedInvalid, "unavailable": .unavailable,
+            "skipped_ineligible": .skippedIneligible, "failed_transport": .failedTransport,
+            "deadline_exceeded": .deadlineExceeded, "cancelled": .cancelled,
+            "budget_exhausted": .budgetExhausted, "lease_contended": .leaseContended,
+            "superseded_ignored": .supersededIgnored,
+        ], fallback: Self.unknownDiagnostic)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
+    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
 }
 
 nonisolated struct OutputContractProviderFallback: Codable, Sendable, Equatable {
     let result: ProviderFallbackResult
-    let fallbackProfile: String?
-    let fallbackAgentExecutionId: String?
-    let parentFailedAgentExecutionId: String?
-    let fallbackPacketHash: String?
-    let fallbackPrincipalId: String?
-    let fallbackPrincipalCapabilityHash: String?
+    let fallbackProfile: String?, fallbackAgentExecutionId: String?, parentFailedAgentExecutionId: String?
+    let fallbackPacketHash: String?, fallbackPrincipalId: String?, fallbackPrincipalCapabilityHash: String?
     let deadlineSeconds: Int?
 
     enum CodingKeys: String, CodingKey {
         case result
-        case fallbackProfile = "fallback_profile"
-        case fallbackAgentExecutionId = "fallback_agent_execution_id"
+        case fallbackProfile = "fallback_profile", fallbackAgentExecutionId = "fallback_agent_execution_id"
         case parentFailedAgentExecutionId = "parent_failed_agent_execution_id"
-        case fallbackPacketHash = "fallback_packet_hash"
-        case fallbackPrincipalId = "fallback_principal_id"
+        case fallbackPacketHash = "fallback_packet_hash", fallbackPrincipalId = "fallback_principal_id"
         case fallbackPrincipalCapabilityHash = "fallback_principal_capability_hash"
         case deadlineSeconds = "deadline_seconds"
     }
 }
 
-// MARK: - Provider plan evidence
+// MARK: - Provider plan evidence & Permission decisions
 
 nonisolated struct OutputContractPlanEvidence: Codable, Sendable, Equatable {
-    /// Run-meta-root-relative paths only (never absolute outside meta-root).
-    let paths: [String]
-    /// Redaction markers applied, e.g. `["[redacted:abs_path]", "[redacted:credential]"]`.
-    let redactionsApplied: [String]
-    let truncatedAtCap: Bool
-    let acceptedAsOutput: Bool
+    let paths: [String], redactionsApplied: [String], truncatedAtCap: Bool, acceptedAsOutput: Bool
 
     enum CodingKeys: String, CodingKey {
         case paths
-        case redactionsApplied = "redactions_applied"
-        case truncatedAtCap = "truncated_at_cap"
+        case redactionsApplied = "redactions_applied", truncatedAtCap = "truncated_at_cap"
         case acceptedAsOutput = "accepted_as_output"
     }
 }
 
-// MARK: - Permission decisions
-
 nonisolated enum PermissionDecisionValue: Codable, Sendable, Equatable {
-    case allowed
-    case denied
+    case allowed, denied
     case unknownDiagnostic(String)
 
     var rawValue: String {
@@ -618,138 +414,63 @@ nonisolated enum PermissionDecisionValue: Codable, Sendable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch p079CanonicalEnumRaw(raw) {
-        case "allowed": self = .allowed
-        case "denied": self = .denied
-        default: self = .unknownDiagnostic(raw)
-        }
+        self = try p079Decode(decoder, ["allowed": .allowed, "denied": .denied], fallback: Self.unknownDiagnostic)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
+    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
 }
 
 nonisolated struct OutputContractPermissionDecision: Codable, Sendable, Equatable {
-    let method: String
-    let resourceKind: String
-    let decision: PermissionDecisionValue
-    let reason: String
+    let method: String, resourceKind: String, decision: PermissionDecisionValue, reason: String
 
     enum CodingKeys: String, CodingKey {
-        case method
-        case resourceKind = "resource_kind"
-        case decision
-        case reason
+        case method, resourceKind = "resource_kind", decision, reason
     }
 }
 
 // MARK: - Top-level evidence record
 
-/// Versioned readback DTO for output_contract_repair.v1.
-///
-/// SwiftUI identity contract (APPLE-R3-001):
-///   Stable identity = (repairAttemptId, agentExecutionId).
-///   evidenceVersion is a monotonic content-version field used by Equatable and view-body
-///   recomputation. It MUST NOT participate in Identifiable.id or ForEach keys.
-nonisolated struct OutputContractRepairEvidence: Codable, Sendable, Equatable {
-    let schemaVersion: String
-    let repairAttemptId: String
-    let runId: String
-    let stageExecutionId: String
-    let agentExecutionId: String
-    let sessionGenerationId: String
-    let role: String
-    let providerFamily: OutputContractProviderFamily
-    let adapterFamily: OutputContractAdapterFamily
-    let requiredOutputMode: String
-    let initialFailureClass: InitialFailureClass
-    let initialFailureSubtype: String?
-    let status: OutputContractRepairStatus
-    let presentationCategory: PresentationCategory
-    let recommendedNextAction: RecommendedNextAction?
-    let requiredOutputs: [RequiredOutputBinding]
-    let sameSessionRepair: OutputContractRepairAttempt?
-    let transcriptRecovery: OutputContractTranscriptRecovery?
-    let providerFallback: OutputContractProviderFallback?
-    let providerPlanEvidence: OutputContractPlanEvidence?
-    let permissionDecisions: [OutputContractPermissionDecision]
-    let budget: OutputContractBudget?
-    let lease: OutputContractLease?
-    let policyFeatureFlags: [String]
-    let repairPromptTemplateVersion: String?
-    /// Top-level recovery parser version tag; matches GraphQL `recoveryParserVersion` / MCP `recovery_parser_version`.
-    let recoveryParserVersion: String?
-    let finalOutputSettlement: String?
-    let evidenceArtifactPath: String?
-    /// Monotonic content version; participates in Equatable but NOT in Identifiable.id.
-    let evidenceVersion: Int
-    let projectionIntegrity: String
-    let projectionStaleSince: String?
-    /// Wall-clock timestamp when this repair record was first committed; matches GraphQL `recordedAt` / MCP `recorded_at`.
-    let recordedAt: String?
-    let createdAt: String
-    let updatedAt: String
+nonisolated struct OutputContractRepairEvidence: Codable, Sendable, Equatable, Identifiable {
+    let schemaVersion: String, repairAttemptId: String, runId: String
+    let stageExecutionId: String, agentExecutionId: String, sessionGenerationId: String
+    let role: String, providerFamily: OutputContractProviderFamily, adapterFamily: OutputContractAdapterFamily
+    let requiredOutputMode: String, initialFailureClass: InitialFailureClass, initialFailureSubtype: String?
+    let status: OutputContractRepairStatus, presentationCategory: PresentationCategory
+    let recommendedNextAction: RecommendedNextAction?, requiredOutputs: [RequiredOutputBinding]
+    let sameSessionRepair: OutputContractRepairAttempt?, transcriptRecovery: OutputContractTranscriptRecovery?
+    let providerFallback: OutputContractProviderFallback?, providerPlanEvidence: OutputContractPlanEvidence?
+    let permissionDecisions: [OutputContractPermissionDecision], budget: OutputContractBudget?, lease: OutputContractLease?
+    let policyFeatureFlags: [String], repairPromptTemplateVersion: String?, recoveryParserVersion: String?
+    let finalOutputSettlement: String?, evidenceArtifactPath: String?, evidenceVersion: Int
+    let projectionIntegrity: String, projectionStaleSince: String?, recordedAt: String?
+    let createdAt: String, updatedAt: String
+
+    /// Stable SwiftUI row identity: (repairAttemptId, agentExecutionId); evidenceVersion excluded.
+    nonisolated var id: String { "\(repairAttemptId):\(agentExecutionId)" }
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion = "schema_version"
-        case repairAttemptId = "repair_attempt_id"
-        case runId = "run_id"
-        case stageExecutionId = "stage_execution_id"
-        case agentExecutionId = "agent_execution_id"
-        case sessionGenerationId = "session_generation_id"
-        case role
-        case providerFamily = "provider_family"
-        case adapterFamily = "adapter_family"
-        case requiredOutputMode = "required_output_mode"
-        case initialFailureClass = "initial_failure_class"
-        case initialFailureSubtype = "initial_failure_subtype"
-        case status
-        case presentationCategory = "presentation_category"
-        case recommendedNextAction = "recommended_next_action"
-        case requiredOutputs = "required_outputs"
-        case sameSessionRepair = "same_session_repair"
-        case transcriptRecovery = "transcript_recovery"
-        case providerFallback = "provider_fallback"
-        case providerPlanEvidence = "provider_plan_evidence"
-        case permissionDecisions = "permission_decisions"
-        case budget
-        case lease
-        case policyFeatureFlags = "policy_feature_flags"
-        case repairPromptTemplateVersion = "repair_prompt_template_version"
-        case recoveryParserVersion = "recovery_parser_version"
-        case finalOutputSettlement = "final_output_settlement"
-        case evidenceArtifactPath = "evidence_artifact_path"
-        case evidenceVersion = "evidence_version"
-        case projectionIntegrity = "projection_integrity"
-        case projectionStaleSince = "projection_stale_since"
-        case recordedAt = "recorded_at"
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
+        case role, status, budget, lease
+        case schemaVersion = "schema_version", repairAttemptId = "repair_attempt_id", runId = "run_id"
+        case stageExecutionId = "stage_execution_id", agentExecutionId = "agent_execution_id"
+        case sessionGenerationId = "session_generation_id", providerFamily = "provider_family"
+        case adapterFamily = "adapter_family", requiredOutputMode = "required_output_mode"
+        case initialFailureClass = "initial_failure_class", initialFailureSubtype = "initial_failure_subtype"
+        case presentationCategory = "presentation_category", recommendedNextAction = "recommended_next_action"
+        case requiredOutputs = "required_outputs", sameSessionRepair = "same_session_repair"
+        case transcriptRecovery = "transcript_recovery", providerFallback = "provider_fallback"
+        case providerPlanEvidence = "provider_plan_evidence", permissionDecisions = "permission_decisions"
+        case policyFeatureFlags = "policy_feature_flags", repairPromptTemplateVersion = "repair_prompt_template_version"
+        case recoveryParserVersion = "recovery_parser_version", finalOutputSettlement = "final_output_settlement"
+        case evidenceArtifactPath = "evidence_artifact_path", evidenceVersion = "evidence_version"
+        case projectionIntegrity = "projection_integrity", projectionStaleSince = "projection_stale_since"
+        case recordedAt = "recorded_at", createdAt = "created_at", updatedAt = "updated_at"
     }
 }
-
-// MARK: - Identifiable conformance (APPLE-R3-001)
-
-extension OutputContractRepairEvidence: Identifiable {
-    /// Stable SwiftUI row identity: (repairAttemptId, agentExecutionId).
-    /// evidenceVersion deliberately excluded — it is a content-version field.
-    nonisolated var id: String {
-        "\(repairAttemptId):\(agentExecutionId)"
-    }
-}
-
-// MARK: - Presentation status (macos-r3-001)
 
 extension OutputContractRepairStatus {
-    /// Normative projection from status to presentation category.
-    /// For unknownDiagnostic, the raw string is propagated to the category for inspector forensics.
     nonisolated var presentationCategory: PresentationCategory {
         switch self {
-        case .notAttempted: return .informational
-        case .inProgress: return .informational
+        case .notAttempted, .inProgress: return .informational
         case .recovered: return .recovered
         case .blocked: return .blocked
         case .skipped: return .skipped
@@ -760,16 +481,9 @@ extension OutputContractRepairStatus {
     }
 }
 
-// MARK: - Container decoding helper (optional parent field)
-
-/// Decodes an optional OutputContractRepairEvidence from a keyed container.
-/// Returns nil for pre-P079 runs and executions without repair evidence.
 extension KeyedDecodingContainer {
-    func decodeOutputContractRepairEvidenceIfPresent(
-        forKey key: Key
-    ) throws -> OutputContractRepairEvidence? {
-        guard contains(key) else { return nil }
-        if try decodeNil(forKey: key) { return nil }
+    func decodeOutputContractRepairEvidenceIfPresent(forKey key: Key) throws -> OutputContractRepairEvidence? {
+        guard contains(key), !(try decodeNil(forKey: key)) else { return nil }
         return try decode(OutputContractRepairEvidence.self, forKey: key)
     }
 }
