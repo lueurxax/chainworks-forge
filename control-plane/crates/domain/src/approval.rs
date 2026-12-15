@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{ApprovalId, RunId};
 
 crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum ApprovalDecision {
+        #[default]
         Pending => "pending",
         Requested => "requested",
         Granted => "granted",
@@ -16,7 +17,7 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown ApprovalDecision: ");
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Approval {
     pub id: ApprovalId,
     pub run_id: RunId,

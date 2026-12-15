@@ -1,10 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-// ---------------------------------------------------------------------------
-// Top-level status enum (api-contract-r2-001)
-// ---------------------------------------------------------------------------
-
 crate::enum_text::impl_text_codec! {
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -20,10 +16,6 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown OutputContractRepairStatus: ");
 }
 
-// ---------------------------------------------------------------------------
-// Presentation category (macos-r3-001)
-// ---------------------------------------------------------------------------
-
 crate::enum_text::impl_text_codec! {
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -38,23 +30,18 @@ crate::enum_text::impl_text_codec! {
 }
 
 impl PresentationCategory {
-    /// Normative projection from status and final settlement.
     pub fn from_status(status: &OutputContractRepairStatus) -> Self {
+        use OutputContractRepairStatus as S;
         match status {
-            OutputContractRepairStatus::NotAttempted => Self::Informational,
-            OutputContractRepairStatus::InProgress => Self::Informational,
-            OutputContractRepairStatus::Recovered => Self::Recovered,
-            OutputContractRepairStatus::Blocked => Self::Blocked,
-            OutputContractRepairStatus::Skipped => Self::Skipped,
-            OutputContractRepairStatus::Cancelled => Self::Cancelled,
-            OutputContractRepairStatus::Failed => Self::Failed,
+            S::NotAttempted | S::InProgress => Self::Informational,
+            S::Recovered => Self::Recovered,
+            S::Blocked => Self::Blocked,
+            S::Skipped => Self::Skipped,
+            S::Cancelled => Self::Cancelled,
+            S::Failed => Self::Failed,
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Initial failure classification
-// ---------------------------------------------------------------------------
 
 crate::enum_text::impl_text_codec! {
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,10 +56,6 @@ crate::enum_text::impl_text_codec! {
     }
     parse_error("Unknown InitialFailureClass: ");
 }
-
-// ---------------------------------------------------------------------------
-// Adapter and provider family
-// ---------------------------------------------------------------------------
 
 crate::enum_text::impl_text_codec! {
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,10 +80,6 @@ pub enum ProviderFamily {
     Antigravity,
     Fixture,
 }
-
-// ---------------------------------------------------------------------------
-// Lease state machine
-// ---------------------------------------------------------------------------
 
 crate::enum_text::impl_text_codec! {
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,8 +117,6 @@ pub enum LeaseSettledResult {
 }
 
 crate::enum_text::impl_text_codec! {
-    /// Full reclamation reason vocabulary per approved proposal.
-    /// Matches the CHECK constraint in migrations/095_p079_output_contract_repair.sql.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum LeaseReclamationReason {
@@ -152,12 +129,6 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown LeaseReclamationReason: ");
 }
 
-// ---------------------------------------------------------------------------
-// Same-session repair
-// ---------------------------------------------------------------------------
-
-/// Closed result enum for same-session repair (v1).
-/// `Attempted` is not a closed-schema value; use the `result` field to distinguish.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SameSessionRepairResult {
@@ -182,13 +153,6 @@ pub struct SameSessionRepair {
     pub repair_attempt_id: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Transcript recovery
-// ---------------------------------------------------------------------------
-
-/// Closed result enum for transcript/envelope recovery (v1).
-/// `oversized_payload` and `unattributable_envelope` are stored as subtypes
-/// under `result = unavailable` per proposal sec-002.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TranscriptRecoveryResult {
@@ -211,7 +175,6 @@ pub enum RecoverySource {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptRecovery {
     pub result: TranscriptRecoveryResult,
-    /// Subtype for `unavailable` result: `oversized_payload` or `unattributable_envelope`.
     pub result_subtype: Option<String>,
     pub recovery_source: Option<RecoverySource>,
     pub bytes_examined: Option<u64>,
@@ -228,17 +191,13 @@ impl Default for TranscriptRecovery {
             result_subtype: None,
             recovery_source: None,
             bytes_examined: None,
-            max_recovery_payload_bytes: 262144, // 256 KiB
+            max_recovery_payload_bytes: 262144,
             max_json_depth: 32,
             max_chunks_examined: 64,
             recovery_parser_version: "p079_recovery_v1".into(),
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Provider fallback
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -269,36 +228,20 @@ pub struct ProviderFallback {
     pub deadline_seconds: Option<u32>,
 }
 
-// ---------------------------------------------------------------------------
-// Provider plan evidence
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProviderPlanEvidence {
-    /// Run-meta-root-relative paths only.
     pub paths: Vec<String>,
-    /// Redaction markers applied, e.g. `["[redacted:abs_path]", "[redacted:credential]"]`.
     pub redactions_applied: Vec<String>,
     pub truncated_at_cap: bool,
     pub accepted_as_output: bool,
 }
 
-// ---------------------------------------------------------------------------
-// Required output binding (closed v1 schema: name, contract_id, canonical_path)
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RequiredOutputBinding {
-    /// Logical output name as declared in the agent contract.
     pub name: String,
     pub contract_id: String,
-    /// Absolute frozen canonical path from RunPlanSnapshot.
     pub canonical_path: String,
 }
-
-// ---------------------------------------------------------------------------
-// Permission decisions
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -327,10 +270,6 @@ pub struct PermissionDecision {
     pub reason: String,
 }
 
-// ---------------------------------------------------------------------------
-// Lease value object (for readback)
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutputContractRepairLease {
     pub key: String,
@@ -343,21 +282,14 @@ pub struct OutputContractRepairLease {
     pub acquired_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub lease_seconds: u32,
-    /// Set when the lease transitions to prompt_sent (REL-r2-1 durable-commit invariant).
     pub dispatch_committed_at: Option<DateTime<Utc>>,
 }
-
-// ---------------------------------------------------------------------------
-// Budget (v1: max 1 repair + 1 fallback per invocation)
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutputContractBudget {
     pub repair_consumed: bool,
     pub fallback_consumed: bool,
-    /// Maximum repair attempts per invocation (always 1 in v1).
     pub repair_max_per_invocation: u32,
-    /// Maximum fallback attempts per invocation (always 1 in v1).
     pub fallback_max_per_invocation: u32,
 }
 
@@ -371,10 +303,6 @@ impl Default for OutputContractBudget {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Top-level evidence record (output_contract_repair.v1)
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutputContractRepairEvidence {
@@ -392,7 +320,6 @@ pub struct OutputContractRepairEvidence {
     pub initial_failure_subtype: Option<String>,
     pub status: OutputContractRepairStatus,
     pub presentation_category: PresentationCategory,
-    /// Required on every v1 row; closed vocabulary from the proposal.
     pub recommended_next_action: String,
     pub required_outputs: Vec<RequiredOutputBinding>,
     pub same_session_repair: Option<SameSessionRepair>,
@@ -409,7 +336,6 @@ pub struct OutputContractRepairEvidence {
     pub evidence_version: u64,
     pub projection_integrity: String,
     pub projection_stale_since: Option<DateTime<Utc>>,
-    /// When the repair evidence was first recorded (RFC3339). Required by the approved v1 schema.
     pub recorded_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -421,10 +347,6 @@ impl OutputContractRepairEvidence {
     pub const RECOVERY_PARSER_VERSION: &'static str = "p079_recovery_v1";
 }
 
-// ---------------------------------------------------------------------------
-// Fallback context packet (sec-001)
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutputContractFallbackPacket {
     pub schema_version: String,
@@ -432,7 +354,6 @@ pub struct OutputContractFallbackPacket {
     pub validation_failure_subtype: Option<String>,
     pub required_output_names: Vec<String>,
     pub required_output_contract_ids: Vec<String>,
-    /// Run-meta-root-relative paths only.
     pub required_output_canonical_paths_relative: Vec<String>,
     pub prior_attempt_summary: String,
     pub repair_prompt_template_version: String,
@@ -441,15 +362,9 @@ pub struct OutputContractFallbackPacket {
 
 impl OutputContractFallbackPacket {
     pub const SCHEMA_VERSION: &'static str = "output_contract_repair_fallback_packet.v1";
-    /// Total serialized packet size cap: 32 KiB.
     pub const MAX_PACKET_BYTES: usize = 32 * 1024;
-    /// Per-string cap: 4 KiB.
     pub const MAX_STRING_BYTES: usize = 4 * 1024;
 }
-
-// ---------------------------------------------------------------------------
-// Lease record for DB layer
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 pub struct OutputContractRepairLeaseRow {
@@ -469,26 +384,15 @@ pub struct OutputContractRepairLeaseRow {
     pub lease_acquired_at: String,
     pub lease_expires_at: String,
     pub lease_seconds: i64,
-    /// Set when reserved->prompt_sent commits (REL-r2-1 invariant).
     pub dispatch_committed_at: Option<String>,
-    /// Optimistic-locking version for CAS reclamation.
     pub version: i64,
     pub infra_retry_count: i64,
     pub created_at: String,
     pub updated_at: String,
 }
 
-// ---------------------------------------------------------------------------
-// Fallback parent link record for DB layer
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Repair event row for DB layer (PK = repair_attempt_id per sqlite appendix)
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct OutputContractRepairEventRow {
-    /// Primary key. Random v4 UUID minted at event creation (approved appendix PK).
     pub repair_attempt_id: String,
     pub schema_version: String,
     pub run_id: String,
@@ -528,10 +432,6 @@ pub struct OutputContractRepairEventRow {
     pub updated_at: String,
 }
 
-// ---------------------------------------------------------------------------
-// Recommended next actions (approved closed vocabulary)
-// ---------------------------------------------------------------------------
-
 pub const RECOMMENDED_NEXT_ACTION_CONTINUE: &str = "continue";
 pub const RECOMMENDED_NEXT_ACTION_INSPECT_REPAIR_EVIDENCE: &str = "inspect_repair_evidence";
 pub const RECOMMENDED_NEXT_ACTION_CONFIGURE_FALLBACK_POLICY: &str = "configure_fallback_policy";
@@ -542,157 +442,86 @@ pub const RECOMMENDED_NEXT_ACTION_RETRY_AFTER_TRANSPORT_RESTORED: &str =
     "retry_after_transport_restored";
 pub const RECOMMENDED_NEXT_ACTION_CANCEL_ACKNOWLEDGED: &str = "cancel_acknowledged";
 pub const RECOMMENDED_NEXT_ACTION_MANUAL_INVESTIGATION: &str = "manual_investigation";
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// System principal for engine-initiated repairs (SEC-HIGH-003)
-// ---------------------------------------------------------------------------
-
-/// Named system principal used when the repair lane is triggered internally by the engine
-/// executor without an authenticated user caller_principal_id in the work-item payload.
-/// This sentinel is intentionally distinct from any user principal — it is auditable,
-/// revocable (by disabling the P079 feature flag), and never confused with a real user.
-/// Do NOT use `unknown_principal` in place of this constant.
 pub const ENGINE_REPAIR_SYSTEM_PRINCIPAL: &str = "system:engine:p079_repair_v1";
-
-// Feature flag names for optional P079-adjacent capabilities.
-// ---------------------------------------------------------------------------
-
 pub const FLAG_PROVIDER_FALLBACK_ENABLED: &str = "CHAINWORKS_P079_PROVIDER_FALLBACK_ENABLED";
-
-// ---------------------------------------------------------------------------
-// Budget constants
-// ---------------------------------------------------------------------------
-
-/// Default repair lease TTL: 180s (1.5× repair deadline).
 pub const DEFAULT_REPAIR_LEASE_SECONDS: i64 = 180;
-/// Default fallback lease TTL: 1200s (1.33× fallback deadline cap).
 pub const DEFAULT_FALLBACK_LEASE_SECONDS: i64 = 1200;
-/// Fallback deadline cap.
 pub const FALLBACK_POLICY_MAX_CAP_SECONDS: u32 = 900;
-/// Infrastructure retry max (pre-ACK).
 pub const INFRA_RETRY_MAX: i64 = 2;
-/// Infrastructure retry backoff ms.
 pub const INFRA_RETRY_BACKOFF_MS: u64 = 250;
-/// Max consecutive projection rebuild attempts before permanently_stale.
 pub const PROJECTION_REBUILD_MAX_ATTEMPTS: u32 = 12;
-/// Transcript recovery byte limit.
 pub const MAX_RECOVERY_PAYLOAD_BYTES: usize = 256 * 1024;
+pub const MAX_JSON_DEPTH: u32 = 32;
+pub const MAX_CHUNKS_EXAMINED: u32 = 64;
 
-// P079-SEC-LOW-002: cap per-field JSON deserialization to prevent resource exhaustion.
 pub fn parse_readback_json(s: &str) -> Option<serde_json::Value> {
-    const MAX_BYTES: usize = 256 * 1024;
-    if s.len() > MAX_BYTES {
-        return None;
-    }
-    serde_json::from_str(s).ok()
+    (s.len() <= 256 * 1024).then(|| serde_json::from_str(s).ok())?
 }
 
-// P079-SEC-LOW-001 / SEC-MED-002: reject absolute paths and all traversal forms before
-// returning evidence_artifact_path or provider_plan_evidence paths to callers.
-// Also rejects fully-encoded (%2e%2e, %2f, %5c) AND mixed literal/encoded traversal
-// (e.g. %2e. or .%2e) by validating the percent-decoded form as well (SEC-P079-LOW-001).
 fn percent_decode_ascii(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_ascii_lowercase();
-            let lo = (bytes[i + 2] as char).to_ascii_lowercase();
-            let h = match hi {
-                '0'..='9' => (hi as u8) - b'0',
-                'a'..='f' => (hi as u8) - b'a' + 10,
-                _ => {
-                    out.push(bytes[i] as char);
-                    i += 1;
-                    continue;
-                }
-            };
-            let l = match lo {
-                '0'..='9' => (lo as u8) - b'0',
-                'a'..='f' => (lo as u8) - b'a' + 10,
-                _ => {
-                    out.push(bytes[i] as char);
-                    i += 1;
-                    continue;
-                }
-            };
-            out.push((h << 4 | l) as char);
-            i += 3;
-        } else {
-            out.push(bytes[i] as char);
-            i += 1;
+    let b = s.as_bytes();
+    let (mut out, mut i) = (String::with_capacity(s.len()), 0);
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (
+                (b[i + 1] as char).to_digit(16),
+                (b[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((h << 4 | l) as u8) as char);
+                i += 3;
+                continue;
+            }
         }
+        out.push(b[i] as char);
+        i += 1;
     }
     out
 }
 
 fn path_has_traversal(p: &str) -> bool {
-    p.starts_with('/')
-        || p.starts_with('\\')
+    p.starts_with(['/', '\\'])
         || p.contains("../")
         || p.contains("..\\")
-        || p.split('/').any(|c| c == "..")
-        || p.split('\\').any(|c| c == "..")
+        || p.split(['/', '\\']).any(|c| c == "..")
 }
 
 pub fn safe_evidence_relative_path(path: Option<&str>) -> Option<&str> {
     path.filter(|p| {
-        let p_lower = p.to_lowercase();
-        // SEC-P079-LOW-001: reject fully URL-encoded traversal sequences.
+        let lower = p.to_lowercase();
         let no_encoded =
-            !p_lower.contains("%2e%2e") && !p_lower.contains("%2f") && !p_lower.contains("%5c");
-        // SEC-P079-LOW-001: also validate the percent-decoded form to catch mixed
-        // literal/encoded traversal such as %2e. or .%2e (e.g. "%2e./etc/passwd").
-        let decoded = percent_decode_ascii(p);
-        !path_has_traversal(p) && no_encoded && !path_has_traversal(&decoded)
+            !lower.contains("%2e%2e") && !lower.contains("%2f") && !lower.contains("%5c");
+        !path_has_traversal(p) && no_encoded && !path_has_traversal(&percent_decode_ascii(p))
     })
 }
-/// Transcript recovery JSON depth.
-pub const MAX_JSON_DEPTH: u32 = 32;
-/// Transcript recovery chunk scan limit.
-pub const MAX_CHUNKS_EXAMINED: u32 = 64;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn ser<T: Serialize>(v: &T) -> String {
+        serde_json::to_string(v).unwrap()
+    }
+
     #[test]
     fn proposal_079_presentation_category_projection() {
-        assert_eq!(
-            PresentationCategory::from_status(&OutputContractRepairStatus::NotAttempted),
-            PresentationCategory::Informational
-        );
-        assert_eq!(
-            PresentationCategory::from_status(&OutputContractRepairStatus::InProgress),
-            PresentationCategory::Informational
-        );
-        assert_eq!(
-            PresentationCategory::from_status(&OutputContractRepairStatus::Recovered),
-            PresentationCategory::Recovered
-        );
-        assert_eq!(
-            PresentationCategory::from_status(&OutputContractRepairStatus::Blocked),
-            PresentationCategory::Blocked
-        );
-        assert_eq!(
-            PresentationCategory::from_status(&OutputContractRepairStatus::Skipped),
-            PresentationCategory::Skipped
-        );
-        assert_eq!(
-            PresentationCategory::from_status(&OutputContractRepairStatus::Cancelled),
-            PresentationCategory::Cancelled
-        );
-        assert_eq!(
-            PresentationCategory::from_status(&OutputContractRepairStatus::Failed),
-            PresentationCategory::Failed
-        );
+        use OutputContractRepairStatus as S;
+        use PresentationCategory as P;
+        for (status, expected) in [
+            (S::NotAttempted, P::Informational),
+            (S::InProgress, P::Informational),
+            (S::Recovered, P::Recovered),
+            (S::Blocked, P::Blocked),
+            (S::Skipped, P::Skipped),
+            (S::Cancelled, P::Cancelled),
+            (S::Failed, P::Failed),
+        ] {
+            assert_eq!(PresentationCategory::from_status(&status), expected);
+        }
     }
 
     #[test]
     fn proposal_079_status_roundtrip() {
-        for s in &[
+        for s in [
             "not_attempted",
             "in_progress",
             "recovered",
@@ -701,14 +530,16 @@ mod tests {
             "cancelled",
             "failed",
         ] {
-            let parsed: OutputContractRepairStatus = s.parse().unwrap();
-            assert_eq!(parsed.to_string(), *s);
+            assert_eq!(
+                s.parse::<OutputContractRepairStatus>().unwrap().to_string(),
+                s
+            );
         }
     }
 
     #[test]
     fn proposal_079_failure_class_roundtrip() {
-        for s in &[
+        for s in [
             "no_output_produced",
             "empty_output",
             "missing_required_outputs",
@@ -716,8 +547,7 @@ mod tests {
             "output_contract_mismatch",
             "provider_mode_mismatch",
         ] {
-            let parsed: InitialFailureClass = s.parse().unwrap();
-            assert_eq!(parsed.to_string(), *s);
+            assert_eq!(s.parse::<InitialFailureClass>().unwrap().to_string(), s);
         }
     }
 
@@ -731,56 +561,44 @@ mod tests {
             OutputContractFallbackPacket::SCHEMA_VERSION,
             "output_contract_repair_fallback_packet.v1"
         );
-        assert!(OutputContractFallbackPacket::MAX_PACKET_BYTES == 32 * 1024);
+        assert_eq!(OutputContractFallbackPacket::MAX_PACKET_BYTES, 32 * 1024);
     }
 
     #[test]
     fn proposal_079_required_output_binding_uses_name_field() {
-        let b = RequiredOutputBinding {
+        let json = ser(&RequiredOutputBinding {
             name: "my_output".into(),
             contract_id: "contract-001".into(),
             canonical_path: "/tmp/out.json".into(),
-        };
-        let json = serde_json::to_string(&b).unwrap();
-        assert!(
-            json.contains("\"name\""),
-            "RequiredOutputBinding must use 'name' field"
-        );
-        assert!(
-            !json.contains("\"output_name\""),
-            "must not use 'output_name'"
-        );
+        });
+        assert!(json.contains("\"name\"") && !json.contains("\"output_name\""));
     }
 
     #[test]
     fn proposal_079_budget_has_max_fields() {
         let b = OutputContractBudget::default();
-        assert_eq!(b.repair_max_per_invocation, 1);
-        assert_eq!(b.fallback_max_per_invocation, 1);
+        assert_eq!(
+            (b.repair_max_per_invocation, b.fallback_max_per_invocation),
+            (1, 1)
+        );
     }
 
     #[test]
     fn proposal_079_transcript_recovery_result_not_needed() {
-        let r = TranscriptRecoveryResult::NotNeeded;
-        let json = serde_json::to_string(&r).unwrap();
-        assert_eq!(json, "\"not_needed\"");
+        assert_eq!(ser(&TranscriptRecoveryResult::NotNeeded), "\"not_needed\"");
     }
 
     #[test]
     fn proposal_079_same_session_repair_result_no_attempted() {
-        // SameSessionRepairResult must not contain 'Attempted' (not in closed v1 schema).
-        // Verify that valid values serialize correctly.
-        let r = SameSessionRepairResult::NotNeeded;
-        let json = serde_json::to_string(&r).unwrap();
-        assert_eq!(json, "\"not_needed\"");
-        let r2 = SameSessionRepairResult::SupersededIgnored;
-        let json2 = serde_json::to_string(&r2).unwrap();
-        assert_eq!(json2, "\"superseded_ignored\"");
+        assert_eq!(ser(&SameSessionRepairResult::NotNeeded), "\"not_needed\"");
+        assert_eq!(
+            ser(&SameSessionRepairResult::SupersededIgnored),
+            "\"superseded_ignored\""
+        );
     }
 
     #[test]
     fn proposal_079_event_row_uses_repair_attempt_id() {
-        // Verify that the DB row struct uses repair_attempt_id (not id) as the PK field.
         let now = "2026-05-30T10:00:00Z";
         let row = OutputContractRepairEventRow {
             repair_attempt_id: "rep-001".into(),
@@ -794,32 +612,21 @@ mod tests {
             adapter_family: "claude".into(),
             required_output_mode: "strict_structured".into(),
             initial_failure_class: "missing_required_outputs".into(),
-            initial_failure_subtype: None,
             status: "in_progress".into(),
             presentation_category: "informational".into(),
             recommended_next_action: "continue".into(),
-            final_output_settlement: None,
-            same_session_repair_json: None,
-            transcript_recovery_json: None,
-            provider_fallback_json: None,
-            provider_plan_evidence_json: None,
             required_outputs_json: "[]".into(),
             permission_decisions_json: "[]".into(),
-            repair_budget_consumed: false,
-            fallback_budget_consumed: false,
             repair_prompt_template_version: Some("p079_repair_v1".into()),
             recovery_parser_version: Some("p079_recovery_v1".into()),
             policy_feature_flags_json: "[]".into(),
-            evidence_artifact_path: None,
-            lease_id: None,
             evidence_version: 1,
             projection_integrity: "fresh".into(),
-            projection_stale_since: None,
             projection_schema_version: "output_contract_repair_events_v1".into(),
-            projection_rebuild_attempts: 0,
             recorded_at: now.into(),
             created_at: now.into(),
             updated_at: now.into(),
+            ..Default::default()
         };
         assert_eq!(row.repair_attempt_id, "rep-001");
         assert_eq!(row.recommended_next_action, "continue");

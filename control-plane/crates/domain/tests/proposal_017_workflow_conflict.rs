@@ -15,125 +15,71 @@ const FIXTURE_INVENTORY: &str = include_str!("fixtures/proposal_017_fixture_inve
 
 #[test]
 fn proposal_017_conflict_enums_round_trip_surface_casing() {
-    let reasons = [
+    use CandidateTransitionResult as R;
+    use WorkflowConflictReason as W;
+    use WorkflowConflictStatus as S;
+    for (reason, snake) in [
+        (W::InvalidNextStageHint, "invalid_next_stage_hint"),
         (
-            WorkflowConflictReason::InvalidNextStageHint,
-            "invalid_next_stage_hint",
-            "INVALID_NEXT_STAGE_HINT",
-        ),
-        (
-            WorkflowConflictReason::NoDeclarativeTransitionMatched,
+            W::NoDeclarativeTransitionMatched,
             "no_declarative_transition_matched",
-            "NO_DECLARATIVE_TRANSITION_MATCHED",
         ),
         (
-            WorkflowConflictReason::MultipleDeclarativeTransitionsMatchedWithoutTieBreak,
+            W::MultipleDeclarativeTransitionsMatchedWithoutTieBreak,
             "multiple_declarative_transitions_matched_without_tie_break",
-            "MULTIPLE_DECLARATIVE_TRANSITIONS_MATCHED_WITHOUT_TIE_BREAK",
         ),
         (
-            WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition,
+            W::RequiredArtifactOrFieldMissingForTransition,
             "required_artifact_or_field_missing_for_transition",
-            "REQUIRED_ARTIFACT_OR_FIELD_MISSING_FOR_TRANSITION",
         ),
         (
-            WorkflowConflictReason::AggregateTransitionTruthConflicted,
+            W::AggregateTransitionTruthConflicted,
             "aggregate_transition_truth_conflicted",
-            "AGGREGATE_TRANSITION_TRUTH_CONFLICTED",
         ),
         (
-            WorkflowConflictReason::WorkflowConflictUnverifiable,
+            W::WorkflowConflictUnverifiable,
             "workflow_conflict_unverifiable",
-            "WORKFLOW_CONFLICT_UNVERIFIABLE",
         ),
         (
-            WorkflowConflictReason::ImplementationHandoffUnavailable,
+            W::ImplementationHandoffUnavailable,
             "implementation_handoff_unavailable",
-            "IMPLEMENTATION_HANDOFF_UNAVAILABLE",
         ),
-    ];
-    for (reason, snake, graphql) in reasons {
+    ] {
         assert_eq!(reason.to_string(), snake);
-        assert_eq!(reason.graphql_name(), graphql);
-        assert_eq!(WorkflowConflictReason::from_str(snake).unwrap(), reason);
+        assert_eq!(reason.graphql_name(), snake.to_ascii_uppercase());
+        assert_eq!(W::from_str(snake).unwrap(), reason);
         assert_eq!(
             serde_json::to_value(&reason).unwrap(),
-            Value::String(snake.to_string())
+            Value::String(snake.into())
         );
     }
-
-    let statuses = [
+    for (status, snake, blocking) in [
+        (S::Unresolved, "unresolved", true),
+        (S::LeadMediationPending, "lead_mediation_pending", true),
         (
-            WorkflowConflictStatus::Unresolved,
-            "unresolved",
-            "UNRESOLVED",
-            true,
-        ),
-        (
-            WorkflowConflictStatus::LeadMediationPending,
-            "lead_mediation_pending",
-            "LEAD_MEDIATION_PENDING",
-            true,
-        ),
-        (
-            WorkflowConflictStatus::OperatorConfirmationRequired,
+            S::OperatorConfirmationRequired,
             "operator_confirmation_required",
-            "OPERATOR_CONFIRMATION_REQUIRED",
             true,
         ),
-        (
-            WorkflowConflictStatus::Resolved,
-            "resolved",
-            "RESOLVED",
-            false,
-        ),
-        (
-            WorkflowConflictStatus::Superseded,
-            "superseded",
-            "SUPERSEDED",
-            false,
-        ),
-        (
-            WorkflowConflictStatus::TerminalUnverifiable,
-            "terminal_unverifiable",
-            "TERMINAL_UNVERIFIABLE",
-            false,
-        ),
-    ];
-    for (status, snake, graphql, current_blocking) in statuses {
+        (S::Resolved, "resolved", false),
+        (S::Superseded, "superseded", false),
+        (S::TerminalUnverifiable, "terminal_unverifiable", false),
+    ] {
         assert_eq!(status.to_string(), snake);
-        assert_eq!(status.graphql_name(), graphql);
-        assert_eq!(status.is_current_blocking(), current_blocking);
-        assert_eq!(WorkflowConflictStatus::from_str(snake).unwrap(), status);
+        assert_eq!(status.graphql_name(), snake.to_ascii_uppercase());
+        assert_eq!(status.is_current_blocking(), blocking);
+        assert_eq!(S::from_str(snake).unwrap(), status);
     }
-
-    let results = [
-        (CandidateTransitionResult::Matched, "matched", "MATCHED"),
-        (
-            CandidateTransitionResult::NotMatched,
-            "not_matched",
-            "NOT_MATCHED",
-        ),
-        (
-            CandidateTransitionResult::MissingInput,
-            "missing_input",
-            "MISSING_INPUT",
-        ),
-        (
-            CandidateTransitionResult::InvalidExpression,
-            "invalid_expression",
-            "INVALID_EXPRESSION",
-        ),
-        (
-            CandidateTransitionResult::EvaluationError,
-            "evaluation_error",
-            "EVALUATION_ERROR",
-        ),
-    ];
-    for (result, snake, graphql) in results {
-        assert_eq!(result.to_string(), snake);
-        assert_eq!(result.graphql_name(), graphql);
-        assert_eq!(CandidateTransitionResult::from_str(snake).unwrap(), result);
+    for (res, snake) in [
+        (R::Matched, "matched"),
+        (R::NotMatched, "not_matched"),
+        (R::MissingInput, "missing_input"),
+        (R::InvalidExpression, "invalid_expression"),
+        (R::EvaluationError, "evaluation_error"),
+    ] {
+        assert_eq!(res.to_string(), snake);
+        assert_eq!(res.graphql_name(), snake.to_ascii_uppercase());
+        assert_eq!(R::from_str(snake).unwrap(), res);
     }
 }
 
@@ -141,36 +87,29 @@ fn proposal_017_conflict_enums_round_trip_surface_casing() {
 fn proposal_017_record_contracts_serialize_with_required_fields() {
     let now = Utc::now();
     let candidate = CandidateTransitionEvaluation {
-        transition_id: "proposal_review_failed_refine".to_string(),
-        condition_expression_id: Some("proposal_review_summary.pass_false".to_string()),
+        transition_id: "proposal_review_failed_refine".into(),
+        condition_expression_id: Some("proposal_review_summary.pass_false".into()),
         result: CandidateTransitionResult::Matched,
-        required_artifacts: vec!["proposal_review_summary".to_string()],
-        source_artifact_ids: vec!["proposal_review_summary:latest".to_string()],
-        source_agent_execution_id: Some("agent-exec-review-aggregate".to_string()),
+        required_artifacts: vec!["proposal_review_summary".into()],
+        source_artifact_ids: vec!["proposal_review_summary:latest".into()],
+        source_agent_execution_id: Some("agent-exec-review-aggregate".into()),
         ..crate::test_records::test_transition_evaluation()
     };
     let conflict = WorkflowConflictRecord {
-        conflict_id: "conflict-1".to_string(),
-        conflict_fingerprint: "sha256:conflict".to_string(),
-        run_id: "run-1".to_string(),
-        stage_execution_id: Some("stage-1".to_string()),
-        lineage_id: Some("lineage-1".to_string()),
-        current_state_id: "state_4_proposal_reviewed".to_string(),
-        reason: WorkflowConflictReason::NoDeclarativeTransitionMatched,
-        operator_label: "No declarative transition matched".to_string(),
-        status: WorkflowConflictStatus::Unresolved,
+        conflict_id: "conflict-1".into(),
+        conflict_fingerprint: "sha256:conflict".into(),
+        run_id: "run-1".into(),
+        stage_execution_id: Some("stage-1".into()),
+        lineage_id: Some("lineage-1".into()),
+        current_state_id: "state_4_proposal_reviewed".into(),
+        operator_label: "No declarative transition matched".into(),
         candidate_transitions: vec![candidate.clone()],
-        candidate_transition_hash: "sha256:candidates".to_string(),
-        advisory_evidence_refs: vec!["run_state_projection.next_stage".to_string()],
-        lead_agent_id: None,
-        mediation_record_id: None,
+        candidate_transition_hash: "sha256:candidates".into(),
+        advisory_evidence_refs: vec!["run_state_projection.next_stage".into()],
         created_at: now,
         updated_at: now,
-        resolved_at: None,
-        superseded_by_conflict_id: None,
-        resolution_record_json: None,
-        terminal_failure_reason: None,
-        diagnostic_redaction_tier: "operator_safe".to_string(),
+        diagnostic_redaction_tier: "operator_safe".into(),
+        ..crate::test_records::workflow_conflict()
     };
     let value = serde_json::to_value(&conflict).unwrap();
     for required in [
@@ -198,231 +137,147 @@ fn proposal_017_record_contracts_serialize_with_required_fields() {
     ] {
         assert!(value.get(required).is_some(), "missing field {required}");
     }
-
-    let advisory_hint = AdvisoryHintExtraction {
-        source_artifact_id: "proposal_review_summary:latest".to_string(),
-        source_agent_execution_id: Some("agent-exec-review-aggregate".to_string()),
-        advisory_path: "$.next_stage".to_string(),
-        raw_value_hash: "sha256:raw-advisory".to_string(),
-        redacted_value: Some("state_3_proposal_drafted".to_string()),
-        graph_membership_result: "absent_from_graph".to_string(),
-        superseded_by_projection: false,
-        included_in_candidate_transition_hash: true,
-    };
     let rejection = WorkflowAdvisoryRejectionRecord {
-        rejection_id: "rejection-1".to_string(),
-        run_id: "run-1".to_string(),
-        stage_execution_id: Some("stage-1".to_string()),
-        lineage_id: Some("lineage-1".to_string()),
-        current_state_id: "state_4_proposal_reviewed".to_string(),
+        rejection_id: "rejection-1".into(),
+        run_id: "run-1".into(),
+        stage_execution_id: Some("stage-1".into()),
+        lineage_id: Some("lineage-1".into()),
+        current_state_id: "state_4_proposal_reviewed".into(),
         selected_transition_id: candidate.transition_id,
         selected_next_state_id: candidate.to_state_id,
-        advisory_next_stage_hint: Some("state_3_proposal_drafted".to_string()),
-        advisory_next_action: Some("revise_proposal".to_string()),
-        advisory_hint_hash: "sha256:advisory".to_string(),
-        advisory_hint_provenance: vec![advisory_hint],
-        graph_membership_result: "absent_from_graph".to_string(),
+        advisory_next_stage_hint: Some("state_3_proposal_drafted".into()),
+        advisory_next_action: Some("revise_proposal".into()),
+        advisory_hint_hash: "sha256:advisory".into(),
+        advisory_hint_provenance: vec![AdvisoryHintExtraction {
+            source_artifact_id: "proposal_review_summary:latest".into(),
+            source_agent_execution_id: Some("agent-exec-review-aggregate".into()),
+            advisory_path: "$.next_stage".into(),
+            raw_value_hash: "sha256:raw-advisory".into(),
+            redacted_value: Some("state_3_proposal_drafted".into()),
+            graph_membership_result: "absent_from_graph".into(),
+            superseded_by_projection: false,
+            included_in_candidate_transition_hash: true,
+        }],
+        graph_membership_result: "absent_from_graph".into(),
         created_at: now,
     };
     let value = serde_json::to_value(&rejection).unwrap();
     assert_eq!(
         value["advisory_hint_provenance"][0]["included_in_candidate_transition_hash"],
-        Value::Bool(true)
+        true
     );
-    assert_eq!(
-        value["selected_next_state_id"],
-        Value::String("state_5_proposal_refined".to_string())
-    );
+    assert_eq!(value["selected_next_state_id"], "state_5_proposal_refined");
 }
 
 #[test]
 fn proposal_017_proposal_review_summary_field_authority_is_deterministic() {
-    let table = proposal_review_summary_v1_authority_table();
-    assert_eq!(table.len(), 8);
-    assert_eq!(
-        proposal_review_summary_v1_field_authority("pass"),
-        Some(AggregateFieldAuthority::TransitionAuthoritative)
-    );
-    assert_eq!(
-        proposal_review_summary_v1_field_authority("blocker_count"),
-        Some(AggregateFieldAuthority::TransitionAuthoritative)
-    );
-    assert_eq!(
-        proposal_review_summary_v1_field_authority("blocking_issues"),
-        Some(AggregateFieldAuthority::TransitionAuthoritative)
-    );
-    assert_eq!(
-        proposal_review_summary_v1_field_authority("required_changes"),
-        Some(AggregateFieldAuthority::TransitionAuthoritative)
-    );
-    assert_eq!(
-        proposal_review_summary_v1_field_authority("decision"),
-        Some(AggregateFieldAuthority::ContradictionBearing)
-    );
-    assert_eq!(
-        proposal_review_summary_v1_field_authority("next_action"),
-        Some(AggregateFieldAuthority::AdvisoryOnly)
-    );
-    assert_eq!(
-        proposal_review_summary_v1_field_authority("next_stage"),
-        Some(AggregateFieldAuthority::AdvisoryOnly)
-    );
-    assert_eq!(
-        proposal_review_summary_v1_field_authority("summary"),
-        Some(AggregateFieldAuthority::NonAuthoritative)
-    );
-    assert_eq!(proposal_review_summary_v1_field_authority("score"), None);
+    use AggregateFieldAuthority::*;
+    assert_eq!(proposal_review_summary_v1_authority_table().len(), 8);
+    for (field, expected) in [
+        ("pass", Some(TransitionAuthoritative)),
+        ("blocker_count", Some(TransitionAuthoritative)),
+        ("blocking_issues", Some(TransitionAuthoritative)),
+        ("required_changes", Some(TransitionAuthoritative)),
+        ("decision", Some(ContradictionBearing)),
+        ("next_action", Some(AdvisoryOnly)),
+        ("next_stage", Some(AdvisoryOnly)),
+        ("summary", Some(NonAuthoritative)),
+        ("score", None),
+    ] {
+        assert_eq!(proposal_review_summary_v1_field_authority(field), expected);
+    }
 }
 
 #[test]
 fn proposal_017_proposal_review_summary_v2_field_authority_is_deterministic() {
-    let table = proposal_review_summary_v2_authority_table();
-    assert_eq!(table.len(), 8);
-    assert_eq!(
-        proposal_review_summary_v2_field_authority("pass"),
-        Some(AggregateFieldAuthority::TransitionAuthoritative)
-    );
-    assert_eq!(
-        proposal_review_summary_v2_field_authority("blocker_count"),
-        Some(AggregateFieldAuthority::TransitionAuthoritative)
-    );
-    assert_eq!(
-        proposal_review_summary_v2_field_authority("blocking_issues"),
-        Some(AggregateFieldAuthority::TransitionAuthoritative)
-    );
-    assert_eq!(
-        proposal_review_summary_v2_field_authority("blocking_required_changes"),
-        Some(AggregateFieldAuthority::TransitionAuthoritative)
-    );
-    assert_eq!(
-        proposal_review_summary_v2_field_authority("advisory_follow_ups"),
-        Some(AggregateFieldAuthority::AdvisoryOnly)
-    );
-    assert_eq!(
-        proposal_review_summary_v2_field_authority("decision"),
-        Some(AggregateFieldAuthority::ContradictionBearing)
-    );
-    assert_eq!(
-        proposal_review_summary_v2_field_authority("summary"),
-        Some(AggregateFieldAuthority::NonAuthoritative)
-    );
-    assert_eq!(
-        proposal_review_summary_v2_field_authority("required_changes"),
-        None
-    );
+    use AggregateFieldAuthority::*;
+    assert_eq!(proposal_review_summary_v2_authority_table().len(), 8);
+    for (field, expected) in [
+        ("pass", Some(TransitionAuthoritative)),
+        ("blocker_count", Some(TransitionAuthoritative)),
+        ("blocking_issues", Some(TransitionAuthoritative)),
+        ("blocking_required_changes", Some(TransitionAuthoritative)),
+        ("advisory_follow_ups", Some(AdvisoryOnly)),
+        ("decision", Some(ContradictionBearing)),
+        ("summary", Some(NonAuthoritative)),
+        ("required_changes", None),
+    ] {
+        assert_eq!(proposal_review_summary_v2_field_authority(field), expected);
+    }
 }
 
 #[test]
 fn proposal_017_conflict_reason_classification_matches_candidate_results() {
-    let candidate =
-        |transition_id: &str, result: CandidateTransitionResult| CandidateTransitionEvaluation {
-            transition_id: transition_id.to_string(),
-            condition_expression_id: Some(format!("{transition_id}.condition")),
-            result,
-            required_artifacts: vec!["proposal_review_summary".to_string()],
-            ..crate::test_records::test_transition_evaluation()
-        };
-
+    use CandidateTransitionResult as R;
+    use WorkflowConflictReason as W;
+    let c = |id: &str, result: R| CandidateTransitionEvaluation {
+        transition_id: id.into(),
+        condition_expression_id: Some(format!("{id}.condition")),
+        result,
+        required_artifacts: vec!["proposal_review_summary".into()],
+        ..crate::test_records::test_transition_evaluation()
+    };
     assert_eq!(
-        classify_workflow_conflict_reason(&[candidate(
-            "failed_review_refine",
-            CandidateTransitionResult::Matched,
-        )]),
-        None,
-        "one matched graph transition is not a blocking conflict"
+        classify_workflow_conflict_reason(&[c("failed_review_refine", R::Matched)]),
+        None
     );
-    assert_eq!(
-        classify_workflow_conflict_reason(&[
-            candidate("failed_review_refine", CandidateTransitionResult::Matched),
-            candidate("failed_review_retry", CandidateTransitionResult::Matched),
-        ]),
-        Some(WorkflowConflictReason::MultipleDeclarativeTransitionsMatchedWithoutTieBreak)
-    );
-    assert_eq!(
-        classify_workflow_conflict_reason(&[
-            candidate(
-                "failed_review_refine",
-                CandidateTransitionResult::MissingInput
-            ),
-            candidate(
-                "approved_implementation",
-                CandidateTransitionResult::NotMatched
-            ),
-        ]),
-        Some(WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition)
-    );
-    assert_eq!(
-        classify_workflow_conflict_reason(&[
-            candidate(
-                "failed_review_refine",
-                CandidateTransitionResult::MissingInput
-            ),
-            candidate(
-                "approved_implementation",
-                CandidateTransitionResult::InvalidExpression
-            ),
-        ]),
-        Some(WorkflowConflictReason::WorkflowConflictUnverifiable),
-        "invalid expressions dominate missing input because graph truth is unverifiable"
-    );
-    assert_eq!(
-        classify_workflow_conflict_reason(&[
-            candidate(
-                "failed_review_refine",
-                CandidateTransitionResult::NotMatched
-            ),
-            candidate(
-                "approved_implementation",
-                CandidateTransitionResult::NotMatched
-            ),
-        ]),
-        Some(WorkflowConflictReason::NoDeclarativeTransitionMatched)
-    );
+    for (pair, expected) in [
+        (
+            [R::Matched, R::Matched],
+            W::MultipleDeclarativeTransitionsMatchedWithoutTieBreak,
+        ),
+        (
+            [R::MissingInput, R::NotMatched],
+            W::RequiredArtifactOrFieldMissingForTransition,
+        ),
+        (
+            [R::MissingInput, R::InvalidExpression],
+            W::WorkflowConflictUnverifiable,
+        ),
+        (
+            [R::NotMatched, R::NotMatched],
+            W::NoDeclarativeTransitionMatched,
+        ),
+    ] {
+        let [a, b] = pair;
+        assert_eq!(
+            classify_workflow_conflict_reason(&[
+                c("failed_review_refine", a),
+                c("approved_implementation", b)
+            ]),
+            Some(expected)
+        );
+    }
 }
 
 #[test]
 fn proposal_017_conflict_hashes_are_stable_and_fingerprint_sorts_advisory_refs() {
     let candidates = vec![CandidateTransitionEvaluation {
-        transition_id: "failed_review_refine".to_string(),
-        condition_expression_id: Some("proposal_review_summary.pass_false".to_string()),
+        transition_id: "failed_review_refine".into(),
+        condition_expression_id: Some("proposal_review_summary.pass_false".into()),
         result: CandidateTransitionResult::MissingInput,
-        required_artifacts: vec!["proposal_review_summary".to_string()],
-        missing_artifacts: vec!["proposal_review_summary".to_string()],
+        required_artifacts: vec!["proposal_review_summary".into()],
+        missing_artifacts: vec!["proposal_review_summary".into()],
         sanitized_diagnostic: Some("Declared artifact proposal_review_summary is absent".into()),
         ..crate::test_records::test_transition_evaluation()
     }];
-    let first_hash = candidate_transition_hash(&candidates);
-    let second_hash = candidate_transition_hash(&candidates);
-    assert!(first_hash.starts_with("sha256:"));
-    assert_eq!(first_hash, second_hash);
-
-    let refs_a = vec![
+    let hash = candidate_transition_hash(&candidates);
+    assert!(hash.starts_with("sha256:") && hash == candidate_transition_hash(&candidates));
+    let (a, b) = (
         "artifact_contract_advisories.next_stage".to_string(),
         "run_state_projection.next_action".to_string(),
-    ];
-    let refs_b = vec![
-        "run_state_projection.next_action".to_string(),
-        "artifact_contract_advisories.next_stage".to_string(),
-    ];
-    let fingerprint_a = workflow_conflict_fingerprint(
-        "run-1",
-        "state_4_proposal_reviewed",
-        &WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition,
-        &first_hash,
-        &refs_a,
     );
-    let fingerprint_b = workflow_conflict_fingerprint(
-        "run-1",
-        "state_4_proposal_reviewed",
-        &WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition,
-        &first_hash,
-        &refs_b,
-    );
-    assert!(fingerprint_a.starts_with("sha256:"));
-    assert_eq!(
-        fingerprint_a, fingerprint_b,
-        "fingerprint should be stable when advisory evidence is discovered in a different order"
-    );
+    let fp = |refs: &[String]| {
+        workflow_conflict_fingerprint(
+            "run-1",
+            "state_4_proposal_reviewed",
+            &WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition,
+            &hash,
+            refs,
+        )
+    };
+    let (fp_a, fp_b) = (fp(&[a.clone(), b.clone()]), fp(&[b, a]));
+    assert!(fp_a.starts_with("sha256:") && fp_a == fp_b);
 }
 
 #[test]
@@ -442,19 +297,19 @@ fn proposal_017_phase0_fixture_inventory_names_required_groups() {
         "workflow_conflict_unverifiable",
         "implementation_handoff_unavailable",
     ] {
-        assert!(b.iter().any(|f| f["reason"] == r));
-        assert!(WorkflowConflictReason::from_str(r).is_ok());
+        assert!(b.iter().any(|f| f["reason"] == r) && WorkflowConflictReason::from_str(r).is_ok());
     }
-
-    let a = i["advisory_rejection_fixtures"].as_array().unwrap();
-    assert!(a.iter().any(|f| {
-        f["name"] == "d4f404b7_legal_refinement_rejects_absent_next_stage_advisory"
-            && f["expected_current_conflict"] == false
-            && f["expected_history_event"] == "non_blocking_advisory_rejection"
-    }));
-
+    assert!(i["advisory_rejection_fixtures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| {
+            f["name"] == "d4f404b7_legal_refinement_rejects_absent_next_stage_advisory"
+                && f["expected_current_conflict"] == false
+                && f["expected_history_event"] == "non_blocking_advisory_rejection"
+        }));
     let s = i["report_surface_fixtures"].as_array().unwrap();
-    for e in [
+    for [surface, key, field_c, enum_c] in [
         [
             "swift_report_json",
             "workflowConflict",
@@ -480,12 +335,11 @@ fn proposal_017_phase0_fixture_inventory_names_required_groups() {
             "snake_case",
         ],
     ] {
-        let f = s.iter().find(|f| f["surface"] == e[0]).unwrap();
-        assert_eq!(f["object_key"], e[1]);
-        assert_eq!(f["field_casing"], e[2]);
-        assert_eq!(f["enum_casing"], e[3]);
+        let f = s.iter().find(|f| f["surface"] == surface).unwrap();
+        assert_eq!(f["object_key"], key);
+        assert_eq!(f["field_casing"], field_c);
+        assert_eq!(f["enum_casing"], enum_c);
     }
-
     let c = i["transition_cursor_resume_fixtures"].as_array().unwrap();
     for f in [
         "d4f404b7_legal_refinement_cursor_settled",
@@ -496,18 +350,17 @@ fn proposal_017_phase0_fixture_inventory_names_required_groups() {
     ] {
         assert!(c.iter().any(|e| e == f));
     }
-
     let u = i["unknown_transition_input_fixtures"].as_array().unwrap();
-    for e in [
+    for [name, res] in [
         [
             "exists_unknown_artifact_invalid_expression",
             "invalid_expression",
         ],
         ["declared_absent_artifact_missing_input", "missing_input"],
     ] {
-        assert!(u.iter().any(|f| {
-            f["name"] == e[0] && f["expected_result"] == e[1] && f["expected_match"] == false
-        }));
+        assert!(u.iter().any(|f| f["name"] == name
+            && f["expected_result"] == res
+            && f["expected_match"] == false));
     }
 }
 

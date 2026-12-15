@@ -7,6 +7,7 @@ macro_rules! impl_text_codec {
             $($(#[$variant_attr:meta])* $variant:ident => $wire:literal,)+
         }
         $(as_str $receiver:tt;)?
+        $(all_const($all_name:ident);)?
         $(parse_error($prefix:literal);)?
     ) => {
         $(#[$enum_attr])*
@@ -29,7 +30,15 @@ macro_rules! impl_text_codec {
         }
 
         $crate::enum_text::impl_text_codec!(@accessor $name $($receiver)?);
+        $crate::enum_text::impl_text_codec!(@all_const $name { $($wire,)+ } $($all_name)?);
         $crate::enum_text::impl_text_codec!(@parser $name { $($variant => $wire,)+ } $($prefix)?);
+    };
+
+    (@all_const $name:ident $wires:tt) => {};
+    (@all_const $name:ident { $($wire:literal,)+ } $all_name:ident) => {
+        impl $name {
+            pub const $all_name: &'static [&'static str] = &[$($wire,)+];
+        }
     };
 
     (@accessor $name:ident) => {};

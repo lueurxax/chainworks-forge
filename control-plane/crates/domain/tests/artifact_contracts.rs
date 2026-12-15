@@ -1,16 +1,16 @@
 use domain::artifact_contracts::{
     invalid_implementation_self_assessment_summary, normalize_contract_status,
     parse_implementation_self_assessment_v2, ContractParseContext, HandoffOwnerClass,
-    ImplementationSelfAssessmentStatus, IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
-    IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
+    ImplementationSelfAssessmentStatus as Status, ImplementationSelfAssessmentSummary,
+    IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH, IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
 };
 use serde_json::{json, Value};
 
 fn context() -> ContractParseContext {
     ContractParseContext {
-        run_id: "run-123".to_string(),
-        declared_contract_id: Some(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.to_string()),
-        canonical_artifact_path: IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.to_string(),
+        run_id: "run-123".into(),
+        declared_contract_id: Some(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into()),
+        canonical_artifact_path: IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.into(),
         ..ContractParseContext::default()
     }
 }
@@ -27,389 +27,271 @@ fn valid_v2() -> Value {
     })
 }
 
+fn parse_with(edit: impl FnOnce(&mut Value)) -> ImplementationSelfAssessmentSummary {
+    let mut raw = valid_v2();
+    edit(&mut raw);
+    parse_implementation_self_assessment_v2(&raw, context())
+}
+
+fn has_err_ptr(s: &ImplementationSelfAssessmentSummary, ptr: &str) -> bool {
+    s.validation_errors.iter().any(|e| e.pointer == ptr)
+}
+
+fn has_warn(s: &ImplementationSelfAssessmentSummary, code: &str) -> bool {
+    s.warnings.iter().any(|w| w.code == code)
+}
+
 #[test]
 fn complete_v2_derives_complete_status() {
-    let summary = parse_implementation_self_assessment_v2(&valid_v2(), context());
-
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Complete);
-    assert_eq!(summary.implementation_complete, Some(true));
-    assert_eq!(summary.verification_green, Some(true));
-    assert!(summary.validation_errors.is_empty());
+    let s = parse_implementation_self_assessment_v2(&valid_v2(), context());
+    assert_eq!(
+        (s.status, s.implementation_complete, s.verification_green),
+        (Status::Complete, Some(true), Some(true))
+    );
+    assert!(s.validation_errors.is_empty());
 }
 
 #[test]
 fn missing_required_top_level_field_is_invalid() {
-    let mut raw = valid_v2();
-    raw.as_object_mut().unwrap().remove("verification_green");
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Invalid);
-    assert!(summary
-        .validation_errors
-        .iter()
-        .any(|error| error.pointer == "/verification_green"));
+    let s = parse_with(|r| {
+        r.as_object_mut().unwrap().remove("verification_green");
+    });
+    assert_eq!(s.status, Status::Invalid);
+    assert!(has_err_ptr(&s, "/verification_green"));
 }
 
 #[test]
 fn missing_blocking_field_is_invalid_not_nonblocking() {
-    let mut raw = valid_v2();
-    raw["remaining_code_tasks"] = json!([{
-        "summary": "finish parser integration",
-        "owner": "code_writer",
-        "evidence": "targeted parser test still failing"
-    }]);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Invalid);
-    assert_eq!(summary.remaining_code_task_count, Some(0));
-    assert!(summary
-        .validation_errors
-        .iter()
-        .any(|error| error.pointer == "/remaining_code_tasks/0/blocking"));
+    let s = parse_with(
+        |r| r["remaining_code_tasks"] = json!([{"summary": "finish parser integration", "owner": "code_writer", "evidence": "targeted parser test still failing"}]),
+    );
+    assert_eq!(
+        (&s.status, s.remaining_code_task_count),
+        (&Status::Invalid, Some(0))
+    );
+    assert!(has_err_ptr(&s, "/remaining_code_tasks/0/blocking"));
 }
 
 #[test]
 fn missing_blocking_review_field_is_invalid_not_nonblocking() {
-    let mut raw = valid_v2();
-    raw["handoff_tasks"] = json!([{
-        "summary": "collect CloudKit signed-in smoke evidence",
-        "owner_class": "manual_evidence",
-        "target_stage": "state_9_implementation_review",
-        "evidence": "manual CloudKit smoke check remains outside code_writer"
-    }]);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Invalid);
-    assert_eq!(summary.handoff_task_count, Some(0));
-    assert!(summary
-        .validation_errors
-        .iter()
-        .any(|error| error.pointer == "/handoff_tasks/0/blocking_review"));
+    let s = parse_with(
+        |r| r["handoff_tasks"] = json!([{"summary": "collect CloudKit signed-in smoke evidence", "owner_class": "manual_evidence", "target_stage": "state_9_implementation_review", "evidence": "manual CloudKit smoke check remains outside code_writer"}]),
+    );
+    assert_eq!(
+        (&s.status, s.handoff_task_count),
+        (&Status::Invalid, Some(0))
+    );
+    assert!(has_err_ptr(&s, "/handoff_tasks/0/blocking_review"));
 }
 
 #[test]
 fn invalid_owner_class_is_invalid() {
-    let mut raw = valid_v2();
-    raw["handoff_tasks"] = json!([{
-        "summary": "prepare release decision",
-        "owner_class": "calendar",
-        "target_stage": "state_13_release_gate",
-        "blocking_review": true,
-        "evidence": "release go/no-go owner must decide from review packet"
-    }]);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Invalid);
-    assert!(summary
+    let s = parse_with(
+        |r| r["handoff_tasks"] = json!([{"summary": "prepare release decision", "owner_class": "calendar", "target_stage": "state_13_release_gate", "blocking_review": true, "evidence": "release go/no-go owner must decide from review packet"}]),
+    );
+    assert_eq!(s.status, Status::Invalid);
+    assert!(s
         .validation_errors
         .iter()
-        .any(|error| error.code == "invalid_owner_class"));
+        .any(|e| e.code == "invalid_owner_class"));
 }
 
 #[test]
 fn empty_nested_evidence_is_invalid() {
-    let mut raw = valid_v2();
-    raw["remaining_code_tasks"] = json!([{
-        "summary": "wire db persistence",
-        "owner": "code_writer",
-        "blocking": true,
-        "evidence": " "
-    }]);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Invalid);
-    assert!(summary
-        .validation_errors
-        .iter()
-        .any(|error| error.pointer == "/remaining_code_tasks/0/evidence"));
+    let s = parse_with(
+        |r| r["remaining_code_tasks"] = json!([{"summary": "wire db persistence", "owner": "code_writer", "blocking": true, "evidence": " "}]),
+    );
+    assert_eq!(s.status, Status::Invalid);
+    assert!(has_err_ptr(&s, "/remaining_code_tasks/0/evidence"));
 }
 
 #[test]
 fn non_array_task_fields_are_invalid() {
-    let mut raw = valid_v2();
-    raw["remaining_code_tasks"] = json!({"summary": "not an array"});
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Invalid);
-    assert!(summary
-        .validation_errors
-        .iter()
-        .any(|error| error.pointer == "/remaining_code_tasks"));
+    let s = parse_with(|r| r["remaining_code_tasks"] = json!({"summary": "not an array"}));
+    assert_eq!(s.status, Status::Invalid);
+    assert!(has_err_ptr(&s, "/remaining_code_tasks"));
 }
 
 #[test]
 fn malformed_array_entries_are_invalid() {
-    let mut raw = valid_v2();
-    raw["handoff_tasks"] = json!(["not an object"]);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Invalid);
-    assert!(summary
-        .validation_errors
-        .iter()
-        .any(|error| error.pointer == "/handoff_tasks/0"));
+    let s = parse_with(|r| r["handoff_tasks"] = json!(["not an object"]));
+    assert_eq!(s.status, Status::Invalid);
+    assert!(has_err_ptr(&s, "/handoff_tasks/0"));
 }
 
 #[test]
 fn raw_only_v2_artifacts_are_invalid() {
-    let mut raw_only_context = context();
-    raw_only_context.declared_contract_id = None;
-
-    let summary = parse_implementation_self_assessment_v2(&valid_v2(), raw_only_context);
-
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Invalid);
-    assert!(summary
+    let s = parse_implementation_self_assessment_v2(
+        &valid_v2(),
+        ContractParseContext {
+            declared_contract_id: None,
+            ..context()
+        },
+    );
+    assert_eq!(s.status, Status::Invalid);
+    assert!(s
         .validation_errors
         .iter()
-        .any(|error| error.code == "raw_only_v2_artifact"));
+        .any(|e| e.code == "raw_only_v2_artifact"));
 }
 
 #[test]
 fn malformed_json_summary_is_invalid_with_validation_evidence() {
-    let summary = invalid_implementation_self_assessment_summary(
+    let s = invalid_implementation_self_assessment_summary(
         context(),
         "malformed_json",
         "implementation self-assessment artifact is not valid JSON",
         "",
     );
-
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Invalid);
-    assert!(summary.raw_artifact_available);
-    assert!(summary
+    assert_eq!(
+        (s.status, s.raw_artifact_available),
+        (Status::Invalid, true)
+    );
+    assert!(s
         .validation_errors
         .iter()
-        .any(|error| error.code == "malformed_json" && error.pointer.is_empty()));
+        .any(|e| e.code == "malformed_json" && e.pointer.is_empty()));
 }
 
 #[test]
 fn blocked_status_exits_code_loop_when_verification_is_not_green() {
-    let mut raw = valid_v2();
-    raw["verification_green"] = json!(false);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Blocked);
-    assert_eq!(summary.blocking_remaining_code_task_count, Some(0));
+    let s = parse_with(|r| r["verification_green"] = json!(false));
+    assert_eq!(
+        (s.status, s.blocking_remaining_code_task_count),
+        (Status::Blocked, Some(0))
+    );
 }
 
 #[test]
 fn handoff_tasks_do_not_force_code_fix_status() {
-    let mut raw = valid_v2();
-    raw["handoff_tasks"] = json!([{
-        "summary": "write release approval packet",
-        "owner_class": "release",
-        "target_stage": "state_13_release_gate",
-        "blocking_review": true,
-        "evidence": "release approval remains a downstream operator decision"
-    }]);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(
-        summary.status,
-        ImplementationSelfAssessmentStatus::HandoffRequired
+    let s = parse_with(
+        |r| r["handoff_tasks"] = json!([{"summary": "write release approval packet", "owner_class": "release", "target_stage": "state_13_release_gate", "blocking_review": true, "evidence": "release approval remains a downstream operator decision"}]),
     );
-    assert_eq!(summary.owner_class_counts.get("release"), Some(&1));
-    assert_eq!(summary.blocking_review_handoff_task_count, Some(1));
+    assert_eq!(
+        (
+            s.status,
+            s.owner_class_counts.get("release"),
+            s.blocking_review_handoff_task_count
+        ),
+        (Status::HandoffRequired, Some(&1), Some(1))
+    );
 }
 
 #[test]
 fn nonblocking_code_tail_does_not_keep_implementation_loop_open() {
-    let mut raw = valid_v2();
-    raw["implementation_complete"] = json!(false);
-    raw["remaining_code_tasks"] = json!([{
-        "summary": "defer catalog backfill until dogfood evidence is available",
-        "owner": "code_writer",
-        "blocking": false,
-        "evidence": "proposal gate is green; rollout evidence is owned downstream"
-    }]);
-    raw["handoff_tasks"] = json!([{
-        "summary": "collect dogfood evidence before catalog backfill",
-        "owner_class": "manual_evidence",
-        "target_stage": "phase_1_dogfood",
-        "blocking_review": false,
-        "evidence": "manual dogfood thresholds are not code-writer-owned"
-    }]);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
+    let s = parse_with(|r| {
+        r["implementation_complete"] = json!(false);
+        r["remaining_code_tasks"] = json!([{"summary": "defer catalog backfill until dogfood evidence is available", "owner": "code_writer", "blocking": false, "evidence": "proposal gate is green; rollout evidence is owned downstream"}]);
+        r["handoff_tasks"] = json!([{"summary": "collect dogfood evidence before catalog backfill", "owner_class": "manual_evidence", "target_stage": "phase_1_dogfood", "blocking_review": false, "evidence": "manual dogfood thresholds are not code-writer-owned"}]);
+    });
     assert_eq!(
-        summary.status,
-        ImplementationSelfAssessmentStatus::HandoffRequired
+        (&s.status, s.blocking_remaining_code_task_count),
+        (&Status::HandoffRequired, Some(0))
     );
-    assert_eq!(summary.blocking_remaining_code_task_count, Some(0));
-    assert!(summary
-        .warnings
-        .iter()
-        .any(|warning| warning.code == "suspicious_nonblocking_code_tasks_with_handoff"));
+    assert!(has_warn(
+        &s,
+        "suspicious_nonblocking_code_tasks_with_handoff"
+    ));
 }
 
 #[test]
 fn nonblocking_code_writer_task_with_red_verification_forces_code_fixes() {
-    let mut raw = valid_v2();
-    raw["verification_green"] = json!(false);
-    raw["remaining_code_tasks"] = json!([{
-        "summary": "Phase 2 background continuation worker is not implemented",
-        "owner": "code_writer",
-        "blocking": false,
-        "evidence": "p086-continuation-readback is red until the worker produces runtime evidence"
-    }]);
-    raw["handoff_tasks"] = json!([{
-        "summary": "collect rollout evidence after worker implementation",
-        "owner_class": "manual_evidence",
-        "target_stage": "phase_2_operator_command",
-        "blocking_review": true,
-        "evidence": "runtime evidence depends on code-owned worker paths"
-    }]);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
+    let s = parse_with(|r| {
+        r["verification_green"] = json!(false);
+        r["remaining_code_tasks"] = json!([{"summary": "Phase 2 background continuation worker is not implemented", "owner": "code_writer", "blocking": false, "evidence": "p086-continuation-readback is red until the worker produces runtime evidence"}]);
+        r["handoff_tasks"] = json!([{"summary": "collect rollout evidence after worker implementation", "owner_class": "manual_evidence", "target_stage": "phase_2_operator_command", "blocking_review": true, "evidence": "runtime evidence depends on code-owned worker paths"}]);
+    });
     assert_eq!(
-        summary.status,
-        ImplementationSelfAssessmentStatus::NeedsCodeFixes
+        (&s.status, s.blocking_remaining_code_task_count),
+        (&Status::NeedsCodeFixes, Some(0))
     );
-    assert_eq!(summary.blocking_remaining_code_task_count, Some(0));
-    assert!(summary
-        .warnings
-        .iter()
-        .any(|warning| warning.code == "suspicious_nonblocking_code_tasks_with_handoff"));
+    assert!(has_warn(
+        &s,
+        "suspicious_nonblocking_code_tasks_with_handoff"
+    ));
 }
 
 #[test]
 fn generic_status_normalization_accepts_handoff_required() {
-    let normalized = normalize_contract_status(
+    let n = normalize_contract_status(
         IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
         "handoff_required",
     )
     .unwrap();
-
-    assert!(normalized.valid);
-    assert_eq!(normalized.canonical_status, "handoff_required");
+    assert!(n.valid && n.canonical_status == "handoff_required");
 }
 
 #[test]
 fn owner_class_unknown_is_allowed_and_counted() {
-    let mut raw = valid_v2();
-    raw["handoff_tasks"] = json!([{
-        "summary": "triage external approval owner",
-        "owner_class": "unknown",
-        "target_stage": "state_9_implementation_review",
-        "blocking_review": false,
-        "evidence": "operator must classify the external approval owner"
-    }]);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(
-        summary.status,
-        ImplementationSelfAssessmentStatus::HandoffRequired
+    let s = parse_with(
+        |r| r["handoff_tasks"] = json!([{"summary": "triage external approval owner", "owner_class": "unknown", "target_stage": "state_9_implementation_review", "blocking_review": false, "evidence": "operator must classify the external approval owner"}]),
     );
     assert_eq!(
-        summary.handoff_tasks[0].owner_class,
-        HandoffOwnerClass::Unknown
+        (
+            &s.status,
+            &s.handoff_tasks[0].owner_class,
+            s.owner_class_counts.get("unknown")
+        ),
+        (
+            &Status::HandoffRequired,
+            &HandoffOwnerClass::Unknown,
+            Some(&1)
+        )
     );
-    assert_eq!(summary.owner_class_counts.get("unknown"), Some(&1));
 }
 
 #[test]
 fn suspicious_classification_warnings_are_emitted() {
-    let mut raw = valid_v2();
-    raw["remaining_code_tasks"] = json!([{
-        "summary": "non-blocking cleanup",
-        "owner": "code_writer",
-        "blocking": false,
-        "evidence": "tbd"
-    }]);
-    raw["handoff_tasks"] = json!([
-        {
-            "summary": "manual smoke evidence",
-            "owner_class": "unknown",
-            "target_stage": "state_9_implementation_review",
-            "blocking_review": false,
-            "evidence": "n/a"
-        },
-        {
-            "summary": "release decision",
-            "owner_class": "unknown",
-            "target_stage": "state_13_release_gate",
-            "blocking_review": true,
-            "evidence": "tbd"
-        }
-    ]);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(
-        summary.status,
-        ImplementationSelfAssessmentStatus::HandoffRequired
-    );
-    assert!(summary
-        .warnings
-        .iter()
-        .any(|warning| warning.code == "suspicious_nonblocking_code_tasks_with_handoff"));
-    assert!(summary
-        .warnings
-        .iter()
-        .any(|warning| warning.code == "multiple_unknown_owner_class"));
-    assert!(summary
-        .warnings
-        .iter()
-        .any(|warning| warning.code == "vague_evidence"));
+    let s = parse_with(|r| {
+        r["remaining_code_tasks"] = json!([{"summary": "non-blocking cleanup", "owner": "code_writer", "blocking": false, "evidence": "tbd"}]);
+        r["handoff_tasks"] = json!([
+            {"summary": "manual smoke evidence", "owner_class": "unknown", "target_stage": "state_9_implementation_review", "blocking_review": false, "evidence": "n/a"},
+            {"summary": "release decision", "owner_class": "unknown", "target_stage": "state_13_release_gate", "blocking_review": true, "evidence": "tbd"}
+        ]);
+    });
+    assert_eq!(s.status, Status::HandoffRequired);
+    for w in [
+        "suspicious_nonblocking_code_tasks_with_handoff",
+        "multiple_unknown_owner_class",
+        "vague_evidence",
+    ] {
+        assert!(has_warn(&s, w));
+    }
 }
 
 #[test]
 fn display_arrays_omit_non_string_entries_and_clear_short_evidence_is_not_vague() {
-    let mut raw = valid_v2();
-    raw["known_risks"] = json!(["operator note", {"not": "display-safe"}]);
-    raw["tests_run"] = json!(["CI green", true]);
-    raw["remaining_code_tasks"] = json!([{
-        "summary": "non-blocking cleanup",
-        "owner": "code_writer",
-        "blocking": false,
-        "evidence": "CI green"
-    }]);
-
-    let summary = parse_implementation_self_assessment_v2(&raw, context());
-
-    assert_eq!(summary.known_risks, vec!["operator note"]);
-    assert_eq!(summary.tests_run, vec!["CI green"]);
-    assert!(!summary
-        .warnings
-        .iter()
-        .any(|warning| warning.code == "vague_evidence"));
+    let s = parse_with(|r| {
+        r["known_risks"] = json!(["operator note", {"not": "display-safe"}]);
+        r["tests_run"] = json!(["CI green", true]);
+        r["remaining_code_tasks"] = json!([{"summary": "non-blocking cleanup", "owner": "code_writer", "blocking": false, "evidence": "CI green"}]);
+    });
+    assert_eq!(s.known_risks, vec!["operator note"]);
+    assert_eq!(s.tests_run, vec!["CI green"]);
+    assert!(!has_warn(&s, "vague_evidence"));
 }
 
 #[test]
 fn v1_compatibility_maps_seemingly_complete() {
-    let mut legacy_context = context();
-    legacy_context.declared_contract_id = Some("implementation_self_assessment".to_string());
-
-    let summary = parse_implementation_self_assessment_v2(
-        &json!({
-            "seemingly_complete": true
-        }),
-        legacy_context,
+    let s = parse_implementation_self_assessment_v2(
+        &json!({"seemingly_complete": true}),
+        ContractParseContext {
+            declared_contract_id: Some("implementation_self_assessment".into()),
+            ..context()
+        },
     );
-
-    assert_eq!(summary.implementation_complete, Some(true));
-    assert_eq!(summary.status, ImplementationSelfAssessmentStatus::Unknown);
-    assert_eq!(summary.remaining_code_task_count, None);
-    assert_eq!(summary.blocking_remaining_code_task_count, None);
-    assert_eq!(summary.handoff_task_count, None);
-    assert_eq!(summary.blocking_review_handoff_task_count, None);
-    assert!(summary
-        .warnings
-        .iter()
-        .any(|warning| warning.code == "legacy_v1_compatibility"));
-    assert!(summary
-        .warnings
-        .iter()
-        .any(|warning| warning.code == "legacy_v1_dimensions_unavailable"));
+    assert_eq!(
+        (
+            s.implementation_complete,
+            &s.status,
+            s.remaining_code_task_count,
+            s.blocking_remaining_code_task_count,
+            s.handoff_task_count,
+            s.blocking_review_handoff_task_count
+        ),
+        (Some(true), &Status::Unknown, None, None, None, None)
+    );
+    assert!(
+        has_warn(&s, "legacy_v1_compatibility") && has_warn(&s, "legacy_v1_dimensions_unavailable")
+    );
 }

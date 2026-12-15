@@ -21,22 +21,22 @@ pub const MAX_TOTAL_EVIDENCE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CAPABILITIES: usize = 128;
 const MAX_REFS: usize = 32;
 
+const H: EvidenceKind = EvidenceKind::InstalledHost;
+const F: EvidenceKind = EvidenceKind::Fixture;
+const G: EvidenceKind = EvidenceKind::RepositoryGate;
+
 /// Closed R4 proof vocabulary. A path-presence observation cannot provide the
 /// initial ID/path proof; fixture observations cannot provide installed proof.
 const CHECKS: &[(&str, EvidenceKind, &[&str])] = &[
-    (
-        "ide_absent",
-        EvidenceKind::InstalledHost,
-        &["ide_absent_before_and_after"],
-    ),
+    ("ide_absent", H, &["ide_absent_before_and_after"]),
     (
         "packaged_launch_identity",
-        EvidenceKind::InstalledHost,
+        H,
         &["packaged_signing_and_launch_chain"],
     ),
     (
         "consent_scope",
-        EvidenceKind::InstalledHost,
+        H,
         &[
             "exact_principal_and_folder",
             "global_permission_disabled",
@@ -45,17 +45,13 @@ const CHECKS: &[(&str, EvidenceKind, &[&str])] = &[
     ),
     (
         "cold_start",
-        EvidenceKind::InstalledHost,
+        H,
         &["selected_service_acquired", "foreign_clients_untouched"],
     ),
-    (
-        "warm_attach",
-        EvidenceKind::InstalledHost,
-        &["no_ide_or_service_restart"],
-    ),
+    ("warm_attach", H, &["no_ide_or_service_restart"]),
     (
         "project_binding",
-        EvidenceKind::InstalledHost,
+        H,
         &[
             "initial_structured_id_and_exact_path",
             "same_service_generation",
@@ -65,12 +61,12 @@ const CHECKS: &[(&str, EvidenceKind, &[&str])] = &[
     ),
     (
         "foreign_project_rejection",
-        EvidenceKind::Fixture,
+        F,
         &["foreign_selectors_handles_paths_denied_via_lease"],
     ),
     (
         "trusted_project_admission",
-        EvidenceKind::Fixture,
+        F,
         &[
             "operator_trust_pins_root_project_uid_installation_generation_mapping",
             "evaluated_permissions_and_tool_allowlist",
@@ -79,7 +75,7 @@ const CHECKS: &[(&str, EvidenceKind, &[&str])] = &[
     ),
     (
         "scope_controls",
-        EvidenceKind::Fixture,
+        F,
         &[
             "closed_tested_adapters",
             "explicit_bound_ids_and_path_handle_rules",
@@ -90,17 +86,17 @@ const CHECKS: &[(&str, EvidenceKind, &[&str])] = &[
     ),
     (
         "reuse_revalidation",
-        EvidenceKind::Fixture,
+        F,
         &["stale_project_service_policy_denied_before_prompt"],
     ),
     (
         "broker_shim_exclusion",
-        EvidenceKind::Fixture,
+        F,
         &["shared_coordinator", "concurrent_effect_dispatch_excluded"],
     ),
     (
         "restart_recovery",
-        EvidenceKind::Fixture,
+        F,
         &[
             "stale_leases_invalidated",
             "uncertainty_restored",
@@ -109,7 +105,7 @@ const CHECKS: &[(&str, EvidenceKind, &[&str])] = &[
     ),
     (
         "effect_dedupe",
-        EvidenceKind::Fixture,
+        F,
         &[
             "repeat_nonce_and_new_key_zero_second_dispatch",
             "fault_boundaries_and_journal_transitions",
@@ -117,22 +113,18 @@ const CHECKS: &[(&str, EvidenceKind, &[&str])] = &[
     ),
     (
         "public_redaction",
-        EvidenceKind::Fixture,
+        F,
         &["health_and_errors_no_private_details"],
     ),
-    (
-        "mixed_versions",
-        EvidenceKind::Fixture,
-        &["old_new_clients_and_future_values"],
-    ),
+    ("mixed_versions", F, &["old_new_clients_and_future_values"]),
     (
         "canonical_gates",
-        EvidenceKind::RepositoryGate,
+        G,
         &["required_gates_passed", "remote_only_ui_policy"],
     ),
     (
         "required_capabilities",
-        EvidenceKind::Fixture,
+        F,
         &["frozen_workflow_inventory_and_admitted_routes"],
     ),
 ];
@@ -308,62 +300,66 @@ pub enum EvidenceKind {
     RepositoryGate,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReleaseCheck {
-    pub status: CheckStatus,
-    pub observed_at: String,
-    pub evidence_refs: Vec<String>,
-    pub details: String,
-    pub source_identity_digest: String,
+macro_rules! release_structs {
+    ($($(#[$m:meta])* pub struct $name:ident { $($body:tt)* })*) => {
+        $(
+            $(#[$m])*
+            #[derive(Clone, Debug, Serialize, Deserialize)]
+            #[serde(deny_unknown_fields)]
+            pub struct $name { $($body)* }
+        )*
+    };
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReleaseCapability {
-    pub capability: String,
-    pub required_by: String,
-    pub route: CapabilityRoute,
-    pub status: CheckStatus,
-    pub evidence_refs: Vec<String>,
+release_structs! {
+    pub struct ReleaseCheck {
+        pub status: CheckStatus,
+        pub observed_at: String,
+        pub evidence_refs: Vec<String>,
+        pub details: String,
+        pub source_identity_digest: String,
+    }
+    pub struct ReleaseCapability {
+        pub capability: String,
+        pub required_by: String,
+        pub route: CapabilityRoute,
+        pub status: CheckStatus,
+        pub evidence_refs: Vec<String>,
+    }
+    pub struct RequiredCapability {
+        pub capability: String,
+        pub required_by: String,
+        pub admitted_routes: Vec<CapabilityRoute>,
+    }
+    pub struct EvidenceCheck {
+        pub status: CheckStatus,
+        pub assertions: Vec<String>,
+    }
+    pub struct EvidenceCapability {
+        pub capability: String,
+        pub required_by: String,
+        pub route: CapabilityRoute,
+        pub status: CheckStatus,
+    }
+    /// Redacted collector envelope. Its kind is provenance supplied by the caller,
+    /// not something this filesystem-free validator can independently establish.
+    pub struct ReleaseEvidence {
+        pub schema_version: u32,
+        pub contract_revision: u32,
+        pub source_identity_digest: String,
+        pub observed_at: String,
+        pub kind: EvidenceKind,
+        pub checks: BTreeMap<String, EvidenceCheck>,
+        pub capabilities: Vec<EvidenceCapability>,
+    }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RequiredCapability {
-    pub capability: String,
-    pub required_by: String,
-    pub admitted_routes: Vec<CapabilityRoute>,
+fn ensure(cond: bool, err: ReleaseError) -> Result<(), ReleaseError> {
+    cond.then_some(()).ok_or(err)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EvidenceCheck {
-    pub status: CheckStatus,
-    pub assertions: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EvidenceCapability {
-    pub capability: String,
-    pub required_by: String,
-    pub route: CapabilityRoute,
-    pub status: CheckStatus,
-}
-
-/// Redacted collector envelope. Its kind is provenance supplied by the caller,
-/// not something this filesystem-free validator can independently establish.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReleaseEvidence {
-    pub schema_version: u32,
-    pub contract_revision: u32,
-    pub source_identity_digest: String,
-    pub observed_at: String,
-    pub kind: EvidenceKind,
-    pub checks: BTreeMap<String, EvidenceCheck>,
-    pub capabilities: Vec<EvidenceCapability>,
+fn has_dups<T: Ord>(items: &[T]) -> bool {
+    items.iter().collect::<BTreeSet<_>>().len() != items.len()
 }
 
 /// Validates only bounded bytes and independently supplied expected identities.
@@ -373,57 +369,54 @@ pub fn validate_release_receipt(
     candidate: &ReleaseCandidate,
     evidence: &BTreeMap<String, Vec<u8>>,
 ) -> Result<ReleaseValidation, ReleaseError> {
-    if receipt.len() > MAX_RECEIPT_BYTES || evidence.len() > MAX_EVIDENCE_FILES {
-        return Err(ReleaseError::InputTooLarge);
-    }
+    ensure(
+        receipt.len() <= MAX_RECEIPT_BYTES && evidence.len() <= MAX_EVIDENCE_FILES,
+        ReleaseError::InputTooLarge,
+    )?;
     let mut total = 0usize;
     for bytes in evidence.values() {
         total = total
             .checked_add(bytes.len())
             .ok_or(ReleaseError::InputTooLarge)?;
-        if bytes.len() > MAX_EVIDENCE_BYTES || total > MAX_TOTAL_EVIDENCE_BYTES {
-            return Err(ReleaseError::InputTooLarge);
-        }
+        ensure(
+            bytes.len() <= MAX_EVIDENCE_BYTES && total <= MAX_TOTAL_EVIDENCE_BYTES,
+            ReleaseError::InputTooLarge,
+        )?;
     }
     let error = ReleaseError::InvalidReceipt;
     let required = validate_candidate(candidate)?;
     let source = candidate.source_identity_digest()?;
     let value = parse_unique_json(receipt).map_err(|_| error)?;
-    let root = object(
-        &value,
-        &[
-            "schema_version",
-            "release_id",
-            "source_commit",
-            "source_content_digest",
-            "generated_at",
-            "app",
-            "daemon",
-            "xcode",
-            "launch_identity",
-            "service_generation",
-            "contract",
-            "consent",
-            "capabilities",
-            "checks",
-            "unresolved_attempt_count",
-            "evidence_manifest",
-            "verdict",
-            "receipt_digest",
-        ],
-        error,
-    )?;
-    if root["schema_version"].as_u64() != Some(1) {
-        return Err(error);
-    }
+    const ROOT_KEYS: &[&str] = &[
+        "schema_version",
+        "release_id",
+        "source_commit",
+        "source_content_digest",
+        "generated_at",
+        "app",
+        "daemon",
+        "xcode",
+        "launch_identity",
+        "service_generation",
+        "contract",
+        "consent",
+        "capabilities",
+        "checks",
+        "unresolved_attempt_count",
+        "evidence_manifest",
+        "verdict",
+        "receipt_digest",
+    ];
+    let root = object(&value, ROOT_KEYS, error)?;
+    ensure(root["schema_version"].as_u64() == Some(1), error)?;
     let receipt_hash = digest_value(&root["receipt_digest"], error)?;
     let mut unhashed = root.clone();
     unhashed.remove("receipt_digest");
-    if canonical_digest("cw.xcode.receipt.v1", &Value::Object(unhashed)).map_err(|_| error)?
-        != receipt_hash
-    {
-        return Err(ReleaseError::ReceiptDigestMismatch);
-    }
+    ensure(
+        canonical_digest("cw.xcode.receipt.v1", &Value::Object(unhashed)).map_err(|_| error)?
+            == receipt_hash,
+        ReleaseError::ReceiptDigestMismatch,
+    )?;
     let generated_at = timestamp(string(&root["generated_at"], error)?, error)?;
     validate_identity_fields(root, error)?;
     let consent = object(
@@ -439,19 +432,17 @@ pub fn validate_release_receipt(
     digest_value(&consent["principal_digest"], error)?;
     digest_value(&consent["folder_scope_digest"], error)?;
     let consent_status = string(&consent["status"], error)?;
-    if !["approved", "denied", "unknown"].contains(&consent_status) {
-        return Err(error);
-    }
+    ensure(
+        ["approved", "denied", "unknown"].contains(&consent_status),
+        error,
+    )?;
     let consent_ref = string(&consent["evidence_ref"], error)?;
     evidence_path(consent_ref, error)?;
     let checks: BTreeMap<String, ReleaseCheck> = decode(&root["checks"], error)?;
-    if checks.len() != CHECKS.len()
-        || CHECKS
-            .iter()
-            .any(|(name, _, _)| !checks.contains_key(*name))
-    {
-        return Err(error);
-    }
+    ensure(
+        checks.len() == CHECKS.len() && CHECKS.iter().all(|(n, _, _)| checks.contains_key(*n)),
+        error,
+    )?;
     for check in checks.values() {
         timestamp(&check.observed_at, error)?;
         digest_text(&check.source_identity_digest, error)?;
@@ -481,18 +472,15 @@ pub fn validate_release_receipt(
     }
 
     let mut holds = BTreeSet::new();
-    for key in IDENTITY_KEYS
+    let id_mismatch = IDENTITY_KEYS
         .iter()
-        .filter(|key| **key != "consent_identity")
-    {
-        if root[*key] != candidate.identity[*key] {
-            holds.insert(HoldReason::IdentityMismatch);
-        }
-    }
-    for key in ["principal_digest", "folder_scope_digest"] {
-        if consent[key] != candidate.identity["consent_identity"][key] {
-            holds.insert(HoldReason::IdentityMismatch);
-        }
+        .filter(|k| **k != "consent_identity")
+        .any(|k| root[*k] != candidate.identity[*k])
+        || ["principal_digest", "folder_scope_digest"]
+            .iter()
+            .any(|k| consent[*k] != candidate.identity["consent_identity"][*k]);
+    if id_mismatch {
+        holds.insert(HoldReason::IdentityMismatch);
     }
     if consent_status != "approved" {
         holds.insert(HoldReason::Consent);
@@ -512,19 +500,17 @@ pub fn validate_release_receipt(
     let mut admitted = BTreeMap::new();
     for (path, bytes) in evidence {
         evidence_path(path, ReleaseError::InvalidEvidence)?;
-        let observation = validate_evidence(bytes)?;
-        if !manifest.contains_key(path) || manifest[path] != format!("{:x}", Sha256::digest(bytes))
-        {
+        let obs = validate_evidence(bytes)?;
+        let digest_ok = manifest
+            .get(path)
+            .is_some_and(|h| *h == format!("{:x}", Sha256::digest(bytes)));
+        let fresh_ok = obs.source_identity_digest == source
+            && timestamp(&obs.observed_at, ReleaseError::InvalidEvidence)? <= generated_at;
+        if !digest_ok || !fresh_ok {
             holds.insert(HoldReason::EvidenceMismatch);
             continue;
         }
-        if observation.source_identity_digest != source
-            || timestamp(&observation.observed_at, ReleaseError::InvalidEvidence)? > generated_at
-        {
-            holds.insert(HoldReason::EvidenceMismatch);
-            continue;
-        }
-        admitted.insert(path.as_str(), observation);
+        admitted.insert(path.as_str(), obs);
     }
     if manifest
         .keys()
@@ -541,16 +527,15 @@ pub fn validate_release_receipt(
         let mut matched = !check.evidence_refs.is_empty();
         for path in &check.evidence_refs {
             match admitted.get(path.as_str()) {
-                Some(observation)
-                    if observation.kind == *kind
-                        && timestamp(&observation.observed_at, error)? <= check_time =>
+                Some(obs)
+                    if obs.kind == *kind && timestamp(&obs.observed_at, error)? <= check_time =>
                 {
-                    if let Some(proof) = observation
+                    if let Some(p) = obs
                         .checks
                         .get(*name)
                         .filter(|p| p.status == CheckStatus::Pass)
                     {
-                        covered.extend(proof.assertions.iter().map(String::as_str));
+                        covered.extend(p.assertions.iter().map(String::as_str));
                     } else {
                         matched = false;
                     }
@@ -588,7 +573,7 @@ pub fn validate_release_receipt(
     }
     for row in &capabilities {
         referenced.extend(row.evidence_refs.iter().map(String::as_str));
-        let requirement = required
+        let req = required
             .iter()
             .find(|r| r.capability == row.capability && r.required_by == row.required_by);
         let route_kind = match row.route {
@@ -610,16 +595,14 @@ pub fn validate_release_receipt(
                 })
             });
         if row.status != CheckStatus::Pass
-            || !requirement.is_some_and(|r| r.admitted_routes.contains(&row.route))
+            || !req.is_some_and(|r| r.admitted_routes.contains(&row.route))
             || !covered
         {
             holds.insert(HoldReason::CapabilityCoverage);
         }
     }
-    if referenced.iter().any(|path| !admitted.contains_key(path))
-        || manifest
-            .keys()
-            .any(|path| !referenced.contains(path.as_str()))
+    if referenced.iter().any(|p| !admitted.contains_key(p))
+        || manifest.keys().any(|p| !referenced.contains(p.as_str()))
     {
         holds.insert(HoldReason::MissingEvidence);
     }
@@ -628,9 +611,7 @@ pub fn validate_release_receipt(
     } else {
         ReleaseVerdict::Hold
     };
-    if declared != verdict {
-        return Err(ReleaseError::VerdictMismatch);
-    }
+    ensure(declared == verdict, ReleaseError::VerdictMismatch)?;
     Ok(ReleaseValidation { verdict, holds })
 }
 
@@ -647,25 +628,24 @@ fn validate_candidate(
         &["principal_digest", "folder_scope_digest"],
         error,
     )?;
-    for value in consent.values() {
-        digest_value(value, error)?;
-    }
+    consent
+        .values()
+        .try_for_each(|v| digest_value(v, error).map(|_| ()))?;
     let required: Vec<RequiredCapability> = decode(&candidate.required_capabilities, error)?;
     validate_capabilities(
         required.iter().map(|r| (&r.capability, &r.required_by)),
         error,
     )?;
     for row in &required {
-        if row.admitted_routes.len() > 3
-            || row.admitted_routes.iter().collect::<BTreeSet<_>>().len()
-                != row.admitted_routes.len()
-        {
-            return Err(error);
-        }
+        ensure(
+            row.admitted_routes.len() <= 3 && !has_dups(&row.admitted_routes),
+            error,
+        )?;
     }
-    if candidate.unresolved_attempt_count > MAX_SAFE_INTEGER {
-        return Err(error);
-    }
+    ensure(
+        candidate.unresolved_attempt_count <= MAX_SAFE_INTEGER,
+        error,
+    )?;
     Ok(required)
 }
 
@@ -677,68 +657,63 @@ fn validate_identity_fields(
     hex(string(&root["source_commit"], error)?, &[40, 64], error)?;
     digest_value(&root["source_content_digest"], error)?;
     for (name, keys) in IDENTITY_FIELDS {
-        let fields = object(&root[*name], keys, error)?;
-        for (key, value) in fields {
+        for (key, value) in object(&root[*name], keys, error)? {
             let text = string(value, error)?;
             if key.ends_with("_digest") {
                 digest_text(text, error)?;
             } else if key == "build_sha" {
                 hex(text, &[40, 64], error)?;
             } else if key == "pid" || key == "db_schema_version" {
-                if text.is_empty()
-                    || text.len() > 10
-                    || text.starts_with('0')
-                    || !text.bytes().all(|c| c.is_ascii_digit())
-                    || text.parse::<u32>().is_err()
-                {
-                    return Err(error);
-                }
+                ensure(
+                    !text.is_empty()
+                        && text.len() <= 10
+                        && !text.starts_with('0')
+                        && text.bytes().all(|c| c.is_ascii_digit())
+                        && text.parse::<u32>().is_ok(),
+                    error,
+                )?;
             } else {
                 label(text, error)?;
             }
         }
     }
-    if !["packaged", "development"].contains(&string(&root["launch_identity"]["mode"], error)?)
-        || root["contract"]["trust_policy_id"] != TRUST_POLICY_ID
-        || root["contract"]["trust_policy_digest"] != trust_policy_digest().map_err(|_| error)?
-    {
-        return Err(error);
-    }
-    Ok(())
+    ensure(
+        ["packaged", "development"].contains(&string(&root["launch_identity"]["mode"], error)?)
+            && root["contract"]["trust_policy_id"] == TRUST_POLICY_ID
+            && root["contract"]["trust_policy_digest"]
+                == trust_policy_digest().map_err(|_| error)?,
+        error,
+    )
 }
 
 fn validate_evidence(bytes: &[u8]) -> Result<ReleaseEvidence, ReleaseError> {
     let error = ReleaseError::InvalidEvidence;
-    let value = parse_unique_json(bytes).map_err(|_| error)?;
-    let observation: ReleaseEvidence = decode(&value, error)?;
-    if observation.schema_version != 1
-        || observation.contract_revision != 4
-        || observation.checks.len() > CHECKS.len()
-    {
-        return Err(error);
-    }
-    digest_text(&observation.source_identity_digest, error)?;
-    timestamp(&observation.observed_at, error)?;
-    for (name, check) in &observation.checks {
+    let obs: ReleaseEvidence = decode(&parse_unique_json(bytes).map_err(|_| error)?, error)?;
+    ensure(
+        obs.schema_version == 1 && obs.contract_revision == 4 && obs.checks.len() <= CHECKS.len(),
+        error,
+    )?;
+    digest_text(&obs.source_identity_digest, error)?;
+    timestamp(&obs.observed_at, error)?;
+    for (name, check) in &obs.checks {
         let (_, _, allowed) = CHECKS.iter().find(|(n, _, _)| n == name).ok_or(error)?;
-        if check.assertions.len() > allowed.len()
-            || check.assertions.iter().collect::<BTreeSet<_>>().len() != check.assertions.len()
-            || check
-                .assertions
-                .iter()
-                .any(|a| !allowed.contains(&a.as_str()))
-        {
-            return Err(error);
-        }
+        ensure(
+            check.assertions.len() <= allowed.len()
+                && !has_dups(&check.assertions)
+                && check
+                    .assertions
+                    .iter()
+                    .all(|a| allowed.contains(&a.as_str())),
+            error,
+        )?;
     }
     validate_capabilities(
-        observation
-            .capabilities
+        obs.capabilities
             .iter()
             .map(|c| (&c.capability, &c.required_by)),
         error,
     )?;
-    Ok(observation)
+    Ok(obs)
 }
 
 fn validate_capabilities<'a>(
@@ -746,12 +721,13 @@ fn validate_capabilities<'a>(
     error: ReleaseError,
 ) -> Result<(), ReleaseError> {
     let mut seen = BTreeSet::new();
-    for (capability, required_by) in rows {
-        label(capability, error)?;
-        label(required_by, error)?;
-        if !seen.insert((capability, required_by)) || seen.len() > MAX_CAPABILITIES {
-            return Err(error);
-        }
+    for (cap, req) in rows {
+        label(cap, error)?;
+        label(req, error)?;
+        ensure(
+            seen.insert((cap, req)) && seen.len() <= MAX_CAPABILITIES,
+            error,
+        )?;
     }
     Ok(())
 }
@@ -761,11 +737,12 @@ fn object<'a>(
     keys: &[&str],
     error: ReleaseError,
 ) -> Result<&'a Map<String, Value>, ReleaseError> {
-    let object = value.as_object().ok_or(error)?;
-    if object.len() != keys.len() || keys.iter().any(|key| !object.contains_key(*key)) {
-        return Err(error);
-    }
-    Ok(object)
+    let obj = value.as_object().ok_or(error)?;
+    ensure(
+        obj.len() == keys.len() && keys.iter().all(|k| obj.contains_key(*k)),
+        error,
+    )?;
+    Ok(obj)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(
@@ -780,14 +757,13 @@ fn string(value: &Value, error: ReleaseError) -> Result<&str, ReleaseError> {
 }
 
 fn hex(value: &str, lengths: &[usize], error: ReleaseError) -> Result<(), ReleaseError> {
-    if !lengths.contains(&value.len())
-        || !value
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-    {
-        return Err(error);
-    }
-    Ok(())
+    ensure(
+        lengths.contains(&value.len())
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+        error,
+    )
 }
 
 fn digest_text(value: &str, error: ReleaseError) -> Result<(), ReleaseError> {
@@ -801,54 +777,44 @@ fn digest_value(value: &Value, error: ReleaseError) -> Result<&str, ReleaseError
 }
 
 fn timestamp(value: &str, error: ReleaseError) -> Result<DateTime<FixedOffset>, ReleaseError> {
-    if value.len() > 35
-        || (!value.ends_with('Z') && !value.ends_with("+00:00"))
-        || !value.contains('T')
-    {
-        return Err(error);
-    }
+    ensure(
+        value.len() <= 35
+            && (value.ends_with('Z') || value.ends_with("+00:00"))
+            && value.contains('T'),
+        error,
+    )?;
     let time = DateTime::parse_from_rfc3339(value).map_err(|_| error)?;
-    if time.offset().local_minus_utc() != 0 {
-        return Err(error);
-    }
+    ensure(time.offset().local_minus_utc() == 0, error)?;
     Ok(time)
 }
 
 fn label(value: &str, error: ReleaseError) -> Result<(), ReleaseError> {
-    if value.is_empty()
-        || value.len() > 128
-        || !value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        || !value.as_bytes()[0].is_ascii_alphanumeric()
-        || ["latest", "unknown", "none", "null", "na", "n-a", "pending"]
-            .contains(&value.to_ascii_lowercase().as_str())
-    {
-        return Err(error);
-    }
+    ensure(
+        !value.is_empty()
+            && value.len() <= 128
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            && value.as_bytes()[0].is_ascii_alphanumeric()
+            && !["latest", "unknown", "none", "null", "na", "n-a", "pending"]
+                .contains(&value.to_ascii_lowercase().as_str()),
+        error,
+    )?;
     reject_secret(value)
 }
 
 fn evidence_path(value: &str, error: ReleaseError) -> Result<(), ReleaseError> {
-    if value.is_empty() || value.len() > 256 {
-        return Err(error);
-    }
-    for part in value.split('/') {
-        label(part, error)?;
-    }
-    Ok(())
+    ensure(!value.is_empty() && value.len() <= 256, error)?;
+    value.split('/').try_for_each(|part| label(part, error))
 }
 
 fn validate_refs(refs: &[String], error: ReleaseError) -> Result<(), ReleaseError> {
-    if refs.len() > MAX_REFS || refs.iter().collect::<BTreeSet<_>>().len() != refs.len() {
-        return Err(error);
-    }
+    ensure(refs.len() <= MAX_REFS && !has_dups(refs), error)?;
     refs.iter().try_for_each(|path| evidence_path(path, error))
 }
 
 fn reject_secret(value: &str) -> Result<(), ReleaseError> {
-    let lower = value.to_ascii_lowercase();
-    if [
+    const FORBIDDEN: &[&str] = &[
         "bearer",
         "token",
         "password",
@@ -860,57 +826,48 @@ fn reject_secret(value: &str) -> Result<(), ReleaseError> {
         "ghp_",
         "github_pat_",
         "eyj",
-    ]
-    .iter()
-    .any(|fragment| lower.contains(fragment))
-    {
-        return Err(ReleaseError::RedactionViolation);
-    }
-    Ok(())
+    ];
+    let lower = value.to_ascii_lowercase();
+    ensure(
+        !FORBIDDEN.iter().any(|f| lower.contains(f)),
+        ReleaseError::RedactionViolation,
+    )
 }
 
 fn redacted_details(value: &str) -> Result<(), ReleaseError> {
-    if value.is_empty()
-        || value.len() > 512
-        || !value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b" .,_-()'".contains(&c))
-        || value.split_whitespace().any(|word| word.len() > 64)
-    {
-        return Err(ReleaseError::RedactionViolation);
-    }
+    ensure(
+        !value.is_empty()
+            && value.len() <= 512
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b" .,_-()'".contains(&c))
+            && !value.split_whitespace().any(|w| w.len() > 64),
+        ReleaseError::RedactionViolation,
+    )?;
     reject_secret(value)
 }
 
 fn bound_value(value: &Value, depth: usize) -> Result<usize, ReleaseError> {
-    if depth > 16 {
-        return Err(ReleaseError::InputTooLarge);
-    }
+    ensure(depth <= 16, ReleaseError::InputTooLarge)?;
     let mut size = 1usize;
     match value {
         Value::String(s) => size = s.len(),
-        Value::Array(values) => {
-            if values.len() > MAX_CAPABILITIES {
-                return Err(ReleaseError::InputTooLarge);
-            }
-            for value in values {
-                size = size.saturating_add(bound_value(value, depth + 1)?);
+        Value::Array(vals) => {
+            ensure(vals.len() <= MAX_CAPABILITIES, ReleaseError::InputTooLarge)?;
+            for v in vals {
+                size = size.saturating_add(bound_value(v, depth + 1)?);
             }
         }
-        Value::Object(values) => {
-            if values.len() > MAX_CAPABILITIES {
-                return Err(ReleaseError::InputTooLarge);
-            }
-            for (key, value) in values {
+        Value::Object(vals) => {
+            ensure(vals.len() <= MAX_CAPABILITIES, ReleaseError::InputTooLarge)?;
+            for (k, v) in vals {
                 size = size
-                    .saturating_add(key.len())
-                    .saturating_add(bound_value(value, depth + 1)?);
+                    .saturating_add(k.len())
+                    .saturating_add(bound_value(v, depth + 1)?);
             }
         }
         _ => {}
     }
-    if size > MAX_RECEIPT_BYTES {
-        return Err(ReleaseError::InputTooLarge);
-    }
+    ensure(size <= MAX_RECEIPT_BYTES, ReleaseError::InputTooLarge)?;
     Ok(size)
 }

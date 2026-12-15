@@ -1,11 +1,3 @@
-// P066: Full typed struct for ToolchainMappingDiagnosticsV1 schema (payload_schema_v1).
-//
-// Two distinct failure kinds:
-// - DiagMappingState::SetupFailed: directory preparation failed within 2000 ms deadline.
-// - DiagMappingState::QueueTimeout: per-run Xcode lease wait exceeded deadline.
-//
-// Seven sentinel constructors map to all 7 documented mapping states.
-
 use serde::{Deserialize, Serialize};
 
 pub const TOOLCHAIN_DIAGNOSTICS_SCHEMA_VERSION: i64 = 1;
@@ -17,9 +9,6 @@ const CLEANUP_SURFACES: &[&str] = &[
     "toolchainCacheHousekeepingSummary",
 ];
 
-/// P066: Schema v1 diagnostics document for toolchain cache mapping.
-/// Stored as actual_toolchain_mapping_diagnostics_json on agent_executions.
-/// All seven mapping states are representable; absolute paths are never included.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolchainMappingDiagnosticsV1 {
     pub version: i64,
@@ -40,88 +29,78 @@ pub struct ToolchainMappingDiagnosticsV1 {
 }
 
 impl ToolchainMappingDiagnosticsV1 {
-    /// Synthesize a legacy_row_unavailable sentinel for pre-migration NULL rows.
-    /// policy_source=synthesized_legacy; inactive_reason=legacy_row.
+    fn base(
+        mapping_state: DiagMappingState,
+        mapping_enabled: bool,
+        inactive_reason: Option<DiagInactiveReason>,
+        policy_source: DiagPolicySource,
+        policy_version: Option<i64>,
+        provider_family: impl Into<String>,
+    ) -> Self {
+        Self {
+            version: TOOLCHAIN_DIAGNOSTICS_SCHEMA_VERSION,
+            mapping_state,
+            mapping_enabled,
+            mapping_families: vec![],
+            inactive_reason,
+            policy_source,
+            policy_version,
+            provider_family: provider_family.into(),
+            redaction_mode: DiagRedactionMode::ToolchainHomeRelative,
+            setup: DiagSetupState::not_evaluated(),
+            concurrency: DiagConcurrencyState::not_applicable(),
+            cleanup: DiagCleanupState::none(),
+            family_results: vec![],
+        }
+    }
+
     pub fn legacy_row_unavailable() -> Self {
         Self {
-            version: TOOLCHAIN_DIAGNOSTICS_SCHEMA_VERSION,
-            mapping_state: DiagMappingState::LegacyRowUnavailable,
-            mapping_enabled: false,
-            mapping_families: vec![],
-            inactive_reason: Some(DiagInactiveReason::LegacyRow),
-            policy_source: DiagPolicySource::SynthesizedLegacy,
-            policy_version: None,
-            provider_family: "unknown".to_string(),
-            redaction_mode: DiagRedactionMode::ToolchainHomeRelative,
-            setup: DiagSetupState::not_evaluated(),
             concurrency: DiagConcurrencyState::not_applicable_legacy(),
-            cleanup: DiagCleanupState::none(),
-            family_results: vec![],
+            ..Self::base(
+                DiagMappingState::LegacyRowUnavailable,
+                false,
+                Some(DiagInactiveReason::LegacyRow),
+                DiagPolicySource::SynthesizedLegacy,
+                None,
+                "unknown",
+            )
         }
     }
 
-    /// disabled_by_policy: policy.enabled=false.
-    /// policy_source=runplan_snapshot; inactive_reason=policy_disabled.
     pub fn disabled_by_policy(provider_family: impl Into<String>, policy_version: i64) -> Self {
-        Self {
-            version: TOOLCHAIN_DIAGNOSTICS_SCHEMA_VERSION,
-            mapping_state: DiagMappingState::DisabledByPolicy,
-            mapping_enabled: false,
-            mapping_families: vec![],
-            inactive_reason: Some(DiagInactiveReason::PolicyDisabled),
-            policy_source: DiagPolicySource::RunplanSnapshot,
-            policy_version: Some(policy_version),
-            provider_family: provider_family.into(),
-            redaction_mode: DiagRedactionMode::ToolchainHomeRelative,
-            setup: DiagSetupState::not_evaluated(),
-            concurrency: DiagConcurrencyState::not_applicable(),
-            cleanup: DiagCleanupState::none(),
-            family_results: vec![],
-        }
+        Self::base(
+            DiagMappingState::DisabledByPolicy,
+            false,
+            Some(DiagInactiveReason::PolicyDisabled),
+            DiagPolicySource::RunplanSnapshot,
+            Some(policy_version),
+            provider_family,
+        )
     }
 
-    /// policy_absent: toolchain_cache_policy block missing from the agent's run-plan snapshot.
-    /// policy_source=runplan_snapshot; inactive_reason=policy_absent.
     pub fn policy_absent(provider_family: impl Into<String>) -> Self {
-        Self {
-            version: TOOLCHAIN_DIAGNOSTICS_SCHEMA_VERSION,
-            mapping_state: DiagMappingState::PolicyAbsent,
-            mapping_enabled: false,
-            mapping_families: vec![],
-            inactive_reason: Some(DiagInactiveReason::PolicyAbsent),
-            policy_source: DiagPolicySource::RunplanSnapshot,
-            policy_version: None,
-            provider_family: provider_family.into(),
-            redaction_mode: DiagRedactionMode::ToolchainHomeRelative,
-            setup: DiagSetupState::not_evaluated(),
-            concurrency: DiagConcurrencyState::not_applicable(),
-            cleanup: DiagCleanupState::none(),
-            family_results: vec![],
-        }
+        Self::base(
+            DiagMappingState::PolicyAbsent,
+            false,
+            Some(DiagInactiveReason::PolicyAbsent),
+            DiagPolicySource::RunplanSnapshot,
+            None,
+            provider_family,
+        )
     }
 
-    /// unsupported_family: provider family has no P066 mapping support.
-    /// policy_source=runplan_snapshot; inactive_reason=unsupported_family.
     pub fn unsupported_family(provider_family: impl Into<String>) -> Self {
-        Self {
-            version: TOOLCHAIN_DIAGNOSTICS_SCHEMA_VERSION,
-            mapping_state: DiagMappingState::UnsupportedFamily,
-            mapping_enabled: false,
-            mapping_families: vec![],
-            inactive_reason: Some(DiagInactiveReason::UnsupportedFamily),
-            policy_source: DiagPolicySource::RunplanSnapshot,
-            policy_version: None,
-            provider_family: provider_family.into(),
-            redaction_mode: DiagRedactionMode::ToolchainHomeRelative,
-            setup: DiagSetupState::not_evaluated(),
-            concurrency: DiagConcurrencyState::not_applicable(),
-            cleanup: DiagCleanupState::none(),
-            family_results: vec![],
-        }
+        Self::base(
+            DiagMappingState::UnsupportedFamily,
+            false,
+            Some(DiagInactiveReason::UnsupportedFamily),
+            DiagPolicySource::RunplanSnapshot,
+            None,
+            provider_family,
+        )
     }
 
-    /// setup_failed: directory preparation or validation failed within 2000 ms deadline.
-    /// Diagnostics MUST be emitted even on setup failure (proposal §failure_contract).
     pub fn setup_failed(
         provider_family: impl Into<String>,
         policy_version: i64,
@@ -129,24 +108,18 @@ impl ToolchainMappingDiagnosticsV1 {
         failure_reason: impl Into<String>,
     ) -> Self {
         Self {
-            version: TOOLCHAIN_DIAGNOSTICS_SCHEMA_VERSION,
-            mapping_state: DiagMappingState::SetupFailed,
-            mapping_enabled: true,
-            mapping_families: vec![],
-            inactive_reason: None,
-            policy_source: DiagPolicySource::RunplanSnapshot,
-            policy_version: Some(policy_version),
-            provider_family: provider_family.into(),
-            redaction_mode: DiagRedactionMode::ToolchainHomeRelative,
             setup: DiagSetupState::failed(failure_kind, failure_reason),
-            concurrency: DiagConcurrencyState::not_applicable(),
-            cleanup: DiagCleanupState::none(),
-            family_results: vec![],
+            ..Self::base(
+                DiagMappingState::SetupFailed,
+                true,
+                None,
+                DiagPolicySource::RunplanSnapshot,
+                Some(policy_version),
+                provider_family,
+            )
         }
     }
 
-    /// queue_timeout: xcode_run_scope_queue_timeout (per-run Xcode lease wait exceeded).
-    /// MUST NOT increment mapping_setup_latency_p95_ms (separate from setup failure).
     pub fn queue_timeout(
         provider_family: impl Into<String>,
         policy_version: i64,
@@ -154,36 +127,28 @@ impl ToolchainMappingDiagnosticsV1 {
         deadline_ms: i64,
     ) -> Self {
         Self {
-            version: TOOLCHAIN_DIAGNOSTICS_SCHEMA_VERSION,
-            mapping_state: DiagMappingState::QueueTimeout,
-            mapping_enabled: true,
             mapping_families: vec!["xcode".to_string()],
-            inactive_reason: None,
-            policy_source: DiagPolicySource::RunplanSnapshot,
-            policy_version: Some(policy_version),
-            provider_family: provider_family.into(),
-            redaction_mode: DiagRedactionMode::ToolchainHomeRelative,
-            setup: DiagSetupState::not_evaluated(),
             concurrency: DiagConcurrencyState::queue_timeout(wait_ms, deadline_ms),
-            cleanup: DiagCleanupState::none(),
-            family_results: vec![],
+            ..Self::base(
+                DiagMappingState::QueueTimeout,
+                true,
+                None,
+                DiagPolicySource::RunplanSnapshot,
+                Some(policy_version),
+                provider_family,
+            )
         }
     }
 
-    /// Serialize to JSON for storage in actual_toolchain_mapping_diagnostics_json.
     pub fn to_json_string(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(self)
     }
 
-    /// Parse from stored JSON; returns legacy_row_unavailable sentinel on NULL or parse error.
     pub fn from_json_or_legacy(json: Option<&str>) -> Self {
-        match json {
-            None => Self::legacy_row_unavailable(),
-            Some(s) => serde_json::from_str(s).unwrap_or_else(|_| Self::legacy_row_unavailable()),
-        }
+        json.and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_else(Self::legacy_row_unavailable)
     }
 
-    /// DEC-003 invariant: policy_source is always runplan_snapshot or synthesized_legacy.
     pub fn has_valid_policy_source(&self) -> bool {
         matches!(
             self.policy_source,
@@ -191,8 +156,6 @@ impl ToolchainMappingDiagnosticsV1 {
         )
     }
 }
-
-// ── Enums ──────────────────────────────────────────────────────────────────────
 
 crate::enum_text::impl_text_codec! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,57 +172,36 @@ crate::enum_text::impl_text_codec! {
     as_str(self);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagInactiveReason {
-    PolicyDisabled,
-    PolicyAbsent,
-    UnsupportedFamily,
-    LegacyRow,
-}
-
-impl DiagInactiveReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::PolicyDisabled => "policy_disabled",
-            Self::PolicyAbsent => "policy_absent",
-            Self::UnsupportedFamily => "unsupported_family",
-            Self::LegacyRow => "legacy_row",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum DiagInactiveReason {
+        PolicyDisabled => "policy_disabled",
+        PolicyAbsent => "policy_absent",
+        UnsupportedFamily => "unsupported_family",
+        LegacyRow => "legacy_row",
     }
+    as_str(self);
 }
 
-/// DEC-003: policy_source is always runplan_snapshot or synthesized_legacy.
-/// Live agent_catalog is never an authoritative policy source.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagPolicySource {
-    RunplanSnapshot,
-    SynthesizedLegacy,
-}
-
-impl DiagPolicySource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::RunplanSnapshot => "runplan_snapshot",
-            Self::SynthesizedLegacy => "synthesized_legacy",
-        }
+crate::enum_text::impl_text_codec! {
+    /// DEC-003: policy_source is always runplan_snapshot or synthesized_legacy.
+    /// Live agent_catalog is never an authoritative policy source.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum DiagPolicySource {
+        RunplanSnapshot => "runplan_snapshot",
+        SynthesizedLegacy => "synthesized_legacy",
     }
+    as_str(self);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiagRedactionMode {
+    #[default]
     ToolchainHomeRelative,
 }
-
-impl Default for DiagRedactionMode {
-    fn default() -> Self {
-        Self::ToolchainHomeRelative
-    }
-}
-
-// ── Setup ─────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DiagSetupState {
@@ -271,34 +213,36 @@ pub struct DiagSetupState {
 }
 
 impl DiagSetupState {
-    pub fn not_evaluated() -> Self {
+    fn new(
+        status: DiagSetupStatus,
+        duration_ms: Option<i64>,
+        failure_kind: Option<String>,
+        failure_reason: Option<String>,
+    ) -> Self {
         Self {
             deadline_ms: TOOLCHAIN_SETUP_DEADLINE_MS,
-            duration_ms: None,
-            status: DiagSetupStatus::NotEvaluated,
-            failure_kind: None,
-            failure_reason: None,
+            duration_ms,
+            status,
+            failure_kind,
+            failure_reason,
         }
+    }
+
+    pub fn not_evaluated() -> Self {
+        Self::new(DiagSetupStatus::NotEvaluated, None, None, None)
     }
 
     pub fn prepared(duration_ms: i64) -> Self {
-        Self {
-            deadline_ms: TOOLCHAIN_SETUP_DEADLINE_MS,
-            duration_ms: Some(duration_ms),
-            status: DiagSetupStatus::Prepared,
-            failure_kind: None,
-            failure_reason: None,
-        }
+        Self::new(DiagSetupStatus::Prepared, Some(duration_ms), None, None)
     }
 
     pub fn failed(failure_kind: impl Into<String>, failure_reason: impl Into<String>) -> Self {
-        Self {
-            deadline_ms: TOOLCHAIN_SETUP_DEADLINE_MS,
-            duration_ms: None,
-            status: DiagSetupStatus::Failed,
-            failure_kind: Some(failure_kind.into()),
-            failure_reason: Some(failure_reason.into()),
-        }
+        Self::new(
+            DiagSetupStatus::Failed,
+            None,
+            Some(failure_kind.into()),
+            Some(failure_reason.into()),
+        )
     }
 }
 
@@ -309,8 +253,6 @@ pub enum DiagSetupStatus {
     Prepared,
     Failed,
 }
-
-// ── Concurrency ───────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DiagConcurrencyState {
@@ -323,90 +265,90 @@ pub struct DiagConcurrencyState {
 }
 
 impl DiagConcurrencyState {
-    /// No concurrency context — used for non-Xcode families.
-    pub fn not_applicable() -> Self {
+    fn not_applicable_with_note(note: Option<&str>) -> Self {
         Self {
             mode: DiagConcurrencyMode::None,
             status: DiagConcurrencyStatus::NotApplicable,
             wait_ms: None,
             wait_deadline_ms: None,
             lease_key_kind: None,
-            diagnostic_note: None,
+            diagnostic_note: note.map(str::to_string),
         }
+    }
+
+    fn serialized(
+        status: DiagConcurrencyStatus,
+        wait_ms: Option<i64>,
+        wait_deadline_ms: i64,
+        note: Option<&str>,
+    ) -> Self {
+        Self {
+            mode: DiagConcurrencyMode::SerializedPerRun,
+            status,
+            wait_ms,
+            wait_deadline_ms: Some(wait_deadline_ms),
+            lease_key_kind: Some("run_id".to_string()),
+            diagnostic_note: note.map(str::to_string),
+        }
+    }
+
+    /// No concurrency context — used for non-Xcode families.
+    pub fn not_applicable() -> Self {
+        Self::not_applicable_with_note(None)
     }
 
     /// Legacy sentinel — historical row predates the diagnostics column.
     pub fn not_applicable_legacy() -> Self {
-        Self {
-            mode: DiagConcurrencyMode::None,
-            status: DiagConcurrencyStatus::NotApplicable,
-            wait_ms: None,
-            wait_deadline_ms: None,
-            lease_key_kind: None,
-            diagnostic_note: Some(
-                "Historical row predates actual_toolchain_mapping_diagnostics_json.".to_string(),
-            ),
-        }
+        Self::not_applicable_with_note(Some(
+            "Historical row predates actual_toolchain_mapping_diagnostics_json.",
+        ))
     }
 
     pub fn acquired_immediately(wait_ms: i64) -> Self {
-        Self {
-            mode: DiagConcurrencyMode::SerializedPerRun,
-            status: DiagConcurrencyStatus::AcquiredImmediately,
-            wait_ms: Some(wait_ms),
-            wait_deadline_ms: Some(TOOLCHAIN_XCODE_QUEUE_DEADLINE_MS),
-            lease_key_kind: Some("run_id".to_string()),
-            diagnostic_note: None,
-        }
+        Self::serialized(
+            DiagConcurrencyStatus::AcquiredImmediately,
+            Some(wait_ms),
+            TOOLCHAIN_XCODE_QUEUE_DEADLINE_MS,
+            None,
+        )
     }
 
     pub fn queued(wait_ms: i64, wait_deadline_ms: i64) -> Self {
-        Self {
-            mode: DiagConcurrencyMode::SerializedPerRun,
-            status: DiagConcurrencyStatus::Queued,
-            wait_ms: Some(wait_ms),
-            wait_deadline_ms: Some(wait_deadline_ms),
-            lease_key_kind: Some("run_id".to_string()),
-            diagnostic_note: Some(
-                "Queued behind same-run Xcode work; build time is reported separately.".to_string(),
-            ),
-        }
+        Self::serialized(
+            DiagConcurrencyStatus::Queued,
+            Some(wait_ms),
+            wait_deadline_ms,
+            Some("Queued behind same-run Xcode work; build time is reported separately."),
+        )
     }
 
     pub fn queue_timeout(wait_ms: i64, deadline_ms: i64) -> Self {
-        Self {
-            mode: DiagConcurrencyMode::SerializedPerRun,
-            status: DiagConcurrencyStatus::QueueTimeout,
-            wait_ms: Some(wait_ms),
-            wait_deadline_ms: Some(deadline_ms),
-            lease_key_kind: Some("run_id".to_string()),
-            diagnostic_note: None,
-        }
+        Self::serialized(
+            DiagConcurrencyStatus::QueueTimeout,
+            Some(wait_ms),
+            deadline_ms,
+            None,
+        )
     }
 
     pub fn cancelled_before_acquire() -> Self {
-        Self {
-            mode: DiagConcurrencyMode::SerializedPerRun,
-            status: DiagConcurrencyStatus::CancelledBeforeAcquire,
-            wait_ms: None,
-            wait_deadline_ms: Some(TOOLCHAIN_XCODE_QUEUE_DEADLINE_MS),
-            lease_key_kind: Some("run_id".to_string()),
-            diagnostic_note: None,
-        }
+        Self::serialized(
+            DiagConcurrencyStatus::CancelledBeforeAcquire,
+            None,
+            TOOLCHAIN_XCODE_QUEUE_DEADLINE_MS,
+            None,
+        )
     }
 
     pub fn root_quarantined_before_reuse() -> Self {
-        Self {
-            mode: DiagConcurrencyMode::SerializedPerRun,
-            status: DiagConcurrencyStatus::RootQuarantinedBeforeReuse,
-            wait_ms: None,
-            wait_deadline_ms: Some(TOOLCHAIN_XCODE_QUEUE_DEADLINE_MS),
-            lease_key_kind: Some("run_id".to_string()),
-            diagnostic_note: Some(
-                "Crash restart: existing root quarantined; fresh root created for this execution."
-                    .to_string(),
+        Self::serialized(
+            DiagConcurrencyStatus::RootQuarantinedBeforeReuse,
+            None,
+            TOOLCHAIN_XCODE_QUEUE_DEADLINE_MS,
+            Some(
+                "Crash restart: existing root quarantined; fresh root created for this execution.",
             ),
-        }
+        )
     }
 }
 
@@ -428,8 +370,6 @@ pub enum DiagConcurrencyStatus {
     RootQuarantinedBeforeReuse,
 }
 
-// ── Cleanup ───────────────────────────────────────────────────────────────────
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DiagCleanupState {
     pub owner: DiagCleanupOwner,
@@ -439,6 +379,14 @@ pub struct DiagCleanupState {
 }
 
 impl DiagCleanupState {
+    fn with_surfaces(owner: DiagCleanupOwner, plan: DiagCleanupPlan) -> Self {
+        Self {
+            owner,
+            plan,
+            aggregate_outcome_surfaces: CLEANUP_SURFACES.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
     pub fn none() -> Self {
         Self {
             owner: DiagCleanupOwner::None,
@@ -448,19 +396,17 @@ impl DiagCleanupState {
     }
 
     pub fn delete_on_close() -> Self {
-        Self {
-            owner: DiagCleanupOwner::AcpSessionClose,
-            plan: DiagCleanupPlan::DeleteOnClose,
-            aggregate_outcome_surfaces: CLEANUP_SURFACES.iter().map(|s| s.to_string()).collect(),
-        }
+        Self::with_surfaces(
+            DiagCleanupOwner::AcpSessionClose,
+            DiagCleanupPlan::DeleteOnClose,
+        )
     }
 
     pub fn defer_until_terminal_prune() -> Self {
-        Self {
-            owner: DiagCleanupOwner::GeneratedStateHousekeeping,
-            plan: DiagCleanupPlan::DeferUntilTerminalPrune,
-            aggregate_outcome_surfaces: CLEANUP_SURFACES.iter().map(|s| s.to_string()).collect(),
-        }
+        Self::with_surfaces(
+            DiagCleanupOwner::GeneratedStateHousekeeping,
+            DiagCleanupPlan::DeferUntilTerminalPrune,
+        )
     }
 }
 
@@ -482,8 +428,6 @@ pub enum DiagCleanupPlan {
     QuarantineThenRecreate,
     DeferUntilTerminalPrune,
 }
-
-// ── Family results ────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DiagFamilyResult {
@@ -511,79 +455,90 @@ pub enum DiagPathMode {
     BestEffort,
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use DiagInactiveReason as R;
+    use DiagMappingState as S;
+    use DiagPolicySource as P;
+    use ToolchainMappingDiagnosticsV1 as D;
+
+    const RP: P = P::RunplanSnapshot;
+
+    fn sample_sentinels(reason: &str, wait: i64) -> Vec<D> {
+        vec![
+            D::legacy_row_unavailable(),
+            D::disabled_by_policy("claude", 1),
+            D::policy_absent("go"),
+            D::unsupported_family("auggie"),
+            D::setup_failed("xcode", 1, "toolchain_mapping_setup_failed", reason),
+            D::queue_timeout("xcode", 1, wait, 300_000),
+        ]
+    }
+
+    fn chk(d: &D, state: S, enabled: bool, reason: Option<R>, src: P) {
+        assert_eq!((d.mapping_state, d.mapping_enabled), (state, enabled));
+        assert_eq!((d.inactive_reason, d.policy_source), (reason, src));
+        assert!(d.has_valid_policy_source());
+    }
 
     #[test]
     fn p066_diag_legacy_row_unavailable_sentinel_fields() {
-        let d = ToolchainMappingDiagnosticsV1::legacy_row_unavailable();
-        assert_eq!(d.version, 1);
-        assert_eq!(d.mapping_state, DiagMappingState::LegacyRowUnavailable);
-        assert!(!d.mapping_enabled);
-        assert_eq!(d.inactive_reason, Some(DiagInactiveReason::LegacyRow));
-        assert_eq!(d.policy_source, DiagPolicySource::SynthesizedLegacy);
-        assert!(d.policy_version.is_none());
-        assert_eq!(d.provider_family, "unknown");
-        assert!(d.mapping_families.is_empty());
-        assert!(d.family_results.is_empty());
-        assert!(d.has_valid_policy_source());
+        let d = D::legacy_row_unavailable();
+        assert_eq!(
+            (d.version, d.policy_version, d.provider_family.as_str()),
+            (1, None, "unknown")
+        );
+        chk(
+            &d,
+            S::LegacyRowUnavailable,
+            false,
+            Some(R::LegacyRow),
+            P::SynthesizedLegacy,
+        );
+        assert!(d.mapping_families.is_empty() && d.family_results.is_empty());
     }
 
     #[test]
     fn p066_diag_disabled_by_policy_sentinel_fields() {
-        let d = ToolchainMappingDiagnosticsV1::disabled_by_policy("claude", 1);
-        assert_eq!(d.mapping_state, DiagMappingState::DisabledByPolicy);
-        assert!(!d.mapping_enabled);
-        assert_eq!(d.inactive_reason, Some(DiagInactiveReason::PolicyDisabled));
-        assert_eq!(d.policy_source, DiagPolicySource::RunplanSnapshot);
-        assert_eq!(d.policy_version, Some(1));
-        assert_eq!(d.provider_family, "claude");
-        assert!(d.has_valid_policy_source());
+        let d = D::disabled_by_policy("claude", 1);
+        chk(&d, S::DisabledByPolicy, false, Some(R::PolicyDisabled), RP);
+        assert_eq!(
+            (d.policy_version, d.provider_family.as_str()),
+            (Some(1), "claude")
+        );
     }
 
     #[test]
     fn p066_diag_policy_absent_sentinel_fields() {
-        let d = ToolchainMappingDiagnosticsV1::policy_absent("gemini");
-        assert_eq!(d.mapping_state, DiagMappingState::PolicyAbsent);
-        assert!(!d.mapping_enabled);
-        assert_eq!(d.inactive_reason, Some(DiagInactiveReason::PolicyAbsent));
-        assert_eq!(d.policy_source, DiagPolicySource::RunplanSnapshot);
-        assert!(d.policy_version.is_none());
-        assert_eq!(d.provider_family, "gemini");
+        let d = D::policy_absent("gemini");
+        chk(&d, S::PolicyAbsent, false, Some(R::PolicyAbsent), RP);
+        assert_eq!(
+            (d.policy_version, d.provider_family.as_str()),
+            (None, "gemini")
+        );
     }
 
     #[test]
     fn p066_diag_unsupported_family_sentinel_fields() {
-        let d = ToolchainMappingDiagnosticsV1::unsupported_family("auggie");
-        assert_eq!(d.mapping_state, DiagMappingState::UnsupportedFamily);
-        assert!(!d.mapping_enabled);
-        assert_eq!(
-            d.inactive_reason,
-            Some(DiagInactiveReason::UnsupportedFamily)
+        chk(
+            &D::unsupported_family("auggie"),
+            S::UnsupportedFamily,
+            false,
+            Some(R::UnsupportedFamily),
+            RP,
         );
-        assert_eq!(d.policy_source, DiagPolicySource::RunplanSnapshot);
     }
 
     #[test]
     fn p066_diag_setup_failed_sentinel_fields() {
-        let d = ToolchainMappingDiagnosticsV1::setup_failed(
+        let d = D::setup_failed(
             "xcode",
             1,
             "toolchain_mapping_setup_failed",
             "mapping_setup_disk_full",
         );
-        assert_eq!(d.mapping_state, DiagMappingState::SetupFailed);
-        assert!(
-            d.mapping_enabled,
-            "setup_failed must have mapping_enabled=true (attempted)"
-        );
-        assert!(
-            d.inactive_reason.is_none(),
-            "setup_failed has no inactive_reason"
-        );
+        chk(&d, S::SetupFailed, true, None, RP);
         assert_eq!(d.setup.status, DiagSetupStatus::Failed);
         assert_eq!(
             d.setup.failure_kind.as_deref(),
@@ -593,182 +548,130 @@ mod tests {
             d.setup.failure_reason.as_deref(),
             Some("mapping_setup_disk_full")
         );
-        assert_eq!(d.policy_source, DiagPolicySource::RunplanSnapshot);
     }
 
     #[test]
     fn p066_diag_queue_timeout_sentinel_fields() {
-        let d = ToolchainMappingDiagnosticsV1::queue_timeout("xcode", 1, 300_001, 300_000);
-        assert_eq!(d.mapping_state, DiagMappingState::QueueTimeout);
-        assert!(d.mapping_enabled);
-        assert!(d.inactive_reason.is_none());
+        let d = D::queue_timeout("xcode", 1, 300_001, 300_000);
+        chk(&d, S::QueueTimeout, true, None, RP);
         assert_eq!(d.concurrency.status, DiagConcurrencyStatus::QueueTimeout);
-        assert_eq!(d.concurrency.wait_ms, Some(300_001));
-        assert_eq!(d.concurrency.wait_deadline_ms, Some(300_000));
-        // queue_timeout must NOT be counted as setup_failed
-        assert_ne!(d.mapping_state, DiagMappingState::SetupFailed);
+        assert_eq!(
+            (d.concurrency.wait_ms, d.concurrency.wait_deadline_ms),
+            (Some(300_001), Some(300_000))
+        );
         assert_eq!(d.setup.status, DiagSetupStatus::NotEvaluated);
     }
 
     #[test]
     fn p066_diag_all_states_have_valid_policy_source() {
-        let cases: Vec<ToolchainMappingDiagnosticsV1> = vec![
-            ToolchainMappingDiagnosticsV1::legacy_row_unavailable(),
-            ToolchainMappingDiagnosticsV1::disabled_by_policy("claude", 1),
-            ToolchainMappingDiagnosticsV1::policy_absent("claude"),
-            ToolchainMappingDiagnosticsV1::unsupported_family("auggie"),
-            ToolchainMappingDiagnosticsV1::setup_failed(
-                "xcode",
-                1,
-                "toolchain_mapping_setup_failed",
-                "mapping_setup_path_escape",
-            ),
-            ToolchainMappingDiagnosticsV1::queue_timeout("xcode", 1, 50_000, 300_000),
-        ];
-        for case in &cases {
-            assert!(
-                case.has_valid_policy_source(),
-                "policy_source must be runplan_snapshot or synthesized_legacy, got {:?} for state {:?}",
-                case.policy_source,
-                case.mapping_state
-            );
+        for c in sample_sentinels("mapping_setup_path_escape", 50_000) {
+            assert!(c.has_valid_policy_source(), "state {:?}", c.mapping_state);
         }
     }
 
     #[test]
     fn p066_diag_setup_and_queue_timeout_are_distinct_states() {
-        let setup = ToolchainMappingDiagnosticsV1::setup_failed(
+        let s = D::setup_failed(
             "xcode",
             1,
             "toolchain_mapping_setup_failed",
             "mapping_setup_timeout",
         );
-        let queue = ToolchainMappingDiagnosticsV1::queue_timeout("xcode", 1, 300_000, 300_000);
         assert_ne!(
-            setup.mapping_state, queue.mapping_state,
-            "setup_failed and queue_timeout must be distinct states"
+            s.mapping_state,
+            D::queue_timeout("xcode", 1, 300_000, 300_000).mapping_state
         );
     }
 
     #[test]
     fn p066_diag_roundtrip_all_sentinels() {
-        let cases: Vec<ToolchainMappingDiagnosticsV1> = vec![
-            ToolchainMappingDiagnosticsV1::legacy_row_unavailable(),
-            ToolchainMappingDiagnosticsV1::disabled_by_policy("xcode", 1),
-            ToolchainMappingDiagnosticsV1::policy_absent("go"),
-            ToolchainMappingDiagnosticsV1::unsupported_family("swift_best_effort"),
-            ToolchainMappingDiagnosticsV1::setup_failed(
-                "xcode",
-                1,
-                "toolchain_mapping_setup_failed",
-                "mapping_setup_invalid_root",
-            ),
-            ToolchainMappingDiagnosticsV1::queue_timeout("xcode", 1, 12_000, 300_000),
-        ];
-        for original in &cases {
-            let json = original.to_json_string().expect("serialize must succeed");
-            let parsed: ToolchainMappingDiagnosticsV1 =
-                serde_json::from_str(&json).expect("deserialize must succeed");
-            assert_eq!(
-                original, &parsed,
-                "roundtrip failed for state {:?}",
-                original.mapping_state
-            );
+        for orig in sample_sentinels("mapping_setup_invalid_root", 12_000) {
+            let parsed: D = serde_json::from_str(&orig.to_json_string().unwrap()).unwrap();
+            assert_eq!(orig, parsed, "state {:?}", orig.mapping_state);
         }
     }
 
     #[test]
     fn p066_diag_from_json_or_legacy_null_returns_legacy_sentinel() {
-        let d = ToolchainMappingDiagnosticsV1::from_json_or_legacy(None);
-        assert_eq!(d.mapping_state, DiagMappingState::LegacyRowUnavailable);
-        assert_eq!(d.policy_source, DiagPolicySource::SynthesizedLegacy);
+        let d = D::from_json_or_legacy(None);
+        assert_eq!(
+            (d.mapping_state, d.policy_source),
+            (S::LegacyRowUnavailable, P::SynthesizedLegacy)
+        );
     }
 
     #[test]
     fn p066_diag_from_json_or_legacy_malformed_returns_legacy_sentinel() {
-        let d = ToolchainMappingDiagnosticsV1::from_json_or_legacy(Some("{not valid json}"));
-        assert_eq!(d.mapping_state, DiagMappingState::LegacyRowUnavailable);
+        assert_eq!(
+            D::from_json_or_legacy(Some("{not valid json}")).mapping_state,
+            S::LegacyRowUnavailable
+        );
     }
 
     #[test]
     fn p066_diag_from_json_or_legacy_valid_json_decoded_correctly() {
-        let original = ToolchainMappingDiagnosticsV1::disabled_by_policy("claude", 1);
-        let json = original.to_json_string().unwrap();
-        let decoded = ToolchainMappingDiagnosticsV1::from_json_or_legacy(Some(&json));
-        assert_eq!(decoded.mapping_state, DiagMappingState::DisabledByPolicy);
-        assert_eq!(decoded.policy_source, DiagPolicySource::RunplanSnapshot);
-        assert_eq!(decoded.provider_family, "claude");
+        let json = D::disabled_by_policy("claude", 1).to_json_string().unwrap();
+        let d = D::from_json_or_legacy(Some(&json));
+        assert_eq!(
+            (d.mapping_state, d.policy_source),
+            (S::DisabledByPolicy, RP)
+        );
+        assert_eq!(d.provider_family, "claude");
     }
 
     #[test]
     fn p066_diag_mapping_state_as_str_matches_serde() {
-        let states = [
-            (DiagMappingState::Active, "active"),
-            (DiagMappingState::DisabledByPolicy, "disabled_by_policy"),
-            (DiagMappingState::PolicyAbsent, "policy_absent"),
-            (DiagMappingState::UnsupportedFamily, "unsupported_family"),
-            (DiagMappingState::SetupFailed, "setup_failed"),
-            (DiagMappingState::QueueTimeout, "queue_timeout"),
-            (
-                DiagMappingState::LegacyRowUnavailable,
-                "legacy_row_unavailable",
-            ),
-        ];
-        for (state, expected) in &states {
-            assert_eq!(state.as_str(), *expected, "as_str mismatch for {:?}", state);
-            // Verify serde agrees
-            let json = serde_json::to_string(state).unwrap();
-            assert_eq!(
-                json,
-                format!("\"{}\"", expected),
-                "serde mismatch for {:?}",
-                state
-            );
+        for (st, exp) in [
+            (S::Active, "active"),
+            (S::DisabledByPolicy, "disabled_by_policy"),
+            (S::PolicyAbsent, "policy_absent"),
+            (S::UnsupportedFamily, "unsupported_family"),
+            (S::SetupFailed, "setup_failed"),
+            (S::QueueTimeout, "queue_timeout"),
+            (S::LegacyRowUnavailable, "legacy_row_unavailable"),
+        ] {
+            assert_eq!(st.as_str(), exp);
+            assert_eq!(serde_json::to_string(&st).unwrap(), format!("\"{exp}\""));
         }
     }
 
     #[test]
     fn p066_diag_concurrency_constructors_cover_all_statuses() {
-        let acquired = DiagConcurrencyState::acquired_immediately(5);
-        assert_eq!(acquired.status, DiagConcurrencyStatus::AcquiredImmediately);
-        assert_eq!(acquired.mode, DiagConcurrencyMode::SerializedPerRun);
-
-        let queued = DiagConcurrencyState::queued(1800, 300_000);
-        assert_eq!(queued.status, DiagConcurrencyStatus::Queued);
-        assert_eq!(queued.wait_ms, Some(1800));
-
-        let timed_out = DiagConcurrencyState::queue_timeout(300_001, 300_000);
-        assert_eq!(timed_out.status, DiagConcurrencyStatus::QueueTimeout);
-
-        let cancelled = DiagConcurrencyState::cancelled_before_acquire();
+        use DiagConcurrencyState as C;
+        use DiagConcurrencyStatus as CS;
+        let acq = C::acquired_immediately(5);
+        assert_eq!(acq.status, CS::AcquiredImmediately);
+        assert_eq!(acq.mode, DiagConcurrencyMode::SerializedPerRun);
+        let q = C::queued(1800, 300_000);
+        assert_eq!((q.status, q.wait_ms), (CS::Queued, Some(1800)));
+        assert_eq!(C::queue_timeout(300_001, 300_000).status, CS::QueueTimeout);
         assert_eq!(
-            cancelled.status,
-            DiagConcurrencyStatus::CancelledBeforeAcquire
+            C::cancelled_before_acquire().status,
+            CS::CancelledBeforeAcquire
         );
-
-        let quarantined = DiagConcurrencyState::root_quarantined_before_reuse();
         assert_eq!(
-            quarantined.status,
-            DiagConcurrencyStatus::RootQuarantinedBeforeReuse
+            C::root_quarantined_before_reuse().status,
+            CS::RootQuarantinedBeforeReuse
         );
     }
 
     #[test]
     fn p066_diag_cleanup_constructors() {
-        let none = DiagCleanupState::none();
-        assert_eq!(none.owner, DiagCleanupOwner::None);
-        assert_eq!(none.plan, DiagCleanupPlan::None);
-        assert!(none.aggregate_outcome_surfaces.is_empty());
-
-        let close = DiagCleanupState::delete_on_close();
-        assert_eq!(close.owner, DiagCleanupOwner::AcpSessionClose);
-        assert_eq!(close.plan, DiagCleanupPlan::DeleteOnClose);
-        assert!(close
+        use DiagCleanupOwner as O;
+        use DiagCleanupPlan as Pl;
+        let n = DiagCleanupState::none();
+        assert_eq!((n.owner, n.plan), (O::None, Pl::None));
+        assert!(n.aggregate_outcome_surfaces.is_empty());
+        let c = DiagCleanupState::delete_on_close();
+        assert_eq!((c.owner, c.plan), (O::AcpSessionClose, Pl::DeleteOnClose));
+        assert!(c
             .aggregate_outcome_surfaces
-            .contains(&"startupRecoverySummary.toolchainCache".to_string()));
-
-        let prune = DiagCleanupState::defer_until_terminal_prune();
-        assert_eq!(prune.owner, DiagCleanupOwner::GeneratedStateHousekeeping);
-        assert_eq!(prune.plan, DiagCleanupPlan::DeferUntilTerminalPrune);
+            .iter()
+            .any(|s| s == "startupRecoverySummary.toolchainCache"));
+        let p = DiagCleanupState::defer_until_terminal_prune();
+        assert_eq!(
+            (p.owner, p.plan),
+            (O::GeneratedStateHousekeeping, Pl::DeferUntilTerminalPrune)
+        );
     }
 }

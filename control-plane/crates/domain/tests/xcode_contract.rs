@@ -6,29 +6,49 @@ use domain::xcode_contract::{
 };
 use serde_json::{json, Value};
 
+const MANIFEST: &[u8] = include_bytes!("../../../contracts/xcode-headless/v1/manifest.json");
+const SCHEMAS: &[u8] = include_bytes!("../../../contracts/xcode-headless/v1/schemas.json");
+const CAPTURE: &[u8] = include_bytes!("../../../contracts/xcode-headless/v1/upstream-capture.json");
+const POLICY: &[u8] = include_bytes!("../../../contracts/xcode-headless/v1/policy.json");
+const FIXTURE_CAPTURE: &[u8] =
+    include_bytes!("../../acp/tests/fixtures/xcode_headless_i1/apple-contract.json");
+
+fn json_bytes(bytes: &[u8]) -> Value {
+    parse_unique_json(bytes).unwrap()
+}
+
 fn captured_tools() -> Vec<Value> {
-    let capture: Value = serde_json::from_str(include_str!(
-        "../../acp/tests/fixtures/xcode_headless_i1/apple-contract.json"
-    ))
-    .unwrap();
-    capture["tools"].as_array().unwrap().clone()
+    json_bytes(FIXTURE_CAPTURE)["tools"]
+        .as_array()
+        .unwrap()
+        .clone()
 }
 
 fn open() -> Value {
-    json!({"structuredContent": {
-        "workspaceIdentifier": "workspace1", "workspacePath": "/tmp/Trusted.xcodeproj"
-    }, "isError": false})
+    json!({"structuredContent": {"workspaceIdentifier": "workspace1", "workspacePath": "/tmp/Trusted.xcodeproj"}, "isError": false})
 }
 
 fn read() -> Value {
-    json!({"structuredContent": {
-        "content": "     1\tHello\n     2\t", "filePath": "Project/Source.swift",
-        "fileSize": 6, "totalLines": 2, "linesRead": 2, "startLine": 1
-    }, "isError": false})
+    json!({"structuredContent": {"content": "     1\tHello\n     2\t", "filePath": "Project/Source.swift", "fileSize": 6, "totalLines": 2, "linesRead": 2, "startLine": 1}, "isError": false})
+}
+
+fn parse_args(v: &Value) -> Result<ReadArguments, ContractError> {
+    ReadArguments::parse(v, "cw-alias")
 }
 
 fn args() -> ReadArguments {
-    ReadArguments::parse(&json!({"filePath": "Project/Source.swift"}), "cw-alias").unwrap()
+    parse_args(&json!({"filePath": "Project/Source.swift"})).unwrap()
+}
+
+fn with_ptr(base: &Value, pointer: &str, val: Value) -> Value {
+    let mut v = base.clone();
+    *v.pointer_mut(pointer).unwrap() = val;
+    v
+}
+
+fn with_sc(mut base: Value, field: &str, val: Value) -> Value {
+    base["structuredContent"][field] = val;
+    base
 }
 
 #[test]
@@ -89,8 +109,10 @@ fn jcs_digest_matches_published_vectors_and_preserves_authority_distinctions() {
 #[test]
 fn jcs_uses_utf16_property_order_ecmascript_numbers_and_control_escaping() {
     let value = parse_unique_json(br#"{"\ue000":1,"\ud83d\ude00":2,"n":-0.0,"s":"\b\n\u0001","f":333333333.33333329,"e":1e-7}"#).unwrap();
-    assert_eq!(String::from_utf8(canonical_bytes(&value).unwrap()).unwrap(),
-        "{\"e\":1e-7,\"f\":333333333.3333333,\"n\":0,\"s\":\"\\b\\n\\u0001\",\"\u{1f600}\":2,\"\u{e000}\":1}");
+    assert_eq!(
+        String::from_utf8(canonical_bytes(&value).unwrap()).unwrap(),
+        "{\"e\":1e-7,\"f\":333333333.3333333,\"n\":0,\"s\":\"\\b\\n\\u0001\",\"\u{1f600}\":2,\"\u{e000}\":1}"
+    );
     for value in [
         json!(9007199254740992_u64),
         json!(-9007199254740992_i64),
@@ -116,9 +138,7 @@ fn initialization_requires_installed_protocol_server_and_tools_capability() {
         ("/serverInfo/version", json!("25318")),
         ("/capabilities/tools", Value::Null),
     ] {
-        let mut value = good.clone();
-        *value.pointer_mut(pointer).unwrap() = bad;
-        assert!(validate_initialize(&value).is_err());
+        assert!(validate_initialize(&with_ptr(&good, pointer, bad)).is_err());
     }
     assert!(validate_initialize(&json!({})).is_err());
 }
@@ -127,20 +147,14 @@ fn initialization_requires_installed_protocol_server_and_tools_capability() {
 fn admission_pins_both_schemas_rejects_duplicates_and_ignores_unadmitted_tools() {
     let tools = captured_tools();
     validate_upstream_tools(&tools).unwrap();
-    for pointer in [
-        "/inputSchema/properties/path/type",
-        "/outputSchema/properties/workspacePath/type",
+    for (idx, pointer) in [
+        (0, "/inputSchema/properties/path/type"),
+        (0, "/outputSchema/properties/workspacePath/type"),
+        (1, "/inputSchema/properties/filePath/type"),
+        (1, "/outputSchema/properties/content/type"),
     ] {
         let mut changed = tools.clone();
-        *changed[0].pointer_mut(pointer).unwrap() = json!("integer");
-        assert!(validate_upstream_tools(&changed).is_err());
-    }
-    for pointer in [
-        "/inputSchema/properties/filePath/type",
-        "/outputSchema/properties/content/type",
-    ] {
-        let mut changed = tools.clone();
-        *changed[1].pointer_mut(pointer).unwrap() = json!("integer");
+        *changed[idx].pointer_mut(pointer).unwrap() = json!("integer");
         assert!(validate_upstream_tools(&changed).is_err());
     }
     let mut duplicate = tools.clone();
@@ -184,27 +198,29 @@ fn open_requires_explicit_mapping_and_discards_validated_optional_metadata() {
         ("message", json!("x".repeat(4097))),
         ("extra", json!(1)),
     ] {
-        let mut value = open();
-        value["structuredContent"][field] = bad;
-        assert!(decode_open(&value).is_err(), "accepted {field}");
+        assert!(
+            decode_open(&with_sc(open(), field, bad)).is_err(),
+            "{field}"
+        );
     }
 }
 
 #[test]
 fn envelopes_reject_malformed_errors_unsupported_content_and_disagreeing_text() {
     let good = open();
+    let sc = &good["structuredContent"];
     let mut matching = good.clone();
-    matching["content"] = json!([{"type":"text","text":good["structuredContent"].to_string()}]);
+    matching["content"] = json!([{"type":"text","text":sc.to_string()}]);
     decode_open(&matching).unwrap();
     for value in [
-        json!({"structuredContent":good["structuredContent"], "isError":true}),
-        json!({"structuredContent":good["structuredContent"], "isError":"false"}),
-        json!({"structuredContent":good["structuredContent"], "unknown":true}),
-        json!({"structuredContent":good["structuredContent"], "content":[]}),
-        json!({"structuredContent":good["structuredContent"], "content":[{"type":"text","text":"{}"}]}),
-        json!({"structuredContent":good["structuredContent"], "content":[{"type":"text","text":"opened workspace1"}]}),
-        json!({"structuredContent":good["structuredContent"], "content":[{"type":"image","data":"x"}]}),
-        json!({"content":[{"type":"text","text":good["structuredContent"].to_string()}]}),
+        json!({"structuredContent":sc, "isError":true}),
+        json!({"structuredContent":sc, "isError":"false"}),
+        json!({"structuredContent":sc, "unknown":true}),
+        json!({"structuredContent":sc, "content":[]}),
+        json!({"structuredContent":sc, "content":[{"type":"text","text":"{}"}]}),
+        json!({"structuredContent":sc, "content":[{"type":"text","text":"opened workspace1"}]}),
+        json!({"structuredContent":sc, "content":[{"type":"image","data":"x"}]}),
+        json!({"content":[{"type":"text","text":sc.to_string()}]}),
     ] {
         assert!(decode_open(&value).is_err());
     }
@@ -214,8 +230,7 @@ fn envelopes_reject_malformed_errors_unsupported_content_and_disagreeing_text() 
     .unwrap_err();
     assert_eq!(error, ContractError::UpstreamError);
     assert!(!error.to_string().contains("private"));
-    let malformed = json!({"structuredContent":{"workspaceIdentifier":null,
-        "workspacePath":"/foreign/private-project","secret-token":"never expose this"}});
+    let malformed = json!({"structuredContent":{"workspaceIdentifier":null, "workspacePath":"/foreign/private-project","secret-token":"never expose this"}});
     assert_eq!(
         decode_open(&malformed).unwrap_err().to_value(),
         ContractError::InvalidResult.to_value()
@@ -224,16 +239,17 @@ fn envelopes_reject_malformed_errors_unsupported_content_and_disagreeing_text() 
 
 #[test]
 fn read_arguments_inject_alias_and_never_forward_it_to_apple() {
-    let parsed = args();
-    assert_eq!(parsed.file_path(), "Project/Source.swift");
-    assert_eq!(parsed.workspace_identifier(), "cw-alias");
-    assert_eq!(parsed.offset(), 1);
-    assert_eq!(parsed.limit(), 600);
+    let p = args();
     assert_eq!(
-        parsed.upstream_arguments("workspace7"),
+        (p.file_path(), p.workspace_identifier()),
+        ("Project/Source.swift", "cw-alias")
+    );
+    assert_eq!((p.offset(), p.limit()), (1, 600));
+    assert_eq!(
+        p.upstream_arguments("workspace7"),
         json!({"filePath":"Project/Source.swift", "workspaceIdentifier":"workspace7", "offset":1,"limit":600})
     );
-    ReadArguments::parse(&json!({"filePath":"LinkedGroup/External.swift", "workspaceIdentifier":"cw-alias", "offset":4,"limit":1}), "cw-alias").unwrap();
+    parse_args(&json!({"filePath":"LinkedGroup/External.swift", "workspaceIdentifier":"cw-alias", "offset":4,"limit":1})).unwrap();
     for path in [
         "",
         "/tmp/a",
@@ -247,7 +263,7 @@ fn read_arguments_inject_alias_and_never_forward_it_to_apple() {
         "a\0b",
     ] {
         assert!(
-            ReadArguments::parse(&json!({"filePath":path}), "cw-alias").is_err(),
+            parse_args(&json!({"filePath":path})).is_err(),
             "accepted {path:?}"
         );
     }
@@ -265,10 +281,7 @@ fn read_arguments_inject_alias_and_never_forward_it_to_apple() {
     ] {
         let mut value = json!({"filePath":"Project/Source.swift"});
         value[field] = bad;
-        assert!(
-            ReadArguments::parse(&value, "cw-alias").is_err(),
-            "accepted {field}"
-        );
+        assert!(parse_args(&value).is_err(), "accepted {field}");
     }
 }
 
@@ -278,9 +291,7 @@ fn read_normalizes_closed_result_and_validates_cross_field_limits() {
     value["structuredContent"]["message"] = json!("private Apple detail");
     assert_eq!(
         decode_read(&value, &args()).unwrap(),
-        json!({"schema_version":1,
-        "content":"     1\tHello\n     2\t", "filePath":"Project/Source.swift",
-        "fileSize":6,"totalLines":2,"linesRead":2,"startLine":1})
+        json!({"schema_version":1, "content":"     1\tHello\n     2\t", "filePath":"Project/Source.swift", "fileSize":6,"totalLines":2,"linesRead":2,"startLine":1})
     );
     for (field, bad) in [
         ("content", json!("x".repeat(256 * 1024 + 1))),
@@ -297,21 +308,14 @@ fn read_normalizes_closed_result_and_validates_cross_field_limits() {
         ("message", Value::Null),
         ("other", json!(1)),
     ] {
-        let mut value = read();
-        value["structuredContent"][field] = bad;
-        assert!(decode_read(&value, &args()).is_err(), "accepted {field}");
+        assert!(
+            decode_read(&with_sc(read(), field, bad), &args()).is_err(),
+            "accepted {field}"
+        );
     }
-    let one_line = ReadArguments::parse(
-        &json!({"filePath":"Project/Source.swift","limit":1}),
-        "cw-alias",
-    )
-    .unwrap();
+    let one_line = parse_args(&json!({"filePath":"Project/Source.swift","limit":1})).unwrap();
     assert!(decode_read(&read(), &one_line).is_err());
-    let offset = ReadArguments::parse(
-        &json!({"filePath":"Project/Source.swift","offset":2}),
-        "cw-alias",
-    )
-    .unwrap();
+    let offset = parse_args(&json!({"filePath":"Project/Source.swift","offset":2})).unwrap();
     let mut beyond_end = read();
     beyond_end["structuredContent"]["startLine"] = json!(2);
     assert!(decode_read(&beyond_end, &offset).is_err());
@@ -321,49 +325,41 @@ fn read_normalizes_closed_result_and_validates_cross_field_limits() {
 
 #[test]
 fn manifest_and_tool_definition_are_static_closed_and_do_not_admit_builds() {
-    let definition = read_tool_definition();
-    assert_eq!(definition["name"], "XcodeRead");
-    assert_eq!(definition["inputSchema"]["additionalProperties"], false);
-    assert_eq!(definition["outputSchema"]["additionalProperties"], false);
-    assert_eq!(
-        definition["inputSchema"]["properties"]["limit"]["maximum"],
-        600
-    );
-    assert!(!definition.to_string().contains("workspace1"));
+    let def = read_tool_definition();
+    assert_eq!(def["name"], "XcodeRead");
+    assert_eq!(def["inputSchema"]["additionalProperties"], false);
+    assert_eq!(def["outputSchema"]["additionalProperties"], false);
+    assert_eq!(def["inputSchema"]["properties"]["limit"]["maximum"], 600);
+    assert!(!def.to_string().contains("workspace1"));
     assert_eq!(TRUST_POLICY_ID, "trusted_local_project_v1");
     let digest = manifest_digest().unwrap();
-    assert_eq!(digest.len(), 64);
-    assert!(digest
-        .bytes()
-        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-    let identity = open_schema_identity().unwrap();
-    identity.validate().unwrap();
-    assert_eq!(identity.contract_id, "workspace_open");
-    assert_eq!(identity.version, 1);
-    assert_eq!(identity.manifest_digest, digest);
+    assert!(
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    let id = open_schema_identity().unwrap();
+    id.validate().unwrap();
+    assert_eq!((id.contract_id.as_str(), id.version), ("workspace_open", 1));
+    assert_eq!(id.manifest_digest, digest);
 }
 
 #[test]
 fn manifest_digest_binds_schemas_metadata_and_unchanged_capture() {
-    let manifest = parse_unique_json(include_bytes!(
-        "../../../contracts/xcode-headless/v1/manifest.json"
-    ))
-    .unwrap();
-    let schemas = parse_unique_json(include_bytes!(
-        "../../../contracts/xcode-headless/v1/schemas.json"
-    ))
-    .unwrap();
-    let capture = include_bytes!("../../../contracts/xcode-headless/v1/upstream-capture.json");
+    let (manifest, schemas) = (json_bytes(MANIFEST), json_bytes(SCHEMAS));
+    assert_eq!(CAPTURE, FIXTURE_CAPTURE);
+    let entries = manifest["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
     assert_eq!(
-        capture.as_slice(),
-        include_bytes!("../../acp/tests/fixtures/xcode_headless_i1/apple-contract.json").as_slice()
+        (&entries[0]["name"], &entries[0]["visibility"]),
+        (&json!("workspace_open"), &json!("internal"))
     );
-    assert_eq!(manifest["entries"].as_array().unwrap().len(), 2);
-    assert_eq!(manifest["entries"][0]["name"], "workspace_open");
-    assert_eq!(manifest["entries"][0]["visibility"], "internal");
-    assert_eq!(manifest["entries"][1]["name"], "XcodeRead");
-    assert_eq!(manifest["entries"][1]["visibility"], "provider");
-    for entry in manifest["entries"].as_array().unwrap() {
+    assert_eq!(
+        (&entries[1]["name"], &entries[1]["visibility"]),
+        (&json!("XcodeRead"), &json!("provider"))
+    );
+    for entry in entries {
         assert_eq!(entry["trust_policy_id"], TRUST_POLICY_ID);
         for field in [
             "request_schema",
@@ -377,12 +373,13 @@ fn manifest_digest_binds_schemas_metadata_and_unchanged_capture() {
                 .strip_prefix("schemas.json#")
                 .unwrap();
             let schema = schemas.pointer(reference).unwrap();
-            assert_eq!(schema["type"], "object");
-            assert_eq!(schema["additionalProperties"], false);
+            assert_eq!(
+                (&schema["type"], &schema["additionalProperties"]),
+                (&json!("object"), &json!(false))
+            );
         }
     }
-    let bundle = json!({"manifest":manifest, "schemas":schemas, "upstream_capture":parse_unique_json(capture).unwrap(),
-        "trust_policy":parse_unique_json(include_bytes!("../../../contracts/xcode-headless/v1/policy.json")).unwrap()});
+    let bundle = json!({"manifest":manifest, "schemas":schemas, "upstream_capture":json_bytes(CAPTURE), "trust_policy":json_bytes(POLICY)});
     let expected = canonical_digest("cw.xcode.manifest.v1", &bundle).unwrap();
     assert_eq!(manifest_digest().unwrap(), expected);
     for pointer in [
@@ -390,8 +387,7 @@ fn manifest_digest_binds_schemas_metadata_and_unchanged_capture() {
         "/manifest/trust_policy_id",
         "/upstream_capture/tools/0/outputSchema",
     ] {
-        let mut changed = bundle.clone();
-        *changed.pointer_mut(pointer).unwrap() = json!("changed");
+        let changed = with_ptr(&bundle, pointer, json!("changed"));
         assert_ne!(
             canonical_digest("cw.xcode.manifest.v1", &changed).unwrap(),
             expected
@@ -402,10 +398,7 @@ fn manifest_digest_binds_schemas_metadata_and_unchanged_capture() {
 
 #[test]
 fn every_static_error_matches_its_closed_error_schema() {
-    let schemas = parse_unique_json(include_bytes!(
-        "../../../contracts/xcode-headless/v1/schemas.json"
-    ))
-    .unwrap();
+    let schemas = json_bytes(SCHEMAS);
     let variants = schemas["$defs"]["errorResult"]["properties"]["error"]["oneOf"]
         .as_array()
         .unwrap();
@@ -468,19 +461,14 @@ fn open_arguments_and_response_accept_exact_byte_limits_but_reject_nulls() {
         "activeRunDestination",
         "message",
     ] {
-        let mut value = open();
-        value["structuredContent"][key] = Value::Null;
-        assert!(decode_open(&value).is_err());
+        assert!(decode_open(&with_sc(open(), key, Value::Null)).is_err());
     }
 }
 
 #[test]
 fn read_accepts_safe_integral_float_numbers_empty_past_eof_and_exact_content_bound() {
-    let argument = ReadArguments::parse(
-        &json!({"filePath":"Project/Source.swift","offset":1.0,"limit":600.0}),
-        "cw-alias",
-    )
-    .unwrap();
+    let argument =
+        parse_args(&json!({"filePath":"Project/Source.swift","offset":1.0,"limit":600.0})).unwrap();
     let mut value = read();
     value["structuredContent"]["content"] = json!("\u{e9}".repeat(128 * 1024));
     value["structuredContent"]["fileSize"] = json!(9007199254740991_u64);
@@ -505,13 +493,10 @@ fn read_accepts_safe_integral_float_numbers_empty_past_eof_and_exact_content_bou
         value["structuredContent"][key] = Value::Null;
         assert!(decode_read(&value, &args()).is_err());
     }
-    let past_eof = ReadArguments::parse(
-        &json!({"filePath":"Project/Source.swift", "offset":9007199254740991_u64}),
-        "cw-alias",
-    )
-    .unwrap();
-    let value = json!({"structuredContent":{"filePath":"Project/Source.swift", "content":"",
-        "fileSize":0,"totalLines":0,"linesRead":0,"startLine":9007199254740991_u64}});
+    let past_eof =
+        parse_args(&json!({"filePath":"Project/Source.swift", "offset":9007199254740991_u64}))
+            .unwrap();
+    let value = json!({"structuredContent":{"filePath":"Project/Source.swift", "content":"", "fileSize":0,"totalLines":0,"linesRead":0,"startLine":9007199254740991_u64}});
     decode_read(&value, &past_eof).unwrap();
 }
 
@@ -551,8 +536,7 @@ fn installed_full_capture_is_accepted_without_admitting_extra_tools() {
 
 fn trusted_policy_definition() -> Value {
     json!({
-        "schema_version": 1,
-        "trust_policy_id": "trusted_local_project_v1",
+        "schema_version": 1, "trust_policy_id": "trusted_local_project_v1",
         "scope": {
             "project_model": "explicitly_operator_trusted_local_project",
             "operator_admission": "exact_pinned_execution_root_project_and_uid",
@@ -592,17 +576,8 @@ fn trusted_policy_definition() -> Value {
 
 #[test]
 fn manifest_identity_binds_the_trusted_policy_definition_and_entry_pins() {
-    let manifest = parse_unique_json(include_bytes!(
-        "../../../contracts/xcode-headless/v1/manifest.json"
-    ))
-    .unwrap();
-    let policy = trusted_policy_definition();
-    let expected = json!({
-        "manifest":manifest,
-        "schemas":parse_unique_json(include_bytes!("../../../contracts/xcode-headless/v1/schemas.json")).unwrap(),
-        "upstream_capture":parse_unique_json(include_bytes!("../../../contracts/xcode-headless/v1/upstream-capture.json")).unwrap(),
-        "trust_policy":policy
-    });
+    let (manifest, policy) = (json_bytes(MANIFEST), trusted_policy_definition());
+    let expected = json!({"manifest":manifest, "schemas":json_bytes(SCHEMAS), "upstream_capture":json_bytes(CAPTURE), "trust_policy":policy});
     assert_eq!(
         manifest_digest().unwrap(),
         canonical_digest("cw.xcode.manifest.v1", &expected).unwrap(),
@@ -614,13 +589,7 @@ fn manifest_identity_binds_the_trusted_policy_definition_and_entry_pins() {
         canonical_digest("cw.xcode.manifest.v1", &policy).unwrap(),
         digest
     );
-    assert_eq!(
-        parse_unique_json(include_bytes!(
-            "../../../contracts/xcode-headless/v1/policy.json"
-        ))
-        .unwrap(),
-        policy
-    );
+    assert_eq!(json_bytes(POLICY), policy);
     assert_eq!(manifest["trust_policy_digest"], digest);
     for entry in manifest["entries"].as_array().unwrap() {
         assert_eq!(entry["trust_policy_digest"], digest);
@@ -629,11 +598,7 @@ fn manifest_identity_binds_the_trusted_policy_definition_and_entry_pins() {
 
 #[test]
 fn policy_drift_and_same_version_relabeling_fail_closed() {
-    let manifest = parse_unique_json(include_bytes!(
-        "../../../contracts/xcode-headless/v1/manifest.json"
-    ))
-    .unwrap();
-    let policy = trusted_policy_definition();
+    let (manifest, policy) = (json_bytes(MANIFEST), trusted_policy_definition());
     validate_trust_policy(&manifest, &policy).unwrap();
     for pointer in [
         "/schema_version",
@@ -641,8 +606,7 @@ fn policy_drift_and_same_version_relabeling_fail_closed() {
         "/scope/file_references",
         "/required_controls/0",
     ] {
-        let mut changed = policy.clone();
-        *changed.pointer_mut(pointer).unwrap() = json!("changed");
+        let changed = with_ptr(&policy, pointer, json!("changed"));
         assert_eq!(
             validate_trust_policy(&manifest, &changed),
             Err(ContractError::InvalidBundle)
@@ -657,8 +621,7 @@ fn policy_drift_and_same_version_relabeling_fail_closed() {
         "/entries/0/trust_policy_digest",
         "/entries/1/trust_policy_digest",
     ] {
-        let mut changed = manifest.clone();
-        *changed.pointer_mut(pointer).unwrap() = json!("changed");
+        let changed = with_ptr(&manifest, pointer, json!("changed"));
         assert_eq!(
             validate_trust_policy(&changed, &policy),
             Err(ContractError::InvalidBundle)
@@ -689,8 +652,7 @@ fn policy_drift_and_same_version_relabeling_fail_closed() {
 
 #[test]
 fn organization_path_ecmascript_schema_matches_runtime_for_unicode_separators() {
-    let definition = read_tool_definition();
-    let schema = &definition["inputSchema"]["properties"]["filePath"];
+    let schema = &read_tool_definition()["inputSchema"]["properties"]["filePath"];
     let mut cases = vec![
         ("Project/Source.swift".to_owned(), true),
         ("Shared Group/Source.swift".to_owned(), true),
@@ -700,33 +662,21 @@ fn organization_path_ecmascript_schema_matches_runtime_for_unicode_separators() 
         ("Project/".to_owned(), false),
         ("Project\n/Source.swift".to_owned(), false),
     ];
-    for separator in ['\u{2028}', '\u{2029}'] {
+    for sep in ['\u{2028}', '\u{2029}'] {
         cases.extend([
-            (format!("Group{separator}/Source.swift"), true),
-            (format!("Group{separator}/../Source.swift"), false),
-            (format!("Group{separator}/./Source.swift"), false),
-            (format!("Group{separator}//Source.swift"), false),
-            (format!("Group{separator}/.."), false),
-            (format!("Group{separator}/."), false),
-            (format!("Group{separator}/"), false),
+            (format!("Group{sep}/Source.swift"), true),
+            (format!("Group{sep}/../Source.swift"), false),
+            (format!("Group{sep}/./Source.swift"), false),
+            (format!("Group{sep}//Source.swift"), false),
+            (format!("Group{sep}/.."), false),
+            (format!("Group{sep}/."), false),
+            (format!("Group{sep}/"), false),
         ]);
     }
-    let input =
-        json!({"schema":schema, "paths":cases.iter().map(|(path, _)| path).collect::<Vec<_>>()});
+    let input = json!({"schema":schema, "paths":cases.iter().map(|(p, _)| p).collect::<Vec<_>>()});
     // JSON Schema patterns have ECMAScript semantics, so use the real engine.
     let output = std::process::Command::new("node")
-        .args([
-            "-e",
-            r#"
-            const {schema, paths} = JSON.parse(process.argv[1]);
-            const pattern = new RegExp(schema.pattern);
-            process.stdout.write(JSON.stringify(paths.map(path =>
-                Array.from(path).length >= schema.minLength &&
-                Array.from(path).length <= schema.maxLength &&
-                Buffer.byteLength(path, 'utf8') <= schema['x-maxUtf8Bytes'] &&
-                pattern.test(path))));
-        "#,
-        ])
+        .args(["-e", r#"const {schema, paths} = JSON.parse(process.argv[1]); const pattern = new RegExp(schema.pattern); process.stdout.write(JSON.stringify(paths.map(path => Array.from(path).length >= schema.minLength && Array.from(path).length <= schema.maxLength && Buffer.byteLength(path, 'utf8') <= schema['x-maxUtf8Bytes'] && pattern.test(path))));"#])
         .arg(input.to_string())
         .output()
         .expect("Node.js is required for the ECMAScript schema conformance test");

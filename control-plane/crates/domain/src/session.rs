@@ -1,9 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionGenerationStatus {
+    #[default]
     Active,
     Invalidated,
     Closed,
@@ -63,7 +64,7 @@ pub fn fresh_provider_process_for_disposition(disposition: Option<&str>) -> Opti
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SessionLineage {
     pub id: String,
     pub run_id: String,
@@ -76,7 +77,7 @@ pub struct SessionLineage {
     pub closed_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SessionGeneration {
     pub id: String,
     pub lineage_id: String,

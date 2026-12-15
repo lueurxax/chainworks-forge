@@ -54,14 +54,10 @@ pub fn contains_fragment(
 fn selector_span(bytes: &[u8], selector: &EvidenceSelector) -> Result<(usize, usize)> {
     Ok(match selector {
         EvidenceSelector::Bytes { start, end } => {
-            let start: usize = (*start)
-                .try_into()
-                .map_err(|_| EvidenceReadError::InvalidSelector)?;
-            let end: usize = (*end)
-                .try_into()
-                .map_err(|_| EvidenceReadError::InvalidSelector)?;
+            let start = usize::try_from(*start).map_err(|_| EvidenceReadError::InvalidSelector)?;
+            let end = usize::try_from(*end).map_err(|_| EvidenceReadError::InvalidSelector)?;
             if start > end || end > bytes.len() {
-                return Err(EvidenceReadError::InvalidSelector.into());
+                return Err(EvidenceReadError::InvalidSelector);
             }
             (start, end)
         }
@@ -69,13 +65,9 @@ fn selector_span(bytes: &[u8], selector: &EvidenceSelector) -> Result<(usize, us
     })
 }
 
-// A small validating span parser. serde_json validates scalar grammar and
-// decoded keys; this parser preserves each original value's byte boundaries.
-// Every object is visited (not only the chosen branch), so duplicates anywhere
-// make the JSON ambiguous and invalidate the request.
 fn json_token_span(bytes: &[u8], pointer: &str) -> Result<(usize, usize)> {
     if !pointer.is_empty() && !pointer.starts_with('/') {
-        return Err(EvidenceReadError::InvalidSelector.into());
+        return Err(EvidenceReadError::InvalidSelector);
     }
     let path: Vec<String> = if pointer.is_empty() {
         vec![]
@@ -83,7 +75,7 @@ fn json_token_span(bytes: &[u8], pointer: &str) -> Result<(usize, usize)> {
         pointer[1..]
             .split('/')
             .map(decode_pointer)
-            .collect::<std::result::Result<_, _>>()?
+            .collect::<Result<_>>()?
     };
     let mut parser = SpanParser {
         bytes,
@@ -93,11 +85,9 @@ fn json_token_span(bytes: &[u8], pointer: &str) -> Result<(usize, usize)> {
     parser.value(&path, true, 0)?;
     parser.whitespace();
     if parser.pos != bytes.len() {
-        return Err(EvidenceReadError::InvalidSelector.into());
+        return Err(EvidenceReadError::InvalidSelector);
     }
-    parser
-        .selected
-        .ok_or_else(|| EvidenceReadError::NotFound.into())
+    parser.selected.ok_or(EvidenceReadError::NotFound)
 }
 
 fn decode_pointer(token: &str) -> std::result::Result<String, EvidenceReadError> {
@@ -244,6 +234,10 @@ impl SpanParser<'_> {
 mod tests {
     use super::*;
 
+    fn ptr(p: &str) -> EvidenceSelector {
+        EvidenceSelector::JsonPointer { pointer: p.into() }
+    }
+
     #[test]
     fn p113_original_json_tokens_and_ambiguous_documents() {
         assert!(serde_json::from_str::<EvidenceSelector>(
@@ -256,37 +250,20 @@ mod tests {
             ("/o", b"{ \"x\" : [ 1, 2 ] }".as_slice()),
             ("/o/x/1", b"2".as_slice()),
         ] {
-            assert_eq!(
-                select_fragment(
-                    bytes,
-                    &EvidenceSelector::JsonPointer {
-                        pointer: pointer.into()
-                    }
-                )
-                .unwrap(),
-                expected
-            );
+            assert_eq!(select_fragment(bytes, &ptr(pointer)).unwrap(), expected);
         }
-        for document in [
+        for doc in [
             b"{\"x\":1,\"x\":2}".as_slice(),
             b"{\"x\":1,\"\\u0078\":2}",
             b"{\"ok\":1,\"nested\":{\"x\":1,\"x\":2}}",
         ] {
             assert_eq!(
-                select_fragment(
-                    document,
-                    &EvidenceSelector::JsonPointer { pointer: "".into() }
-                ),
+                select_fragment(doc, &ptr("")),
                 Err(EvidenceReadError::InvalidSelector)
             );
         }
         assert_eq!(
-            select_fragment(
-                bytes,
-                &EvidenceSelector::JsonPointer {
-                    pointer: "/missing".into()
-                }
-            ),
+            select_fragment(bytes, &ptr("/missing")),
             Err(EvidenceReadError::NotFound)
         );
         assert_eq!(

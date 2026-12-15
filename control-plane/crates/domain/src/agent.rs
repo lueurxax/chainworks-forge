@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{AgentExecutionId, StageExecutionId};
 
 crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum AgentStatus {
+        #[default]
         Running => "running",
         Completed => "completed",
         Failed => "failed",
@@ -15,7 +16,7 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown AgentStatus: ");
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AgentExecution {
     pub id: AgentExecutionId,
     pub stage_execution_id: Option<StageExecutionId>,
@@ -45,61 +46,34 @@ pub struct AgentExecution {
     pub actual_mcp_observation_json: Option<String>,
     pub actual_xcode_runtime_observation_json: Option<String>,
     pub mcp_session_startup_latency_ms: Option<i64>,
-    /// P017: Owner-aware execution identity. Defaults to "stage_execution".
     pub owner_kind: Option<String>,
-    /// P017: Owner ID — stage_execution_id for stage-owned, mediation record ID for mediation-owned.
     pub owner_id: Option<String>,
-    /// P017: Mediation record ID when owner_kind = lead_conflict_mediation.
     pub lead_mediation_record_id: Option<String>,
-    /// P017: Origin stage execution ID for mediation-owned executions (compatibility context).
     pub origin_stage_execution_id: Option<String>,
-    // ── P017 R4 / API-002: per-attempt cost & transcript attribution ──
-    /// Total cost in cents reported by the provider for this execution
-    /// attempt (sum of provider-reported `cost_cents`). Always populated
-    /// for mediation-owned executions; stage-owned executions populate
-    /// when the provider reports usage.
     #[serde(default)]
     pub total_cost_cents: Option<i64>,
-    /// Provider input tokens for this attempt (from `UsageSnapshot`).
     #[serde(default)]
     pub input_tokens: Option<i64>,
-    /// Provider output tokens for this attempt (from `UsageSnapshot`).
     #[serde(default)]
     pub output_tokens: Option<i64>,
-    /// Provider cached input tokens for this attempt.
     #[serde(default)]
     pub cached_input_tokens: Option<i64>,
-    /// FK into `artifacts.id` for the session-transcript artifact when the
-    /// executor persisted one. Lets MCP/GraphQL `execution_attempts.transcript_ref`
-    /// resolve directly without artifact-name heuristics.
     #[serde(default)]
     pub transcript_artifact_id: Option<String>,
-    // ── P066: Toolchain cache mapping diagnostics ─────────────────────────────
-    /// Bounded JSON document describing the toolchain cache mapping outcome for
-    /// this execution attempt. NULL = pre-P066 legacy row (synthesize
-    /// mapping_state=legacy_row_unavailable northbound).
     #[serde(default)]
     pub actual_toolchain_mapping_diagnostics_json: Option<String>,
-    // ── P058: Escalation policy attribution columns ────────────────────────────
-    /// Escalation policy ID that governed this execution, if any.
     #[serde(default)]
     pub escalation_policy_id: Option<String>,
-    /// Policy content hash at the time this execution was scheduled.
     #[serde(default)]
     pub escalation_policy_hash: Option<String>,
-    /// Tier ID within the escalation chain that this execution belongs to.
     #[serde(default)]
     pub escalation_tier_id: Option<String>,
-    /// Raw tier kind (same_backend_retry | backend_profile | lead_mediation | pause).
     #[serde(default)]
     pub escalation_tier_kind_raw: Option<String>,
-    /// Raw trigger code that caused this tier to be selected.
     #[serde(default)]
     pub escalation_trigger_raw: Option<String>,
-    /// Digest version stamp for the blocker digest used at trigger classification.
     #[serde(default)]
     pub escalation_digest_version: Option<String>,
-    /// FK into escalation_ledger.id for the chain this execution belongs to.
     #[serde(default)]
     pub escalation_ledger_id: Option<String>,
 }
@@ -132,26 +106,19 @@ crate::enum_text::impl_text_codec! {
 }
 
 crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum AgentOutputSettlement {
+        #[default]
         None => "none",
         MissingRequiredOutputs => "missing_required_outputs",
         InvalidRequiredOutputs => "invalid_required_outputs",
         ValidOutputsFromCompletedExecution => "valid_outputs_from_completed_execution",
         ValidOutputsFromFailedExecution => "valid_outputs_from_failed_execution",
         IgnoredLateOutputs => "ignored_late_outputs",
-        /// P079: output was not produced by the original turn but was recovered via a
-        /// same-session repair turn. The P079 evidence row carries the typed settlement.
         ValidOutputsFromRepair => "valid_outputs_from_repair",
     }
     parse_error("Unknown AgentOutputSettlement: ");
-}
-
-impl Default for AgentOutputSettlement {
-    fn default() -> Self {
-        AgentOutputSettlement::None
-    }
 }
 
 crate::enum_text::impl_text_codec! {
@@ -170,7 +137,7 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown OperatorActionHint: ");
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentExecutionRuntimeFacts {
     pub agent_execution_id: AgentExecutionId,
     pub failure_kind: Option<AgentFailureKind>,
@@ -202,29 +169,11 @@ impl AgentExecutionRuntimeFacts {
     pub fn defaults_for(agent_execution_id: AgentExecutionId, now: DateTime<Utc>) -> Self {
         Self {
             agent_execution_id,
-            failure_kind: None,
-            failure_kind_raw_debug: None,
             failure_kind_version: 1,
-            failure_message_redacted: None,
             failure_message_redaction_version: 1,
-            retry_after: None,
-            operator_action_hint: None,
-            provider_exit_status: None,
-            transport_error_code: None,
-            supervision_classification: None,
-            output_settlement: AgentOutputSettlement::None,
-            valid_required_outputs: false,
-            late_output_count: 0,
-            ignored_late_output_count: 0,
-            session_reuse_reason: None,
-            quota_ledger_id: None,
-            runtime_preflight_phase: None,
-            runtime_preflight_attempt_count: None,
-            runtime_preflight_remediation: None,
-            runtime_preflight_provider_launched: None,
-            runtime_preflight_json: None,
             created_at: now,
             updated_at: now,
+            ..Self::default()
         }
     }
 }

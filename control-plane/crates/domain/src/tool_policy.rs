@@ -166,30 +166,19 @@ fn find_roots(tokens: &[String]) -> Vec<String> {
 }
 
 fn option_takes_value(token: &str) -> bool {
-    matches!(
-        token,
-        "-g" | "--glob"
-            | "--iglob"
-            | "--type"
-            | "-t"
-            | "--type-not"
-            | "-T"
-            | "-e"
-            | "--regexp"
-            | "-f"
-            | "--file"
-            | "--sort"
-            | "--max-count"
-            | "-m"
-            | "--max-filesize"
-    ) || token.starts_with("--glob=")
-        || token.starts_with("--iglob=")
-        || token.starts_with("--type=")
-        || token.starts_with("--type-not=")
-        || token.starts_with("--regexp=")
-        || token.starts_with("--file=")
-        || token.starts_with("--max-count=")
-        || token.starts_with("--max-filesize=")
+    const EQ: &[&str] = &[
+        "--glob",
+        "--iglob",
+        "--type",
+        "--type-not",
+        "--regexp",
+        "--file",
+        "--max-count",
+        "--max-filesize",
+    ];
+    matches!(token, "-g" | "-t" | "-T" | "-e" | "-f" | "--sort" | "-m")
+        || EQ.contains(&token)
+        || token.split_once('=').is_some_and(|(k, _)| EQ.contains(&k))
 }
 
 fn normalize_path_token(token: &str) -> String {
@@ -220,34 +209,38 @@ fn is_top_level_repo_area(path: &str) -> bool {
 
 fn has_generated_root_excludes(tokens: &[String]) -> bool {
     let joined = tokens.join(" ").to_ascii_lowercase();
-    let has_exclude_syntax = joined.contains("--glob")
-        || joined.contains(" -g ")
-        || joined.contains("-g!")
-        || joined.contains("-g'!")
-        || joined.contains("-g\"!")
-        || joined.contains("-path")
-        || joined.contains("-prune")
-        || joined.contains("--exclude");
+    let has_exclude_syntax = [
+        "--glob",
+        " -g ",
+        "-g!",
+        "-g'!",
+        "-g\"!",
+        "-path",
+        "-prune",
+        "--exclude",
+    ]
+    .iter()
+    .any(|s| joined.contains(s));
     has_exclude_syntax
         && [
-            &["control-plane/target"][..],
-            &["**/target"][..],
-            &[".build"][..],
-            &["deriveddata"][..],
-            &["node_modules"][..],
-            &[".git"][..],
-            &[".swiftpm"][..],
-            &[".forge-codex-acp"][..],
-            &[".junie"][..],
-            &[".claude"][..],
-            &[".codex"][..],
-            &[".xcresult"][..],
-            &[".dsym"][..],
-            &["**/build"][..],
-            &["**/dist"][..],
+            "control-plane/target",
+            "**/target",
+            ".build",
+            "deriveddata",
+            "node_modules",
+            ".git",
+            ".swiftpm",
+            ".forge-codex-acp",
+            ".junie",
+            ".claude",
+            ".codex",
+            ".xcresult",
+            ".dsym",
+            "**/build",
+            "**/dist",
         ]
         .iter()
-        .all(|needles| needles.iter().any(|needle| joined.contains(needle)))
+        .all(|needle| joined.contains(needle))
 }
 
 fn tokenize_shell_segment(segment: &str) -> Vec<String> {

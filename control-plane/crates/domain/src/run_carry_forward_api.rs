@@ -26,6 +26,63 @@ pub fn parse_request<T: de::DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_j
     serde_json::from_slice(bytes)
 }
 
+macro_rules! validated_string_newtype {
+    ($(#[$meta:meta])* $name:ident, |$val:ident| $check:expr $(; $($extra:item)*)?) => {
+        $(#[$meta])*
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+
+        impl TryFrom<String> for $name {
+            type Error = WireError;
+            fn try_from($val: String) -> Result<Self, Self::Error> {
+                $check?;
+                Ok(Self($val))
+            }
+        }
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+            $($($extra)*)?
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+    };
+}
+
+macro_rules! validated_copy_newtype {
+    ($name:ident($inner:ty, $wire:literal), |$val:ident| $check:expr) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(try_from = $wire, into = $wire)]
+        pub struct $name($inner);
+
+        impl TryFrom<$inner> for $name {
+            type Error = WireError;
+            fn try_from($val: $inner) -> Result<Self, Self::Error> {
+                $check?;
+                Ok(Self($val))
+            }
+        }
+
+        impl $name {
+            pub fn get(self) -> $inner {
+                self.0
+            }
+        }
+
+        impl From<$name> for $inner {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+    };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct CanonicalUuid(Uuid);
@@ -117,13 +174,10 @@ pub type Reason = BoundedText<4096>;
 pub type DefinitionPath = BoundedText<4096>;
 pub type PageCursor = BoundedText<4096>;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct RelativePath(String);
-
-impl TryFrom<String> for RelativePath {
-    type Error = WireError;
-    fn try_from(value: String) -> Result<Self, Self::Error> {
+validated_string_newtype!(
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    RelativePath,
+    |value| {
         let path = value.strip_suffix('/').unwrap_or(&value);
         if value.len() > 4096
             || value.chars().any(char::is_control)
@@ -132,37 +186,19 @@ impl TryFrom<String> for RelativePath {
                 .split('/')
                 .any(|part| part.is_empty() || part == "." || part == "..")
         {
-            return Err(WireError("normalized relative path required"));
+            Err(WireError("normalized relative path required"))
+        } else {
+            Ok(())
         }
-        Ok(Self(value))
     }
-}
+);
 
-impl RelativePath {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<RelativePath> for String {
-    fn from(value: RelativePath) -> Self {
-        value.0
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u16", into = "u16")]
-pub struct PageLimit(u16);
-
-impl TryFrom<u16> for PageLimit {
-    type Error = WireError;
-    fn try_from(value: u16) -> Result<Self, Self::Error> {
-        if !(1..=500).contains(&value) {
-            return Err(WireError("limit must be 1..=500"));
-        }
-        Ok(Self(value))
-    }
-}
+validated_copy_newtype!(PageLimit(u16, "u16"), |value| {
+    (1..=500)
+        .contains(&value)
+        .then_some(())
+        .ok_or(WireError("limit must be 1..=500"))
+});
 
 impl Default for PageLimit {
     fn default() -> Self {
@@ -170,43 +206,11 @@ impl Default for PageLimit {
     }
 }
 
-impl PageLimit {
-    pub fn get(self) -> u16 {
-        self.0
-    }
-}
-
-impl From<PageLimit> for u16 {
-    fn from(value: PageLimit) -> Self {
-        value.0
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u64", into = "u64")]
-pub struct OperationVersion(u64);
-
-impl TryFrom<u64> for OperationVersion {
-    type Error = WireError;
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        if value == 0 || value > i64::MAX as u64 {
-            return Err(WireError("positive i64 version required"));
-        }
-        Ok(Self(value))
-    }
-}
-
-impl OperationVersion {
-    pub fn get(self) -> u64 {
-        self.0
-    }
-}
-
-impl From<OperationVersion> for u64 {
-    fn from(value: OperationVersion) -> Self {
-        value.0
-    }
-}
+validated_copy_newtype!(OperationVersion(u64, "u64"), |value| {
+    (value != 0 && value <= i64::MAX as u64)
+        .then_some(())
+        .ok_or(WireError("positive i64 version required"))
+});
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
@@ -288,177 +292,161 @@ impl From<IncludeDirtyWork> for bool {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExcludedWorkspacePath {
-    pub path: RelativePath,
-    pub reason: Reason,
+macro_rules! wire_structs {
+    ($($(#[$m:meta])* pub struct $name:ident { $($body:tt)* })*) => {
+        $(
+            $(#[$m])*
+            #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+            #[serde(deny_unknown_fields)]
+            pub struct $name { $($body)* }
+        )*
+    };
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CarryForwardSelection {
-    pub proposal_input: InputReference,
-    #[serde(deserialize_with = "unique_references")]
-    pub reference_inputs: BoundedList<InputReference, 128>,
-    pub include_dirty_work: IncludeDirtyWork,
-    #[serde(deserialize_with = "unique_exclusions")]
-    pub excluded_workspace_paths: BoundedList<ExcludedWorkspacePath, 128>,
+macro_rules! wire_enums {
+    ($($(#[$m:meta])* pub enum $name:ident { $($body:tt)* })*) => {
+        $(
+            $(#[$m])*
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+            #[serde(rename_all = "snake_case")]
+            pub enum $name { $($body)* }
+        )*
+    };
+}
+
+wire_structs! {
+    pub struct ExcludedWorkspacePath {
+        pub path: RelativePath,
+        pub reason: Reason,
+    }
+    pub struct CarryForwardSelection {
+        pub proposal_input: InputReference,
+        #[serde(deserialize_with = "unique_references")]
+        pub reference_inputs: BoundedList<InputReference, 128>,
+        pub include_dirty_work: IncludeDirtyWork,
+        #[serde(deserialize_with = "unique_exclusions")]
+        pub excluded_workspace_paths: BoundedList<ExcludedWorkspacePath, 128>,
+    }
+}
+
+fn unique_bounded<'de, T: Deserialize<'de>, K: Ord, const N: usize, D: Deserializer<'de>>(
+    d: D,
+    key: impl Fn(&T) -> K,
+    msg: &str,
+) -> Result<BoundedList<T, N>, D::Error> {
+    let values = BoundedList::<T, N>::deserialize(d)?;
+    if values.0.iter().map(key).collect::<BTreeSet<_>>().len() != values.0.len() {
+        return Err(de::Error::custom(msg));
+    }
+    Ok(values)
 }
 
 fn unique_references<'de, D: Deserializer<'de>>(
     d: D,
 ) -> Result<BoundedList<InputReference, 128>, D::Error> {
-    let values = BoundedList::<InputReference, 128>::deserialize(d)?;
-    if values.0.iter().collect::<BTreeSet<_>>().len() != values.0.len() {
-        return Err(de::Error::custom("duplicate reference"));
-    }
-    Ok(values)
+    unique_bounded(d, |e: &InputReference| e.clone(), "duplicate reference")
 }
 
 fn unique_exclusions<'de, D: Deserializer<'de>>(
     d: D,
 ) -> Result<BoundedList<ExcludedWorkspacePath, 128>, D::Error> {
-    let values = BoundedList::<ExcludedWorkspacePath, 128>::deserialize(d)?;
-    if values
-        .0
-        .iter()
-        .map(|e| e.path.as_str().trim_end_matches('/'))
-        .collect::<BTreeSet<_>>()
-        .len()
-        != values.0.len()
-    {
-        return Err(de::Error::custom("duplicate exclusion"));
+    unique_bounded(
+        d,
+        |e: &ExcludedWorkspacePath| e.path.as_str().trim_end_matches('/').to_owned(),
+        "duplicate exclusion",
+    )
+}
+
+wire_structs! {
+    pub struct CarryForwardDeliveryConfiguration {
+        pub repo_identifier: BoundedText<4096>,
+        pub repo_root: DefinitionPath,
+        pub base_branch: BoundedText<4096>,
+        pub worktree_base_path: DefinitionPath,
+        pub target_branch: BoundedText<4096>,
+        pub release_target_id: Option<BoundedText<4096>>,
+        pub release_mode: Option<BoundedText<64>>,
     }
-    Ok(values)
 }
 
-/// Strict JSON-string payload matching the existing StartRun delivery shape.
-/// The service must bind its repository and generated destinations to the source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct DeliveryConfigurationJson(String);
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CarryForwardDeliveryConfiguration {
-    pub repo_identifier: BoundedText<4096>,
-    pub repo_root: DefinitionPath,
-    pub base_branch: BoundedText<4096>,
-    pub worktree_base_path: DefinitionPath,
-    pub target_branch: BoundedText<4096>,
-    pub release_target_id: Option<BoundedText<4096>>,
-    pub release_mode: Option<BoundedText<64>>,
-}
-
-impl TryFrom<String> for DeliveryConfigurationJson {
-    type Error = WireError;
-    fn try_from(value: String) -> Result<Self, Self::Error> {
+validated_string_newtype!(
+    /// Strict JSON-string payload matching the existing StartRun delivery shape.
+    /// The service must bind its repository and generated destinations to the source.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    DeliveryConfigurationJson,
+    |value| {
         if value.len() > MAX_REQUEST_BYTES {
             return Err(WireError("delivery configuration too large"));
         }
         serde_json::from_str::<CarryForwardDeliveryConfiguration>(&value)
-            .map_err(|_| WireError("invalid delivery configuration"))?;
-        Ok(Self(value))
-    }
-}
-
-impl DeliveryConfigurationJson {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+            .map(|_| ())
+            .map_err(|_| WireError("invalid delivery configuration"))
+    };
     pub fn decode(&self) -> CarryForwardDeliveryConfiguration {
         serde_json::from_str(&self.0).expect("validated immutable delivery configuration")
     }
-}
+);
 
-impl From<DeliveryConfigurationJson> for String {
-    fn from(value: DeliveryConfigurationJson) -> Self {
-        value.0
+wire_structs! {
+    pub struct PreviewTarget {
+        pub workflow_yaml_path: DefinitionPath,
+        pub agent_catalog_yaml_path: DefinitionPath,
+        pub expected_workflow_snapshot_hash: Option<ContentDigest>,
+        pub expected_catalog_snapshot_hash: Option<ContentDigest>,
+        pub delivery_configuration_json: DeliveryConfigurationJson,
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PreviewTarget {
-    pub workflow_yaml_path: DefinitionPath,
-    pub agent_catalog_yaml_path: DefinitionPath,
-    pub expected_workflow_snapshot_hash: Option<ContentDigest>,
-    pub expected_catalog_snapshot_hash: Option<ContentDigest>,
-    pub delivery_configuration_json: DeliveryConfigurationJson,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CarryForwardTarget {
-    pub workflow_yaml_path: DefinitionPath,
-    pub agent_catalog_yaml_path: DefinitionPath,
-    pub expected_workflow_snapshot_hash: ContentDigest,
-    pub expected_catalog_snapshot_hash: ContentDigest,
-    pub delivery_configuration_json: DeliveryConfigurationJson,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContinuationPreviewRequest {
-    pub run_id: CanonicalUuid,
-    pub target: PreviewTarget,
-    pub selection: CarryForwardSelection,
-    pub profile: CarryForwardProfile,
-    pub cursor: Option<PageCursor>,
-    #[serde(default)]
-    pub limit: PageLimit,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContinueBlockedRequest {
-    pub run_id: CanonicalUuid,
-    pub target: CarryForwardTarget,
-    pub selection: CarryForwardSelection,
-    pub profile: CarryForwardProfile,
-    pub cursor: Option<PageCursor>,
-    #[serde(default)]
-    pub limit: PageLimit,
-    pub expected_plan_sha256: ContentDigest,
-    pub caller_request_id: CallerRequestId,
-    pub reason: Reason,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContinuationGetRequest {
-    pub operation_id: CanonicalUuid,
-    pub cursor: Option<PageCursor>,
-    #[serde(default)]
-    pub limit: PageLimit,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContinuationActivateRequest {
-    pub operation_id: CanonicalUuid,
-    pub expected_version: OperationVersion,
-    pub expected_manifest_sha256: ContentDigest,
-    pub caller_request_id: CallerRequestId,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContinuationReconcileRequest {
-    pub operation_id: CanonicalUuid,
-    pub expected_version: OperationVersion,
-    pub caller_request_id: CallerRequestId,
-    pub reason: Reason,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContinuationAbortRequest {
-    pub operation_id: CanonicalUuid,
-    pub expected_version: OperationVersion,
-    pub caller_request_id: CallerRequestId,
-    pub reason: Reason,
+    pub struct CarryForwardTarget {
+        pub workflow_yaml_path: DefinitionPath,
+        pub agent_catalog_yaml_path: DefinitionPath,
+        pub expected_workflow_snapshot_hash: ContentDigest,
+        pub expected_catalog_snapshot_hash: ContentDigest,
+        pub delivery_configuration_json: DeliveryConfigurationJson,
+    }
+    pub struct ContinuationPreviewRequest {
+        pub run_id: CanonicalUuid,
+        pub target: PreviewTarget,
+        pub selection: CarryForwardSelection,
+        pub profile: CarryForwardProfile,
+        pub cursor: Option<PageCursor>,
+        #[serde(default)]
+        pub limit: PageLimit,
+    }
+    pub struct ContinueBlockedRequest {
+        pub run_id: CanonicalUuid,
+        pub target: CarryForwardTarget,
+        pub selection: CarryForwardSelection,
+        pub profile: CarryForwardProfile,
+        pub cursor: Option<PageCursor>,
+        #[serde(default)]
+        pub limit: PageLimit,
+        pub expected_plan_sha256: ContentDigest,
+        pub caller_request_id: CallerRequestId,
+        pub reason: Reason,
+    }
+    pub struct ContinuationGetRequest {
+        pub operation_id: CanonicalUuid,
+        pub cursor: Option<PageCursor>,
+        #[serde(default)]
+        pub limit: PageLimit,
+    }
+    pub struct ContinuationActivateRequest {
+        pub operation_id: CanonicalUuid,
+        pub expected_version: OperationVersion,
+        pub expected_manifest_sha256: ContentDigest,
+        pub caller_request_id: CallerRequestId,
+    }
+    pub struct ContinuationReconcileRequest {
+        pub operation_id: CanonicalUuid,
+        pub expected_version: OperationVersion,
+        pub caller_request_id: CallerRequestId,
+        pub reason: Reason,
+    }
+    pub struct ContinuationAbortRequest {
+        pub operation_id: CanonicalUuid,
+        pub expected_version: OperationVersion,
+        pub caller_request_id: CallerRequestId,
+        pub reason: Reason,
+    }
 }
 
 macro_rules! wire_literal {
@@ -484,15 +472,19 @@ wire_literal!(TransportErrorSchema, "p039_transport_error_v1");
 wire_literal!(CommandOutcomeUnknownCode, "command_outcome_unknown");
 wire_literal!(ReplaySameRequestAction, "replay_same_request");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContinuationPhase {
-    Preparing,
-    Prepared,
-    Aborting,
-    NeedsReconciliation,
-    Activated,
-    Aborted,
+crate::enum_text::impl_text_codec! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ContinuationPhase {
+        Preparing => "preparing",
+        Prepared => "prepared",
+        Aborting => "aborting",
+        NeedsReconciliation => "needs_reconciliation",
+        Activated => "activated",
+        Aborted => "aborted",
+    }
+    as_str(self);
+    parse_error("unknown ContinuationPhase: ");
 }
 
 /// Unknown phases are retained only for diagnostics, never for commands.
@@ -502,15 +494,7 @@ pub struct ReadbackPhase(BoundedText<256>);
 
 impl ReadbackPhase {
     pub fn known(&self) -> Option<ContinuationPhase> {
-        match self.0.as_str() {
-            "preparing" => Some(ContinuationPhase::Preparing),
-            "prepared" => Some(ContinuationPhase::Prepared),
-            "aborting" => Some(ContinuationPhase::Aborting),
-            "needs_reconciliation" => Some(ContinuationPhase::NeedsReconciliation),
-            "activated" => Some(ContinuationPhase::Activated),
-            "aborted" => Some(ContinuationPhase::Aborted),
-            _ => None,
-        }
+        self.0.as_str().parse().ok()
     }
     pub fn as_str(&self) -> &str {
         self.0.as_str()
@@ -531,70 +515,24 @@ impl From<ReadbackPhase> for BoundedText<256> {
 
 impl From<ContinuationPhase> for ReadbackPhase {
     fn from(value: ContinuationPhase) -> Self {
-        let text = match value {
-            ContinuationPhase::Preparing => "preparing",
-            ContinuationPhase::Prepared => "prepared",
-            ContinuationPhase::Aborting => "aborting",
-            ContinuationPhase::NeedsReconciliation => "needs_reconciliation",
-            ContinuationPhase::Activated => "activated",
-            ContinuationPhase::Aborted => "aborted",
-        };
-        Self(BoundedText(text.into()))
+        Self(BoundedText(value.as_str().into()))
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContinuationReasonCode {
-    SourceNotBlocked,
-    SourceBusy,
-    SourceContinued,
-    ContinuationInProgress,
-    UnsupportedFrontier,
-    TargetProfileInvalid,
-    TargetPolicyIncompatible,
-    SourceChanged,
-    PreparedMaterialChanged,
-    ArtifactProvenanceInvalid,
-    UnsafePath,
-    DestinationConflict,
-    HeadlessEffectUnresolved,
-    EffectOutcomeUnknown,
-    HistoricalBindingUnproven,
-    ContinuationBudgetExceeded,
-    IdempotencyConflict,
-    StaleOperationVersion,
-    ContinuationCapacity,
-    StorageUnavailable,
-    RolloutHold,
-    PreviewStale,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContinuationNextAction {
-    None,
-    Inspect,
-    AwaitWorker,
-    RefreshPreview,
-    ReadOperation,
-    ExplicitReconcile,
-    ResolveHold,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContinuationCommandStatus {
-    Accepted,
-    Denied,
-    Replayed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReplayOf {
-    Accepted,
-    Denied,
+wire_enums! {
+    pub enum ContinuationReasonCode {
+        SourceNotBlocked, SourceBusy, SourceContinued, ContinuationInProgress, UnsupportedFrontier,
+        TargetProfileInvalid, TargetPolicyIncompatible, SourceChanged, PreparedMaterialChanged,
+        ArtifactProvenanceInvalid, UnsafePath, DestinationConflict, HeadlessEffectUnresolved,
+        EffectOutcomeUnknown, HistoricalBindingUnproven, ContinuationBudgetExceeded,
+        IdempotencyConflict, StaleOperationVersion, ContinuationCapacity, StorageUnavailable,
+        RolloutHold, PreviewStale,
+    }
+    pub enum ContinuationNextAction {
+        None, Inspect, AwaitWorker, RefreshPreview, ReadOperation, ExplicitReconcile, ResolveHold,
+    }
+    pub enum ContinuationCommandStatus { Accepted, Denied, Replayed }
+    pub enum ReplayOf { Accepted, Denied }
 }
 
 // A deserialize_with field is required even for Option<T>: missing is not null.
@@ -608,68 +546,68 @@ fn required_field<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Resul
     T::deserialize(d)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContinuationOperationSummary {
-    pub operation_id: CanonicalUuid,
-    pub phase: ContinuationPhase,
-    pub version: OperationVersion,
-    #[serde(deserialize_with = "required_nullable")]
-    pub successor_run_id: Option<CanonicalUuid>,
+wire_structs! {
+    pub struct ContinuationOperationSummary {
+        pub operation_id: CanonicalUuid,
+        pub phase: ContinuationPhase,
+        pub version: OperationVersion,
+        #[serde(deserialize_with = "required_nullable")]
+        pub successor_run_id: Option<CanonicalUuid>,
+    }
+    pub struct ContinuationDenial {
+        pub code: ContinuationReasonCode,
+        pub message: Reason,
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContinuationDenial {
-    pub code: ContinuationReasonCode,
-    pub message: Reason,
+macro_rules! validated_wire {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident ($wire:ident = $wire_str:literal) {
+            $(
+                $(#[$fmeta:meta])*
+                pub $field:ident : $ty:ty,
+            )*
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(try_from = $wire_str)]
+        pub struct $name {
+            $(pub $field: $ty,)*
+        }
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct $wire {
+            $($(#[$fmeta])* $field: $ty,)*
+        }
+
+        impl TryFrom<$wire> for $name {
+            type Error = WireError;
+            fn try_from(v: $wire) -> Result<Self, Self::Error> {
+                let result = Self { $($field: v.$field,)* };
+                result.validate()?;
+                Ok(result)
+            }
+        }
+    };
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "CommandResultWire")]
-pub struct RunContinuationCommandResultV1 {
-    pub schema_version: CommandResultSchema,
-    pub status: ContinuationCommandStatus,
-    pub caller_request_id: CallerRequestId,
-    pub journal_id: Option<CanonicalUuid>,
-    pub operation: Option<ContinuationOperationSummary>,
-    pub denial: Option<ContinuationDenial>,
-    pub next_action: ContinuationNextAction,
-    pub replay_of: Option<ReplayOf>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CommandResultWire {
-    schema_version: CommandResultSchema,
-    status: ContinuationCommandStatus,
-    caller_request_id: CallerRequestId,
-    #[serde(deserialize_with = "required_nullable")]
-    journal_id: Option<CanonicalUuid>,
-    #[serde(deserialize_with = "required_nullable")]
-    operation: Option<ContinuationOperationSummary>,
-    #[serde(deserialize_with = "required_nullable")]
-    denial: Option<ContinuationDenial>,
-    next_action: ContinuationNextAction,
-    #[serde(deserialize_with = "required_nullable")]
-    replay_of: Option<ReplayOf>,
-}
-
-impl TryFrom<CommandResultWire> for RunContinuationCommandResultV1 {
-    type Error = WireError;
-    fn try_from(v: CommandResultWire) -> Result<Self, Self::Error> {
-        let result = Self {
-            schema_version: v.schema_version,
-            status: v.status,
-            caller_request_id: v.caller_request_id,
-            journal_id: v.journal_id,
-            operation: v.operation,
-            denial: v.denial,
-            next_action: v.next_action,
-            replay_of: v.replay_of,
-        };
-        result.validate()?;
-        Ok(result)
+validated_wire! {
+    pub struct RunContinuationCommandResultV1 (CommandResultWire = "CommandResultWire") {
+        pub schema_version: CommandResultSchema,
+        pub status: ContinuationCommandStatus,
+        pub caller_request_id: CallerRequestId,
+        #[serde(deserialize_with = "required_nullable")]
+        pub journal_id: Option<CanonicalUuid>,
+        #[serde(deserialize_with = "required_nullable")]
+        pub operation: Option<ContinuationOperationSummary>,
+        #[serde(deserialize_with = "required_nullable")]
+        pub denial: Option<ContinuationDenial>,
+        pub next_action: ContinuationNextAction,
+        #[serde(deserialize_with = "required_nullable")]
+        pub replay_of: Option<ReplayOf>,
     }
 }
 
@@ -732,37 +670,14 @@ pub struct RunCarryForwardPreviewStaleV1 {
     pub next_action: RefreshPreviewAction,
 }
 
-/// A known preview hold before a complete source witness can be established.
-/// It carries no fabricated witness, digest, inventory or operation identity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "PreviewHoldWire")]
-pub struct RunCarryForwardPreviewHoldV1 {
-    pub schema_version: PreviewHoldSchema,
-    pub source_run_id: CanonicalUuid,
-    pub holds: BoundedList<ContinuationDenial, 128>,
-    pub next_action: ContinuationNextAction,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreviewHoldWire {
-    schema_version: PreviewHoldSchema,
-    source_run_id: CanonicalUuid,
-    holds: BoundedList<ContinuationDenial, 128>,
-    next_action: ContinuationNextAction,
-}
-
-impl TryFrom<PreviewHoldWire> for RunCarryForwardPreviewHoldV1 {
-    type Error = WireError;
-    fn try_from(value: PreviewHoldWire) -> Result<Self, Self::Error> {
-        let result = Self {
-            schema_version: value.schema_version,
-            source_run_id: value.source_run_id,
-            holds: value.holds,
-            next_action: value.next_action,
-        };
-        result.validate()?;
-        Ok(result)
+validated_wire! {
+    /// A known preview hold before a complete source witness can be established.
+    /// It carries no fabricated witness, digest, inventory or operation identity.
+    pub struct RunCarryForwardPreviewHoldV1 (PreviewHoldWire = "PreviewHoldWire") {
+        pub schema_version: PreviewHoldSchema,
+        pub source_run_id: CanonicalUuid,
+        pub holds: BoundedList<ContinuationDenial, 128>,
+        pub next_action: ContinuationNextAction,
     }
 }
 
@@ -783,50 +698,28 @@ impl RunCarryForwardPreviewHoldV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct P039TransportErrorV1 {
-    pub schema_version: TransportErrorSchema,
-    pub code: CommandOutcomeUnknownCode,
-    pub next_action: ReplaySameRequestAction,
+wire_structs! {
+    pub struct P039TransportErrorV1 {
+        pub schema_version: TransportErrorSchema,
+        pub code: CommandOutcomeUnknownCode,
+        pub next_action: ReplaySameRequestAction,
+    }
+    pub struct RunContinuationAdmissionV1 {
+        pub schema_version: AdmissionSchema,
+        pub enabled: bool,
+        #[serde(deserialize_with = "required_nullable")]
+        pub reason: Option<Reason>,
+        pub fences_enforced: bool,
+        pub reconcile_available: bool,
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecutionDisposition {
-    SourceReserved,
-    SourceHistorical,
-    SuccessorPendingReview,
-    AbortedSourceBlocked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VerificationStatus {
-    Unverified,
-    Pending,
-    Verified,
-    Failed,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProjectionFreshness {
-    Fresh,
-    Stale,
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunContinuationAdmissionV1 {
-    pub schema_version: AdmissionSchema,
-    pub enabled: bool,
-    #[serde(deserialize_with = "required_nullable")]
-    pub reason: Option<Reason>,
-    pub fences_enforced: bool,
-    pub reconcile_available: bool,
+wire_enums! {
+    pub enum ExecutionDisposition {
+        SourceReserved, SourceHistorical, SuccessorPendingReview, AbortedSourceBlocked,
+    }
+    pub enum VerificationStatus { Unverified, Pending, Verified, Failed, Unknown }
+    pub enum ProjectionFreshness { Fresh, Stale, Unknown }
 }
 
 // Generate the same strict compact/detail fields without serde flatten, which
@@ -872,55 +765,45 @@ readback_type!(RunContinuationCompactReadbackV1);
 readback_type!(RunContinuationReadbackV1,
     manifest_page: BoundedList<CarryForwardEntryV1, 500>, next_cursor: Option<PageCursor>);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunCarryForwardLinksV1 {
-    pub schema_version: LinksSchema,
-    #[serde(deserialize_with = "required_nullable")]
-    pub incoming: Option<RunContinuationCompactReadbackV1>,
-    #[serde(deserialize_with = "required_nullable")]
-    pub outgoing: Option<RunContinuationCompactReadbackV1>,
+wire_enums! {
+    pub enum HistoricalApprovalRelation { Bound, HistoricalBindingUnproven, NotApplicable }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HistoricalApprovalRelation {
-    Bound,
-    HistoricalBindingUnproven,
-    NotApplicable,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CarryForwardHashedEntryV1 {
-    pub entry_id: BoundedText<256>,
-    pub source_namespace: BoundedText<256>,
-    #[serde(deserialize_with = "required_nullable")]
-    pub source_artifact_id: Option<CanonicalUuid>,
-    pub logical_name: BoundedText<256>,
-    pub source_relative_path: RelativePath,
-    pub sha256: ContentDigest,
-    pub bytes: u64,
-    pub mode: u32,
-    #[serde(deserialize_with = "required_nullable")]
-    pub source_contract: Option<BoundedText<256>>,
-    #[serde(deserialize_with = "required_nullable")]
-    pub source_schema_version: Option<BoundedText<256>>,
-    pub target_logical_name: BoundedText<256>,
-    pub reason: Reason,
-    pub historical_approval_relation: HistoricalApprovalRelation,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CarryForwardExcludedEntryV1 {
-    pub entry_id: BoundedText<256>,
-    pub source_namespace: BoundedText<256>,
-    #[serde(deserialize_with = "required_nullable")]
-    pub source_artifact_id: Option<CanonicalUuid>,
-    pub logical_name: BoundedText<256>,
-    pub source_relative_path: RelativePath,
-    pub reason: Reason,
+wire_structs! {
+    pub struct RunCarryForwardLinksV1 {
+        pub schema_version: LinksSchema,
+        #[serde(deserialize_with = "required_nullable")]
+        pub incoming: Option<RunContinuationCompactReadbackV1>,
+        #[serde(deserialize_with = "required_nullable")]
+        pub outgoing: Option<RunContinuationCompactReadbackV1>,
+    }
+    pub struct CarryForwardHashedEntryV1 {
+        pub entry_id: BoundedText<256>,
+        pub source_namespace: BoundedText<256>,
+        #[serde(deserialize_with = "required_nullable")]
+        pub source_artifact_id: Option<CanonicalUuid>,
+        pub logical_name: BoundedText<256>,
+        pub source_relative_path: RelativePath,
+        pub sha256: ContentDigest,
+        pub bytes: u64,
+        pub mode: u32,
+        #[serde(deserialize_with = "required_nullable")]
+        pub source_contract: Option<BoundedText<256>>,
+        #[serde(deserialize_with = "required_nullable")]
+        pub source_schema_version: Option<BoundedText<256>>,
+        pub target_logical_name: BoundedText<256>,
+        pub reason: Reason,
+        pub historical_approval_relation: HistoricalApprovalRelation,
+    }
+    pub struct CarryForwardExcludedEntryV1 {
+        pub entry_id: BoundedText<256>,
+        pub source_namespace: BoundedText<256>,
+        #[serde(deserialize_with = "required_nullable")]
+        pub source_artifact_id: Option<CanonicalUuid>,
+        pub logical_name: BoundedText<256>,
+        pub source_relative_path: RelativePath,
+        pub reason: Reason,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -932,35 +815,21 @@ pub enum CarryForwardEntryV1 {
     Excluded(CarryForwardExcludedEntryV1),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct GitObjectId(String);
-
-impl TryFrom<String> for GitObjectId {
-    type Error = WireError;
-    fn try_from(value: String) -> Result<Self, Self::Error> {
+validated_string_newtype!(
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    GitObjectId,
+    |value| {
         if !matches!(value.len(), 40 | 64)
             || !value
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
-            return Err(WireError("canonical Git object ID required"));
+            Err(WireError("canonical Git object ID required"))
+        } else {
+            Ok(())
         }
-        Ok(Self(value))
     }
-}
-
-impl GitObjectId {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<GitObjectId> for String {
-    fn from(value: GitObjectId) -> Self {
-        value.0
-    }
-}
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
@@ -988,70 +857,80 @@ impl<const MAX: u64> From<BoundedCount<MAX>> for u64 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DirectoryIdentityV1 {
-    pub root: BoundedText<256>,
-    pub device: u64,
-    pub inode: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SourceWitnessV1 {
-    pub workflow_snapshot_hash: ContentDigest,
-    pub catalog_snapshot_hash: ContentDigest,
-    pub stage_execution_id: CanonicalUuid,
-    pub cursor: BoundedText<4096>,
-    pub journal_ids: BoundedList<CanonicalUuid, 128>,
-    pub approval_ids: BoundedList<CanonicalUuid, 128>,
-    pub artifact_generation_ids: BoundedList<CanonicalUuid, 128>,
-    pub idea_sha256: ContentDigest,
-    pub head: GitObjectId,
-    pub tree: GitObjectId,
-    pub index_sha256: ContentDigest,
-    pub content_sha256: ContentDigest,
-    pub directory_identities: BoundedList<DirectoryIdentityV1, 128>,
-    pub settled_ownership_effect_sha256: ContentDigest,
-}
-
-/// Detailed inventories remain in the canonical plan/manifest, not this summary.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkspaceSnapshotSummaryV1 {
-    pub base_branch: BoundedText<4096>,
-    pub base_revision: GitObjectId,
-    pub head: GitObjectId,
-    pub staged_patch_sha256: ContentDigest,
-    pub unstaged_patch_sha256: ContentDigest,
-    pub inventory_sha256: ContentDigest,
-    pub untracked_count: BoundedCount<50000>,
-    pub deleted_count: BoundedCount<50000>,
-    pub link_count: BoundedCount<50000>,
-    pub target_content_sha256: ContentDigest,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CapabilityDeltaV1 {
-    pub added: BoundedList<BoundedText<256>, 128>,
-    pub removed: BoundedList<BoundedText<256>, 128>,
-    pub sha256: ContentDigest,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CarryForwardLimitsV1 {
-    pub max_entries: BoundedCount<50000>,
-    pub max_preservation_bytes: BoundedCount<2147483648>,
-    pub max_file_bytes: BoundedCount<268435456>,
-    pub max_reference_artifacts:
-        BoundedCount<{ crate::run_carry_forward::MAX_REFERENCE_ARTIFACTS as u64 }>,
-    pub max_request_bytes: BoundedCount<1048576>,
-    pub max_summary_bytes: BoundedCount<65536>,
-    pub default_page_size: PageLimit,
-    pub max_page_size: PageLimit,
-    pub streaming_buffer_bytes: BoundedCount<1048576>,
+wire_structs! {
+    pub struct DirectoryIdentityV1 {
+        pub root: BoundedText<256>,
+        pub device: u64,
+        pub inode: u64,
+    }
+    pub struct SourceWitnessV1 {
+        pub workflow_snapshot_hash: ContentDigest,
+        pub catalog_snapshot_hash: ContentDigest,
+        pub stage_execution_id: CanonicalUuid,
+        pub cursor: BoundedText<4096>,
+        pub journal_ids: BoundedList<CanonicalUuid, 128>,
+        pub approval_ids: BoundedList<CanonicalUuid, 128>,
+        pub artifact_generation_ids: BoundedList<CanonicalUuid, 128>,
+        pub idea_sha256: ContentDigest,
+        pub head: GitObjectId,
+        pub tree: GitObjectId,
+        pub index_sha256: ContentDigest,
+        pub content_sha256: ContentDigest,
+        pub directory_identities: BoundedList<DirectoryIdentityV1, 128>,
+        pub settled_ownership_effect_sha256: ContentDigest,
+    }
+    /// Detailed inventories remain in the canonical plan/manifest, not this summary.
+    pub struct WorkspaceSnapshotSummaryV1 {
+        pub base_branch: BoundedText<4096>,
+        pub base_revision: GitObjectId,
+        pub head: GitObjectId,
+        pub staged_patch_sha256: ContentDigest,
+        pub unstaged_patch_sha256: ContentDigest,
+        pub inventory_sha256: ContentDigest,
+        pub untracked_count: BoundedCount<50000>,
+        pub deleted_count: BoundedCount<50000>,
+        pub link_count: BoundedCount<50000>,
+        pub target_content_sha256: ContentDigest,
+    }
+    pub struct CapabilityDeltaV1 {
+        pub added: BoundedList<BoundedText<256>, 128>,
+        pub removed: BoundedList<BoundedText<256>, 128>,
+        pub sha256: ContentDigest,
+    }
+    pub struct CarryForwardLimitsV1 {
+        pub max_entries: BoundedCount<50000>,
+        pub max_preservation_bytes: BoundedCount<2147483648>,
+        pub max_file_bytes: BoundedCount<268435456>,
+        pub max_reference_artifacts:
+            BoundedCount<{ crate::run_carry_forward::MAX_REFERENCE_ARTIFACTS as u64 }>,
+        pub max_request_bytes: BoundedCount<1048576>,
+        pub max_summary_bytes: BoundedCount<65536>,
+        pub default_page_size: PageLimit,
+        pub max_page_size: PageLimit,
+        pub streaming_buffer_bytes: BoundedCount<1048576>,
+    }
+    pub struct RunCarryForwardPlanSummaryV1 {
+        pub source_run_id: CanonicalUuid,
+        pub source_witness: SourceWitnessV1,
+        pub target: CarryForwardTarget,
+        pub profile: CarryForwardProfile,
+        pub selection: CarryForwardSelection,
+        pub workspace_snapshot: WorkspaceSnapshotSummaryV1,
+        pub capability_delta: CapabilityDeltaV1,
+        pub holds: BoundedList<ContinuationDenial, 128>,
+        pub limits: CarryForwardLimitsV1,
+    }
+    pub struct RunCarryForwardPreviewPageV1 {
+        pub schema_version: PreviewPageSchema,
+        #[serde(deserialize_with = "bounded_summary")]
+        pub plan_summary: RunCarryForwardPlanSummaryV1,
+        pub entries: BoundedList<CarryForwardEntryV1, 500>,
+        pub entry_count: BoundedCount<50000>,
+        /// Digest of the entire canonical plan, never the page or cursor.
+        pub plan_sha256: ContentDigest,
+        #[serde(deserialize_with = "required_nullable")]
+        pub next_cursor: Option<PageCursor>,
+    }
 }
 
 impl Default for CarryForwardLimitsV1 {
@@ -1072,20 +951,6 @@ impl Default for CarryForwardLimitsV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunCarryForwardPlanSummaryV1 {
-    pub source_run_id: CanonicalUuid,
-    pub source_witness: SourceWitnessV1,
-    pub target: CarryForwardTarget,
-    pub profile: CarryForwardProfile,
-    pub selection: CarryForwardSelection,
-    pub workspace_snapshot: WorkspaceSnapshotSummaryV1,
-    pub capability_delta: CapabilityDeltaV1,
-    pub holds: BoundedList<ContinuationDenial, 128>,
-    pub limits: CarryForwardLimitsV1,
-}
-
 fn bounded_summary<'de, D: Deserializer<'de>>(
     d: D,
 ) -> Result<RunCarryForwardPlanSummaryV1, D::Error> {
@@ -1095,18 +960,4 @@ fn bounded_summary<'de, D: Deserializer<'de>>(
         return Err(de::Error::custom("summary exceeds 64 KiB"));
     }
     Ok(summary)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunCarryForwardPreviewPageV1 {
-    pub schema_version: PreviewPageSchema,
-    #[serde(deserialize_with = "bounded_summary")]
-    pub plan_summary: RunCarryForwardPlanSummaryV1,
-    pub entries: BoundedList<CarryForwardEntryV1, 500>,
-    pub entry_count: BoundedCount<50000>,
-    /// Digest of the entire canonical plan, never the page or cursor.
-    pub plan_sha256: ContentDigest,
-    #[serde(deserialize_with = "required_nullable")]
-    pub next_cursor: Option<PageCursor>,
 }

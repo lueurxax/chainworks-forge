@@ -8,6 +8,12 @@ fn hold() -> Value {
         "next_action":"inspect"})
 }
 
+fn rej(edit: impl FnOnce(&mut Value)) {
+    let mut v = hold();
+    edit(&mut v);
+    assert!(serde_json::from_value::<RunCarryForwardPreviewHoldV1>(v).is_err());
+}
+
 #[test]
 fn preview_hold_is_strict_nonempty_and_has_no_fabricated_witness() {
     for action in ["inspect", "resolve_hold", "refresh_preview"] {
@@ -24,18 +30,14 @@ fn preview_hold_is_strict_nonempty_and_has_no_fabricated_witness() {
         "explicit_reconcile",
         "unknown",
     ] {
-        let mut value = hold();
-        value["next_action"] = json!(action);
-        assert!(serde_json::from_value::<RunCarryForwardPreviewHoldV1>(value).is_err());
+        rej(|v| v["next_action"] = json!(action));
     }
     for holds in [
         json!([]),
         json!(null),
         json!(vec![hold()["holds"][0].clone(); 129]),
     ] {
-        let mut value = hold();
-        value["holds"] = holds;
-        assert!(serde_json::from_value::<RunCarryForwardPreviewHoldV1>(value).is_err());
+        rej(|v| v["holds"] = holds);
     }
     for key in [
         "plan_sha256",
@@ -43,18 +45,14 @@ fn preview_hold_is_strict_nonempty_and_has_no_fabricated_witness() {
         "operation_id",
         "caller_class",
     ] {
-        let mut value = hold();
-        value[key] = json!("not accepted");
-        assert!(serde_json::from_value::<RunCarryForwardPreviewHoldV1>(value).is_err());
+        rej(|v| v[key] = json!("not accepted"));
     }
     for key in ["schema_version", "source_run_id", "holds", "next_action"] {
-        let mut value = hold();
-        value.as_object_mut().unwrap().remove(key);
-        assert!(serde_json::from_value::<RunCarryForwardPreviewHoldV1>(value).is_err());
+        rej(|v| {
+            v.as_object_mut().unwrap().remove(key);
+        });
     }
-    let mut unknown = hold();
-    unknown["schema_version"] = json!("run_carry_forward_preview_hold_v2");
-    assert!(serde_json::from_value::<RunCarryForwardPreviewHoldV1>(unknown).is_err());
+    rej(|v| v["schema_version"] = json!("run_carry_forward_preview_hold_v2"));
 }
 
 #[test]
@@ -64,18 +62,9 @@ fn preview_hold_rejects_raw_duplicate_fields_and_noncanonical_source_ids() {
         r#""holds":[]"#,
         r#""source_run_id":"00000000-0000-4000-8000-000000000039""#,
     ] {
-        let raw = format!(
-            "{},{}{}",
-            hold().to_string().trim_end_matches('}'),
-            suffix,
-            "}"
-        );
+        let raw = format!("{},{suffix}}}", hold().to_string().trim_end_matches('}'));
         assert!(serde_json::from_str::<RunCarryForwardPreviewHoldV1>(&raw).is_err());
     }
-    let mut value = hold();
-    value["holds"][0]["unexpected"] = json!(true);
-    assert!(serde_json::from_value::<RunCarryForwardPreviewHoldV1>(value).is_err());
-    let mut value = hold();
-    value["source_run_id"] = json!("00000000000040008000000000000039");
-    assert!(serde_json::from_value::<RunCarryForwardPreviewHoldV1>(value).is_err());
+    rej(|v| v["holds"][0]["unexpected"] = json!(true));
+    rej(|v| v["source_run_id"] = json!("00000000000040008000000000000039"));
 }

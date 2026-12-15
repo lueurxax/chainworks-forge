@@ -1,17 +1,7 @@
-//! P017 Phase B/C: Lead conflict mediation domain types.
-//!
-//! This module defines the durable mediation lifecycle, operator confirmation,
-//! settlement, and owner-aware execution identity types required by P017.
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-// ── Owner-aware execution identity ─────────────────────────────────────
-
 crate::enum_text::impl_text_codec! {
-    /// Execution ownership discriminator. Every persistence, quota, retry,
-    /// source-generation, transcript, runtime-facts, and readback path must
-    /// key off durable owner identity.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum OwnerKind {
@@ -21,13 +11,11 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown OwnerKind: ");
 }
 
-// ── Lead conflict mediation lifecycle ──────────────────────────────────
-
 crate::enum_text::impl_text_codec! {
-    /// Status enum for the `lead_conflict_mediations` table.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum LeadMediationStatus {
+        #[default]
         Pending => "pending",
         Queued => "queued",
         Running => "running",
@@ -45,30 +33,26 @@ impl LeadMediationStatus {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
-            LeadMediationStatus::Settled
-                | LeadMediationStatus::TerminalUnverifiable
-                | LeadMediationStatus::Canceled
-                | LeadMediationStatus::Superseded
+            Self::Settled | Self::TerminalUnverifiable | Self::Canceled | Self::Superseded
         )
     }
 
     pub fn graphql_name(&self) -> &'static str {
         match self {
-            LeadMediationStatus::Pending => "PENDING",
-            LeadMediationStatus::Queued => "QUEUED",
-            LeadMediationStatus::Running => "RUNNING",
-            LeadMediationStatus::AwaitingOutputValidation => "AWAITING_OUTPUT_VALIDATION",
-            LeadMediationStatus::OperatorConfirmationRequired => "OPERATOR_CONFIRMATION_REQUIRED",
-            LeadMediationStatus::Settled => "SETTLED",
-            LeadMediationStatus::TerminalUnverifiable => "TERMINAL_UNVERIFIABLE",
-            LeadMediationStatus::Canceled => "CANCELED",
-            LeadMediationStatus::Superseded => "SUPERSEDED",
+            Self::Pending => "PENDING",
+            Self::Queued => "QUEUED",
+            Self::Running => "RUNNING",
+            Self::AwaitingOutputValidation => "AWAITING_OUTPUT_VALIDATION",
+            Self::OperatorConfirmationRequired => "OPERATOR_CONFIRMATION_REQUIRED",
+            Self::Settled => "SETTLED",
+            Self::TerminalUnverifiable => "TERMINAL_UNVERIFIABLE",
+            Self::Canceled => "CANCELED",
+            Self::Superseded => "SUPERSEDED",
         }
     }
 }
 
-/// Durable lead conflict mediation record.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeadConflictMediationRecord {
     pub id: String,
     pub run_id: String,
@@ -94,10 +78,7 @@ pub struct LeadConflictMediationRecord {
     pub settled_at: Option<DateTime<Utc>>,
 }
 
-// ── Operator confirmation for mediation ────────────────────────────────
-
 crate::enum_text::impl_text_codec! {
-    /// Status enum for the `lead_mediation_confirmations` table.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum MediationConfirmationStatus {
@@ -110,7 +91,6 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown MediationConfirmationStatus: ");
 }
 
-/// Durable mediation confirmation record (separate store from stage approvals).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeadMediationConfirmation {
     pub id: String,
@@ -130,11 +110,7 @@ pub struct LeadMediationConfirmation {
     pub resolution_comment: Option<String>,
 }
 
-// ── Mediation confirmation decision codes ──────────────────────────────
-
 crate::enum_text::impl_text_codec! {
-    /// Decision codes for resolving a lead mediation confirmation via
-    /// `approvals.resolve` with `subject_kind=lead_mediation_confirmation`.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum MediationConfirmationDecision {
@@ -144,11 +120,7 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown MediationConfirmationDecision: ");
 }
 
-// ── MCP inbox union types ──────────────────────────────────────────────
-
 crate::enum_text::impl_text_codec! {
-    /// Subject kind discriminator for the mixed approval inbox returned by
-    /// `approvals.list`.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum ApprovalSubjectKind {
@@ -157,8 +129,6 @@ crate::enum_text::impl_text_codec! {
     }
 }
 
-/// Unified inbox item returned by `approvals.list`. Carries the union
-/// of fields from both stage approvals and mediation confirmations.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ApprovalInboxItem {
     pub subject_kind: ApprovalSubjectKind,
@@ -168,49 +138,31 @@ pub struct ApprovalInboxItem {
     pub requested_at: String,
     pub deadline_at: Option<String>,
     pub readback_ref: Option<String>,
-    // Stage-approval-specific fields
     pub stage_id: Option<String>,
     pub decision: Option<String>,
-    // Mediation-confirmation-specific fields
     pub conflict_id: Option<String>,
     pub conflict_fingerprint: Option<String>,
     pub suggested_action: Option<String>,
     pub resolution_mode: Option<String>,
 }
 
-// ── Resolution mode for readback ───────────────────────────────────────
-
-// ── Shared resolution_mode derivation ─────────────────────────────────
-
-/// Derive the resolution_mode string for a mediation record.
-/// Used by both MCP approvals.list and GraphQL readback to ensure
-/// consistent derivation (MC-004).
 pub fn derive_resolution_mode(record: &LeadConflictMediationRecord) -> Option<String> {
     Some(
         match record.status {
             LeadMediationStatus::OperatorConfirmationRequired => "operator_confirmation",
-            LeadMediationStatus::Settled => {
-                // If settled with a settlement_result, it went through operator confirmation
-                if record.settlement_result.is_some() {
-                    "operator_confirmation"
-                } else {
-                    "system_lead"
-                }
+            LeadMediationStatus::Settled if record.settlement_result.is_some() => {
+                "operator_confirmation"
             }
             LeadMediationStatus::TerminalUnverifiable => {
                 record.recovery_action.as_deref().unwrap_or("expired")
             }
             LeadMediationStatus::Superseded => "superseded",
             LeadMediationStatus::Canceled => "canceled",
-            // For active states (Pending, Queued, Running, AwaitingOutputValidation),
-            // the resolution mode is "system_lead" (the lead is working on it).
             _ => "system_lead",
         }
         .to_string(),
     )
 }
-
-// ── Cost summary ───────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -218,32 +170,32 @@ mod tests {
 
     #[test]
     fn owner_kind_roundtrip() {
-        for kind in &[OwnerKind::StageExecution, OwnerKind::LeadConflictMediation] {
-            let s = kind.to_string();
-            let parsed: OwnerKind = s.parse().unwrap();
-            assert_eq!(kind, &parsed);
+        for kind in [OwnerKind::StageExecution, OwnerKind::LeadConflictMediation] {
+            assert_eq!(kind.to_string().parse::<OwnerKind>().unwrap(), kind);
         }
     }
 
     #[test]
     fn lead_mediation_status_terminal() {
-        assert!(!LeadMediationStatus::Pending.is_terminal());
-        assert!(!LeadMediationStatus::Running.is_terminal());
-        assert!(LeadMediationStatus::Settled.is_terminal());
-        assert!(LeadMediationStatus::TerminalUnverifiable.is_terminal());
-        assert!(LeadMediationStatus::Canceled.is_terminal());
-        assert!(LeadMediationStatus::Superseded.is_terminal());
+        use LeadMediationStatus::*;
+        assert!(!Pending.is_terminal() && !Running.is_terminal());
+        for s in [Settled, TerminalUnverifiable, Canceled, Superseded] {
+            assert!(s.is_terminal());
+        }
     }
 
     #[test]
     fn mediation_confirmation_decision_roundtrip() {
-        for d in &[
+        for d in [
             MediationConfirmationDecision::Confirm,
             MediationConfirmationDecision::ManualFallback,
         ] {
-            let s = d.to_string();
-            let parsed: MediationConfirmationDecision = s.parse().unwrap();
-            assert_eq!(d, &parsed);
+            assert_eq!(
+                d.to_string()
+                    .parse::<MediationConfirmationDecision>()
+                    .unwrap(),
+                d
+            );
         }
     }
 }

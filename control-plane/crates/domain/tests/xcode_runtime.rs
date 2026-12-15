@@ -1,235 +1,211 @@
 use chrono::Utc;
 use domain::xcode_runtime::{
     McpBrokerObservation, McpBrokerStatusUpdate, XcodeHostExecutorEvent, XcodeRuntimeFailureClass,
-    XcodeRuntimeObservation, XcodeRuntimeObservationUpdate, XcodeShimEvent,
+    XcodeRuntimeObservation, XcodeRuntimeObservationUpdate as Update, XcodeShimEvent,
     XcodeShimInvocationEvent, XcodeShimWarningEvent,
 };
 
+fn broker_obs(endpoint: &str, status: &str) -> McpBrokerObservation {
+    McpBrokerObservation {
+        source: "xcode_mcp_broker".into(),
+        backend_start_disposition: "spawned".into(),
+        pool_id: Some("pool-1".into()),
+        lease_id: Some("lease-1".into()),
+        xcode_pid: Some("4242".into()),
+        backend_process_id: Some(5252),
+        http_endpoint: Some(endpoint.into()),
+        xcode_home_disposition: Some("host_user_home".into()),
+        xcode_tmpdir_disposition: Some("host_user_temp".into()),
+        sibling_leases_at_spawn: Some(1),
+        backend_initialize_wait_ms: Some(7),
+        backend_startup_latency_ms: Some(11),
+        http_session_startup_latency_ms: Some(13),
+        prompt_cycle_index: Some(0),
+        status_update: Some(status.into()),
+        ..McpBrokerObservation::default()
+    }
+}
+
+fn shim_invocation(argv: &[&str], cwd: &str, reason: &str) -> XcodeShimEvent {
+    XcodeShimEvent::ShimInvocation(XcodeShimInvocationEvent {
+        ts: Utc::now(),
+        tool: "xcodebuild".into(),
+        via_xcrun: false,
+        argv: argv.iter().map(|s| (*s).into()).collect(),
+        cwd: cwd.into(),
+        policy_decision: "allow".into(),
+        policy_reason: reason.into(),
+        derived_peer_pid: 42,
+        derived_peer_uid: 501,
+        claimed_provider_pid: 42,
+        peer_pid_mismatch: false,
+        exit_status: 0,
+    })
+}
+
+fn shim_warning(matched: &str, excerpt: &str) -> XcodeShimEvent {
+    XcodeShimEvent::Warning(XcodeShimWarningEvent {
+        ts: Utc::now(),
+        policy_reason: "residual_absolute_path".into(),
+        source_field: "session_update".into(),
+        matched_substring: matched.into(),
+        excerpt: excerpt.into(),
+    })
+}
+
+fn host_event(argv: &[&str], cwd: &str) -> XcodeHostExecutorEvent {
+    XcodeHostExecutorEvent {
+        ts: Utc::now(),
+        tool: "simctl".into(),
+        argv: argv.iter().map(|s| (*s).into()).collect(),
+        cwd: cwd.into(),
+        host_env_disposition: "allowlist_applied".into(),
+        env_allowlist_applied: vec!["SCHEME".into()],
+        env_dropped_from_provider: vec!["AUTH_TOKEN".into()],
+        selected_simulator_id: Some("SIM-123".into()),
+        exit_status: 0,
+        duration_ms: 10,
+    }
+}
+
+fn assert_redacted(serialized: &str, forbidden: &[&str]) {
+    for secret in forbidden {
+        assert!(!serialized.contains(secret), "leaked {secret}");
+    }
+    for marker in [
+        "Bearer <redacted>",
+        "xcode-lease-<redacted>",
+        "token=<redacted>",
+    ] {
+        assert!(serialized.contains(marker), "missing {marker}");
+    }
+}
+
 #[test]
 fn runtime_observation_redacts_bearer_and_shim_tokens_before_persistence() {
-    let mut observation = XcodeRuntimeObservation::default();
-
-    observation.apply_update(XcodeRuntimeObservationUpdate::McpBrokerObservation(
-        McpBrokerObservation {
-            source: "xcode_mcp_broker".into(),
-            backend_start_disposition: "spawned".into(),
-            pool_id: Some("pool-1".into()),
-            lease_id: Some("lease-1".into()),
-            xcode_pid: Some("4242".into()),
-            backend_process_id: Some(5252),
-            http_endpoint: Some("http://127.0.0.1:4000/xcode-mcp/lease-1?token=raw-token".into()),
-            xcode_home_disposition: Some("host_user_home".into()),
-            xcode_tmpdir_disposition: Some("host_user_temp".into()),
-            simulator_selection: None,
-            sibling_leases_at_spawn: Some(1),
-            backend_initialize_wait_ms: Some(7),
-            backend_startup_latency_ms: Some(11),
-            http_session_startup_latency_ms: Some(13),
-            backend_failure_class: None,
-            originating_execution_id: None,
-            prompt_cycle_index: Some(0),
-            status_update: Some("forwarded with Authorization=Bearer raw-bearer".into()),
-        },
-    ));
-    observation.apply_update(XcodeRuntimeObservationUpdate::XcodeShimEvent(
-        XcodeShimEvent::ShimInvocation(XcodeShimInvocationEvent {
-            ts: Utc::now(),
-            tool: "xcodebuild".into(),
-            via_xcrun: false,
-            argv: vec![
-                "xcodebuild".into(),
-                "-auth".into(),
-                "Bearer raw-argv-bearer".into(),
-                "xcode-lease-raw-shim-token".into(),
+    let mut obs = XcodeRuntimeObservation::default();
+    for update in [
+        Update::McpBrokerObservation(broker_obs(
+            "http://127.0.0.1:4000/xcode-mcp/lease-1?token=raw-token",
+            "forwarded with Authorization=Bearer raw-bearer",
+        )),
+        Update::XcodeShimEvent(shim_invocation(
+            &[
+                "xcodebuild",
+                "-auth",
+                "Bearer raw-argv-bearer",
+                "xcode-lease-raw-shim-token",
             ],
-            cwd: "/tmp/workspace".into(),
-            policy_decision: "allow".into(),
-            policy_reason: "provider token xcode-lease-raw-policy-token accepted".into(),
-            derived_peer_pid: 42,
-            derived_peer_uid: 501,
-            claimed_provider_pid: 42,
-            peer_pid_mismatch: false,
-            exit_status: 0,
-        }),
-    ));
-    observation.apply_update(XcodeRuntimeObservationUpdate::XcodeShimEvent(
-        XcodeShimEvent::Warning(XcodeShimWarningEvent {
-            ts: Utc::now(),
-            policy_reason: "residual_absolute_path".into(),
-            source_field: "session_update".into(),
-            matched_substring: "Authorization=Bearer raw-warning-bearer".into(),
-            excerpt: "provider mentioned xcode-lease-raw-warning-token".into(),
-        }),
-    ));
-    observation.apply_update(XcodeRuntimeObservationUpdate::XcodeHostExecutorEvent(
-        XcodeHostExecutorEvent {
-            ts: Utc::now(),
-            tool: "simctl".into(),
-            argv: vec!["simctl".into(), "token=raw-host-token".into()],
-            cwd: "/tmp/workspace".into(),
-            host_env_disposition: "allowlist_applied".into(),
-            env_allowlist_applied: vec!["SCHEME".into()],
-            env_dropped_from_provider: vec!["AUTH_TOKEN".into()],
-            selected_simulator_id: Some("SIM-123".into()),
-            exit_status: 0,
-            duration_ms: 10,
-        },
-    ));
-    observation.apply_update(XcodeRuntimeObservationUpdate::McpBrokerStatusUpdate(
-        McpBrokerStatusUpdate {
+            "/tmp/workspace",
+            "provider token xcode-lease-raw-policy-token accepted",
+        )),
+        Update::XcodeShimEvent(shim_warning(
+            "Authorization=Bearer raw-warning-bearer",
+            "provider mentioned xcode-lease-raw-warning-token",
+        )),
+        Update::XcodeHostExecutorEvent(host_event(
+            &["simctl", "token=raw-host-token"],
+            "/tmp/workspace",
+        )),
+        Update::McpBrokerStatusUpdate(McpBrokerStatusUpdate {
             lease_id: "lease-1".into(),
             backend_failure_class: XcodeRuntimeFailureClass::XcodeMcpInitializeTimeout,
             status_update: "retry with bearer_token=raw-status-token".into(),
-        },
-    ));
-
-    let serialized = serde_json::to_string(&observation).unwrap();
-    assert!(!serialized.contains("raw-token"));
-    assert!(!serialized.contains("raw-bearer"));
-    assert!(!serialized.contains("raw-argv-bearer"));
-    assert!(!serialized.contains("raw-shim-token"));
-    assert!(!serialized.contains("raw-policy-token"));
-    assert!(!serialized.contains("raw-warning-bearer"));
-    assert!(!serialized.contains("raw-warning-token"));
-    assert!(!serialized.contains("raw-host-token"));
-    assert!(!serialized.contains("raw-status-token"));
-    assert!(serialized.contains("Bearer <redacted>"));
-    assert!(serialized.contains("xcode-lease-<redacted>"));
-    assert!(serialized.contains("token=<redacted>"));
+        }),
+    ] {
+        obs.apply_update(update);
+    }
+    assert_redacted(
+        &serde_json::to_string(&obs).unwrap(),
+        &[
+            "raw-token",
+            "raw-bearer",
+            "raw-argv-bearer",
+            "raw-shim-token",
+            "raw-policy-token",
+            "raw-warning-bearer",
+            "raw-warning-token",
+            "raw-host-token",
+            "raw-status-token",
+        ],
+    );
 }
 
 #[test]
 fn runtime_observation_redacts_existing_payload_before_readback_surfaces() {
-    let observation = XcodeRuntimeObservation {
-        mcp_broker_observations: vec![McpBrokerObservation {
-            source: "xcode_mcp_broker".into(),
-            backend_start_disposition: "spawned".into(),
-            pool_id: Some("pool-1".into()),
-            lease_id: Some("lease-1".into()),
-            xcode_pid: Some("4242".into()),
-            backend_process_id: Some(5252),
-            http_endpoint: Some(
-                "http://127.0.0.1:4000/xcode-mcp/lease-1?token=raw-readback-token".into(),
-            ),
-            xcode_home_disposition: Some("host_user_home".into()),
-            xcode_tmpdir_disposition: Some("host_user_temp".into()),
-            simulator_selection: None,
-            sibling_leases_at_spawn: Some(1),
-            backend_initialize_wait_ms: Some(7),
-            backend_startup_latency_ms: Some(11),
-            http_session_startup_latency_ms: Some(13),
-            backend_failure_class: None,
-            originating_execution_id: None,
-            prompt_cycle_index: Some(0),
-            status_update: Some("forwarded Bearer raw-readback-bearer".into()),
-        }],
+    let obs = XcodeRuntimeObservation {
+        mcp_broker_observations: vec![broker_obs(
+            "http://127.0.0.1:4000/xcode-mcp/lease-1?token=raw-readback-token",
+            "forwarded Bearer raw-readback-bearer",
+        )],
         xcode_shim_events: vec![
-            XcodeShimEvent::ShimInvocation(XcodeShimInvocationEvent {
-                ts: Utc::now(),
-                tool: "xcodebuild".into(),
-                via_xcrun: false,
-                argv: vec!["xcode-lease-raw-readback-shim-token".into()],
-                cwd: "/tmp/workspace?access_token=raw-readback-cwd-token".into(),
-                policy_decision: "allow".into(),
-                policy_reason: "token=raw-readback-policy-token".into(),
-                derived_peer_pid: 42,
-                derived_peer_uid: 501,
-                claimed_provider_pid: 42,
-                peer_pid_mismatch: false,
-                exit_status: 0,
-            }),
-            XcodeShimEvent::Warning(XcodeShimWarningEvent {
-                ts: Utc::now(),
-                policy_reason: "residual_absolute_path".into(),
-                source_field: "session_update".into(),
-                matched_substring: "bearer_token=raw-readback-warning-token".into(),
-                excerpt: "Bearer raw-readback-warning-bearer".into(),
-            }),
+            shim_invocation(
+                &["xcode-lease-raw-readback-shim-token"],
+                "/tmp/workspace?access_token=raw-readback-cwd-token",
+                "token=raw-readback-policy-token",
+            ),
+            shim_warning(
+                "bearer_token=raw-readback-warning-token",
+                "Bearer raw-readback-warning-bearer",
+            ),
         ],
-        xcode_host_executor_events: vec![XcodeHostExecutorEvent {
-            ts: Utc::now(),
-            tool: "simctl".into(),
-            argv: vec!["token=raw-readback-host-token".into()],
-            cwd: "/tmp/workspace?authorization=raw-readback-host-cwd-token".into(),
-            host_env_disposition: "allowlist_applied".into(),
-            env_allowlist_applied: vec!["SCHEME".into()],
-            env_dropped_from_provider: vec!["AUTH_TOKEN".into()],
-            selected_simulator_id: Some("SIM-123".into()),
-            exit_status: 0,
-            duration_ms: 10,
-        }],
+        xcode_host_executor_events: vec![host_event(
+            &["token=raw-readback-host-token"],
+            "/tmp/workspace?authorization=raw-readback-host-cwd-token",
+        )],
         ..XcodeRuntimeObservation::default()
     };
-
-    let serialized = serde_json::to_string(&observation.redacted_for_surface()).unwrap();
-    assert!(!serialized.contains("raw-readback-token"));
-    assert!(!serialized.contains("raw-readback-bearer"));
-    assert!(!serialized.contains("raw-readback-shim-token"));
-    assert!(!serialized.contains("raw-readback-cwd-token"));
-    assert!(!serialized.contains("raw-readback-policy-token"));
-    assert!(!serialized.contains("raw-readback-warning-token"));
-    assert!(!serialized.contains("raw-readback-warning-bearer"));
-    assert!(!serialized.contains("raw-readback-host-token"));
-    assert!(!serialized.contains("raw-readback-host-cwd-token"));
-    assert!(serialized.contains("Bearer <redacted>"));
-    assert!(serialized.contains("token=<redacted>"));
-    assert!(serialized.contains("xcode-lease-<redacted>"));
+    assert_redacted(
+        &serde_json::to_string(&obs.redacted_for_surface()).unwrap(),
+        &[
+            "raw-readback-token",
+            "raw-readback-bearer",
+            "raw-readback-shim-token",
+            "raw-readback-cwd-token",
+            "raw-readback-policy-token",
+            "raw-readback-warning-token",
+            "raw-readback-warning-bearer",
+            "raw-readback-host-token",
+            "raw-readback-host-cwd-token",
+        ],
+    );
 }
 
 #[test]
 fn historical_ide_backend_observations_preserve_complete_json_and_envelope() {
-    let completed = serde_json::json!({
-        "source": "xcode_mcp_broker",
-        "backend_start_disposition": "backend_request_completed",
-        "pool_id": "fixture-pool",
-        "lease_id": "lease-historical",
-        "xcode_pid": "4242",
-        "backend_process_id": 54321,
-        "http_endpoint": "http://127.0.0.1:8123/xcode-mcp/lease-historical",
-        "xcode_home_disposition": "host_operator_home_available",
-        "xcode_tmpdir_disposition": "darwin_tmpdir_available",
-        "simulator_selection": null,
-        "sibling_leases_at_spawn": null,
-        "backend_initialize_wait_ms": null,
-        "backend_startup_latency_ms": 7,
-        "http_session_startup_latency_ms": null,
-        "backend_failure_class": null,
-        "originating_execution_id": "00000000-0000-0000-0000-000000000001",
-        "prompt_cycle_index": null,
-        "status_update": "Brokered Xcode MCP backend completed method 'initialize' for lease 'lease-historical' in 7 ms"
-    });
-    let failed = serde_json::json!({
-        "source": "xcode_mcp_broker",
-        "backend_start_disposition": "backend_request_failed",
-        "pool_id": "fixture-pool",
-        "lease_id": "lease-historical",
-        "xcode_pid": "4242",
-        "backend_process_id": 54321,
-        "http_endpoint": "http://127.0.0.1:8123/xcode-mcp/lease-historical",
-        "xcode_home_disposition": "host_operator_home_available",
-        "xcode_tmpdir_disposition": "darwin_tmpdir_available",
-        "simulator_selection": null,
-        "sibling_leases_at_spawn": null,
-        "backend_initialize_wait_ms": null,
-        "backend_startup_latency_ms": 11,
-        "http_session_startup_latency_ms": null,
-        "backend_failure_class": "per_lease_backend",
-        "originating_execution_id": "00000000-0000-0000-0000-000000000001",
-        "prompt_cycle_index": null,
-        "status_update": "Brokered Xcode MCP backend failed method 'tools/list' for lease 'lease-historical' after 11 ms: xcode_mcp_backend_crashed: fixture backend stopped"
-    });
+    let make_wire = |disposition: &str, latency: i64, fail: Option<&str>, status: &str| {
+        serde_json::json!({
+            "source": "xcode_mcp_broker",
+            "backend_start_disposition": disposition,
+            "pool_id": "fixture-pool",
+            "lease_id": "lease-historical",
+            "xcode_pid": "4242",
+            "backend_process_id": 54321,
+            "http_endpoint": "http://127.0.0.1:8123/xcode-mcp/lease-historical",
+            "xcode_home_disposition": "host_operator_home_available",
+            "xcode_tmpdir_disposition": "darwin_tmpdir_available",
+            "simulator_selection": null,
+            "sibling_leases_at_spawn": null,
+            "backend_initialize_wait_ms": null,
+            "backend_startup_latency_ms": latency,
+            "http_session_startup_latency_ms": null,
+            "backend_failure_class": fail,
+            "originating_execution_id": "00000000-0000-0000-0000-000000000001",
+            "prompt_cycle_index": null,
+            "status_update": status
+        })
+    };
+    let completed = make_wire("backend_request_completed", 7, None, "Brokered Xcode MCP backend completed method 'initialize' for lease 'lease-historical' in 7 ms");
+    let failed = make_wire("backend_request_failed", 11, Some("per_lease_backend"), "Brokered Xcode MCP backend failed method 'tools/list' for lease 'lease-historical' after 11 ms: xcode_mcp_backend_crashed: fixture backend stopped");
     for (wire, failure_class) in [
-        (completed.clone(), None),
-        (
-            failed.clone(),
-            Some(XcodeRuntimeFailureClass::PerLeaseBackend),
-        ),
+        (&completed, None),
+        (&failed, Some(XcodeRuntimeFailureClass::PerLeaseBackend)),
     ] {
-        let observation: McpBrokerObservation = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(observation.xcode_pid.as_deref(), Some("4242"));
-        assert_eq!(observation.backend_process_id, Some(54321));
-        assert_eq!(observation.backend_failure_class, failure_class);
-        assert_eq!(serde_json::to_value(observation).unwrap(), wire);
+        let obs: McpBrokerObservation = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(obs.xcode_pid.as_deref(), Some("4242"));
+        assert_eq!(obs.backend_process_id, Some(54321));
+        assert_eq!(obs.backend_failure_class, failure_class);
+        assert_eq!(serde_json::to_value(obs).unwrap(), *wire);
     }
     let envelope_wire = serde_json::json!({
         "version": 1,
@@ -237,15 +213,10 @@ fn historical_ide_backend_observations_preserve_complete_json_and_envelope() {
         "xcode_shim_events": [],
         "xcode_host_executor_events": [],
         "storage": {
-            "max_events": 1000,
-            "max_bytes": 1048576,
-            "truncated": false,
-            "total_events_dropped": 0,
-            "mcp_broker_observations_dropped": 0,
-            "xcode_shim_events_dropped": 0,
-            "xcode_host_executor_events_dropped": 0,
-            "corrupt_json_recovery_count": 0,
-            "corrupt_json_quarantined_bytes": 0
+            "max_events": 1000, "max_bytes": 1048576, "truncated": false,
+            "total_events_dropped": 0, "mcp_broker_observations_dropped": 0,
+            "xcode_shim_events_dropped": 0, "xcode_host_executor_events_dropped": 0,
+            "corrupt_json_recovery_count": 0, "corrupt_json_quarantined_bytes": 0
         }
     });
     let envelope: XcodeRuntimeObservation = serde_json::from_value(envelope_wire.clone()).unwrap();

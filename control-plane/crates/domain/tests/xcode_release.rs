@@ -1,28 +1,28 @@
 //! Synthetic in-memory validator cases, never installed-host release evidence.
 use domain::xcode_contract::{canonical_digest, manifest_digest, trust_policy_digest};
 use domain::xcode_release::{
-    validate_release_receipt, HoldReason, ReleaseCandidate, ReleaseError, ReleaseVerdict,
-    MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES, MAX_RECEIPT_BYTES, MAX_TOTAL_EVIDENCE_BYTES,
+    validate_release_receipt, HoldReason, ReleaseCandidate, ReleaseError, ReleaseValidation,
+    ReleaseVerdict, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES, MAX_RECEIPT_BYTES,
+    MAX_TOTAL_EVIDENCE_BYTES,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const NOW: &str = "2026-09-20T12:00:00Z";
+const H: &str = "installed_host";
+const F: &str = "fixture";
+const G: &str = "repository_gate";
 const CHECKS: &[(&str, &str, &[&str])] = &[
-    (
-        "ide_absent",
-        "installed_host",
-        &["ide_absent_before_and_after"],
-    ),
+    ("ide_absent", H, &["ide_absent_before_and_after"]),
     (
         "packaged_launch_identity",
-        "installed_host",
+        H,
         &["packaged_signing_and_launch_chain"],
     ),
     (
         "consent_scope",
-        "installed_host",
+        H,
         &[
             "exact_principal_and_folder",
             "global_permission_disabled",
@@ -31,17 +31,13 @@ const CHECKS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "cold_start",
-        "installed_host",
+        H,
         &["selected_service_acquired", "foreign_clients_untouched"],
     ),
-    (
-        "warm_attach",
-        "installed_host",
-        &["no_ide_or_service_restart"],
-    ),
+    ("warm_attach", H, &["no_ide_or_service_restart"]),
     (
         "project_binding",
-        "installed_host",
+        H,
         &[
             "initial_structured_id_and_exact_path",
             "same_service_generation",
@@ -51,12 +47,12 @@ const CHECKS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "foreign_project_rejection",
-        "fixture",
+        F,
         &["foreign_selectors_handles_paths_denied_via_lease"],
     ),
     (
         "trusted_project_admission",
-        "fixture",
+        F,
         &[
             "operator_trust_pins_root_project_uid_installation_generation_mapping",
             "evaluated_permissions_and_tool_allowlist",
@@ -65,7 +61,7 @@ const CHECKS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "scope_controls",
-        "fixture",
+        F,
         &[
             "closed_tested_adapters",
             "explicit_bound_ids_and_path_handle_rules",
@@ -76,17 +72,17 @@ const CHECKS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "reuse_revalidation",
-        "fixture",
+        F,
         &["stale_project_service_policy_denied_before_prompt"],
     ),
     (
         "broker_shim_exclusion",
-        "fixture",
+        F,
         &["shared_coordinator", "concurrent_effect_dispatch_excluded"],
     ),
     (
         "restart_recovery",
-        "fixture",
+        F,
         &[
             "stale_leases_invalidated",
             "uncertainty_restored",
@@ -95,7 +91,7 @@ const CHECKS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "effect_dedupe",
-        "fixture",
+        F,
         &[
             "repeat_nonce_and_new_key_zero_second_dispatch",
             "fault_boundaries_and_journal_transitions",
@@ -103,22 +99,18 @@ const CHECKS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "public_redaction",
-        "fixture",
+        F,
         &["health_and_errors_no_private_details"],
     ),
-    (
-        "mixed_versions",
-        "fixture",
-        &["old_new_clients_and_future_values"],
-    ),
+    ("mixed_versions", F, &["old_new_clients_and_future_values"]),
     (
         "canonical_gates",
-        "repository_gate",
+        G,
         &["required_gates_passed", "remote_only_ui_policy"],
     ),
     (
         "required_capabilities",
-        "fixture",
+        F,
         &["frozen_workflow_inventory_and_admitted_routes"],
     ),
 ];
@@ -138,11 +130,35 @@ fn seal(receipt: &Value) -> Vec<u8> {
     serde_json::to_vec(&receipt).unwrap()
 }
 
+fn validate(
+    receipt: &Value,
+    candidate: &ReleaseCandidate,
+    evidence: &BTreeMap<String, Vec<u8>>,
+) -> Result<ReleaseValidation, ReleaseError> {
+    validate_release_receipt(&seal(receipt), candidate, evidence)
+}
+
+fn assert_holds(
+    receipt: &mut Value,
+    candidate: &ReleaseCandidate,
+    evidence: &BTreeMap<String, Vec<u8>>,
+    reason: Option<HoldReason>,
+    ctx: &str,
+) {
+    receipt["verdict"] = json!("hold");
+    let result = validate(receipt, candidate, evidence).unwrap();
+    assert_eq!(result.verdict, ReleaseVerdict::Hold, "{ctx}");
+    if let Some(r) = reason {
+        assert!(result.holds.contains(&r), "{ctx}");
+    }
+    receipt["verdict"] = json!("pass");
+    assert!(validate(receipt, candidate, evidence).is_err(), "{ctx}");
+}
+
 fn fixture() -> (Value, ReleaseCandidate, BTreeMap<String, Vec<u8>>) {
     let candidate = ReleaseCandidate {
         identity: json!({
-            "release_id":"test-candidate-001", "source_commit":"a".repeat(40),
-            "source_content_digest":digest('b'),
+            "release_id":"test-candidate-001", "source_commit":"a".repeat(40), "source_content_digest":digest('b'),
             "app":{"version":"1.0", "build":"123", "bundle_id":"test.chainworks.app", "signing_team":"TESTTEAM", "designated_requirement_digest":digest('c'), "artifact_digest":digest('d')},
             "daemon":{"version":"0.1.0", "build_sha":"a".repeat(40), "artifact_digest":digest('e'), "signing_requirement_digest":digest('f'), "db_schema_version":"100"},
             "xcode":{"version":"26.3", "build":"17C100", "toolchain_identity_digest":digest('a'), "service_bundle_id":"test.xcode.service", "service_build":"25317"},
@@ -151,9 +167,7 @@ fn fixture() -> (Value, ReleaseCandidate, BTreeMap<String, Vec<u8>>) {
             "contract":{"manifest_digest":manifest_digest().unwrap(), "schema_bundle_digest":digest('f'), "effective_policy_digest":digest('a'), "binding_digest":digest('b'), "trust_policy_id":"trusted_local_project_v1", "trust_policy_digest":trust_policy_digest().unwrap()},
             "consent_identity":{"principal_digest":digest('c'), "folder_scope_digest":digest('d')}
         }),
-        required_capabilities: json!([
-            {"capability":"XcodeRead", "required_by":"workflow-1", "admitted_routes":["headless_mcp"]}
-        ]),
+        required_capabilities: json!([{"capability":"XcodeRead", "required_by":"workflow-1", "admitted_routes":["headless_mcp"]}]),
         unresolved_attempt_count: 0,
     };
     let source = candidate.source_identity_digest().unwrap();
@@ -171,15 +185,14 @@ fn fixture() -> (Value, ReleaseCandidate, BTreeMap<String, Vec<u8>>) {
     let mut evidence = BTreeMap::new();
     for (name, kind, assertions) in CHECKS {
         let path = format!("{name}.json");
-        let observation = json!({"schema_version":1, "contract_revision":4,
-            "source_identity_digest":source, "observed_at":NOW, "kind":kind,
-            "checks":{*name:{"status":"pass", "assertions":assertions}},
+        let obs = json!({"schema_version":1, "contract_revision":4, "source_identity_digest":source,
+            "observed_at":NOW, "kind":kind, "checks":{*name:{"status":"pass", "assertions":assertions}},
             "capabilities": if *name == "project_binding" { json!([{"capability":"XcodeRead", "required_by":"workflow-1", "route":"headless_mcp", "status":"pass"}]) } else {json!([])}
         });
-        let bytes = serde_json::to_vec(&observation).unwrap();
+        let bytes = serde_json::to_vec(&obs).unwrap();
         receipt["evidence_manifest"][&path] = json!(sha(&bytes));
-        receipt["checks"][*name] = json!({"status":"pass", "observed_at":NOW,
-            "evidence_refs":[path], "details":"Redacted synthetic observation.", "source_identity_digest":source});
+        receipt["checks"][*name] = json!({"status":"pass", "observed_at":NOW, "evidence_refs":[path],
+            "details":"Redacted synthetic observation.", "source_identity_digest":source});
         evidence.insert(path, bytes);
     }
     receipt["capabilities"] = json!([{"capability":"XcodeRead", "required_by":"workflow-1", "route":"headless_mcp", "status":"pass", "evidence_refs":["project_binding.json"]}]);
@@ -204,7 +217,7 @@ fn rewrite_evidence(
 #[test]
 fn complete_identity_bound_synthetic_evidence_passes_validation_only() {
     let (receipt, candidate, evidence) = fixture();
-    let validated = validate_release_receipt(&seal(&receipt), &candidate, &evidence).unwrap();
+    let validated = validate(&receipt, &candidate, &evidence).unwrap();
     assert_eq!(validated.verdict, ReleaseVerdict::Pass);
     assert!(validated.holds.is_empty());
 }
@@ -216,14 +229,14 @@ fn missing_or_unknown_checks_and_fields_are_rejected() {
         let mut changed = receipt.clone();
         changed.as_object_mut().unwrap().remove(field);
         assert!(
-            validate_release_receipt(&seal(&changed), &candidate, &evidence).is_err(),
+            validate(&changed, &candidate, &evidence).is_err(),
             "removed {field}"
         );
     }
     for (name, _, _) in CHECKS {
         let mut changed = receipt.clone();
         changed["checks"].as_object_mut().unwrap().remove(*name);
-        assert!(validate_release_receipt(&seal(&changed), &candidate, &evidence).is_err());
+        assert!(validate(&changed, &candidate, &evidence).is_err());
     }
     for pointer in [
         "",
@@ -246,7 +259,7 @@ fn missing_or_unknown_checks_and_fields_are_rejected() {
             .unwrap()
             .insert("unexpected".into(), json!(true));
         assert!(
-            validate_release_receipt(&seal(&changed), &candidate, &evidence).is_err(),
+            validate(&changed, &candidate, &evidence).is_err(),
             "extra field {pointer}"
         );
     }
@@ -259,12 +272,12 @@ fn incomplete_checks_hold_and_cannot_be_promoted_by_manual_pass() {
         let mut changed = receipt.clone();
         changed["checks"]["cold_start"]["status"] = json!(status);
         changed["verdict"] = json!("hold");
-        let result = validate_release_receipt(&seal(&changed), &candidate, &evidence).unwrap();
+        let result = validate(&changed, &candidate, &evidence).unwrap();
         assert_eq!(result.verdict, ReleaseVerdict::Hold);
         assert!(result.holds.contains(&HoldReason::IncompleteChecks));
         changed["verdict"] = json!("pass");
         assert_eq!(
-            validate_release_receipt(&seal(&changed), &candidate, &evidence),
+            validate(&changed, &candidate, &evidence),
             Err(ReleaseError::VerdictMismatch)
         );
     }
@@ -284,9 +297,7 @@ fn missing_modified_or_unreferenced_evidence_never_supplies_a_pass() {
             "missing" => {
                 evidence.remove("cold_start.json");
             }
-            "modified" => {
-                evidence.get_mut("cold_start.json").unwrap().push(b' ');
-            }
+            "modified" => evidence.get_mut("cold_start.json").unwrap().push(b' '),
             "unreferenced" => {
                 receipt["evidence_manifest"]
                     .as_object_mut()
@@ -296,15 +307,10 @@ fn missing_modified_or_unreferenced_evidence_never_supplies_a_pass() {
             "empty_refs" => receipt["checks"]["cold_start"]["evidence_refs"] = json!([]),
             _ => receipt["checks"]["cold_start"]["evidence_refs"] = json!(["missing.json"]),
         }
-        assert!(
-            validate_release_receipt(&seal(&receipt), &candidate, &evidence).is_err(),
-            "{mode}"
-        );
+        assert!(validate(&receipt, &candidate, &evidence).is_err(), "{mode}");
         receipt["verdict"] = json!("hold");
         assert_eq!(
-            validate_release_receipt(&seal(&receipt), &candidate, &evidence)
-                .unwrap()
-                .verdict,
+            validate(&receipt, &candidate, &evidence).unwrap().verdict,
             ReleaseVerdict::Hold,
             "{mode}"
         );
@@ -337,8 +343,7 @@ fn receipt_digest_duplicate_keys_future_versions_and_invalid_numbers_are_rejecte
         };
         assert!(validate_release_receipt(&bytes, &candidate, &evidence).is_err());
     }
-    let bytes = String::from_utf8(seal(&receipt)).unwrap();
-    let duplicate = bytes.replacen(
+    let duplicate = String::from_utf8(seal(&receipt)).unwrap().replacen(
         "\"status\":\"pass\"",
         "\"status\":\"pass\",\"status\":\"pass\"",
         1,
@@ -365,21 +370,18 @@ fn candidate_source_artifact_contract_and_consent_identity_mismatches_hold() {
         "/service_generation/executable_identity_digest",
     ] {
         let mut changed = receipt.clone();
-        *changed.pointer_mut(pointer).unwrap() = json!(if pointer == "/release_id" {
-            "another-candidate".into()
-        } else if pointer == "/source_commit" {
-            "0".repeat(40)
-        } else {
-            digest('0')
+        *changed.pointer_mut(pointer).unwrap() = json!(match pointer {
+            "/release_id" => "another-candidate".into(),
+            "/source_commit" => "0".repeat(40),
+            _ => digest('0'),
         });
-        changed["verdict"] = json!("hold");
-        let result = validate_release_receipt(&seal(&changed), &candidate, &evidence).unwrap();
-        assert!(
-            result.holds.contains(&HoldReason::IdentityMismatch),
-            "{pointer}"
+        assert_holds(
+            &mut changed,
+            &candidate,
+            &evidence,
+            Some(HoldReason::IdentityMismatch),
+            pointer,
         );
-        changed["verdict"] = json!("pass");
-        assert!(validate_release_receipt(&seal(&changed), &candidate, &evidence).is_err());
     }
 }
 
@@ -394,10 +396,10 @@ fn wrong_evidence_source_kind_revision_or_observation_time_never_passes() {
     ] {
         let (mut receipt, candidate, mut evidence) = fixture();
         rewrite_evidence(&mut receipt, &mut evidence, "project_binding.json", |v| {
-            *v.pointer_mut(pointer).unwrap() = value
+            *v.pointer_mut(pointer).unwrap() = value;
         });
         assert!(
-            validate_release_receipt(&seal(&receipt), &candidate, &evidence).is_err(),
+            validate(&receipt, &candidate, &evidence).is_err(),
             "{pointer}"
         );
     }
@@ -405,9 +407,7 @@ fn wrong_evidence_source_kind_revision_or_observation_time_never_passes() {
     receipt["checks"]["cold_start"]["source_identity_digest"] = json!(digest('0'));
     receipt["verdict"] = json!("hold");
     assert_eq!(
-        validate_release_receipt(&seal(&receipt), &candidate, &evidence)
-            .unwrap()
-            .verdict,
+        validate(&receipt, &candidate, &evidence).unwrap().verdict,
         ReleaseVerdict::Hold
     );
 }
@@ -428,16 +428,7 @@ fn dev_launch_denied_unknown_consent_and_unresolved_journal_count_hold() {
             "receipt_attempt" => receipt["unresolved_attempt_count"] = json!(1),
             _ => candidate.unresolved_attempt_count = 1,
         }
-        receipt["verdict"] = json!("hold");
-        assert_eq!(
-            validate_release_receipt(&seal(&receipt), &candidate, &evidence)
-                .unwrap()
-                .verdict,
-            ReleaseVerdict::Hold,
-            "{mode}"
-        );
-        receipt["verdict"] = json!("pass");
-        assert!(validate_release_receipt(&seal(&receipt), &candidate, &evidence).is_err());
+        assert_holds(&mut receipt, &candidate, &evidence, None, mode);
     }
 }
 
@@ -451,7 +442,7 @@ fn trust_policy_and_required_admission_binding_scope_proofs_cannot_be_substitute
         } else {
             digest('0')
         });
-        assert!(validate_release_receipt(&seal(&changed), &candidate, &evidence).is_err());
+        assert!(validate(&changed, &candidate, &evidence).is_err());
     }
     for name in [
         "trusted_project_admission",
@@ -465,15 +456,7 @@ fn trust_policy_and_required_admission_binding_scope_proofs_cannot_be_substitute
                 .unwrap()
                 .remove(0);
         });
-        receipt["verdict"] = json!("hold");
-        assert_eq!(
-            validate_release_receipt(&seal(&receipt), &candidate, &evidence)
-                .unwrap()
-                .verdict,
-            ReleaseVerdict::Hold
-        );
-        receipt["verdict"] = json!("pass");
-        assert!(validate_release_receipt(&seal(&receipt), &candidate, &evidence).is_err());
+        assert_holds(&mut receipt, &candidate, &evidence, None, name);
     }
 }
 
@@ -498,14 +481,13 @@ fn capabilities_are_taken_from_candidate_not_the_receipts_enabled_tools() {
             "no_evidence" => receipt["capabilities"][0]["evidence_refs"] = json!([]),
             _ => candidate.required_capabilities[0]["admitted_routes"] = json!([]),
         }
-        receipt["verdict"] = json!("hold");
-        let result = validate_release_receipt(&seal(&receipt), &candidate, &evidence).unwrap();
-        assert!(
-            result.holds.contains(&HoldReason::CapabilityCoverage),
-            "{mode}"
+        assert_holds(
+            &mut receipt,
+            &candidate,
+            &evidence,
+            Some(HoldReason::CapabilityCoverage),
+            mode,
         );
-        receipt["verdict"] = json!("pass");
-        assert!(validate_release_receipt(&seal(&receipt), &candidate, &evidence).is_err());
     }
 }
 
@@ -526,8 +508,10 @@ fn raw_paths_tokens_payloads_and_escaping_evidence_paths_are_rejected_without_ec
     ] {
         let mut changed = receipt.clone();
         changed["checks"]["cold_start"]["details"] = json!(forbidden);
-        let error = validate_release_receipt(&seal(&changed), &candidate, &evidence).unwrap_err();
-        assert!(!error.to_string().contains(forbidden));
+        assert!(!validate(&changed, &candidate, &evidence)
+            .unwrap_err()
+            .to_string()
+            .contains(forbidden));
     }
     for path in [
         "../outside.json",
@@ -541,10 +525,7 @@ fn raw_paths_tokens_payloads_and_escaping_evidence_paths_are_rejected_without_ec
     ] {
         let mut changed = receipt.clone();
         changed["evidence_manifest"][path] = json!(digest('0'));
-        assert!(
-            validate_release_receipt(&seal(&changed), &candidate, &evidence).is_err(),
-            "{path}"
-        );
+        assert!(validate(&changed, &candidate, &evidence).is_err(), "{path}");
     }
 }
 
@@ -558,23 +539,21 @@ fn bounds_apply_before_receipt_and_evidence_decoding() {
     let mut oversized = evidence.clone();
     oversized.insert("large.json".into(), vec![b' '; MAX_EVIDENCE_BYTES + 1]);
     assert_eq!(
-        validate_release_receipt(&seal(&receipt), &candidate, &oversized),
+        validate(&receipt, &candidate, &oversized),
         Err(ReleaseError::InputTooLarge)
     );
-    let mut too_many = BTreeMap::new();
-    for n in 0..=MAX_EVIDENCE_FILES {
-        too_many.insert(format!("{n}.json"), vec![]);
-    }
+    let too_many: BTreeMap<_, _> = (0..=MAX_EVIDENCE_FILES)
+        .map(|n| (format!("{n}.json"), vec![]))
+        .collect();
     assert_eq!(
-        validate_release_receipt(&seal(&receipt), &candidate, &too_many),
+        validate(&receipt, &candidate, &too_many),
         Err(ReleaseError::InputTooLarge)
     );
-    let mut total = BTreeMap::new();
-    for n in 0..=(MAX_TOTAL_EVIDENCE_BYTES / MAX_EVIDENCE_BYTES) {
-        total.insert(format!("{n}.json"), vec![b' '; MAX_EVIDENCE_BYTES]);
-    }
+    let total: BTreeMap<_, _> = (0..=(MAX_TOTAL_EVIDENCE_BYTES / MAX_EVIDENCE_BYTES))
+        .map(|n| (format!("{n}.json"), vec![b' '; MAX_EVIDENCE_BYTES]))
+        .collect();
     assert_eq!(
-        validate_release_receipt(&seal(&receipt), &candidate, &total),
+        validate(&receipt, &candidate, &total),
         Err(ReleaseError::InputTooLarge)
     );
 }

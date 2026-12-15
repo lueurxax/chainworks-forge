@@ -46,7 +46,7 @@ pub struct RetryStageExecutionAuthority {
     pub terminal_reason: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryPayloadRecoveryEvent {
     pub idempotency_key: String,
     pub run_id: RunId,
@@ -126,53 +126,36 @@ pub fn sanitize_targeted_retry_invoke_payload(
         object.remove(key);
     }
 
-    object.insert(
-        "run_id".into(),
-        serde_json::json!(identity.run_id.to_string()),
-    );
-    object.insert("stage_id".into(), serde_json::json!(identity.stage_id));
-    object.insert(
-        "stage_execution_id".into(),
-        serde_json::json!(identity.target_stage_execution_id.to_string()),
-    );
-    object.insert(
-        "target_stage_execution_id".into(),
-        serde_json::json!(identity.target_stage_execution_id.to_string()),
-    );
-    object.insert(
-        "retry_authority_id".into(),
-        serde_json::json!(identity.retry_authority_id),
-    );
-
-    let mut targeted_retry = serde_json::Map::new();
-    targeted_retry.insert(
-        "retry_authority_id".into(),
-        serde_json::json!(identity.retry_authority_id),
-    );
-    targeted_retry.insert(
-        "target_stage_execution_id".into(),
-        serde_json::json!(identity.target_stage_execution_id.to_string()),
-    );
-    targeted_retry.insert(
-        "source_stage_execution_id".into(),
-        serde_json::json!(identity.source_stage_execution_id.to_string()),
-    );
-    if let Some(source_agent_execution_id) = identity.source_agent_execution_id.as_deref() {
-        targeted_retry.insert(
-            "source_agent_execution_id".into(),
-            serde_json::json!(source_agent_execution_id),
-        );
+    let target_id = identity.target_stage_execution_id.to_string();
+    for (k, v) in [
+        ("run_id", identity.run_id.to_string()),
+        ("stage_id", identity.stage_id.clone()),
+        ("stage_execution_id", target_id.clone()),
+        ("target_stage_execution_id", target_id.clone()),
+        ("retry_authority_id", identity.retry_authority_id.clone()),
+    ] {
+        object.insert(k.into(), Value::String(v));
     }
-    targeted_retry.insert(
-        "source_work_item_id".into(),
-        serde_json::json!(identity.source_work_item_id),
-    );
-    targeted_retry.insert("reason".into(), serde_json::json!(identity.reason));
-    if let Some(journal_id) = identity.journal_id.as_deref() {
-        targeted_retry.insert("journal_id".into(), serde_json::json!(journal_id));
-    }
-    object.insert("targeted_retry".into(), Value::Object(targeted_retry));
 
+    let mut targeted = serde_json::json!({
+        "retry_authority_id": identity.retry_authority_id,
+        "target_stage_execution_id": target_id,
+        "source_stage_execution_id": identity.source_stage_execution_id.to_string(),
+        "source_work_item_id": identity.source_work_item_id,
+        "reason": identity.reason,
+    });
+    if let Some(map) = targeted.as_object_mut() {
+        if let Some(agent_id) = identity.source_agent_execution_id.as_deref() {
+            map.insert(
+                "source_agent_execution_id".into(),
+                Value::String(agent_id.into()),
+            );
+        }
+        if let Some(journal_id) = identity.journal_id.as_deref() {
+            map.insert("journal_id".into(), Value::String(journal_id.into()));
+        }
+    }
+    object.insert("targeted_retry".into(), targeted);
     Ok(())
 }
 
@@ -353,74 +336,51 @@ impl AdvanceRunPayloadV1 {
     }
 
     pub fn validate(&self) -> Result<(), AdvanceRunPayloadError> {
-        if self.schema_version.is_some() && self.enqueue_reason.is_none() {
-            return Err(AdvanceRunPayloadError::MissingEnqueueReason);
-        }
-        if matches!(
-            self.enqueue_reason,
-            Some(AdvanceRunEnqueueReason::TargetedAgentRetry)
-        ) {
-            return Err(AdvanceRunPayloadError::InvalidEntryKind);
-        }
+        use AdvanceRunEnqueueReason::*;
+        use AdvanceRunPayloadError as E;
+        let is_empty = |v: &Option<String>| v.as_deref().unwrap_or_default().is_empty();
 
-        let targeted_reason = matches!(
+        if self.schema_version.is_some() && self.enqueue_reason.is_none() {
+            return Err(E::MissingEnqueueReason);
+        }
+        if matches!(self.enqueue_reason, Some(TargetedAgentRetry)) {
+            return Err(E::InvalidEntryKind);
+        }
+        let is_post_invoke = matches!(
             self.enqueue_reason,
-            Some(
-                AdvanceRunEnqueueReason::RetryStage
-                    | AdvanceRunEnqueueReason::PostInvokeCompletion
-                    | AdvanceRunEnqueueReason::PostInvokeFailure
-                    | AdvanceRunEnqueueReason::StartupRecovery
-                    | AdvanceRunEnqueueReason::AbandonedAdvanceRequeue
-            )
+            Some(PostInvokeCompletion | PostInvokeFailure)
         );
+        let targeted_reason = is_post_invoke
+            || matches!(
+                self.enqueue_reason,
+                Some(RetryStage | StartupRecovery | AbandonedAdvanceRequeue)
+            );
 
         if self.target_stage_execution_id.is_some() {
             if !targeted_reason {
-                return Err(AdvanceRunPayloadError::TargetedFieldsNotAllowed);
+                return Err(E::TargetedFieldsNotAllowed);
             }
-            if self.stage_id.as_deref().unwrap_or_default().is_empty() {
-                return Err(AdvanceRunPayloadError::MissingTargetField { field: "stage_id" });
+            if is_empty(&self.stage_id) {
+                return Err(E::MissingTargetField { field: "stage_id" });
             }
-            if self
-                .retry_authority_id
-                .as_deref()
-                .unwrap_or_default()
-                .is_empty()
-            {
-                return Err(AdvanceRunPayloadError::MissingTargetField {
+            if is_empty(&self.retry_authority_id) {
+                return Err(E::MissingTargetField {
                     field: "retry_authority_id",
                 });
             }
-            if matches!(
-                self.enqueue_reason,
-                Some(
-                    AdvanceRunEnqueueReason::PostInvokeCompletion
-                        | AdvanceRunEnqueueReason::PostInvokeFailure
-                )
-            ) && self
-                .source_invoke_work_item_id
-                .as_deref()
-                .unwrap_or_default()
-                .is_empty()
-            {
-                return Err(AdvanceRunPayloadError::MissingPostInvokeField {
-                    field: "source_invoke_work_item_id",
-                });
-            }
-            if matches!(
-                self.enqueue_reason,
-                Some(
-                    AdvanceRunEnqueueReason::PostInvokeCompletion
-                        | AdvanceRunEnqueueReason::PostInvokeFailure
-                )
-            ) {
-                let source_stage_execution_id = self.source_stage_execution_id.ok_or(
-                    AdvanceRunPayloadError::MissingPostInvokeField {
+            if is_post_invoke {
+                if is_empty(&self.source_invoke_work_item_id) {
+                    return Err(E::MissingPostInvokeField {
+                        field: "source_invoke_work_item_id",
+                    });
+                }
+                let src = self
+                    .source_stage_execution_id
+                    .ok_or(E::MissingPostInvokeField {
                         field: "source_stage_execution_id",
-                    },
-                )?;
-                if Some(source_stage_execution_id) != self.target_stage_execution_id {
-                    return Err(AdvanceRunPayloadError::SourceTargetMismatch);
+                    })?;
+                if Some(src) != self.target_stage_execution_id {
+                    return Err(E::SourceTargetMismatch);
                 }
             }
             return Ok(());
@@ -431,23 +391,16 @@ impl AdvanceRunPayloadV1 {
             || self.source_invoke_work_item_id.is_some()
             || self.source_agent_execution_id.is_some()
         {
-            return Err(AdvanceRunPayloadError::MissingTargetField {
+            return Err(E::MissingTargetField {
                 field: "target_stage_execution_id",
             });
         }
-        if self.schema_version.is_some()
-            && self.source_work_item_id.is_some()
-            && targeted_reason
-            && self.stage_id.is_none()
-        {
-            return Err(AdvanceRunPayloadError::TargetLost);
-        }
-        if self.schema_version.is_some()
-            && self.source_work_item_id.is_some()
-            && targeted_reason
-            && self.stage_id.is_some()
-        {
-            return Err(AdvanceRunPayloadError::TargetRequired);
+        if self.schema_version.is_some() && self.source_work_item_id.is_some() && targeted_reason {
+            return Err(if self.stage_id.is_none() {
+                E::TargetLost
+            } else {
+                E::TargetRequired
+            });
         }
         Ok(())
     }
@@ -472,280 +425,178 @@ fn optional_uuid_string(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use serde_json::json;
 
-    use super::*;
+    fn v1(r: &str, t: &str, reason: &str) -> Value {
+        json!({
+            "schema_version": "advance_run_payload.v1",
+            "run_id": r,
+            "stage_id": "implement",
+            "target_stage_execution_id": t,
+            "retry_authority_id": "auth-1",
+            "enqueue_reason": reason
+        })
+    }
+
+    fn parse(v: &Value) -> Result<AdvanceRunPayloadV1, AdvanceRunPayloadError> {
+        AdvanceRunPayloadV1::parse_value(v)
+    }
 
     #[test]
     fn p092_targeted_retry_sanitizer_keeps_provenance_only_under_targeted_retry() {
-        let run_id = RunId::new();
-        let target = StageExecutionId::new();
-        let source = StageExecutionId::new();
+        let (run_id, target, source) = (
+            RunId::new(),
+            StageExecutionId::new(),
+            StageExecutionId::new(),
+        );
         let mut payload = json!({
-            "run_id": run_id.to_string(),
-            "stage_id": "old",
-            "stage_execution_id": source.to_string(),
-            "target_stage_execution_id": source.to_string(),
-            "retry_authority_id": "old-auth",
-            "source_stage_execution_id": source.to_string(),
-            "source_agent_execution_id": "old-agent",
-            "source_work_item_id": "old-work",
+            "run_id": run_id.to_string(), "stage_id": "old",
+            "stage_execution_id": source.to_string(), "target_stage_execution_id": source.to_string(),
+            "retry_authority_id": "old-auth", "source_stage_execution_id": source.to_string(),
+            "source_agent_execution_id": "old-agent", "source_work_item_id": "old-work",
             "p058_claimed": {"agent_execution_id": "old-agent"},
             "targeted_retry": {"source_agent_execution_id": "old-agent"}
         });
-
-        sanitize_targeted_retry_invoke_payload(
-            &mut payload,
-            &TargetedRetryPayloadIdentity {
-                run_id,
-                stage_id: "implement".to_string(),
-                target_stage_execution_id: target,
-                retry_authority_id: "auth-current".to_string(),
-                source_stage_execution_id: source,
-                source_agent_execution_id: Some("old-agent".to_string()),
-                source_work_item_id: "old-work".to_string(),
-                reason: "operator_targeted_retry".to_string(),
-                journal_id: Some("journal-1".to_string()),
-            },
-        )
-        .unwrap();
-
-        assert_eq!(payload["stage_id"], json!("implement"));
-        assert_eq!(payload["stage_execution_id"], json!(target.to_string()));
-        assert_eq!(
-            payload["target_stage_execution_id"],
-            json!(target.to_string())
-        );
-        assert_eq!(payload["retry_authority_id"], json!("auth-current"));
-        assert!(payload.get("p058_claimed").is_none());
-        assert!(payload.get("source_stage_execution_id").is_none());
-        assert!(payload.get("source_agent_execution_id").is_none());
-        assert!(payload.get("source_work_item_id").is_none());
-        assert_eq!(
-            payload.pointer("/targeted_retry/source_stage_execution_id"),
-            Some(&json!(source.to_string()))
-        );
-        assert_eq!(
-            payload.pointer("/targeted_retry/source_agent_execution_id"),
-            Some(&json!("old-agent"))
-        );
-        assert_eq!(
-            payload.pointer("/targeted_retry/source_work_item_id"),
-            Some(&json!("old-work"))
-        );
-        assert_eq!(
-            payload.pointer("/targeted_retry/journal_id"),
-            Some(&json!("journal-1"))
-        );
+        let id = TargetedRetryPayloadIdentity {
+            run_id,
+            stage_id: "implement".into(),
+            target_stage_execution_id: target,
+            retry_authority_id: "auth-current".into(),
+            source_stage_execution_id: source,
+            source_agent_execution_id: Some("old-agent".into()),
+            source_work_item_id: "old-work".into(),
+            reason: "operator_targeted_retry".into(),
+            journal_id: Some("journal-1".into()),
+        };
+        sanitize_targeted_retry_invoke_payload(&mut payload, &id).unwrap();
+        assert_eq!(payload["stage_id"], "implement");
+        assert_eq!(payload["stage_execution_id"], target.to_string());
+        assert_eq!(payload["target_stage_execution_id"], target.to_string());
+        assert_eq!(payload["retry_authority_id"], "auth-current");
+        for k in [
+            "p058_claimed",
+            "source_stage_execution_id",
+            "source_agent_execution_id",
+            "source_work_item_id",
+        ] {
+            assert!(payload.get(k).is_none());
+        }
+        for (p, exp) in [
+            (
+                "/targeted_retry/source_stage_execution_id",
+                source.to_string(),
+            ),
+            (
+                "/targeted_retry/source_agent_execution_id",
+                "old-agent".into(),
+            ),
+            ("/targeted_retry/source_work_item_id", "old-work".into()),
+            ("/targeted_retry/journal_id", "journal-1".into()),
+        ] {
+            assert_eq!(payload.pointer(p), Some(&json!(exp)));
+        }
     }
 
     #[test]
     fn run_scoped_advance_payload_remains_valid_for_legacy_work() {
         let run_id = RunId::new();
-        let payload = AdvanceRunPayloadV1::parse_value(&json!({
-            "run_id": run_id.to_string(),
-            "reason": "startup_catchup"
-        }))
-        .unwrap();
-
-        assert_eq!(payload.run_id, run_id);
-        assert_eq!(payload.target_mode(), AdvanceRunTargetMode::LegacyRunScoped);
+        let p = parse(&json!({"run_id": run_id.to_string(), "reason": "startup_catchup"})).unwrap();
+        assert_eq!(
+            (p.run_id, p.target_mode()),
+            (run_id, AdvanceRunTargetMode::LegacyRunScoped)
+        );
     }
 
     #[test]
     fn targeted_advance_payload_requires_full_authority_triplet() {
-        let run_id = RunId::new();
-        let target = StageExecutionId::new();
-
-        let missing_authority = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "stage_id": "implement",
-            "target_stage_execution_id": target.to_string(),
-            "enqueue_reason": "retry_stage"
-        }))
-        .unwrap_err();
-        assert!(matches!(
-            missing_authority,
-            AdvanceRunPayloadError::MissingTargetField {
-                field: "retry_authority_id"
-            }
-        ));
-
-        let missing_target = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "stage_id": "implement",
-            "retry_authority_id": "auth-1",
-            "enqueue_reason": "retry_stage"
-        }))
-        .unwrap_err();
-        assert!(matches!(
-            missing_target,
-            AdvanceRunPayloadError::MissingTargetField {
-                field: "target_stage_execution_id"
-            }
-        ));
-
-        let payload = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "stage_id": "implement",
-            "target_stage_execution_id": target.to_string(),
-            "retry_authority_id": "auth-1",
-            "enqueue_reason": "retry_stage"
-        }))
-        .unwrap();
-        assert_eq!(payload.target_mode(), AdvanceRunTargetMode::TargetedRetry);
+        let (r, t) = (
+            RunId::new().to_string(),
+            StageExecutionId::new().to_string(),
+        );
+        for field in ["retry_authority_id", "target_stage_execution_id"] {
+            let mut v = v1(&r, &t, "retry_stage");
+            v.as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                parse(&v).unwrap_err(),
+                AdvanceRunPayloadError::MissingTargetField { field }
+            );
+        }
+        assert_eq!(
+            parse(&v1(&r, &t, "retry_stage")).unwrap().target_mode(),
+            AdvanceRunTargetMode::TargetedRetry
+        );
     }
 
     #[test]
     fn targeted_advance_payload_rejects_invalid_matrix_rows() {
-        let run_id = RunId::new();
-        let target = StageExecutionId::new();
-        let other = StageExecutionId::new();
-
-        let normal_with_target = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "stage_id": "implement",
-            "target_stage_execution_id": target.to_string(),
-            "retry_authority_id": "auth-1",
-            "enqueue_reason": "normal_advance"
-        }))
-        .unwrap_err();
-        assert!(matches!(
-            normal_with_target,
-            AdvanceRunPayloadError::TargetedFieldsNotAllowed
-        ));
-        assert_eq!(
-            normal_with_target.code(),
-            "advance_run_payload_target_not_allowed_for_normal_advance"
+        use AdvanceRunPayloadError as E;
+        let (r, t, o) = (
+            RunId::new().to_string(),
+            StageExecutionId::new().to_string(),
+            StageExecutionId::new().to_string(),
         );
-
-        let targeted_agent_retry_advance = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "stage_id": "implement",
-            "target_stage_execution_id": target.to_string(),
-            "retry_authority_id": "auth-1",
-            "enqueue_reason": "targeted_agent_retry"
-        }))
-        .unwrap_err();
-        assert!(matches!(
-            targeted_agent_retry_advance,
-            AdvanceRunPayloadError::InvalidEntryKind
-        ));
-        assert_eq!(
-            targeted_agent_retry_advance.code(),
-            "advance_run_invalid_entry_kind"
-        );
-
-        let targeted_agent_retry_without_target = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "enqueue_reason": "targeted_agent_retry"
-        }))
-        .unwrap_err();
-        assert!(matches!(
-            targeted_agent_retry_without_target,
-            AdvanceRunPayloadError::InvalidEntryKind
-        ));
-
-        let schema_v1_reason_only = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "reason": "retry_stage"
-        }))
-        .unwrap_err();
-        assert!(matches!(
-            schema_v1_reason_only,
-            AdvanceRunPayloadError::MissingEnqueueReason
-        ));
-        assert_eq!(
-            schema_v1_reason_only.code(),
-            "advance_run_payload_missing_enqueue_reason"
-        );
-
-        let post_invoke_missing_source = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "stage_id": "implement",
-            "target_stage_execution_id": target.to_string(),
-            "retry_authority_id": "auth-1",
-            "enqueue_reason": "post_invoke_completion"
-        }))
-        .unwrap_err();
-        assert!(matches!(
-            post_invoke_missing_source,
-            AdvanceRunPayloadError::MissingPostInvokeField {
-                field: "source_invoke_work_item_id"
-            }
-        ));
-
-        let post_invoke_missing_source_stage = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "stage_id": "implement",
-            "target_stage_execution_id": target.to_string(),
-            "retry_authority_id": "auth-1",
-            "source_invoke_work_item_id": "invoke-1",
-            "enqueue_reason": "post_invoke_completion"
-        }))
-        .unwrap_err();
-        assert!(matches!(
-            post_invoke_missing_source_stage,
-            AdvanceRunPayloadError::MissingPostInvokeField {
-                field: "source_stage_execution_id"
-            }
-        ));
-        assert_eq!(
-            post_invoke_missing_source_stage.code(),
-            "advance_run_payload_missing_source_stage_execution_id"
-        );
-
-        let source_mismatch = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "stage_id": "implement",
-            "target_stage_execution_id": target.to_string(),
-            "source_stage_execution_id": other.to_string(),
-            "retry_authority_id": "auth-1",
-            "source_invoke_work_item_id": "invoke-1",
-            "enqueue_reason": "post_invoke_failure"
-        }))
-        .unwrap_err();
-        assert!(matches!(
-            source_mismatch,
-            AdvanceRunPayloadError::SourceTargetMismatch
-        ));
-
-        let target_lost = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "source_work_item_id": "advance-lost-target",
-            "enqueue_reason": "retry_stage"
-        }))
-        .unwrap_err();
-        assert!(matches!(target_lost, AdvanceRunPayloadError::TargetLost));
-        assert_eq!(target_lost.code(), "advance_run_payload_target_lost");
-
-        let target_required = AdvanceRunPayloadV1::parse_value(&json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "stage_id": "implement",
-            "source_work_item_id": "advance-source-only",
-            "enqueue_reason": "retry_stage"
-        }))
-        .unwrap_err();
-        assert!(matches!(
-            target_required,
-            AdvanceRunPayloadError::TargetRequired
-        ));
-        assert_eq!(
-            target_required.code(),
-            "advance_run_payload_target_required"
-        );
+        let mut post_no_src = v1(&r, &t, "post_invoke_completion");
+        post_no_src["source_invoke_work_item_id"] = json!("invoke-1");
+        let mut post_mismatch = v1(&r, &t, "post_invoke_failure");
+        post_mismatch["source_invoke_work_item_id"] = json!("invoke-1");
+        post_mismatch["source_stage_execution_id"] = json!(o);
+        let cases: Vec<(Value, E, &str)> = vec![
+            (
+                v1(&r, &t, "normal_advance"),
+                E::TargetedFieldsNotAllowed,
+                "advance_run_payload_target_not_allowed_for_normal_advance",
+            ),
+            (
+                v1(&r, &t, "targeted_agent_retry"),
+                E::InvalidEntryKind,
+                "advance_run_invalid_entry_kind",
+            ),
+            (
+                json!({"schema_version": "advance_run_payload.v1", "run_id": r, "enqueue_reason": "targeted_agent_retry"}),
+                E::InvalidEntryKind,
+                "advance_run_invalid_entry_kind",
+            ),
+            (
+                json!({"schema_version": "advance_run_payload.v1", "run_id": r, "reason": "retry_stage"}),
+                E::MissingEnqueueReason,
+                "advance_run_payload_missing_enqueue_reason",
+            ),
+            (
+                v1(&r, &t, "post_invoke_completion"),
+                E::MissingPostInvokeField {
+                    field: "source_invoke_work_item_id",
+                },
+                "advance_run_payload_missing_source_invoke_work_item_id",
+            ),
+            (
+                post_no_src,
+                E::MissingPostInvokeField {
+                    field: "source_stage_execution_id",
+                },
+                "advance_run_payload_missing_source_stage_execution_id",
+            ),
+            (
+                post_mismatch,
+                E::SourceTargetMismatch,
+                "advance_run_source_target_mismatch",
+            ),
+            (
+                json!({"schema_version": "advance_run_payload.v1", "run_id": r, "source_work_item_id": "advance-lost-target", "enqueue_reason": "retry_stage"}),
+                E::TargetLost,
+                "advance_run_payload_target_lost",
+            ),
+            (
+                json!({"schema_version": "advance_run_payload.v1", "run_id": r, "stage_id": "implement", "source_work_item_id": "advance-source-only", "enqueue_reason": "retry_stage"}),
+                E::TargetRequired,
+                "advance_run_payload_target_required",
+            ),
+        ];
+        for (payload, expected_err, expected_code) in cases {
+            let err = parse(&payload).unwrap_err();
+            assert_eq!(err, expected_err);
+            assert_eq!(err.code(), expected_code);
+        }
     }
 
     #[test]
@@ -753,31 +604,20 @@ mod tests {
         let now = Utc::now();
         let event = RetryPayloadRecoveryEvent {
             idempotency_key: "run-1:invoke-1".into(),
-            run_id: RunId::new(),
             invoke_work_item_id: "invoke-1".into(),
             retry_authority_id: Some("authority-1".into()),
             target_stage_execution_id: Some(StageExecutionId::new()),
             completed_agent_execution_id: Some("agent-1".into()),
             reason_code: "unexpected_new_reason".into(),
             mode: "diagnostic".into(),
-            repaired: false,
             current_json: json!({"retry_authority_id": "authority-1"}),
-            provenance_json: None,
-            repaired_fields_json: None,
-            diagnostic_json: None,
             created_at: now,
             updated_at: now,
+            ..Default::default()
         };
-
-        let readback = event.readback_json();
-        assert_eq!(
-            readback.pointer("/schema_version"),
-            Some(&json!("retry_payload_recovery_v1"))
-        );
-        assert_eq!(readback.pointer("/unknown_reason_code"), Some(&json!(true)));
-        assert_eq!(
-            readback.pointer("/current/retry_authority_id"),
-            Some(&json!("authority-1"))
-        );
+        let rb = event.readback_json();
+        assert_eq!(rb["schema_version"], "retry_payload_recovery_v1");
+        assert_eq!(rb["unknown_reason_code"], true);
+        assert_eq!(rb["current"]["retry_authority_id"], "authority-1");
     }
 }

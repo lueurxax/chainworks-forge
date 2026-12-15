@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{RunId, StageExecutionId};
 
 crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum StageStatus {
+        #[default]
         Pending => "pending",
         Ready => "ready",
         Running => "running",
@@ -30,7 +31,7 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown StageSettlementKind: ");
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct StageExecution {
     pub id: StageExecutionId,
     pub run_id: RunId,

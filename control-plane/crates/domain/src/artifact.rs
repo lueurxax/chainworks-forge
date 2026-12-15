@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{ArtifactId, RunId};
 
 crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum ArtifactFormat {
+        #[default]
         Json => "json",
         Markdown => "markdown",
         Diff => "diff",
@@ -15,7 +16,7 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown ArtifactFormat: ");
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Artifact {
     pub id: ArtifactId,
     pub run_id: RunId,

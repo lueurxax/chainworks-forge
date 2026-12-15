@@ -17,35 +17,33 @@ fn preview() -> Value {
         "profile": "implementation_restart_v1",
         "selection": {
             "proposal_input": {"kind": "artifact", "id": ID},
-            "reference_inputs": [],
-            "include_dirty_work": true,
-            "excluded_workspace_paths": []
+            "reference_inputs": [], "include_dirty_work": true, "excluded_workspace_paths": []
         }
     })
 }
 
 fn prepare() -> Value {
-    let mut value = preview();
-    value["target"]["expected_workflow_snapshot_hash"] = json!(HASH);
-    value["target"]["expected_catalog_snapshot_hash"] = json!(HASH);
-    value["expected_plan_sha256"] = json!(HASH);
-    value["caller_request_id"] = json!(REQUEST);
-    value["reason"] = json!("Fresh review under current policy");
-    value
+    let mut v = preview();
+    v["target"]["expected_workflow_snapshot_hash"] = json!(HASH);
+    v["target"]["expected_catalog_snapshot_hash"] = json!(HASH);
+    v["expected_plan_sha256"] = json!(HASH);
+    v["caller_request_id"] = json!(REQUEST);
+    v["reason"] = json!("Fresh review under current policy");
+    v
 }
 
 fn activate() -> Value {
-    json!({"operation_id": ID, "expected_version": 3,
-        "expected_manifest_sha256": HASH, "caller_request_id": REQUEST})
+    json!({"operation_id": ID, "expected_version": 3, "expected_manifest_sha256": HASH, "caller_request_id": REQUEST})
 }
 
 fn action() -> Value {
-    let mut value = activate();
-    value
-        .as_object_mut()
-        .unwrap()
-        .remove("expected_manifest_sha256");
-    value["reason"] = json!("Inspect interrupted preparation");
+    let mut v = without(activate(), "expected_manifest_sha256");
+    v["reason"] = json!("Inspect interrupted preparation");
+    v
+}
+
+fn without(mut value: Value, key: &str) -> Value {
+    value.as_object_mut().unwrap().remove(key);
     value
 }
 
@@ -63,6 +61,11 @@ fn reject<T: DeserializeOwned>(value: Value) {
     );
 }
 
+fn reject_with<T: DeserializeOwned>(mut value: Value, edit: impl FnOnce(&mut Value)) {
+    edit(&mut value);
+    reject::<T>(value);
+}
+
 #[test]
 fn six_requests_round_trip_with_closed_profiles_and_required_prepare_hashes() {
     round_trip::<ContinuationPreviewRequest>(preview());
@@ -71,15 +74,15 @@ fn six_requests_round_trip_with_closed_profiles_and_required_prepare_hashes() {
     round_trip::<ContinuationActivateRequest>(activate());
     round_trip::<ContinuationReconcileRequest>(action());
     round_trip::<ContinuationAbortRequest>(action());
-    let mut value = prepare();
-    value["target"]
-        .as_object_mut()
-        .unwrap()
-        .remove("expected_catalog_snapshot_hash");
-    reject::<ContinueBlockedRequest>(value);
-    let mut value = preview();
-    value["profile"] = json!("arbitrary_state_v2");
-    reject::<ContinuationPreviewRequest>(value);
+    reject_with::<ContinueBlockedRequest>(prepare(), |v| {
+        v["target"]
+            .as_object_mut()
+            .unwrap()
+            .remove("expected_catalog_snapshot_hash");
+    });
+    reject_with::<ContinuationPreviewRequest>(preview(), |v| {
+        v["profile"] = json!("arbitrary_state_v2")
+    });
 }
 
 fn strict<T: DeserializeOwned>(value: Value) {
@@ -92,9 +95,7 @@ fn strict<T: DeserializeOwned>(value: Value) {
         "provider_token",
         "delete_source",
     ] {
-        let mut invalid = value.clone();
-        invalid[field] = json!("caller supplied");
-        reject::<T>(invalid);
+        reject_with::<T>(value.clone(), |v| v[field] = json!("caller supplied"));
     }
     // Raw JSON is essential: Value has already lost duplicate keys.
     for (field, entry) in value.as_object().unwrap() {
@@ -125,22 +126,20 @@ fn canonical_uuid_and_v4_caller_id_are_not_silently_normalized() {
         "urn:uuid:00000000-0000-4000-8000-000000000039",
         "not-a-uuid",
     ] {
-        let mut value = activate();
-        value["operation_id"] = json!(id);
-        reject::<ContinuationActivateRequest>(value);
+        reject_with::<ContinuationActivateRequest>(activate(), |v| v["operation_id"] = json!(id));
     }
     for id in [
         "00000000-0000-7000-8000-000000000040",
         "00000000-0000-4000-0000-000000000040",
         "00000000-0000-0000-0000-000000000000",
     ] {
-        let mut value = activate();
-        value["caller_request_id"] = json!(id);
-        reject::<ContinuationActivateRequest>(value);
+        reject_with::<ContinuationActivateRequest>(activate(), |v| {
+            v["caller_request_id"] = json!(id)
+        });
     }
-    let mut value = preview();
-    value["selection"]["proposal_input"]["id"] = json!("00000000-0000-4000-8000-0000000000AA");
-    reject::<ContinuationPreviewRequest>(value);
+    reject_with::<ContinuationPreviewRequest>(preview(), |v| {
+        v["selection"]["proposal_input"]["id"] = json!("00000000-0000-4000-8000-0000000000AA");
+    });
 }
 
 #[test]
@@ -156,35 +155,31 @@ fn pagination_versions_digests_and_reasons_are_bounded() {
     );
     reject::<ContinuationGetRequest>(json!({"operation_id": ID, "cursor": "x".repeat(4097)}));
     for version in [json!(0), json!(-1), json!(1.5)] {
-        let mut value = activate();
-        value["expected_version"] = version;
-        reject::<ContinuationActivateRequest>(value);
+        reject_with::<ContinuationActivateRequest>(activate(), |v| v["expected_version"] = version);
     }
     for hash in [
         "a".repeat(64),
         format!("sha256:{}", "A".repeat(64)),
         "sha256:abc".into(),
     ] {
-        let mut value = activate();
-        value["expected_manifest_sha256"] = json!(hash);
-        reject::<ContinuationActivateRequest>(value);
+        reject_with::<ContinuationActivateRequest>(activate(), |v| {
+            v["expected_manifest_sha256"] = json!(hash)
+        });
     }
     for reason in ["".to_owned(), " \n ".to_owned(), "x".repeat(4097)] {
-        let mut value = action();
-        value["reason"] = json!(reason);
-        reject::<ContinuationAbortRequest>(value);
+        reject_with::<ContinuationAbortRequest>(action(), |v| v["reason"] = json!(reason));
     }
 }
 
 #[test]
 fn selection_cannot_discard_work_or_smuggle_duplicate_references_and_paths() {
-    let mut value = preview();
-    value["selection"]["include_dirty_work"] = json!(false);
-    reject::<ContinuationPreviewRequest>(value);
+    reject_with::<ContinuationPreviewRequest>(preview(), |v| {
+        v["selection"]["include_dirty_work"] = json!(false)
+    });
     let reference = json!({"kind": "carried_input", "id": ID});
-    let mut value = preview();
-    value["selection"]["reference_inputs"] = json!([reference, reference]);
-    reject::<ContinuationPreviewRequest>(value);
+    reject_with::<ContinuationPreviewRequest>(preview(), |v| {
+        v["selection"]["reference_inputs"] = json!([reference, reference])
+    });
     let refs: Vec<_> = (0..128)
         .map(|i| json!({"kind": "artifact", "id": format!("00000000-0000-4000-8000-{i:012x}")}))
         .collect();
@@ -204,10 +199,10 @@ fn selection_cannot_discard_work_or_smuggle_duplicate_references_and_paths() {
         "target/./file",
         "target\\file",
     ] {
-        let mut value = preview();
-        value["selection"]["excluded_workspace_paths"] =
-            json!([{"path": path, "reason": "generated"}]);
-        reject::<ContinuationPreviewRequest>(value);
+        reject_with::<ContinuationPreviewRequest>(preview(), |v| {
+            v["selection"]["excluded_workspace_paths"] =
+                json!([{"path": path, "reason": "generated"}]);
+        });
     }
     let mut value = preview();
     value["selection"]["excluded_workspace_paths"] =
@@ -226,36 +221,41 @@ fn selection_cannot_discard_work_or_smuggle_duplicate_references_and_paths() {
 
 #[test]
 fn nested_authority_unknown_fields_and_duplicate_keys_fail_closed() {
-    let mut value = preview();
-    value["target"]["source_status"] = json!("blocked");
-    reject::<ContinuationPreviewRequest>(value);
-    let mut value = preview();
-    value["selection"]["proposal_input"]["authority"] = json!("approved");
-    reject::<ContinuationPreviewRequest>(value);
-    let raw = serde_json::to_string(&preview()).unwrap().replace(
-        "\"include_dirty_work\":true",
-        "\"include_dirty_work\":true,\"include_dirty_work\":true",
-    );
-    assert!(serde_json::from_str::<ContinuationPreviewRequest>(&raw).is_err());
-    let raw = serde_json::to_string(&preview()).unwrap().replace(
-        "\"kind\":\"artifact\"",
-        "\"kind\":\"artifact\",\"kind\":\"artifact\"",
-    );
-    assert!(serde_json::from_str::<ContinuationPreviewRequest>(&raw).is_err());
-    let mut value = preview();
-    let original = value["target"]["delivery_configuration_json"]
+    reject_with::<ContinuationPreviewRequest>(preview(), |v| {
+        v["target"]["source_status"] = json!("blocked")
+    });
+    reject_with::<ContinuationPreviewRequest>(preview(), |v| {
+        v["selection"]["proposal_input"]["authority"] = json!("approved")
+    });
+    for (needle, dup) in [
+        (
+            "\"include_dirty_work\":true",
+            "\"include_dirty_work\":true,\"include_dirty_work\":true",
+        ),
+        (
+            "\"kind\":\"artifact\"",
+            "\"kind\":\"artifact\",\"kind\":\"artifact\"",
+        ),
+    ] {
+        let raw = serde_json::to_string(&preview())
+            .unwrap()
+            .replace(needle, dup);
+        assert!(serde_json::from_str::<ContinuationPreviewRequest>(&raw).is_err());
+    }
+    let original = preview()["target"]["delivery_configuration_json"]
         .as_str()
         .unwrap()
         .to_owned();
     let mut delivery: Value = serde_json::from_str(&original).unwrap();
     delivery["source_status"] = json!("blocked");
-    value["target"]["delivery_configuration_json"] =
-        json!(serde_json::to_string(&delivery).unwrap());
-    reject::<ContinuationPreviewRequest>(value);
-    let mut value = preview();
-    value["target"]["delivery_configuration_json"] =
-        json!(format!("{{\"repo_root\":\"/repo\",{}", &original[1..]));
-    reject::<ContinuationPreviewRequest>(value);
+    reject_with::<ContinuationPreviewRequest>(preview(), |v| {
+        v["target"]["delivery_configuration_json"] =
+            json!(serde_json::to_string(&delivery).unwrap());
+    });
+    reject_with::<ContinuationPreviewRequest>(preview(), |v| {
+        v["target"]["delivery_configuration_json"] =
+            json!(format!("{{\"repo_root\":\"/repo\",{}", &original[1..]));
+    });
 }
 
 #[test]
@@ -279,9 +279,7 @@ fn command_envelope_is_exact_required_nullable_and_consistent() {
     round_trip::<RunContinuationCommandResultV1>(accepted());
     strict::<RunContinuationCommandResultV1>(accepted());
     for field in accepted().as_object().unwrap().keys() {
-        let mut value = accepted();
-        value.as_object_mut().unwrap().remove(field);
-        reject::<RunContinuationCommandResultV1>(value);
+        reject::<RunContinuationCommandResultV1>(without(accepted(), field));
     }
     for (field, wrong) in [
         ("journal_id", Value::Null),
@@ -293,9 +291,7 @@ fn command_envelope_is_exact_required_nullable_and_consistent() {
             json!("run_continuation_command_result_v2"),
         ),
     ] {
-        let mut value = accepted();
-        value[field] = wrong;
-        reject::<RunContinuationCommandResultV1>(value);
+        reject_with::<RunContinuationCommandResultV1>(accepted(), |v| v[field] = wrong);
     }
     let mut denied = accepted();
     denied["status"] = json!("denied");
@@ -340,9 +336,7 @@ fn readback_retains_unknown_phase_but_never_exposes_actionability() {
     round_trip::<RunContinuationReadbackV1>(readback());
     strict::<RunContinuationReadbackV1>(readback());
     for field in readback().as_object().unwrap().keys() {
-        let mut value = readback();
-        value.as_object_mut().unwrap().remove(field);
-        reject::<RunContinuationReadbackV1>(value);
+        reject::<RunContinuationReadbackV1>(without(readback(), field));
     }
     let mut unknown = readback();
     unknown["phase"] = json!("future_phase_v9");
@@ -354,11 +348,13 @@ fn readback_retains_unknown_phase_but_never_exposes_actionability() {
     );
     let mut stale = readback();
     stale["projection_freshness"] = json!("stale");
-    let parsed: RunContinuationReadbackV1 = serde_json::from_value(stale).unwrap();
-    assert!(parsed.actionable_next_actions().is_empty());
-    let mut raw = readback();
-    raw["schema_version"] = json!("run_continuation_readback_v2");
-    reject::<RunContinuationReadbackV1>(raw);
+    assert!(serde_json::from_value::<RunContinuationReadbackV1>(stale)
+        .unwrap()
+        .actionable_next_actions()
+        .is_empty());
+    reject_with::<RunContinuationReadbackV1>(readback(), |v| {
+        v["schema_version"] = json!("run_continuation_readback_v2")
+    });
 }
 
 #[test]
@@ -372,17 +368,13 @@ fn versioned_stale_preview_transport_error_and_links_have_closed_shapes() {
     round_trip::<RunCarryForwardLinksV1>(
         json!({"schema_version": "run_carry_forward_links_v1", "incoming": null, "outgoing": null}),
     );
-    let mut compact = readback();
-    compact.as_object_mut().unwrap().remove("manifest_page");
-    compact.as_object_mut().unwrap().remove("next_cursor");
+    let compact = without(without(readback(), "manifest_page"), "next_cursor");
     let mut incoming = compact.clone();
     incoming["phase"] = json!("activated");
     incoming["successor_run_id"] = json!(REQUEST);
     let links = json!({"schema_version": "run_carry_forward_links_v1", "incoming": incoming, "outgoing": compact});
     round_trip::<RunCarryForwardLinksV1>(links.clone());
-    let mut invalid = links;
-    invalid["outgoing"]["manifest_page"] = json!([]);
-    reject::<RunCarryForwardLinksV1>(invalid);
+    reject_with::<RunCarryForwardLinksV1>(links, |v| v["outgoing"]["manifest_page"] = json!([]));
 }
 
 #[test]
@@ -409,16 +401,13 @@ fn inventory_roles_require_hashes_except_excluded_and_reject_unknown_fields() {
         value["role"] = json!(role);
         round_trip::<CarryForwardEntryV1>(value.clone());
         strict::<CarryForwardEntryV1>(value.clone());
-        value.as_object_mut().unwrap().remove("sha256");
-        reject::<CarryForwardEntryV1>(value);
+        reject::<CarryForwardEntryV1>(without(value, "sha256"));
     }
     let excluded = json!({"role": "excluded", "entry_id": "generated-1", "source_namespace": "workspace",
         "source_artifact_id": null, "logical_name": "generated", "source_relative_path": "target/",
         "reason": "Generated output, not read"});
     round_trip::<CarryForwardEntryV1>(excluded.clone());
-    let mut invalid = excluded;
-    invalid["sha256"] = json!(HASH);
-    reject::<CarryForwardEntryV1>(invalid);
+    reject_with::<CarryForwardEntryV1>(excluded, |v| v["sha256"] = json!(HASH));
 }
 
 fn summary() -> Value {
@@ -458,28 +447,31 @@ fn preview_page_is_bounded_and_carries_full_plan_identity_not_page_digest() {
         page["plan_summary"]["limits"]["max_reference_artifacts"] = json!(bound);
         round_trip::<RunCarryForwardPreviewPageV1>(page);
     }
-    let mut oversized = preview_page();
-    oversized["plan_summary"]["limits"]["max_reference_artifacts"] = json!(513);
-    reject::<RunCarryForwardPreviewPageV1>(oversized);
-    let mut value = preview_page();
-    value["entries"] = json!([]);
-    let page: RunCarryForwardPreviewPageV1 = serde_json::from_value(value).unwrap();
-    assert_eq!(page.plan_sha256.as_str(), HASH);
-    let mut value = preview_page();
-    value["entries"] = json!(vec![entry(); 501]);
-    reject::<RunCarryForwardPreviewPageV1>(value);
-    let mut value = preview_page();
-    value["plan_summary"]["limits"]["max_entries"] = json!(50001);
-    reject::<RunCarryForwardPreviewPageV1>(value);
-    let mut value = preview_page();
-    value["plan_summary"]["holds"] = json!(vec![
-        json!({"code": "source_busy", "message": "x".repeat(4096)});
-        20
-    ]);
-    reject::<RunCarryForwardPreviewPageV1>(value);
+    reject_with::<RunCarryForwardPreviewPageV1>(preview_page(), |v| {
+        v["plan_summary"]["limits"]["max_reference_artifacts"] = json!(513)
+    });
+    let mut empty = preview_page();
+    empty["entries"] = json!([]);
+    assert_eq!(
+        serde_json::from_value::<RunCarryForwardPreviewPageV1>(empty)
+            .unwrap()
+            .plan_sha256
+            .as_str(),
+        HASH
+    );
+    reject_with::<RunCarryForwardPreviewPageV1>(preview_page(), |v| {
+        v["entries"] = json!(vec![entry(); 501])
+    });
+    reject_with::<RunCarryForwardPreviewPageV1>(preview_page(), |v| {
+        v["plan_summary"]["limits"]["max_entries"] = json!(50001)
+    });
+    reject_with::<RunCarryForwardPreviewPageV1>(preview_page(), |v| {
+        v["plan_summary"]["holds"] = json!(vec![
+            json!({"code": "source_busy", "message": "x".repeat(4096)});
+            20
+        ]);
+    });
     for field in ["next_cursor", "entry_count", "plan_sha256"] {
-        let mut value = preview_page();
-        value.as_object_mut().unwrap().remove(field);
-        reject::<RunCarryForwardPreviewPageV1>(value);
+        reject::<RunCarryForwardPreviewPageV1>(without(preview_page(), field));
     }
 }

@@ -101,46 +101,50 @@ impl RecordingDiscoveryOperationRecorder {
     pub fn operations(&self) -> Vec<DiscoveryOperation> {
         self.operations
             .lock()
-            .map(|operations| operations.clone())
+            .map(|ops| ops.clone())
             .unwrap_or_default()
     }
 }
 
 impl DiscoveryOperationRecorder for RecordingDiscoveryOperationRecorder {
     fn record(&self, operation: DiscoveryOperation) {
-        if let Ok(mut operations) = self.operations.lock() {
-            operations.push(operation);
+        if let Ok(mut ops) = self.operations.lock() {
+            ops.push(operation);
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExpectedOutputRole {
+    #[default]
     Machine,
     Companion,
     ControlPlane,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputReusePolicy {
+    #[default]
     MustProduce,
     AllowUnchangedExisting,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputRootClass {
     Worktree,
+    #[default]
     Workspace,
     ChainworksMetaRoot,
     ControlPlaneGenerated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceGenerationOwner {
+    #[default]
     Agent,
     ControlPlane,
 }
@@ -155,7 +159,7 @@ pub enum LegacyBroadDiscoveryPolicy {
 
 impl LegacyBroadDiscoveryPolicy {
     pub fn allows_broad_discovery(self) -> bool {
-        matches!(self, LegacyBroadDiscoveryPolicy::WorkflowOptIn)
+        matches!(self, Self::WorkflowOptIn)
     }
 }
 
@@ -211,7 +215,7 @@ pub struct AuthorizedRoot {
     pub root_path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExpectedOutputSpec {
     pub output_name: String,
     pub output_role: ExpectedOutputRole,
@@ -229,9 +233,10 @@ pub struct ExpectedOutputSpec {
     pub source_generation_owner: SourceGenerationOwner,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExpectedPathBaselineStatus {
+    #[default]
     Absent,
     #[serde(rename = "regular_digest_captured", alias = "regular_content_captured")]
     RegularContentCaptured,
@@ -254,64 +259,94 @@ pub struct ExpectedPathBaseline {
 
 impl ExpectedPathBaseline {
     pub fn absent(path: impl AsRef<Path>) -> Self {
+        Self::with_status(
+            path.as_ref().to_string_lossy().into_owned(),
+            ExpectedPathBaselineStatus::Absent,
+        )
+    }
+
+    fn with_status(target_path: String, status: ExpectedPathBaselineStatus) -> Self {
         Self {
-            target_path: path.as_ref().to_string_lossy().into_owned(),
-            status: ExpectedPathBaselineStatus::Absent,
+            target_path,
+            status,
             content: None,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrePromptExpectedOutputMetadata {
-    pub output_name: String,
-    pub target_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub canonical_path: Option<String>,
-    pub root_class: OutputRootClass,
-    pub existed: bool,
-    pub file_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_count: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_digest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mtime_ns: Option<i128>,
-    pub baseline_status: ExpectedPathBaselineStatus,
-    pub agent_execution_id: String,
-    pub stage_execution_id: String,
-    pub attempt_number: u32,
-    pub session_generation_id: String,
-    pub prompt_turn_id: String,
-    pub discovery_generation_id: String,
+macro_rules! opt_serde_struct {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident {
+            $($req_head:tt)*
+        }
+        opt {
+            $($opt_field:ident : $opt_ty:ty),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        pub struct $name {
+            $($req_head)*
+            $(
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                pub $opt_field: Option<$opt_ty>,
+            )*
+        }
+    };
+}
+
+opt_serde_struct! {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PrePromptExpectedOutputMetadata {
+        pub output_name: String,
+        pub target_path: String,
+        pub root_class: OutputRootClass,
+        pub existed: bool,
+        pub file_type: String,
+        pub baseline_status: ExpectedPathBaselineStatus,
+        pub agent_execution_id: String,
+        pub stage_execution_id: String,
+        pub attempt_number: u32,
+        pub session_generation_id: String,
+        pub prompt_turn_id: String,
+        pub discovery_generation_id: String,
+    }
+    opt {
+        canonical_path: String,
+        size_bytes: u64,
+        file_count: u64,
+        content_digest: String,
+        mtime_ns: i128,
+    }
 }
 
 impl PrePromptExpectedOutputMetadata {
     pub fn absent(spec: &ExpectedOutputSpec, context: &PrePromptExpectedOutputContext) -> Self {
+        Self::empty(spec, context, "absent", ExpectedPathBaselineStatus::Absent)
+    }
+
+    fn empty(
+        spec: &ExpectedOutputSpec,
+        context: &PrePromptExpectedOutputContext,
+        file_type: &str,
+        baseline_status: ExpectedPathBaselineStatus,
+    ) -> Self {
         Self {
             output_name: spec.output_name.clone(),
             target_path: spec.target_path.clone(),
-            canonical_path: None,
             root_class: spec
                 .authorized_roots
                 .first()
-                .map(|root| root.root_class)
-                .unwrap_or(OutputRootClass::Workspace),
-            existed: false,
-            file_type: "absent".to_string(),
-            size_bytes: None,
-            file_count: None,
-            content_digest: None,
-            mtime_ns: None,
-            baseline_status: ExpectedPathBaselineStatus::Absent,
+                .map_or(OutputRootClass::Workspace, |r| r.root_class),
+            file_type: file_type.to_string(),
+            baseline_status,
             agent_execution_id: context.agent_execution_id.clone(),
             stage_execution_id: context.stage_execution_id.clone(),
             attempt_number: context.attempt_number,
             session_generation_id: context.session_generation_id.clone(),
             prompt_turn_id: context.prompt_turn_id.clone(),
             discovery_generation_id: context.discovery_generation_id.clone(),
+            ..Self::default()
         }
     }
 }
@@ -344,15 +379,16 @@ impl Default for PrePromptMetadataBounds {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputDiscoveryStatus {
+    #[default]
     Accepted,
     Missing,
     Rejected,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputDiscoveryReason {
     ProviderEnvelope,
@@ -363,6 +399,7 @@ pub enum OutputDiscoveryReason {
     DeclaredReusePolicy,
     ControlPlaneGenerated,
     MissingAfterPrompt,
+    #[default]
     StaleExpectedOutput,
     BaselineUncertain,
     BaselineUnreadable,
@@ -389,40 +426,32 @@ pub enum OutputDiscoveryProvenance {
     LegacyBroadDiscovery,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutputDiscoveryDecision {
-    pub output_name: String,
-    pub output_role: ExpectedOutputRole,
-    pub target_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub companion_of: Option<String>,
-    pub status: OutputDiscoveryStatus,
-    pub reason: OutputDiscoveryReason,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provenance: Option<OutputDiscoveryProvenance>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub canonical_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root_class: Option<OutputRootClass>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub baseline_status: Option<ExpectedPathBaselineStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_digest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_bytes_applied: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub aggregate_bytes_after_acceptance: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accepted_payload_ref: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accepted_bytes_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generated_by: Option<String>,
-    #[serde(default)]
-    pub diagnostics: BTreeMap<String, String>,
-    pub decision_at: DateTime<Utc>,
+opt_serde_struct! {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OutputDiscoveryDecision {
+        pub output_name: String,
+        pub output_role: ExpectedOutputRole,
+        pub target_path: String,
+        pub status: OutputDiscoveryStatus,
+        pub reason: OutputDiscoveryReason,
+        #[serde(default)]
+        pub diagnostics: BTreeMap<String, String>,
+        pub decision_at: DateTime<Utc>,
+    }
+    opt {
+        companion_of: String,
+        provenance: OutputDiscoveryProvenance,
+        canonical_path: String,
+        root_class: OutputRootClass,
+        baseline_status: ExpectedPathBaselineStatus,
+        size_bytes: u64,
+        content_digest: String,
+        max_bytes_applied: u64,
+        aggregate_bytes_after_acceptance: u64,
+        accepted_payload_ref: String,
+        accepted_bytes_sha256: String,
+        generated_by: String,
+    }
 }
 
 impl OutputDiscoveryDecision {
@@ -433,96 +462,62 @@ impl OutputDiscoveryDecision {
 
 pub const DISCOVERY_DIAGNOSTICS_V1_SCHEMA_VERSION: &str = "discovery_diagnostics_v1";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiscoveryDiagnosticsV1 {
-    pub schema_version: String,
-    pub agent_execution_id: String,
-    #[serde(default)]
-    pub decisions: Vec<OutputDiscoveryDecision>,
-    #[serde(default)]
-    pub pre_prompt_expected_outputs: Vec<PrePromptExpectedOutputMetadata>,
-    pub legacy_broad_discovery_used: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bounded_meta_root_discovery: Option<BoundedMetaRootDiscovery>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git_manifest_status: Option<String>,
-    #[serde(default)]
-    pub resume_warnings: Vec<String>,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-    pub generated_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_pre_initialize_local_latency_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_initialize_latency_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_session_new_latency_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_prompt_duration_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_pre_prompt_metadata_latency_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_pre_prompt_metadata_timeout: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_pre_prompt_metadata_digest_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_expected_output_spec_count: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_control_plane_manifest_latency_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_exact_output_acceptance_latency_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_meta_root_discovery_latency_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_git_changed_files_latency_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_expected_outputs_found_count: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_expected_outputs_missing_count: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_expected_outputs_stale_count: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_expected_outputs_rejected_count: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_meta_discovery_truncated: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_meta_discovery_truncation_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_legacy_broad_discovery_policy: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_legacy_broad_discovery_used: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_git_manifest_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_resume_discovery_warning: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_discovery_schema_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_discovery_override_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_missing_required_output_count: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_rejected_output_count: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_stale_output_count: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_exact_output_acceptance_timeout: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_exact_output_aggregate_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_exact_output_aggregate_cap_hit: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_cap_validation_sample_size: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_cap_validation_p90_output_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_cap_validation_p90_aggregate_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_legacy_broad_discovery_timeout_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_legacy_broad_discovery_truncation_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_reconciliation_pending: Option<bool>,
+opt_serde_struct! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DiscoveryDiagnosticsV1 {
+        pub schema_version: String,
+        pub agent_execution_id: String,
+        #[serde(default)]
+        pub decisions: Vec<OutputDiscoveryDecision>,
+        #[serde(default)]
+        pub pre_prompt_expected_outputs: Vec<PrePromptExpectedOutputMetadata>,
+        pub legacy_broad_discovery_used: bool,
+        #[serde(default)]
+        pub resume_warnings: Vec<String>,
+        #[serde(default)]
+        pub warnings: Vec<String>,
+        pub generated_at: DateTime<Utc>,
+    }
+    opt {
+        bounded_meta_root_discovery: BoundedMetaRootDiscovery,
+        git_manifest_status: String,
+        acp_pre_initialize_local_latency_ms: u64,
+        acp_initialize_latency_ms: u64,
+        acp_session_new_latency_ms: u64,
+        acp_prompt_duration_ms: u64,
+        acp_pre_prompt_metadata_latency_ms: u64,
+        acp_pre_prompt_metadata_timeout: bool,
+        acp_pre_prompt_metadata_digest_bytes: u64,
+        acp_expected_output_spec_count: u64,
+        acp_control_plane_manifest_latency_ms: u64,
+        acp_exact_output_acceptance_latency_ms: u64,
+        acp_meta_root_discovery_latency_ms: u64,
+        acp_git_changed_files_latency_ms: u64,
+        acp_expected_outputs_found_count: i64,
+        acp_expected_outputs_missing_count: i64,
+        acp_expected_outputs_stale_count: i64,
+        acp_expected_outputs_rejected_count: i64,
+        acp_meta_discovery_truncated: bool,
+        acp_meta_discovery_truncation_reason: String,
+        acp_legacy_broad_discovery_policy: String,
+        acp_legacy_broad_discovery_used: bool,
+        acp_git_manifest_status: String,
+        acp_resume_discovery_warning: String,
+        acp_discovery_schema_version: String,
+        acp_discovery_override_status: String,
+        acp_missing_required_output_count: i64,
+        acp_rejected_output_count: i64,
+        acp_stale_output_count: i64,
+        acp_exact_output_acceptance_timeout: bool,
+        acp_exact_output_aggregate_bytes: u64,
+        acp_exact_output_aggregate_cap_hit: bool,
+        acp_cap_validation_sample_size: u64,
+        acp_cap_validation_p90_output_bytes: u64,
+        acp_cap_validation_p90_aggregate_bytes: u64,
+        acp_legacy_broad_discovery_timeout_ms: u64,
+        acp_legacy_broad_discovery_truncation_reason: String,
+        acp_reconciliation_pending: bool,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -543,147 +538,93 @@ pub struct AgentExecutionDiscoveryDiagnostics {
 }
 
 impl AgentExecutionDiscoveryDiagnostics {
-    pub fn from_payload(mut payload: DiscoveryDiagnosticsV1, now: DateTime<Utc>) -> Self {
-        let missing_required_output_count = payload
-            .decisions
-            .iter()
-            .filter(|decision| decision.status == OutputDiscoveryStatus::Missing)
-            .count() as i64;
-        let rejected_output_count = payload
-            .decisions
-            .iter()
-            .filter(|decision| decision.status == OutputDiscoveryStatus::Rejected)
-            .count() as i64;
-        let stale_output_count = payload
-            .decisions
-            .iter()
-            .filter(|decision| decision.reason == OutputDiscoveryReason::StaleExpectedOutput)
-            .count() as i64;
-        let meta_discovery_truncated =
-            payload
-                .bounded_meta_root_discovery
-                .as_ref()
-                .is_some_and(|discovery| {
-                    discovery.truncated_by_file_cap
-                        || discovery.truncated_by_file_size
-                        || discovery.truncated_by_total_bytes
-                });
-        payload
-            .acp_expected_output_spec_count
-            .get_or_insert_with(|| payload.pre_prompt_expected_outputs.len() as u64);
-        payload
-            .acp_expected_outputs_found_count
-            .get_or_insert_with(|| {
-                payload
-                    .decisions
-                    .iter()
-                    .filter(|decision| decision.status == OutputDiscoveryStatus::Accepted)
-                    .count() as i64
+    pub fn from_payload(mut p: DiscoveryDiagnosticsV1, now: DateTime<Utc>) -> Self {
+        use OutputDiscoveryStatus as S;
+        let count = |f: fn(&OutputDiscoveryDecision) -> bool| {
+            p.decisions.iter().filter(|d| f(d)).count() as i64
+        };
+        let (missing, rejected, stale) = (
+            count(|d| d.status == S::Missing),
+            count(|d| d.status == S::Rejected),
+            count(|d| d.reason == OutputDiscoveryReason::StaleExpectedOutput),
+        );
+        let meta_trunc = p.bounded_meta_root_discovery.as_ref().is_some_and(|d| {
+            d.truncated_by_file_cap || d.truncated_by_file_size || d.truncated_by_total_bytes
+        });
+        p.acp_expected_output_spec_count
+            .get_or_insert(p.pre_prompt_expected_outputs.len() as u64);
+        p.acp_expected_outputs_found_count
+            .get_or_insert_with(|| count(|d| d.status == S::Accepted));
+        p.acp_expected_outputs_missing_count.get_or_insert(missing);
+        p.acp_expected_outputs_rejected_count
+            .get_or_insert(rejected);
+        p.acp_expected_outputs_stale_count.get_or_insert(stale);
+        p.acp_meta_discovery_truncated.get_or_insert(meta_trunc);
+        p.acp_meta_discovery_truncation_reason =
+            p.acp_meta_discovery_truncation_reason.or_else(|| {
+                let d = p.bounded_meta_root_discovery.as_ref()?;
+                if d.truncated_by_file_cap {
+                    Some("file_cap".into())
+                } else if d.truncated_by_file_size {
+                    Some("per_file_bytes".into())
+                } else if d.truncated_by_total_bytes {
+                    Some("total_bytes".into())
+                } else {
+                    None
+                }
             });
-        payload
-            .acp_expected_outputs_missing_count
-            .get_or_insert(missing_required_output_count);
-        payload
-            .acp_expected_outputs_rejected_count
-            .get_or_insert(rejected_output_count);
-        payload
-            .acp_expected_outputs_stale_count
-            .get_or_insert(stale_output_count);
-        payload
-            .acp_meta_discovery_truncated
-            .get_or_insert(meta_discovery_truncated);
-        payload.acp_meta_discovery_truncation_reason =
-            payload.acp_meta_discovery_truncation_reason.or_else(|| {
-                payload
-                    .bounded_meta_root_discovery
-                    .as_ref()
-                    .and_then(bounded_meta_root_truncation_reason)
-            });
-        payload
-            .acp_legacy_broad_discovery_used
-            .get_or_insert(payload.legacy_broad_discovery_used);
-        payload.acp_git_manifest_status = payload
+        p.acp_legacy_broad_discovery_used
+            .get_or_insert(p.legacy_broad_discovery_used);
+        p.acp_git_manifest_status = p
             .acp_git_manifest_status
-            .clone()
-            .or_else(|| payload.git_manifest_status.clone());
-        payload.acp_resume_discovery_warning = payload
+            .or_else(|| p.git_manifest_status.clone());
+        p.acp_resume_discovery_warning = p
             .acp_resume_discovery_warning
-            .clone()
-            .or_else(|| payload.resume_warnings.first().cloned());
-        payload.acp_discovery_schema_version = payload
-            .acp_discovery_schema_version
-            .clone()
-            .or_else(|| Some(payload.schema_version.clone()));
-        payload
-            .acp_missing_required_output_count
-            .get_or_insert(missing_required_output_count);
-        payload
-            .acp_rejected_output_count
-            .get_or_insert(rejected_output_count);
-        payload
-            .acp_stale_output_count
-            .get_or_insert(stale_output_count);
-        payload
-            .acp_exact_output_acceptance_timeout
-            .get_or_insert(false);
-        payload.acp_exact_output_aggregate_bytes =
-            payload.acp_exact_output_aggregate_bytes.or_else(|| {
-                payload
-                    .decisions
-                    .iter()
-                    .filter_map(|decision| decision.aggregate_bytes_after_acceptance)
-                    .max()
-            });
-        payload
-            .acp_exact_output_aggregate_cap_hit
-            .get_or_insert_with(|| {
-                payload.decisions.iter().any(|decision| {
-                    decision.reason == OutputDiscoveryReason::AggregateExactOutputCap
-                })
-            });
-        payload
-            .acp_legacy_broad_discovery_timeout_ms
+            .or_else(|| p.resume_warnings.first().cloned());
+        p.acp_discovery_schema_version
+            .get_or_insert_with(|| p.schema_version.clone());
+        p.acp_missing_required_output_count.get_or_insert(missing);
+        p.acp_rejected_output_count.get_or_insert(rejected);
+        p.acp_stale_output_count.get_or_insert(stale);
+        p.acp_exact_output_acceptance_timeout.get_or_insert(false);
+        p.acp_exact_output_aggregate_bytes = p.acp_exact_output_aggregate_bytes.or_else(|| {
+            p.decisions
+                .iter()
+                .filter_map(|d| d.aggregate_bytes_after_acceptance)
+                .max()
+        });
+        p.acp_exact_output_aggregate_cap_hit.get_or_insert_with(|| {
+            p.decisions
+                .iter()
+                .any(|d| d.reason == OutputDiscoveryReason::AggregateExactOutputCap)
+        });
+        p.acp_legacy_broad_discovery_timeout_ms
             .get_or_insert(LEGACY_BROAD_DISCOVERY_TIMEOUT.as_millis() as u64);
-        payload.acp_legacy_broad_discovery_truncation_reason = payload
-            .acp_legacy_broad_discovery_truncation_reason
-            .clone()
-            .or_else(|| {
-                payload.warnings.iter().find_map(|warning| {
-                    warning
-                        .strip_prefix("legacy_broad_discovery_truncated:")
+        p.acp_legacy_broad_discovery_truncation_reason =
+            p.acp_legacy_broad_discovery_truncation_reason.or_else(|| {
+                p.warnings.iter().find_map(|w| {
+                    w.strip_prefix("legacy_broad_discovery_truncated:")
                         .map(str::to_string)
                 })
             });
         Self {
-            agent_execution_id: payload.agent_execution_id.clone(),
-            discovery_schema_version: payload.schema_version.clone(),
-            legacy_broad_discovery_used: payload.legacy_broad_discovery_used,
-            missing_required_output_count,
-            rejected_output_count,
-            stale_output_count,
-            meta_discovery_truncated,
-            git_manifest_status: payload.git_manifest_status.clone(),
-            resume_warning_count: payload.resume_warnings.len() as i64,
-            payload,
+            agent_execution_id: p.agent_execution_id.clone(),
+            discovery_schema_version: p.schema_version.clone(),
+            legacy_broad_discovery_used: p.legacy_broad_discovery_used,
+            missing_required_output_count: missing,
+            rejected_output_count: rejected,
+            stale_output_count: stale,
+            meta_discovery_truncated: meta_trunc,
+            git_manifest_status: p.git_manifest_status.clone(),
+            resume_warning_count: p.resume_warnings.len() as i64,
+            payload: p,
             created_at: now,
             updated_at: now,
         }
     }
 }
 
-fn bounded_meta_root_truncation_reason(discovery: &BoundedMetaRootDiscovery) -> Option<String> {
-    if discovery.truncated_by_file_cap {
-        Some("file_cap".to_string())
-    } else if discovery.truncated_by_file_size {
-        Some("per_file_bytes".to_string())
-    } else if discovery.truncated_by_total_bytes {
-        Some("total_bytes".to_string())
-    } else {
-        None
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoundedMetaRootDiscovery {
     pub root_path: String,
     pub artifact_paths: Vec<String>,
@@ -698,7 +639,7 @@ pub struct BoundedMetaRootDiscovery {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LegacyBroadDiscoverySnapshot {
     pub root_path: String,
     pub files: HashSet<String>,
@@ -716,14 +657,8 @@ impl LegacyBroadDiscoverySnapshot {
     fn skipped(root_path: String, warning: impl Into<String>) -> Self {
         Self {
             root_path,
-            files: HashSet::new(),
-            files_visited: 0,
-            total_bytes: 0,
-            truncated_by_file_cap: false,
-            truncated_by_file_size: false,
-            truncated_by_total_bytes: false,
-            timed_out: false,
             warnings: vec![warning.into()],
+            ..Self::default()
         }
     }
 
@@ -739,14 +674,8 @@ impl BoundedMetaRootDiscovery {
     fn skipped(root_path: String, warning: impl Into<String>) -> Self {
         Self {
             root_path,
-            artifact_paths: Vec::new(),
-            files_visited: 0,
-            total_bytes: 0,
-            latency_ms: None,
-            truncated_by_file_cap: false,
-            truncated_by_file_size: false,
-            truncated_by_total_bytes: false,
             warnings: vec![warning.into()],
+            ..Self::default()
         }
     }
 }
@@ -826,6 +755,39 @@ pub trait DiscoveryFilesystem: Send + Sync {
     ) -> bool;
 }
 
+fn baseline_content_changed(
+    baseline: &ExpectedPathBaseline,
+    current: &ExpectedPathBaseline,
+) -> bool {
+    use ExpectedPathBaselineStatus as S;
+    match (&baseline.status, &current.status) {
+        (S::Absent, S::RegularContentCaptured) => true,
+        (S::RegularContentCaptured, S::RegularContentCaptured) => {
+            baseline.content != current.content
+        }
+        _ => false,
+    }
+}
+
+fn metadata_digest_changed(
+    baseline: &PrePromptExpectedOutputMetadata,
+    current: &PrePromptExpectedOutputMetadata,
+) -> bool {
+    use ExpectedPathBaselineStatus as S;
+    match (&baseline.baseline_status, &current.baseline_status) {
+        (S::Absent, S::RegularContentCaptured) => true,
+        (S::RegularContentCaptured, S::RegularContentCaptured)
+        | (S::DirectoryManifestCaptured, S::DirectoryManifestCaptured) => {
+            baseline.content_digest != current.content_digest
+        }
+        _ => false,
+    }
+}
+
+fn rec(recorder: &dyn DiscoveryOperationRecorder, kind: DiscoveryOperationKind, path: &Path) {
+    recorder.record(DiscoveryOperation::path(kind, path));
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StdDiscoveryFilesystem;
 
@@ -835,23 +797,20 @@ impl DiscoveryFilesystem for StdDiscoveryFilesystem {
         path: &Path,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> Option<DiscoveryPathMetadata> {
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::SymlinkMetadata,
-            path,
-        ));
-        let metadata = std::fs::symlink_metadata(path).ok()?;
-        let kind = if metadata.file_type().is_symlink() {
+        rec(recorder, DiscoveryOperationKind::SymlinkMetadata, path);
+        let m = std::fs::symlink_metadata(path).ok()?;
+        let kind = if m.file_type().is_symlink() {
             DiscoveryPathKind::Symlink
-        } else if metadata.is_file() {
+        } else if m.is_file() {
             DiscoveryPathKind::RegularFile
-        } else if metadata.is_dir() {
+        } else if m.is_dir() {
             DiscoveryPathKind::Directory
         } else {
             DiscoveryPathKind::Other
         };
         Some(DiscoveryPathMetadata {
             kind,
-            size_bytes: metadata.len(),
+            size_bytes: m.len(),
         })
     }
 
@@ -860,10 +819,7 @@ impl DiscoveryFilesystem for StdDiscoveryFilesystem {
         path: &Path,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> Option<PathBuf> {
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::Canonicalize,
-            path,
-        ));
+        rec(recorder, DiscoveryOperationKind::Canonicalize, path);
         std::fs::canonicalize(path).ok()
     }
 
@@ -873,14 +829,11 @@ impl DiscoveryFilesystem for StdDiscoveryFilesystem {
         max_bytes: u64,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> Option<Vec<u8>> {
-        let metadata = self.path_metadata_with_recorder(path, recorder)?;
-        if metadata.kind != DiscoveryPathKind::RegularFile || metadata.size_bytes > max_bytes {
+        let m = self.path_metadata_with_recorder(path, recorder)?;
+        if m.kind != DiscoveryPathKind::RegularFile || m.size_bytes > max_bytes {
             return None;
         }
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::ReadFile,
-            path,
-        ));
+        rec(recorder, DiscoveryOperationKind::ReadFile, path);
         std::fs::read(path).ok()
     }
 
@@ -889,7 +842,7 @@ impl DiscoveryFilesystem for StdDiscoveryFilesystem {
         path: &Path,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> ExpectedPathBaseline {
-        StdDiscoveryFilesystem::capture_expected_path_baseline_with_recorder(path, recorder)
+        Self::capture_expected_path_baseline_with_recorder(path, recorder)
     }
 
     fn capture_pre_prompt_expected_output_metadata_with_recorder(
@@ -898,9 +851,7 @@ impl DiscoveryFilesystem for StdDiscoveryFilesystem {
         context: &PrePromptExpectedOutputContext,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> PrePromptExpectedOutputMetadata {
-        StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata_with_recorder(
-            spec, context, recorder,
-        )
+        Self::capture_pre_prompt_expected_output_metadata_with_recorder(spec, context, recorder)
     }
 
     fn discover_bounded_meta_root_artifacts_with_recorder(
@@ -908,7 +859,7 @@ impl DiscoveryFilesystem for StdDiscoveryFilesystem {
         root: &Path,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> BoundedMetaRootDiscovery {
-        StdDiscoveryFilesystem::discover_bounded_meta_root_artifacts_with_recorder(root, recorder)
+        Self::discover_bounded_meta_root_artifacts_with_recorder(root, recorder)
     }
 
     fn snapshot_legacy_broad_discovery_with_recorder(
@@ -916,7 +867,7 @@ impl DiscoveryFilesystem for StdDiscoveryFilesystem {
         root: &Path,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> LegacyBroadDiscoverySnapshot {
-        StdDiscoveryFilesystem::snapshot_legacy_broad_discovery_with_recorder(root, recorder)
+        Self::snapshot_legacy_broad_discovery_with_recorder(root, recorder)
     }
 
     fn expected_path_has_current_content_with_recorder(
@@ -924,20 +875,11 @@ impl DiscoveryFilesystem for StdDiscoveryFilesystem {
         baseline: &ExpectedPathBaseline,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> bool {
-        let path = Path::new(&baseline.target_path);
-        let current =
-            capture_expected_path_baseline(path, DEFAULT_EXACT_PATH_READ_CAP_BYTES, recorder);
-        match (&baseline.status, &current.status) {
-            (
-                ExpectedPathBaselineStatus::Absent,
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-            ) => true,
-            (
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-            ) => baseline.content != current.content,
-            _ => false,
-        }
+        let current = Self::capture_expected_path_baseline_with_recorder(
+            Path::new(&baseline.target_path),
+            recorder,
+        );
+        baseline_content_changed(baseline, &current)
     }
 
     fn expected_output_has_current_content_with_recorder(
@@ -957,21 +899,7 @@ impl DiscoveryFilesystem for StdDiscoveryFilesystem {
         }
         let current =
             capture_pre_prompt_expected_output_metadata(spec, context, None, None, recorder);
-        match (&baseline.baseline_status, &current.baseline_status) {
-            (
-                ExpectedPathBaselineStatus::Absent,
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-            ) => true,
-            (
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-            ) => baseline.content_digest != current.content_digest,
-            (
-                ExpectedPathBaselineStatus::DirectoryManifestCaptured,
-                ExpectedPathBaselineStatus::DirectoryManifestCaptured,
-            ) => baseline.content_digest != current.content_digest,
-            _ => false,
-        }
+        metadata_digest_changed(baseline, &current)
     }
 }
 
@@ -986,58 +914,30 @@ pub struct FakeDiscoveryFilesystem {
     file_bytes: BTreeMap<String, Vec<u8>>,
 }
 
+macro_rules! fake_with_map {
+    ($($fn_name:ident ($field:ident : $ty:ty)),* $(,)?) => {
+        $(
+            pub fn $fn_name(mut self, key: impl Into<String>, value: $ty) -> Self {
+                self.$field.insert(key.into(), value);
+                self
+            }
+        )*
+    };
+}
+
 impl FakeDiscoveryFilesystem {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn with_expected_path_baseline(
-        mut self,
-        path: impl Into<String>,
-        baseline: ExpectedPathBaseline,
-    ) -> Self {
-        self.expected_path_baselines.insert(path.into(), baseline);
-        self
-    }
-
-    pub fn with_pre_prompt_metadata(
-        mut self,
-        output_name: impl Into<String>,
-        metadata: PrePromptExpectedOutputMetadata,
-    ) -> Self {
-        self.pre_prompt_metadata
-            .insert(output_name.into(), metadata);
-        self
-    }
-
-    pub fn with_bounded_meta_root_discovery(
-        mut self,
-        root: impl Into<String>,
-        discovery: BoundedMetaRootDiscovery,
-    ) -> Self {
-        self.bounded_meta_root_discoveries
-            .insert(root.into(), discovery);
-        self
-    }
-
-    pub fn with_path_metadata(
-        mut self,
-        path: impl Into<String>,
-        metadata: DiscoveryPathMetadata,
-    ) -> Self {
-        self.path_metadata.insert(path.into(), metadata);
-        self
-    }
-
-    pub fn with_canonical_path(mut self, path: impl Into<String>, canonical: PathBuf) -> Self {
-        self.canonical_paths.insert(path.into(), canonical);
-        self
-    }
-
-    pub fn with_file_bytes(mut self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
-        self.file_bytes.insert(path.into(), bytes);
-        self
-    }
+    fake_with_map!(
+        with_expected_path_baseline(expected_path_baselines: ExpectedPathBaseline),
+        with_pre_prompt_metadata(pre_prompt_metadata: PrePromptExpectedOutputMetadata),
+        with_bounded_meta_root_discovery(bounded_meta_root_discoveries: BoundedMetaRootDiscovery),
+        with_path_metadata(path_metadata: DiscoveryPathMetadata),
+        with_canonical_path(canonical_paths: PathBuf),
+        with_file_bytes(file_bytes: Vec<u8>),
+    );
 }
 
 impl DiscoveryFilesystem for FakeDiscoveryFilesystem {
@@ -1046,18 +946,13 @@ impl DiscoveryFilesystem for FakeDiscoveryFilesystem {
         path: &Path,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> Option<DiscoveryPathMetadata> {
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::SymlinkMetadata,
-            path,
-        ));
+        rec(recorder, DiscoveryOperationKind::SymlinkMetadata, path);
         let key = path.to_string_lossy().into_owned();
         self.path_metadata.get(&key).cloned().or_else(|| {
-            self.file_bytes
-                .get(&key)
-                .map(|bytes| DiscoveryPathMetadata {
-                    kind: DiscoveryPathKind::RegularFile,
-                    size_bytes: bytes.len() as u64,
-                })
+            self.file_bytes.get(&key).map(|b| DiscoveryPathMetadata {
+                kind: DiscoveryPathKind::RegularFile,
+                size_bytes: b.len() as u64,
+            })
         })
     }
 
@@ -1066,10 +961,7 @@ impl DiscoveryFilesystem for FakeDiscoveryFilesystem {
         path: &Path,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> Option<PathBuf> {
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::Canonicalize,
-            path,
-        ));
+        rec(recorder, DiscoveryOperationKind::Canonicalize, path);
         self.canonical_paths
             .get(&path.to_string_lossy().into_owned())
             .cloned()
@@ -1082,15 +974,12 @@ impl DiscoveryFilesystem for FakeDiscoveryFilesystem {
         max_bytes: u64,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> Option<Vec<u8>> {
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::ReadFile,
-            path,
-        ));
-        let bytes = self
+        rec(recorder, DiscoveryOperationKind::ReadFile, path);
+        let b = self
             .file_bytes
             .get(&path.to_string_lossy().into_owned())?
             .clone();
-        (bytes.len() as u64 <= max_bytes).then_some(bytes)
+        (b.len() as u64 <= max_bytes).then_some(b)
     }
 
     fn capture_expected_path_baseline_with_recorder(
@@ -1098,10 +987,11 @@ impl DiscoveryFilesystem for FakeDiscoveryFilesystem {
         path: &Path,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> ExpectedPathBaseline {
-        recorder.record(DiscoveryOperation::path(
+        rec(
+            recorder,
             DiscoveryOperationKind::CaptureExpectedPathBaseline,
             path,
-        ));
+        );
         self.expected_path_baselines
             .get(&path.to_string_lossy().into_owned())
             .cloned()
@@ -1111,7 +1001,7 @@ impl DiscoveryFilesystem for FakeDiscoveryFilesystem {
     fn capture_pre_prompt_expected_output_metadata_with_recorder(
         &self,
         spec: &ExpectedOutputSpec,
-        _context: &PrePromptExpectedOutputContext,
+        context: &PrePromptExpectedOutputContext,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> PrePromptExpectedOutputMetadata {
         recorder.record(DiscoveryOperation::output(
@@ -1121,7 +1011,7 @@ impl DiscoveryFilesystem for FakeDiscoveryFilesystem {
         self.pre_prompt_metadata
             .get(&spec.output_name)
             .cloned()
-            .unwrap_or_else(|| PrePromptExpectedOutputMetadata::absent(spec, _context))
+            .unwrap_or_else(|| PrePromptExpectedOutputMetadata::absent(spec, context))
     }
 
     fn discover_bounded_meta_root_artifacts_with_recorder(
@@ -1129,18 +1019,17 @@ impl DiscoveryFilesystem for FakeDiscoveryFilesystem {
         root: &Path,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> BoundedMetaRootDiscovery {
-        recorder.record(DiscoveryOperation::path(
+        rec(
+            recorder,
             DiscoveryOperationKind::BoundedMetaRootDiscovery,
             root,
-        ));
+        );
+        let key = root.to_string_lossy().into_owned();
         self.bounded_meta_root_discoveries
-            .get(&root.to_string_lossy().into_owned())
+            .get(&key)
             .cloned()
             .unwrap_or_else(|| {
-                BoundedMetaRootDiscovery::skipped(
-                    root.to_string_lossy().into_owned(),
-                    "fake_discovery_not_configured",
-                )
+                BoundedMetaRootDiscovery::skipped(key, "fake_discovery_not_configured")
             })
     }
 
@@ -1149,23 +1038,13 @@ impl DiscoveryFilesystem for FakeDiscoveryFilesystem {
         root: &Path,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> LegacyBroadDiscoverySnapshot {
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::LegacyBroadDiscovery,
-            root,
-        ));
+        rec(recorder, DiscoveryOperationKind::LegacyBroadDiscovery, root);
+        let key = root.to_string_lossy().into_owned();
         self.legacy_broad_discoveries
-            .get(&root.to_string_lossy().into_owned())
+            .get(&key)
             .cloned()
-            .unwrap_or_else(|| LegacyBroadDiscoverySnapshot {
-                root_path: root.to_string_lossy().into_owned(),
-                files: HashSet::new(),
-                files_visited: 0,
-                total_bytes: 0,
-                truncated_by_file_cap: false,
-                truncated_by_file_size: false,
-                truncated_by_total_bytes: false,
-                timed_out: false,
-                warnings: vec!["fake_legacy_discovery_not_configured".to_string()],
+            .unwrap_or_else(|| {
+                LegacyBroadDiscoverySnapshot::skipped(key, "fake_legacy_discovery_not_configured")
             })
     }
 
@@ -1174,94 +1053,106 @@ impl DiscoveryFilesystem for FakeDiscoveryFilesystem {
         baseline: &ExpectedPathBaseline,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> bool {
-        let path = Path::new(&baseline.target_path);
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::CaptureExpectedPathBaseline,
-            path,
-        ));
-        let current = self
-            .expected_path_baselines
-            .get(&baseline.target_path)
-            .cloned()
-            .unwrap_or_else(|| ExpectedPathBaseline::absent(path));
-        match (&baseline.status, &current.status) {
-            (
-                ExpectedPathBaselineStatus::Absent,
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-            ) => true,
-            (
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-            ) => baseline.content != current.content,
-            _ => false,
-        }
+        let cur = self.capture_expected_path_baseline_with_recorder(
+            Path::new(&baseline.target_path),
+            recorder,
+        );
+        baseline_content_changed(baseline, &cur)
     }
 
     fn expected_output_has_current_content_with_recorder(
         &self,
         spec: &ExpectedOutputSpec,
         baseline: &PrePromptExpectedOutputMetadata,
-        _context: &PrePromptExpectedOutputContext,
+        context: &PrePromptExpectedOutputContext,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> bool {
-        recorder.record(DiscoveryOperation::output(
-            DiscoveryOperationKind::CapturePrePromptMetadata,
-            spec,
-        ));
-        let current = self
-            .pre_prompt_metadata
-            .get(&spec.output_name)
-            .cloned()
-            .unwrap_or_else(|| PrePromptExpectedOutputMetadata::absent(spec, _context));
-        match (&baseline.baseline_status, &current.baseline_status) {
-            (
-                ExpectedPathBaselineStatus::Absent,
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-            ) => true,
-            (
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-                ExpectedPathBaselineStatus::RegularContentCaptured,
-            ) => baseline.content_digest != current.content_digest,
-            (
-                ExpectedPathBaselineStatus::DirectoryManifestCaptured,
-                ExpectedPathBaselineStatus::DirectoryManifestCaptured,
-            ) => baseline.content_digest != current.content_digest,
-            _ => false,
-        }
+        let cur =
+            self.capture_pre_prompt_expected_output_metadata_with_recorder(spec, context, recorder);
+        metadata_digest_changed(baseline, &cur)
     }
 }
 
 impl StdDiscoveryFilesystem {
     pub fn snapshot_legacy_broad_discovery(root: impl AsRef<Path>) -> LegacyBroadDiscoverySnapshot {
-        let recorder = NoopDiscoveryOperationRecorder;
-        Self::snapshot_legacy_broad_discovery_with_recorder(root, &recorder)
+        Self::snapshot_legacy_broad_discovery_with_recorder(root, &NoopDiscoveryOperationRecorder)
     }
 
     pub fn snapshot_legacy_broad_discovery_with_recorder(
         root: impl AsRef<Path>,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> LegacyBroadDiscoverySnapshot {
-        snapshot_legacy_broad_discovery(root.as_ref(), recorder)
+        let policy = WalkPolicy {
+            op_kind: DiscoveryOperationKind::LegacyBroadDiscovery,
+            skip_prefix: "legacy_root",
+            max_files: LEGACY_BROAD_DISCOVERY_MAX_FILES,
+            max_bytes_per_file: LEGACY_BROAD_DISCOVERY_MAX_BYTES_PER_FILE,
+            max_total_bytes: LEGACY_BROAD_DISCOVERY_MAX_TOTAL_BYTES,
+            timeout: Some(LEGACY_BROAD_DISCOVERY_TIMEOUT),
+            skip_dir: |p| Self::should_skip_generated_state_dir(p),
+            skip_file: Some(|p| Self::should_skip_generated_state_file(p)),
+        };
+        match walk_bounded_directory(root.as_ref(), policy, recorder) {
+            Err((root_path, warning)) => LegacyBroadDiscoverySnapshot::skipped(root_path, warning),
+            Ok(out) => LegacyBroadDiscoverySnapshot {
+                root_path: out.root_path,
+                files: out.paths.into_iter().collect(),
+                files_visited: out.files_visited,
+                total_bytes: out.total_bytes,
+                truncated_by_file_cap: out.truncated_by_file_cap,
+                truncated_by_file_size: out.truncated_by_file_size,
+                truncated_by_total_bytes: out.truncated_by_total_bytes,
+                timed_out: out.timed_out,
+                warnings: out.warnings,
+            },
+        }
     }
 
     pub fn capture_expected_path_baseline(path: impl AsRef<Path>) -> ExpectedPathBaseline {
-        let recorder = NoopDiscoveryOperationRecorder;
-        Self::capture_expected_path_baseline_with_recorder(path, &recorder)
+        Self::capture_expected_path_baseline_with_recorder(path, &NoopDiscoveryOperationRecorder)
     }
 
     pub fn capture_expected_path_baseline_with_recorder(
         path: impl AsRef<Path>,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> ExpectedPathBaseline {
-        capture_expected_path_baseline(path.as_ref(), DEFAULT_EXACT_PATH_READ_CAP_BYTES, recorder)
+        use ExpectedPathBaselineStatus as S;
+        let path = path.as_ref();
+        let target_path = path.to_string_lossy().into_owned();
+        rec(
+            recorder,
+            DiscoveryOperationKind::CaptureExpectedPathBaseline,
+            path,
+        );
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return ExpectedPathBaseline::with_status(target_path, S::Absent);
+        };
+        if !metadata.is_file() {
+            return ExpectedPathBaseline::with_status(target_path, S::NotRegularFile);
+        }
+        if metadata.len() > DEFAULT_EXACT_PATH_READ_CAP_BYTES {
+            return ExpectedPathBaseline::with_status(target_path, S::Oversized);
+        }
+        rec(recorder, DiscoveryOperationKind::ReadFile, path);
+        match std::fs::read(path) {
+            Ok(content) => ExpectedPathBaseline {
+                target_path,
+                status: S::RegularContentCaptured,
+                content: Some(content),
+            },
+            Err(_) => ExpectedPathBaseline::with_status(target_path, S::Unreadable),
+        }
     }
 
     pub fn capture_pre_prompt_expected_output_metadata(
         spec: &ExpectedOutputSpec,
         context: &PrePromptExpectedOutputContext,
     ) -> PrePromptExpectedOutputMetadata {
-        let recorder = NoopDiscoveryOperationRecorder;
-        Self::capture_pre_prompt_expected_output_metadata_with_recorder(spec, context, &recorder)
+        Self::capture_pre_prompt_expected_output_metadata_with_recorder(
+            spec,
+            context,
+            &NoopDiscoveryOperationRecorder,
+        )
     }
 
     pub fn capture_pre_prompt_expected_output_metadata_with_recorder(
@@ -1288,9 +1179,11 @@ impl StdDiscoveryFilesystem {
         context: &PrePromptExpectedOutputContext,
         bounds: PrePromptMetadataBounds,
     ) -> Vec<PrePromptExpectedOutputMetadata> {
-        let recorder = NoopDiscoveryOperationRecorder;
         Self::capture_bounded_pre_prompt_expected_output_metadata_with_bounds_and_recorder(
-            specs, context, bounds, &recorder,
+            specs,
+            context,
+            bounds,
+            &NoopDiscoveryOperationRecorder,
         )
     }
 
@@ -1300,24 +1193,63 @@ impl StdDiscoveryFilesystem {
         bounds: PrePromptMetadataBounds,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> Vec<PrePromptExpectedOutputMetadata> {
-        capture_bounded_pre_prompt_expected_output_metadata(specs, context, bounds, recorder)
+        recorder.record(
+            DiscoveryOperation::new(DiscoveryOperationKind::BoundedPrePromptMetadata)
+                .with_detail("spec_count", specs.len().to_string())
+                .with_detail(
+                    "max_expected_output_specs",
+                    bounds.max_expected_output_specs.to_string(),
+                )
+                .with_detail(
+                    "aggregate_digest_read_budget_bytes",
+                    bounds.aggregate_digest_read_budget_bytes.to_string(),
+                ),
+        );
+        let deadline = Instant::now()
+            .checked_add(bounds.timeout)
+            .unwrap_or_else(Instant::now);
+        let mut rem = bounds.aggregate_digest_read_budget_bytes;
+        let mut out = Vec::with_capacity(specs.len());
+        for (i, spec) in specs.iter().enumerate() {
+            if i >= bounds.max_expected_output_specs || Instant::now() >= deadline {
+                out.push(PrePromptExpectedOutputMetadata::empty(
+                    spec,
+                    context,
+                    "unknown",
+                    ExpectedPathBaselineStatus::MetadataTimeout,
+                ));
+                continue;
+            }
+            let m = capture_pre_prompt_expected_output_metadata(
+                spec,
+                context,
+                Some(rem),
+                Some(deadline),
+                recorder,
+            );
+            if m.baseline_status == ExpectedPathBaselineStatus::RegularContentCaptured {
+                if let Some(sz) = m.size_bytes {
+                    rem = rem.saturating_sub(sz);
+                }
+            }
+            out.push(m);
+        }
+        out
     }
 
     pub fn should_skip_generated_state_dir(path: impl AsRef<Path>) -> bool {
         let path = path.as_ref();
-        if ends_with_components(path, &[".chainworks", "worktrees"])
-            || ends_with_components(path, &[".chainworks", "backups"])
-            || ends_with_components(path, &[".claude", "worktrees"])
-            || ends_with_components(path, &[".git", "objects"])
-        {
-            return true;
-        }
-
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
+        [
+            &[".chainworks", "worktrees"][..],
+            &[".chainworks", "backups"],
+            &[".claude", "worktrees"],
+            &[".git", "objects"],
+        ]
+        .iter()
+        .any(|suffix| ends_with_components(path, suffix))
+            || path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
                 matches!(
-                    name,
+                    n,
                     ".forge-codex-acp" | "target" | "DerivedData" | ".build" | "node_modules"
                 )
             })
@@ -1325,31 +1257,64 @@ impl StdDiscoveryFilesystem {
 
     pub fn should_skip_generated_state_file(path: impl AsRef<Path>) -> bool {
         let path = path.as_ref();
-        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             return false;
         };
-        let in_chainworks = path
+        let in_cw = path
             .parent()
-            .and_then(|parent| parent.file_name())
-            .and_then(|name| name.to_str())
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
             == Some(".chainworks");
-
-        in_chainworks && (file_name.contains(".db.backup-") || file_name.ends_with(".sqlite"))
+        in_cw && (name.contains(".db.backup-") || name.ends_with(".sqlite"))
     }
 
     pub fn discover_bounded_meta_root_artifacts(
         root: impl AsRef<Path>,
     ) -> BoundedMetaRootDiscovery {
-        let recorder = NoopDiscoveryOperationRecorder;
-        Self::discover_bounded_meta_root_artifacts_with_recorder(root, &recorder)
+        Self::discover_bounded_meta_root_artifacts_with_recorder(
+            root,
+            &NoopDiscoveryOperationRecorder,
+        )
     }
 
     pub fn discover_bounded_meta_root_artifacts_with_recorder(
         root: impl AsRef<Path>,
         recorder: &dyn DiscoveryOperationRecorder,
     ) -> BoundedMetaRootDiscovery {
-        discover_bounded_meta_root_artifacts(root.as_ref(), recorder)
+        let policy = WalkPolicy {
+            op_kind: DiscoveryOperationKind::BoundedMetaRootDiscovery,
+            skip_prefix: "chainworks_meta_root",
+            max_files: BOUNDED_META_ROOT_MAX_FILES,
+            max_bytes_per_file: BOUNDED_META_ROOT_MAX_BYTES_PER_FILE,
+            max_total_bytes: BOUNDED_META_ROOT_MAX_TOTAL_BYTES,
+            timeout: None,
+            skip_dir: should_skip_bounded_meta_root_dir,
+            skip_file: None,
+        };
+        match walk_bounded_directory(root.as_ref(), policy, recorder) {
+            Err((root_path, warning)) => BoundedMetaRootDiscovery::skipped(root_path, warning),
+            Ok(mut out) => {
+                if !out.truncated_by_file_cap && !out.truncated_by_total_bytes {
+                    out.paths.sort();
+                }
+                BoundedMetaRootDiscovery {
+                    root_path: out.root_path,
+                    artifact_paths: out.paths,
+                    files_visited: out.files_visited,
+                    total_bytes: out.total_bytes,
+                    latency_ms: None,
+                    truncated_by_file_cap: out.truncated_by_file_cap,
+                    truncated_by_file_size: out.truncated_by_file_size,
+                    truncated_by_total_bytes: out.truncated_by_total_bytes,
+                    warnings: out.warnings,
+                }
+            }
+        }
     }
+}
+
+fn expired(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|d| Instant::now() >= d)
 }
 
 fn capture_pre_prompt_expected_output_metadata(
@@ -1359,226 +1324,97 @@ fn capture_pre_prompt_expected_output_metadata(
     deadline: Option<Instant>,
     recorder: &dyn DiscoveryOperationRecorder,
 ) -> PrePromptExpectedOutputMetadata {
+    use ExpectedPathBaselineStatus as S;
     let target = Path::new(&spec.target_path);
     recorder.record(DiscoveryOperation::output(
         DiscoveryOperationKind::CapturePrePromptMetadata,
         spec,
     ));
-    let mut metadata = PrePromptExpectedOutputMetadata {
-        output_name: spec.output_name.clone(),
-        target_path: spec.target_path.clone(),
-        canonical_path: None,
-        root_class: spec
-            .authorized_roots
-            .first()
-            .map(|root| root.root_class)
-            .unwrap_or(OutputRootClass::Workspace),
-        existed: false,
-        file_type: "absent".to_string(),
-        size_bytes: None,
-        file_count: None,
-        content_digest: None,
-        mtime_ns: None,
-        baseline_status: ExpectedPathBaselineStatus::Absent,
-        agent_execution_id: context.agent_execution_id.clone(),
-        stage_execution_id: context.stage_execution_id.clone(),
-        attempt_number: context.attempt_number,
-        session_generation_id: context.session_generation_id.clone(),
-        prompt_turn_id: context.prompt_turn_id.clone(),
-        discovery_generation_id: context.discovery_generation_id.clone(),
+    let mut m = PrePromptExpectedOutputMetadata::absent(spec, context);
+    let fail = |mut m: PrePromptExpectedOutputMetadata, s| {
+        m.baseline_status = s;
+        m
     };
 
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::SymlinkMetadata,
-        target,
-    ));
-    let Ok(link_metadata) = std::fs::symlink_metadata(target) else {
-        return metadata;
+    rec(recorder, DiscoveryOperationKind::SymlinkMetadata, target);
+    let Ok(link) = std::fs::symlink_metadata(target) else {
+        return m;
     };
-    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        metadata.baseline_status = ExpectedPathBaselineStatus::MetadataTimeout;
-        return metadata;
+    if expired(deadline) {
+        return fail(m, S::MetadataTimeout);
     }
-    metadata.existed = true;
-    metadata.file_type = if link_metadata.file_type().is_symlink() {
-        "symlink".to_string()
-    } else if link_metadata.is_file() {
-        "regular".to_string()
-    } else if link_metadata.is_dir() {
-        "directory".to_string()
+    m.existed = true;
+    m.file_type = if link.file_type().is_symlink() {
+        "symlink"
+    } else if link.is_file() {
+        "regular"
+    } else if link.is_dir() {
+        "directory"
     } else {
-        "other".to_string()
-    };
+        "other"
+    }
+    .into();
 
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::Canonicalize,
-        target,
-    ));
-    let canonical = match std::fs::canonicalize(target) {
-        Ok(path) => path,
-        Err(_) => {
-            metadata.baseline_status = ExpectedPathBaselineStatus::Unreadable;
-            return metadata;
-        }
+    rec(recorder, DiscoveryOperationKind::Canonicalize, target);
+    let Ok(canonical) = std::fs::canonicalize(target) else {
+        return fail(m, S::Unreadable);
     };
-    metadata.canonical_path = Some(canonical.to_string_lossy().into_owned());
+    m.canonical_path = Some(canonical.to_string_lossy().into_owned());
 
     let Some(root_class) = authorized_root_class_for_canonical_path(spec, &canonical) else {
-        metadata.baseline_status = if link_metadata.file_type().is_symlink() {
-            ExpectedPathBaselineStatus::SymlinkEscape
+        let s = if link.file_type().is_symlink() {
+            S::SymlinkEscape
         } else {
-            ExpectedPathBaselineStatus::UnauthorizedRoot
+            S::UnauthorizedRoot
         };
-        return metadata;
+        return fail(m, s);
     };
-    metadata.root_class = root_class;
+    m.root_class = root_class;
 
-    let Ok(file_metadata) = std::fs::metadata(&canonical) else {
-        metadata.baseline_status = ExpectedPathBaselineStatus::Unreadable;
-        return metadata;
+    let Ok(file_meta) = std::fs::metadata(&canonical) else {
+        return fail(m, S::Unreadable);
     };
-    metadata.mtime_ns = metadata_mtime_ns(&file_metadata);
-    if !file_metadata.is_file() {
-        metadata.file_type = if file_metadata.is_dir() {
-            "directory".to_string()
-        } else {
-            "other".to_string()
-        };
-        if file_metadata.is_dir() {
+    m.mtime_ns = metadata_mtime_ns(&file_meta);
+    if !file_meta.is_file() {
+        if file_meta.is_dir() {
+            m.file_type = "directory".into();
             match capture_directory_manifest(&canonical, spec.max_bytes, deadline, recorder) {
                 Ok(manifest) => {
-                    metadata.size_bytes = Some(manifest.total_bytes);
-                    metadata.file_count = Some(manifest.file_count);
-                    metadata.content_digest = Some(manifest.digest);
-                    metadata.baseline_status =
-                        ExpectedPathBaselineStatus::DirectoryManifestCaptured;
+                    m.size_bytes = Some(manifest.total_bytes);
+                    m.file_count = Some(manifest.file_count);
+                    m.content_digest = Some(manifest.digest);
+                    m.baseline_status = S::DirectoryManifestCaptured;
                 }
-                Err(status) => {
-                    metadata.baseline_status = status;
-                }
+                Err(status) => m.baseline_status = status,
             }
-            return metadata;
+            return m;
         }
-        metadata.baseline_status = ExpectedPathBaselineStatus::NotRegularFile;
-        return metadata;
+        m.file_type = "other".into();
+        return fail(m, S::NotRegularFile);
     }
 
-    metadata.file_type = "regular".to_string();
-    metadata.size_bytes = Some(file_metadata.len());
-    if file_metadata.len() > spec.max_bytes {
-        metadata.baseline_status = ExpectedPathBaselineStatus::Oversized;
-        return metadata;
+    m.file_type = "regular".into();
+    m.size_bytes = Some(file_meta.len());
+    if file_meta.len() > spec.max_bytes {
+        return fail(m, S::Oversized);
     }
-    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        metadata.baseline_status = ExpectedPathBaselineStatus::MetadataTimeout;
-        return metadata;
+    if expired(deadline) {
+        return fail(m, S::MetadataTimeout);
     }
-    if digest_budget_remaining.is_some_and(|remaining| file_metadata.len() > remaining) {
-        metadata.baseline_status = ExpectedPathBaselineStatus::Uncertain;
-        return metadata;
+    if digest_budget_remaining.is_some_and(|rem| file_meta.len() > rem) {
+        return fail(m, S::Uncertain);
     }
 
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::ReadFile,
-        &canonical,
-    ));
+    rec(recorder, DiscoveryOperationKind::ReadFile, &canonical);
     match std::fs::read(&canonical) {
+        Ok(_) if expired(deadline) => m.baseline_status = S::MetadataTimeout,
         Ok(content) => {
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                metadata.baseline_status = ExpectedPathBaselineStatus::MetadataTimeout;
-            } else {
-                metadata.content_digest = Some(sha256_digest(&content));
-                metadata.baseline_status = ExpectedPathBaselineStatus::RegularContentCaptured;
-            }
+            m.content_digest = Some(sha256_digest(&content));
+            m.baseline_status = S::RegularContentCaptured;
         }
-        Err(_) => {
-            metadata.baseline_status = ExpectedPathBaselineStatus::Unreadable;
-        }
+        Err(_) => m.baseline_status = S::Unreadable,
     }
-
-    metadata
-}
-
-fn capture_bounded_pre_prompt_expected_output_metadata(
-    specs: &[ExpectedOutputSpec],
-    context: &PrePromptExpectedOutputContext,
-    bounds: PrePromptMetadataBounds,
-    recorder: &dyn DiscoveryOperationRecorder,
-) -> Vec<PrePromptExpectedOutputMetadata> {
-    recorder.record(
-        DiscoveryOperation::new(DiscoveryOperationKind::BoundedPrePromptMetadata)
-            .with_detail("spec_count", specs.len().to_string())
-            .with_detail(
-                "max_expected_output_specs",
-                bounds.max_expected_output_specs.to_string(),
-            )
-            .with_detail(
-                "aggregate_digest_read_budget_bytes",
-                bounds.aggregate_digest_read_budget_bytes.to_string(),
-            ),
-    );
-    let deadline = Instant::now()
-        .checked_add(bounds.timeout)
-        .unwrap_or_else(Instant::now);
-    let mut digest_budget_remaining = bounds.aggregate_digest_read_budget_bytes;
-    let mut captured = Vec::with_capacity(specs.len());
-
-    for (index, spec) in specs.iter().enumerate() {
-        if index >= bounds.max_expected_output_specs || Instant::now() >= deadline {
-            captured.push(pre_prompt_metadata_with_status(
-                spec,
-                context,
-                ExpectedPathBaselineStatus::MetadataTimeout,
-            ));
-            continue;
-        }
-
-        let metadata = capture_pre_prompt_expected_output_metadata(
-            spec,
-            context,
-            Some(digest_budget_remaining),
-            Some(deadline),
-            recorder,
-        );
-        if metadata.baseline_status == ExpectedPathBaselineStatus::RegularContentCaptured {
-            if let Some(size_bytes) = metadata.size_bytes {
-                digest_budget_remaining = digest_budget_remaining.saturating_sub(size_bytes);
-            }
-        }
-        captured.push(metadata);
-    }
-
-    captured
-}
-
-fn pre_prompt_metadata_with_status(
-    spec: &ExpectedOutputSpec,
-    context: &PrePromptExpectedOutputContext,
-    status: ExpectedPathBaselineStatus,
-) -> PrePromptExpectedOutputMetadata {
-    PrePromptExpectedOutputMetadata {
-        output_name: spec.output_name.clone(),
-        target_path: spec.target_path.clone(),
-        canonical_path: None,
-        root_class: spec
-            .authorized_roots
-            .first()
-            .map(|root| root.root_class)
-            .unwrap_or(OutputRootClass::Workspace),
-        existed: false,
-        file_type: "unknown".to_string(),
-        size_bytes: None,
-        file_count: None,
-        content_digest: None,
-        mtime_ns: None,
-        baseline_status: status,
-        agent_execution_id: context.agent_execution_id.clone(),
-        stage_execution_id: context.stage_execution_id.clone(),
-        attempt_number: context.attempt_number,
-        session_generation_id: context.session_generation_id.clone(),
-        prompt_turn_id: context.prompt_turn_id.clone(),
-        discovery_generation_id: context.discovery_generation_id.clone(),
-    }
+    m
 }
 
 fn authorized_root_class_for_canonical_path(
@@ -1606,8 +1442,8 @@ fn metadata_mtime_ns(metadata: &std::fs::Metadata) -> Option<i128> {
     metadata
         .modified()
         .ok()
-        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos() as i128)
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as i128)
 }
 
 fn sha256_digest(bytes: &[u8]) -> String {
@@ -1626,68 +1462,60 @@ fn capture_directory_manifest(
     deadline: Option<Instant>,
     recorder: &dyn DiscoveryOperationRecorder,
 ) -> Result<DirectoryManifestCapture, ExpectedPathBaselineStatus> {
-    let mut stack = vec![root.to_path_buf()];
-    let mut files = Vec::new();
-    let mut total_bytes = 0u64;
-
+    use DiscoveryOperationKind as Op;
+    use ExpectedPathBaselineStatus as S;
+    let (mut stack, mut files, mut total_bytes) = (vec![root.to_path_buf()], Vec::new(), 0u64);
     while let Some(dir) = stack.pop() {
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(ExpectedPathBaselineStatus::MetadataTimeout);
+        if expired(deadline) {
+            return Err(S::MetadataTimeout);
         }
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::ReadDir,
-            &dir,
-        ));
-        let entries =
-            std::fs::read_dir(&dir).map_err(|_| ExpectedPathBaselineStatus::Unreadable)?;
-        let mut entries: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        rec(recorder, Op::ReadDir, &dir);
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map_err(|_| S::Unreadable)?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
         entries.sort();
-
         for path in entries {
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                return Err(ExpectedPathBaselineStatus::MetadataTimeout);
+            if expired(deadline) {
+                return Err(S::MetadataTimeout);
             }
-            recorder.record(DiscoveryOperation::path(
-                DiscoveryOperationKind::SymlinkMetadata,
-                &path,
-            ));
-            let metadata = std::fs::symlink_metadata(&path)
-                .map_err(|_| ExpectedPathBaselineStatus::Unreadable)?;
-            if metadata.file_type().is_symlink() {
+            rec(recorder, Op::SymlinkMetadata, &path);
+            let meta = std::fs::symlink_metadata(&path).map_err(|_| S::Unreadable)?;
+            if meta.file_type().is_symlink() {
                 continue;
             }
-            if metadata.is_dir() {
+            if meta.is_dir() {
                 stack.push(path);
                 continue;
             }
-            if !metadata.is_file() {
+            if !meta.is_file() {
                 continue;
             }
-            total_bytes = total_bytes.saturating_add(metadata.len());
+            total_bytes = total_bytes.saturating_add(meta.len());
             if total_bytes > max_bytes {
-                return Err(ExpectedPathBaselineStatus::Oversized);
+                return Err(S::Oversized);
             }
             files.push(path);
         }
     }
-
     files.sort();
     let mut hasher = Sha256::new();
     for path in &files {
-        let relative_path = path.strip_prefix(root).unwrap_or(path);
-        hasher.update(relative_path.to_string_lossy().as_bytes());
+        hasher.update(
+            path.strip_prefix(root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .as_bytes(),
+        );
         hasher.update([0]);
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::ReadFile,
-            path,
-        ));
-        let bytes = std::fs::read(path).map_err(|_| ExpectedPathBaselineStatus::Unreadable)?;
+        rec(recorder, Op::ReadFile, path);
+        let bytes = std::fs::read(path).map_err(|_| S::Unreadable)?;
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update([0]);
         hasher.update(Sha256::digest(&bytes));
         hasher.update([0]);
     }
-
     Ok(DirectoryManifestCapture {
         file_count: files.len() as u64,
         total_bytes,
@@ -1695,235 +1523,98 @@ fn capture_directory_manifest(
     })
 }
 
-fn discover_bounded_meta_root_artifacts(
-    root: &Path,
-    recorder: &dyn DiscoveryOperationRecorder,
-) -> BoundedMetaRootDiscovery {
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::BoundedMetaRootDiscovery,
-        root,
-    ));
-    let root_path = root.to_string_lossy().into_owned();
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::SymlinkMetadata,
-        root,
-    ));
-    let Ok(root_metadata) = std::fs::symlink_metadata(root) else {
-        return BoundedMetaRootDiscovery::skipped(root_path, "chainworks_meta_root_absent");
-    };
-    if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
-        return BoundedMetaRootDiscovery::skipped(root_path, "chainworks_meta_root_not_directory");
-    }
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::Canonicalize,
-        root,
-    ));
-    let Ok(canonical_root) = std::fs::canonicalize(root) else {
-        return BoundedMetaRootDiscovery::skipped(root_path, "chainworks_meta_root_unreadable");
-    };
-
-    let mut result = BoundedMetaRootDiscovery {
-        root_path,
-        artifact_paths: Vec::new(),
-        files_visited: 0,
-        total_bytes: 0,
-        latency_ms: None,
-        truncated_by_file_cap: false,
-        truncated_by_file_size: false,
-        truncated_by_total_bytes: false,
-        warnings: Vec::new(),
-    };
-    let mut stack = vec![canonical_root.clone()];
-
-    while let Some(dir) = stack.pop() {
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::ReadDir,
-            &dir,
-        ));
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            result
-                .warnings
-                .push(format!("unreadable_dir:{}", dir.display()));
-            continue;
-        };
-        let mut entries: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-        entries.sort();
-
-        for path in entries {
-            recorder.record(DiscoveryOperation::path(
-                DiscoveryOperationKind::SymlinkMetadata,
-                &path,
-            ));
-            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-                result
-                    .warnings
-                    .push(format!("unreadable_path:{}", path.display()));
-                continue;
-            };
-            if metadata.file_type().is_symlink() {
-                continue;
-            }
-
-            if metadata.is_dir() {
-                if should_skip_bounded_meta_root_dir(&path) {
-                    recorder.record(DiscoveryOperation::path(
-                        DiscoveryOperationKind::GeneratedStateDirSkipped,
-                        &path,
-                    ));
-                    continue;
-                }
-                recorder.record(DiscoveryOperation::path(
-                    DiscoveryOperationKind::Canonicalize,
-                    &path,
-                ));
-                let Ok(canonical_dir) = std::fs::canonicalize(&path) else {
-                    result
-                        .warnings
-                        .push(format!("unreadable_dir:{}", path.display()));
-                    continue;
-                };
-                if canonical_dir.starts_with(&canonical_root) {
-                    stack.push(canonical_dir);
-                }
-                continue;
-            }
-
-            if !metadata.is_file() {
-                continue;
-            }
-            result.files_visited += 1;
-            if result.files_visited > BOUNDED_META_ROOT_MAX_FILES {
-                result.truncated_by_file_cap = true;
-                return result;
-            }
-            if metadata.len() > BOUNDED_META_ROOT_MAX_BYTES_PER_FILE {
-                result.truncated_by_file_size = true;
-                continue;
-            }
-            if result.total_bytes.saturating_add(metadata.len()) > BOUNDED_META_ROOT_MAX_TOTAL_BYTES
-            {
-                result.truncated_by_total_bytes = true;
-                return result;
-            }
-            recorder.record(DiscoveryOperation::path(
-                DiscoveryOperationKind::Canonicalize,
-                &path,
-            ));
-            let Ok(canonical_file) = std::fs::canonicalize(&path) else {
-                result
-                    .warnings
-                    .push(format!("unreadable_file:{}", path.display()));
-                continue;
-            };
-            if !canonical_file.starts_with(&canonical_root) {
-                continue;
-            }
-            result.total_bytes += metadata.len();
-            result
-                .artifact_paths
-                .push(canonical_file.to_string_lossy().into_owned());
-        }
-    }
-
-    result.artifact_paths.sort();
-    result
+#[derive(Default)]
+struct WalkOutcome {
+    root_path: String,
+    paths: Vec<String>,
+    files_visited: usize,
+    total_bytes: u64,
+    truncated_by_file_cap: bool,
+    truncated_by_file_size: bool,
+    truncated_by_total_bytes: bool,
+    timed_out: bool,
+    warnings: Vec<String>,
 }
 
-fn snapshot_legacy_broad_discovery(
+struct WalkPolicy {
+    op_kind: DiscoveryOperationKind,
+    skip_prefix: &'static str,
+    max_files: usize,
+    max_bytes_per_file: u64,
+    max_total_bytes: u64,
+    timeout: Option<Duration>,
+    skip_dir: fn(&Path) -> bool,
+    skip_file: Option<fn(&Path) -> bool>,
+}
+
+fn walk_bounded_directory(
     root: &Path,
+    policy: WalkPolicy,
     recorder: &dyn DiscoveryOperationRecorder,
-) -> LegacyBroadDiscoverySnapshot {
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::LegacyBroadDiscovery,
-        root,
-    ));
+) -> Result<WalkOutcome, (String, String)> {
+    rec(recorder, policy.op_kind, root);
     let root_path = root.to_string_lossy().into_owned();
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::SymlinkMetadata,
-        root,
-    ));
+    rec(recorder, DiscoveryOperationKind::SymlinkMetadata, root);
     let Ok(root_metadata) = std::fs::symlink_metadata(root) else {
-        return LegacyBroadDiscoverySnapshot::skipped(root_path, "legacy_root_absent");
+        return Err((root_path, format!("{}_absent", policy.skip_prefix)));
     };
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
-        return LegacyBroadDiscoverySnapshot::skipped(root_path, "legacy_root_not_directory");
+        return Err((root_path, format!("{}_not_directory", policy.skip_prefix)));
     }
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::Canonicalize,
-        root,
-    ));
+    rec(recorder, DiscoveryOperationKind::Canonicalize, root);
     let Ok(canonical_root) = std::fs::canonicalize(root) else {
-        return LegacyBroadDiscoverySnapshot::skipped(root_path, "legacy_root_unreadable");
+        return Err((root_path, format!("{}_unreadable", policy.skip_prefix)));
     };
 
-    let mut result = LegacyBroadDiscoverySnapshot {
+    let mut out = WalkOutcome {
         root_path,
-        files: HashSet::new(),
-        files_visited: 0,
-        total_bytes: 0,
-        truncated_by_file_cap: false,
-        truncated_by_file_size: false,
-        truncated_by_total_bytes: false,
-        timed_out: false,
-        warnings: Vec::new(),
+        ..WalkOutcome::default()
     };
-    let deadline = Instant::now()
-        .checked_add(LEGACY_BROAD_DISCOVERY_TIMEOUT)
-        .unwrap_or_else(Instant::now);
+    let deadline = policy
+        .timeout
+        .map(|t| Instant::now().checked_add(t).unwrap_or_else(Instant::now));
     let mut stack = vec![canonical_root.clone()];
 
     while let Some(dir) = stack.pop() {
-        if Instant::now() >= deadline {
-            result.timed_out = true;
-            return result;
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            out.timed_out = true;
+            return Ok(out);
         }
-        recorder.record(DiscoveryOperation::path(
-            DiscoveryOperationKind::ReadDir,
-            &dir,
-        ));
+        rec(recorder, DiscoveryOperationKind::ReadDir, &dir);
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            result
-                .warnings
+            out.warnings
                 .push(format!("unreadable_dir:{}", dir.display()));
             continue;
         };
-        let mut entries: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         entries.sort();
 
         for path in entries {
-            if Instant::now() >= deadline {
-                result.timed_out = true;
-                return result;
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                out.timed_out = true;
+                return Ok(out);
             }
-            recorder.record(DiscoveryOperation::path(
-                DiscoveryOperationKind::SymlinkMetadata,
-                &path,
-            ));
+            rec(recorder, DiscoveryOperationKind::SymlinkMetadata, &path);
             let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-                result
-                    .warnings
+                out.warnings
                     .push(format!("unreadable_path:{}", path.display()));
                 continue;
             };
             if metadata.file_type().is_symlink() {
                 continue;
             }
-
             if metadata.is_dir() {
-                if StdDiscoveryFilesystem::should_skip_generated_state_dir(&path) {
-                    recorder.record(DiscoveryOperation::path(
+                if (policy.skip_dir)(&path) {
+                    rec(
+                        recorder,
                         DiscoveryOperationKind::GeneratedStateDirSkipped,
                         &path,
-                    ));
+                    );
                     continue;
                 }
-                recorder.record(DiscoveryOperation::path(
-                    DiscoveryOperationKind::Canonicalize,
-                    &path,
-                ));
+                rec(recorder, DiscoveryOperationKind::Canonicalize, &path);
                 let Ok(canonical_dir) = std::fs::canonicalize(&path) else {
-                    result
-                        .warnings
+                    out.warnings
                         .push(format!("unreadable_dir:{}", path.display()));
                     continue;
                 };
@@ -1932,163 +1623,165 @@ fn snapshot_legacy_broad_discovery(
                 }
                 continue;
             }
-
             if !metadata.is_file() {
                 continue;
             }
-            if StdDiscoveryFilesystem::should_skip_generated_state_file(&path) {
-                recorder.record(DiscoveryOperation::path(
+            if policy.skip_file.is_some_and(|skip| skip(&path)) {
+                rec(
+                    recorder,
                     DiscoveryOperationKind::GeneratedStateFileSkipped,
                     &path,
-                ));
+                );
                 continue;
             }
-            result.files_visited += 1;
-            if result.files_visited > LEGACY_BROAD_DISCOVERY_MAX_FILES {
-                result.truncated_by_file_cap = true;
-                return result;
+            out.files_visited += 1;
+            if out.files_visited > policy.max_files {
+                out.truncated_by_file_cap = true;
+                return Ok(out);
             }
-            if metadata.len() > LEGACY_BROAD_DISCOVERY_MAX_BYTES_PER_FILE {
-                result.truncated_by_file_size = true;
+            if metadata.len() > policy.max_bytes_per_file {
+                out.truncated_by_file_size = true;
                 continue;
             }
-            if result.total_bytes.saturating_add(metadata.len())
-                > LEGACY_BROAD_DISCOVERY_MAX_TOTAL_BYTES
-            {
-                result.truncated_by_total_bytes = true;
-                return result;
+            if out.total_bytes.saturating_add(metadata.len()) > policy.max_total_bytes {
+                out.truncated_by_total_bytes = true;
+                return Ok(out);
             }
-            recorder.record(DiscoveryOperation::path(
-                DiscoveryOperationKind::Canonicalize,
-                &path,
-            ));
+            rec(recorder, DiscoveryOperationKind::Canonicalize, &path);
             let Ok(canonical_file) = std::fs::canonicalize(&path) else {
-                result
-                    .warnings
+                out.warnings
                     .push(format!("unreadable_file:{}", path.display()));
                 continue;
             };
-            if !canonical_file.starts_with(&canonical_root) {
-                continue;
+            if canonical_file.starts_with(&canonical_root) {
+                out.total_bytes += metadata.len();
+                out.paths
+                    .push(canonical_file.to_string_lossy().into_owned());
             }
-            result.total_bytes += metadata.len();
-            result
-                .files
-                .insert(canonical_file.to_string_lossy().into_owned());
         }
     }
-
-    result
+    Ok(out)
 }
 
 fn should_skip_bounded_meta_root_dir(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            matches!(
-                name,
-                ".git"
-                    | ".hg"
-                    | ".svn"
-                    | ".claude"
-                    | ".codex"
-                    | ".gemini"
-                    | "node_modules"
-                    | "target"
-                    | "DerivedData"
-                    | ".build"
-                    | "dist"
-                    | "build"
-                    | "tmp"
-                    | "temp"
-                    | "cache"
-            )
-        })
-}
-
-fn capture_expected_path_baseline(
-    path: &Path,
-    max_bytes: u64,
-    recorder: &dyn DiscoveryOperationRecorder,
-) -> ExpectedPathBaseline {
-    let target_path = path.to_string_lossy().into_owned();
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::CaptureExpectedPathBaseline,
-        path,
-    ));
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return ExpectedPathBaseline {
-            target_path,
-            status: ExpectedPathBaselineStatus::Absent,
-            content: None,
-        };
-    };
-    if !metadata.is_file() {
-        return ExpectedPathBaseline {
-            target_path,
-            status: ExpectedPathBaselineStatus::NotRegularFile,
-            content: None,
-        };
-    }
-    if metadata.len() > max_bytes {
-        return ExpectedPathBaseline {
-            target_path,
-            status: ExpectedPathBaselineStatus::Oversized,
-            content: None,
-        };
-    }
-    recorder.record(DiscoveryOperation::path(
-        DiscoveryOperationKind::ReadFile,
-        path,
-    ));
-    match std::fs::read(path) {
-        Ok(content) => ExpectedPathBaseline {
-            target_path,
-            status: ExpectedPathBaselineStatus::RegularContentCaptured,
-            content: Some(content),
-        },
-        Err(_) => ExpectedPathBaseline {
-            target_path,
-            status: ExpectedPathBaselineStatus::Unreadable,
-            content: None,
-        },
-    }
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        matches!(
+            n,
+            ".git"
+                | ".hg"
+                | ".svn"
+                | ".claude"
+                | ".codex"
+                | ".gemini"
+                | "node_modules"
+                | "target"
+                | "DerivedData"
+                | ".build"
+                | "dist"
+                | "build"
+                | "tmp"
+                | "temp"
+                | "cache"
+        )
+    })
 }
 
 fn ends_with_components(path: &Path, expected: &[&str]) -> bool {
     let components: Vec<&str> = path
         .components()
-        .filter_map(|component| match component {
-            Component::Normal(value) => value.to_str(),
+        .filter_map(|c| match c {
+            Component::Normal(v) => v.to_str(),
             _ => None,
         })
         .collect();
-
     components.ends_with(expected)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AuthorizedRoot, BoundedMetaRootDiscovery, DiscoveryFilesystem, DiscoveryOperationKind,
-        ExpectedOutputSpec, ExpectedPathBaseline, ExpectedPathBaselineStatus,
-        FakeDiscoveryFilesystem, OutputDiscoveryDecision, OutputDiscoveryProvenance,
-        OutputDiscoveryStatus, OutputReusePolicy, OutputRootClass, PrePromptExpectedOutputContext,
-        PrePromptMetadataBounds, RecordingDiscoveryOperationRecorder, StdDiscoveryFilesystem,
-    };
+    use super::*;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
+    use DiscoveryOperationKind as Op;
+    use ExpectedPathBaselineStatus as BS;
+    use StdDiscoveryFilesystem as Fs;
 
-    fn temp_test_dir(name: &str) -> PathBuf {
-        let path =
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    impl std::ops::Deref for TempDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl AsRef<Path> for TempDir {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    fn temp_dir(name: &str) -> TempDir {
+        let p =
             std::env::temp_dir().join(format!("chainworks-domain-{name}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&path).expect("create temp test dir");
-        path
+        std::fs::create_dir_all(&p).expect("create temp test dir");
+        TempDir(p)
+    }
+
+    fn write(path: &Path, body: impl AsRef<[u8]>) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn ctx(attempt_number: u32) -> PrePromptExpectedOutputContext {
+        PrePromptExpectedOutputContext {
+            agent_execution_id: "agent-exec-1".into(),
+            stage_execution_id: "stage-exec-1".into(),
+            attempt_number,
+            session_generation_id: "session-1".into(),
+            prompt_turn_id: "turn-1".into(),
+            discovery_generation_id: "discovery-1".into(),
+        }
+    }
+
+    fn meta_spec(
+        root: &Path,
+        target: &Path,
+        reuse_policy: OutputReusePolicy,
+    ) -> ExpectedOutputSpec {
+        ExpectedOutputSpec {
+            target_path: target.to_string_lossy().into_owned(),
+            reuse_policy,
+            authorized_roots: vec![AuthorizedRoot {
+                root_class: OutputRootClass::ChainworksMetaRoot,
+                root_path: root.to_string_lossy().into_owned(),
+            }],
+            ..crate::test_records::test_expected_output()
+        }
+    }
+
+    fn cap_bounded(
+        specs: &[ExpectedOutputSpec],
+        bounds: PrePromptMetadataBounds,
+    ) -> Vec<PrePromptExpectedOutputMetadata> {
+        Fs::capture_bounded_pre_prompt_expected_output_metadata_with_bounds(specs, &ctx(1), bounds)
+    }
+
+    fn has(ops: &[DiscoveryOperation], kind: Op, suffix: Option<&str>) -> bool {
+        ops.iter().any(|o| {
+            o.kind == kind
+                && suffix.is_none_or(|s| o.path.as_deref().is_some_and(|p| p.ends_with(s)))
+        })
     }
 
     #[test]
     fn generated_state_denylist_matches_p053_roots() {
-        for path in [
+        for p in [
             ".chainworks/worktrees",
             ".chainworks/backups",
             ".forge-codex-acp",
@@ -2101,73 +1794,47 @@ mod tests {
             "node_modules",
         ] {
             assert!(
-                StdDiscoveryFilesystem::should_skip_generated_state_dir(Path::new(path)),
-                "{path} should be denied"
+                Fs::should_skip_generated_state_dir(Path::new(p)),
+                "{p} should be denied"
             );
         }
     }
 
     #[test]
     fn generated_state_file_denylist_matches_db_backups() {
-        assert!(StdDiscoveryFilesystem::should_skip_generated_state_file(
-            Path::new(".chainworks/app.db.backup-20260422")
-        ));
-        assert!(StdDiscoveryFilesystem::should_skip_generated_state_file(
-            Path::new(".chainworks/app.sqlite")
-        ));
-        assert!(!StdDiscoveryFilesystem::should_skip_generated_state_file(
-            Path::new("logs/app.sqlite")
-        ));
+        for (p, exp) in [
+            (".chainworks/app.db.backup-20260422", true),
+            (".chainworks/app.sqlite", true),
+            ("logs/app.sqlite", false),
+        ] {
+            assert_eq!(Fs::should_skip_generated_state_file(Path::new(p)), exp);
+        }
     }
 
     #[test]
     fn proposal_053_operation_recorder_observes_bounded_discovery_without_generated_state_reads() {
-        let root = temp_test_dir("operation-recorder");
-        let logs = root.join("logs");
-        let target = root.join("target");
-        std::fs::create_dir_all(&logs).unwrap();
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(logs.join("report.json"), br#"{"status":"ok"}"#).unwrap();
-        std::fs::write(target.join("build.log"), b"skip").unwrap();
-        let recorder = RecordingDiscoveryOperationRecorder::new();
-
-        let discovery = StdDiscoveryFilesystem::discover_bounded_meta_root_artifacts_with_recorder(
-            &root, &recorder,
-        );
-
-        assert_eq!(discovery.artifact_paths.len(), 1);
-        let operations = recorder.operations();
-        assert!(operations
-            .iter()
-            .any(|op| op.kind == DiscoveryOperationKind::BoundedMetaRootDiscovery));
-        assert!(operations.iter().any(|op| {
-            op.kind == DiscoveryOperationKind::GeneratedStateDirSkipped
-                && op
-                    .path
-                    .as_deref()
-                    .is_some_and(|path| path.ends_with("target"))
-        }));
-        assert!(!operations.iter().any(|op| {
-            op.kind == DiscoveryOperationKind::ReadDir
-                && op
-                    .path
-                    .as_deref()
-                    .is_some_and(|path| path.ends_with("target"))
-        }));
-
-        let _ = std::fs::remove_dir_all(root);
+        let root = temp_dir("operation-recorder");
+        write(&root.join("logs/report.json"), br#"{"status":"ok"}"#);
+        write(&root.join("target/build.log"), b"skip");
+        let rec = RecordingDiscoveryOperationRecorder::new();
+        let d = Fs::discover_bounded_meta_root_artifacts_with_recorder(&root, &rec);
+        assert_eq!(d.artifact_paths.len(), 1);
+        let ops = rec.operations();
+        assert!(has(&ops, Op::BoundedMetaRootDiscovery, None));
+        assert!(has(&ops, Op::GeneratedStateDirSkipped, Some("target")));
+        assert!(!has(&ops, Op::ReadDir, Some("target")));
     }
 
     #[test]
     fn proposal_053_gate_uses_discovery_filesystem_trait_fake() {
         let root = Path::new("/fake/meta-root");
-        let recorder = RecordingDiscoveryOperationRecorder::new();
+        let rec = RecordingDiscoveryOperationRecorder::new();
         let fake = FakeDiscoveryFilesystem::new()
             .with_expected_path_baseline(
                 "/fake/output.json",
                 ExpectedPathBaseline {
                     target_path: "/fake/output.json".into(),
-                    status: ExpectedPathBaselineStatus::RegularContentCaptured,
+                    status: BS::RegularContentCaptured,
                     content: Some(br#"{"ok":true}"#.to_vec()),
                 },
             )
@@ -2179,527 +1846,279 @@ mod tests {
                     files_visited: 1,
                     total_bytes: 17,
                     latency_ms: Some(0),
-                    truncated_by_file_cap: false,
-                    truncated_by_file_size: false,
-                    truncated_by_total_bytes: false,
-                    warnings: Vec::new(),
+                    ..BoundedMetaRootDiscovery::default()
                 },
             );
-        let filesystem: &dyn DiscoveryFilesystem = &fake;
-
-        let baseline = filesystem.capture_expected_path_baseline_with_recorder(
-            Path::new("/fake/output.json"),
-            &recorder,
-        );
-        let discovery =
-            filesystem.discover_bounded_meta_root_artifacts_with_recorder(root, &recorder);
-
-        assert_eq!(
-            baseline.status,
-            ExpectedPathBaselineStatus::RegularContentCaptured
-        );
-        assert_eq!(
-            discovery.artifact_paths,
-            vec!["/fake/meta-root/report.json"]
-        );
-        let operations = recorder.operations();
-        assert!(operations.iter().any(|op| {
-            op.kind == DiscoveryOperationKind::CaptureExpectedPathBaseline
-                && op.path.as_deref() == Some("/fake/output.json")
-        }));
-        assert!(operations
-            .iter()
-            .any(|op| op.kind == DiscoveryOperationKind::BoundedMetaRootDiscovery));
+        let fs: &dyn DiscoveryFilesystem = &fake;
+        let b =
+            fs.capture_expected_path_baseline_with_recorder(Path::new("/fake/output.json"), &rec);
+        let d = fs.discover_bounded_meta_root_artifacts_with_recorder(root, &rec);
+        assert_eq!(b.status, BS::RegularContentCaptured);
+        assert_eq!(d.artifact_paths, vec!["/fake/meta-root/report.json"]);
+        let ops = rec.operations();
+        assert!(has(
+            &ops,
+            Op::CaptureExpectedPathBaseline,
+            Some("/fake/output.json")
+        ));
+        assert!(has(&ops, Op::BoundedMetaRootDiscovery, None));
     }
 
     #[test]
     fn proposal_053_operation_recorder_orders_metadata_before_file_read() {
-        let root = temp_test_dir("operation-recorder-metadata");
-        let output = root.join("proposal_review.json");
-        std::fs::write(&output, br#"{"status":"green"}"#).unwrap();
-        let spec = ExpectedOutputSpec {
-            target_path: output.to_string_lossy().into_owned(),
-            authorized_roots: vec![AuthorizedRoot {
-                root_class: OutputRootClass::ChainworksMetaRoot,
-                root_path: root.to_string_lossy().into_owned(),
-            }],
-            ..crate::test_records::test_expected_output()
-        };
-        let context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "turn-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-        let recorder = RecordingDiscoveryOperationRecorder::new();
-
-        let metadata =
-            StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata_with_recorder(
-                &spec, &context, &recorder,
-            );
-
-        assert_eq!(
-            metadata.baseline_status,
-            ExpectedPathBaselineStatus::RegularContentCaptured
-        );
-        let operations = recorder.operations();
-        let metadata_index = operations
+        let root = temp_dir("operation-recorder-metadata");
+        let out = root.join("proposal_review.json");
+        write(&out, br#"{"status":"green"}"#);
+        let spec = meta_spec(&root, &out, OutputReusePolicy::MustProduce);
+        let rec = RecordingDiscoveryOperationRecorder::new();
+        let m = Fs::capture_pre_prompt_expected_output_metadata_with_recorder(&spec, &ctx(1), &rec);
+        assert_eq!(m.baseline_status, BS::RegularContentCaptured);
+        let ops = rec.operations();
+        let m_idx = ops
             .iter()
-            .position(|op| op.kind == DiscoveryOperationKind::CapturePrePromptMetadata)
-            .expect("metadata operation recorded");
-        let read_index = operations
-            .iter()
-            .position(|op| op.kind == DiscoveryOperationKind::ReadFile)
-            .expect("file read operation recorded");
-        assert!(
-            metadata_index < read_index,
-            "metadata operation must be recorded before file read"
-        );
-
-        let _ = std::fs::remove_dir_all(root);
+            .position(|o| o.kind == Op::CapturePrePromptMetadata)
+            .unwrap();
+        let r_idx = ops.iter().position(|o| o.kind == Op::ReadFile).unwrap();
+        assert!(m_idx < r_idx);
     }
 
     #[test]
     fn directory_expected_output_metadata_captures_manifest_without_reading_directory_as_file() {
-        let root = temp_test_dir("directory-output-metadata");
+        let root = temp_dir("directory-output-metadata");
         let articles = root.join("articles");
-        std::fs::create_dir_all(&articles).unwrap();
-        std::fs::write(articles.join("one.md"), b"# One").unwrap();
+        write(&articles.join("one.md"), b"# One");
         let spec = ExpectedOutputSpec {
-            output_name: "system_articles".to_string(),
+            output_name: "system_articles".into(),
             target_path: articles.to_string_lossy().into_owned(),
-            display_label: "System articles".to_string(),
+            display_label: "System articles".into(),
             authorized_roots: vec![AuthorizedRoot {
                 root_class: OutputRootClass::Workspace,
                 root_path: root.to_string_lossy().into_owned(),
             }],
             ..crate::test_records::test_expected_output()
         };
-        let context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "turn-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-        let recorder = RecordingDiscoveryOperationRecorder::new();
-
-        let metadata =
-            StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata_with_recorder(
-                &spec, &context, &recorder,
-            );
-
-        assert_eq!(metadata.file_type, "directory");
-        assert_eq!(
-            metadata.baseline_status,
-            ExpectedPathBaselineStatus::DirectoryManifestCaptured
-        );
-        assert_eq!(metadata.file_count, Some(1));
-        assert!(metadata.content_digest.is_some());
-        assert!(recorder
-            .operations()
-            .iter()
-            .any(|op| op.kind == DiscoveryOperationKind::ReadDir));
-
-        let _ = std::fs::remove_dir_all(root);
+        let rec = RecordingDiscoveryOperationRecorder::new();
+        let m = Fs::capture_pre_prompt_expected_output_metadata_with_recorder(&spec, &ctx(1), &rec);
+        assert_eq!(m.file_type, "directory");
+        assert_eq!(m.baseline_status, BS::DirectoryManifestCaptured);
+        assert_eq!(m.file_count, Some(1));
+        assert!(m.content_digest.is_some() && has(&rec.operations(), Op::ReadDir, None));
     }
 
     #[test]
     fn baseline_status_uses_regular_digest_captured_wire_value() {
-        let encoded = serde_json::to_string(&ExpectedPathBaselineStatus::RegularContentCaptured)
-            .expect("baseline status should serialize");
-        assert_eq!(encoded, "\"regular_digest_captured\"");
-
-        let decoded: ExpectedPathBaselineStatus =
-            serde_json::from_str("\"regular_content_captured\"")
-                .expect("legacy baseline status alias should deserialize");
-        assert_eq!(decoded, ExpectedPathBaselineStatus::RegularContentCaptured);
+        assert_eq!(
+            serde_json::to_string(&BS::RegularContentCaptured).unwrap(),
+            "\"regular_digest_captured\""
+        );
+        assert_eq!(
+            serde_json::from_str::<BS>("\"regular_content_captured\"").unwrap(),
+            BS::RegularContentCaptured
+        );
     }
 
     #[test]
     fn proposal_053_legacy_broad_discovery_caps_and_skips_generated_state() {
-        let root = temp_test_dir("legacy-broad-discovery-caps");
-        let src = root.join("src");
-        let target = root.join("control-plane").join("target");
-        let chainworks = root.join(".chainworks");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::create_dir_all(&chainworks).unwrap();
-        let small = src.join("result.json");
-        let oversized = src.join("large.json");
-        let skipped_build_output = target.join("build.log");
-        let skipped_backup = chainworks.join("run.db.backup-20260422");
-        std::fs::write(&small, br#"{"status":"ok"}"#).unwrap();
-        std::fs::write(&oversized, vec![b'x'; 1024 * 1024 + 1]).unwrap();
-        std::fs::write(&skipped_build_output, b"skip").unwrap();
-        std::fs::write(&skipped_backup, b"skip").unwrap();
-
-        let snapshot = StdDiscoveryFilesystem::snapshot_legacy_broad_discovery(&root);
-
-        assert!(snapshot
-            .files
-            .iter()
-            .any(|path| path.ends_with("src/result.json")));
-        assert!(!snapshot
-            .files
-            .iter()
-            .any(|path| path.ends_with("src/large.json")));
-        assert!(!snapshot
-            .files
-            .iter()
-            .any(|path| path.ends_with("control-plane/target/build.log")));
-        assert!(!snapshot
-            .files
-            .iter()
-            .any(|path| path.ends_with(".chainworks/run.db.backup-20260422")));
-        assert!(snapshot.truncated_by_file_size);
-        assert_eq!(snapshot.total_bytes, br#"{"status":"ok"}"#.len() as u64);
-
-        let _ = std::fs::remove_dir_all(root);
+        let root = temp_dir("legacy-broad-discovery-caps");
+        write(&root.join("src/result.json"), br#"{"status":"ok"}"#);
+        write(&root.join("src/large.json"), vec![b'x'; 1024 * 1024 + 1]);
+        write(&root.join("control-plane/target/build.log"), b"skip");
+        write(&root.join(".chainworks/run.db.backup-20260422"), b"skip");
+        let s = Fs::snapshot_legacy_broad_discovery(&root);
+        assert!(s.files.iter().any(|p| p.ends_with("src/result.json")));
+        for absent in [
+            "src/large.json",
+            "control-plane/target/build.log",
+            ".chainworks/run.db.backup-20260422",
+        ] {
+            assert!(!s.files.iter().any(|p| p.ends_with(absent)));
+        }
+        assert!(s.truncated_by_file_size && s.total_bytes == br#"{"status":"ok"}"#.len() as u64);
     }
 
     #[test]
     fn proposal_053_bounded_meta_root_discovers_only_small_regular_files() {
-        let root = temp_test_dir("bounded-meta-root");
-        let logs = root.join("logs");
-        let target = root.join("target");
-        std::fs::create_dir_all(&logs).unwrap();
-        std::fs::create_dir_all(&target).unwrap();
-        let report = logs.join("report.json");
-        let skipped_build_output = target.join("build.log");
-        let oversized = root.join("large.bin");
-        std::fs::write(&report, br#"{"status":"ok"}"#).unwrap();
-        std::fs::write(&skipped_build_output, b"skip").unwrap();
-        std::fs::write(&oversized, vec![b'x'; 1024 * 1024 + 1]).unwrap();
-
-        let discovery = StdDiscoveryFilesystem::discover_bounded_meta_root_artifacts(&root);
-
-        assert!(discovery
+        let root = temp_dir("bounded-meta-root");
+        write(&root.join("logs/report.json"), br#"{"status":"ok"}"#);
+        write(&root.join("target/build.log"), b"skip");
+        write(&root.join("large.bin"), vec![b'x'; 1024 * 1024 + 1]);
+        let d = Fs::discover_bounded_meta_root_artifacts(&root);
+        assert!(d
             .artifact_paths
             .iter()
-            .any(|path| path.ends_with("logs/report.json")));
-        assert!(!discovery
-            .artifact_paths
-            .iter()
-            .any(|path| path.ends_with("target/build.log")));
-        assert!(!discovery
-            .artifact_paths
-            .iter()
-            .any(|path| path.ends_with("large.bin")));
-        assert!(discovery.truncated_by_file_size);
-        assert_eq!(discovery.total_bytes, br#"{"status":"ok"}"#.len() as u64);
-
-        let _ = std::fs::remove_dir_all(root);
+            .any(|p| p.ends_with("logs/report.json")));
+        for absent in ["target/build.log", "large.bin"] {
+            assert!(!d.artifact_paths.iter().any(|p| p.ends_with(absent)));
+        }
+        assert!(d.truncated_by_file_size && d.total_bytes == br#"{"status":"ok"}"#.len() as u64);
     }
 
     #[cfg(unix)]
     #[test]
     fn proposal_053_bounded_meta_root_never_follows_symlinks() {
-        let root = temp_test_dir("bounded-meta-root-symlink");
-        let outside = temp_test_dir("bounded-meta-root-outside");
-        let outside_file = outside.join("outside.json");
-        let linked_file = root.join("linked.json");
-        std::fs::write(&outside_file, br#"{"outside":true}"#).unwrap();
-        std::os::unix::fs::symlink(&outside_file, &linked_file).unwrap();
-
-        let discovery = StdDiscoveryFilesystem::discover_bounded_meta_root_artifacts(&root);
-
-        assert!(discovery.artifact_paths.is_empty());
-        assert_eq!(discovery.total_bytes, 0);
-
-        let _ = std::fs::remove_dir_all(root);
-        let _ = std::fs::remove_dir_all(outside);
+        let (root, out) = (
+            temp_dir("bounded-meta-root-symlink"),
+            temp_dir("bounded-meta-root-outside"),
+        );
+        let f = out.join("outside.json");
+        write(&f, br#"{"outside":true}"#);
+        std::os::unix::fs::symlink(&f, root.join("linked.json")).unwrap();
+        let d = Fs::discover_bounded_meta_root_artifacts(&root);
+        assert!(d.artifact_paths.is_empty() && d.total_bytes == 0);
     }
 
     #[test]
     fn expected_output_spec_serializes_p053_policy_fields() {
         let spec = ExpectedOutputSpec {
-            output_name: "implementation_self_assessment".to_string(),
-            target_path: "/tmp/run/implementation/self-assessment.json".to_string(),
-            display_label: "Implementation self-assessment".to_string(),
-            contract_id: Some("implementation_self_assessment_v2".to_string()),
+            output_name: "implementation_self_assessment".into(),
+            target_path: "/tmp/run/implementation/self-assessment.json".into(),
+            display_label: "Implementation self-assessment".into(),
+            contract_id: Some("implementation_self_assessment_v2".into()),
             authorized_roots: vec![AuthorizedRoot {
                 root_class: OutputRootClass::ChainworksMetaRoot,
-                root_path: "/tmp/run".to_string(),
+                root_path: "/tmp/run".into(),
             }],
             ..crate::test_records::test_expected_output()
         };
-
-        let json = serde_json::to_value(&spec).expect("spec serializes");
-        assert_eq!(json["output_role"], "machine");
-        assert_eq!(json["reuse_policy"], "must_produce");
+        let j = serde_json::to_value(&spec).unwrap();
+        assert_eq!(j["output_role"], "machine");
+        assert_eq!(j["reuse_policy"], "must_produce");
         assert_eq!(
-            json["authorized_roots"][0]["root_class"],
+            j["authorized_roots"][0]["root_class"],
             "chainworks_meta_root"
         );
-
-        let round_trip: ExpectedOutputSpec =
-            serde_json::from_value(json).expect("spec deserializes");
-        assert_eq!(round_trip, spec);
+        assert_eq!(
+            serde_json::from_value::<ExpectedOutputSpec>(j).unwrap(),
+            spec
+        );
     }
 
     #[test]
     fn pre_prompt_expected_output_metadata_captures_digest_and_root() {
-        let root = temp_test_dir("pre-prompt-metadata");
-        let output = root.join("proposal_review.json");
-        std::fs::write(&output, br#"{"summary":"ok","status":"green"}"#).unwrap();
-        let spec = ExpectedOutputSpec {
-            target_path: output.to_string_lossy().into_owned(),
-            reuse_policy: OutputReusePolicy::AllowUnchangedExisting,
-            authorized_roots: vec![AuthorizedRoot {
-                root_class: OutputRootClass::ChainworksMetaRoot,
-                root_path: root.to_string_lossy().into_owned(),
-            }],
-            ..crate::test_records::test_expected_output()
-        };
-        let context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 2,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "turn-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-
-        let metadata =
-            StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(&spec, &context);
-
-        assert!(metadata.existed);
-        assert_eq!(
-            metadata.baseline_status,
-            ExpectedPathBaselineStatus::RegularContentCaptured
-        );
-        assert_eq!(metadata.root_class, OutputRootClass::ChainworksMetaRoot);
-        assert_eq!(metadata.file_type, "regular");
-        assert_eq!(
-            metadata.size_bytes,
-            Some(br#"{"summary":"ok","status":"green"}"#.len() as u64)
-        );
-        assert!(metadata.content_digest.as_deref().is_some_and(|digest| {
-            digest.starts_with("sha256:") && digest.len() == "sha256:".len() + 64
-        }));
-
-        let _ = std::fs::remove_dir_all(root);
+        let root = temp_dir("pre-prompt-metadata");
+        let out = root.join("proposal_review.json");
+        let body = br#"{"summary":"ok","status":"green"}"#;
+        write(&out, body);
+        let spec = meta_spec(&root, &out, OutputReusePolicy::AllowUnchangedExisting);
+        let m = Fs::capture_pre_prompt_expected_output_metadata(&spec, &ctx(2));
+        assert!(m.existed);
+        assert_eq!(m.baseline_status, BS::RegularContentCaptured);
+        assert_eq!(m.root_class, OutputRootClass::ChainworksMetaRoot);
+        assert_eq!(m.file_type, "regular");
+        assert_eq!(m.size_bytes, Some(body.len() as u64));
+        assert!(m
+            .content_digest
+            .as_deref()
+            .is_some_and(|d| d.starts_with("sha256:") && d.len() == 71));
     }
 
     #[test]
     fn bounded_pre_prompt_metadata_enforces_spec_count_limit() {
-        let root = temp_test_dir("pre-prompt-metadata-spec-count");
+        let root = temp_dir("pre-prompt-metadata-spec-count");
         let specs: Vec<_> = (0..3)
-            .map(|index| {
-                let output = root.join(format!("output-{index}.json"));
-                std::fs::write(&output, br#"{"status":"green"}"#).unwrap();
+            .map(|i| {
+                let out = root.join(format!("output-{i}.json"));
+                write(&out, br#"{"status":"green"}"#);
                 ExpectedOutputSpec {
-                    output_name: format!("output_{index}"),
-                    target_path: output.to_string_lossy().into_owned(),
-                    display_label: format!("Output {index}"),
-                    reuse_policy: OutputReusePolicy::AllowUnchangedExisting,
-                    authorized_roots: vec![AuthorizedRoot {
-                        root_class: OutputRootClass::ChainworksMetaRoot,
-                        root_path: root.to_string_lossy().into_owned(),
-                    }],
-                    ..crate::test_records::test_expected_output()
+                    output_name: format!("output_{i}"),
+                    display_label: format!("Output {i}"),
+                    ..meta_spec(&root, &out, OutputReusePolicy::AllowUnchangedExisting)
                 }
             })
             .collect();
-        let context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "turn-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-
-        let metadata =
-            StdDiscoveryFilesystem::capture_bounded_pre_prompt_expected_output_metadata_with_bounds(
-                &specs,
-                &context,
-                PrePromptMetadataBounds {
-                    max_expected_output_specs: 2,
-                    aggregate_digest_read_budget_bytes: 64 * 1024 * 1024,
-                    timeout: Duration::from_secs(5),
-                },
-            );
-
-        assert_eq!(metadata.len(), 3);
-        assert_eq!(
-            metadata[0].baseline_status,
-            ExpectedPathBaselineStatus::RegularContentCaptured
+        let m = cap_bounded(
+            &specs,
+            PrePromptMetadataBounds {
+                max_expected_output_specs: 2,
+                ..Default::default()
+            },
         );
-        assert_eq!(
-            metadata[1].baseline_status,
-            ExpectedPathBaselineStatus::RegularContentCaptured
-        );
-        assert_eq!(
-            metadata[2].baseline_status,
-            ExpectedPathBaselineStatus::MetadataTimeout
-        );
-        assert_eq!(metadata[2].content_digest, None);
-
-        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(m.len(), 3);
+        assert_eq!(m[0].baseline_status, BS::RegularContentCaptured);
+        assert_eq!(m[1].baseline_status, BS::RegularContentCaptured);
+        assert_eq!(m[2].baseline_status, BS::MetadataTimeout);
+        assert_eq!(m[2].content_digest, None);
     }
 
     #[test]
     fn bounded_pre_prompt_metadata_enforces_aggregate_digest_budget() {
-        let root = temp_test_dir("pre-prompt-metadata-aggregate-budget");
-        let first = root.join("first.json");
-        let second = root.join("second.json");
-        std::fs::write(&first, b"1234").unwrap();
-        std::fs::write(&second, b"5678").unwrap();
-        let specs: Vec<_> = [("first", &first), ("second", &second)]
+        let root = temp_dir("pre-prompt-metadata-aggregate-budget");
+        let specs: Vec<_> = [("first", b"1234"), ("second", b"5678")]
             .into_iter()
-            .map(|(name, output)| ExpectedOutputSpec {
-                output_name: name.to_string(),
-                target_path: output.to_string_lossy().into_owned(),
-                display_label: name.to_string(),
-                reuse_policy: OutputReusePolicy::AllowUnchangedExisting,
-                authorized_roots: vec![AuthorizedRoot {
-                    root_class: OutputRootClass::ChainworksMetaRoot,
-                    root_path: root.to_string_lossy().into_owned(),
-                }],
-                ..crate::test_records::test_expected_output()
+            .map(|(n, b)| {
+                let out = root.join(format!("{n}.json"));
+                write(&out, b);
+                ExpectedOutputSpec {
+                    output_name: n.into(),
+                    display_label: n.into(),
+                    ..meta_spec(&root, &out, OutputReusePolicy::AllowUnchangedExisting)
+                }
             })
             .collect();
-        let context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "turn-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-
-        let metadata =
-            StdDiscoveryFilesystem::capture_bounded_pre_prompt_expected_output_metadata_with_bounds(
-                &specs,
-                &context,
-                PrePromptMetadataBounds {
-                    max_expected_output_specs: 200,
-                    aggregate_digest_read_budget_bytes: 4,
-                    timeout: Duration::from_secs(5),
-                },
-            );
-
-        assert_eq!(
-            metadata[0].baseline_status,
-            ExpectedPathBaselineStatus::RegularContentCaptured
+        let m = cap_bounded(
+            &specs,
+            PrePromptMetadataBounds {
+                aggregate_digest_read_budget_bytes: 4,
+                ..Default::default()
+            },
         );
-        assert!(metadata[0].content_digest.is_some());
-        assert_eq!(
-            metadata[1].baseline_status,
-            ExpectedPathBaselineStatus::Uncertain
-        );
-        assert_eq!(metadata[1].size_bytes, Some(4));
-        assert_eq!(metadata[1].content_digest, None);
-
-        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(m[0].baseline_status, BS::RegularContentCaptured);
+        assert_eq!(m[1].baseline_status, BS::Uncertain);
+        assert_eq!(m[1].size_bytes, Some(4));
+        assert!(m[0].content_digest.is_some() && m[1].content_digest.is_none());
     }
 
     #[test]
     fn bounded_pre_prompt_metadata_marks_remaining_specs_on_timeout() {
-        let root = temp_test_dir("pre-prompt-metadata-timeout");
-        let output = root.join("proposal_review.json");
-        std::fs::write(&output, br#"{"status":"green"}"#).unwrap();
-        let spec = ExpectedOutputSpec {
-            target_path: output.to_string_lossy().into_owned(),
-            reuse_policy: OutputReusePolicy::AllowUnchangedExisting,
-            authorized_roots: vec![AuthorizedRoot {
-                root_class: OutputRootClass::ChainworksMetaRoot,
-                root_path: root.to_string_lossy().into_owned(),
-            }],
-            ..crate::test_records::test_expected_output()
-        };
-        let context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "turn-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-
-        let metadata =
-            StdDiscoveryFilesystem::capture_bounded_pre_prompt_expected_output_metadata_with_bounds(
-                &[spec],
-                &context,
-                PrePromptMetadataBounds {
-                    max_expected_output_specs: 200,
-                    aggregate_digest_read_budget_bytes: 64 * 1024 * 1024,
-                    timeout: Duration::ZERO,
-                },
-            );
-
-        assert_eq!(
-            metadata[0].baseline_status,
-            ExpectedPathBaselineStatus::MetadataTimeout
+        let root = temp_dir("pre-prompt-metadata-timeout");
+        let out = root.join("proposal_review.json");
+        write(&out, br#"{"status":"green"}"#);
+        let spec = meta_spec(&root, &out, OutputReusePolicy::AllowUnchangedExisting);
+        let m = cap_bounded(
+            &[spec],
+            PrePromptMetadataBounds {
+                timeout: Duration::ZERO,
+                ..Default::default()
+            },
         );
-        assert_eq!(metadata[0].content_digest, None);
-
-        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(m[0].baseline_status, BS::MetadataTimeout);
+        assert_eq!(m[0].content_digest, None);
     }
 
     #[test]
     fn pre_prompt_expected_output_metadata_rejects_unauthorized_root() {
-        let root = temp_test_dir("pre-prompt-metadata-authorized");
-        let outside = temp_test_dir("pre-prompt-metadata-outside");
-        let output = outside.join("proposal_review.json");
-        std::fs::write(&output, br#"{"summary":"ok","status":"green"}"#).unwrap();
-        let spec = ExpectedOutputSpec {
-            target_path: output.to_string_lossy().into_owned(),
-            reuse_policy: OutputReusePolicy::AllowUnchangedExisting,
-            authorized_roots: vec![AuthorizedRoot {
-                root_class: OutputRootClass::ChainworksMetaRoot,
-                root_path: root.to_string_lossy().into_owned(),
-            }],
-            ..crate::test_records::test_expected_output()
-        };
-        let context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "turn-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-
-        let metadata =
-            StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(&spec, &context);
-
-        assert_eq!(
-            metadata.baseline_status,
-            ExpectedPathBaselineStatus::UnauthorizedRoot
+        let (root, out) = (
+            temp_dir("pre-prompt-metadata-authorized"),
+            temp_dir("pre-prompt-metadata-outside"),
         );
-        assert_eq!(metadata.content_digest, None);
-
-        let _ = std::fs::remove_dir_all(root);
-        let _ = std::fs::remove_dir_all(outside);
+        let f = out.join("proposal_review.json");
+        write(&f, br#"{"summary":"ok","status":"green"}"#);
+        let spec = meta_spec(&root, &f, OutputReusePolicy::AllowUnchangedExisting);
+        let m = Fs::capture_pre_prompt_expected_output_metadata(&spec, &ctx(1));
+        assert_eq!(m.baseline_status, BS::UnauthorizedRoot);
+        assert_eq!(m.content_digest, None);
     }
 
     #[test]
     fn output_discovery_decision_names_rejection_reasons() {
         let decision = OutputDiscoveryDecision {
-            target_path: "/tmp/proposal_review.json".to_string(),
+            target_path: "/tmp/proposal_review.json".into(),
             status: OutputDiscoveryStatus::Rejected,
             provenance: Some(OutputDiscoveryProvenance::ExactPath),
-            canonical_path: Some("/tmp/proposal_review.json".to_string()),
+            canonical_path: Some("/tmp/proposal_review.json".into()),
             root_class: Some(OutputRootClass::ChainworksMetaRoot),
-            baseline_status: Some(ExpectedPathBaselineStatus::RegularContentCaptured),
+            baseline_status: Some(BS::RegularContentCaptured),
             size_bytes: Some(18),
-            content_digest: Some("sha256:before".to_string()),
+            content_digest: Some("sha256:before".into()),
             max_bytes_applied: Some(10 * 1024 * 1024),
-            diagnostics: [("freshness".to_string(), "digest_unchanged".to_string())].into(),
+            diagnostics: [("freshness".into(), "digest_unchanged".into())].into(),
             ..crate::test_records::test_discovery_decision()
         };
-
         assert!(!decision.is_accepted());
-        let json = serde_json::to_value(&decision).expect("decision serializes");
-        assert_eq!(json["status"], "rejected");
-        assert_eq!(json["reason"], "stale_expected_output");
-        assert_eq!(json["provenance"], "exact_path");
-        assert!(json.get("accepted_payload_ref").is_none());
+        let j = serde_json::to_value(&decision).unwrap();
+        assert_eq!(j["status"], "rejected");
+        assert_eq!(j["reason"], "stale_expected_output");
+        assert_eq!(j["provenance"], "exact_path");
+        assert!(j.get("accepted_payload_ref").is_none());
     }
 }

@@ -3,102 +3,48 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{AgentExecutionId, RunId, StageExecutionId};
 
-// ── IDs ──────────────────────────────────────────────────────────────────────
+macro_rules! string_id {
+    ($name:ident $(; $($extra:item)*)?) => {
+        #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+        pub struct $name(String);
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-pub struct SideEffectId(String);
+        impl $name {
+            pub fn new() -> Self {
+                Self(uuid::Uuid::new_v4().to_string())
+            }
+            $($($extra)*)?
+        }
 
-impl SideEffectId {
-    pub fn new() -> Self {
-        Self(uuid::Uuid::new_v4().to_string())
-    }
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
 
-    pub fn from_str(s: &str) -> Self {
-        Self(s.to_owned())
-    }
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                &self.0
+            }
+        }
+    };
 }
 
-impl Default for SideEffectId {
-    fn default() -> Self {
-        Self::new()
-    }
+string_id! {
+    SideEffectId;
+    pub fn from_str(s: &str) -> Self { Self(s.to_owned()) }
 }
-
-impl std::fmt::Display for SideEffectId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
+string_id! {
+    SideEffectAttemptId;
+    pub fn from_string(s: String) -> Self { Self(s) }
+    pub fn from_str(s: &str) -> Self { Self(s.to_owned()) }
 }
-
-impl AsRef<str> for SideEffectId {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-pub struct SideEffectAttemptId(String);
-
-impl SideEffectAttemptId {
-    pub fn new() -> Self {
-        Self(uuid::Uuid::new_v4().to_string())
-    }
-
-    pub fn from_string(s: String) -> Self {
-        Self(s)
-    }
-
-    pub fn from_str(s: &str) -> Self {
-        Self(s.to_owned())
-    }
-}
-
-impl Default for SideEffectAttemptId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl std::fmt::Display for SideEffectAttemptId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl AsRef<str> for SideEffectAttemptId {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-pub struct SideEffectSettlementId(String);
-
-impl SideEffectSettlementId {
-    pub fn new() -> Self {
-        Self(uuid::Uuid::new_v4().to_string())
-    }
-}
-
-impl Default for SideEffectSettlementId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl std::fmt::Display for SideEffectSettlementId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl AsRef<str> for SideEffectSettlementId {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-// ── EffectKind ───────────────────────────────────────────────────────────────
+string_id!(SideEffectSettlementId);
 
 crate::enum_text::impl_text_codec! {
     #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -118,35 +64,26 @@ impl EffectKind {
     pub fn is_wired(&self) -> bool {
         matches!(
             self,
-            EffectKind::GitCommit
-                | EffectKind::GitPush
-                | EffectKind::BuildArchive
-                | EffectKind::ConnectUpload
+            Self::GitCommit | Self::GitPush | Self::BuildArchive | Self::ConnectUpload
         )
     }
 
     pub fn lease_ttl_seconds(&self) -> i64 {
         match self {
-            EffectKind::GitCommit | EffectKind::TagCreate => 30,
-            EffectKind::GitPush | EffectKind::ArtifactPublish => 30,
-            EffectKind::BuildArchive => 60,
-            EffectKind::ConnectUpload => 60,
+            Self::BuildArchive | Self::ConnectUpload => 60,
+            Self::GitCommit | Self::TagCreate | Self::GitPush | Self::ArtifactPublish => 30,
         }
     }
 
     pub fn deadline_seconds(&self) -> i64 {
         match self {
-            EffectKind::GitCommit => 60,
-            EffectKind::GitPush => 120,
-            EffectKind::BuildArchive => 7200,
-            EffectKind::ConnectUpload => 3600,
-            EffectKind::TagCreate => 60,
-            EffectKind::ArtifactPublish => 120,
+            Self::GitCommit | Self::TagCreate => 60,
+            Self::GitPush | Self::ArtifactPublish => 120,
+            Self::BuildArchive => 7200,
+            Self::ConnectUpload => 3600,
         }
     }
 }
-
-// ── SideEffectStatus ─────────────────────────────────────────────────────────
 
 crate::enum_text::impl_text_codec! {
     #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -168,49 +105,33 @@ impl SideEffectStatus {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
-            SideEffectStatus::Settled
-                | SideEffectStatus::Reconciled
-                | SideEffectStatus::Conflict
-                | SideEffectStatus::Unrecoverable
+            Self::Settled | Self::Reconciled | Self::Conflict | Self::Unrecoverable
         )
     }
 
     pub fn is_unresolved(&self) -> bool {
-        matches!(
-            self,
-            SideEffectStatus::Prepared
-                | SideEffectStatus::Executing
-                | SideEffectStatus::ExternallyObserved
-                | SideEffectStatus::NeedsReconciliation
-                | SideEffectStatus::Conflict
-                | SideEffectStatus::Unrecoverable
-        )
+        !matches!(self, Self::Settled | Self::Reconciled)
     }
 
     /// Legal transitions: returns true when moving from self → next is allowed.
     pub fn can_transition_to(&self, next: &SideEffectStatus) -> bool {
-        match (self, next) {
-            (SideEffectStatus::Prepared, SideEffectStatus::Executing) => true,
-            (SideEffectStatus::Prepared, SideEffectStatus::NeedsReconciliation) => true,
-            (SideEffectStatus::Executing, SideEffectStatus::ExternallyObserved) => true,
-            (SideEffectStatus::Executing, SideEffectStatus::NeedsReconciliation) => true,
-            (SideEffectStatus::Executing, SideEffectStatus::Settled) => true,
-            (SideEffectStatus::Executing, SideEffectStatus::Conflict) => true,
-            (SideEffectStatus::Executing, SideEffectStatus::Unrecoverable) => true,
-            (SideEffectStatus::ExternallyObserved, SideEffectStatus::Settled) => true,
-            (SideEffectStatus::ExternallyObserved, SideEffectStatus::NeedsReconciliation) => true,
-            (SideEffectStatus::NeedsReconciliation, SideEffectStatus::Reconciled) => true,
-            (SideEffectStatus::NeedsReconciliation, SideEffectStatus::Conflict) => true,
-            (SideEffectStatus::NeedsReconciliation, SideEffectStatus::Unrecoverable) => true,
-            (SideEffectStatus::NeedsReconciliation, SideEffectStatus::Settled) => true,
-            (SideEffectStatus::Conflict, SideEffectStatus::Reconciled) => true,
-            (SideEffectStatus::Conflict, SideEffectStatus::Unrecoverable) => true,
-            _ => false,
-        }
+        use SideEffectStatus::*;
+        matches!(
+            (self, next),
+            (Prepared, Executing | NeedsReconciliation)
+                | (
+                    Executing,
+                    ExternallyObserved | NeedsReconciliation | Settled | Conflict | Unrecoverable
+                )
+                | (ExternallyObserved, Settled | NeedsReconciliation)
+                | (
+                    NeedsReconciliation,
+                    Reconciled | Conflict | Unrecoverable | Settled
+                )
+                | (Conflict, Reconciled | Unrecoverable)
+        )
     }
 }
-
-// ── SideEffect row ───────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
 pub struct SideEffect {
@@ -243,8 +164,6 @@ pub struct SideEffect {
     pub updated_at: DateTime<Utc>,
 }
 
-// ── SideEffectAttempt row ────────────────────────────────────────────────────
-
 #[derive(Clone, Debug)]
 pub struct SideEffectAttempt {
     pub id: SideEffectAttemptId,
@@ -264,8 +183,6 @@ pub struct SideEffectAttempt {
     pub error: Option<String>,
 }
 
-// ── SideEffectSettlement row ─────────────────────────────────────────────────
-
 #[derive(Clone, Debug)]
 pub struct SideEffectSettlement {
     pub id: SideEffectSettlementId,
@@ -281,8 +198,6 @@ pub struct SideEffectSettlement {
     pub decision_json: Option<String>,
     pub decision_json_hash: Option<String>,
 }
-
-// ── Prepare intent ───────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
 pub struct PrepareEffectIntent {
@@ -300,9 +215,6 @@ pub struct PrepareEffectIntent {
     pub deadline_at: Option<DateTime<Utc>>,
 }
 
-/// Compute the idempotency key for a side effect.
-/// sha256('p078:v1:' || effect_kind || ':' || run_id || ':' || stage_execution_id
-///        || ':' || agent_execution_id_or_empty || ':' || target_key || ':' || intent_version)
 pub fn derive_idempotency_key(
     effect_kind: &EffectKind,
     run_id: &RunId,
@@ -312,19 +224,17 @@ pub fn derive_idempotency_key(
     intent_version: u32,
 ) -> String {
     use sha2::{Digest, Sha256};
-    let agent_part = agent_execution_id
-        .map(|a| a.to_string())
+    let agent = agent_execution_id
+        .map(ToString::to_string)
         .unwrap_or_default();
     let input = format!(
-        "p078:v1:{}:{}:{}:{}:{}:{}",
-        effect_kind, run_id, stage_execution_id, agent_part, target_key, intent_version,
+        "p078:v1:{effect_kind}:{run_id}:{stage_execution_id}:{agent}:{target_key}:{intent_version}"
     );
-    let hash_bytes = Sha256::digest(input.as_bytes());
-    let hex: String = hash_bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("p078:v{intent_version}:{hex}")
+    format!(
+        "p078:v{intent_version}:{:x}",
+        Sha256::digest(input.as_bytes())
+    )
 }
-
-// ── Retry block envelope ─────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RequiresEffectReconciliationEnvelope {
@@ -377,13 +287,9 @@ crate::enum_text::impl_text_codec! {
     }
 }
 
-// ── Feature flag keys ─────────────────────────────────────────────────────────
-
 pub const FEATURE_RELEASE_SIDE_EFFECTS_ENABLED: &str = "CHAINWORKS_RELEASE_SIDE_EFFECTS_ENABLED";
 pub const FEATURE_P078_HEURISTIC_RETRY_GUARD_ENABLED: &str =
     "CHAINWORKS_P078_HEURISTIC_RETRY_GUARD_ENABLED";
-
-// ── MCP error codes ───────────────────────────────────────────────────────────
 
 pub const MCP_ERROR_EFFECT_NOT_FOUND: &str = "effect_not_found";
 pub const MCP_ERROR_UNAUTHORIZED: &str = "unauthorized";
@@ -401,169 +307,138 @@ pub const MCP_ERROR_LEDGER_READBACK_ERROR: &str = "ledger_readback_error";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use EffectKind as K;
+    use SideEffectStatus as S;
+
+    fn key(k: &K, r: &RunId, s: &StageExecutionId, target: &str) -> String {
+        derive_idempotency_key(k, r, s, None, target, 1)
+    }
 
     #[test]
     fn proposal_078_effect_kind_roundtrip() {
         for (s, k) in [
-            ("git_commit", EffectKind::GitCommit),
-            ("git_push", EffectKind::GitPush),
-            ("build_archive", EffectKind::BuildArchive),
-            ("connect_upload", EffectKind::ConnectUpload),
-            ("tag_create", EffectKind::TagCreate),
-            ("artifact_publish", EffectKind::ArtifactPublish),
+            ("git_commit", K::GitCommit),
+            ("git_push", K::GitPush),
+            ("build_archive", K::BuildArchive),
+            ("connect_upload", K::ConnectUpload),
+            ("tag_create", K::TagCreate),
+            ("artifact_publish", K::ArtifactPublish),
         ] {
-            assert_eq!(s.parse::<EffectKind>().unwrap(), k);
-            assert_eq!(k.to_string(), s);
+            assert_eq!((s.parse::<K>().unwrap(), k.to_string()), (k, s.into()));
         }
-        assert!("unknown_kind".parse::<EffectKind>().is_err());
+        assert!("unknown_kind".parse::<K>().is_err());
     }
 
     #[test]
     fn proposal_078_status_roundtrip() {
         for (s, st) in [
-            ("prepared", SideEffectStatus::Prepared),
-            ("executing", SideEffectStatus::Executing),
-            ("externally_observed", SideEffectStatus::ExternallyObserved),
-            (
-                "needs_reconciliation",
-                SideEffectStatus::NeedsReconciliation,
-            ),
-            ("settled", SideEffectStatus::Settled),
-            ("reconciled", SideEffectStatus::Reconciled),
-            ("conflict", SideEffectStatus::Conflict),
-            ("unrecoverable", SideEffectStatus::Unrecoverable),
+            ("prepared", S::Prepared),
+            ("executing", S::Executing),
+            ("externally_observed", S::ExternallyObserved),
+            ("needs_reconciliation", S::NeedsReconciliation),
+            ("settled", S::Settled),
+            ("reconciled", S::Reconciled),
+            ("conflict", S::Conflict),
+            ("unrecoverable", S::Unrecoverable),
         ] {
-            assert_eq!(s.parse::<SideEffectStatus>().unwrap(), st);
-            assert_eq!(st.to_string(), s);
+            assert_eq!((s.parse::<S>().unwrap(), st.to_string()), (st, s.into()));
         }
-        assert!("unknown_status".parse::<SideEffectStatus>().is_err());
+        assert!("unknown_status".parse::<S>().is_err());
     }
 
     #[test]
     fn proposal_078_terminal_statuses() {
-        assert!(!SideEffectStatus::Prepared.is_terminal());
-        assert!(!SideEffectStatus::Executing.is_terminal());
-        assert!(!SideEffectStatus::ExternallyObserved.is_terminal());
-        assert!(!SideEffectStatus::NeedsReconciliation.is_terminal());
-        assert!(SideEffectStatus::Settled.is_terminal());
-        assert!(SideEffectStatus::Reconciled.is_terminal());
-        assert!(SideEffectStatus::Conflict.is_terminal());
-        assert!(SideEffectStatus::Unrecoverable.is_terminal());
+        for (st, exp) in [
+            (S::Prepared, false),
+            (S::Executing, false),
+            (S::ExternallyObserved, false),
+            (S::NeedsReconciliation, false),
+            (S::Settled, true),
+            (S::Reconciled, true),
+            (S::Conflict, true),
+            (S::Unrecoverable, true),
+        ] {
+            assert_eq!(st.is_terminal(), exp);
+        }
     }
 
     #[test]
     fn proposal_078_unresolved_statuses() {
-        assert!(SideEffectStatus::Prepared.is_unresolved());
-        assert!(SideEffectStatus::Executing.is_unresolved());
-        assert!(SideEffectStatus::ExternallyObserved.is_unresolved());
-        assert!(SideEffectStatus::NeedsReconciliation.is_unresolved());
-        assert!(!SideEffectStatus::Settled.is_unresolved());
-        assert!(!SideEffectStatus::Reconciled.is_unresolved());
-        // Conflict and Unrecoverable are both unresolved (operator action needed)
-        assert!(SideEffectStatus::Conflict.is_unresolved());
-        assert!(SideEffectStatus::Unrecoverable.is_unresolved());
+        for (st, exp) in [
+            (S::Prepared, true),
+            (S::Executing, true),
+            (S::ExternallyObserved, true),
+            (S::NeedsReconciliation, true),
+            (S::Settled, false),
+            (S::Reconciled, false),
+            (S::Conflict, true),
+            (S::Unrecoverable, true),
+        ] {
+            assert_eq!(st.is_unresolved(), exp);
+        }
     }
 
     #[test]
     fn proposal_078_legal_transitions() {
-        assert!(SideEffectStatus::Prepared.can_transition_to(&SideEffectStatus::Executing));
-        assert!(
-            SideEffectStatus::Prepared.can_transition_to(&SideEffectStatus::NeedsReconciliation)
-        );
-        assert!(!SideEffectStatus::Prepared.can_transition_to(&SideEffectStatus::Settled));
-        assert!(SideEffectStatus::Executing.can_transition_to(&SideEffectStatus::Settled));
-        assert!(
-            SideEffectStatus::Executing.can_transition_to(&SideEffectStatus::NeedsReconciliation)
-        );
-        assert!(!SideEffectStatus::Settled.can_transition_to(&SideEffectStatus::Executing));
+        for (a, b, ok) in [
+            (S::Prepared, S::Executing, true),
+            (S::Prepared, S::NeedsReconciliation, true),
+            (S::Prepared, S::Settled, false),
+            (S::Executing, S::Settled, true),
+            (S::Executing, S::NeedsReconciliation, true),
+            (S::Settled, S::Executing, false),
+        ] {
+            assert_eq!(a.can_transition_to(&b), ok);
+        }
     }
 
     #[test]
     fn proposal_078_wired_kinds() {
-        assert!(EffectKind::GitCommit.is_wired());
-        assert!(EffectKind::GitPush.is_wired());
-        assert!(EffectKind::BuildArchive.is_wired());
-        assert!(EffectKind::ConnectUpload.is_wired());
-        assert!(!EffectKind::TagCreate.is_wired());
-        assert!(!EffectKind::ArtifactPublish.is_wired());
+        for (k, ok) in [
+            (K::GitCommit, true),
+            (K::GitPush, true),
+            (K::BuildArchive, true),
+            (K::ConnectUpload, true),
+            (K::TagCreate, false),
+            (K::ArtifactPublish, false),
+        ] {
+            assert_eq!(k.is_wired(), ok);
+        }
     }
 
     #[test]
     fn proposal_078_idempotency_key_is_stable() {
-        use crate::ids::{RunId, StageExecutionId};
-        let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
-        let k1 = derive_idempotency_key(
-            &EffectKind::GitPush,
-            &run_id,
-            &stage_id,
-            None,
-            "refs/heads/main",
-            1,
+        let (r, s) = (RunId::new(), StageExecutionId::new());
+        assert_eq!(
+            key(&K::GitPush, &r, &s, "refs/heads/main"),
+            key(&K::GitPush, &r, &s, "refs/heads/main")
         );
-        let k2 = derive_idempotency_key(
-            &EffectKind::GitPush,
-            &run_id,
-            &stage_id,
-            None,
-            "refs/heads/main",
-            1,
-        );
-        assert_eq!(k1, k2, "idempotency key must be stable for the same inputs");
     }
 
     #[test]
     fn proposal_078_idempotency_key_uses_sha256_format() {
-        // Regression guard: SHA-256 produces 64 hex chars; DefaultHasher only 16.
-        // Format must be: "p078:v{version}:{64-char-sha256-hex}"
-        use crate::ids::{RunId, StageExecutionId};
-        let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
-        let k = derive_idempotency_key(
-            &EffectKind::GitCommit,
-            &run_id,
-            &stage_id,
-            None,
+        let k = key(
+            &K::GitCommit,
+            &RunId::new(),
+            &StageExecutionId::new(),
             "refs/heads/main",
-            1,
         );
-        let mut parts = k.splitn(3, ':');
-        assert_eq!(parts.next(), Some("p078"));
-        assert_eq!(parts.next(), Some("v1"));
-        let hex_part = parts.next().expect("must have hex part");
-        assert_eq!(
-            hex_part.len(),
-            64,
-            "SHA-256 hex must be 64 chars, got {}; key={k}",
-            hex_part.len()
-        );
-        assert!(
-            hex_part.chars().all(|c| c.is_ascii_hexdigit()),
-            "hex part must be lowercase hex: {hex_part}"
-        );
+        let p: Vec<_> = k.splitn(3, ':').collect();
+        assert_eq!(&p[..2], &["p078", "v1"]);
+        assert!(p[2].len() == 64 && p[2].chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]
     fn proposal_078_idempotency_key_differs_by_kind() {
-        use crate::ids::{RunId, StageExecutionId};
-        let run_id = RunId::new();
-        let stage_id = StageExecutionId::new();
-        let k_commit = derive_idempotency_key(
-            &EffectKind::GitCommit,
-            &run_id,
-            &stage_id,
-            None,
-            "target",
-            1,
+        let (r, s) = (RunId::new(), StageExecutionId::new());
+        assert_ne!(
+            key(&K::GitCommit, &r, &s, "target"),
+            key(&K::GitPush, &r, &s, "target")
         );
-        let k_push =
-            derive_idempotency_key(&EffectKind::GitPush, &run_id, &stage_id, None, "target", 1);
-        assert_ne!(k_commit, k_push);
     }
 
     #[test]
     fn proposal_078_reconciliation_envelope_schema_version() {
-        use crate::ids::{RunId, StageExecutionId};
         let env = RequiresEffectReconciliationEnvelope::new(
             &RunId::new(),
             &StageExecutionId::new(),

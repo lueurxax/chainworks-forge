@@ -36,49 +36,15 @@ impl Default for XcodeRuntimeObservation {
 
 impl XcodeRuntimeObservation {
     pub fn redacted_for_surface(mut self) -> Self {
-        for observation in &mut self.mcp_broker_observations {
-            observation.http_endpoint = observation
-                .http_endpoint
-                .take()
-                .map(|value| redact_sensitive_text(&value));
-            observation.status_update = observation
-                .status_update
-                .take()
-                .map(|value| redact_sensitive_text(&value));
-        }
-
-        for event in &mut self.xcode_shim_events {
-            match event {
-                XcodeShimEvent::ShimInvocation(event) => {
-                    event.argv = event
-                        .argv
-                        .drain(..)
-                        .map(|value| redact_sensitive_text(&value))
-                        .collect();
-                    event.cwd = redact_sensitive_text(&event.cwd);
-                    event.policy_reason = redact_sensitive_text(&event.policy_reason);
-                }
-                XcodeShimEvent::ShimRuntimeAttached(event) => {
-                    event.shim_dir = redact_sensitive_text(&event.shim_dir);
-                    event.socket_path = redact_sensitive_text(&event.socket_path);
-                    event.workspace_root = redact_sensitive_text(&event.workspace_root);
-                }
-                XcodeShimEvent::Warning(event) => {
-                    event.matched_substring = redact_sensitive_text(&event.matched_substring);
-                    event.excerpt = redact_sensitive_text(&event.excerpt);
-                }
-            }
-        }
-
-        for event in &mut self.xcode_host_executor_events {
-            event.argv = event
-                .argv
-                .drain(..)
-                .map(|value| redact_sensitive_text(&value))
-                .collect();
-            event.cwd = redact_sensitive_text(&event.cwd);
-        }
-
+        self.mcp_broker_observations
+            .iter_mut()
+            .for_each(McpBrokerObservation::redact);
+        self.xcode_shim_events
+            .iter_mut()
+            .for_each(XcodeShimEvent::redact);
+        self.xcode_host_executor_events
+            .iter_mut()
+            .for_each(XcodeHostExecutorEvent::redact);
         self
     }
 
@@ -125,19 +91,8 @@ impl XcodeRuntimeObservation {
     ) -> serde_json::Result<()> {
         self.storage.max_events = max_events;
         self.storage.max_bytes = max_bytes;
-
-        while self.total_event_count() > max_events {
-            if !self.drop_oldest_event() {
-                break;
-            }
-        }
-
-        while serde_json::to_string(self)?.len() > max_bytes {
-            if !self.drop_oldest_event() {
-                break;
-            }
-        }
-
+        while self.total_event_count() > max_events && self.drop_oldest_event() {}
+        while serde_json::to_string(self)?.len() > max_bytes && self.drop_oldest_event() {}
         Ok(())
     }
 
@@ -217,7 +172,7 @@ pub struct XcodeSimulatorSelection {
     pub simulator_id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct McpBrokerObservation {
     pub source: String,
     pub backend_start_disposition: String,
@@ -242,25 +197,18 @@ pub struct McpBrokerObservation {
 impl McpBrokerObservation {
     pub fn status_update(update: McpBrokerStatusUpdate) -> Self {
         Self {
-            source: "xcode_mcp_broker".to_string(),
-            backend_start_disposition: "status_update".to_string(),
-            pool_id: None,
+            source: "xcode_mcp_broker".into(),
+            backend_start_disposition: "status_update".into(),
             lease_id: Some(update.lease_id),
-            xcode_pid: None,
-            backend_process_id: None,
-            http_endpoint: None,
-            xcode_home_disposition: None,
-            xcode_tmpdir_disposition: None,
-            simulator_selection: None,
-            sibling_leases_at_spawn: None,
-            backend_initialize_wait_ms: None,
-            backend_startup_latency_ms: None,
-            http_session_startup_latency_ms: None,
             backend_failure_class: Some(update.backend_failure_class),
-            originating_execution_id: None,
-            prompt_cycle_index: None,
             status_update: Some(update.status_update),
+            ..Self::default()
         }
+    }
+
+    fn redact(&mut self) {
+        redact_opt(&mut self.http_endpoint);
+        redact_opt(&mut self.status_update);
     }
 }
 
@@ -342,106 +290,90 @@ pub enum XcodeRuntimeObservationUpdate {
     McpBrokerStatusUpdate(McpBrokerStatusUpdate),
 }
 
-impl XcodeRuntimeObservationUpdate {
-    fn redacted(self) -> Self {
+impl XcodeShimEvent {
+    fn redact(&mut self) {
         match self {
-            Self::McpBrokerObservation(mut observation) => {
-                observation.http_endpoint = observation
-                    .http_endpoint
-                    .map(|value| redact_sensitive_text(&value));
-                observation.status_update = observation
-                    .status_update
-                    .map(|value| redact_sensitive_text(&value));
-                Self::McpBrokerObservation(observation)
+            Self::ShimInvocation(e) => {
+                redact_slice(&mut e.argv);
+                redact_in_place(&mut e.cwd);
+                redact_in_place(&mut e.policy_reason);
             }
-            Self::XcodeShimEvent(XcodeShimEvent::ShimInvocation(mut event)) => {
-                event.argv = event
-                    .argv
-                    .into_iter()
-                    .map(|value| redact_sensitive_text(&value))
-                    .collect();
-                event.cwd = redact_sensitive_text(&event.cwd);
-                event.policy_reason = redact_sensitive_text(&event.policy_reason);
-                Self::XcodeShimEvent(XcodeShimEvent::ShimInvocation(event))
+            Self::ShimRuntimeAttached(e) => {
+                redact_in_place(&mut e.shim_dir);
+                redact_in_place(&mut e.socket_path);
+                redact_in_place(&mut e.workspace_root);
             }
-            Self::XcodeShimEvent(XcodeShimEvent::ShimRuntimeAttached(mut event)) => {
-                event.shim_dir = redact_sensitive_text(&event.shim_dir);
-                event.socket_path = redact_sensitive_text(&event.socket_path);
-                event.workspace_root = redact_sensitive_text(&event.workspace_root);
-                Self::XcodeShimEvent(XcodeShimEvent::ShimRuntimeAttached(event))
-            }
-            Self::XcodeShimEvent(XcodeShimEvent::Warning(mut event)) => {
-                event.matched_substring = redact_sensitive_text(&event.matched_substring);
-                event.excerpt = redact_sensitive_text(&event.excerpt);
-                Self::XcodeShimEvent(XcodeShimEvent::Warning(event))
-            }
-            Self::XcodeHostExecutorEvent(mut event) => {
-                event.argv = event
-                    .argv
-                    .into_iter()
-                    .map(|value| redact_sensitive_text(&value))
-                    .collect();
-                event.cwd = redact_sensitive_text(&event.cwd);
-                Self::XcodeHostExecutorEvent(event)
-            }
-            Self::McpBrokerStatusUpdate(mut update) => {
-                update.status_update = redact_sensitive_text(&update.status_update);
-                Self::McpBrokerStatusUpdate(update)
+            Self::Warning(e) => {
+                redact_in_place(&mut e.matched_substring);
+                redact_in_place(&mut e.excerpt);
             }
         }
     }
+}
+
+impl XcodeHostExecutorEvent {
+    fn redact(&mut self) {
+        redact_slice(&mut self.argv);
+        redact_in_place(&mut self.cwd);
+    }
+}
+
+impl XcodeRuntimeObservationUpdate {
+    fn redacted(mut self) -> Self {
+        match &mut self {
+            Self::McpBrokerObservation(o) => o.redact(),
+            Self::XcodeShimEvent(e) => e.redact(),
+            Self::XcodeHostExecutorEvent(e) => e.redact(),
+            Self::McpBrokerStatusUpdate(u) => redact_in_place(&mut u.status_update),
+        }
+        self
+    }
+}
+
+fn redact_in_place(s: &mut String) {
+    *s = redact_sensitive_text(s);
+}
+fn redact_opt(s: &mut Option<String>) {
+    if let Some(v) = s {
+        redact_in_place(v);
+    }
+}
+fn redact_slice(v: &mut [String]) {
+    v.iter_mut().for_each(redact_in_place);
 }
 
 fn redact_sensitive_text(input: &str) -> String {
-    let redacted_bearer = redact_after_markers(input, &["Bearer "], "<redacted>");
-    let redacted_lease = redact_after_markers(&redacted_bearer, &["xcode-lease-"], "<redacted>");
-    redact_after_markers(
-        &redacted_lease,
-        &[
-            "token=",
-            "access_token=",
-            "bearer_token=",
-            "authorization=",
-            "Authorization=",
-        ],
-        "<redacted>",
-    )
-}
-
-fn redact_after_markers(input: &str, markers: &[&str], replacement: &str) -> String {
-    let mut output = input.to_string();
-    for marker in markers {
-        output = redact_after_marker(&output, marker, replacement);
-    }
-    output
+    const MARKERS: &[&str] = &[
+        "Bearer ",
+        "xcode-lease-",
+        "token=",
+        "access_token=",
+        "bearer_token=",
+        "authorization=",
+    ];
+    MARKERS.iter().fold(input.to_string(), |acc, m| {
+        redact_after_marker(&acc, m, "<redacted>")
+    })
 }
 
 fn redact_after_marker(input: &str, marker: &str, replacement: &str) -> String {
-    let lowercase = input.to_ascii_lowercase();
-    let marker_lowercase = marker.to_ascii_lowercase();
-    let mut output = String::with_capacity(input.len());
-    let mut cursor = 0;
-
-    while let Some(relative_start) = lowercase[cursor..].find(&marker_lowercase) {
-        let marker_start = cursor + relative_start;
-        let secret_start = marker_start + marker.len();
-        output.push_str(&input[cursor..secret_start]);
-
+    let (lower, m_lower) = (input.to_ascii_lowercase(), marker.to_ascii_lowercase());
+    let (mut out, mut cursor) = (String::with_capacity(input.len()), 0);
+    while let Some(rel) = lower[cursor..].find(&m_lower) {
+        let secret_start = cursor + rel + marker.len();
+        out.push_str(&input[cursor..secret_start]);
         let secret_end = input[secret_start..]
             .char_indices()
-            .find_map(|(offset, ch)| is_secret_delimiter(ch).then_some(secret_start + offset))
+            .find_map(|(o, ch)| {
+                (ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | ']' | '}' | '&'))
+                    .then_some(secret_start + o)
+            })
             .unwrap_or(input.len());
-
         if secret_end > secret_start {
-            output.push_str(replacement);
+            out.push_str(replacement);
         }
         cursor = secret_end;
     }
-
-    output.push_str(&input[cursor..]);
-    output
-}
-
-fn is_secret_delimiter(ch: char) -> bool {
-    ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | ']' | '}' | '&')
+    out.push_str(&input[cursor..]);
+    out
 }

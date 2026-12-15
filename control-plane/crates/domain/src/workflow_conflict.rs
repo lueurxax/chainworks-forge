@@ -3,10 +3,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum WorkflowConflictReason {
         InvalidNextStageHint => "invalid_next_stage_hint",
+        #[default]
         NoDeclarativeTransitionMatched => "no_declarative_transition_matched",
         MultipleDeclarativeTransitionsMatchedWithoutTieBreak => "multiple_declarative_transitions_matched_without_tie_break",
         RequiredArtifactOrFieldMissingForTransition => "required_artifact_or_field_missing_for_transition",
@@ -17,36 +18,31 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown WorkflowConflictReason: ");
 }
 
-impl WorkflowConflictReason {
-    pub fn graphql_name(&self) -> &'static str {
-        match self {
-            WorkflowConflictReason::InvalidNextStageHint => "INVALID_NEXT_STAGE_HINT",
-            WorkflowConflictReason::NoDeclarativeTransitionMatched => {
-                "NO_DECLARATIVE_TRANSITION_MATCHED"
-            }
-            WorkflowConflictReason::MultipleDeclarativeTransitionsMatchedWithoutTieBreak => {
-                "MULTIPLE_DECLARATIVE_TRANSITIONS_MATCHED_WITHOUT_TIE_BREAK"
-            }
-            WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition => {
-                "REQUIRED_ARTIFACT_OR_FIELD_MISSING_FOR_TRANSITION"
-            }
-            WorkflowConflictReason::AggregateTransitionTruthConflicted => {
-                "AGGREGATE_TRANSITION_TRUTH_CONFLICTED"
-            }
-            WorkflowConflictReason::WorkflowConflictUnverifiable => {
-                "WORKFLOW_CONFLICT_UNVERIFIABLE"
-            }
-            WorkflowConflictReason::ImplementationHandoffUnavailable => {
-                "IMPLEMENTATION_HANDOFF_UNAVAILABLE"
+macro_rules! impl_graphql_name {
+    ($ty:ident { $($variant:ident => $name:literal),+ $(,)? }) => {
+        impl $ty {
+            pub fn graphql_name(&self) -> &'static str {
+                match self { $(Self::$variant => $name),+ }
             }
         }
-    }
+    };
 }
 
+impl_graphql_name!(WorkflowConflictReason {
+    InvalidNextStageHint => "INVALID_NEXT_STAGE_HINT",
+    NoDeclarativeTransitionMatched => "NO_DECLARATIVE_TRANSITION_MATCHED",
+    MultipleDeclarativeTransitionsMatchedWithoutTieBreak => "MULTIPLE_DECLARATIVE_TRANSITIONS_MATCHED_WITHOUT_TIE_BREAK",
+    RequiredArtifactOrFieldMissingForTransition => "REQUIRED_ARTIFACT_OR_FIELD_MISSING_FOR_TRANSITION",
+    AggregateTransitionTruthConflicted => "AGGREGATE_TRANSITION_TRUTH_CONFLICTED",
+    WorkflowConflictUnverifiable => "WORKFLOW_CONFLICT_UNVERIFIABLE",
+    ImplementationHandoffUnavailable => "IMPLEMENTATION_HANDOFF_UNAVAILABLE",
+});
+
 crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum WorkflowConflictStatus {
+        #[default]
         Unresolved => "unresolved",
         LeadMediationPending => "lead_mediation_pending",
         OperatorConfirmationRequired => "operator_confirmation_required",
@@ -61,45 +57,30 @@ impl WorkflowConflictStatus {
     pub fn is_current_blocking(&self) -> bool {
         matches!(
             self,
-            WorkflowConflictStatus::Unresolved
-                | WorkflowConflictStatus::LeadMediationPending
-                | WorkflowConflictStatus::OperatorConfirmationRequired
+            Self::Unresolved | Self::LeadMediationPending | Self::OperatorConfirmationRequired
         )
     }
 
-    /// Returns true when the conflict is already terminal, resolved, superseded,
-    /// in mediation, or already requiring operator confirmation — i.e., not eligible
-    /// for new Phase B mediation initiation.
     pub fn is_terminal_or_operator(&self) -> bool {
-        matches!(
-            self,
-            WorkflowConflictStatus::TerminalUnverifiable
-                | WorkflowConflictStatus::Resolved
-                | WorkflowConflictStatus::Superseded
-                | WorkflowConflictStatus::LeadMediationPending
-                | WorkflowConflictStatus::OperatorConfirmationRequired
-        )
-    }
-
-    pub fn graphql_name(&self) -> &'static str {
-        match self {
-            WorkflowConflictStatus::Unresolved => "UNRESOLVED",
-            WorkflowConflictStatus::LeadMediationPending => "LEAD_MEDIATION_PENDING",
-            WorkflowConflictStatus::OperatorConfirmationRequired => {
-                "OPERATOR_CONFIRMATION_REQUIRED"
-            }
-            WorkflowConflictStatus::Resolved => "RESOLVED",
-            WorkflowConflictStatus::Superseded => "SUPERSEDED",
-            WorkflowConflictStatus::TerminalUnverifiable => "TERMINAL_UNVERIFIABLE",
-        }
+        !matches!(self, Self::Unresolved)
     }
 }
 
+impl_graphql_name!(WorkflowConflictStatus {
+    Unresolved => "UNRESOLVED",
+    LeadMediationPending => "LEAD_MEDIATION_PENDING",
+    OperatorConfirmationRequired => "OPERATOR_CONFIRMATION_REQUIRED",
+    Resolved => "RESOLVED",
+    Superseded => "SUPERSEDED",
+    TerminalUnverifiable => "TERMINAL_UNVERIFIABLE",
+});
+
 crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum CandidateTransitionResult {
         Matched => "matched",
+        #[default]
         NotMatched => "not_matched",
         MissingInput => "missing_input",
         InvalidExpression => "invalid_expression",
@@ -108,19 +89,15 @@ crate::enum_text::impl_text_codec! {
     parse_error("Unknown CandidateTransitionResult: ");
 }
 
-impl CandidateTransitionResult {
-    pub fn graphql_name(&self) -> &'static str {
-        match self {
-            CandidateTransitionResult::Matched => "MATCHED",
-            CandidateTransitionResult::NotMatched => "NOT_MATCHED",
-            CandidateTransitionResult::MissingInput => "MISSING_INPUT",
-            CandidateTransitionResult::InvalidExpression => "INVALID_EXPRESSION",
-            CandidateTransitionResult::EvaluationError => "EVALUATION_ERROR",
-        }
-    }
-}
+impl_graphql_name!(CandidateTransitionResult {
+    Matched => "MATCHED",
+    NotMatched => "NOT_MATCHED",
+    MissingInput => "MISSING_INPUT",
+    InvalidExpression => "INVALID_EXPRESSION",
+    EvaluationError => "EVALUATION_ERROR",
+});
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidateTransitionEvaluation {
     pub transition_id: String,
     pub from_state_id: String,
@@ -204,7 +181,7 @@ pub fn workflow_conflict_fingerprint(
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowConflictRecord {
     pub conflict_id: String,
     pub conflict_fingerprint: String,
@@ -369,57 +346,73 @@ pub fn proposal_review_summary_v1_field_authority(field: &str) -> Option<Aggrega
     })
 }
 
-pub fn proposal_review_summary_v1_authority_table() -> Vec<AggregateFieldAuthorityEntry> {
-    [
+fn authority_table(
+    contract_id: &str,
+    entries: &[(&str, AggregateFieldAuthority, &str)],
+) -> Vec<AggregateFieldAuthorityEntry> {
+    entries
+        .iter()
+        .map(|(field, authority, desc)| AggregateFieldAuthorityEntry {
+            contract_id: contract_id.to_string(),
+            field: (*field).to_string(),
+            authority: authority.clone(),
+            use_description: (*desc).to_string(),
+        })
+        .collect()
+}
+
+fn shared_review_authority_prefix(
+    remediation_field: &'static str,
+) -> Vec<(&'static str, AggregateFieldAuthority, &'static str)> {
+    use AggregateFieldAuthority::*;
+    vec![
         (
             "pass",
-            AggregateFieldAuthority::TransitionAuthoritative,
+            TransitionAuthoritative,
             "Primary pass/fail branch input for review-loop transitions.",
         ),
         (
             "blocker_count",
-            AggregateFieldAuthority::TransitionAuthoritative,
+            TransitionAuthoritative,
             "Confirms whether failed review must route to refinement.",
         ),
         (
             "blocking_issues",
-            AggregateFieldAuthority::TransitionAuthoritative,
+            TransitionAuthoritative,
             "Provides blocker presence and issue refs for failed-review transition conditions.",
         ),
         (
-            "required_changes",
-            AggregateFieldAuthority::TransitionAuthoritative,
+            remediation_field,
+            TransitionAuthoritative,
             "Provides concrete blocker/remediation evidence for failed-review transition conditions.",
         ),
         (
             "decision",
-            AggregateFieldAuthority::ContradictionBearing,
+            ContradictionBearing,
             "May indicate internal aggregate inconsistency when it conflicts with pass, blocker_count, or blocking_issues.",
         ),
+    ]
+}
+
+const OPERATOR_EXPLANATION_DESC: &str = "Operator explanation only; not transition input.";
+
+pub fn proposal_review_summary_v1_authority_table() -> Vec<AggregateFieldAuthorityEntry> {
+    use AggregateFieldAuthority::*;
+    let mut rows = shared_review_authority_prefix("required_changes");
+    rows.extend([
         (
             "next_action",
-            AggregateFieldAuthority::AdvisoryOnly,
+            AdvisoryOnly,
             "Recorded as advisory transition evidence; never selects a graph transition alone.",
         ),
         (
             "next_stage",
-            AggregateFieldAuthority::AdvisoryOnly,
+            AdvisoryOnly,
             "Graph membership is checked for advisory rejection evidence; absent states never become legal transitions.",
         ),
-        (
-            "summary",
-            AggregateFieldAuthority::NonAuthoritative,
-            "Operator explanation only; not transition input.",
-        ),
-    ]
-    .into_iter()
-    .map(|(field, authority, use_description)| AggregateFieldAuthorityEntry {
-        contract_id: "proposal_review_summary_v1".to_string(),
-        field: field.to_string(),
-        authority,
-        use_description: use_description.to_string(),
-    })
-    .collect()
+        ("summary", NonAuthoritative, OPERATOR_EXPLANATION_DESC),
+    ]);
+    authority_table("proposal_review_summary_v1", &rows)
 }
 
 pub fn proposal_review_summary_v2_field_authority(field: &str) -> Option<AggregateFieldAuthority> {
@@ -435,54 +428,20 @@ pub fn proposal_review_summary_v2_field_authority(field: &str) -> Option<Aggrega
 }
 
 pub fn proposal_review_summary_v2_authority_table() -> Vec<AggregateFieldAuthorityEntry> {
-    [
-        (
-            "pass",
-            AggregateFieldAuthority::TransitionAuthoritative,
-            "Primary pass/fail branch input for review-loop transitions.",
-        ),
-        (
-            "blocker_count",
-            AggregateFieldAuthority::TransitionAuthoritative,
-            "Confirms whether failed review must route to refinement.",
-        ),
-        (
-            "blocking_issues",
-            AggregateFieldAuthority::TransitionAuthoritative,
-            "Provides blocker presence and issue refs for failed-review transition conditions.",
-        ),
-        (
-            "blocking_required_changes",
-            AggregateFieldAuthority::TransitionAuthoritative,
-            "Provides concrete blocker/remediation evidence for failed-review transition conditions.",
-        ),
-        (
-            "decision",
-            AggregateFieldAuthority::ContradictionBearing,
-            "May indicate internal aggregate inconsistency when it conflicts with pass, blocker_count, or blocking_issues.",
-        ),
+    use AggregateFieldAuthority::*;
+    let mut rows = shared_review_authority_prefix("blocking_required_changes");
+    rows.extend([
         (
             "advisory_follow_ups",
-            AggregateFieldAuthority::AdvisoryOnly,
+            AdvisoryOnly,
             "Carries non-blocking implementation follow-ups without affecting graph transitions.",
         ),
-        (
-            "summary",
-            AggregateFieldAuthority::NonAuthoritative,
-            "Operator explanation only; not transition input.",
-        ),
+        ("summary", NonAuthoritative, OPERATOR_EXPLANATION_DESC),
         (
             "recurring_themes",
-            AggregateFieldAuthority::NonAuthoritative,
-            "Operator explanation only; not transition input.",
+            NonAuthoritative,
+            OPERATOR_EXPLANATION_DESC,
         ),
-    ]
-    .into_iter()
-    .map(|(field, authority, use_description)| AggregateFieldAuthorityEntry {
-        contract_id: "proposal_review_summary_v2".to_string(),
-        field: field.to_string(),
-        authority,
-        use_description: use_description.to_string(),
-    })
-    .collect()
+    ]);
+    authority_table("proposal_review_summary_v2", &rows)
 }

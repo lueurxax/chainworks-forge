@@ -37,19 +37,13 @@ pub enum DomainEvent {
         run_id: RunId,
         artifact_id: ArtifactId,
     },
-    /// Runtime/session lifecycle event: emitted when an ACP runtime session
-    /// starts, completes, or fails. Used by the runtime health subscription.
     RuntimeStatusChanged {
         run_id: RunId,
         stage_id: String,
         agent_id: String,
         provider: String,
-        /// "session_started" | "session_completed" | "session_failed"
         event_kind: String,
     },
-    /// Live, non-durable transcript/timeline event for an active ACP prompt.
-    /// This is intentionally transient: subscribers render it while the agent
-    /// is active and discard it when that agent execution completes.
     RuntimeTimelineEvent {
         run_id: RunId,
         stage_id: String,
@@ -61,20 +55,15 @@ pub enum DomainEvent {
         surface_label: String,
         session_generation_id: Option<String>,
     },
-    /// Daemon lifecycle state changed (Proposal 042 §5.1). Emitted by the
-    /// lifecycle reporter on every transition so the `daemonStatusChanged`
-    /// GraphQL subscription can push the updated snapshot.
     DaemonStatusChanged {
         status: DaemonStatus,
     },
-    /// P017 Phase B: Lead mediation confirmation resolved.
     MediationConfirmationResolved {
         run_id: RunId,
         mediation_record_id: String,
         confirmation_subject_id: String,
         decision: MediationConfirmationDecision,
     },
-    /// P060: System routing task completed (succeeded or failed).
     RoutingCompleted {
         run_id: RunId,
         stage_id: String,
@@ -83,9 +72,6 @@ pub enum DomainEvent {
         status: String,
         plan_hash: Option<String>,
     },
-    /// Durable scheduler backpressure notification changed (P061).
-    /// Payload mirrors the operator readback shape so GraphQL and MCP can
-    /// push state without re-deriving freshness from event-only data.
     SchedulerBackpressureChanged {
         run_id: Option<String>,
         stage_execution_id: Option<String>,
@@ -98,14 +84,11 @@ pub enum DomainEvent {
         updated_at: chrono::DateTime<chrono::Utc>,
         stale_after_ms: i64,
     },
-    /// P087: CAS repair failed for a maintenance slot.
     MaintenanceSlotReleaseCasFailed {
         operation_id: String,
         slot_generation: i64,
         error: String,
     },
-    /// P046: A session_events row was persisted. Wakes sessionStatusChanged subscribers
-    /// so live status changes are delivered without waiting for unrelated runtime events.
     SessionEventRecorded {
         run_id: RunId,
     },

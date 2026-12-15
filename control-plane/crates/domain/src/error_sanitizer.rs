@@ -75,7 +75,6 @@ pub fn strip_credentials_from_error(s: &str) -> String {
         if lower.starts_with("sk-")
             || lower.starts_with("ghp_")
             || lower.contains("/.ssh/")
-            || lower.ends_with("/id_rsa")
             || lower.contains("/id_rsa")
         {
             out.push("[redacted]".to_string());
@@ -102,41 +101,31 @@ const SENSITIVE_ASSIGNMENT_KEYS: &[&str] = &[
 ];
 
 fn is_sensitive_label(label: &str) -> bool {
-    matches!(
-        label,
-        "access_token"
-            | "auth_token"
-            | "authorization"
-            | "api_key"
-            | "apikey"
-            | "bearer"
-            | "password"
-            | "secret"
-            | "token"
-    )
+    label == "bearer" || SENSITIVE_ASSIGNMENT_KEYS.contains(&label)
 }
 
 fn is_sensitive_key(key: &str) -> bool {
-    key.contains("token")
-        || key.contains("api_key")
-        || key.contains("apikey")
-        || key.contains("secret")
-        || key.contains("password")
-        || key.contains("authorization")
-        || key.contains("bearer")
+    [
+        "token",
+        "api_key",
+        "apikey",
+        "secret",
+        "password",
+        "authorization",
+        "bearer",
+    ]
+    .iter()
+    .any(|needle| key.contains(needle))
 }
 
 fn is_assignment_key_boundary(byte: Option<u8>) -> bool {
-    match byte {
-        None => true,
-        Some(byte) => {
-            byte.is_ascii_whitespace()
-                || matches!(
-                    byte,
-                    b'?' | b'&' | b'"' | b'\'' | b',' | b';' | b'(' | b'[' | b'{'
-                )
-        }
-    }
+    byte.is_none_or(|b| {
+        b.is_ascii_whitespace()
+            || matches!(
+                b,
+                b'?' | b'&' | b'"' | b'\'' | b',' | b';' | b'(' | b'[' | b'{'
+            )
+    })
 }
 
 fn is_assignment_value_boundary(byte: u8) -> bool {
@@ -305,51 +294,43 @@ pub fn sanitize_error_for_storage(s: &str, max_bytes: usize) -> String {
 mod tests {
     use super::*;
 
+    fn san(s: &str) -> String {
+        sanitize_error_for_storage(s, 512)
+    }
+
     #[test]
     fn truncates_on_utf8_boundary() {
-        let value = "abc😀def";
-        let truncated = truncate_utf8_safe(value, 5);
-        assert_eq!(truncated, "abc...[truncated]");
+        assert_eq!(truncate_utf8_safe("abc😀def", 5), "abc...[truncated]");
     }
 
     #[test]
     fn strips_credentials_before_truncating() {
-        let value = "failed Authorization:Bearer token sk-test api_key=abc ghp_secret";
-        let sanitized = sanitize_error_for_storage(value, 512);
-        assert!(!sanitized.contains("sk-test"));
-        assert!(!sanitized.contains("api_key=abc"));
-        assert!(!sanitized.contains("ghp_secret"));
-        assert!(sanitized.contains("[redacted]"));
+        let s = san("failed Authorization:Bearer token sk-test api_key=abc ghp_secret");
+        for leaked in ["sk-test", "api_key=abc", "ghp_secret"] {
+            assert!(!s.contains(leaked));
+        }
+        assert!(s.contains("[redacted]"));
     }
 
     #[test]
     fn strips_token_like_url_query_and_key_value_forms() {
-        let value = "failed url=https://example.test/callback?token=secret-token&ok=1 password=hunter2 authorization=Bearer";
-        let sanitized = sanitize_error_for_storage(value, 512);
-
-        assert!(!sanitized.contains("secret-token"));
-        assert!(!sanitized.contains("hunter2"));
-        assert!(!sanitized.contains("Bearer"));
-        assert!(sanitized.contains("token=[redacted]"));
-        assert!(sanitized.contains("password=[redacted]"));
-        assert!(sanitized.contains("authorization=[redacted]"));
-        assert!(sanitized.contains("ok=1"));
+        let s = san("failed url=https://example.test/callback?token=secret-token&ok=1 password=hunter2 authorization=Bearer");
+        for leaked in ["secret-token", "hunter2", "Bearer"] {
+            assert!(!s.contains(leaked));
+        }
+        for kept in [
+            "token=[redacted]",
+            "password=[redacted]",
+            "authorization=[redacted]",
+            "ok=1",
+        ] {
+            assert!(s.contains(kept));
+        }
     }
 
     #[test]
     fn strips_separated_secret_value_forms() {
-        let value = concat!(
-            "password: hunter2 ",
-            "secret abc123 ",
-            "api_key: sk_api ",
-            "apikey = quoted ",
-            "access_token abc ",
-            "auth_token = xyz ",
-            "authorization: Bearer auth123 ",
-            "token bare-token"
-        );
-        let sanitized = sanitize_error_for_storage(value, 512);
-
+        let s = san("password: hunter2 secret abc123 api_key: sk_api apikey = quoted access_token abc auth_token = xyz authorization: Bearer auth123 token bare-token");
         for leaked in [
             "hunter2",
             "abc123",
@@ -360,28 +341,26 @@ mod tests {
             "auth123",
             "bare-token",
         ] {
-            assert!(
-                !sanitized.contains(leaked),
-                "sanitized output leaked {leaked}: {sanitized}"
-            );
+            assert!(!s.contains(leaked), "leaked {leaked}: {s}");
         }
-        assert!(sanitized.contains("[redacted]"));
+        assert!(s.contains("[redacted]"));
     }
 
     #[test]
     fn strips_quoted_and_comma_terminated_secret_values() {
-        let value = r#"password: "hunter2", secret='abc123'; api_key: sk_live, authorization: "Bearer auth123""#;
-        let sanitized = sanitize_error_for_storage(value, 512);
-
+        let s = san(
+            r#"password: "hunter2", secret='abc123'; api_key: sk_live, authorization: "Bearer auth123""#,
+        );
         for leaked in ["hunter2", "abc123", "sk_live", "auth123"] {
-            assert!(
-                !sanitized.contains(leaked),
-                "sanitized output leaked {leaked}: {sanitized}"
-            );
+            assert!(!s.contains(leaked), "leaked {leaked}: {s}");
         }
-        assert!(sanitized.contains("password=[redacted]"));
-        assert!(sanitized.contains("secret=[redacted]"));
-        assert!(sanitized.contains("api_key=[redacted]"));
-        assert!(sanitized.contains("authorization=[redacted]"));
+        for kept in [
+            "password=[redacted]",
+            "secret=[redacted]",
+            "api_key=[redacted]",
+            "authorization=[redacted]",
+        ] {
+            assert!(s.contains(kept));
+        }
     }
 }

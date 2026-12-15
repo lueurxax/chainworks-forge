@@ -172,24 +172,24 @@ impl<'de> Visitor<'de> for Unique<'_> {
     }
 }
 
+fn ensure(cond: bool, err: ContractError) -> Result<()> {
+    cond.then_some(()).ok_or(err)
+}
+
 fn check_number(number: &Number) -> Result<()> {
-    let value = number.as_f64().ok_or(ContractError::UnsafeNumber)?;
-    if !value.is_finite() || value.abs() > MAX_SAFE_INTEGER as f64 {
-        return Err(ContractError::UnsafeNumber);
-    }
-    Ok(())
+    let v = number.as_f64().ok_or(ContractError::UnsafeNumber)?;
+    ensure(
+        v.is_finite() && v.abs() <= MAX_SAFE_INTEGER as f64,
+        ContractError::UnsafeNumber,
+    )
 }
 
 fn check_numbers(value: &Value, depth: usize) -> Result<()> {
-    if depth > MAX_DEPTH {
-        return Err(ContractError::InvalidJson);
-    }
+    ensure(depth <= MAX_DEPTH, ContractError::InvalidJson)?;
     match value {
-        Value::Number(number) => check_number(number),
-        Value::Array(values) => values.iter().try_for_each(|v| check_numbers(v, depth + 1)),
-        Value::Object(values) => values
-            .values()
-            .try_for_each(|v| check_numbers(v, depth + 1)),
+        Value::Number(n) => check_number(n),
+        Value::Array(vs) => vs.iter().try_for_each(|v| check_numbers(v, depth + 1)),
+        Value::Object(vs) => vs.values().try_for_each(|v| check_numbers(v, depth + 1)),
         _ => Ok(()),
     }
 }
@@ -200,9 +200,10 @@ pub fn canonical_bytes(value: &Value) -> Result<Vec<u8>> {
 }
 
 pub fn canonical_digest(domain: &str, value: &Value) -> Result<String> {
-    if domain.is_empty() || domain.len() > 256 || domain.chars().any(char::is_control) {
-        return Err(ContractError::InvalidDomain);
-    }
+    ensure(
+        !domain.is_empty() && domain.len() <= 256 && !domain.chars().any(char::is_control),
+        ContractError::InvalidDomain,
+    )?;
     let mut hash = Sha256::new();
     hash.update(domain.as_bytes());
     hash.update([0]);
@@ -211,11 +212,12 @@ pub fn canonical_digest(domain: &str, value: &Value) -> Result<String> {
 }
 
 fn bundle() -> Result<Value> {
+    let load = |b| parse_unique_json(b).map_err(|_| ContractError::InvalidBundle);
     let bundle = json!({
-        "manifest":parse_unique_json(MANIFEST).map_err(|_| ContractError::InvalidBundle)?,
-        "schemas":parse_unique_json(SCHEMAS).map_err(|_| ContractError::InvalidBundle)?,
-        "upstream_capture":parse_unique_json(CAPTURE).map_err(|_| ContractError::InvalidBundle)?,
-        "trust_policy":parse_unique_json(TRUST_POLICY).map_err(|_| ContractError::InvalidBundle)?
+        "manifest": load(MANIFEST)?,
+        "schemas": load(SCHEMAS)?,
+        "upstream_capture": load(CAPTURE)?,
+        "trust_policy": load(TRUST_POLICY)?
     });
     validate_trust_policy(&bundle["manifest"], &bundle["trust_policy"])?;
     Ok(bundle)
@@ -224,28 +226,28 @@ fn bundle() -> Result<Value> {
 /// Checks imported policy pins against the immutable supported v1 definition.
 /// This establishes contract identity, not operator trust or a permission grant.
 pub fn validate_trust_policy(manifest: &Value, policy: &Value) -> Result<()> {
-    let error = ContractError::InvalidBundle;
-    let digest = canonical_digest(TRUST_POLICY_DIGEST_DOMAIN, policy).map_err(|_| error)?;
-    if policy["schema_version"] != 1
-        || policy["trust_policy_id"] != TRUST_POLICY_ID
-        || digest != SUPPORTED_TRUST_POLICY_DIGEST
-        || manifest["trust_policy"] != "policy.json"
-        || manifest["trust_policy_digest_domain"] != TRUST_POLICY_DIGEST_DOMAIN
-        || manifest["trust_policy_id"] != TRUST_POLICY_ID
-        || manifest["trust_policy_digest"] != digest
-    {
-        return Err(error);
-    }
+    let err = ContractError::InvalidBundle;
+    let digest = canonical_digest(TRUST_POLICY_DIGEST_DOMAIN, policy).map_err(|_| err)?;
+    ensure(
+        policy["schema_version"] == 1
+            && policy["trust_policy_id"] == TRUST_POLICY_ID
+            && digest == SUPPORTED_TRUST_POLICY_DIGEST
+            && manifest["trust_policy"] == "policy.json"
+            && manifest["trust_policy_digest_domain"] == TRUST_POLICY_DIGEST_DOMAIN
+            && manifest["trust_policy_id"] == TRUST_POLICY_ID
+            && manifest["trust_policy_digest"] == digest,
+        err,
+    )?;
     let entries = manifest["entries"]
         .as_array()
         .filter(|v| !v.is_empty())
-        .ok_or(error)?;
-    for entry in entries {
-        if entry["trust_policy_id"] != TRUST_POLICY_ID || entry["trust_policy_digest"] != digest {
-            return Err(error);
-        }
-    }
-    Ok(())
+        .ok_or(err)?;
+    ensure(
+        entries
+            .iter()
+            .all(|e| e["trust_policy_id"] == TRUST_POLICY_ID && e["trust_policy_digest"] == digest),
+        err,
+    )
 }
 
 pub fn trust_policy_digest() -> Result<String> {
@@ -339,111 +341,86 @@ fn object<'a>(
     value: &'a Value,
     allowed: &[&str],
     required: &[&str],
-    error: ContractError,
+    err: ContractError,
 ) -> Result<&'a Map<String, Value>> {
-    let object = value.as_object().ok_or(error)?;
-    if object.keys().any(|key| !allowed.contains(&key.as_str()))
-        || required.iter().any(|key| !object.contains_key(*key))
-    {
-        return Err(error);
-    }
-    Ok(object)
+    let obj = value.as_object().ok_or(err)?;
+    ensure(
+        obj.keys().all(|k| allowed.contains(&k.as_str()))
+            && required.iter().all(|k| obj.contains_key(*k)),
+        err,
+    )?;
+    Ok(obj)
 }
 
-fn text(value: &Value, min: usize, max: usize, error: ContractError) -> Result<&str> {
-    let text = value.as_str().ok_or(error)?;
-    if text.len() < min || text.len() > max {
-        return Err(error);
-    }
-    Ok(text)
+fn text(value: &Value, min: usize, max: usize, err: ContractError) -> Result<&str> {
+    let s = value.as_str().ok_or(err)?;
+    ensure(s.len() >= min && s.len() <= max, err)?;
+    Ok(s)
 }
 
-fn identifier(value: &Value, error: ContractError) -> Result<&str> {
-    let value = text(value, 1, 256, error)?;
-    if value.chars().any(char::is_control) {
-        return Err(error);
-    }
-    Ok(value)
+fn identifier(value: &Value, err: ContractError) -> Result<&str> {
+    let s = text(value, 1, 256, err)?;
+    ensure(!s.chars().any(char::is_control), err)?;
+    Ok(s)
 }
 
-fn absolute_path(value: &Value, error: ContractError) -> Result<&str> {
-    let value = text(value, 1, 2048, error)?;
-    if !value.starts_with('/') || value.chars().any(char::is_control) {
-        return Err(error);
-    }
-    Ok(value)
+fn absolute_path(value: &Value, err: ContractError) -> Result<&str> {
+    let s = text(value, 1, 2048, err)?;
+    ensure(s.starts_with('/') && !s.chars().any(char::is_control), err)?;
+    Ok(s)
 }
 
-fn organization_path(value: &Value, error: ContractError) -> Result<&str> {
-    let value = text(value, 1, 2048, error)?;
-    if value.starts_with('/')
-        || value
-            .chars()
-            .any(|c| c.is_control() || c == '\\' || c == ':')
-        || value
-            .split('/')
-            .any(|p| p.is_empty() || p == "." || p == "..")
-    {
-        return Err(error);
-    }
-    Ok(value)
+fn organization_path(value: &Value, err: ContractError) -> Result<&str> {
+    let s = text(value, 1, 2048, err)?;
+    ensure(
+        !s.starts_with('/')
+            && !s.chars().any(|c| c.is_control() || c == '\\' || c == ':')
+            && !s.split('/').any(|p| p.is_empty() || p == "." || p == ".."),
+        err,
+    )?;
+    Ok(s)
 }
 
-fn integer(value: &Value, min: u64, max: u64, error: ContractError) -> Result<u64> {
-    let number = value.as_number().ok_or(error)?;
-    check_number(number).map_err(|_| error)?;
-    let number = number.as_f64().ok_or(error)?;
-    if number.fract() != 0.0 || number < min as f64 || number > max as f64 {
-        return Err(error);
-    }
-    Ok(number as u64)
+fn integer(value: &Value, min: u64, max: u64, err: ContractError) -> Result<u64> {
+    let n = value.as_number().ok_or(err)?;
+    check_number(n).map_err(|_| err)?;
+    let f = n.as_f64().ok_or(err)?;
+    ensure(f.fract() == 0.0 && f >= min as f64 && f <= max as f64, err)?;
+    Ok(f as u64)
 }
 
 pub fn validate_initialize(value: &Value) -> Result<()> {
-    let error = ContractError::SchemaDrift;
-    let root = object(
-        value,
-        &[
-            "protocolVersion",
-            "serverInfo",
-            "capabilities",
-            "instructions",
-        ],
-        &["protocolVersion", "serverInfo", "capabilities"],
-        error,
+    let err = ContractError::SchemaDrift;
+    let fields = [
+        "protocolVersion",
+        "serverInfo",
+        "capabilities",
+        "instructions",
+    ];
+    let root = object(value, &fields, &fields[..3], err)?;
+    ensure(root["protocolVersion"] == "2025-06-18", err)?;
+    let srv_f = ["name", "version"];
+    let server = object(&root["serverInfo"], &srv_f, &srv_f, err)?;
+    ensure(
+        server["name"] == "xcode-tools" && server["version"] == "25317",
+        err,
     )?;
-    if root["protocolVersion"] != "2025-06-18" {
-        return Err(error);
-    }
-    let server = object(
-        &root["serverInfo"],
-        &["name", "version"],
-        &["name", "version"],
-        error,
+    let caps = object(&root["capabilities"], &["tools"], &["tools"], err)?;
+    let tools = object(&caps["tools"], &["listChanged"], &[], err)?;
+    ensure(
+        !tools.get("listChanged").is_some_and(|v| !v.is_boolean()),
+        err,
     )?;
-    if server["name"] != "xcode-tools" || server["version"] != "25317" {
-        return Err(error);
-    }
-    let caps = object(&root["capabilities"], &["tools"], &["tools"], error)?;
-    let tools = object(&caps["tools"], &["listChanged"], &[], error)?;
-    if tools
-        .get("listChanged")
-        .is_some_and(|value| !value.is_boolean())
-    {
-        return Err(error);
-    }
     if let Some(instructions) = root.get("instructions") {
-        text(instructions, 0, 4096, error)?;
+        text(instructions, 0, 4096, err)?;
     }
     Ok(())
 }
 
 /// Extra tools are observed only for duplicate names; they never gain admission.
 pub fn validate_upstream_tools(tools: &[Value]) -> Result<()> {
-    let error = ContractError::SchemaDrift;
-    if tools.len() > 256 {
-        return Err(error);
-    }
+    let err = ContractError::SchemaDrift;
+    ensure(tools.len() <= 256, err)?;
     let bundle = bundle()?;
     let expected = bundle["upstream_capture"]["tools"]
         .as_array()
@@ -451,56 +428,44 @@ pub fn validate_upstream_tools(tools: &[Value]) -> Result<()> {
     let mut names = HashSet::new();
     let mut admitted = 0;
     for tool in tools {
-        let name = identifier(tool.get("name").ok_or(error)?, error)?;
-        if !names.insert(name) {
-            return Err(error);
-        }
-        if let Some(pinned) = expected.iter().find(|pinned| pinned["name"] == name) {
-            if tool != pinned {
-                return Err(error);
-            }
+        let name = identifier(tool.get("name").ok_or(err)?, err)?;
+        ensure(names.insert(name), err)?;
+        if let Some(pinned) = expected.iter().find(|p| p["name"] == name) {
+            ensure(tool == pinned, err)?;
             admitted += 1;
         }
     }
-    if admitted != expected.len() {
-        return Err(error);
-    }
-    Ok(())
+    ensure(admitted == expected.len(), err)
 }
 
 fn payload(value: &Value) -> Result<&Value> {
-    let error = ContractError::InvalidEnvelope;
+    let err = ContractError::InvalidEnvelope;
     let root = object(
         value,
         &["structuredContent", "content", "isError"],
         &[],
-        error,
+        err,
     )?;
     match root.get("isError") {
         None | Some(Value::Bool(false)) => {}
         Some(Value::Bool(true)) => return Err(ContractError::UpstreamError),
-        _ => return Err(error),
+        _ => return Err(err),
     }
     let structured = root
         .get("structuredContent")
-        .filter(|value| value.is_object())
-        .ok_or(error)?;
+        .filter(|v| v.is_object())
+        .ok_or(err)?;
     if let Some(content) = root.get("content") {
-        let items = content
-            .as_array()
-            .filter(|items| items.len() == 1)
-            .ok_or(error)?;
-        let item = object(&items[0], &["type", "text"], &["type", "text"], error)?;
-        if item["type"] != "text" {
-            return Err(error);
-        }
-        let text = text(&item["text"], 0, MAX_JSON_BYTES, error)?;
-        let decoded = parse_unique_json(text.as_bytes()).map_err(|_| error)?;
-        if canonical_bytes(&decoded).map_err(|_| error)?
-            != canonical_bytes(structured).map_err(|_| error)?
-        {
-            return Err(error);
-        }
+        let items = content.as_array().filter(|i| i.len() == 1).ok_or(err)?;
+        let item = object(&items[0], &["type", "text"], &["type", "text"], err)?;
+        ensure(item["type"] == "text", err)?;
+        let decoded = parse_unique_json(text(&item["text"], 0, MAX_JSON_BYTES, err)?.as_bytes())
+            .map_err(|_| err)?;
+        ensure(
+            canonical_bytes(&decoded).map_err(|_| err)?
+                == canonical_bytes(structured).map_err(|_| err)?,
+            err,
+        )?;
     }
     Ok(structured)
 }
@@ -521,18 +486,14 @@ pub struct OpenResult {
 
 pub fn decode_open(value: &Value) -> Result<OpenResult> {
     let error = ContractError::InvalidResult;
-    let value = object(
-        payload(value)?,
-        &[
-            "workspaceIdentifier",
-            "workspacePath",
-            "activeScheme",
-            "activeRunDestination",
-            "message",
-        ],
-        &["workspaceIdentifier", "workspacePath"],
-        error,
-    )?;
+    let fields = [
+        "workspaceIdentifier",
+        "workspacePath",
+        "activeScheme",
+        "activeRunDestination",
+        "message",
+    ];
+    let value = object(payload(value)?, &fields, &fields[..2], error)?;
     let workspace_identifier = identifier(&value["workspaceIdentifier"], error)?.to_owned();
     let workspace_path = absolute_path(&value["workspacePath"], error)?.to_owned();
     for (key, max) in [
@@ -570,25 +531,20 @@ impl ReadArguments {
         )?;
         let file_path = organization_path(&value["filePath"], error)?.to_owned();
         if let Some(value) = value.get("workspaceIdentifier") {
-            if identifier(value, error)? != alias {
-                return Err(error);
-            }
+            ensure(identifier(value, error)? == alias, error)?;
         }
-        let offset = value
-            .get("offset")
-            .map(|v| integer(v, 1, MAX_SAFE_INTEGER, error))
-            .transpose()?
-            .unwrap_or(1);
-        let limit = value
-            .get("limit")
-            .map(|v| integer(v, 1, 600, error))
-            .transpose()?
-            .unwrap_or(600);
+        let opt_int = |k, max, def| {
+            value
+                .get(k)
+                .map(|v| integer(v, 1, max, error))
+                .transpose()
+                .map(|v| v.unwrap_or(def))
+        };
         Ok(Self {
             file_path,
             workspace_identifier: alias.to_owned(),
-            offset,
-            limit,
+            offset: opt_int("offset", MAX_SAFE_INTEGER, 1)?,
+            limit: opt_int("limit", 600, 600)?,
         })
     }
 
@@ -614,41 +570,30 @@ impl ReadArguments {
 
 pub fn decode_read(value: &Value, arguments: &ReadArguments) -> Result<Value> {
     let error = ContractError::InvalidResult;
-    let value = object(
-        payload(value)?,
-        &[
-            "content",
-            "filePath",
-            "fileSize",
-            "totalLines",
-            "linesRead",
-            "startLine",
-            "message",
-        ],
-        &[
-            "content",
-            "filePath",
-            "fileSize",
-            "totalLines",
-            "linesRead",
-            "startLine",
-        ],
-        error,
-    )?;
+    let fields = [
+        "content",
+        "filePath",
+        "fileSize",
+        "totalLines",
+        "linesRead",
+        "startLine",
+        "message",
+    ];
+    let value = object(payload(value)?, &fields, &fields[..6], error)?;
     let content = text(&value["content"], 0, MAX_CONTENT_BYTES, error)?;
     let path = organization_path(&value["filePath"], error)?;
     let file_size = integer(&value["fileSize"], 0, MAX_SAFE_INTEGER, error)?;
     let total_lines = integer(&value["totalLines"], 0, MAX_SAFE_INTEGER, error)?;
     let lines_read = integer(&value["linesRead"], 0, arguments.limit, error)?;
     let start_line = integer(&value["startLine"], 1, MAX_SAFE_INTEGER, error)?;
-    if path != arguments.file_path
-        || start_line != arguments.offset
-        || lines_read > total_lines
-        || (lines_read > 0
-            && (start_line > total_lines || lines_read > total_lines - start_line + 1))
-    {
-        return Err(error);
-    }
+    ensure(
+        path == arguments.file_path
+            && start_line == arguments.offset
+            && lines_read <= total_lines
+            && (lines_read == 0
+                || (start_line <= total_lines && lines_read <= total_lines - start_line + 1)),
+        error,
+    )?;
     if let Some(message) = value.get("message") {
         text(message, 0, 4096, error)?;
     }

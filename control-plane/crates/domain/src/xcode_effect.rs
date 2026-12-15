@@ -1,34 +1,19 @@
-//! Standalone journal data, not permission grants or an admitted tool facade.
-//! Project identities and authority digests must already have been resolved by
-//! the engine/domain adapter. Validation here cannot attest filesystem identity,
-//! tool completion, authorization or JCS digest provenance.
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttemptState {
-    Prepared,
-    Dispatched,
-    Succeeded,
-    Failed,
-    Unknown,
-    Reconciled,
-}
-
-impl AttemptState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Prepared => "prepared",
-            Self::Dispatched => "dispatched",
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-            Self::Unknown => "unknown",
-            Self::Reconciled => "reconciled",
-        }
+crate::enum_text::impl_text_codec! {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AttemptState {
+        Prepared => "prepared",
+        Dispatched => "dispatched",
+        Succeeded => "succeeded",
+        Failed => "failed",
+        Unknown => "unknown",
+        Reconciled => "reconciled",
     }
+    as_str(self);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -59,31 +44,28 @@ pub struct ProjectKey {
 
 impl ProjectKey {
     pub fn validate(&self) -> Result<(), InputError> {
-        let path = &self.canonical_path;
-        let decimal = |s: &str| {
+        let p = &self.canonical_path;
+        let dec = |s: &str| {
             !s.is_empty()
                 && s.len() <= 20
                 && s.bytes().all(|c| c.is_ascii_digit())
                 && (s == "0" || !s.starts_with('0'))
                 && s.parse::<u64>().is_ok()
         };
-        if self.version != 1
-            || path.len() > 2048
-            || !path.starts_with('/')
-            || path.ends_with('/')
-            || path.chars().any(char::is_control)
-            || path[1..]
-                .split('/')
-                .any(|p| p.is_empty() || p == "." || p == "..")
-            || !decimal(&self.device)
-            || !decimal(&self.inode)
-        {
-            return Err(InputError::new(
-                "project_key",
-                InputReasonCode::InvalidProjectKey,
-            ));
-        }
-        Ok(())
+        ensure(
+            self.version == 1
+                && p.len() <= 2048
+                && p.starts_with('/')
+                && !p.ends_with('/')
+                && !p.chars().any(char::is_control)
+                && !p[1..]
+                    .split('/')
+                    .any(|s| s.is_empty() || s == "." || s == "..")
+                && dec(&self.device)
+                && dec(&self.inode),
+            "project_key",
+            InputReasonCode::InvalidProjectKey,
+        )
     }
 }
 
@@ -100,12 +82,11 @@ pub struct SchemaIdentity {
 impl SchemaIdentity {
     pub fn validate(&self) -> Result<(), InputError> {
         validate_text("contract_id", &self.contract_id, 128)?;
-        if self.version == 0 {
-            return Err(InputError::new(
-                "schema_version",
-                InputReasonCode::InvalidSchema,
-            ));
-        }
+        ensure(
+            self.version != 0,
+            "schema_version",
+            InputReasonCode::InvalidSchema,
+        )?;
         validate_digest("manifest_digest", &self.manifest_digest)?;
         validate_digest("schema_digest", &self.schema_digest)
     }
@@ -226,30 +207,29 @@ pub struct HistoricalResult {
 
 impl HistoricalResult {
     pub fn validate(&self, schema: &SchemaIdentity) -> Result<(), InputError> {
-        if self.schema_version != 1 || &self.schema != schema {
-            return Err(InputError::new(
-                "outcome_schema",
-                InputReasonCode::InvalidSchema,
-            ));
-        }
+        ensure(
+            self.schema_version == 1 && &self.schema == schema,
+            "outcome_schema",
+            InputReasonCode::InvalidSchema,
+        )?;
         self.schema.validate()?;
         validate_digest("result_digest", &self.result_digest)
     }
 
     pub fn require_error(&self, expected: EffectErrorCode) -> Result<(), InputError> {
-        if matches!(&self.payload, HistoricalPayload::Error { code, .. } if *code == expected) {
-            Ok(())
-        } else {
-            Err(InputError::new("outcome", InputReasonCode::InvalidOutcome))
-        }
+        ensure(
+            matches!(&self.payload, HistoricalPayload::Error { code, .. } if *code == expected),
+            "outcome",
+            InputReasonCode::InvalidOutcome,
+        )
     }
 
     pub fn require_result(&self) -> Result<(), InputError> {
-        if matches!(&self.payload, HistoricalPayload::Result { .. }) {
-            Ok(())
-        } else {
-            Err(InputError::new("outcome", InputReasonCode::InvalidOutcome))
-        }
+        ensure(
+            matches!(&self.payload, HistoricalPayload::Result { .. }),
+            "outcome",
+            InputReasonCode::InvalidOutcome,
+        )
     }
 }
 
@@ -280,13 +260,11 @@ impl SettlementProof {
             "active_operation_check_ref",
             &self.active_operation_check_ref,
         )?;
-        if !self.no_operation_in_flight {
-            return Err(InputError::new(
-                "no_operation_in_flight",
-                InputReasonCode::UnsettledOperation,
-            ));
-        }
-        Ok(())
+        ensure(
+            self.no_operation_in_flight,
+            "no_operation_in_flight",
+            InputReasonCode::UnsettledOperation,
+        )
     }
 }
 
@@ -399,80 +377,75 @@ impl InputError {
     }
 }
 
-pub fn validate_text(field: &'static str, value: &str, max_bytes: usize) -> Result<(), InputError> {
-    if value.is_empty()
-        || value.trim() != value
-        || value.len() > max_bytes
-        || value.chars().any(char::is_control)
-    {
-        Err(InputError::new(field, InputReasonCode::InvalidText))
-    } else {
+fn ensure(ok: bool, field: &'static str, code: InputReasonCode) -> Result<(), InputError> {
+    if ok {
         Ok(())
+    } else {
+        Err(InputError::new(field, code))
     }
+}
+
+pub fn validate_text(field: &'static str, value: &str, max_bytes: usize) -> Result<(), InputError> {
+    ensure(
+        !value.is_empty()
+            && value.trim() == value
+            && value.len() <= max_bytes
+            && !value.chars().any(char::is_control),
+        field,
+        InputReasonCode::InvalidText,
+    )
 }
 
 pub fn validate_digest(field: &'static str, value: &str) -> Result<(), InputError> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-    {
-        Err(InputError::new(field, InputReasonCode::InvalidDigest))
-    } else {
-        Ok(())
-    }
+    ensure(
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+        field,
+        InputReasonCode::InvalidDigest,
+    )
 }
 
 pub fn validate_uuid(field: &'static str, value: Uuid) -> Result<(), InputError> {
-    if value.is_nil() || value.is_max() {
-        Err(InputError::new(field, InputReasonCode::InvalidUuid))
-    } else {
-        Ok(())
-    }
+    ensure(
+        !value.is_nil() && !value.is_max(),
+        field,
+        InputReasonCode::InvalidUuid,
+    )
 }
 
 pub fn validate_revision(revision: i64) -> Result<(), InputError> {
-    if !(0..i64::MAX).contains(&revision) {
-        Err(InputError::new(
-            "revision",
-            InputReasonCode::InvalidRevision,
-        ))
-    } else {
-        Ok(())
-    }
+    ensure(
+        (0..i64::MAX).contains(&revision),
+        "revision",
+        InputReasonCode::InvalidRevision,
+    )
 }
 
 pub fn validate_time(
     now: DateTime<Utc>,
     previous: Option<DateTime<Utc>>,
 ) -> Result<(), InputError> {
-    if now.timestamp() < 0 || previous.is_some_and(|previous| now < previous) {
-        Err(InputError::new(
-            "timestamp",
-            InputReasonCode::InvalidTimestamp,
-        ))
-    } else {
-        Ok(())
-    }
+    ensure(
+        now.timestamp() >= 0 && previous.is_none_or(|p| now >= p),
+        "timestamp",
+        InputReasonCode::InvalidTimestamp,
+    )
 }
 
 pub fn validate_evidence_ref(field: &'static str, value: &str) -> Result<(), InputError> {
-    // Evidence is an opaque local identifier, never a URL, raw payload or credential.
-    if value.is_empty()
-        || value.len() > 256
-        || value.starts_with('/')
-        || !value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-/.".contains(&c))
-        || value
-            .split('/')
-            .any(|s| s.is_empty() || s == "." || s == "..")
-    {
-        Err(InputError::new(
-            field,
-            InputReasonCode::InvalidEvidenceReference,
-        ))
-    } else {
-        Ok(())
-    }
+    ensure(
+        !value.is_empty()
+            && value.len() <= 256
+            && !value.starts_with('/')
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-/.".contains(&c))
+            && !value
+                .split('/')
+                .any(|s| s.is_empty() || s == "." || s == ".."),
+        field,
+        InputReasonCode::InvalidEvidenceReference,
+    )
 }

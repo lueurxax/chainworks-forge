@@ -9,66 +9,41 @@ use domain::ids::AgentExecutionId;
 
 #[test]
 fn proposal_058_failure_and_settlement_enums_round_trip_snake_case() {
-    let cases = [
-        (AgentFailureKind::ProviderQuota, "provider_quota"),
+    use AgentFailureKind as K;
+    for (kind, raw) in [
+        (K::ProviderQuota, "provider_quota"),
         (
-            AgentFailureKind::ProviderPermissionRequired,
+            K::ProviderPermissionRequired,
             "provider_permission_required",
         ),
         (
-            AgentFailureKind::ProviderPermissionRejected,
+            K::ProviderPermissionRejected,
             "provider_permission_rejected",
         ),
-        (AgentFailureKind::ProviderTimeout, "provider_timeout"),
+        (K::ProviderTimeout, "provider_timeout"),
+        (K::ProviderInternalError, "provider_internal_error"),
         (
-            AgentFailureKind::ProviderInternalError,
-            "provider_internal_error",
-        ),
-        (
-            AgentFailureKind::ToolOutputBudgetPreflightDenied,
+            K::ToolOutputBudgetPreflightDenied,
             "tool_output_budget_preflight_denied",
         ),
-        (
-            AgentFailureKind::ToolOutputBudgetExceeded,
-            "tool_output_budget_exceeded",
-        ),
-        (AgentFailureKind::TransportEpipe, "transport_epipe"),
-        (
-            AgentFailureKind::TransportProtocolError,
-            "transport_protocol_error",
-        ),
-        (AgentFailureKind::TransportClosed, "transport_closed"),
-        (AgentFailureKind::McpStartupTimeout, "mcp_startup_timeout"),
-        (
-            AgentFailureKind::McpPermissionModalStall,
-            "mcp_permission_modal_stall",
-        ),
-        (
-            AgentFailureKind::XcodeHostEnvironmentError,
-            "xcode_host_environment_error",
-        ),
-        (AgentFailureKind::HostInterruption, "host_interruption"),
-        (
-            AgentFailureKind::MissingRequiredOutputs,
-            "missing_required_outputs",
-        ),
-        (
-            AgentFailureKind::InvalidOutputContract,
-            "invalid_output_contract",
-        ),
-        (
-            AgentFailureKind::CancelledByOperator,
-            "cancelled_by_operator",
-        ),
-        (AgentFailureKind::SupersededByRetry, "superseded_by_retry"),
-        (AgentFailureKind::Unknown, "unknown"),
-    ];
-    for (kind, raw) in cases {
+        (K::ToolOutputBudgetExceeded, "tool_output_budget_exceeded"),
+        (K::TransportEpipe, "transport_epipe"),
+        (K::TransportProtocolError, "transport_protocol_error"),
+        (K::TransportClosed, "transport_closed"),
+        (K::McpStartupTimeout, "mcp_startup_timeout"),
+        (K::McpPermissionModalStall, "mcp_permission_modal_stall"),
+        (K::XcodeHostEnvironmentError, "xcode_host_environment_error"),
+        (K::HostInterruption, "host_interruption"),
+        (K::MissingRequiredOutputs, "missing_required_outputs"),
+        (K::InvalidOutputContract, "invalid_output_contract"),
+        (K::CancelledByOperator, "cancelled_by_operator"),
+        (K::SupersededByRetry, "superseded_by_retry"),
+        (K::Unknown, "unknown"),
+    ] {
         assert_eq!(kind.to_string(), raw);
-        assert_eq!(AgentFailureKind::from_str(raw).unwrap(), kind);
+        assert_eq!(K::from_str(raw).unwrap(), kind);
     }
-
-    assert!(AgentFailureKind::from_str("ignored_late_outputs").is_err());
+    assert!(K::from_str("ignored_late_outputs").is_err());
     assert_eq!(
         AgentOutputSettlement::from_str("ignored_late_outputs").unwrap(),
         AgentOutputSettlement::IgnoredLateOutputs
@@ -78,16 +53,15 @@ fn proposal_058_failure_and_settlement_enums_round_trip_snake_case() {
 
 #[test]
 fn proposal_058_runtime_fact_defaults_are_legacy_safe() {
-    let now = Utc::now();
-    let facts = AgentExecutionRuntimeFacts::defaults_for(AgentExecutionId::new(), now);
-    assert_eq!(facts.failure_kind, None);
-    assert_eq!(facts.failure_kind_raw_debug, None);
-    assert_eq!(facts.failure_kind_version, 1);
-    assert_eq!(facts.failure_message_redaction_version, 1);
-    assert_eq!(facts.output_settlement, AgentOutputSettlement::None);
-    assert!(!facts.valid_required_outputs);
-    assert_eq!(facts.late_output_count, 0);
-    assert_eq!(facts.ignored_late_output_count, 0);
+    let f = AgentExecutionRuntimeFacts::defaults_for(AgentExecutionId::new(), Utc::now());
+    assert_eq!((f.failure_kind, f.failure_kind_raw_debug), (None, None));
+    assert_eq!(
+        (f.failure_kind_version, f.failure_message_redaction_version),
+        (1, 1)
+    );
+    assert_eq!(f.output_settlement, AgentOutputSettlement::None);
+    assert!(!f.valid_required_outputs);
+    assert_eq!((f.late_output_count, f.ignored_late_output_count), (0, 0));
 }
 
 #[test]
