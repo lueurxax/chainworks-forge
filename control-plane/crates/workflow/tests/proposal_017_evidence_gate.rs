@@ -24,22 +24,21 @@ const KNOWN_ISSUES_REQUIRED_FIELDS: &[&str] = &[
 #[test]
 fn p017_phase_b_dogfood_exit_record_has_operator_approved_flag_gated_evidence() {
     let r = read_json("docs/reference/workflow-conflict-evidence/phase-b-dogfood-exit-record.json");
-    for (path, expected) in [
+    for (p, exp) in [
         ("proposal_id", "P017"),
         ("phase", "Phase B"),
         ("runtime_flag_decision", "remain_flag_gated"),
         ("operator_approval.decision", "approved"),
     ] {
-        assert_eq!(str_at(&r, path), expected);
+        assert_eq!(str_at(&r, p), exp);
     }
-    for path in [
+    for p in [
         "operator_approval.approver",
         "operator_approval.approved_at",
         "gate_results.time_to_resolution_comparison",
     ] {
-        assert!(!str_at(&r, path).trim().is_empty(), "{path}");
+        assert!(!str_at(&r, p).trim().is_empty(), "{p}");
     }
-
     let runs = arr_at(&r, "dogfood_runs");
     assert!(runs.len() >= 10);
     assert!(
@@ -65,7 +64,6 @@ fn p017_phase_b_dogfood_exit_record_has_operator_approved_flag_gated_evidence() 
         reasons.contains("terminal_unverifiable")
             || reasons.contains("operator_confirmation_required")
     );
-
     assert!(num_at(&r, "gate_results.completion_rate_observed") >= 0.9);
     assert_eq!(num_at(&r, "gate_results.duplicate_mediation_sessions"), 0.0);
     assert_eq!(num_at(&r, "gate_results.stage_scoped_readback_leaks"), 0.0);
@@ -74,16 +72,14 @@ fn p017_phase_b_dogfood_exit_record_has_operator_approved_flag_gated_evidence() 
 
 #[test]
 fn p017_phase_c_external_catalog_inventory_has_operator_attestation_and_warning_decision() {
-    let inv = read_json(
-        "docs/reference/workflow-conflict-evidence/phase-c-external-catalog-enforcement-inventory.json",
-    );
-    for (path, expected) in [
+    let inv = read_json("docs/reference/workflow-conflict-evidence/phase-c-external-catalog-enforcement-inventory.json");
+    for (p, exp) in [
         ("proposal_id", "P017"),
         ("phase", "Phase C"),
         ("phase_c_enforcement_status", "flag_gated"),
         ("operator_approval.decision", "approved"),
     ] {
-        assert_eq!(str_at(&inv, path), expected);
+        assert_eq!(str_at(&inv, p), exp);
     }
     assert_eq!(
         num_at(
@@ -93,9 +89,8 @@ fn p017_phase_c_external_catalog_inventory_has_operator_attestation_and_warning_
         0.0
     );
     assert!(!arr_at(&inv, "bundled_catalog_scan.scanned_workflow_paths").is_empty());
-
     let att = val_at(&inv, "external_catalog_discovery.operator_attestation");
-    for field in [
+    for f in [
         "attestor",
         "attested_at",
         "scanned_paths",
@@ -106,7 +101,7 @@ fn p017_phase_c_external_catalog_inventory_has_operator_attestation_and_warning_
         "warning_window_decision",
         "approval_ref",
     ] {
-        assert!(has_path(att, field), "missing {field}");
+        assert!(get_path(att, f).is_some(), "missing {f}");
     }
     if num_at(att, "active_external_catalog_count") == 0.0 {
         assert_eq!(
@@ -118,12 +113,11 @@ fn p017_phase_c_external_catalog_inventory_has_operator_attestation_and_warning_
             Some(true)
         );
     }
-
     let warnings = arr_at(&inv, "typed_migration_warnings");
     assert!(!warnings.is_empty());
-    for warning in warnings {
-        for field in ["warning_code", "severity", "target", "operator_message"] {
-            assert!(has_path(warning, field), "missing {field}");
+    for w in warnings {
+        for f in ["warning_code", "severity", "target", "operator_message"] {
+            assert!(get_path(w, f).is_some(), "missing {f}");
         }
     }
 }
@@ -135,15 +129,13 @@ fn p017_zero_bundled_simultaneous_findings_pass_without_known_issues_records() {
     );
     let actual: HashSet<_> = arr_at(&ki, "schema.required_fields")
         .iter()
-        .map(|f| f.as_str().expect("string field"))
+        .map(|f| f.as_str().unwrap())
         .collect();
-    for field in KNOWN_ISSUES_REQUIRED_FIELDS {
-        assert!(actual.contains(field), "missing {field}");
+    for f in KNOWN_ISSUES_REQUIRED_FIELDS {
+        assert!(actual.contains(f), "missing {f}");
     }
     let records = arr_at(&ki, "records");
-    assert!(records.is_empty());
-    assert_eq!(str_at(&ki, "operator_approval.decision"), "approved");
-
+    assert!(records.is_empty() && str_at(&ki, "operator_approval.decision") == "approved");
     let findings = bundled_simultaneous_transition_findings();
     assert!(findings.is_empty(), "{findings:#?}");
     assert!(known_issues_gate_allows(&findings, records));
@@ -178,7 +170,7 @@ fn known_issues_gate_allows(findings: &[SimultaneousTransitionFinding], records:
                 && str_at(r, "approval_status") == "approved"
                 && KNOWN_ISSUES_REQUIRED_FIELDS
                     .iter()
-                    .all(|field| has_path(r, field))
+                    .all(|field| get_path(r, field).is_some())
         })
     })
 }
@@ -187,9 +179,8 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-fn read_json(relative_path: &str) -> Value {
-    let path = repo_root().join(relative_path);
-    serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+fn read_json(rel: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(repo_root().join(rel)).unwrap()).unwrap()
 }
 
 fn get_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
@@ -216,8 +207,4 @@ fn arr_at<'a>(value: &'a Value, path: &str) -> &'a [Value] {
     val_at(value, path)
         .as_array()
         .unwrap_or_else(|| panic!("{path} must be an array"))
-}
-
-fn has_path(value: &Value, path: &str) -> bool {
-    get_path(value, path).is_some()
 }

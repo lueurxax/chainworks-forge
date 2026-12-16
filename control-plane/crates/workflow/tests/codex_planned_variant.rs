@@ -2,80 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use workflow::compiler::compile_for_new_run_v1;
 
-const WORKFLOW: &str = r#"workflow: {id: codex-planned-variant-test, family: codex_planned_variant_test}
-initial_state: work
-states:
-  work:
-    label: Work
-    owner: orchestrator
-    run:
-      parallel:
-        - {agent: architect, task: Architecture}
-        - {agent: auditor, task: Audit}
-        - {agent: writer, task: Write}
-        - {agent: builder, task: Build}
-        - {agent: routine_orchestrator, task: Coordinate}
-        - {agent: operator, task: Operate}
-        - {agent: critical_orchestrator, task: Critical coordination}
-        - {agent: critical_auditor, task: Critical audit}
-        - {agent: critical_builder, task: Critical build}
-"#;
+const WORKFLOW: &str = "workflow: {id: codex-planned-variant-test, family: codex_planned_variant_test}\ninitial_state: work\nstates:\n  work:\n    label: Work\n    owner: orchestrator\n    run:\n      parallel:\n        - {agent: architect, task: Architecture}\n        - {agent: auditor, task: Audit}\n        - {agent: writer, task: Write}\n        - {agent: builder, task: Build}\n        - {agent: routine_orchestrator, task: Coordinate}\n        - {agent: operator, task: Operate}\n        - {agent: critical_orchestrator, task: Critical coordination}\n        - {agent: critical_auditor, task: Critical audit}\n        - {agent: critical_builder, task: Critical build}\n";
 
-const CATALOG: &str = r#"schema_version: 1
-backend_profiles:
-  codex_orchestrator_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_architect_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_audit_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_writer_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_builder_high:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_orchestrator_acp:
-    provider: codex_acp
-    model: gpt-6.1-sol
-    effort: high
-  codex_ops_low:
-    provider: codex_acp
-    model: gpt-6-luna
-    effort: high
-  astra_orchestrator_critical: {provider: codex_acp, model: gpt-6-astra, effort: high}
-  astra_audit_critical: {provider: codex_acp, model: gpt-6-astra, effort: high}
-  astra_builder_critical: {provider: codex_acp, model: gpt-6-astra, effort: high}
-permission_profiles:
-  TEST: {}
-contracts:
-  LeadResolutionContract: {format: json, required_fields: [resolution_mode]}
-agents:
-  - id: orchestrator
-    system_role: lead
-    backend_profile: codex_orchestrator_high
-    permission_profile: TEST
-    lead_resolution_contract: LeadResolutionContract
-  - {id: architect, backend_profile: codex_architect_high, permission_profile: TEST}
-  - {id: auditor, backend_profile: codex_audit_high, permission_profile: TEST}
-  - id: writer
-    backend_profile: codex_writer_high
-    permission_profile: TEST
-  - {id: builder, backend_profile: codex_builder_high, permission_profile: TEST}
-  - {id: routine_orchestrator, backend_profile: codex_orchestrator_acp, permission_profile: TEST}
-  - {id: operator, backend_profile: codex_ops_low, permission_profile: TEST}
-  - {id: critical_orchestrator, backend_profile: astra_orchestrator_critical, permission_profile: TEST}
-  - {id: critical_auditor, backend_profile: astra_audit_critical, permission_profile: TEST}
-  - {id: critical_builder, backend_profile: astra_builder_critical, permission_profile: TEST}
-"#;
+const CATALOG: &str = "schema_version: 1\nbackend_profiles:\n  codex_orchestrator_high: {provider: codex_acp, model: gpt-6.1-sol, effort: high}\n  codex_architect_high: {provider: codex_acp, model: gpt-6.1-sol, effort: high}\n  codex_audit_high: {provider: codex_acp, model: gpt-6.1-sol, effort: high}\n  codex_writer_high: {provider: codex_acp, model: gpt-6.1-sol, effort: high}\n  codex_builder_high: {provider: codex_acp, model: gpt-6.1-sol, effort: high}\n  codex_orchestrator_acp: {provider: codex_acp, model: gpt-6.1-sol, effort: high}\n  codex_ops_low: {provider: codex_acp, model: gpt-6-luna, effort: high}\n  astra_orchestrator_critical: {provider: codex_acp, model: gpt-6-astra, effort: high}\n  astra_audit_critical: {provider: codex_acp, model: gpt-6-astra, effort: high}\n  astra_builder_critical: {provider: codex_acp, model: gpt-6-astra, effort: high}\npermission_profiles:\n  TEST: {}\ncontracts:\n  LeadResolutionContract: {format: json, required_fields: [resolution_mode]}\nagents:\n  - {id: orchestrator, system_role: lead, backend_profile: codex_orchestrator_high, permission_profile: TEST, lead_resolution_contract: LeadResolutionContract}\n  - {id: architect, backend_profile: codex_architect_high, permission_profile: TEST}\n  - {id: auditor, backend_profile: codex_audit_high, permission_profile: TEST}\n  - {id: writer, backend_profile: codex_writer_high, permission_profile: TEST}\n  - {id: builder, backend_profile: codex_builder_high, permission_profile: TEST}\n  - {id: routine_orchestrator, backend_profile: codex_orchestrator_acp, permission_profile: TEST}\n  - {id: operator, backend_profile: codex_ops_low, permission_profile: TEST}\n  - {id: critical_orchestrator, backend_profile: astra_orchestrator_critical, permission_profile: TEST}\n  - {id: critical_auditor, backend_profile: astra_audit_critical, permission_profile: TEST}\n  - {id: critical_builder, backend_profile: astra_builder_critical, permission_profile: TEST}\n";
 
 fn repository_root() -> PathBuf {
     std::env::current_dir()
@@ -96,24 +25,21 @@ fn path(value: &Path) -> &str {
 
 fn compile_canonical_production() -> workflow::compiler::NewRunAdmissionV1 {
     let root = repository_root();
-    compile_for_new_run_v1(
-        path(&root.join("examples/workflows/full-mvp-live.yaml")),
-        path(&root.join("examples/agents/agents.yaml")),
-    )
-    .expect("canonical production sources must satisfy the pinned matrix")
+    let wf = root.join("examples/workflows/full-mvp-live.yaml");
+    let cat = root.join("examples/agents/agents.yaml");
+    compile_for_new_run_v1(path(&wf), path(&cat)).expect("canonical sources satisfy pinned matrix")
 }
 
 fn write_sources(catalog: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let root = tempfile::tempdir().unwrap();
-    let wf = root.path().join("workflow.yaml");
-    let cat = root.path().join("agents.yaml");
+    let (wf, cat) = (
+        root.path().join("workflow.yaml"),
+        root.path().join("agents.yaml"),
+    );
     fs::write(&wf, WORKFLOW).unwrap();
     fs::write(&cat, catalog).unwrap();
-    fs::copy(
-        repository_root().join("examples/agents/codex-model-variant-matrix.v1.json"),
-        root.path().join("codex-model-variant-matrix.v1.json"),
-    )
-    .unwrap();
+    let src = repository_root().join("examples/agents/codex-model-variant-matrix.v1.json");
+    fs::copy(src, root.path().join("codex-model-variant-matrix.v1.json")).unwrap();
     (root, wf, cat)
 }
 
@@ -123,22 +49,17 @@ fn compile(catalog: &str) -> anyhow::Result<workflow::compiler::NewRunAdmissionV
 }
 
 fn with_additional_backend(catalog: &str, provider: &str) -> String {
-    catalog.replacen(
-        "backend_profiles:\n",
-        &format!(
-            "backend_profiles:\n  extra_backend: {{provider: {provider}, model: extra-model}}\n"
-        ),
-        1,
-    )
+    let add = format!(
+        "backend_profiles:\n  extra_backend: {{provider: {provider}, model: extra-model}}\n"
+    );
+    catalog.replacen("backend_profiles:\n", &add, 1)
 }
 
 #[test]
 fn canonical_catalog_uses_september_2026_models_without_changing_effort_lanes() {
-    let catalog: serde_yaml::Value = serde_yaml::from_slice(
-        &fs::read(repository_root().join("examples/agents/agents.yaml")).unwrap(),
-    )
-    .unwrap();
-    let profiles = catalog["backend_profiles"].as_mapping().unwrap();
+    let cat_bytes = fs::read(repository_root().join("examples/agents/agents.yaml")).unwrap();
+    let cat: serde_yaml::Value = serde_yaml::from_slice(&cat_bytes).unwrap();
+    let profiles = cat["backend_profiles"].as_mapping().unwrap();
     let expected = [
         ("claude_orchestrator_high", "claude-opus-5-5"),
         ("claude_writer_high", "claude-opus-5-5"),
@@ -170,45 +91,28 @@ fn canonical_catalog_uses_september_2026_models_without_changing_effort_lanes() 
     ];
     assert_eq!(profiles.len(), expected.len() + antigravity.len());
     for (id, effort) in antigravity {
-        let p = &catalog["backend_profiles"][id];
+        let p = &cat["backend_profiles"][id];
+        assert_eq!(p["provider"].as_str(), Some("antigravity_acp"), "{id}");
+        assert_eq!(p["model"].as_str(), Some("gemini-4-hydrogen"), "{id}");
+        assert_eq!(p["effort"].as_str(), Some(effort), "{id}");
         assert_eq!(
-            (
-                p["provider"].as_str(),
-                p["model"].as_str(),
-                p["effort"].as_str(),
-                p["runtime_profile"].as_str()
-            ),
-            (
-                Some("antigravity_acp"),
-                Some("gemini-4-hydrogen"),
-                Some(effort),
-                Some("antigravity_cli_acp")
-            ),
+            p["runtime_profile"].as_str(),
+            Some("antigravity_cli_acp"),
             "{id}"
         );
         assert!(p["temperature"].is_null(), "{id}");
     }
-    let rp = &catalog["runtime_profiles"]["antigravity_cli_acp"];
-    assert_eq!(
-        (
-            rp["adapter_family"].as_str(),
-            rp["capability_class"].as_str(),
-            rp["transport_kind"].as_str(),
-            rp["mcp_realization_path"].as_str()
-        ),
-        (
-            Some("antigravity_cli_acp"),
-            Some("control_capable"),
-            Some("acp_stdio"),
-            Some("acp_native")
-        )
-    );
+    let rp = &cat["runtime_profiles"]["antigravity_cli_acp"];
+    assert_eq!(rp["adapter_family"].as_str(), Some("antigravity_cli_acp"));
+    assert_eq!(rp["capability_class"].as_str(), Some("control_capable"));
+    assert_eq!(rp["transport_kind"].as_str(), Some("acp_stdio"));
+    assert_eq!(rp["mcp_realization_path"].as_str(), Some("acp_native"));
     assert_eq!(
         rp["requires"],
         serde_yaml::to_value(["streaming", "tools"]).unwrap()
     );
     for (id, model) in expected {
-        let p = &catalog["backend_profiles"][id];
+        let p = &cat["backend_profiles"][id];
         assert_eq!(p["model"].as_str(), Some(model), "{id}");
         assert_eq!(
             p["effort"].as_str(),
@@ -230,7 +134,7 @@ fn canonical_production_escalations_preserve_role_bindings_and_bounded_attempts(
 
     let admission = compile_canonical_production();
     let plan = admission.plan();
-    let expected_chains: [(&str, &[&str]); 12] = [
+    let chains: [(&str, &[&str]); 12] = [
         (
             "lead_implementation_start_quota_escalation",
             &[
@@ -297,8 +201,8 @@ fn canonical_production_escalations_preserve_role_bindings_and_bounded_attempts(
         ),
         ("docs_guardian_quota_escalation", &["antigravity_docs"]),
     ];
-    assert_eq!(plan.escalation_policies.len(), expected_chains.len());
-    for (pid, backends) in expected_chains {
+    assert_eq!(plan.escalation_policies.len(), chains.len());
+    for (pid, backends) in chains {
         let pol = plan
             .escalation_policies
             .iter()
@@ -317,41 +221,35 @@ fn canonical_production_escalations_preserve_role_bindings_and_bounded_attempts(
             "{pid}"
         );
         assert_eq!(attempts.len(), backends.len(), "{pid}");
-        for (tier, backend) in attempts.iter().zip(backends) {
+        for (t, bp) in attempts.iter().zip(backends) {
+            assert_eq!(t.kind, "backend_profile", "{pid}");
             assert_eq!(
-                (
-                    tier.kind.as_str(),
-                    tier.backend_profile_id.as_deref(),
-                    tier.max_attempts
-                ),
-                ("backend_profile", Some(*backend), Some(1)),
+                (t.backend_profile_id.as_deref(), t.max_attempts),
+                (Some(*bp), Some(1)),
                 "{pid}"
             );
         }
     }
-
-    for (stage_id, state) in &plan.states {
-        for agent in std::iter::once(&state.owner).chain(state.tasks.iter().map(|t| &t.agent)) {
-            if let Some(res) = resolve_policy_for_agent(
-                &plan.escalation_policies,
-                stage_id,
-                &agent.agent_id,
-                agent.backend_profile_id.as_deref(),
-            ) {
+    for (sid, state) in &plan.states {
+        for a in std::iter::once(&state.owner).chain(state.tasks.iter().map(|t| &t.agent)) {
+            let bp = a.backend_profile_id.as_deref();
+            if let Some(res) =
+                resolve_policy_for_agent(&plan.escalation_policies, sid, &a.agent_id, bp)
+            {
                 let pol = plan
                     .escalation_policies
                     .iter()
                     .find(|p| p.policy_id == res.policy_id)
                     .unwrap();
                 assert_eq!(
-                    pol.tiers[0].backend_profile_id, agent.backend_profile_id,
-                    "{stage_id}/{}",
-                    agent.agent_id
+                    pol.tiers[0].backend_profile_id, a.backend_profile_id,
+                    "{sid}/{}",
+                    a.agent_id
                 );
             }
         }
     }
-    for (stage, agent, bp, expected) in [
+    for (stage, agent, bp, exp) in [
         (
             "state_7_implementation_started",
             "lead_orchestrator",
@@ -371,10 +269,10 @@ fn canonical_production_escalations_preserve_role_bindings_and_bounded_attempts(
             Some("implementation_refinement_codex_quota_escalation"),
         ),
     ] {
-        let resolved = resolve_policy_for_agent(&plan.escalation_policies, stage, agent, Some(bp));
+        let res = resolve_policy_for_agent(&plan.escalation_policies, stage, agent, Some(bp));
         assert_eq!(
-            resolved.as_ref().map(|p| p.policy_id.as_str()),
-            expected,
+            res.as_ref().map(|p| p.policy_id.as_str()),
+            exp,
             "{stage}/{agent}"
         );
     }
@@ -384,8 +282,8 @@ fn canonical_production_escalations_preserve_role_bindings_and_bounded_attempts(
 fn canonical_admission_restores_antigravity_roles_and_keeps_system_and_release_authority() {
     let admission = compile_canonical_production();
     let plan = admission.plan();
-    let catalog: serde_json::Value = serde_json::from_str(&plan.catalog_snapshot_json).unwrap();
-    let roles = catalog["agents"].as_array().unwrap();
+    let cat: serde_json::Value = serde_json::from_str(&plan.catalog_snapshot_json).unwrap();
+    let roles = cat["agents"].as_array().unwrap();
     for (id, bp, human) in [
         ("proposal_reviewer_ux", "antigravity_review", false),
         ("proposal_reviewer_ui", "antigravity_review", false),
@@ -396,67 +294,67 @@ fn canonical_admission_restores_antigravity_roles_and_keeps_system_and_release_a
         ("build_archive_and_push_connect", "antigravity_ops", true),
         ("docs_guardian", "antigravity_docs", false),
     ] {
-        let role = roles.iter().find(|r| r["id"] == id).unwrap();
-        assert_eq!(
-            (&role["backend_profile"], &role["requires_human_approval"]),
-            (&serde_json::json!(bp), &serde_json::json!(human)),
-            "{id}"
-        );
+        let r = roles.iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!(r["backend_profile"], bp, "{id}");
+        assert_eq!(r["requires_human_approval"], human, "{id}");
     }
 
-    let workflow: serde_json::Value = serde_json::from_str(&plan.workflow_snapshot_json).unwrap();
-    let required = serde_json::json!(["codex_acp", "claude_acp", "antigravity_acp"]);
-    assert_eq!(catalog["app"]["required_providers"], required);
-    assert_eq!(workflow["workflow"]["required_providers"], required);
+    let wf: serde_json::Value = serde_json::from_str(&plan.workflow_snapshot_json).unwrap();
+    let req = serde_json::json!(["codex_acp", "claude_acp", "antigravity_acp"]);
+    assert_eq!(cat["app"]["required_providers"], req);
+    assert_eq!(wf["workflow"]["required_providers"], req);
 
-    let router_state = &plan.states["state_4_proposal_reviewed"];
-    let router = router_state.system_task.as_ref().unwrap();
+    let rs = &plan.states["state_4_proposal_reviewed"];
+    let sys = rs.system_task.as_ref().unwrap();
     assert_eq!(
-        (router.task_type.as_str(), router.executor_mode.as_str()),
+        (sys.task_type.as_str(), sys.executor_mode.as_str()),
         ("proposal_review_router", "system.routing")
     );
-    assert!(router_state
+    assert!(rs
         .tasks
         .iter()
         .all(|t| t.agent.agent_id != "proposal_review_router"));
 
-    let release = &plan.states["state_11_manual_release"];
-    assert!(release.is_manual_gate && release.tasks.is_empty());
-    let post: Vec<_> = release
+    let rel = &plan.states["state_11_manual_release"];
+    assert!(rel.is_manual_gate && rel.tasks.is_empty());
+    let post: Vec<_> = rel
         .post_approval_tasks
         .iter()
         .map(|t| {
+            let a = &t.agent;
             (
-                t.agent.agent_id.as_str(),
-                t.agent.provider.as_str(),
-                t.agent.model.as_deref(),
-                t.agent.effort.as_deref(),
+                a.agent_id.as_str(),
+                a.provider.as_str(),
+                a.model.as_deref(),
+                a.effort.as_deref(),
             )
         })
         .collect();
+    assert_eq!(post.len(), 2);
     assert_eq!(
-        post,
-        [
-            (
-                "commit_and_push_to_github",
-                "antigravity",
-                Some("gemini-4-hydrogen"),
-                Some("low")
-            ),
-            (
-                "build_archive_and_push_connect",
-                "antigravity",
-                Some("gemini-4-hydrogen"),
-                Some("low")
-            ),
-        ]
+        post[0],
+        (
+            "commit_and_push_to_github",
+            "antigravity",
+            Some("gemini-4-hydrogen"),
+            Some("low")
+        )
+    );
+    assert_eq!(
+        post[1],
+        (
+            "build_archive_and_push_connect",
+            "antigravity",
+            Some("gemini-4-hydrogen"),
+            Some("low")
+        )
     );
 
-    for stage_id in [
+    for sid in [
         "state_7_implementation_started",
         "state_10_implementation_refined",
     ] {
-        let cw = &plan.states[stage_id]
+        let cw = &plan.states[sid]
             .tasks
             .iter()
             .find(|t| t.agent.agent_id == "code_writer")
@@ -478,8 +376,9 @@ fn new_run_admission_freezes_all_admitted_canonical_bindings() {
     let bindings: Vec<_> = std::iter::once(&state.owner)
         .chain(state.tasks.iter().map(|t| &t.agent))
         .map(|a| {
+            let bp = a.backend_profile_id.as_deref().unwrap();
             (
-                a.backend_profile_id.as_deref().unwrap(),
+                bp,
                 a.provider.as_str(),
                 a.model.as_deref().unwrap(),
                 a.effort.as_deref().unwrap(),
@@ -509,14 +408,12 @@ fn new_run_admission_freezes_all_admitted_canonical_bindings() {
 
 #[test]
 fn new_run_admission_rejects_duplicate_root_and_nested_yaml_keys() {
-    for cat in [
-        format!("{CATALOG}schema_version: 1\n"),
-        CATALOG.replacen(
-            "    model: gpt-6.1-sol\n    effort: high",
-            "    model: gpt-6.1-sol\n    model: gpt-6-luna\n    effort: high",
-            1,
-        ),
-    ] {
+    let nested = CATALOG.replacen(
+        "model: gpt-6.1-sol, effort: high",
+        "model: gpt-6.1-sol, model: gpt-6-luna, effort: high",
+        1,
+    );
+    for cat in [format!("{CATALOG}schema_version: 1\n"), nested] {
         let err = compile(&cat).unwrap_err().to_string();
         assert!(err.contains("duplicate YAML mapping key"), "{err}");
     }
@@ -531,7 +428,7 @@ fn new_run_admission_rejects_every_reserved_matrix_shape_mutation() {
         ("historical Sol 6", "model: gpt-6.1-sol", "model: gpt-6-sol"),
         ("wrong effort", "effort: high", "effort: medium"),
         ("wrong authored provider", "provider: codex_acp", "provider: codex"),
-        ("missing reserved profile", "  codex_ops_low:\n    provider: codex_acp\n    model: gpt-6-luna\n    effort: high\n", ""),
+        ("missing reserved profile", "  codex_ops_low: {provider: codex_acp, model: gpt-6-luna, effort: high}\n", ""),
         ("extra Codex profile", "permission_profiles:", "  codex_extra: {provider: codex_acp, model: gpt-6.1-sol, effort: high}\npermission_profiles:"),
     ] {
         let mutated = CATALOG.replacen(from, to, 1);
@@ -546,63 +443,49 @@ fn new_run_admission_rejects_missing_or_mutated_policy_bytes() {
     let (root, wf, cat) = write_sources(CATALOG);
     let policy = root.path().join("codex-model-variant-matrix.v1.json");
     fs::remove_file(&policy).unwrap();
-    assert!(compile_for_new_run_v1(path(&wf), path(&cat))
+    let e1 = compile_for_new_run_v1(path(&wf), path(&cat))
         .unwrap_err()
-        .to_string()
-        .contains("codex model variant policy"));
-
+        .to_string();
+    assert!(e1.contains("codex model variant policy"), "{e1}");
     fs::write(&policy, b"{}\n").unwrap();
-    assert!(compile_for_new_run_v1(path(&wf), path(&cat))
+    let e2 = compile_for_new_run_v1(path(&wf), path(&cat))
         .unwrap_err()
-        .to_string()
-        .contains("policy_bytes_mismatch"));
+        .to_string();
+    assert!(e2.contains("policy_bytes_mismatch"), "{e2}");
 }
 
 #[test]
 fn verified_generic_and_custom_historical_replay_is_byte_identical() {
-    let mut historical = CATALOG.to_string();
-    for (model, effort) in [
+    let mut hist = CATALOG.to_string();
+    for (m, e) in [
         ("gpt-5.6", "max"),
         ("custom-model", "custom-effort"),
         ("gpt-5.6-sol", "ultra"),
         ("gpt-6-sol", "high"),
     ] {
-        historical = historical.replacen(
-            "model: gpt-6.1-sol\n    effort: high",
-            &format!("model: {model}\n    effort: {effort}"),
+        hist = hist.replacen(
+            "model: gpt-6.1-sol, effort: high",
+            &format!("model: {m}, effort: {e}"),
             1,
         );
     }
-    let (_root, wf, cat) = write_sources(&historical);
-    let original = workflow::compiler::compile(path(&wf), path(&cat)).unwrap();
+    let (_root, wf, cat) = write_sources(&hist);
+    let orig = workflow::compiler::compile(path(&wf), path(&cat)).unwrap();
     fs::write(&wf, "not: valid: yaml").unwrap();
     fs::write(&cat, "not: valid: yaml").unwrap();
-    let replayed = workflow::compiler::compile_from_snapshot_json(
-        &original.workflow_snapshot_json,
-        &original.catalog_snapshot_json,
+    let rep = workflow::compiler::compile_from_snapshot_json(
+        &orig.workflow_snapshot_json,
+        &orig.catalog_snapshot_json,
         path(&cat),
     )
     .unwrap();
-
+    assert_eq!(rep.workflow_snapshot_json, orig.workflow_snapshot_json);
+    assert_eq!(rep.catalog_snapshot_json, orig.catalog_snapshot_json);
+    assert_eq!(rep.workflow_snapshot_hash, orig.workflow_snapshot_hash);
+    assert_eq!(rep.catalog_snapshot_hash, orig.catalog_snapshot_hash);
+    let s = &rep.states["work"];
     assert_eq!(
-        replayed.workflow_snapshot_json,
-        original.workflow_snapshot_json
-    );
-    assert_eq!(
-        replayed.catalog_snapshot_json,
-        original.catalog_snapshot_json
-    );
-    assert_eq!(
-        replayed.workflow_snapshot_hash,
-        original.workflow_snapshot_hash
-    );
-    assert_eq!(
-        replayed.catalog_snapshot_hash,
-        original.catalog_snapshot_hash
-    );
-    let state = &replayed.states["work"];
-    assert_eq!(
-        (state.owner.model.as_deref(), state.owner.effort.as_deref()),
+        (s.owner.model.as_deref(), s.owner.effort.as_deref()),
         (Some("gpt-5.6"), Some("max"))
     );
     for (m, e) in [
@@ -610,12 +493,11 @@ fn verified_generic_and_custom_historical_replay_is_byte_identical() {
         ("gpt-5.6-sol", "ultra"),
         ("custom-model", "custom-effort"),
     ] {
-        assert!(
-            state.tasks.iter().any(
-                |t| t.agent.model.as_deref() == Some(m) && t.agent.effort.as_deref() == Some(e)
-            ),
-            "{m}/{e}"
-        );
+        let ok = s
+            .tasks
+            .iter()
+            .any(|t| t.agent.model.as_deref() == Some(m) && t.agent.effort.as_deref() == Some(e));
+        assert!(ok, "{m}/{e}");
     }
 }
 
@@ -625,29 +507,28 @@ fn new_run_admission_rejects_retired_owner_and_task_providers() {
         ("codex_orchestrator_high", "junie_acp", "orchestrator"),
         ("codex_writer_high", "auggie_acp", "writer"),
     ] {
-        let cat = with_additional_backend(CATALOG, provider).replace(
-            &format!("backend_profile: {profile}\n"),
-            "backend_profile: extra_backend\n",
-        );
+        let from = format!("backend_profile: {profile}");
+        let cat = with_additional_backend(CATALOG, provider)
+            .replace(&from, "backend_profile: extra_backend");
         let msg = compile(&cat).unwrap_err().to_string();
         assert!(
-            msg.contains("new_run_provider_unavailable")
-                && msg.contains(agent)
-                && msg.contains(provider.trim_end_matches("_acp")),
+            msg.contains("new_run_provider_unavailable") && msg.contains(agent),
             "{msg}"
         );
+        assert!(msg.contains(provider.trim_end_matches("_acp")), "{msg}");
     }
 }
 
 #[test]
 fn new_run_admission_rejects_retired_post_approval_task_provider() {
     let cat = with_additional_backend(CATALOG, "auggie_acp").replace(
-        "backend_profile: codex_writer_high\n",
-        "backend_profile: extra_backend\n",
+        "backend_profile: codex_writer_high",
+        "backend_profile: extra_backend",
     );
-    let (_root, wf, cat_path) = write_sources(&cat);
-    fs::write(&wf, WORKFLOW.replace("    run:\n", "    type: manual_gate\n    approval: required\n    approval_policy: manual_release\n    run_after_approval:\n")).unwrap();
-    let msg = compile_for_new_run_v1(path(&wf), path(&cat_path))
+    let (_root, wf, cat_p) = write_sources(&cat);
+    let gate_wf = WORKFLOW.replace("    run:\n", "    type: manual_gate\n    approval: required\n    approval_policy: manual_release\n    run_after_approval:\n");
+    fs::write(&wf, gate_wf).unwrap();
+    let msg = compile_for_new_run_v1(path(&wf), path(&cat_p))
         .unwrap_err()
         .to_string();
     assert!(
@@ -673,18 +554,16 @@ fn new_run_admission_rejects_retired_dynamic_reviewer() {
     let cat = with_additional_backend(CATALOG, "junie_acp")
         + "  - {id: old_reviewer, backend_profile: extra_backend, permission_profile: TEST, routing: {routing_id: old_reviewer, family: proposal_reviewer, capabilities: [review], stacks: [rust], surfaces: [], risks: [], enabled_for_proposal_review: true, rollout_wave: phase_3_core}}\n";
     assert!(compile(&cat).is_ok(), "unused dynamic declaration");
-    let (_root, wf, cat_path) = write_sources(&cat);
-    fs::write(&wf, WORKFLOW.replace("    run:\n", "    run:\n      dynamic_parallel: {selector_artifact: agent_selection_plan_v1, output_contract: proposal_review_v1}\n")).unwrap();
+    let (_root, wf, cat_p) = write_sources(&cat);
+    let dp_wf = WORKFLOW.replace("    run:\n", "    run:\n      dynamic_parallel: {selector_artifact: agent_selection_plan_v1, output_contract: proposal_review_v1}\n");
+    fs::write(&wf, dp_wf).unwrap();
     for enabled in [true, false] {
-        fs::write(
-            &cat_path,
-            cat.replace(
-                "enabled_for_proposal_review: true",
-                &format!("enabled_for_proposal_review: {enabled}"),
-            ),
-        )
-        .unwrap();
-        let msg = compile_for_new_run_v1(path(&wf), path(&cat_path))
+        let mutated = cat.replace(
+            "enabled_for_proposal_review: true",
+            &format!("enabled_for_proposal_review: {enabled}"),
+        );
+        fs::write(&cat_p, mutated).unwrap();
+        let msg = compile_for_new_run_v1(path(&wf), path(&cat_p))
             .unwrap_err()
             .to_string();
         assert!(
@@ -698,7 +577,7 @@ fn new_run_admission_rejects_retired_dynamic_reviewer() {
 fn new_run_admission_allows_unused_retired_profile_and_supported_aliases() {
     let cat = with_additional_backend(CATALOG, "auggie_acp")
         .replace("backend_profiles:\n", "backend_profiles:\n  active_backend: {provider: claude_agent_acp, model: active-model}\n")
-        .replace("backend_profile: codex_orchestrator_high\n", "backend_profile: active_backend\n");
+        .replace("backend_profile: codex_orchestrator_high", "backend_profile: active_backend");
     assert_eq!(
         compile(&cat).unwrap().plan().states["work"].owner.provider,
         "claude"
@@ -708,25 +587,19 @@ fn new_run_admission_allows_unused_retired_profile_and_supported_aliases() {
 #[test]
 fn frozen_replay_preserves_retired_provider_bindings_and_snapshot_hashes() {
     let cat = with_additional_backend(CATALOG, "junie_acp").replace(
-        "backend_profile: codex_writer_high\n",
-        "backend_profile: extra_backend\n",
+        "backend_profile: codex_writer_high",
+        "backend_profile: extra_backend",
     );
-    let (_root, wf, cat_path) = write_sources(&cat);
-    let original = workflow::compiler::compile(path(&wf), path(&cat_path)).unwrap();
-    fs::write(&cat_path, "no: current catalog").unwrap();
-    let replayed = workflow::compiler::compile_from_snapshot_json(
-        &original.workflow_snapshot_json,
-        &original.catalog_snapshot_json,
-        path(&cat_path),
+    let (_root, wf, cat_p) = write_sources(&cat);
+    let orig = workflow::compiler::compile(path(&wf), path(&cat_p)).unwrap();
+    fs::write(&cat_p, "no: current catalog").unwrap();
+    let rep = workflow::compiler::compile_from_snapshot_json(
+        &orig.workflow_snapshot_json,
+        &orig.catalog_snapshot_json,
+        path(&cat_p),
     )
     .unwrap();
-    assert_eq!(replayed.states["work"].tasks[2].agent.provider, "junie");
-    assert_eq!(
-        replayed.workflow_snapshot_hash,
-        original.workflow_snapshot_hash
-    );
-    assert_eq!(
-        replayed.catalog_snapshot_hash,
-        original.catalog_snapshot_hash
-    );
+    assert_eq!(rep.states["work"].tasks[2].agent.provider, "junie");
+    assert_eq!(rep.workflow_snapshot_hash, orig.workflow_snapshot_hash);
+    assert_eq!(rep.catalog_snapshot_hash, orig.catalog_snapshot_hash);
 }

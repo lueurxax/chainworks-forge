@@ -1,4 +1,4 @@
-//! Closed, opt-in compilation for P039. This module never creates or activates a Run.
+//! Closed, opt-in compilation for P039. Never creates or activates a Run.
 
 use std::collections::BTreeSet;
 
@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::plan::{ResolvedAgent, RunPlan};
+use crate::plan::{CompiledState, ResolvedAgent, RunPlan};
+
+const SHARED_WORKTREE: &str = "shared_implementation_worktree";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,8 +39,20 @@ pub fn compile_for_continuation_v1(
     validate_continuation_target_v1(plan)
 }
 
-/// Freeze the derived policy into the actual snapshots used after a restart.
-/// Current definitions remain unchanged; this produces the successor's snapshots.
+fn state_agents(state: &CompiledState) -> impl Iterator<Item = &ResolvedAgent> {
+    std::iter::once(&state.owner).chain(state.tasks.iter().map(|t| &t.agent))
+}
+
+fn all_state_agents(state: &CompiledState) -> impl Iterator<Item = &ResolvedAgent> {
+    state_agents(state).chain(state.post_approval_tasks.iter().map(|t| &t.agent))
+}
+
+fn set_readonly_shared(agent: &mut ResolvedAgent) {
+    agent.worktree_write_enabled = false;
+    agent.worktree_strategy = Some(SHARED_WORKTREE.into());
+}
+
+/// Freeze the derived policy into the successor's snapshots without mutating current definitions.
 pub fn freeze_continuation_target_v1(
     plan: RunPlan,
     catalog_path: &str,
@@ -47,37 +61,25 @@ pub fn freeze_continuation_target_v1(
     let mut workflow: Value = serde_json::from_str(&target.plan.workflow_snapshot_json)?;
     let mut catalog: Value = serde_json::from_str(&target.plan.catalog_snapshot_json)?;
     let mut readonly = BTreeSet::new();
-    for state in target.plan.states.values() {
-        for agent in std::iter::once(&state.owner).chain(state.tasks.iter().map(|t| &t.agent)) {
-            if !agent.worktree_write_enabled
-                && agent.worktree_strategy.as_deref() == Some("shared_implementation_worktree")
-            {
-                readonly.insert(agent.agent_id.clone());
-            }
+    for agent in target.plan.states.values().flat_map(state_agents) {
+        if !agent.worktree_write_enabled
+            && agent.worktree_strategy.as_deref() == Some(SHARED_WORKTREE)
+        {
+            readonly.insert(agent.agent_id.clone());
         }
     }
-    for binding in target
+    for b in target
         .plan
         .dynamic_candidate_bindings
         .iter()
         .filter(|b| b.enabled_for_proposal_review)
     {
-        let agent: ResolvedAgent = serde_json::from_str(&binding.resolved_agent_snapshot_json)?;
+        let agent: ResolvedAgent = serde_json::from_str(&b.resolved_agent_snapshot_json)?;
         readonly.insert(agent.agent_id);
     }
-    // Catalog bindings are shared across states. Restricting metadata-only
-    // bindings is safe; never silently change a post-gate product writer.
-    for state in target.plan.states.values() {
-        for agent in std::iter::once(&state.owner).chain(
-            state
-                .tasks
-                .iter()
-                .chain(&state.post_approval_tasks)
-                .map(|t| &t.agent),
-        ) {
-            if readonly.contains(&agent.agent_id) && agent.worktree_write_enabled {
-                validate_metadata_only(agent, &catalog)?;
-            }
+    for agent in target.plan.states.values().flat_map(all_state_agents) {
+        if readonly.contains(&agent.agent_id) && agent.worktree_write_enabled {
+            validate_metadata_only(agent, &catalog)?;
         }
     }
     for agent in catalog["agents"]
@@ -85,7 +87,8 @@ pub fn freeze_continuation_target_v1(
         .context("target_profile_invalid: agents")?
     {
         if agent["id"].as_str().is_some_and(|id| readonly.contains(id)) {
-            agent["worktree_policy"] = serde_json::json!({"write_enabled":false,"strategy":"shared_implementation_worktree"});
+            agent["worktree_policy"] =
+                serde_json::json!({"write_enabled": false, "strategy": SHARED_WORKTREE});
         }
     }
     workflow["initial_state"] = Value::String(target.profile.review_state.clone());
@@ -133,20 +136,21 @@ pub fn validate_continuation_target_v1(mut plan: RunPlan) -> Result<Continuation
         BTreeSet::from([
             &profile.review_state,
             &profile.approval_state,
-            &profile.preparation_state,
+            &profile.preparation_state
         ])
         .len()
             == 3,
         "target_profile_invalid: aliased entry states"
     );
+
     let review = plan
         .states
         .get(&profile.review_state)
         .context("target_profile_invalid: missing review state")?;
     ensure!(
-        review.system_task.as_ref().is_some_and(
-            |t| t.task_type == "proposal_review_router" && t.executor_mode == "system.routing"
-        ) && review
+        review.system_task.as_ref().is_some_and(|t| {
+            t.task_type == "proposal_review_router" && t.executor_mode == "system.routing"
+        }) && review
             .dynamic_parallel
             .as_ref()
             .is_some_and(|d| d.output_contract == "proposal_review_v1")
@@ -184,24 +188,21 @@ pub fn validate_continuation_target_v1(mut plan: RunPlan) -> Result<Continuation
     let refinement = "proposal_review_summary.average_score < vars.proposal_score_target or proposal_review_summary.min_individual_score < vars.min_individual_proposal_score or proposal_review_summary.blocker_count > 0";
     ensure!(
         review.transitions.len() == 2
-            && review.transitions.iter().any(|transition| {
-                transition.to == profile.approval_state
-                    && transition
-                        .condition
+            && review.transitions.iter().any(|t| {
+                t.to == profile.approval_state
+                    && t.condition
                         .split_whitespace()
                         .eq(success.split_whitespace())
             })
-            && review.transitions.iter().any(|transition| {
-                transition.to == rejected_state
-                    && transition
-                        .condition
+            && review.transitions.iter().any(|t| {
+                t.to == rejected_state
+                    && t.condition
                         .split_whitespace()
                         .eq(refinement.split_whitespace())
             }),
         "target_profile_invalid: review outcome routing"
     );
 
-    // Walk without crossing the approval gate: any reachable writer is a bypass.
     let mut pending = vec![profile.review_state.clone(), rejected_state.clone()];
     let mut pre_gate = BTreeSet::new();
     let mut gate_reached = false;
@@ -225,7 +226,7 @@ pub fn validate_continuation_target_v1(mut plan: RunPlan) -> Result<Continuation
                 && !state.transitions.is_empty(),
             "target_profile_invalid: pre-approval bypass or unsupported terminal"
         );
-        for agent in std::iter::once(&state.owner).chain(state.tasks.iter().map(|t| &t.agent)) {
+        for agent in state_agents(state) {
             validate_metadata_only(agent, &catalog)?;
         }
         pending.extend(state.transitions.iter().map(|t| t.to.clone()));
@@ -245,11 +246,11 @@ pub fn validate_continuation_target_v1(mut plan: RunPlan) -> Result<Continuation
     );
     validate_metadata_only(&plan.states[&profile.approval_state].owner, &catalog)?;
 
-    let preparation = plan
+    let prep = plan
         .states
         .get(&profile.preparation_state)
         .context("target_profile_invalid: missing preparation state")?;
-    let first = preparation
+    let first = prep
         .tasks
         .first()
         .context("target_profile_invalid: missing preparation task")?;
@@ -262,9 +263,9 @@ pub fn validate_continuation_target_v1(mut plan: RunPlan) -> Result<Continuation
                 "implementation_plan",
                 "implementation_backlog"
             ]
-            .iter()
-            .all(|name| first.outputs.iter().any(|output| output == name))
-            && preparation
+            .into_iter()
+            .all(|n| first.outputs.iter().any(|o| o == n))
+            && prep
                 .tasks
                 .iter()
                 .skip(1)
@@ -272,30 +273,23 @@ pub fn validate_continuation_target_v1(mut plan: RunPlan) -> Result<Continuation
         "target_profile_invalid: fresh preparation contracts required"
     );
 
-    for state in plan.states.values() {
-        for agent in std::iter::once(&state.owner).chain(
-            state
-                .tasks
-                .iter()
-                .chain(&state.post_approval_tasks)
-                .map(|t| &t.agent),
-        ) {
-            validate_headless(agent, &catalog)?;
-        }
+    for agent in plan.states.values().flat_map(all_state_agents) {
+        validate_headless(agent, &catalog)?;
     }
     let mut reviewers = 0;
-    for binding in &mut plan.dynamic_candidate_bindings {
-        if !binding.enabled_for_proposal_review {
-            continue;
-        }
-        let mut agent: ResolvedAgent = serde_json::from_str(&binding.resolved_agent_snapshot_json)
+    let shared_hash = format!("{:x}", Sha256::digest(SHARED_WORKTREE.as_bytes()));
+    for b in plan
+        .dynamic_candidate_bindings
+        .iter_mut()
+        .filter(|b| b.enabled_for_proposal_review)
+    {
+        let mut agent: ResolvedAgent = serde_json::from_str(&b.resolved_agent_snapshot_json)
             .context("target_profile_invalid: incomplete dynamic reviewer")?;
         validate_metadata_only(&agent, &catalog)?;
         validate_headless(&agent, &catalog)?;
-        agent.worktree_write_enabled = false;
-        agent.worktree_strategy = Some("shared_implementation_worktree".into());
-        binding.resolved_agent_snapshot_json = serde_json::to_string(&agent)?;
-        binding.worktree_hash = format!("{:x}", Sha256::digest(b"shared_implementation_worktree"));
+        set_readonly_shared(&mut agent);
+        b.resolved_agent_snapshot_json = serde_json::to_string(&agent)?;
+        b.worktree_hash = shared_hash.clone();
         reviewers += 1;
     }
     ensure!(
@@ -305,11 +299,9 @@ pub fn validate_continuation_target_v1(mut plan: RunPlan) -> Result<Continuation
     pre_gate.insert(profile.approval_state.clone());
     for id in pre_gate {
         let state = plan.states.get_mut(&id).expect("validated state");
-        state.owner.worktree_write_enabled = false;
-        state.owner.worktree_strategy = Some("shared_implementation_worktree".into());
+        set_readonly_shared(&mut state.owner);
         for task in &mut state.tasks {
-            task.agent.worktree_write_enabled = false;
-            task.agent.worktree_strategy = Some("shared_implementation_worktree".into());
+            set_readonly_shared(&mut task.agent);
         }
     }
     plan.initial_state = profile.review_state.clone();
@@ -321,25 +313,22 @@ pub fn validate_continuation_target_v1(mut plan: RunPlan) -> Result<Continuation
 }
 
 fn reaches_review(plan: &RunPlan, start: &str, review: &str, gate: &str) -> bool {
-    let mut pending = vec![start];
-    let mut seen = BTreeSet::new();
-    let mut review_reached = false;
+    let (mut pending, mut seen, mut reached) = (vec![start], BTreeSet::new(), false);
     while let Some(id) = pending.pop() {
         if id == review {
-            review_reached = true;
+            reached = true;
             continue;
         }
         if id == gate {
             return false;
         }
-        if !seen.insert(id) {
-            continue;
-        }
-        if let Some(state) = plan.states.get(id) {
-            pending.extend(state.transitions.iter().map(|t| t.to.as_str()));
+        if seen.insert(id) {
+            if let Some(s) = plan.states.get(id) {
+                pending.extend(s.transitions.iter().map(|t| t.to.as_str()));
+            }
         }
     }
-    review_reached
+    reached
 }
 
 fn permission<'a>(agent: &ResolvedAgent, catalog: &'a Value) -> Result<&'a Value> {
@@ -362,18 +351,18 @@ fn validate_metadata_only(agent: &ResolvedAgent, catalog: &Value) -> Result<()> 
         .as_array()
         .context("target_policy_incompatible: explicit metadata writes required")?;
     for path in writes {
-        let path = path
+        let p = path
             .as_str()
             .context("target_policy_incompatible: write path")?;
         ensure!(
-            path.starts_with("${CHAINWORKS_META_ROOT:-.chainworks}/")
-                && !path.split('/').any(|c| c == ".."),
+            p.starts_with("${CHAINWORKS_META_ROOT:-.chainworks}/")
+                && !p.split('/').any(|c| c == ".."),
             "target_policy_incompatible: pre-gate product write"
         );
     }
-    for capability in ["checkout", "commit", "push"] {
+    for cap in ["checkout", "commit", "push"] {
         ensure!(
-            policy["git"][capability] == false,
+            policy["git"][cap] == false,
             "target_policy_incompatible: pre-gate git mutation"
         );
     }
@@ -384,10 +373,10 @@ fn validate_metadata_only(agent: &ResolvedAgent, catalog: &Value) -> Result<()> 
     let shell = policy["shell"]["allow"]
         .as_array()
         .context("target_policy_incompatible: shell policy absent")?;
-    for command in shell {
+    for cmd in shell {
         ensure!(
             matches!(
-                command.as_str(),
+                cmd.as_str(),
                 Some(
                     "rg" | "fd"
                         | "find"
@@ -417,7 +406,7 @@ fn validate_headless(agent: &ResolvedAgent, catalog: &Value) -> Result<()> {
             policy["xcode_headless"]["read"] == true
                 && policy["xcode_headless"]["gates"]
                     .as_array()
-                    .is_some_and(|gates| !gates.is_empty()),
+                    .is_some_and(|g| !g.is_empty()),
             "target_policy_incompatible: explicit headless capability required"
         );
     }

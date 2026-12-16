@@ -6,31 +6,31 @@ const REVIEW: &str = "state_4_proposal_reviewed";
 const GATE: &str = "state_6_implementation_approval";
 const PREPARE: &str = "state_7_implementation_started";
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
+fn cat_path() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../examples/agents/agents.yaml")
+        .to_str()
+        .unwrap()
+        .to_string()
 }
 
 fn base() -> RunPlan {
     static PLAN: OnceLock<RunPlan> = OnceLock::new();
     PLAN.get_or_init(|| {
-        workflow::compiler::compile_for_new_run_v1(
-            root()
-                .join("examples/workflows/workflow.yaml")
-                .to_str()
-                .unwrap(),
-            root().join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap()
-        .into_plan()
+        let wf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/workflows/workflow.yaml");
+        workflow::compiler::compile_for_new_run_v1(wf.to_str().unwrap(), &cat_path())
+            .unwrap()
+            .into_plan()
     })
     .clone()
 }
 
 fn with_edit(edit: impl FnOnce(&mut Value, &mut Value)) -> RunPlan {
     let baseline = base();
-    let mut workflow: Value = serde_json::from_str(&baseline.workflow_snapshot_json).unwrap();
-    let mut catalog: Value = serde_json::from_str(&baseline.catalog_snapshot_json).unwrap();
-    workflow["blocked_run_continuation"] = json!({
+    let mut wf: Value = serde_json::from_str(&baseline.workflow_snapshot_json).unwrap();
+    let mut cat: Value = serde_json::from_str(&baseline.catalog_snapshot_json).unwrap();
+    wf["blocked_run_continuation"] = json!({
         "schema_version": "blocked_run_continuation_profile_v1",
         "profile": "implementation_restart_v1",
         "review_state": REVIEW,
@@ -39,121 +39,110 @@ fn with_edit(edit: impl FnOnce(&mut Value, &mut Value)) -> RunPlan {
         "proposal_input": "proposal_current",
         "preparation_task": "freeze_approved_proposal_and_prepare_worktree"
     });
-    edit(&mut workflow, &mut catalog);
-    workflow::compiler::compile_from_snapshot_json(
-        &serde_json::to_string(&workflow).unwrap(),
-        &serde_json::to_string(&catalog).unwrap(),
-        root().join("examples/agents/agents.yaml").to_str().unwrap(),
-    )
-    .unwrap()
+    edit(&mut wf, &mut cat);
+    workflow::compiler::compile_from_snapshot_json(&wf.to_string(), &cat.to_string(), &cat_path())
+        .unwrap()
 }
 
-#[test]
-fn continuation_enters_fresh_review_and_freezes_all_review_roots() {
-    let plan = with_edit(|_, _| {});
-    let old_workflow = plan.workflow_snapshot_json.clone();
-    let old_catalog = plan.catalog_snapshot_json.clone();
-    let target = validate_continuation_target_v1(plan).unwrap();
-    assert_eq!(target.plan.initial_state, REVIEW);
-    assert_eq!(target.profile.approval_state, GATE);
-    assert_eq!(target.plan.workflow_snapshot_json, old_workflow);
-    assert_eq!(target.plan.catalog_snapshot_json, old_catalog);
+fn assert_readonly_shared(plan: &RunPlan) -> usize {
     for id in [REVIEW, "state_5_proposal_refined", GATE] {
-        let state = &target.plan.states[id];
-        for agent in std::iter::once(&state.owner).chain(state.tasks.iter().map(|t| &t.agent)) {
-            assert!(!agent.worktree_write_enabled);
+        let s = &plan.states[id];
+        for a in std::iter::once(&s.owner).chain(s.tasks.iter().map(|t| &t.agent)) {
+            assert!(!a.worktree_write_enabled);
             assert_eq!(
-                agent.worktree_strategy.as_deref(),
+                a.worktree_strategy.as_deref(),
                 Some("shared_implementation_worktree")
             );
         }
     }
     let mut reviewers = 0;
-    for binding in target
-        .plan
+    for b in plan
         .dynamic_candidate_bindings
         .iter()
         .filter(|b| b.enabled_for_proposal_review)
     {
-        let agent: workflow::plan::ResolvedAgent =
-            serde_json::from_str(&binding.resolved_agent_snapshot_json).unwrap();
+        let a: workflow::plan::ResolvedAgent =
+            serde_json::from_str(&b.resolved_agent_snapshot_json).unwrap();
+        assert!(!a.worktree_write_enabled);
         assert_eq!(
-            agent.worktree_strategy.as_deref(),
+            a.worktree_strategy.as_deref(),
             Some("shared_implementation_worktree")
         );
-        assert!(!agent.worktree_write_enabled);
         reviewers += 1;
     }
-    assert!(reviewers > 0);
+    reviewers
+}
+
+fn assert_err_contains(plan: RunPlan, needle: &str) {
+    let err = validate_continuation_target_v1(plan)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(needle), "{err}");
+}
+
+#[test]
+fn continuation_enters_fresh_review_and_freezes_all_review_roots() {
+    let plan = with_edit(|_, _| {});
+    let (old_wf, old_cat) = (
+        plan.workflow_snapshot_json.clone(),
+        plan.catalog_snapshot_json.clone(),
+    );
+    let target = validate_continuation_target_v1(plan).unwrap();
+    assert_eq!(
+        (
+            target.plan.initial_state.as_str(),
+            target.profile.approval_state.as_str()
+        ),
+        (REVIEW, GATE)
+    );
+    assert_eq!(target.plan.workflow_snapshot_json, old_wf);
+    assert_eq!(target.plan.catalog_snapshot_json, old_cat);
+    assert!(assert_readonly_shared(&target.plan) > 0);
 }
 
 #[test]
 fn frozen_successor_retains_derived_policy_after_snapshot_recompile() {
-    let original = with_edit(|_, _| {});
-    let original_workflow = original.workflow_snapshot_json.clone();
-    let original_catalog = original.catalog_snapshot_json.clone();
-    let target = workflow::carry_forward::freeze_continuation_target_v1(
-        original.clone(),
-        root().join("examples/agents/agents.yaml").to_str().unwrap(),
-    )
-    .unwrap();
+    let orig = with_edit(|_, _| {});
+    let (orig_wf, orig_cat) = (
+        orig.workflow_snapshot_json.clone(),
+        orig.catalog_snapshot_json.clone(),
+    );
+    let target =
+        workflow::carry_forward::freeze_continuation_target_v1(orig.clone(), &cat_path()).unwrap();
     let reloaded = workflow::compiler::compile_from_snapshot_json(
         &target.plan.workflow_snapshot_json,
         &target.plan.catalog_snapshot_json,
-        root().join("examples/agents/agents.yaml").to_str().unwrap(),
+        &cat_path(),
     )
     .unwrap();
     assert_eq!(reloaded.initial_state, REVIEW);
-    for id in [REVIEW, "state_5_proposal_refined", GATE] {
-        let state = &reloaded.states[id];
-        for agent in std::iter::once(&state.owner).chain(state.tasks.iter().map(|t| &t.agent)) {
-            assert!(!agent.worktree_write_enabled);
-            assert_eq!(
-                agent.worktree_strategy.as_deref(),
-                Some("shared_implementation_worktree")
-            );
-        }
-    }
-    for binding in reloaded
-        .dynamic_candidate_bindings
-        .iter()
-        .filter(|b| b.enabled_for_proposal_review)
-    {
-        let agent: workflow::plan::ResolvedAgent =
-            serde_json::from_str(&binding.resolved_agent_snapshot_json).unwrap();
-        assert!(!agent.worktree_write_enabled);
-        assert_eq!(
-            agent.worktree_strategy.as_deref(),
-            Some("shared_implementation_worktree")
-        );
-    }
-    let before_writer = original.states[PREPARE]
+    assert_readonly_shared(&reloaded);
+    let bw = orig.states[PREPARE]
         .tasks
         .iter()
         .find(|t| t.agent.agent_id == "code_writer")
         .unwrap();
-    let after_writer = reloaded.states[PREPARE]
+    let aw = reloaded.states[PREPARE]
         .tasks
         .iter()
         .find(|t| t.agent.agent_id == "code_writer")
         .unwrap();
     assert_eq!(
-        before_writer.agent.worktree_write_enabled,
-        after_writer.agent.worktree_write_enabled
+        bw.agent.worktree_write_enabled,
+        aw.agent.worktree_write_enabled
     );
+    assert_eq!(bw.agent.worktree_strategy, aw.agent.worktree_strategy);
     assert_eq!(
-        before_writer.agent.worktree_strategy,
-        after_writer.agent.worktree_strategy
+        (orig.workflow_snapshot_json, orig.catalog_snapshot_json),
+        (orig_wf, orig_cat)
     );
-    assert_eq!(original.workflow_snapshot_json, original_workflow);
-    assert_eq!(original.catalog_snapshot_json, original_catalog);
     assert_ne!(
         target.plan.workflow_snapshot_hash,
-        original.workflow_snapshot_hash
+        orig.workflow_snapshot_hash
     );
     assert_ne!(
         target.plan.catalog_snapshot_hash,
-        original.catalog_snapshot_hash
+        orig.catalog_snapshot_hash
     );
     assert_eq!(
         target.plan.workflow_snapshot_hash,
@@ -172,29 +161,33 @@ fn ordinary_workflow_without_opt_in_cannot_be_a_continuation_target() {
             .unwrap()
             .remove("blocked_run_continuation");
     });
-    let error = validate_continuation_target_v1(plan).unwrap_err();
-    assert!(error.to_string().contains("target_profile_invalid"));
+    assert_err_contains(plan, "target_profile_invalid");
 }
 
 #[test]
 fn checked_in_target_opts_in_without_changing_ordinary_run_entry() {
-    let original = base();
-    assert_eq!(original.initial_state, "state_1_idea_received");
-    let target = validate_continuation_target_v1(original).unwrap();
-    assert_eq!(target.profile.profile, "implementation_restart_v1");
-    assert_eq!(target.plan.initial_state, REVIEW);
+    let orig = base();
+    assert_eq!(orig.initial_state, "state_1_idea_received");
+    let target = validate_continuation_target_v1(orig).unwrap();
+    assert_eq!(
+        (
+            target.profile.profile.as_str(),
+            target.plan.initial_state.as_str()
+        ),
+        ("implementation_restart_v1", REVIEW)
+    );
 }
 
 #[test]
 fn profile_unknown_version_fields_or_entry_are_rejected() {
-    for (key, value) in [
+    for (k, v) in [
         ("schema_version", "future"),
         ("profile", "arbitrary_jump"),
         ("review_state", PREPARE),
         ("extra", "override"),
     ] {
-        let plan = with_edit(|wf, _| wf["blocked_run_continuation"][key] = json!(value));
-        assert!(validate_continuation_target_v1(plan).is_err(), "{key}");
+        let plan = with_edit(|wf, _| wf["blocked_run_continuation"][k] = json!(v));
+        assert!(validate_continuation_target_v1(plan).is_err(), "{k}");
     }
 }
 
@@ -204,32 +197,24 @@ fn review_to_code_bypass_cannot_inherit_historical_approval() {
         wf["states"][REVIEW]["transitions"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"to": PREPARE, "when": "true"}));
+            .push(json!({"to": PREPARE, "when": "true"}))
     });
-    assert!(validate_continuation_target_v1(plan)
-        .unwrap_err()
-        .to_string()
-        .contains("target_profile_invalid"));
+    assert_err_contains(plan, "target_profile_invalid");
 }
 
 #[test]
 fn review_success_and_refinement_predicates_are_not_replaceable_by_unconditional_edges() {
-    for index in [0, 1] {
-        let plan = with_edit(|wf, _| {
-            wf["states"][REVIEW]["transitions"][index]["when"] = json!("true");
-        });
-        assert!(validate_continuation_target_v1(plan)
-            .unwrap_err()
-            .to_string()
-            .contains("target_profile_invalid: review outcome routing"));
+    for i in [0, 1] {
+        let plan =
+            with_edit(|wf, _| wf["states"][REVIEW]["transitions"][i]["when"] = json!("true"));
+        assert_err_contains(plan, "target_profile_invalid: review outcome routing");
     }
 }
 
 #[test]
 fn gate_requires_granted_transition_and_rejected_review_loop() {
-    for (index, field, value) in [(0, "when", "true"), (1, "to", PREPARE)] {
-        let plan =
-            with_edit(|wf, _| wf["states"][GATE]["transitions"][index][field] = json!(value));
+    for (i, f, v) in [(0, "when", "true"), (1, "to", PREPARE)] {
+        let plan = with_edit(|wf, _| wf["states"][GATE]["transitions"][i][f] = json!(v));
         assert!(validate_continuation_target_v1(plan).is_err());
     }
 }
@@ -240,7 +225,7 @@ fn refinement_cannot_skip_a_new_review_after_rejection() {
         wf["states"]["state_5_proposal_refined"]["transitions"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"to": GATE, "when": "true"}));
+            .push(json!({"to": GATE, "when": "true"}))
     });
     assert!(validate_continuation_target_v1(plan).is_err());
 }
@@ -249,24 +234,21 @@ fn refinement_cannot_skip_a_new_review_after_rejection() {
 fn pre_gate_permission_cannot_write_product_code_even_if_worktree_flag_is_false() {
     let plan = with_edit(|_, cat| {
         cat["permission_profiles"]["RO_REVIEW"]["filesystem"]["write"] =
-            json!(["${CHAINWORKS_REPO_ROOT:-.}/**"]);
+            json!(["${CHAINWORKS_REPO_ROOT:-.}/**"])
     });
-    assert!(validate_continuation_target_v1(plan)
-        .unwrap_err()
-        .to_string()
-        .contains("target_policy_incompatible"));
+    assert_err_contains(plan, "target_policy_incompatible");
 }
 
 #[test]
 fn dynamic_reviewer_with_writer_authority_is_rejected() {
     let plan = with_edit(|_, cat| {
-        let agent = cat["agents"]
+        let a = cat["agents"]
             .as_array_mut()
             .unwrap()
             .iter_mut()
             .find(|a| a["routing"]["enabled_for_proposal_review"] == true)
             .unwrap();
-        agent["worktree_policy"] = json!({"strategy":"dedicated", "write_enabled":true});
+        a["worktree_policy"] = json!({"strategy": "dedicated", "write_enabled": true});
     });
     assert!(validate_continuation_target_v1(plan).is_err());
 }
@@ -279,10 +261,7 @@ fn legacy_xcode_policy_without_headless_grant_is_not_current_authority() {
             .unwrap()
             .remove("xcode_headless");
     });
-    assert!(validate_continuation_target_v1(plan)
-        .unwrap_err()
-        .to_string()
-        .contains("target_policy_incompatible"));
+    assert_err_contains(plan, "target_policy_incompatible");
 }
 
 #[test]

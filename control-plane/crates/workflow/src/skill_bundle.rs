@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -12,6 +12,10 @@ use std::path::{Component, Path};
 
 pub(crate) const MAX_SKILL_BYTES: u64 = 65_536;
 const MAX_SKILL_BODY_LINES: usize = 500;
+const DIR_OPEN_FLAGS: libc::c_int =
+    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+const FILE_OPEN_FLAGS: libc::c_int =
+    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,77 +49,88 @@ pub(crate) fn load_skill_bundle(
     load_skill_bundle_with_hook(catalog_base, relative_path, || {})
 }
 
-fn load_skill_bundle_with_hook<F>(
+fn expected_skill_name(relative_path: &str) -> Result<&str> {
+    validate_relative_path(relative_path)?;
+    Path::new(relative_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("external skill path must end in a UTF-8 directory name"))
+}
+
+fn load_skill_bundle_with_hook<F: FnOnce()>(
     catalog_base: &Path,
     relative_path: &str,
     after_file_open: F,
-) -> Result<LoadedSkillBundle>
-where
-    F: FnOnce(),
-{
-    validate_relative_path(relative_path)?;
-    let expected_name = Path::new(relative_path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| anyhow::anyhow!("external skill path must end in a UTF-8 directory name"))?;
-
+) -> Result<LoadedSkillBundle> {
+    let expected_name = expected_skill_name(relative_path)?;
     let dir = open_bundle_directory(catalog_base, relative_path)?;
 
     let before_entries = enumerate_directory(dir.as_raw_fd())?;
-    if before_entries != [b"SKILL.md".to_vec()] {
-        anyhow::bail!("external skill bundle must contain exactly one regular SKILL.md entry");
-    }
+    ensure!(
+        before_entries == [b"SKILL.md".to_vec()],
+        "external skill bundle must contain exactly one regular SKILL.md entry"
+    );
 
-    let file_fd = open_regular_file(dir.as_raw_fd(), b"SKILL.md")?;
+    let mut file = File::from(openat_flags(dir.as_raw_fd(), b"SKILL.md", FILE_OPEN_FLAGS)?);
     after_file_open();
-    let mut file = File::from(file_fd);
     let before = file.metadata().context("reading SKILL.md metadata")?;
-    require_regular_bounded_file(&before)?;
+    ensure!(before.is_file(), "SKILL.md must be a regular file");
+    ensure!(
+        before.len() <= MAX_SKILL_BYTES,
+        "SKILL.md exceeds {MAX_SKILL_BYTES} bytes"
+    );
 
     let mut bytes = Vec::with_capacity(before.len() as usize);
     (&mut file)
         .take(MAX_SKILL_BYTES + 1)
         .read_to_end(&mut bytes)
         .context("reading bounded SKILL.md bytes")?;
-    if bytes.len() as u64 > MAX_SKILL_BYTES {
-        anyhow::bail!("SKILL.md exceeds {MAX_SKILL_BYTES} bytes");
-    }
-    if bytes.len() as u64 != before.len() {
-        anyhow::bail!("SKILL.md changed size while it was being read");
-    }
+    ensure!(
+        bytes.len() as u64 <= MAX_SKILL_BYTES,
+        "SKILL.md exceeds {MAX_SKILL_BYTES} bytes"
+    );
+    ensure!(
+        bytes.len() as u64 == before.len(),
+        "SKILL.md changed size while it was being read"
+    );
 
     let after = file.metadata().context("re-reading SKILL.md metadata")?;
-    if metadata_identity(&before) != metadata_identity(&after) {
-        anyhow::bail!("SKILL.md changed while it was being read");
-    }
-    if enumerate_directory(dir.as_raw_fd())? != before_entries {
-        anyhow::bail!("external skill bundle entries changed while SKILL.md was read");
-    }
+    ensure!(
+        metadata_identity(&before) == metadata_identity(&after),
+        "SKILL.md changed while it was being read"
+    );
+    ensure!(
+        enumerate_directory(dir.as_raw_fd())? == before_entries,
+        "external skill bundle entries changed while SKILL.md was read"
+    );
     let rebound_dir = open_bundle_directory(catalog_base, relative_path)
         .context("revalidating external skill bundle path")?;
-    if descriptor_identity(dir.as_raw_fd())? != descriptor_identity(rebound_dir.as_raw_fd())? {
-        anyhow::bail!("external skill bundle path changed while SKILL.md was read");
-    }
-    if enumerate_directory(rebound_dir.as_raw_fd())? != before_entries {
-        anyhow::bail!("external skill bundle entries changed while SKILL.md was read");
-    }
+    ensure!(
+        descriptor_identity(dir.as_raw_fd())? == descriptor_identity(rebound_dir.as_raw_fd())?,
+        "external skill bundle path changed while SKILL.md was read"
+    );
+    ensure!(
+        enumerate_directory(rebound_dir.as_raw_fd())? == before_entries,
+        "external skill bundle entries changed while SKILL.md was read"
+    );
     let rebound_file = File::from(
-        open_regular_file(rebound_dir.as_raw_fd(), b"SKILL.md")
+        openat_flags(rebound_dir.as_raw_fd(), b"SKILL.md", FILE_OPEN_FLAGS)
             .context("revalidating SKILL.md path")?,
     );
-    let rebound_metadata = rebound_file
+    let rebound_meta = rebound_file
         .metadata()
         .context("revalidating SKILL.md metadata")?;
-    if metadata_identity(&after) != metadata_identity(&rebound_metadata) {
-        anyhow::bail!("SKILL.md path changed while it was being read");
-    }
+    ensure!(
+        metadata_identity(&after) == metadata_identity(&rebound_meta),
+        "SKILL.md path changed while it was being read"
+    );
 
     let skill_md = String::from_utf8(bytes).context("SKILL.md must be valid UTF-8")?;
     let body = parse_and_validate_skill_document(&skill_md, expected_name)?;
     let skill_bundle_sha256 = format!("{:x}", Sha256::digest(skill_md.as_bytes()));
     Ok(LoadedSkillBundle {
         embedded: EmbeddedSkillBundle {
-            source_encoding: "utf-8".to_string(),
+            source_encoding: "utf-8".into(),
             skill_md,
             skill_bundle_sha256,
         },
@@ -127,37 +142,33 @@ pub(crate) fn validate_embedded_skill_bundle(
     bundle: &EmbeddedSkillBundle,
     relative_path: &str,
 ) -> Result<String> {
-    validate_relative_path(relative_path)?;
-    if bundle.source_encoding != "utf-8" {
-        anyhow::bail!("embedded skill source_encoding must be utf-8");
-    }
-    if bundle.skill_md.len() as u64 > MAX_SKILL_BYTES {
-        anyhow::bail!("embedded SKILL.md exceeds {MAX_SKILL_BYTES} bytes");
-    }
+    let expected_name = expected_skill_name(relative_path)?;
+    ensure!(
+        bundle.source_encoding == "utf-8",
+        "embedded skill source_encoding must be utf-8"
+    );
+    ensure!(
+        bundle.skill_md.len() as u64 <= MAX_SKILL_BYTES,
+        "embedded SKILL.md exceeds {MAX_SKILL_BYTES} bytes"
+    );
     let actual_hash = format!("{:x}", Sha256::digest(bundle.skill_md.as_bytes()));
-    if bundle.skill_bundle_sha256 != actual_hash {
-        anyhow::bail!("embedded skill bundle digest mismatch");
-    }
-    let expected_name = Path::new(relative_path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| anyhow::anyhow!("external skill path must end in a UTF-8 directory name"))?;
+    ensure!(
+        bundle.skill_bundle_sha256 == actual_hash,
+        "embedded skill bundle digest mismatch"
+    );
     parse_and_validate_skill_document(&bundle.skill_md, expected_name)
 }
 
 fn parse_and_validate_skill_document(content: &str, expected_name: &str) -> Result<String> {
-    let mut offset = 0usize;
     let mut lines = content.split_inclusive('\n');
-    let first = lines
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("SKILL.md is empty"))?;
-    offset += first.len();
-    if first.trim_end_matches(['\r', '\n']) != "---" {
-        anyhow::bail!("SKILL.md must start with YAML frontmatter");
-    }
+    let first = lines.next().ok_or_else(|| anyhow!("SKILL.md is empty"))?;
+    let mut offset = first.len();
+    ensure!(
+        first.trim_end_matches(['\r', '\n']) == "---",
+        "SKILL.md must start with YAML frontmatter"
+    );
 
-    let mut frontmatter = String::new();
-    let mut closed = false;
+    let (mut frontmatter, mut closed) = (String::new(), false);
     for line in lines {
         offset += line.len();
         if line.trim_end_matches(['\r', '\n']) == "---" {
@@ -166,80 +177,75 @@ fn parse_and_validate_skill_document(content: &str, expected_name: &str) -> Resu
         }
         frontmatter.push_str(line);
     }
-    if !closed {
-        anyhow::bail!("SKILL.md frontmatter is not closed");
-    }
+    ensure!(closed, "SKILL.md frontmatter is not closed");
 
-    let frontmatter: SkillFrontmatter =
+    let fm: SkillFrontmatter =
         serde_yaml::from_str(&frontmatter).context("parsing SKILL.md frontmatter")?;
-    validate_skill_name(&frontmatter.name)?;
-    if frontmatter.name != expected_name {
-        anyhow::bail!(
-            "SKILL.md name '{}' must match bundle directory '{}'",
-            frontmatter.name,
-            expected_name
-        );
-    }
-    let description = frontmatter.description.trim();
-    if description.is_empty() || description.chars().count() > 1024 {
-        anyhow::bail!("SKILL.md description must contain 1..=1024 characters");
-    }
-    if frontmatter
-        .compatibility
-        .as_ref()
-        .is_some_and(|value| value.chars().count() > 500)
-    {
-        anyhow::bail!("SKILL.md compatibility exceeds 500 characters");
-    }
-    let _ = frontmatter.metadata;
+    validate_skill_name(&fm.name)?;
+    ensure!(
+        fm.name == expected_name,
+        "SKILL.md name '{}' must match bundle directory '{expected_name}'",
+        fm.name
+    );
+    let desc_len = fm.description.trim().chars().count();
+    ensure!(
+        (1..=1024).contains(&desc_len),
+        "SKILL.md description must contain 1..=1024 characters"
+    );
+    ensure!(
+        fm.compatibility
+            .as_ref()
+            .is_none_or(|v| v.chars().count() <= 500),
+        "SKILL.md compatibility exceeds 500 characters"
+    );
+    let _ = fm.metadata;
 
     let body = &content[offset..];
-    if body.trim().is_empty() {
-        anyhow::bail!("SKILL.md body must not be empty");
-    }
-    if body.lines().count() > MAX_SKILL_BODY_LINES {
-        anyhow::bail!("SKILL.md body exceeds {MAX_SKILL_BODY_LINES} lines");
-    }
+    ensure!(!body.trim().is_empty(), "SKILL.md body must not be empty");
+    ensure!(
+        body.lines().count() <= MAX_SKILL_BODY_LINES,
+        "SKILL.md body exceeds {MAX_SKILL_BODY_LINES} lines"
+    );
     Ok(body.to_string())
 }
 
 fn validate_skill_name(name: &str) -> Result<()> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > 64 {
-        anyhow::bail!("SKILL.md name must contain 1..=64 ASCII characters");
-    }
-    if bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' || name.contains("--") {
-        anyhow::bail!("SKILL.md name must use single, non-edge hyphens");
-    }
-    if !bytes
-        .iter()
-        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
-    {
-        anyhow::bail!("SKILL.md name must use lowercase ASCII letters, digits, and hyphens");
-    }
+    let b = name.as_bytes();
+    ensure!(
+        (1..=64).contains(&b.len()),
+        "SKILL.md name must contain 1..=64 ASCII characters"
+    );
+    ensure!(
+        b[0] != b'-' && b[b.len() - 1] != b'-' && !name.contains("--"),
+        "SKILL.md name must use single, non-edge hyphens"
+    );
+    ensure!(
+        b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-'),
+        "SKILL.md name must use lowercase ASCII letters, digits, and hyphens"
+    );
     Ok(())
 }
 
 fn validate_relative_path(path: &str) -> Result<()> {
     let path = Path::new(path);
-    if path.as_os_str().is_empty() || path.is_absolute() {
-        anyhow::bail!("external skill path must be a non-empty relative path");
-    }
-    if !path
-        .components()
-        .all(|component| matches!(component, Component::Normal(_)))
-    {
-        anyhow::bail!("external skill path may not contain '.', '..', or root components");
-    }
+    ensure!(
+        !path.as_os_str().is_empty() && !path.is_absolute(),
+        "external skill path must be a non-empty relative path"
+    );
+    ensure!(
+        path.components().all(|c| matches!(c, Component::Normal(_))),
+        "external skill path may not contain '.', '..', or root components"
+    );
     Ok(())
 }
 
 fn open_directory(path: &Path) -> io::Result<OwnedFd> {
-    let path = CString::new(path.as_os_str().as_bytes())
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let c = CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     owned_fd(unsafe {
         libc::open(
-            path.as_ptr(),
+            c.as_ptr(),
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
         )
     })
@@ -249,68 +255,40 @@ fn open_bundle_directory(catalog_base: &Path, relative_path: &str) -> Result<Own
     let mut dir = open_directory_tree(catalog_base)?;
     for component in Path::new(relative_path).components() {
         let Component::Normal(name) = component else {
-            anyhow::bail!("external skill path contains an invalid component");
+            bail!("external skill path contains an invalid component");
         };
-        dir = open_child_directory(dir.as_raw_fd(), name.as_bytes())
+        dir = openat_flags(dir.as_raw_fd(), name.as_bytes(), DIR_OPEN_FLAGS)
             .with_context(|| format!("opening external skill path component {:?}", name))?;
     }
     Ok(dir)
 }
 
 fn open_directory_tree(path: &Path) -> Result<OwnedFd> {
-    let mut dir = if path.is_absolute() {
-        open_directory(Path::new("/"))?
-    } else {
-        open_directory(Path::new("."))?
-    };
+    let mut dir = open_directory(Path::new(if path.is_absolute() { "/" } else { "." }))?;
     for component in path.components() {
         match component {
             Component::RootDir | Component::CurDir => {}
             Component::Normal(name) => {
-                dir =
-                    open_child_directory(dir.as_raw_fd(), name.as_bytes()).with_context(|| {
-                        format!("opening agent catalog parent component {:?}", name)
-                    })?;
+                dir = openat_flags(dir.as_raw_fd(), name.as_bytes(), DIR_OPEN_FLAGS).with_context(
+                    || format!("opening agent catalog parent component {:?}", name),
+                )?;
             }
             Component::ParentDir => {
-                dir = open_child_directory(dir.as_raw_fd(), b"..").context(
+                dir = openat_flags(dir.as_raw_fd(), b"..", DIR_OPEN_FLAGS).context(
                     "opening agent catalog parent component '..' without following symlinks",
                 )?;
             }
             Component::Prefix(_) => {
-                anyhow::bail!("agent catalog parent must not contain platform-prefix components");
+                bail!("agent catalog parent must not contain platform-prefix components");
             }
         }
     }
     Ok(dir)
 }
 
-fn open_child_directory(parent: RawFd, name: &[u8]) -> io::Result<OwnedFd> {
-    let name =
-        CString::new(name).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    owned_fd(unsafe {
-        libc::openat(
-            parent,
-            name.as_ptr(),
-            libc::O_RDONLY
-                | libc::O_DIRECTORY
-                | libc::O_NOFOLLOW
-                | libc::O_CLOEXEC
-                | libc::O_NONBLOCK,
-        )
-    })
-}
-
-fn open_regular_file(parent: RawFd, name: &[u8]) -> io::Result<OwnedFd> {
-    let name =
-        CString::new(name).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    owned_fd(unsafe {
-        libc::openat(
-            parent,
-            name.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-        )
-    })
+fn openat_flags(parent: RawFd, name: &[u8], flags: libc::c_int) -> io::Result<OwnedFd> {
+    let c = CString::new(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    owned_fd(unsafe { libc::openat(parent, c.as_ptr(), flags) })
 }
 
 fn owned_fd(fd: RawFd) -> io::Result<OwnedFd> {
@@ -322,27 +300,13 @@ fn owned_fd(fd: RawFd) -> io::Result<OwnedFd> {
 }
 
 fn enumerate_directory(fd: RawFd) -> io::Result<Vec<Vec<u8>>> {
-    let current = CString::new(".").expect("literal contains no nul");
-    let stream_fd = unsafe {
-        libc::openat(
-            fd,
-            current.as_ptr(),
-            libc::O_RDONLY
-                | libc::O_DIRECTORY
-                | libc::O_NOFOLLOW
-                | libc::O_CLOEXEC
-                | libc::O_NONBLOCK,
-        )
-    };
-    if stream_fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let directory = unsafe { libc::fdopendir(stream_fd) };
+    let stream_fd = openat_flags(fd, b".", DIR_OPEN_FLAGS)?;
+    let raw_stream_fd = std::os::fd::IntoRawFd::into_raw_fd(stream_fd);
+    let directory = unsafe { libc::fdopendir(raw_stream_fd) };
     if directory.is_null() {
-        unsafe { libc::close(stream_fd) };
+        unsafe { libc::close(raw_stream_fd) };
         return Err(io::Error::last_os_error());
     }
-
     let mut names = Vec::new();
     loop {
         let entry = unsafe { libc::readdir(directory) };
@@ -366,24 +330,8 @@ fn enumerate_directory(fd: RawFd) -> io::Result<Vec<Vec<u8>>> {
     Ok(names)
 }
 
-fn require_regular_bounded_file(metadata: &Metadata) -> Result<()> {
-    if !metadata.is_file() {
-        anyhow::bail!("SKILL.md must be a regular file");
-    }
-    if metadata.len() > MAX_SKILL_BYTES {
-        anyhow::bail!("SKILL.md exceeds {MAX_SKILL_BYTES} bytes");
-    }
-    Ok(())
-}
-
-fn metadata_identity(metadata: &Metadata) -> (u64, u64, u64, i64, i64) {
-    (
-        metadata.dev(),
-        metadata.ino(),
-        metadata.len(),
-        metadata.mtime(),
-        metadata.mtime_nsec(),
-    )
+fn metadata_identity(m: &Metadata) -> (u64, u64, u64, i64, i64) {
+    (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec())
 }
 
 fn descriptor_identity(fd: RawFd) -> io::Result<(u64, u64, u32)> {
@@ -391,8 +339,8 @@ fn descriptor_identity(fd: RawFd) -> io::Result<(u64, u64, u32)> {
     if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let stat = unsafe { stat.assume_init() };
-    Ok((stat.st_dev as u64, stat.st_ino as u64, stat.st_mode as u32))
+    let s = unsafe { stat.assume_init() };
+    Ok((s.st_dev as u64, s.st_ino as u64, s.st_mode as u32))
 }
 
 #[cfg(test)]
@@ -407,20 +355,20 @@ mod tests {
 
     impl TestDir {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
+            let p = std::env::temp_dir().join(format!(
                 "chainworks_skill_bundle_unit_{}_{}",
                 std::process::id(),
                 TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
             ));
-            fs::create_dir_all(&path).unwrap();
-            Self(fs::canonicalize(path).unwrap())
+            fs::create_dir_all(&p).unwrap();
+            Self(fs::canonicalize(p).unwrap())
         }
 
         fn write_skill(&self, root: &str, body: &str) {
-            let directory = self.0.join(root).join("test-skill");
-            fs::create_dir_all(&directory).unwrap();
+            let dir = self.0.join(root).join("test-skill");
+            fs::create_dir_all(&dir).unwrap();
             fs::write(
-                directory.join("SKILL.md"),
+                dir.join("SKILL.md"),
                 format!("---\nname: test-skill\ndescription: Stable test skill.\n---\n{body}\n"),
             )
             .unwrap();
@@ -437,40 +385,37 @@ mod tests {
     fn final_entry_rename_swap_fails_closed() {
         let root = TestDir::new();
         root.write_skill("skills", "original bytes");
-        let directory = root.0.join("skills/test-skill");
-
-        let result = load_skill_bundle_with_hook(&root.0, "skills/test-skill", || {
-            fs::rename(directory.join("SKILL.md"), directory.join("SKILL.old")).unwrap();
+        let dir = root.0.join("skills/test-skill");
+        let res = load_skill_bundle_with_hook(&root.0, "skills/test-skill", || {
+            fs::rename(dir.join("SKILL.md"), dir.join("SKILL.old")).unwrap();
             fs::write(
-                directory.join("SKILL.md"),
+                dir.join("SKILL.md"),
                 "---\nname: test-skill\ndescription: Replacement skill.\n---\nreplacement bytes\n",
             )
             .unwrap();
-            fs::remove_file(directory.join("SKILL.old")).unwrap();
+            fs::remove_file(dir.join("SKILL.old")).unwrap();
         });
-
-        assert!(result.is_err(), "renamed final entry must fail closed");
+        assert!(res.is_err(), "renamed final entry must fail closed");
     }
 
     #[cfg(unix)]
     #[test]
     fn intermediate_directory_symlink_swap_fails_closed() {
         use std::os::unix::fs::symlink;
-
         let root = TestDir::new();
         root.write_skill("skills", "original bytes");
         root.write_skill("outside", "outside bytes");
-        let skills = root.0.join("skills");
-        let original = root.0.join("skills-original");
-        let outside = root.0.join("outside");
-
-        let result = load_skill_bundle_with_hook(&root.0, "skills/test-skill", || {
-            fs::rename(&skills, &original).unwrap();
+        let (skills, orig, outside) = (
+            root.0.join("skills"),
+            root.0.join("skills-original"),
+            root.0.join("outside"),
+        );
+        let res = load_skill_bundle_with_hook(&root.0, "skills/test-skill", || {
+            fs::rename(&skills, &orig).unwrap();
             symlink(&outside, &skills).unwrap();
         });
-
         assert!(
-            result.is_err(),
+            res.is_err(),
             "swapped intermediate directory must fail closed"
         );
     }
@@ -479,13 +424,13 @@ mod tests {
     #[test]
     fn catalog_parent_symlink_is_rejected_without_following() {
         use std::os::unix::fs::symlink;
-
         let root = TestDir::new();
         root.write_skill("real-catalog/skills", "original bytes");
         let alias = root.0.join("catalog-alias");
         symlink(root.0.join("real-catalog"), &alias).unwrap();
-
-        let result = load_skill_bundle(&alias, "skills/test-skill");
-        assert!(result.is_err(), "catalog parent symlink must fail closed");
+        assert!(
+            load_skill_bundle(&alias, "skills/test-skill").is_err(),
+            "catalog parent symlink must fail closed"
+        );
     }
 }

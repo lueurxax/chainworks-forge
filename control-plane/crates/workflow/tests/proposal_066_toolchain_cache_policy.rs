@@ -107,26 +107,25 @@ fn p066_catalog_with_zero_version_fails() {
 
 #[test]
 fn p066_toolchain_cache_policy_snapshot_scope_defaults() {
-    let enabled = ToolchainCachePolicySnapshot {
+    let en = ToolchainCachePolicySnapshot {
         version: 1,
         enabled: true,
         xcode_scope: None,
         go_scope: None,
     };
     assert_eq!(
-        enabled.effective_xcode_scope(),
+        en.effective_xcode_scope(),
         Some(ToolchainCacheScopeSnapshot::Run)
     );
     assert_eq!(
-        enabled.effective_go_scope(),
+        en.effective_go_scope(),
         Some(ToolchainCacheScopeSnapshot::Session)
     );
-
-    let disabled = ToolchainCachePolicySnapshot {
+    let dis = ToolchainCachePolicySnapshot {
         enabled: false,
-        ..enabled
+        ..en
     };
-    assert!(disabled.effective_xcode_scope().is_none() && disabled.effective_go_scope().is_none());
+    assert!(dis.effective_xcode_scope().is_none() && dis.effective_go_scope().is_none());
 }
 
 #[test]
