@@ -4,22 +4,22 @@ use serde::{Deserialize, Serialize};
 pub const PROPOSAL_GATE_RESULT_V1_CONTRACT_ID: &str = "proposal_gate_result_v1";
 pub const PROPOSAL_GATE_RESULT_ARTIFACT_PATH: &str = "review/proposal-gate-result.json";
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [as_str(&self); test_pairs(ALL); parse_error_auto("unknown ");];
+
+    #[derive(Default)]
     pub enum ProposalGateStatus {
-        Passed => "passed",
-        Failed => "failed",
-        Waived => "waived",
-        #[default]
-        MissingDefinition => "missing_definition",
-        Stale => "stale",
-        Invalid => "invalid",
-        Unauthorized => "unauthorized",
-        Superseded => "superseded",
+        Passed => "passed", Failed => "failed", Waived => "waived",
+        #[default] MissingDefinition => "missing_definition", Stale => "stale",
+        Invalid => "invalid", Unauthorized => "unauthorized", Superseded => "superseded",
     }
-    as_str(&self);
-    parse_error("unknown ProposalGateStatus: ");
+
+    pub enum ProposalGateFailureClassification {
+        CodeOwnedBudgetRemaining => "code_owned_budget_remaining",
+        UnclearOrNonCodeOwned => "unclear_or_non_code_owned",
+        BudgetExhausted => "budget_exhausted",
+    }
 }
 
 impl ProposalGateStatus {
@@ -33,18 +33,6 @@ impl ProposalGateStatus {
     pub fn allows_entry(&self) -> bool {
         matches!(self, Self::Passed | Self::Waived)
     }
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum ProposalGateFailureClassification {
-        CodeOwnedBudgetRemaining => "code_owned_budget_remaining",
-        UnclearOrNonCodeOwned => "unclear_or_non_code_owned",
-        BudgetExhausted => "budget_exhausted",
-    }
-    as_str(&self);
-    parse_error("unknown ProposalGateFailureClassification: ");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,19 +153,9 @@ mod tests {
 
     #[test]
     fn all_statuses_round_trip_through_str() {
-        for (s, expected) in [
-            ("passed", S::Passed),
-            ("failed", S::Failed),
-            ("waived", S::Waived),
-            ("missing_definition", S::MissingDefinition),
-            ("stale", S::Stale),
-            ("invalid", S::Invalid),
-            ("unauthorized", S::Unauthorized),
-            ("superseded", S::Superseded),
-        ] {
+        for (expected, s) in S::ALL {
             let parsed: S = s.parse().unwrap();
-            assert_eq!(parsed, expected);
-            assert_eq!(parsed.as_str(), s);
+            assert_eq!((&parsed, parsed.as_str()), (expected, *s));
         }
     }
 
@@ -196,29 +174,23 @@ mod tests {
         assert!(S::Passed.allows_entry() && S::Waived.allows_entry());
         assert!(!S::Failed.allows_entry() && !S::MissingDefinition.allows_entry());
     }
-
     #[test]
     fn schema_invalid_payload_returns_err_not_active() {
         assert!(parse(json!("not an object")).is_err());
     }
-
     #[test]
     fn missing_status_field_returns_err() {
         assert!(parse(json!({"gate_id": "p077:077", "run_id": "run-1"})).is_err());
     }
-
     #[test]
     fn unknown_status_value_returns_err() {
         assert!(parse(json!({"status": "invented_status"})).is_err());
     }
-
     #[test]
     fn valid_passed_payload_parses() {
         let r = parse(json!({"status": "passed", "gate_id": "p077:077", "proposal_id": "077", "run_id": "run-abc", "stage_id": "state_9"})).unwrap();
-        assert_eq!(r.status, S::Passed);
-        assert!(r.is_schema_valid());
+        assert!(r.status == S::Passed && r.is_schema_valid());
     }
-
     #[test]
     fn well_formed_fail_closed_statuses_parse_as_valid_active_generations() {
         for status in ["failed", "missing_definition", "stale", "unauthorized"] {
@@ -226,7 +198,6 @@ mod tests {
             assert!(r.is_schema_valid() && r.status.is_fail_closed_domain_status());
         }
     }
-
     #[test]
     fn missing_definition_constructor_produces_valid_generation() {
         let r = ProposalGateResult::missing_definition(
@@ -236,14 +207,16 @@ mod tests {
             "state_9",
             "gate script not registered",
         );
-        assert_eq!(r.status, S::MissingDefinition);
-        assert!(r.is_schema_valid() && r.diagnostic_reason.is_some());
+        assert!(
+            r.status == S::MissingDefinition
+                && r.is_schema_valid()
+                && r.diagnostic_reason.is_some()
+        );
         assert_eq!(
             (r.gate_id.as_str(), r.proposal_id.as_str()),
             ("p077:077", "077")
         );
     }
-
     #[test]
     fn missing_definition_constructor_uses_proposal_id_parameter_not_hardcoded() {
         let r = ProposalGateResult::missing_definition(
@@ -258,7 +231,6 @@ mod tests {
             ("p123:123", "123", S::MissingDefinition)
         );
     }
-
     #[test]
     fn failure_classification_round_trips_through_parse() {
         let r = parse(
@@ -267,14 +239,12 @@ mod tests {
         .unwrap();
         assert_eq!(r.failure_classification, Some(FC::CodeOwnedBudgetRemaining));
     }
-
     #[test]
     fn failure_classification_budget_exhausted_parses() {
         let r = parse(json!({"status": "failed", "failure_classification": "budget_exhausted"}))
             .unwrap();
         assert_eq!(r.failure_classification, Some(FC::BudgetExhausted));
     }
-
     #[test]
     fn missing_failure_classification_parses_as_none() {
         assert!(parse(json!({"status": "failed"}))
@@ -282,11 +252,13 @@ mod tests {
             .failure_classification
             .is_none());
     }
-
     #[test]
     fn unknown_failure_classification_value_parses_as_none_not_err() {
-        let r =
-            parse(json!({"status": "failed", "failure_classification": "invented_value"})).unwrap();
-        assert!(r.failure_classification.is_none());
+        assert!(
+            parse(json!({"status": "failed", "failure_classification": "invented_value"}))
+                .unwrap()
+                .failure_classification
+                .is_none()
+        );
     }
 }

@@ -9,23 +9,72 @@ const CLEANUP_SURFACES: &[&str] = &[
     "toolchainCacheHousekeepingSummary",
 ];
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ToolchainMappingDiagnosticsV1 {
-    pub version: i64,
-    pub mapping_state: DiagMappingState,
-    pub mapping_enabled: bool,
-    #[serde(default)]
-    pub mapping_families: Vec<String>,
-    pub inactive_reason: Option<DiagInactiveReason>,
-    pub policy_source: DiagPolicySource,
-    pub policy_version: Option<i64>,
-    pub provider_family: String,
-    pub redaction_mode: DiagRedactionMode,
-    pub setup: DiagSetupState,
-    pub concurrency: DiagConcurrencyState,
-    pub cleanup: DiagCleanupState,
-    #[serde(default)]
-    pub family_results: Vec<DiagFamilyResult>,
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [as_str(self); test_pairs(ALL);];
+    pub enum DiagMappingState {
+        Active => "active", DisabledByPolicy => "disabled_by_policy", PolicyAbsent => "policy_absent",
+        UnsupportedFamily => "unsupported_family", SetupFailed => "setup_failed",
+        QueueTimeout => "queue_timeout", LegacyRowUnavailable => "legacy_row_unavailable",
+    }
+    pub enum DiagInactiveReason {
+        PolicyDisabled => "policy_disabled", PolicyAbsent => "policy_absent",
+        UnsupportedFamily => "unsupported_family", LegacyRow => "legacy_row",
+    }
+    pub enum DiagPolicySource {
+        RunplanSnapshot => "runplan_snapshot", SynthesizedLegacy => "synthesized_legacy",
+    }
+}
+
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]];
+    #[derive(Default)] pub enum DiagRedactionMode { #[default] ToolchainHomeRelative }
+    pub enum DiagSetupStatus { NotEvaluated, Prepared, Failed }
+    pub enum DiagConcurrencyMode { None, SerializedPerRun }
+    pub enum DiagConcurrencyStatus {
+        NotApplicable, AcquiredImmediately, Queued, QueueTimeout,
+        CancelledBeforeAcquire, RootQuarantinedBeforeReuse,
+    }
+    pub enum DiagCleanupOwner { None, AcpSessionClose, StartupRecoverySweep, GeneratedStateHousekeeping }
+    pub enum DiagCleanupPlan {
+        None, DeleteOnClose, ReclaimAfterRestart, QuarantineThenRecreate, DeferUntilTerminalPrune,
+    }
+    pub enum DiagPathMode { Disabled, ArgumentsAndEnv, EnvironmentOnly, BestEffort }
+}
+
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]];
+    pub struct ToolchainMappingDiagnosticsV1 {
+        pub version: i64, pub mapping_state: DiagMappingState, pub mapping_enabled: bool,
+        #[serde(default)] pub mapping_families: Vec<String>,
+        pub inactive_reason: Option<DiagInactiveReason>, pub policy_source: DiagPolicySource,
+        pub policy_version: Option<i64>, pub provider_family: String,
+        pub redaction_mode: DiagRedactionMode, pub setup: DiagSetupState,
+        pub concurrency: DiagConcurrencyState, pub cleanup: DiagCleanupState,
+        #[serde(default)] pub family_results: Vec<DiagFamilyResult>,
+    }
+    pub struct DiagSetupState {
+        pub deadline_ms: i64, pub duration_ms: Option<i64>, pub status: DiagSetupStatus,
+        pub failure_kind: Option<String>, pub failure_reason: Option<String>,
+    }
+    pub struct DiagConcurrencyState {
+        pub mode: DiagConcurrencyMode, pub status: DiagConcurrencyStatus, pub wait_ms: Option<i64>,
+        pub wait_deadline_ms: Option<i64>, pub lease_key_kind: Option<String>,
+        pub diagnostic_note: Option<String>,
+    }
+    pub struct DiagCleanupState {
+        pub owner: DiagCleanupOwner, pub plan: DiagCleanupPlan,
+        #[serde(default)] pub aggregate_outcome_surfaces: Vec<String>,
+    }
+    pub struct DiagFamilyResult {
+        pub family: String, pub effective_scope: Option<String>, pub requested_scope: Option<String>,
+        pub scope_key_kind: Option<String>, pub path_mode: DiagPathMode,
+        pub relative_root_suffix: String,
+        #[serde(default)] pub created_directories: Vec<String>,
+        #[serde(default)] pub unsupported_mappings: Vec<String>,
+        #[serde(default)] pub validation_failures: Vec<String>,
+        pub setup_failure_reason: Option<String>,
+    }
 }
 
 impl ToolchainMappingDiagnosticsV1 {
@@ -157,61 +206,6 @@ impl ToolchainMappingDiagnosticsV1 {
     }
 }
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum DiagMappingState {
-        Active => "active",
-        DisabledByPolicy => "disabled_by_policy",
-        PolicyAbsent => "policy_absent",
-        UnsupportedFamily => "unsupported_family",
-        SetupFailed => "setup_failed",
-        QueueTimeout => "queue_timeout",
-        LegacyRowUnavailable => "legacy_row_unavailable",
-    }
-    as_str(self);
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum DiagInactiveReason {
-        PolicyDisabled => "policy_disabled",
-        PolicyAbsent => "policy_absent",
-        UnsupportedFamily => "unsupported_family",
-        LegacyRow => "legacy_row",
-    }
-    as_str(self);
-}
-
-crate::enum_text::impl_text_codec! {
-    /// DEC-003: policy_source is always runplan_snapshot or synthesized_legacy.
-    /// Live agent_catalog is never an authoritative policy source.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum DiagPolicySource {
-        RunplanSnapshot => "runplan_snapshot",
-        SynthesizedLegacy => "synthesized_legacy",
-    }
-    as_str(self);
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagRedactionMode {
-    #[default]
-    ToolchainHomeRelative,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DiagSetupState {
-    pub deadline_ms: i64,
-    pub duration_ms: Option<i64>,
-    pub status: DiagSetupStatus,
-    pub failure_kind: Option<String>,
-    pub failure_reason: Option<String>,
-}
-
 impl DiagSetupState {
     fn new(
         status: DiagSetupStatus,
@@ -227,15 +221,12 @@ impl DiagSetupState {
             failure_reason,
         }
     }
-
     pub fn not_evaluated() -> Self {
         Self::new(DiagSetupStatus::NotEvaluated, None, None, None)
     }
-
     pub fn prepared(duration_ms: i64) -> Self {
         Self::new(DiagSetupStatus::Prepared, Some(duration_ms), None, None)
     }
-
     pub fn failed(failure_kind: impl Into<String>, failure_reason: impl Into<String>) -> Self {
         Self::new(
             DiagSetupStatus::Failed,
@@ -244,24 +235,6 @@ impl DiagSetupState {
             Some(failure_reason.into()),
         )
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagSetupStatus {
-    NotEvaluated,
-    Prepared,
-    Failed,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DiagConcurrencyState {
-    pub mode: DiagConcurrencyMode,
-    pub status: DiagConcurrencyStatus,
-    pub wait_ms: Option<i64>,
-    pub wait_deadline_ms: Option<i64>,
-    pub lease_key_kind: Option<String>,
-    pub diagnostic_note: Option<String>,
 }
 
 impl DiagConcurrencyState {
@@ -275,7 +248,6 @@ impl DiagConcurrencyState {
             diagnostic_note: note.map(str::to_string),
         }
     }
-
     fn serialized(
         status: DiagConcurrencyStatus,
         wait_ms: Option<i64>,
@@ -291,19 +263,14 @@ impl DiagConcurrencyState {
             diagnostic_note: note.map(str::to_string),
         }
     }
-
-    /// No concurrency context — used for non-Xcode families.
     pub fn not_applicable() -> Self {
         Self::not_applicable_with_note(None)
     }
-
-    /// Legacy sentinel — historical row predates the diagnostics column.
     pub fn not_applicable_legacy() -> Self {
         Self::not_applicable_with_note(Some(
             "Historical row predates actual_toolchain_mapping_diagnostics_json.",
         ))
     }
-
     pub fn acquired_immediately(wait_ms: i64) -> Self {
         Self::serialized(
             DiagConcurrencyStatus::AcquiredImmediately,
@@ -312,7 +279,6 @@ impl DiagConcurrencyState {
             None,
         )
     }
-
     pub fn queued(wait_ms: i64, wait_deadline_ms: i64) -> Self {
         Self::serialized(
             DiagConcurrencyStatus::Queued,
@@ -321,7 +287,6 @@ impl DiagConcurrencyState {
             Some("Queued behind same-run Xcode work; build time is reported separately."),
         )
     }
-
     pub fn queue_timeout(wait_ms: i64, deadline_ms: i64) -> Self {
         Self::serialized(
             DiagConcurrencyStatus::QueueTimeout,
@@ -330,7 +295,6 @@ impl DiagConcurrencyState {
             None,
         )
     }
-
     pub fn cancelled_before_acquire() -> Self {
         Self::serialized(
             DiagConcurrencyStatus::CancelledBeforeAcquire,
@@ -339,7 +303,6 @@ impl DiagConcurrencyState {
             None,
         )
     }
-
     pub fn root_quarantined_before_reuse() -> Self {
         Self::serialized(
             DiagConcurrencyStatus::RootQuarantinedBeforeReuse,
@@ -352,32 +315,6 @@ impl DiagConcurrencyState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagConcurrencyMode {
-    None,
-    SerializedPerRun,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagConcurrencyStatus {
-    NotApplicable,
-    AcquiredImmediately,
-    Queued,
-    QueueTimeout,
-    CancelledBeforeAcquire,
-    RootQuarantinedBeforeReuse,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DiagCleanupState {
-    pub owner: DiagCleanupOwner,
-    pub plan: DiagCleanupPlan,
-    #[serde(default)]
-    pub aggregate_outcome_surfaces: Vec<String>,
-}
-
 impl DiagCleanupState {
     fn with_surfaces(owner: DiagCleanupOwner, plan: DiagCleanupPlan) -> Self {
         Self {
@@ -386,7 +323,6 @@ impl DiagCleanupState {
             aggregate_outcome_surfaces: CLEANUP_SURFACES.iter().map(|s| s.to_string()).collect(),
         }
     }
-
     pub fn none() -> Self {
         Self {
             owner: DiagCleanupOwner::None,
@@ -394,65 +330,18 @@ impl DiagCleanupState {
             aggregate_outcome_surfaces: vec![],
         }
     }
-
     pub fn delete_on_close() -> Self {
         Self::with_surfaces(
             DiagCleanupOwner::AcpSessionClose,
             DiagCleanupPlan::DeleteOnClose,
         )
     }
-
     pub fn defer_until_terminal_prune() -> Self {
         Self::with_surfaces(
             DiagCleanupOwner::GeneratedStateHousekeeping,
             DiagCleanupPlan::DeferUntilTerminalPrune,
         )
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagCleanupOwner {
-    None,
-    AcpSessionClose,
-    StartupRecoverySweep,
-    GeneratedStateHousekeeping,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagCleanupPlan {
-    None,
-    DeleteOnClose,
-    ReclaimAfterRestart,
-    QuarantineThenRecreate,
-    DeferUntilTerminalPrune,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DiagFamilyResult {
-    pub family: String,
-    pub effective_scope: Option<String>,
-    pub requested_scope: Option<String>,
-    pub scope_key_kind: Option<String>,
-    pub path_mode: DiagPathMode,
-    pub relative_root_suffix: String,
-    #[serde(default)]
-    pub created_directories: Vec<String>,
-    #[serde(default)]
-    pub unsupported_mappings: Vec<String>,
-    #[serde(default)]
-    pub validation_failures: Vec<String>,
-    pub setup_failure_reason: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagPathMode {
-    Disabled,
-    ArgumentsAndEnv,
-    EnvironmentOnly,
-    BestEffort,
 }
 
 #[cfg(test)]
@@ -541,12 +430,14 @@ mod tests {
         chk(&d, S::SetupFailed, true, None, RP);
         assert_eq!(d.setup.status, DiagSetupStatus::Failed);
         assert_eq!(
-            d.setup.failure_kind.as_deref(),
-            Some("toolchain_mapping_setup_failed")
-        );
-        assert_eq!(
-            d.setup.failure_reason.as_deref(),
-            Some("mapping_setup_disk_full")
+            (
+                d.setup.failure_kind.as_deref(),
+                d.setup.failure_reason.as_deref()
+            ),
+            (
+                Some("toolchain_mapping_setup_failed"),
+                Some("mapping_setup_disk_full")
+            )
         );
     }
 
@@ -554,12 +445,20 @@ mod tests {
     fn p066_diag_queue_timeout_sentinel_fields() {
         let d = D::queue_timeout("xcode", 1, 300_001, 300_000);
         chk(&d, S::QueueTimeout, true, None, RP);
-        assert_eq!(d.concurrency.status, DiagConcurrencyStatus::QueueTimeout);
         assert_eq!(
-            (d.concurrency.wait_ms, d.concurrency.wait_deadline_ms),
-            (Some(300_001), Some(300_000))
+            (
+                d.concurrency.status,
+                d.concurrency.wait_ms,
+                d.concurrency.wait_deadline_ms,
+                d.setup.status
+            ),
+            (
+                DiagConcurrencyStatus::QueueTimeout,
+                Some(300_001),
+                Some(300_000),
+                DiagSetupStatus::NotEvaluated
+            )
         );
-        assert_eq!(d.setup.status, DiagSetupStatus::NotEvaluated);
     }
 
     #[test]
@@ -571,14 +470,14 @@ mod tests {
 
     #[test]
     fn p066_diag_setup_and_queue_timeout_are_distinct_states() {
-        let s = D::setup_failed(
-            "xcode",
-            1,
-            "toolchain_mapping_setup_failed",
-            "mapping_setup_timeout",
-        );
         assert_ne!(
-            s.mapping_state,
+            D::setup_failed(
+                "xcode",
+                1,
+                "toolchain_mapping_setup_failed",
+                "mapping_setup_timeout"
+            )
+            .mapping_state,
             D::queue_timeout("xcode", 1, 300_000, 300_000).mapping_state
         );
     }
@@ -613,23 +512,14 @@ mod tests {
         let json = D::disabled_by_policy("claude", 1).to_json_string().unwrap();
         let d = D::from_json_or_legacy(Some(&json));
         assert_eq!(
-            (d.mapping_state, d.policy_source),
-            (S::DisabledByPolicy, RP)
+            (d.mapping_state, d.policy_source, d.provider_family.as_str()),
+            (S::DisabledByPolicy, RP, "claude")
         );
-        assert_eq!(d.provider_family, "claude");
     }
 
     #[test]
     fn p066_diag_mapping_state_as_str_matches_serde() {
-        for (st, exp) in [
-            (S::Active, "active"),
-            (S::DisabledByPolicy, "disabled_by_policy"),
-            (S::PolicyAbsent, "policy_absent"),
-            (S::UnsupportedFamily, "unsupported_family"),
-            (S::SetupFailed, "setup_failed"),
-            (S::QueueTimeout, "queue_timeout"),
-            (S::LegacyRowUnavailable, "legacy_row_unavailable"),
-        ] {
+        for &(st, exp) in S::ALL {
             assert_eq!(st.as_str(), exp);
             assert_eq!(serde_json::to_string(&st).unwrap(), format!("\"{exp}\""));
         }
@@ -640,8 +530,13 @@ mod tests {
         use DiagConcurrencyState as C;
         use DiagConcurrencyStatus as CS;
         let acq = C::acquired_immediately(5);
-        assert_eq!(acq.status, CS::AcquiredImmediately);
-        assert_eq!(acq.mode, DiagConcurrencyMode::SerializedPerRun);
+        assert_eq!(
+            (acq.status, acq.mode),
+            (
+                CS::AcquiredImmediately,
+                DiagConcurrencyMode::SerializedPerRun
+            )
+        );
         let q = C::queued(1800, 300_000);
         assert_eq!((q.status, q.wait_ms), (CS::Queued, Some(1800)));
         assert_eq!(C::queue_timeout(300_001, 300_000).status, CS::QueueTimeout);

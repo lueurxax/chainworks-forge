@@ -1,10 +1,4 @@
 //! Bounded R4 release validation. No filesystem, host access or release authority.
-//!
-//! Evidence is a redacted structured assertion supplied by a trusted collector,
-//! not an Apple payload or a cryptographic attestation. Hashes detect changed
-//! bytes, not a dishonest collector. The caller independently pins candidate
-//! identities, admitted workflow routes and the durable unresolved count.
-
 use crate::xcode_contract::{
     canonical_digest, parse_unique_json, trust_policy_digest, MAX_SAFE_INTEGER, TRUST_POLICY_ID,
 };
@@ -25,109 +19,31 @@ const H: EvidenceKind = EvidenceKind::InstalledHost;
 const F: EvidenceKind = EvidenceKind::Fixture;
 const G: EvidenceKind = EvidenceKind::RepositoryGate;
 
-/// Closed R4 proof vocabulary. A path-presence observation cannot provide the
-/// initial ID/path proof; fixture observations cannot provide installed proof.
-const CHECKS: &[(&str, EvidenceKind, &[&str])] = &[
-    ("ide_absent", H, &["ide_absent_before_and_after"]),
-    (
-        "packaged_launch_identity",
-        H,
-        &["packaged_signing_and_launch_chain"],
-    ),
-    (
-        "consent_scope",
-        H,
-        &[
-            "exact_principal_and_folder",
-            "global_permission_disabled",
-            "no_automatic_grants",
-        ],
-    ),
-    (
-        "cold_start",
-        H,
-        &["selected_service_acquired", "foreign_clients_untouched"],
-    ),
-    ("warm_attach", H, &["no_ide_or_service_restart"]),
-    (
-        "project_binding",
-        H,
-        &[
-            "initial_structured_id_and_exact_path",
-            "same_service_generation",
-            "fresh_exact_path_presence",
-            "explicit_id_read_via_broker_lease",
-        ],
-    ),
-    (
-        "foreign_project_rejection",
-        F,
-        &["foreign_selectors_handles_paths_denied_via_lease"],
-    ),
-    (
-        "trusted_project_admission",
-        F,
-        &[
-            "operator_trust_pins_root_project_uid_installation_generation_mapping",
-            "evaluated_permissions_and_tool_allowlist",
-            "absent_revoked_mismatched_authority_denied",
-        ],
-    ),
-    (
-        "scope_controls",
-        F,
-        &[
-            "closed_tested_adapters",
-            "explicit_bound_ids_and_path_handle_rules",
-            "fresh_drift_checks",
-            "unknown_default_prose_and_close_reopen_denied",
-            "blind_interval_and_external_references_acknowledged",
-        ],
-    ),
-    (
-        "reuse_revalidation",
-        F,
-        &["stale_project_service_policy_denied_before_prompt"],
-    ),
-    (
-        "broker_shim_exclusion",
-        F,
-        &["shared_coordinator", "concurrent_effect_dispatch_excluded"],
-    ),
-    (
-        "restart_recovery",
-        F,
-        &[
-            "stale_leases_invalidated",
-            "uncertainty_restored",
-            "zero_automatic_replay",
-        ],
-    ),
-    (
-        "effect_dedupe",
-        F,
-        &[
-            "repeat_nonce_and_new_key_zero_second_dispatch",
-            "fault_boundaries_and_journal_transitions",
-        ],
-    ),
-    (
-        "public_redaction",
-        F,
-        &["health_and_errors_no_private_details"],
-    ),
-    ("mixed_versions", F, &["old_new_clients_and_future_values"]),
-    (
-        "canonical_gates",
-        G,
-        &["required_gates_passed", "remote_only_ui_policy"],
-    ),
-    (
-        "required_capabilities",
-        F,
-        &["frozen_workflow_inventory_and_admitted_routes"],
-    ),
-];
+macro_rules! checks_table {
+    ($($name:literal, $kind:expr => [$($a:literal),+]);+ $(;)?) => {
+        const CHECKS: &[(&str, EvidenceKind, &[&str])] = &[$(($name, $kind, &[$($a),+])),+];
+    };
+}
+
+checks_table! {
+    "ide_absent", H => ["ide_absent_before_and_after"];
+    "packaged_launch_identity", H => ["packaged_signing_and_launch_chain"];
+    "consent_scope", H => ["exact_principal_and_folder", "global_permission_disabled", "no_automatic_grants"];
+    "cold_start", H => ["selected_service_acquired", "foreign_clients_untouched"];
+    "warm_attach", H => ["no_ide_or_service_restart"];
+    "project_binding", H => ["initial_structured_id_and_exact_path", "same_service_generation", "fresh_exact_path_presence", "explicit_id_read_via_broker_lease"];
+    "foreign_project_rejection", F => ["foreign_selectors_handles_paths_denied_via_lease"];
+    "trusted_project_admission", F => ["operator_trust_pins_root_project_uid_installation_generation_mapping", "evaluated_permissions_and_tool_allowlist", "absent_revoked_mismatched_authority_denied"];
+    "scope_controls", F => ["closed_tested_adapters", "explicit_bound_ids_and_path_handle_rules", "fresh_drift_checks", "unknown_default_prose_and_close_reopen_denied", "blind_interval_and_external_references_acknowledged"];
+    "reuse_revalidation", F => ["stale_project_service_policy_denied_before_prompt"];
+    "broker_shim_exclusion", F => ["shared_coordinator", "concurrent_effect_dispatch_excluded"];
+    "restart_recovery", F => ["stale_leases_invalidated", "uncertainty_restored", "zero_automatic_replay"];
+    "effect_dedupe", F => ["repeat_nonce_and_new_key_zero_second_dispatch", "fault_boundaries_and_journal_transitions"];
+    "public_redaction", F => ["health_and_errors_no_private_details"];
+    "mixed_versions", F => ["old_new_clients_and_future_values"];
+    "canonical_gates", G => ["required_gates_passed", "remote_only_ui_policy"];
+    "required_capabilities", F => ["frozen_workflow_inventory_and_admitted_routes"];
+}
 
 const IDENTITY_KEYS: &[&str] = &[
     "release_id",
@@ -142,78 +58,28 @@ const IDENTITY_KEYS: &[&str] = &[
     "consent_identity",
 ];
 
-// Each identity object is closed. All fields are required strings under R4.
-const IDENTITY_FIELDS: &[(&str, &[&str])] = &[
-    (
-        "app",
-        &[
-            "version",
-            "build",
-            "bundle_id",
-            "signing_team",
-            "designated_requirement_digest",
-            "artifact_digest",
-        ],
-    ),
-    (
-        "daemon",
-        &[
-            "version",
-            "build_sha",
-            "artifact_digest",
-            "signing_requirement_digest",
-            "db_schema_version",
-        ],
-    ),
-    (
-        "xcode",
-        &[
-            "version",
-            "build",
-            "toolchain_identity_digest",
-            "service_bundle_id",
-            "service_build",
-        ],
-    ),
-    (
-        "launch_identity",
-        &[
-            "mode",
-            "uid_pseudonym",
-            "daemon_executable_digest",
-            "bridge_executable_digest",
-            "daemon_signing_requirement_digest",
-            "bridge_signing_requirement_digest",
-        ],
-    ),
-    (
-        "service_generation",
-        &[
-            "boot_identity",
-            "start_identity",
-            "pid",
-            "bundle_identity_digest",
-            "executable_identity_digest",
-        ],
-    ),
-    (
-        "contract",
-        &[
-            "manifest_digest",
-            "schema_bundle_digest",
-            "effective_policy_digest",
-            "binding_digest",
-            "trust_policy_id",
-            "trust_policy_digest",
-        ],
-    ),
-];
+macro_rules! field_groups {
+    ($($k:literal => [$($f:literal),+]);+ $(;)?) => {
+        const IDENTITY_FIELDS: &[(&str, &[&str])] = &[$(($k, &[$($f),+])),+];
+    };
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReleaseVerdict {
-    Pass,
-    Hold,
+field_groups! {
+    "app" => ["version", "build", "bundle_id", "signing_team", "designated_requirement_digest", "artifact_digest"];
+    "daemon" => ["version", "build_sha", "artifact_digest", "signing_requirement_digest", "db_schema_version"];
+    "xcode" => ["version", "build", "toolchain_identity_digest", "service_bundle_id", "service_build"];
+    "launch_identity" => ["mode", "uid_pseudonym", "daemon_executable_digest", "bridge_executable_digest", "daemon_signing_requirement_digest", "bridge_signing_requirement_digest"];
+    "service_generation" => ["boot_identity", "start_identity", "pid", "bundle_identity_digest", "executable_identity_digest"];
+    "contract" => ["manifest_digest", "schema_bundle_digest", "effective_policy_digest", "binding_digest", "trust_policy_id", "trust_policy_digest"];
+}
+
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]];
+    pub enum ReleaseVerdict { Pass, Hold }
+    pub enum CheckStatus { Pass, Fail, Unknown, NotRun }
+    #[derive(Ord, PartialOrd)]
+    pub enum CapabilityRoute { HeadlessMcp, CanonicalGate, ExistingFilesystem }
+    pub enum EvidenceKind { Fixture, InstalledHost, RepositoryGate }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -234,7 +100,6 @@ pub struct ReleaseValidation {
     pub holds: BTreeSet<HoldReason>,
 }
 
-/// Errors deliberately contain no caller-controlled text or paths.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ReleaseError {
     #[error("Release validation input exceeds its bound.")]
@@ -253,9 +118,6 @@ pub enum ReleaseError {
     VerdictMismatch,
 }
 
-/// Independently assembled candidate identity and frozen workflow requirements.
-/// Callers must derive artifact digests and journal counts from trusted readback,
-/// never by copying the receipt being validated.
 #[derive(Clone, Debug)]
 pub struct ReleaseCandidate {
     pub identity: Value,
@@ -268,88 +130,32 @@ impl ReleaseCandidate {
         validate_candidate(self)?;
         canonical_digest(
             "cw.xcode.release-source.v1",
-            &serde_json::json!({"identity": self.identity,
-                "required_capabilities": self.required_capabilities}),
+            &serde_json::json!({"identity": self.identity, "required_capabilities": self.required_capabilities}),
         )
         .map_err(|_| ReleaseError::InvalidCandidate)
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckStatus {
-    Pass,
-    Fail,
-    Unknown,
-    NotRun,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CapabilityRoute {
-    HeadlessMcp,
-    CanonicalGate,
-    ExistingFilesystem,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EvidenceKind {
-    Fixture,
-    InstalledHost,
-    RepositoryGate,
-}
-
-macro_rules! release_structs {
-    ($($(#[$m:meta])* pub struct $name:ident { $($body:tt)* })*) => {
-        $(
-            $(#[$m])*
-            #[derive(Clone, Debug, Serialize, Deserialize)]
-            #[serde(deny_unknown_fields)]
-            pub struct $name { $($body)* }
-        )*
-    };
-}
-
-release_structs! {
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, Serialize, Deserialize)] #[serde(deny_unknown_fields)]];
     pub struct ReleaseCheck {
-        pub status: CheckStatus,
-        pub observed_at: String,
-        pub evidence_refs: Vec<String>,
-        pub details: String,
-        pub source_identity_digest: String,
+        pub status: CheckStatus, pub observed_at: String, pub evidence_refs: Vec<String>,
+        pub details: String, pub source_identity_digest: String,
     }
     pub struct ReleaseCapability {
-        pub capability: String,
-        pub required_by: String,
-        pub route: CapabilityRoute,
-        pub status: CheckStatus,
-        pub evidence_refs: Vec<String>,
+        pub capability: String, pub required_by: String, pub route: CapabilityRoute,
+        pub status: CheckStatus, pub evidence_refs: Vec<String>,
     }
     pub struct RequiredCapability {
-        pub capability: String,
-        pub required_by: String,
-        pub admitted_routes: Vec<CapabilityRoute>,
+        pub capability: String, pub required_by: String, pub admitted_routes: Vec<CapabilityRoute>,
     }
-    pub struct EvidenceCheck {
-        pub status: CheckStatus,
-        pub assertions: Vec<String>,
-    }
+    pub struct EvidenceCheck { pub status: CheckStatus, pub assertions: Vec<String> }
     pub struct EvidenceCapability {
-        pub capability: String,
-        pub required_by: String,
-        pub route: CapabilityRoute,
-        pub status: CheckStatus,
+        pub capability: String, pub required_by: String, pub route: CapabilityRoute, pub status: CheckStatus,
     }
-    /// Redacted collector envelope. Its kind is provenance supplied by the caller,
-    /// not something this filesystem-free validator can independently establish.
     pub struct ReleaseEvidence {
-        pub schema_version: u32,
-        pub contract_revision: u32,
-        pub source_identity_digest: String,
-        pub observed_at: String,
-        pub kind: EvidenceKind,
-        pub checks: BTreeMap<String, EvidenceCheck>,
+        pub schema_version: u32, pub contract_revision: u32, pub source_identity_digest: String,
+        pub observed_at: String, pub kind: EvidenceKind, pub checks: BTreeMap<String, EvidenceCheck>,
         pub capabilities: Vec<EvidenceCapability>,
     }
 }
@@ -362,8 +168,6 @@ fn has_dups<T: Ord>(items: &[T]) -> bool {
     items.iter().collect::<BTreeSet<_>>().len() != items.len()
 }
 
-/// Validates only bounded bytes and independently supplied expected identities.
-/// No receipt or evidence files are created, repaired, relabelled or published.
 pub fn validate_release_receipt(
     receipt: &[u8],
     candidate: &ReleaseCandidate,
@@ -383,10 +187,10 @@ pub fn validate_release_receipt(
             ReleaseError::InputTooLarge,
         )?;
     }
-    let error = ReleaseError::InvalidReceipt;
+    let err = ReleaseError::InvalidReceipt;
     let required = validate_candidate(candidate)?;
     let source = candidate.source_identity_digest()?;
-    let value = parse_unique_json(receipt).map_err(|_| error)?;
+    let value = parse_unique_json(receipt).map_err(|_| err)?;
     const ROOT_KEYS: &[&str] = &[
         "schema_version",
         "release_id",
@@ -407,18 +211,18 @@ pub fn validate_release_receipt(
         "verdict",
         "receipt_digest",
     ];
-    let root = object(&value, ROOT_KEYS, error)?;
-    ensure(root["schema_version"].as_u64() == Some(1), error)?;
-    let receipt_hash = digest_value(&root["receipt_digest"], error)?;
+    let root = object(&value, ROOT_KEYS, err)?;
+    ensure(root["schema_version"].as_u64() == Some(1), err)?;
+    let receipt_hash = digest_value(&root["receipt_digest"], err)?;
     let mut unhashed = root.clone();
     unhashed.remove("receipt_digest");
     ensure(
-        canonical_digest("cw.xcode.receipt.v1", &Value::Object(unhashed)).map_err(|_| error)?
+        canonical_digest("cw.xcode.receipt.v1", &Value::Object(unhashed)).map_err(|_| err)?
             == receipt_hash,
         ReleaseError::ReceiptDigestMismatch,
     )?;
-    let generated_at = timestamp(string(&root["generated_at"], error)?, error)?;
-    validate_identity_fields(root, error)?;
+    let generated_at = timestamp(string(&root["generated_at"], err)?, err)?;
+    validate_identity_fields(root, err)?;
     let consent = object(
         &root["consent"],
         &[
@@ -427,48 +231,48 @@ pub fn validate_release_receipt(
             "folder_scope_digest",
             "evidence_ref",
         ],
-        error,
+        err,
     )?;
-    digest_value(&consent["principal_digest"], error)?;
-    digest_value(&consent["folder_scope_digest"], error)?;
-    let consent_status = string(&consent["status"], error)?;
+    digest_value(&consent["principal_digest"], err)?;
+    digest_value(&consent["folder_scope_digest"], err)?;
+    let consent_status = string(&consent["status"], err)?;
     ensure(
         ["approved", "denied", "unknown"].contains(&consent_status),
-        error,
+        err,
     )?;
-    let consent_ref = string(&consent["evidence_ref"], error)?;
-    evidence_path(consent_ref, error)?;
-    let checks: BTreeMap<String, ReleaseCheck> = decode(&root["checks"], error)?;
+    let consent_ref = string(&consent["evidence_ref"], err)?;
+    evidence_path(consent_ref, err)?;
+    let checks: BTreeMap<String, ReleaseCheck> = decode(&root["checks"], err)?;
     ensure(
         checks.len() == CHECKS.len() && CHECKS.iter().all(|(n, _, _)| checks.contains_key(*n)),
-        error,
+        err,
     )?;
     for check in checks.values() {
-        timestamp(&check.observed_at, error)?;
-        digest_text(&check.source_identity_digest, error)?;
+        timestamp(&check.observed_at, err)?;
+        digest_text(&check.source_identity_digest, err)?;
         redacted_details(&check.details)?;
-        validate_refs(&check.evidence_refs, error)?;
+        validate_refs(&check.evidence_refs, err)?;
     }
-    let capabilities: Vec<ReleaseCapability> = decode(&root["capabilities"], error)?;
+    let capabilities: Vec<ReleaseCapability> = decode(&root["capabilities"], err)?;
     validate_capabilities(
         capabilities.iter().map(|c| (&c.capability, &c.required_by)),
-        error,
+        err,
     )?;
     for row in &capabilities {
-        validate_refs(&row.evidence_refs, error)?;
+        validate_refs(&row.evidence_refs, err)?;
     }
     let unresolved = root["unresolved_attempt_count"]
         .as_u64()
         .filter(|n| *n <= MAX_SAFE_INTEGER)
-        .ok_or(error)?;
-    let declared: ReleaseVerdict = decode(&root["verdict"], error)?;
+        .ok_or(err)?;
+    let declared: ReleaseVerdict = decode(&root["verdict"], err)?;
     let manifest = root["evidence_manifest"]
         .as_object()
         .filter(|m| m.len() <= MAX_EVIDENCE_FILES)
-        .ok_or(error)?;
+        .ok_or(err)?;
     for (path, hash) in manifest {
-        evidence_path(path, error)?;
-        digest_value(hash, error)?;
+        evidence_path(path, err)?;
+        digest_value(hash, err)?;
     }
 
     let mut holds = BTreeSet::new();
@@ -495,8 +299,6 @@ pub fn validate_release_receipt(
         holds.insert(HoldReason::UnresolvedAttempts);
     }
 
-    // Validate every supplied envelope, including extras, before retaining only
-    // digest-matching manifest entries. Extra bytes cannot silently provide proof.
     let mut admitted = BTreeMap::new();
     for (path, bytes) in evidence {
         evidence_path(path, ReleaseError::InvalidEvidence)?;
@@ -512,23 +314,20 @@ pub fn validate_release_receipt(
         }
         admitted.insert(path.as_str(), obs);
     }
-    if manifest
-        .keys()
-        .any(|path| !admitted.contains_key(path.as_str()))
-    {
+    if manifest.keys().any(|p| !admitted.contains_key(p.as_str())) {
         holds.insert(HoldReason::MissingEvidence);
     }
     let mut referenced = BTreeSet::from([consent_ref]);
     for (name, kind, assertions) in CHECKS {
         let check = &checks[*name];
         referenced.extend(check.evidence_refs.iter().map(String::as_str));
-        let check_time = timestamp(&check.observed_at, error)?;
+        let check_time = timestamp(&check.observed_at, err)?;
         let mut covered = BTreeSet::new();
         let mut matched = !check.evidence_refs.is_empty();
         for path in &check.evidence_refs {
             match admitted.get(path.as_str()) {
                 Some(obs)
-                    if obs.kind == *kind && timestamp(&obs.observed_at, error)? <= check_time =>
+                    if obs.kind == *kind && timestamp(&obs.observed_at, err)? <= check_time =>
                 {
                     if let Some(p) = obs
                         .checks
@@ -577,10 +376,8 @@ pub fn validate_release_receipt(
             .iter()
             .find(|r| r.capability == row.capability && r.required_by == row.required_by);
         let route_kind = match row.route {
-            CapabilityRoute::HeadlessMcp | CapabilityRoute::ExistingFilesystem => {
-                EvidenceKind::InstalledHost
-            }
-            CapabilityRoute::CanonicalGate => EvidenceKind::RepositoryGate,
+            CapabilityRoute::HeadlessMcp | CapabilityRoute::ExistingFilesystem => H,
+            CapabilityRoute::CanonicalGate => G,
         };
         let covered = !row.evidence_refs.is_empty()
             && row.evidence_refs.iter().all(|path| {
@@ -618,51 +415,47 @@ pub fn validate_release_receipt(
 fn validate_candidate(
     candidate: &ReleaseCandidate,
 ) -> Result<Vec<RequiredCapability>, ReleaseError> {
-    let error = ReleaseError::InvalidCandidate;
+    let err = ReleaseError::InvalidCandidate;
     bound_value(&candidate.identity, 0)?;
     bound_value(&candidate.required_capabilities, 0)?;
-    let identity = object(&candidate.identity, IDENTITY_KEYS, error)?;
-    validate_identity_fields(identity, error)?;
-    let consent = object(
+    let identity = object(&candidate.identity, IDENTITY_KEYS, err)?;
+    validate_identity_fields(identity, err)?;
+    object(
         &identity["consent_identity"],
         &["principal_digest", "folder_scope_digest"],
-        error,
-    )?;
-    consent
-        .values()
-        .try_for_each(|v| digest_value(v, error).map(|_| ()))?;
-    let required: Vec<RequiredCapability> = decode(&candidate.required_capabilities, error)?;
+        err,
+    )?
+    .values()
+    .try_for_each(|v| digest_value(v, err).map(|_| ()))?;
+    let required: Vec<RequiredCapability> = decode(&candidate.required_capabilities, err)?;
     validate_capabilities(
         required.iter().map(|r| (&r.capability, &r.required_by)),
-        error,
+        err,
     )?;
     for row in &required {
         ensure(
             row.admitted_routes.len() <= 3 && !has_dups(&row.admitted_routes),
-            error,
+            err,
         )?;
     }
-    ensure(
-        candidate.unresolved_attempt_count <= MAX_SAFE_INTEGER,
-        error,
-    )?;
+    ensure(candidate.unresolved_attempt_count <= MAX_SAFE_INTEGER, err)?;
     Ok(required)
 }
 
 fn validate_identity_fields(
     root: &Map<String, Value>,
-    error: ReleaseError,
+    err: ReleaseError,
 ) -> Result<(), ReleaseError> {
-    label(string(&root["release_id"], error)?, error)?;
-    hex(string(&root["source_commit"], error)?, &[40, 64], error)?;
-    digest_value(&root["source_content_digest"], error)?;
+    label(string(&root["release_id"], err)?, err)?;
+    hex(string(&root["source_commit"], err)?, &[40, 64], err)?;
+    digest_value(&root["source_content_digest"], err)?;
     for (name, keys) in IDENTITY_FIELDS {
-        for (key, value) in object(&root[*name], keys, error)? {
-            let text = string(value, error)?;
+        for (key, value) in object(&root[*name], keys, err)? {
+            let text = string(value, err)?;
             if key.ends_with("_digest") {
-                digest_text(text, error)?;
+                digest_text(text, err)?;
             } else if key == "build_sha" {
-                hex(text, &[40, 64], error)?;
+                hex(text, &[40, 64], err)?;
             } else if key == "pid" || key == "db_schema_version" {
                 ensure(
                     !text.is_empty()
@@ -670,33 +463,32 @@ fn validate_identity_fields(
                         && !text.starts_with('0')
                         && text.bytes().all(|c| c.is_ascii_digit())
                         && text.parse::<u32>().is_ok(),
-                    error,
+                    err,
                 )?;
             } else {
-                label(text, error)?;
+                label(text, err)?;
             }
         }
     }
     ensure(
-        ["packaged", "development"].contains(&string(&root["launch_identity"]["mode"], error)?)
+        ["packaged", "development"].contains(&string(&root["launch_identity"]["mode"], err)?)
             && root["contract"]["trust_policy_id"] == TRUST_POLICY_ID
-            && root["contract"]["trust_policy_digest"]
-                == trust_policy_digest().map_err(|_| error)?,
-        error,
+            && root["contract"]["trust_policy_digest"] == trust_policy_digest().map_err(|_| err)?,
+        err,
     )
 }
 
 fn validate_evidence(bytes: &[u8]) -> Result<ReleaseEvidence, ReleaseError> {
-    let error = ReleaseError::InvalidEvidence;
-    let obs: ReleaseEvidence = decode(&parse_unique_json(bytes).map_err(|_| error)?, error)?;
+    let err = ReleaseError::InvalidEvidence;
+    let obs: ReleaseEvidence = decode(&parse_unique_json(bytes).map_err(|_| err)?, err)?;
     ensure(
         obs.schema_version == 1 && obs.contract_revision == 4 && obs.checks.len() <= CHECKS.len(),
-        error,
+        err,
     )?;
-    digest_text(&obs.source_identity_digest, error)?;
-    timestamp(&obs.observed_at, error)?;
+    digest_text(&obs.source_identity_digest, err)?;
+    timestamp(&obs.observed_at, err)?;
     for (name, check) in &obs.checks {
-        let (_, _, allowed) = CHECKS.iter().find(|(n, _, _)| n == name).ok_or(error)?;
+        let (_, _, allowed) = CHECKS.iter().find(|(n, _, _)| n == name).ok_or(err)?;
         ensure(
             check.assertions.len() <= allowed.len()
                 && !has_dups(&check.assertions)
@@ -704,29 +496,29 @@ fn validate_evidence(bytes: &[u8]) -> Result<ReleaseEvidence, ReleaseError> {
                     .assertions
                     .iter()
                     .all(|a| allowed.contains(&a.as_str())),
-            error,
+            err,
         )?;
     }
     validate_capabilities(
         obs.capabilities
             .iter()
             .map(|c| (&c.capability, &c.required_by)),
-        error,
+        err,
     )?;
     Ok(obs)
 }
 
 fn validate_capabilities<'a>(
     rows: impl Iterator<Item = (&'a String, &'a String)>,
-    error: ReleaseError,
+    err: ReleaseError,
 ) -> Result<(), ReleaseError> {
     let mut seen = BTreeSet::new();
     for (cap, req) in rows {
-        label(cap, error)?;
-        label(req, error)?;
+        label(cap, err)?;
+        label(req, err)?;
         ensure(
             seen.insert((cap, req)) && seen.len() <= MAX_CAPABILITIES,
-            error,
+            err,
         )?;
     }
     Ok(())
@@ -735,60 +527,60 @@ fn validate_capabilities<'a>(
 fn object<'a>(
     value: &'a Value,
     keys: &[&str],
-    error: ReleaseError,
+    err: ReleaseError,
 ) -> Result<&'a Map<String, Value>, ReleaseError> {
-    let obj = value.as_object().ok_or(error)?;
+    let obj = value.as_object().ok_or(err)?;
     ensure(
         obj.len() == keys.len() && keys.iter().all(|k| obj.contains_key(*k)),
-        error,
+        err,
     )?;
     Ok(obj)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(
     value: &Value,
-    error: ReleaseError,
+    err: ReleaseError,
 ) -> Result<T, ReleaseError> {
-    serde_json::from_value(value.clone()).map_err(|_| error)
+    serde_json::from_value(value.clone()).map_err(|_| err)
 }
 
-fn string(value: &Value, error: ReleaseError) -> Result<&str, ReleaseError> {
-    value.as_str().ok_or(error)
+fn string(value: &Value, err: ReleaseError) -> Result<&str, ReleaseError> {
+    value.as_str().ok_or(err)
 }
 
-fn hex(value: &str, lengths: &[usize], error: ReleaseError) -> Result<(), ReleaseError> {
+fn hex(value: &str, lengths: &[usize], err: ReleaseError) -> Result<(), ReleaseError> {
     ensure(
         lengths.contains(&value.len())
             && value
                 .bytes()
                 .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
-        error,
+        err,
     )
 }
 
-fn digest_text(value: &str, error: ReleaseError) -> Result<(), ReleaseError> {
-    hex(value, &[64], error)
+fn digest_text(value: &str, err: ReleaseError) -> Result<(), ReleaseError> {
+    hex(value, &[64], err)
 }
 
-fn digest_value(value: &Value, error: ReleaseError) -> Result<&str, ReleaseError> {
-    let text = string(value, error)?;
-    digest_text(text, error)?;
+fn digest_value(value: &Value, err: ReleaseError) -> Result<&str, ReleaseError> {
+    let text = string(value, err)?;
+    digest_text(text, err)?;
     Ok(text)
 }
 
-fn timestamp(value: &str, error: ReleaseError) -> Result<DateTime<FixedOffset>, ReleaseError> {
+fn timestamp(value: &str, err: ReleaseError) -> Result<DateTime<FixedOffset>, ReleaseError> {
     ensure(
         value.len() <= 35
             && (value.ends_with('Z') || value.ends_with("+00:00"))
             && value.contains('T'),
-        error,
+        err,
     )?;
-    let time = DateTime::parse_from_rfc3339(value).map_err(|_| error)?;
-    ensure(time.offset().local_minus_utc() == 0, error)?;
+    let time = DateTime::parse_from_rfc3339(value).map_err(|_| err)?;
+    ensure(time.offset().local_minus_utc() == 0, err)?;
     Ok(time)
 }
 
-fn label(value: &str, error: ReleaseError) -> Result<(), ReleaseError> {
+fn label(value: &str, err: ReleaseError) -> Result<(), ReleaseError> {
     ensure(
         !value.is_empty()
             && value.len() <= 128
@@ -798,19 +590,19 @@ fn label(value: &str, error: ReleaseError) -> Result<(), ReleaseError> {
             && value.as_bytes()[0].is_ascii_alphanumeric()
             && !["latest", "unknown", "none", "null", "na", "n-a", "pending"]
                 .contains(&value.to_ascii_lowercase().as_str()),
-        error,
+        err,
     )?;
     reject_secret(value)
 }
 
-fn evidence_path(value: &str, error: ReleaseError) -> Result<(), ReleaseError> {
-    ensure(!value.is_empty() && value.len() <= 256, error)?;
-    value.split('/').try_for_each(|part| label(part, error))
+fn evidence_path(value: &str, err: ReleaseError) -> Result<(), ReleaseError> {
+    ensure(!value.is_empty() && value.len() <= 256, err)?;
+    value.split('/').try_for_each(|part| label(part, err))
 }
 
-fn validate_refs(refs: &[String], error: ReleaseError) -> Result<(), ReleaseError> {
-    ensure(refs.len() <= MAX_REFS && !has_dups(refs), error)?;
-    refs.iter().try_for_each(|path| evidence_path(path, error))
+fn validate_refs(refs: &[String], err: ReleaseError) -> Result<(), ReleaseError> {
+    ensure(refs.len() <= MAX_REFS && !has_dups(refs), err)?;
+    refs.iter().try_for_each(|path| evidence_path(path, err))
 }
 
 fn reject_secret(value: &str) -> Result<(), ReleaseError> {

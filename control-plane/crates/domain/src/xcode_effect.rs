@@ -16,30 +16,96 @@ crate::enum_text::impl_text_codec! {
     as_str(self);
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EffectOrigin {
-    Lifecycle,
-    Mcp,
-    Shim,
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]];
+    pub enum EffectOrigin { Lifecycle, Mcp, Shim }
+    pub enum EffectClass { Mutate, Execute }
+    pub enum EffectErrorCode {
+        CancelledBeforeDispatch, TerminalFailure, OutcomeUnknown,
+        ReconciledNotApplied, ReconciledPartial,
+    }
+    pub enum UncertaintyReason {
+        Restart, TransportLost, PartialEffect, AsyncInFlight, CancelledAfterDispatch,
+    }
+    pub enum ReconciliationDisposition { Applied, NotApplied, Partial }
+    pub enum InputReasonCode {
+        InvalidText, InvalidUuid, InvalidDigest, InvalidProjectKey, BindingRequired, InvalidSchema,
+        InvalidTimestamp, InvalidRevision, InvalidOutcome, InvalidEvidenceReference,
+        UnsettledOperation, InvalidLimit, InvalidCursor,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EffectClass {
-    Mutate,
-    Execute,
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)] #[serde(deny_unknown_fields)]];
+    pub struct ProjectKey {
+        pub version: u32, pub uid: u32, pub canonical_path: String, pub device: String, pub inode: String,
+    }
+    pub struct SchemaIdentity {
+        pub contract_id: String, pub version: u32, pub manifest_digest: String, pub schema_digest: String,
+    }
+    pub struct NormalizedIntent {
+        pub run_id: Uuid, pub owner_lineage: String, pub invocation_id: Uuid, pub project_key: ProjectKey,
+        pub operation_key: Uuid, pub operation: String, pub target_digest: String,
+        pub binding_digest: Option<String>, pub request_digest: String, pub origin: EffectOrigin,
+        pub effect_class: EffectClass, pub result_schema: SchemaIdentity,
+    }
+    pub struct HistoricalResult {
+        pub schema_version: u32, pub schema: SchemaIdentity, pub payload: HistoricalPayload,
+        pub result_digest: String,
+    }
+    pub struct SettlementProof {
+        pub evidence_ref: String, pub active_operation_check_ref: String, pub no_operation_in_flight: bool,
+    }
+    pub struct Reconciliation {
+        pub operator_id: String, pub inspected_state: RedactedText, pub proof: SettlementProof,
+        pub disposition: ReconciliationDisposition, pub outcome: HistoricalResult,
+    }
+    pub struct StoredAttempt {
+        pub sequence: i64, pub attempt_id: Uuid, pub nonce: Uuid, pub intent: NormalizedIntent,
+        pub state: AttemptState, pub revision: i64, pub created_at: DateTime<Utc>,
+        pub updated_at: DateTime<Utc>, pub dispatched_at: Option<DateTime<Utc>>,
+        pub completed_at: Option<DateTime<Utc>>, pub outcome: Option<HistoricalResult>,
+        pub result_digest: Option<String>, pub uncertainty_reason: Option<UncertaintyReason>,
+        pub settlement_proof: Option<SettlementProof>, pub reconciliation: Option<Reconciliation>,
+        pub reconciliation_evidence_ref: Option<String>,
+    }
 }
 
-/// A frozen identity supplied by the future coordinator, not a verified binding.
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)] #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]];
+    pub enum HistoricalPayload {
+        Result { summary: RedactedText },
+        Error { code: EffectErrorCode, message: RedactedText },
+    }
+    pub enum Completion {
+        Succeeded { outcome: HistoricalResult, proof: SettlementProof },
+        Failed { outcome: HistoricalResult, proof: SettlementProof },
+        Unknown { reason: UncertaintyReason },
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectKey {
-    pub version: u32,
-    pub uid: u32,
-    pub canonical_path: String,
-    pub device: String,
-    pub inode: String,
+#[serde(try_from = "String", into = "String")]
+pub struct RedactedText(String);
+
+impl RedactedText {
+    pub fn new(value: &str) -> Result<Self, InputError> {
+        validate_text("redacted_text", value, 512)?;
+        let redacted = crate::error_sanitizer::strip_credentials_from_error(value);
+        validate_text("redacted_text", &redacted, 512)?;
+        Ok(Self(redacted))
+    }
+}
+impl TryFrom<String> for RedactedText {
+    type Error = InputError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(&value)
+    }
+}
+impl From<RedactedText> for String {
+    fn from(value: RedactedText) -> Self {
+        value.0
+    }
 }
 
 impl ProjectKey {
@@ -69,16 +135,6 @@ impl ProjectKey {
     }
 }
 
-/// Immutable local contract identity is retained even if future admission changes.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SchemaIdentity {
-    pub contract_id: String,
-    pub version: u32,
-    pub manifest_digest: String,
-    pub schema_digest: String,
-}
-
 impl SchemaIdentity {
     pub fn validate(&self) -> Result<(), InputError> {
         validate_text("contract_id", &self.contract_id, 128)?;
@@ -90,23 +146,6 @@ impl SchemaIdentity {
         validate_digest("manifest_digest", &self.manifest_digest)?;
         validate_digest("schema_digest", &self.schema_digest)
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NormalizedIntent {
-    pub run_id: Uuid,
-    pub owner_lineage: String,
-    pub invocation_id: Uuid,
-    pub project_key: ProjectKey,
-    pub operation_key: Uuid,
-    pub operation: String,
-    pub target_digest: String,
-    pub binding_digest: Option<String>,
-    pub request_digest: String,
-    pub origin: EffectOrigin,
-    pub effect_class: EffectClass,
-    pub result_schema: SchemaIdentity,
 }
 
 impl NormalizedIntent {
@@ -134,75 +173,11 @@ impl NormalizedIntent {
         self.result_schema.validate()
     }
 
-    /// Invocation is provenance, not retry identity. Keep the original invocation.
     pub fn same_operation(&self, other: &Self) -> bool {
         let mut retry = other.clone();
         retry.invocation_id = self.invocation_id;
         self == &retry
     }
-}
-
-/// Only bounded summaries enter this journal; no arbitrary JSON or provider bytes.
-/// Adapters must redact domain-specific secrets too; generic sanitization is not
-/// proof that arbitrary upstream text is safe to persist.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct RedactedText(String);
-
-impl RedactedText {
-    pub fn new(value: &str) -> Result<Self, InputError> {
-        validate_text("redacted_text", value, 512)?;
-        let redacted = crate::error_sanitizer::strip_credentials_from_error(value);
-        validate_text("redacted_text", &redacted, 512)?;
-        Ok(Self(redacted))
-    }
-}
-
-impl TryFrom<String> for RedactedText {
-    type Error = InputError;
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::new(&value)
-    }
-}
-
-impl From<RedactedText> for String {
-    fn from(value: RedactedText) -> Self {
-        value.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EffectErrorCode {
-    CancelledBeforeDispatch,
-    TerminalFailure,
-    OutcomeUnknown,
-    ReconciledNotApplied,
-    ReconciledPartial,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum HistoricalPayload {
-    Result {
-        summary: RedactedText,
-    },
-    Error {
-        code: EffectErrorCode,
-        message: RedactedText,
-    },
-}
-
-/// A journal readback envelope, not the future manifest-generated tool result.
-/// The digest is supplied by the domain adapter; this module does not invent a
-/// substitute canonical JSON algorithm or derive authority from serialization.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HistoricalResult {
-    pub schema_version: u32,
-    pub schema: SchemaIdentity,
-    pub payload: HistoricalPayload,
-    pub result_digest: String,
 }
 
 impl HistoricalResult {
@@ -233,26 +208,6 @@ impl HistoricalResult {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UncertaintyReason {
-    Restart,
-    TransportLost,
-    PartialEffect,
-    AsyncInFlight,
-    CancelledAfterDispatch,
-}
-
-/// Evidence assertions from a trusted adapter. DB validation is not verification
-/// of the referenced evidence and is never an authorization endpoint.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SettlementProof {
-    pub evidence_ref: String,
-    pub active_operation_check_ref: String,
-    pub no_operation_in_flight: bool,
-}
-
 impl SettlementProof {
     pub fn validate(&self) -> Result<(), InputError> {
         validate_evidence_ref("evidence_ref", &self.evidence_ref)?;
@@ -266,40 +221,6 @@ impl SettlementProof {
             InputReasonCode::UnsettledOperation,
         )
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Completion {
-    Succeeded {
-        outcome: HistoricalResult,
-        proof: SettlementProof,
-    },
-    Failed {
-        outcome: HistoricalResult,
-        proof: SettlementProof,
-    },
-    Unknown {
-        reason: UncertaintyReason,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReconciliationDisposition {
-    Applied,
-    NotApplied,
-    Partial,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Reconciliation {
-    pub operator_id: String,
-    pub inspected_state: RedactedText,
-    pub proof: SettlementProof,
-    pub disposition: ReconciliationDisposition,
-    pub outcome: HistoricalResult,
 }
 
 impl Reconciliation {
@@ -319,49 +240,10 @@ impl Reconciliation {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StoredAttempt {
-    pub sequence: i64,
-    pub attempt_id: Uuid,
-    pub nonce: Uuid,
-    pub intent: NormalizedIntent,
-    pub state: AttemptState,
-    pub revision: i64,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub dispatched_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
-    pub outcome: Option<HistoricalResult>,
-    pub result_digest: Option<String>,
-    pub uncertainty_reason: Option<UncertaintyReason>,
-    pub settlement_proof: Option<SettlementProof>,
-    pub reconciliation: Option<Reconciliation>,
-    pub reconciliation_evidence_ref: Option<String>,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AttemptRevision {
     pub attempt_id: Uuid,
     pub revision: i64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InputReasonCode {
-    InvalidText,
-    InvalidUuid,
-    InvalidDigest,
-    InvalidProjectKey,
-    BindingRequired,
-    InvalidSchema,
-    InvalidTimestamp,
-    InvalidRevision,
-    InvalidOutcome,
-    InvalidEvidenceReference,
-    UnsettledOperation,
-    InvalidLimit,
-    InvalidCursor,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -378,11 +260,7 @@ impl InputError {
 }
 
 fn ensure(ok: bool, field: &'static str, code: InputReasonCode) -> Result<(), InputError> {
-    if ok {
-        Ok(())
-    } else {
-        Err(InputError::new(field, code))
-    }
+    ok.then_some(()).ok_or_else(|| InputError::new(field, code))
 }
 
 pub fn validate_text(field: &'static str, value: &str, max_bytes: usize) -> Result<(), InputError> {

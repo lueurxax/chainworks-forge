@@ -1,17 +1,99 @@
-//! P113 exact provenance and independent review decisions. Author coverage is
-//! deliberately separate from a reviewer's verification of an item.
+//! P113 exact provenance and independent review decisions.
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::ids::RunId;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct SourceReference {
-    pub run_id: RunId,
-    pub name: String,
-    pub producing_generation: i64,
-    pub source_sha256: String,
+pub const REVIEW_OBLIGATION_SCHEMA_VERSION: u32 = 1;
+
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]];
+    #[derive(Hash)]
+    pub struct SourceReference {
+        pub run_id: RunId, pub name: String, pub producing_generation: i64, pub source_sha256: String,
+    }
+    #[derive(Hash)]
+    #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum EvidenceSelector { Bytes { start: u64, end: u64 }, JsonPointer { pointer: String } }
+    pub struct EvidenceReference { pub source: SourceReference, pub selector: EvidenceSelector }
+    pub struct ReviewCriterion {
+        pub criterion_id: String, pub required: bool, pub sources: Vec<EvidenceReference>,
+        #[serde(default)] pub source_issue_ids: Vec<SourceIssueReference>,
+    }
+    pub struct SourceIssueReference { pub source: SourceReference, pub issue_id: String }
+    pub struct ReviewObligation {
+        pub required: bool, pub owner_class: String, pub status: String, pub status_basis: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub resume_when: Option<String>,
+    }
+    pub struct ReviewItemRevision {
+        pub run_id: RunId, pub source_review_pass_id: String, pub item_id: String,
+        pub item_revision: i64, pub previous_item_revision: Option<i64>,
+        #[serde(flatten)] pub obligation: Option<ReviewObligation>,
+        pub criteria: Vec<ReviewCriterion>,
+    }
+    #[serde(tag = "type", rename_all = "snake_case")]
+    pub enum DecisionIssuer {
+        Reviewer { agent_execution_id: String },
+        Policy { policy_id: String, policy_version: String, result_receipt: SourceReference },
+    }
+    pub struct CriterionAssignment {
+        pub item_id: String, pub item_revision: i64, pub criterion_id: String,
+        pub owners: Vec<DecisionIssuer>,
+    }
+    pub struct ReviewerScopePlan {
+        pub run_id: RunId, pub source_review_pass_id: String, pub review_pass_id: String,
+        pub reviewed_proposal: SourceReference, pub items: Vec<ReviewItemRevision>,
+        pub assignments: Vec<CriterionAssignment>,
+    }
+    #[derive(Copy)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CriterionStatus { Verified, Open }
+    pub struct CriterionResult {
+        pub criterion_id: String, pub status: CriterionStatus, pub basis: String,
+        pub evidence: Vec<EvidenceReference>,
+    }
+    pub struct ReviewItemDecisionV1 {
+        pub schema_version: u32, pub run_id: RunId, pub source_review_pass_id: String,
+        pub item_id: String, pub item_revision: i64, pub reviewed_proposal: SourceReference,
+        pub issuer: DecisionIssuer, pub review_pass_id: String, pub decision_id: String,
+        pub expected_previous_decision_id: Option<String>, pub criterion_results: Vec<CriterionResult>,
+    }
+    #[derive(Copy)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ReviewItemStatus { Verified, Open, Unverified }
+    pub struct ReviewItemReadback {
+        pub item_id: String, pub item_revision: i64, pub status: ReviewItemStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub decision_authority: Option<ReviewItemAuthority>,
+    }
+    pub struct ReviewItemAuthority {
+        pub review_pass_id: String, pub assignments: Vec<CriterionAssignment>,
+        pub current_decisions: Vec<ReviewDecisionRef>,
+    }
+    pub struct ReviewDecisionRef { pub issuer_key: String, pub decision_id: String }
+    pub struct DecisionReceipt {
+        pub decision_id: String, pub status: ReviewItemStatus,
+        pub is_current_revision: bool, pub reopened: bool,
+    }
+    pub struct ReviewItemEvent {
+        pub event_id: i64, pub review_pass_id: String, pub item_id: String, pub item_revision: i64,
+        pub reviewed_proposal: SourceReference, pub decision_id: String,
+        pub previous_status: ReviewItemStatus, pub status: ReviewItemStatus, pub reopened: bool,
+    }
+    pub struct ReviewPassReadback {
+        pub source_review_pass_id: String, pub review_pass_id: String,
+        pub reviewed_proposal: SourceReference, pub is_current_revision: bool,
+        pub scope_plan: ReviewerScopePlan, pub decisions: Vec<ReviewDecisionReadback>,
+        pub answered_item_count: u64, pub verified_item_count: u64, pub reopened_item_count: u64,
+        pub items: Vec<ReviewItemReadback>, pub history: Vec<ReviewItemEvent>,
+    }
+    pub struct ReviewDecisionReadback {
+        pub decision: ReviewItemDecisionV1, pub publication: SourceReference, pub receipt: DecisionReceipt,
+    }
+    pub struct ReviewContextReadback {
+        pub schema_version: u32, pub run_id: RunId, pub passes: Vec<ReviewPassReadback>,
+    }
 }
 
 impl SourceReference {
@@ -30,61 +112,21 @@ impl SourceReference {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum EvidenceSelector {
-    Bytes { start: u64, end: u64 },
-    JsonPointer { pointer: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EvidenceReference {
-    pub source: SourceReference,
-    pub selector: EvidenceSelector,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewCriterion {
-    pub criterion_id: String,
-    pub required: bool,
-    pub sources: Vec<EvidenceReference>,
-    #[serde(default)]
-    pub source_issue_ids: Vec<SourceIssueReference>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceIssueReference {
-    pub source: SourceReference,
-    pub issue_id: String,
-}
-
-/// State asserted by the aggregator. Independent reviewer decisions are stored separately.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewObligation {
-    pub required: bool,
-    pub owner_class: String,
-    pub status: String,
-    pub status_basis: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resume_when: Option<String>,
-}
-
-pub const REVIEW_OBLIGATION_SCHEMA_VERSION: u32 = 1;
-
 impl ReviewObligation {
-    /// Match the frozen external-wait vocabulary used by coverage and writer delivery.
     pub fn is_external_wait(item: &serde_json::Value) -> bool {
         use serde_json::Value;
-        let external_evidence = |value: &Value| match value {
+        let external_evidence = |v: &Value| match v {
             Value::Null => false,
-            Value::String(text) => !text.trim().is_empty(),
-            Value::Array(values) => !values.is_empty(),
-            Value::Object(values) => !values.is_empty(),
+            Value::String(t) => !t.trim().is_empty(),
+            Value::Array(vs) => !vs.is_empty(),
+            Value::Object(vs) => !vs.is_empty(),
             _ => true,
         };
         item["status"].as_str().map(str::trim) == Some("external_hold")
             || item["owner_class"].as_str().map(str::trim) == Some("external_prerequisite_owner")
-            || ["external_wait", "external_hold"].iter().any(|key| item.get(key).is_some_and(external_evidence))
+            || ["external_wait", "external_hold"]
+                .iter()
+                .any(|k| item.get(k).is_some_and(external_evidence))
     }
 
     pub fn from_backlog_item(item: &serde_json::Value) -> Result<Self, ReviewContextError> {
@@ -94,8 +136,7 @@ impl ReviewObligation {
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(ReviewContextError::Invalid(key))
         };
-        let status = text("status")?;
-        let owner_class = text("owner_class")?;
+        let (status, owner_class) = (text("status")?, text("owner_class")?);
         for (key, value) in [("status", status), ("owner_class", owner_class)] {
             if value != value.trim() {
                 return Err(ReviewContextError::Invalid(key));
@@ -118,34 +159,7 @@ impl ReviewObligation {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewItemRevision {
-    pub run_id: RunId,
-    pub source_review_pass_id: String,
-    pub item_id: String,
-    pub item_revision: i64,
-    pub previous_item_revision: Option<i64>,
-    #[serde(flatten)]
-    pub obligation: Option<ReviewObligation>,
-    pub criteria: Vec<ReviewCriterion>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum DecisionIssuer {
-    Reviewer {
-        agent_execution_id: String,
-    },
-    Policy {
-        policy_id: String,
-        policy_version: String,
-        result_receipt: SourceReference,
-    },
-}
-
 impl DecisionIssuer {
-    /// Stable owner identity. Policy receipt versions are evidence, not a way
-    /// to evade the compare-and-swap chain of the same policy owner.
     pub fn owner_key(&self) -> String {
         match self {
             Self::Reviewer { agent_execution_id } => format!("reviewer:{agent_execution_id}"),
@@ -160,84 +174,23 @@ impl DecisionIssuer {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CriterionAssignment {
-    pub item_id: String,
-    pub item_revision: i64,
-    pub criterion_id: String,
-    pub owners: Vec<DecisionIssuer>,
-}
-
-/// A server-accepted assignment, never authority supplied by a decision writer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewerScopePlan {
-    pub run_id: RunId,
-    pub source_review_pass_id: String,
-    pub review_pass_id: String,
-    pub reviewed_proposal: SourceReference,
-    pub items: Vec<ReviewItemRevision>,
-    pub assignments: Vec<CriterionAssignment>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CriterionStatus {
-    Verified,
-    Open,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CriterionResult {
-    pub criterion_id: String,
-    pub status: CriterionStatus,
-    pub basis: String,
-    pub evidence: Vec<EvidenceReference>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewItemDecisionV1 {
-    pub schema_version: u32,
-    pub run_id: RunId,
-    pub source_review_pass_id: String,
-    pub item_id: String,
-    pub item_revision: i64,
-    pub reviewed_proposal: SourceReference,
-    pub issuer: DecisionIssuer,
-    pub review_pass_id: String,
-    pub decision_id: String,
-    pub expected_previous_decision_id: Option<String>,
-    pub criterion_results: Vec<CriterionResult>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewItemStatus {
-    Verified,
-    Open,
-    Unverified,
-}
-
-/// All assigned owners must positively verify every required criterion.
-/// Missing assignments and omitted results cannot imply success.
 pub fn item_status(
     item: &ReviewItemRevision,
     assignments: &[CriterionAssignment],
     decisions: &[ReviewItemDecisionV1],
 ) -> ReviewItemStatus {
-    for decision in decisions {
-        if decision.item_id != item.item_id || decision.item_revision != item.item_revision {
-            continue;
-        }
-        if decision.criterion_results.iter().any(|result| {
-            result.status == CriterionStatus::Open
-                && assignments.iter().any(|assignment| {
-                    assignment.item_id == item.item_id
-                        && assignment.item_revision == item.item_revision
-                        && assignment.criterion_id == result.criterion_id
-                        && assignment
-                            .owners
-                            .iter()
-                            .any(|owner| owner.owner_key() == decision.issuer.owner_key())
+    let same = |id: &str, rev: i64| id == item.item_id && rev == item.item_revision;
+    for decision in decisions
+        .iter()
+        .filter(|d| same(&d.item_id, d.item_revision))
+    {
+        let issuer = decision.issuer.owner_key();
+        if decision.criterion_results.iter().any(|r| {
+            r.status == CriterionStatus::Open
+                && assignments.iter().any(|a| {
+                    same(&a.item_id, a.item_revision)
+                        && a.criterion_id == r.criterion_id
+                        && a.owners.iter().any(|o| o.owner_key() == issuer)
                 })
         }) {
             return ReviewItemStatus::Open;
@@ -249,21 +202,22 @@ pub fn item_status(
         let owners: BTreeSet<_> = assignments
             .iter()
             .filter(|a| {
-                a.item_id == item.item_id
-                    && a.item_revision == item.item_revision
-                    && a.criterion_id == criterion.criterion_id
+                same(&a.item_id, a.item_revision) && a.criterion_id == criterion.criterion_id
             })
             .flat_map(|a| a.owners.iter().map(DecisionIssuer::owner_key))
             .collect();
         missing |= owners.is_empty();
         let mut results = BTreeMap::new();
-        for decision in decisions {
-            if decision.item_id == item.item_id && decision.item_revision == item.item_revision {
-                for result in &decision.criterion_results {
-                    if result.criterion_id == criterion.criterion_id {
-                        results.insert(decision.issuer.owner_key(), result.status);
-                    }
-                }
+        for d in decisions
+            .iter()
+            .filter(|d| same(&d.item_id, d.item_revision))
+        {
+            for r in d
+                .criterion_results
+                .iter()
+                .filter(|r| r.criterion_id == criterion.criterion_id)
+            {
+                results.insert(d.issuer.owner_key(), r.status);
             }
         }
         for owner in owners {
@@ -279,80 +233,6 @@ pub fn item_status(
     } else {
         ReviewItemStatus::Verified
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewItemReadback {
-    pub item_id: String,
-    pub item_revision: i64,
-    pub status: ReviewItemStatus,
-    /// The selected scope that owns independent decisions for this exact
-    /// proposal and item revision. Aggregate publication cannot mint authority.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decision_authority: Option<ReviewItemAuthority>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewItemAuthority {
-    pub review_pass_id: String,
-    pub assignments: Vec<CriterionAssignment>,
-    pub current_decisions: Vec<ReviewDecisionRef>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewDecisionRef {
-    pub issuer_key: String,
-    pub decision_id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DecisionReceipt {
-    pub decision_id: String,
-    pub status: ReviewItemStatus,
-    pub is_current_revision: bool,
-    pub reopened: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewItemEvent {
-    pub event_id: i64,
-    pub review_pass_id: String,
-    pub item_id: String,
-    pub item_revision: i64,
-    pub reviewed_proposal: SourceReference,
-    pub decision_id: String,
-    pub previous_status: ReviewItemStatus,
-    pub status: ReviewItemStatus,
-    pub reopened: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewPassReadback {
-    pub source_review_pass_id: String,
-    pub review_pass_id: String,
-    pub reviewed_proposal: SourceReference,
-    pub is_current_revision: bool,
-    pub scope_plan: ReviewerScopePlan,
-    pub decisions: Vec<ReviewDecisionReadback>,
-    pub answered_item_count: u64,
-    pub verified_item_count: u64,
-    pub reopened_item_count: u64,
-    pub items: Vec<ReviewItemReadback>,
-    pub history: Vec<ReviewItemEvent>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewDecisionReadback {
-    pub decision: ReviewItemDecisionV1,
-    pub publication: SourceReference,
-    pub receipt: DecisionReceipt,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewContextReadback {
-    pub schema_version: u32,
-    pub run_id: RunId,
-    pub passes: Vec<ReviewPassReadback>,
 }
 
 #[derive(Debug, thiserror::Error)]

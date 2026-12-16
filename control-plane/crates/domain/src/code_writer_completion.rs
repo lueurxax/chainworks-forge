@@ -124,34 +124,67 @@ pub struct CodeWriterOutputSettlementRow {
     pub committed_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CodeWriterCompletionReceiptReadback {
-    pub receipt: CodeWriterCompletionReceiptRecord,
-    pub text_captures: Vec<CodeWriterCompletionTextCaptureRecord>,
-    pub output_decisions: Vec<CodeWriterCompletionOutputDecisionRecord>,
-    pub settlement_rows: Vec<CodeWriterOutputSettlementRow>,
-    pub prompt_evidence: Option<CodeWriterCompletionPromptEvidenceReadback>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CodeWriterCompletionPromptEvidenceReadback {
-    pub runtime_receipt_id: String,
-    pub prompt_kind: String,
-    pub turn_index: i64,
-    pub prompt_template_id: Option<String>,
-    pub prompt_template_version: Option<i64>,
-    pub prompt_sha256: Option<String>,
-    pub redacted_prompt_artifact_path: Option<String>,
-    pub expected_output_contract_snapshot_sha256: Option<String>,
-    pub expected_output_contract_snapshot_path: Option<String>,
-    pub repair_or_settlement_reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublicEnumReadback {
-    pub value: String,
-    pub raw: Option<String>,
-    pub known: bool,
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]];
+    pub struct CodeWriterCompletionReceiptReadback {
+        pub receipt: CodeWriterCompletionReceiptRecord,
+        pub text_captures: Vec<CodeWriterCompletionTextCaptureRecord>,
+        pub output_decisions: Vec<CodeWriterCompletionOutputDecisionRecord>,
+        pub settlement_rows: Vec<CodeWriterOutputSettlementRow>,
+        pub prompt_evidence: Option<CodeWriterCompletionPromptEvidenceReadback>,
+    }
+    pub struct CodeWriterCompletionPromptEvidenceReadback {
+        pub runtime_receipt_id: String, pub prompt_kind: String, pub turn_index: i64,
+        pub prompt_template_id: Option<String>, pub prompt_template_version: Option<i64>,
+        pub prompt_sha256: Option<String>, pub redacted_prompt_artifact_path: Option<String>,
+        pub expected_output_contract_snapshot_sha256: Option<String>,
+        pub expected_output_contract_snapshot_path: Option<String>,
+        pub repair_or_settlement_reason: Option<String>,
+    }
+    #[derive(Default)]
+    pub struct PublicEnumReadback { pub value: String, pub raw: Option<String>, pub known: bool }
+    pub struct ImplementationCompletionTextCaptureReadback {
+        pub prompt_kind: String, pub turn_index: i64, pub terminal_response_status: Option<String>,
+        pub completion_text_status: String, pub completion_text_capture_source: Option<String>,
+        pub completion_text_raw_byte_limit: Option<i64>,
+        pub completion_text_captured_byte_count: Option<i64>, pub completion_text_truncated: bool,
+        pub extraction_input_truncated: bool, pub extraction_input_sha256: Option<String>,
+        pub redacted_text_artifact_path: Option<String>, pub text_absence_reason: Option<String>,
+        pub created_at: DateTime<Utc>,
+    }
+    #[derive(Default)]
+    pub struct ImplementationCompletionSummary {
+        pub status: PublicEnumReadback, pub failure_class: Option<String>,
+        pub provider_runtime_family: Option<String>,
+        pub completion_boundary_subtype: PublicEnumReadback, pub final_payload_status: Option<String>,
+        pub progress_before_handoff: Option<String>, pub runtime_preflight_phase: Option<String>,
+        pub runtime_tool_path_preflight_json: Option<String>,
+        pub final_completion_payload_capture_json: Option<String>,
+        pub failure_envelope_authority: Option<String>, pub engine_failure_envelope_json: Option<String>,
+        pub repair_failure_envelope_json: Option<String>,
+        pub repair_materialization_summary_json: Option<String>,
+        pub repair_materialization_mode: Option<String>, pub strict_final_payload_enabled: bool,
+        pub staged_repair_settlement_enabled: bool, pub work_change_kind: Option<String>,
+        pub activation_source: Option<String>, pub completion_mode: Option<String>,
+        pub published_at: Option<DateTime<Utc>>, pub ingestion_boundary_failure: PublicEnumReadback,
+        pub pre_prompt_worktree_fingerprint_path: Option<String>,
+        pub post_prompt_worktree_fingerprint_path: Option<String>, pub completion_turn_attempted: bool,
+        pub completion_turn_result: PublicEnumReadback, pub terminal_response_status: Option<String>,
+        pub completion_text_captures: Vec<ImplementationCompletionTextCaptureReadback>,
+        pub prompt_template_id: Option<String>, pub prompt_template_version: Option<i64>,
+        pub prompt_sha256: Option<String>, pub redacted_prompt_artifact_path: Option<String>,
+        pub expected_output_contract_snapshot_sha256: Option<String>,
+        pub repair_or_settlement_reason: Option<String>, pub fresh_required_output_count: i64,
+        pub stale_required_output_count: i64, pub missing_required_output_count: i64,
+        pub control_plane_output_count: i64, pub completion_repair_turn_count: i64,
+        pub generic_repair_turn_count: i64, pub missing_outputs: Vec<String>,
+        pub stale_outputs: Vec<String>, pub completion_repair_text_status: Option<String>,
+        pub completion_repair_redacted_text_artifact_path: Option<String>,
+        pub completion_repair_text_absence_reason: Option<String>,
+        pub transcript_status: Option<String>, pub transcript_absence_reason: Option<String>,
+        pub receipt_artifact_path: Option<String>, pub failed_stage_evidence_path: Option<String>,
+        pub next_operator_action: PublicEnumReadback,
+    }
 }
 
 impl PublicEnumReadback {
@@ -173,76 +206,6 @@ impl PublicEnumReadback {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImplementationCompletionTextCaptureReadback {
-    pub prompt_kind: String,
-    pub turn_index: i64,
-    pub terminal_response_status: Option<String>,
-    pub completion_text_status: String,
-    pub completion_text_capture_source: Option<String>,
-    pub completion_text_raw_byte_limit: Option<i64>,
-    pub completion_text_captured_byte_count: Option<i64>,
-    pub completion_text_truncated: bool,
-    pub extraction_input_truncated: bool,
-    pub extraction_input_sha256: Option<String>,
-    pub redacted_text_artifact_path: Option<String>,
-    pub text_absence_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImplementationCompletionSummary {
-    pub status: PublicEnumReadback,
-    pub failure_class: Option<String>,
-    pub provider_runtime_family: Option<String>,
-    pub completion_boundary_subtype: PublicEnumReadback,
-    pub final_payload_status: Option<String>,
-    pub progress_before_handoff: Option<String>,
-    pub runtime_preflight_phase: Option<String>,
-    pub runtime_tool_path_preflight_json: Option<String>,
-    pub final_completion_payload_capture_json: Option<String>,
-    pub failure_envelope_authority: Option<String>,
-    pub engine_failure_envelope_json: Option<String>,
-    pub repair_failure_envelope_json: Option<String>,
-    pub repair_materialization_summary_json: Option<String>,
-    pub repair_materialization_mode: Option<String>,
-    pub strict_final_payload_enabled: bool,
-    pub staged_repair_settlement_enabled: bool,
-    pub work_change_kind: Option<String>,
-    pub activation_source: Option<String>,
-    pub completion_mode: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
-    pub ingestion_boundary_failure: PublicEnumReadback,
-    pub pre_prompt_worktree_fingerprint_path: Option<String>,
-    pub post_prompt_worktree_fingerprint_path: Option<String>,
-    pub completion_turn_attempted: bool,
-    pub completion_turn_result: PublicEnumReadback,
-    pub terminal_response_status: Option<String>,
-    pub completion_text_captures: Vec<ImplementationCompletionTextCaptureReadback>,
-    pub prompt_template_id: Option<String>,
-    pub prompt_template_version: Option<i64>,
-    pub prompt_sha256: Option<String>,
-    pub redacted_prompt_artifact_path: Option<String>,
-    pub expected_output_contract_snapshot_sha256: Option<String>,
-    pub repair_or_settlement_reason: Option<String>,
-    pub fresh_required_output_count: i64,
-    pub stale_required_output_count: i64,
-    pub missing_required_output_count: i64,
-    pub control_plane_output_count: i64,
-    pub completion_repair_turn_count: i64,
-    pub generic_repair_turn_count: i64,
-    pub missing_outputs: Vec<String>,
-    pub stale_outputs: Vec<String>,
-    pub completion_repair_text_status: Option<String>,
-    pub completion_repair_redacted_text_artifact_path: Option<String>,
-    pub completion_repair_text_absence_reason: Option<String>,
-    pub transcript_status: Option<String>,
-    pub transcript_absence_reason: Option<String>,
-    pub receipt_artifact_path: Option<String>,
-    pub failed_stage_evidence_path: Option<String>,
-    pub next_operator_action: PublicEnumReadback,
-}
-
 const STATUS_VALUES: &[&str] = &[
     "not_applicable",
     "not_attempted",
@@ -253,7 +216,6 @@ const STATUS_VALUES: &[&str] = &[
     "partial_evidence",
     "unknown",
 ];
-
 const INGESTION_BOUNDARY_FAILURE_VALUES: &[&str] = &[
     "none",
     "acp_final_text_not_collected",
@@ -263,7 +225,6 @@ const INGESTION_BOUNDARY_FAILURE_VALUES: &[&str] = &[
     "extraction_input_truncated",
     "unknown",
 ];
-
 const COMPLETION_TURN_RESULT_VALUES: &[&str] = &[
     "not_attempted",
     "succeeded",
@@ -276,7 +237,6 @@ const COMPLETION_TURN_RESULT_VALUES: &[&str] = &[
     "skipped_usable_final_output_settled",
     "unknown",
 ];
-
 const NEXT_OPERATOR_ACTION_VALUES: &[&str] = &[
     "none",
     "inspect_outputs_then_retry",
@@ -290,7 +250,6 @@ const NEXT_OPERATOR_ACTION_VALUES: &[&str] = &[
     "do_not_retry_preexisting_dirty_timeout",
     "unknown",
 ];
-
 const COMPLETION_BOUNDARY_SUBTYPE_VALUES: &[&str] = &[
     "none",
     "junie_final_response_missing",
@@ -309,11 +268,16 @@ const COMPLETION_BOUNDARY_SUBTYPE_VALUES: &[&str] = &[
 pub fn project_implementation_completion(
     readbacks: &[CodeWriterCompletionReceiptReadback],
 ) -> ImplementationCompletionSummary {
-    let Some(readback) = readbacks
-        .iter()
-        .max_by_key(|readback| readback.receipt.created_at)
-    else {
-        return not_attempted_implementation_completion();
+    let Some(readback) = readbacks.iter().max_by_key(|r| r.receipt.created_at) else {
+        let req = PublicEnumReadback::from_required;
+        return ImplementationCompletionSummary {
+            status: req("not_attempted", STATUS_VALUES),
+            completion_boundary_subtype: req("none", COMPLETION_BOUNDARY_SUBTYPE_VALUES),
+            ingestion_boundary_failure: req("none", INGESTION_BOUNDARY_FAILURE_VALUES),
+            completion_turn_result: req("not_attempted", COMPLETION_TURN_RESULT_VALUES),
+            next_operator_action: req("none", NEXT_OPERATOR_ACTION_VALUES),
+            ..Default::default()
+        };
     };
     let receipt = &readback.receipt;
     let status =
@@ -338,9 +302,16 @@ pub fn project_implementation_completion(
         ),
         NEXT_OPERATOR_ACTION_VALUES,
     );
-
     let prompt = readback.prompt_evidence.as_ref();
-
+    let failure_envelope_authority = receipt
+        .final_completion_payload_capture_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+        .and_then(|v| {
+            v.get("failure_envelope_authority")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        });
     ImplementationCompletionSummary {
         status,
         failure_class: receipt.failure_class.clone(),
@@ -357,9 +328,7 @@ pub fn project_implementation_completion(
         final_completion_payload_capture_json: receipt
             .final_completion_payload_capture_json
             .clone(),
-        failure_envelope_authority: p090_failure_envelope_authority_from_capture_json(
-            receipt.final_completion_payload_capture_json.as_deref(),
-        ),
+        failure_envelope_authority,
         engine_failure_envelope_json: receipt.engine_failure_envelope_json.clone(),
         repair_failure_envelope_json: receipt.repair_failure_envelope_json.clone(),
         repair_materialization_summary_json: receipt.repair_materialization_summary_json.clone(),
@@ -452,26 +421,6 @@ fn derive_public_completion_status(receipt: &CodeWriterCompletionReceiptRecord) 
     }
 }
 
-fn not_attempted_implementation_completion() -> ImplementationCompletionSummary {
-    let req = PublicEnumReadback::from_required;
-    ImplementationCompletionSummary {
-        status: req("not_attempted", STATUS_VALUES),
-        completion_boundary_subtype: req("none", COMPLETION_BOUNDARY_SUBTYPE_VALUES),
-        ingestion_boundary_failure: req("none", INGESTION_BOUNDARY_FAILURE_VALUES),
-        completion_turn_result: req("not_attempted", COMPLETION_TURN_RESULT_VALUES),
-        next_operator_action: req("none", NEXT_OPERATOR_ACTION_VALUES),
-        ..ImplementationCompletionSummary::default()
-    }
-}
-
-fn p090_failure_envelope_authority_from_capture_json(json: Option<&str>) -> Option<String> {
-    let value = serde_json::from_str::<serde_json::Value>(json?).ok()?;
-    value
-        .get("failure_envelope_authority")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
-}
-
 fn derive_next_operator_action<'a>(
     receipt: &CodeWriterCompletionReceiptRecord,
     text_captures: &[CodeWriterCompletionTextCaptureRecord],
@@ -490,7 +439,7 @@ fn derive_next_operator_action<'a>(
     }
     if text_captures
         .iter()
-        .any(|capture| capture.completion_text_truncated || capture.extraction_input_truncated)
+        .any(|c| c.completion_text_truncated || c.extraction_input_truncated)
     {
         return "inspect_truncated_completion_text";
     }
@@ -515,21 +464,21 @@ fn derive_next_operator_action<'a>(
 }
 
 impl From<CodeWriterCompletionTextCaptureRecord> for ImplementationCompletionTextCaptureReadback {
-    fn from(capture: CodeWriterCompletionTextCaptureRecord) -> Self {
+    fn from(c: CodeWriterCompletionTextCaptureRecord) -> Self {
         Self {
-            prompt_kind: capture.prompt_kind,
-            turn_index: capture.turn_index,
-            terminal_response_status: capture.terminal_response_status,
-            completion_text_status: capture.completion_text_status,
-            completion_text_capture_source: capture.completion_text_capture_source,
-            completion_text_raw_byte_limit: capture.completion_text_raw_byte_limit,
-            completion_text_captured_byte_count: capture.completion_text_captured_byte_count,
-            completion_text_truncated: capture.completion_text_truncated,
-            extraction_input_truncated: capture.extraction_input_truncated,
-            extraction_input_sha256: capture.extraction_input_sha256,
-            redacted_text_artifact_path: capture.redacted_text_artifact_path,
-            text_absence_reason: capture.text_absence_reason,
-            created_at: capture.created_at,
+            prompt_kind: c.prompt_kind,
+            turn_index: c.turn_index,
+            terminal_response_status: c.terminal_response_status,
+            completion_text_status: c.completion_text_status,
+            completion_text_capture_source: c.completion_text_capture_source,
+            completion_text_raw_byte_limit: c.completion_text_raw_byte_limit,
+            completion_text_captured_byte_count: c.completion_text_captured_byte_count,
+            completion_text_truncated: c.completion_text_truncated,
+            extraction_input_truncated: c.extraction_input_truncated,
+            extraction_input_sha256: c.extraction_input_sha256,
+            redacted_text_artifact_path: c.redacted_text_artifact_path,
+            text_absence_reason: c.text_absence_reason,
+            created_at: c.created_at,
         }
     }
 }

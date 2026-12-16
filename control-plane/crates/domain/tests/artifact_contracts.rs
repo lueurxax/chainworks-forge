@@ -17,13 +17,9 @@ fn context() -> ContractParseContext {
 
 fn valid_v2() -> Value {
     json!({
-        "implementation_complete": true,
-        "verification_green": true,
-        "remaining_code_tasks": [],
-        "handoff_tasks": [],
-        "known_risks": [],
-        "tests_run": ["cargo test -p domain"],
-        "docs_impacted": []
+        "implementation_complete": true, "verification_green": true,
+        "remaining_code_tasks": [], "handoff_tasks": [], "known_risks": [],
+        "tests_run": ["cargo test -p domain"], "docs_impacted": []
     })
 }
 
@@ -35,6 +31,10 @@ fn parse_with(edit: impl FnOnce(&mut Value)) -> ImplementationSelfAssessmentSumm
 
 fn has_err_ptr(s: &ImplementationSelfAssessmentSummary, ptr: &str) -> bool {
     s.validation_errors.iter().any(|e| e.pointer == ptr)
+}
+
+fn has_err_code(s: &ImplementationSelfAssessmentSummary, code: &str) -> bool {
+    s.validation_errors.iter().any(|e| e.code == code)
 }
 
 fn has_warn(s: &ImplementationSelfAssessmentSummary, code: &str) -> bool {
@@ -56,8 +56,7 @@ fn missing_required_top_level_field_is_invalid() {
     let s = parse_with(|r| {
         r.as_object_mut().unwrap().remove("verification_green");
     });
-    assert_eq!(s.status, Status::Invalid);
-    assert!(has_err_ptr(&s, "/verification_green"));
+    assert!(s.status == Status::Invalid && has_err_ptr(&s, "/verification_green"));
 }
 
 #[test]
@@ -89,11 +88,7 @@ fn invalid_owner_class_is_invalid() {
     let s = parse_with(
         |r| r["handoff_tasks"] = json!([{"summary": "prepare release decision", "owner_class": "calendar", "target_stage": "state_13_release_gate", "blocking_review": true, "evidence": "release go/no-go owner must decide from review packet"}]),
     );
-    assert_eq!(s.status, Status::Invalid);
-    assert!(s
-        .validation_errors
-        .iter()
-        .any(|e| e.code == "invalid_owner_class"));
+    assert!(s.status == Status::Invalid && has_err_code(&s, "invalid_owner_class"));
 }
 
 #[test]
@@ -101,22 +96,19 @@ fn empty_nested_evidence_is_invalid() {
     let s = parse_with(
         |r| r["remaining_code_tasks"] = json!([{"summary": "wire db persistence", "owner": "code_writer", "blocking": true, "evidence": " "}]),
     );
-    assert_eq!(s.status, Status::Invalid);
-    assert!(has_err_ptr(&s, "/remaining_code_tasks/0/evidence"));
+    assert!(s.status == Status::Invalid && has_err_ptr(&s, "/remaining_code_tasks/0/evidence"));
 }
 
 #[test]
 fn non_array_task_fields_are_invalid() {
     let s = parse_with(|r| r["remaining_code_tasks"] = json!({"summary": "not an array"}));
-    assert_eq!(s.status, Status::Invalid);
-    assert!(has_err_ptr(&s, "/remaining_code_tasks"));
+    assert!(s.status == Status::Invalid && has_err_ptr(&s, "/remaining_code_tasks"));
 }
 
 #[test]
 fn malformed_array_entries_are_invalid() {
     let s = parse_with(|r| r["handoff_tasks"] = json!(["not an object"]));
-    assert_eq!(s.status, Status::Invalid);
-    assert!(has_err_ptr(&s, "/handoff_tasks/0"));
+    assert!(s.status == Status::Invalid && has_err_ptr(&s, "/handoff_tasks/0"));
 }
 
 #[test]
@@ -128,11 +120,7 @@ fn raw_only_v2_artifacts_are_invalid() {
             ..context()
         },
     );
-    assert_eq!(s.status, Status::Invalid);
-    assert!(s
-        .validation_errors
-        .iter()
-        .any(|e| e.code == "raw_only_v2_artifact"));
+    assert!(s.status == Status::Invalid && has_err_code(&s, "raw_only_v2_artifact"));
 }
 
 #[test]

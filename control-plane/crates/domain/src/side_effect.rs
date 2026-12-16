@@ -7,38 +7,19 @@ macro_rules! string_id {
     ($name:ident $(; $($extra:item)*)?) => {
         #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
         pub struct $name(String);
-
         impl $name {
-            pub fn new() -> Self {
-                Self(uuid::Uuid::new_v4().to_string())
-            }
+            pub fn new() -> Self { Self(uuid::Uuid::new_v4().to_string()) }
             $($($extra)*)?
         }
-
-        impl Default for $name {
-            fn default() -> Self {
-                Self::new()
-            }
-        }
-
+        impl Default for $name { fn default() -> Self { Self::new() } }
         impl std::fmt::Display for $name {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str(&self.0)
-            }
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
         }
-
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
-                &self.0
-            }
-        }
+        impl AsRef<str> for $name { fn as_ref(&self) -> &str { &self.0 } }
     };
 }
 
-string_id! {
-    SideEffectId;
-    pub fn from_str(s: &str) -> Self { Self(s.to_owned()) }
-}
+string_id! { SideEffectId; pub fn from_str(s: &str) -> Self { Self(s.to_owned()) } }
 string_id! {
     SideEffectAttemptId;
     pub fn from_string(s: String) -> Self { Self(s) }
@@ -46,18 +27,18 @@ string_id! {
 }
 string_id!(SideEffectSettlementId);
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [test_pairs(ALL); parse_error_auto("unknown ");];
     pub enum EffectKind {
-        GitCommit => "git_commit",
-        GitPush => "git_push",
-        BuildArchive => "build_archive",
-        ConnectUpload => "connect_upload",
-        TagCreate => "tag_create",
-        ArtifactPublish => "artifact_publish",
+        GitCommit => "git_commit", GitPush => "git_push", BuildArchive => "build_archive",
+        ConnectUpload => "connect_upload", TagCreate => "tag_create", ArtifactPublish => "artifact_publish",
     }
-    parse_error("unknown EffectKind: ");
+    pub enum SideEffectStatus {
+        Prepared => "prepared", Executing => "executing", ExternallyObserved => "externally_observed",
+        NeedsReconciliation => "needs_reconciliation", Settled => "settled", Reconciled => "reconciled",
+        Conflict => "conflict", Unrecoverable => "unrecoverable",
+    }
 }
 
 impl EffectKind {
@@ -67,14 +48,12 @@ impl EffectKind {
             Self::GitCommit | Self::GitPush | Self::BuildArchive | Self::ConnectUpload
         )
     }
-
     pub fn lease_ttl_seconds(&self) -> i64 {
         match self {
             Self::BuildArchive | Self::ConnectUpload => 60,
             Self::GitCommit | Self::TagCreate | Self::GitPush | Self::ArtifactPublish => 30,
         }
     }
-
     pub fn deadline_seconds(&self) -> i64 {
         match self {
             Self::GitCommit | Self::TagCreate => 60,
@@ -85,22 +64,6 @@ impl EffectKind {
     }
 }
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum SideEffectStatus {
-        Prepared => "prepared",
-        Executing => "executing",
-        ExternallyObserved => "externally_observed",
-        NeedsReconciliation => "needs_reconciliation",
-        Settled => "settled",
-        Reconciled => "reconciled",
-        Conflict => "conflict",
-        Unrecoverable => "unrecoverable",
-    }
-    parse_error("unknown SideEffectStatus: ");
-}
-
 impl SideEffectStatus {
     pub fn is_terminal(&self) -> bool {
         matches!(
@@ -108,12 +71,9 @@ impl SideEffectStatus {
             Self::Settled | Self::Reconciled | Self::Conflict | Self::Unrecoverable
         )
     }
-
     pub fn is_unresolved(&self) -> bool {
         !matches!(self, Self::Settled | Self::Reconciled)
     }
-
-    /// Legal transitions: returns true when moving from self → next is allowed.
     pub fn can_transition_to(&self, next: &SideEffectStatus) -> bool {
         use SideEffectStatus::*;
         matches!(
@@ -133,86 +93,54 @@ impl SideEffectStatus {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct SideEffect {
-    pub id: SideEffectId,
-    pub run_id: RunId,
-    pub stage_execution_id: StageExecutionId,
-    pub agent_execution_id: Option<AgentExecutionId>,
-    pub effect_kind: EffectKind,
-    pub target_key: String,
-    pub idempotency_key: String,
-    pub idempotency_key_version: i64,
-    pub request_fingerprint: String,
-    pub request_fingerprint_version: i64,
-    pub status: SideEffectStatus,
-    pub owner_instance_id: Option<String>,
-    pub lease_acquired_at: Option<DateTime<Utc>>,
-    pub lease_renewed_at: Option<DateTime<Utc>>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
-    pub deadline_at: Option<DateTime<Utc>>,
-    pub external_write_started_at: Option<DateTime<Utc>>,
-    pub external_write_attempted: bool,
-    pub attempt_budget_remaining: i64,
-    pub expected_evidence_json: Option<String>,
-    pub observed_evidence_summary_json: Option<String>,
-    pub evidence_root: Option<String>,
-    pub last_error_kind: Option<String>,
-    pub last_error: Option<String>,
-    pub settlement_txn_id: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug)]
-pub struct SideEffectAttempt {
-    pub id: SideEffectAttemptId,
-    pub side_effect_id: SideEffectId,
-    pub attempt_number: i64,
-    pub attempt_kind: String,
-    pub owner_instance_id: String,
-    pub started_at: DateTime<Utc>,
-    pub completed_at: Option<DateTime<Utc>>,
-    pub deadline_at: Option<DateTime<Utc>>,
-    pub exit_status: Option<String>,
-    pub stdout_path: Option<String>,
-    pub stderr_path: Option<String>,
-    pub trace_path: Option<String>,
-    pub observed_evidence_summary_json: Option<String>,
-    pub error_kind: Option<String>,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct SideEffectSettlement {
-    pub id: SideEffectSettlementId,
-    pub side_effect_id: SideEffectId,
-    pub settlement_status: SideEffectStatus,
-    pub settlement_source: String,
-    pub receipt_artifact_id: Option<String>,
-    pub reconciliation_report_artifact_id: Option<String>,
-    pub applied_at: DateTime<Utc>,
-    pub applied_by: Option<String>,
-    pub disposition_id: Option<String>,
-    pub settlement_attempt_id: Option<SideEffectAttemptId>,
-    pub decision_json: Option<String>,
-    pub decision_json_hash: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct PrepareEffectIntent {
-    pub run_id: RunId,
-    pub stage_execution_id: StageExecutionId,
-    pub agent_execution_id: Option<AgentExecutionId>,
-    pub effect_kind: EffectKind,
-    pub target_key: String,
-    pub idempotency_key: String,
-    pub idempotency_key_version: i64,
-    pub request_fingerprint: String,
-    pub request_fingerprint_version: i64,
-    pub expected_evidence_json: Option<String>,
-    pub evidence_root: Option<String>,
-    pub deadline_at: Option<DateTime<Utc>>,
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug)]];
+    pub struct SideEffect {
+        pub id: SideEffectId, pub run_id: RunId, pub stage_execution_id: StageExecutionId,
+        pub agent_execution_id: Option<AgentExecutionId>, pub effect_kind: EffectKind,
+        pub target_key: String, pub idempotency_key: String, pub idempotency_key_version: i64,
+        pub request_fingerprint: String, pub request_fingerprint_version: i64,
+        pub status: SideEffectStatus, pub owner_instance_id: Option<String>,
+        pub lease_acquired_at: Option<DateTime<Utc>>, pub lease_renewed_at: Option<DateTime<Utc>>,
+        pub lease_expires_at: Option<DateTime<Utc>>, pub deadline_at: Option<DateTime<Utc>>,
+        pub external_write_started_at: Option<DateTime<Utc>>, pub external_write_attempted: bool,
+        pub attempt_budget_remaining: i64, pub expected_evidence_json: Option<String>,
+        pub observed_evidence_summary_json: Option<String>, pub evidence_root: Option<String>,
+        pub last_error_kind: Option<String>, pub last_error: Option<String>,
+        pub settlement_txn_id: Option<String>, pub created_at: DateTime<Utc>, pub updated_at: DateTime<Utc>,
+    }
+    pub struct SideEffectAttempt {
+        pub id: SideEffectAttemptId, pub side_effect_id: SideEffectId, pub attempt_number: i64,
+        pub attempt_kind: String, pub owner_instance_id: String, pub started_at: DateTime<Utc>,
+        pub completed_at: Option<DateTime<Utc>>, pub deadline_at: Option<DateTime<Utc>>,
+        pub exit_status: Option<String>, pub stdout_path: Option<String>, pub stderr_path: Option<String>,
+        pub trace_path: Option<String>, pub observed_evidence_summary_json: Option<String>,
+        pub error_kind: Option<String>, pub error: Option<String>,
+    }
+    pub struct SideEffectSettlement {
+        pub id: SideEffectSettlementId, pub side_effect_id: SideEffectId,
+        pub settlement_status: SideEffectStatus, pub settlement_source: String,
+        pub receipt_artifact_id: Option<String>, pub reconciliation_report_artifact_id: Option<String>,
+        pub applied_at: DateTime<Utc>, pub applied_by: Option<String>, pub disposition_id: Option<String>,
+        pub settlement_attempt_id: Option<SideEffectAttemptId>, pub decision_json: Option<String>,
+        pub decision_json_hash: Option<String>,
+    }
+    pub struct PrepareEffectIntent {
+        pub run_id: RunId, pub stage_execution_id: StageExecutionId,
+        pub agent_execution_id: Option<AgentExecutionId>, pub effect_kind: EffectKind,
+        pub target_key: String, pub idempotency_key: String, pub idempotency_key_version: i64,
+        pub request_fingerprint: String, pub request_fingerprint_version: i64,
+        pub expected_evidence_json: Option<String>, pub evidence_root: Option<String>,
+        pub deadline_at: Option<DateTime<Utc>>,
+    }
+    #[derive(Serialize, Deserialize)]
+    pub struct RequiresEffectReconciliationEnvelope {
+        pub schema_version: String, pub error: String, pub run_id: String,
+        pub stage_execution_id: String, pub agent_execution_id: Option<String>,
+        pub effect_ids: Vec<String>, pub reason: ReconciliationBlockReason,
+        pub retry_forbidden: bool, pub recommended_mcp_tool: String,
+        pub projection_updated_at: Option<String>,
+    }
 }
 
 pub fn derive_idempotency_key(
@@ -234,20 +162,6 @@ pub fn derive_idempotency_key(
         "p078:v{intent_version}:{:x}",
         Sha256::digest(input.as_bytes())
     )
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RequiresEffectReconciliationEnvelope {
-    pub schema_version: String,
-    pub error: String,
-    pub run_id: String,
-    pub stage_execution_id: String,
-    pub agent_execution_id: Option<String>,
-    pub effect_ids: Vec<String>,
-    pub reason: ReconciliationBlockReason,
-    pub retry_forbidden: bool,
-    pub recommended_mcp_tool: String,
-    pub projection_updated_at: Option<String>,
 }
 
 impl RequiresEffectReconciliationEnvelope {
@@ -277,20 +191,16 @@ crate::enum_text::impl_text_codec! {
     #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum ReconciliationBlockReason {
-        UnresolvedPrepared => "unresolved_prepared",
-        UnresolvedExecuting => "unresolved_executing",
+        UnresolvedPrepared => "unresolved_prepared", UnresolvedExecuting => "unresolved_executing",
         ExternallyObservedPending => "externally_observed_pending",
-        NeedsReconciliation => "needs_reconciliation",
-        Conflict => "conflict",
-        Unrecoverable => "unrecoverable",
-        LedgerReadbackError => "ledger_readback_error",
+        NeedsReconciliation => "needs_reconciliation", Conflict => "conflict",
+        Unrecoverable => "unrecoverable", LedgerReadbackError => "ledger_readback_error",
     }
 }
 
 pub const FEATURE_RELEASE_SIDE_EFFECTS_ENABLED: &str = "CHAINWORKS_RELEASE_SIDE_EFFECTS_ENABLED";
 pub const FEATURE_P078_HEURISTIC_RETRY_GUARD_ENABLED: &str =
     "CHAINWORKS_P078_HEURISTIC_RETRY_GUARD_ENABLED";
-
 pub const MCP_ERROR_EFFECT_NOT_FOUND: &str = "effect_not_found";
 pub const MCP_ERROR_UNAUTHORIZED: &str = "unauthorized";
 pub const MCP_ERROR_INVALID_STATUS_TRANSITION: &str = "invalid_status_transition";
@@ -316,65 +226,44 @@ mod tests {
 
     #[test]
     fn proposal_078_effect_kind_roundtrip() {
-        for (s, k) in [
-            ("git_commit", K::GitCommit),
-            ("git_push", K::GitPush),
-            ("build_archive", K::BuildArchive),
-            ("connect_upload", K::ConnectUpload),
-            ("tag_create", K::TagCreate),
-            ("artifact_publish", K::ArtifactPublish),
-        ] {
-            assert_eq!((s.parse::<K>().unwrap(), k.to_string()), (k, s.into()));
+        for (k, s) in K::ALL {
+            assert_eq!(
+                (s.parse::<K>().unwrap(), k.to_string()),
+                (k.clone(), (*s).into())
+            );
         }
         assert!("unknown_kind".parse::<K>().is_err());
     }
 
     #[test]
     fn proposal_078_status_roundtrip() {
-        for (s, st) in [
-            ("prepared", S::Prepared),
-            ("executing", S::Executing),
-            ("externally_observed", S::ExternallyObserved),
-            ("needs_reconciliation", S::NeedsReconciliation),
-            ("settled", S::Settled),
-            ("reconciled", S::Reconciled),
-            ("conflict", S::Conflict),
-            ("unrecoverable", S::Unrecoverable),
-        ] {
-            assert_eq!((s.parse::<S>().unwrap(), st.to_string()), (st, s.into()));
+        for (st, s) in S::ALL {
+            assert_eq!(
+                (s.parse::<S>().unwrap(), st.to_string()),
+                (st.clone(), (*s).into())
+            );
         }
         assert!("unknown_status".parse::<S>().is_err());
     }
 
     #[test]
     fn proposal_078_terminal_statuses() {
-        for (st, exp) in [
-            (S::Prepared, false),
-            (S::Executing, false),
-            (S::ExternallyObserved, false),
-            (S::NeedsReconciliation, false),
-            (S::Settled, true),
-            (S::Reconciled, true),
-            (S::Conflict, true),
-            (S::Unrecoverable, true),
-        ] {
+        for (st, _) in S::ALL {
+            let exp = matches!(
+                st,
+                S::Settled | S::Reconciled | S::Conflict | S::Unrecoverable
+            );
             assert_eq!(st.is_terminal(), exp);
         }
     }
 
     #[test]
     fn proposal_078_unresolved_statuses() {
-        for (st, exp) in [
-            (S::Prepared, true),
-            (S::Executing, true),
-            (S::ExternallyObserved, true),
-            (S::NeedsReconciliation, true),
-            (S::Settled, false),
-            (S::Reconciled, false),
-            (S::Conflict, true),
-            (S::Unrecoverable, true),
-        ] {
-            assert_eq!(st.is_unresolved(), exp);
+        for (st, _) in S::ALL {
+            assert_eq!(
+                st.is_unresolved(),
+                !matches!(st, S::Settled | S::Reconciled)
+            );
         }
     }
 
@@ -394,15 +283,11 @@ mod tests {
 
     #[test]
     fn proposal_078_wired_kinds() {
-        for (k, ok) in [
-            (K::GitCommit, true),
-            (K::GitPush, true),
-            (K::BuildArchive, true),
-            (K::ConnectUpload, true),
-            (K::TagCreate, false),
-            (K::ArtifactPublish, false),
-        ] {
-            assert_eq!(k.is_wired(), ok);
+        for (k, _) in K::ALL {
+            assert_eq!(
+                k.is_wired(),
+                !matches!(k, K::TagCreate | K::ArtifactPublish)
+            );
         }
     }
 

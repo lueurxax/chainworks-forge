@@ -11,6 +11,7 @@ crate::enum_text::impl_text_codec! {
         Critical => "critical",
     }
     as_str(&self);
+    test_pairs(ALL);
     parse_error("unknown RiskClassification: ");
 }
 
@@ -94,7 +95,6 @@ mod tests {
     fn valid_lineage_validates_ok() {
         assert!(valid().validate().is_ok());
     }
-
     #[test]
     fn missing_risk_id_fails_validation() {
         assert!(RiskAcceptanceLineage {
@@ -104,7 +104,6 @@ mod tests {
         .validate()
         .is_err());
     }
-
     #[test]
     fn missing_authority_fails_validation() {
         assert!(RiskAcceptanceLineage {
@@ -114,7 +113,6 @@ mod tests {
         .validate()
         .is_err());
     }
-
     #[test]
     fn empty_source_generation_ids_fails_validation() {
         assert!(RiskAcceptanceLineage {
@@ -124,7 +122,6 @@ mod tests {
         .validate()
         .is_err());
     }
-
     #[test]
     fn risks_satisfy_enter_manual_release_requires_all_valid() {
         let v = valid();
@@ -135,28 +132,19 @@ mod tests {
         assert!(risks_satisfy_enter_manual_release(&[v.clone()]));
         assert!(!risks_satisfy_enter_manual_release(&[v, bad]));
     }
-
     #[test]
     fn freeform_risk_text_is_rejected() {
         assert!(reject_freeform_risk_text("known risk: advisory mode confusion").is_err());
     }
-
     #[test]
     fn empty_freeform_text_is_ok_since_theres_nothing_to_reject() {
         assert!(reject_freeform_risk_text("").is_ok() && reject_freeform_risk_text("   ").is_ok());
     }
-
     #[test]
     fn risk_classification_round_trips() {
-        use RiskClassification as C;
-        for (s, exp) in [
-            ("low", C::Low),
-            ("medium", C::Medium),
-            ("high", C::High),
-            ("critical", C::Critical),
-        ] {
-            let p: C = s.parse().unwrap();
-            assert_eq!((p.clone(), p.as_str()), (exp, s));
+        for (exp, s) in RiskClassification::ALL {
+            let p: RiskClassification = s.parse().unwrap();
+            assert_eq!((&p, p.as_str()), (exp, *s));
         }
     }
 }

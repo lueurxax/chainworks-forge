@@ -5,28 +5,23 @@ use thiserror::Error;
 
 use crate::ids::{RunId, StageExecutionId};
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [parse_error_auto("Unknown ");];
     pub enum RetryAuthorityEntryKind {
-        FullStageRetry => "full_stage_retry",
-        TargetedAgentRetry => "targeted_agent_retry",
+        FullStageRetry => "full_stage_retry", TargetedAgentRetry => "targeted_agent_retry",
         HistoricalOrphanRecovery => "historical_orphan_recovery",
     }
-    parse_error("Unknown RetryAuthorityEntryKind: ");
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
     pub enum RetryAuthorityState {
-        Active => "active",
-        Terminalized => "terminalized",
-        Superseded => "superseded",
-        RecoveredOrphan => "recovered_orphan",
-        Invalid => "invalid",
+        Active => "active", Terminalized => "terminalized", Superseded => "superseded",
+        RecoveredOrphan => "recovered_orphan", Invalid => "invalid",
     }
-    parse_error("Unknown RetryAuthorityState: ");
+    pub enum AdvanceRunEnqueueReason {
+        NormalAdvance => "normal_advance", RetryStage => "retry_stage",
+        TargetedAgentRetry => "targeted_agent_retry", PostInvokeCompletion => "post_invoke_completion",
+        PostInvokeFailure => "post_invoke_failure", StartupRecovery => "startup_recovery",
+        AbandonedAdvanceRequeue => "abandoned_advance_requeue",
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +60,19 @@ pub struct RetryPayloadRecoveryEvent {
     pub updated_at: DateTime<Utc>,
 }
 
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]];
+    pub struct AdvanceRunPayloadV1 {
+        pub schema_version: Option<String>, pub run_id: RunId, pub stage_id: Option<String>,
+        pub target_stage_execution_id: Option<StageExecutionId>, pub retry_authority_id: Option<String>,
+        pub source_stage_execution_id: Option<StageExecutionId>, pub source_work_item_id: Option<String>,
+        pub source_invoke_work_item_id: Option<String>, pub source_agent_execution_id: Option<String>,
+        pub enqueue_reason: Option<AdvanceRunEnqueueReason>, pub reason: Option<String>,
+    }
+    #[serde(rename_all = "snake_case")]
+    pub enum AdvanceRunTargetMode { LegacyRunScoped, TargetedRetry }
+}
+
 impl RetryPayloadRecoveryEvent {
     pub fn unknown_reason_code(&self) -> bool {
         !matches!(
@@ -79,17 +87,13 @@ impl RetryPayloadRecoveryEvent {
 
     pub fn readback_json(&self) -> Value {
         serde_json::json!({
-            "schema_version": "retry_payload_recovery_v1",
-            "reason_code": self.reason_code,
-            "mode": self.mode,
-            "repaired": self.repaired,
-            "current": self.current_json,
+            "schema_version": "retry_payload_recovery_v1", "reason_code": self.reason_code,
+            "mode": self.mode, "repaired": self.repaired, "current": self.current_json,
             "provenance": self.provenance_json.clone().unwrap_or(Value::Null),
             "repaired_fields": self.repaired_fields_json.clone().unwrap_or_else(|| serde_json::json!([])),
             "diagnostic": self.diagnostic_json.clone().unwrap_or_else(|| serde_json::json!({})),
             "unknown_reason_code": self.unknown_reason_code(),
-            "recorded_at": self.updated_at.to_rfc3339(),
-            "idempotency_key": self.idempotency_key,
+            "recorded_at": self.updated_at.to_rfc3339(), "idempotency_key": self.idempotency_key,
         })
     }
 }
@@ -114,7 +118,6 @@ pub fn sanitize_targeted_retry_invoke_payload(
     let object = payload
         .as_object_mut()
         .ok_or_else(|| "targeted retry payload is not an object".to_string())?;
-
     for key in [
         "p058_claimed",
         "target_stage_execution_id",
@@ -125,7 +128,6 @@ pub fn sanitize_targeted_retry_invoke_payload(
     ] {
         object.remove(key);
     }
-
     let target_id = identity.target_stage_execution_id.to_string();
     for (k, v) in [
         ("run_id", identity.run_id.to_string()),
@@ -136,7 +138,6 @@ pub fn sanitize_targeted_retry_invoke_payload(
     ] {
         object.insert(k.into(), Value::String(v));
     }
-
     let mut targeted = serde_json::json!({
         "retry_authority_id": identity.retry_authority_id,
         "target_stage_execution_id": target_id,
@@ -145,55 +146,20 @@ pub fn sanitize_targeted_retry_invoke_payload(
         "reason": identity.reason,
     });
     if let Some(map) = targeted.as_object_mut() {
-        if let Some(agent_id) = identity.source_agent_execution_id.as_deref() {
-            map.insert(
-                "source_agent_execution_id".into(),
-                Value::String(agent_id.into()),
-            );
-        }
-        if let Some(journal_id) = identity.journal_id.as_deref() {
-            map.insert("journal_id".into(), Value::String(journal_id.into()));
+        for (k, v) in [
+            (
+                "source_agent_execution_id",
+                identity.source_agent_execution_id.as_deref(),
+            ),
+            ("journal_id", identity.journal_id.as_deref()),
+        ] {
+            if let Some(val) = v {
+                map.insert(k.into(), Value::String(val.into()));
+            }
         }
     }
     object.insert("targeted_retry".into(), targeted);
     Ok(())
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AdvanceRunTargetMode {
-    LegacyRunScoped,
-    TargetedRetry,
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum AdvanceRunEnqueueReason {
-        NormalAdvance => "normal_advance",
-        RetryStage => "retry_stage",
-        TargetedAgentRetry => "targeted_agent_retry",
-        PostInvokeCompletion => "post_invoke_completion",
-        PostInvokeFailure => "post_invoke_failure",
-        StartupRecovery => "startup_recovery",
-        AbandonedAdvanceRequeue => "abandoned_advance_requeue",
-    }
-    parse_error("Unknown AdvanceRunEnqueueReason: ");
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdvanceRunPayloadV1 {
-    pub schema_version: Option<String>,
-    pub run_id: RunId,
-    pub stage_id: Option<String>,
-    pub target_stage_execution_id: Option<StageExecutionId>,
-    pub retry_authority_id: Option<String>,
-    pub source_stage_execution_id: Option<StageExecutionId>,
-    pub source_work_item_id: Option<String>,
-    pub source_invoke_work_item_id: Option<String>,
-    pub source_agent_execution_id: Option<String>,
-    pub enqueue_reason: Option<AdvanceRunEnqueueReason>,
-    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -280,48 +246,48 @@ impl AdvanceRunPayloadV1 {
     }
 
     pub fn parse_value(value: &Value) -> Result<Self, AdvanceRunPayloadError> {
-        let object = value.as_object().ok_or(AdvanceRunPayloadError::NotObject)?;
-        let run_id = object
+        let obj = value.as_object().ok_or(AdvanceRunPayloadError::NotObject)?;
+        let opt = |k: &str| obj.get(k).and_then(Value::as_str).map(str::to_owned);
+        let opt_uuid =
+            |field: &'static str| -> Result<Option<StageExecutionId>, AdvanceRunPayloadError> {
+                obj.get(field)
+                    .and_then(Value::as_str)
+                    .map(|raw| {
+                        raw.parse::<StageExecutionId>()
+                            .map_err(|_| AdvanceRunPayloadError::InvalidId { field })
+                    })
+                    .transpose()
+            };
+        let run_id = obj
             .get("run_id")
             .and_then(Value::as_str)
             .ok_or(AdvanceRunPayloadError::MissingRunId)?
             .parse::<RunId>()
             .map_err(|_| AdvanceRunPayloadError::InvalidRunId)?;
-        let schema_version = optional_string(object.get("schema_version"));
+        let schema_version = opt("schema_version");
         if !matches!(
             schema_version.as_deref(),
             None | Some("advance_run_payload.v1")
         ) {
             return Err(AdvanceRunPayloadError::UnsupportedSchemaVersion);
         }
-        let stage_id = optional_string(object.get("stage_id"));
-        let target_stage_execution_id = optional_uuid_string(
-            object.get("target_stage_execution_id"),
-            "target_stage_execution_id",
-        )?;
-        let source_stage_execution_id = optional_uuid_string(
-            object.get("source_stage_execution_id"),
-            "source_stage_execution_id",
-        )?;
-        let retry_authority_id = optional_string(object.get("retry_authority_id"));
-        let raw_enqueue_reason = optional_string(object.get("enqueue_reason"));
-        let enqueue_reason = raw_enqueue_reason
+        let enqueue_reason = opt("enqueue_reason")
             .as_deref()
-            .map(|raw| raw.parse::<AdvanceRunEnqueueReason>())
+            .map(str::parse::<AdvanceRunEnqueueReason>)
             .transpose()
             .map_err(|_| AdvanceRunPayloadError::InvalidEnqueueReason)?;
         let payload = Self {
             schema_version,
             run_id,
-            stage_id,
-            target_stage_execution_id,
-            retry_authority_id,
-            source_stage_execution_id,
-            source_work_item_id: optional_string(object.get("source_work_item_id")),
-            source_invoke_work_item_id: optional_string(object.get("source_invoke_work_item_id")),
-            source_agent_execution_id: optional_string(object.get("source_agent_execution_id")),
+            stage_id: opt("stage_id"),
+            target_stage_execution_id: opt_uuid("target_stage_execution_id")?,
+            retry_authority_id: opt("retry_authority_id"),
+            source_stage_execution_id: opt_uuid("source_stage_execution_id")?,
+            source_work_item_id: opt("source_work_item_id"),
+            source_invoke_work_item_id: opt("source_invoke_work_item_id"),
+            source_agent_execution_id: opt("source_agent_execution_id"),
             enqueue_reason,
-            reason: optional_string(object.get("reason")),
+            reason: opt("reason"),
         };
         payload.validate()?;
         Ok(payload)
@@ -406,23 +372,6 @@ impl AdvanceRunPayloadV1 {
     }
 }
 
-fn optional_string(value: Option<&Value>) -> Option<String> {
-    value.and_then(Value::as_str).map(str::to_owned)
-}
-
-fn optional_uuid_string(
-    value: Option<&Value>,
-    field: &'static str,
-) -> Result<Option<StageExecutionId>, AdvanceRunPayloadError> {
-    value
-        .and_then(Value::as_str)
-        .map(|raw| {
-            raw.parse::<StageExecutionId>()
-                .map_err(|_| AdvanceRunPayloadError::InvalidId { field })
-        })
-        .transpose()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,12 +379,8 @@ mod tests {
 
     fn v1(r: &str, t: &str, reason: &str) -> Value {
         json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": r,
-            "stage_id": "implement",
-            "target_stage_execution_id": t,
-            "retry_authority_id": "auth-1",
-            "enqueue_reason": reason
+            "schema_version": "advance_run_payload.v1", "run_id": r, "stage_id": "implement",
+            "target_stage_execution_id": t, "retry_authority_id": "auth-1", "enqueue_reason": reason
         })
     }
 
@@ -541,7 +486,7 @@ mod tests {
         let mut post_mismatch = v1(&r, &t, "post_invoke_failure");
         post_mismatch["source_invoke_work_item_id"] = json!("invoke-1");
         post_mismatch["source_stage_execution_id"] = json!(o);
-        let cases: Vec<(Value, E, &str)> = vec![
+        for (payload, expected_err, expected_code) in [
             (
                 v1(&r, &t, "normal_advance"),
                 E::TargetedFieldsNotAllowed,
@@ -591,18 +536,16 @@ mod tests {
                 E::TargetRequired,
                 "advance_run_payload_target_required",
             ),
-        ];
-        for (payload, expected_err, expected_code) in cases {
+        ] {
             let err = parse(&payload).unwrap_err();
-            assert_eq!(err, expected_err);
-            assert_eq!(err.code(), expected_code);
+            assert_eq!((err.clone(), err.code()), (expected_err, expected_code));
         }
     }
 
     #[test]
     fn retry_payload_recovery_readback_marks_unknown_reason_codes() {
         let now = Utc::now();
-        let event = RetryPayloadRecoveryEvent {
+        let rb = RetryPayloadRecoveryEvent {
             idempotency_key: "run-1:invoke-1".into(),
             invoke_work_item_id: "invoke-1".into(),
             retry_authority_id: Some("authority-1".into()),
@@ -614,8 +557,8 @@ mod tests {
             created_at: now,
             updated_at: now,
             ..Default::default()
-        };
-        let rb = event.readback_json();
+        }
+        .readback_json();
         assert_eq!(rb["schema_version"], "retry_payload_recovery_v1");
         assert_eq!(rb["unknown_reason_code"], true);
         assert_eq!(rb["current"]["retry_authority_id"], "authority-1");

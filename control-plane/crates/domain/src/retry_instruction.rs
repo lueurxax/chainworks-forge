@@ -12,6 +12,7 @@ crate::enum_text::impl_text_codec! {
         TargetedRetry => "targeted_retry",
         TargetedRetryFallbackFullStage => "targeted_retry_fallback_full_stage",
     }
+    test_pairs(ALL);
     parse_error("unknown retry instruction scope kind: ");
 }
 
@@ -23,6 +24,7 @@ crate::enum_text::impl_text_codec! {
         Delivered => "delivered",
         Failed => "failed",
     }
+    test_pairs(ALL);
     parse_error("unknown retry instruction delivery status: ");
 }
 
@@ -57,6 +59,15 @@ pub struct RetryOperatorInstructionDelivery {
     pub delivered_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OperatorRetryInstructionPayload {
+    pub binding_id: String,
+    pub journal_id: String,
+    pub scope_kind: RetryInstructionScopeKind,
+    pub instruction: String,
+    pub instruction_sha256: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct RetryInstructionBindingInput {
     pub journal_id: String,
@@ -70,15 +81,6 @@ pub struct RetryInstructionBindingInput {
     pub instruction_text: String,
     pub created_by_principal_id: String,
     pub created_by_principal_class: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct OperatorRetryInstructionPayload {
-    pub binding_id: String,
-    pub journal_id: String,
-    pub scope_kind: RetryInstructionScopeKind,
-    pub instruction: String,
-    pub instruction_sha256: String,
 }
 
 pub fn validate_operator_instruction(raw: &str) -> Result<String, OperatorInstructionError> {
@@ -117,7 +119,6 @@ pub fn instruction_sha256(text: &str) -> String {
 mod tests {
     use super::*;
     use OperatorInstructionError as E;
-
     fn val(s: &str) -> Result<String, E> {
         validate_operator_instruction(s)
     }
@@ -129,27 +130,22 @@ mod tests {
             "Focus on the GraphQL slice."
         );
     }
-
     #[test]
     fn validate_allows_tab_and_newline() {
         assert!(val("line one\n\tline two").is_ok());
     }
-
     #[test]
     fn validate_rejects_empty_after_trim() {
         assert!(matches!(val("   "), Err(E::Empty)));
     }
-
     #[test]
     fn validate_rejects_over_2000_chars() {
         assert!(matches!(val(&"a".repeat(2001)), Err(E::TooLong(2001))));
     }
-
     #[test]
     fn validate_accepts_exactly_2000_chars() {
         assert!(val(&"a".repeat(2000)).is_ok());
     }
-
     #[test]
     fn validate_rejects_null_byte() {
         assert!(matches!(
@@ -157,7 +153,6 @@ mod tests {
             Err(E::ForbiddenControl { .. })
         ));
     }
-
     #[test]
     fn validate_rejects_bell_character() {
         assert!(matches!(
@@ -165,13 +160,11 @@ mod tests {
             Err(E::ForbiddenControl { position: 5, .. })
         ));
     }
-
     #[test]
     fn instruction_sha256_is_deterministic() {
         let a = instruction_sha256("Focus on GraphQL");
         assert_eq!((&a, a.len()), (&instruction_sha256("Focus on GraphQL"), 64));
     }
-
     #[test]
     fn instruction_sha256_changes_with_content() {
         assert_ne!(
@@ -179,24 +172,24 @@ mod tests {
             instruction_sha256("Focus on MCP readback")
         );
     }
-
     #[test]
     fn scope_kind_roundtrip() {
-        use RetryInstructionScopeKind as K;
-        for k in [
-            K::FullStageRetry,
-            K::TargetedRetry,
-            K::TargetedRetryFallbackFullStage,
-        ] {
-            assert_eq!(k.to_string().parse::<K>().unwrap(), k);
+        for (k, _) in RetryInstructionScopeKind::ALL {
+            assert_eq!(
+                k.to_string().parse::<RetryInstructionScopeKind>().unwrap(),
+                *k
+            );
         }
     }
-
     #[test]
     fn delivery_status_roundtrip() {
-        use RetryInstructionDeliveryStatus as S;
-        for s in [S::Pending, S::Delivered, S::Failed] {
-            assert_eq!(s.to_string().parse::<S>().unwrap(), s);
+        for (s, _) in RetryInstructionDeliveryStatus::ALL {
+            assert_eq!(
+                s.to_string()
+                    .parse::<RetryInstructionDeliveryStatus>()
+                    .unwrap(),
+                *s
+            );
         }
     }
 }

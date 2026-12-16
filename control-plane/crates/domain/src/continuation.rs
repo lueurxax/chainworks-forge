@@ -1,84 +1,39 @@
 use serde::{Deserialize, Serialize};
 
-crate::enum_text::impl_text_codec! {
-    /// P086: How the continuation attaches to the provider session.
-    #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [test_pairs(ALL); parse_error_auto("unknown ");];
     pub enum ContinuationMode {
         LiveHandleContinuation => "live_handle_continuation",
         ProviderSessionResurrection => "provider_session_resurrection",
         OutputOnlyRecovery => "output_only_recovery",
     }
-    parse_error("unknown ContinuationMode: ");
-}
-
-crate::enum_text::impl_text_codec! {
-    /// P086: What initiated this continuation turn.
-    #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
     pub enum ContinuationTriggerKind {
-        OperatorMcp => "operator_mcp",
-        LeadAuto => "lead_auto",
+        OperatorMcp => "operator_mcp", LeadAuto => "lead_auto",
     }
-    parse_error("unknown ContinuationTriggerKind: ");
-}
-
-crate::enum_text::impl_text_codec! {
-    /// P086: Lifecycle status of a continuation row.
-    #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
     pub enum ContinuationStatus {
-        Accepted => "accepted",
-        Queued => "queued",
-        Starting => "starting",
-        Running => "running",
-        PreflightPassed => "preflight_passed",
-        PromptSent => "prompt_sent",
-        Observing => "observing",
+        Accepted => "accepted", Queued => "queued", Starting => "starting", Running => "running",
+        PreflightPassed => "preflight_passed", PromptSent => "prompt_sent", Observing => "observing",
         WorktreeObserved => "worktree_observed",
         NeedsContinuationReconciliation => "needs_continuation_reconciliation",
-        Finalizing => "finalizing",
-        Cancelling => "cancelling",
-        Succeeded => "succeeded",
-        NoProgress => "no_progress",
-        Failed => "failed",
-        Cancelled => "cancelled",
+        Finalizing => "finalizing", Cancelling => "cancelling", Succeeded => "succeeded",
+        NoProgress => "no_progress", Failed => "failed", Cancelled => "cancelled",
     }
-    parse_error("unknown ContinuationStatus: ");
+    pub enum ResurrectionPhase {
+        Admitted => "admitted", Launching => "launching", Launched => "launched",
+        Attaching => "attaching", AttachedUnprompted => "attached_unprompted",
+        Prompting => "prompting", Settling => "settling", Cancelling => "cancelling",
+        Completed => "completed", FailedClosed => "failed_closed",
+    }
 }
 
 impl ContinuationStatus {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
-            ContinuationStatus::Succeeded
-                | ContinuationStatus::NoProgress
-                | ContinuationStatus::Failed
-                | ContinuationStatus::Cancelled
+            Self::Succeeded | Self::NoProgress | Self::Failed | Self::Cancelled
         )
     }
-}
-
-crate::enum_text::impl_text_codec! {
-    /// P086: provider-session resurrection substate.
-    ///
-    /// This is intentionally separate from `ContinuationStatus`: status remains the
-    /// generic lifecycle, while resurrection phase tracks the attach/replay boundary.
-    #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum ResurrectionPhase {
-        Admitted => "admitted",
-        Launching => "launching",
-        Launched => "launched",
-        Attaching => "attaching",
-        AttachedUnprompted => "attached_unprompted",
-        Prompting => "prompting",
-        Settling => "settling",
-        Cancelling => "cancelling",
-        Completed => "completed",
-        FailedClosed => "failed_closed",
-    }
-    parse_error("unknown ResurrectionPhase: ");
 }
 
 impl ResurrectionPhase {
@@ -90,7 +45,6 @@ impl ResurrectionPhase {
     }
 }
 
-/// P086: Projection record for a single continuation turn (read-only).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContinuationRecord {
     pub id: String,
@@ -124,7 +78,6 @@ pub struct ContinuationRecord {
     pub updated_at: String,
 }
 
-/// P086: Projection record for a continuation candidate (eligibility view).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContinuationCandidate {
     pub agent_execution_id: String,
@@ -141,79 +94,41 @@ pub struct ContinuationCandidate {
 mod tests {
     use super::*;
 
+    fn assert_roundtrip<T: std::str::FromStr<Err = String> + ToString>(pairs: &[(T, &str)]) {
+        for (_, s) in pairs {
+            assert_eq!(s.parse::<T>().expect("parse").to_string(), *s);
+        }
+    }
+
     #[test]
     fn continuation_status_roundtrip() {
-        let statuses = [
-            "accepted",
-            "queued",
-            "starting",
-            "running",
-            "preflight_passed",
-            "prompt_sent",
-            "observing",
-            "worktree_observed",
-            "needs_continuation_reconciliation",
-            "finalizing",
-            "cancelling",
-            "succeeded",
-            "no_progress",
-            "failed",
-            "cancelled",
-        ];
-        for s in &statuses {
-            let parsed: ContinuationStatus = s.parse().expect("parse");
-            assert_eq!(parsed.to_string(), *s, "roundtrip failed for {s}");
-        }
+        assert_roundtrip(ContinuationStatus::ALL);
     }
 
     #[test]
     fn continuation_status_terminal() {
-        assert!(ContinuationStatus::Succeeded.is_terminal());
-        assert!(ContinuationStatus::NoProgress.is_terminal());
-        assert!(ContinuationStatus::Failed.is_terminal());
-        assert!(ContinuationStatus::Cancelled.is_terminal());
-        assert!(!ContinuationStatus::Accepted.is_terminal());
-        assert!(!ContinuationStatus::PromptSent.is_terminal());
-        assert!(!ContinuationStatus::Cancelling.is_terminal());
+        use ContinuationStatus as S;
+        for s in [S::Succeeded, S::NoProgress, S::Failed, S::Cancelled] {
+            assert!(s.is_terminal());
+        }
+        for s in [S::Accepted, S::PromptSent, S::Cancelling] {
+            assert!(!s.is_terminal());
+        }
     }
 
     #[test]
     fn continuation_mode_roundtrip() {
-        for s in &[
-            "live_handle_continuation",
-            "provider_session_resurrection",
-            "output_only_recovery",
-        ] {
-            let m: ContinuationMode = s.parse().expect("parse");
-            assert_eq!(m.to_string(), *s);
-        }
+        assert_roundtrip(ContinuationMode::ALL);
     }
 
     #[test]
     fn continuation_trigger_kind_roundtrip() {
-        for s in &["operator_mcp", "lead_auto"] {
-            let t: ContinuationTriggerKind = s.parse().expect("parse");
-            assert_eq!(t.to_string(), *s);
-        }
+        assert_roundtrip(ContinuationTriggerKind::ALL);
     }
 
     #[test]
     fn resurrection_phase_roundtrip() {
-        for s in &[
-            "admitted",
-            "launching",
-            "launched",
-            "attaching",
-            "attached_unprompted",
-            "prompting",
-            "settling",
-            "cancelling",
-            "completed",
-            "failed_closed",
-        ] {
-            let phase: ResurrectionPhase = s.parse().expect("parse");
-            assert_eq!(phase.to_string(), *s);
-        }
+        assert_roundtrip(ResurrectionPhase::ALL);
     }
 
     #[test]

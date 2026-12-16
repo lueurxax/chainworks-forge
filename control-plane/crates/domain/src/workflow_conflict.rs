@@ -2,55 +2,65 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [parse_error_auto("Unknown ");];
+    #[derive(Default)]
     pub enum WorkflowConflictReason {
         InvalidNextStageHint => "invalid_next_stage_hint",
-        #[default]
-        NoDeclarativeTransitionMatched => "no_declarative_transition_matched",
+        #[default] NoDeclarativeTransitionMatched => "no_declarative_transition_matched",
         MultipleDeclarativeTransitionsMatchedWithoutTieBreak => "multiple_declarative_transitions_matched_without_tie_break",
         RequiredArtifactOrFieldMissingForTransition => "required_artifact_or_field_missing_for_transition",
         AggregateTransitionTruthConflicted => "aggregate_transition_truth_conflicted",
         WorkflowConflictUnverifiable => "workflow_conflict_unverifiable",
         ImplementationHandoffUnavailable => "implementation_handoff_unavailable",
     }
-    parse_error("Unknown WorkflowConflictReason: ");
+    #[derive(Default)]
+    pub enum WorkflowConflictStatus {
+        #[default] Unresolved => "unresolved", LeadMediationPending => "lead_mediation_pending",
+        OperatorConfirmationRequired => "operator_confirmation_required", Resolved => "resolved",
+        Superseded => "superseded", TerminalUnverifiable => "terminal_unverifiable",
+    }
+    #[derive(Default)]
+    pub enum CandidateTransitionResult {
+        Matched => "matched", #[default] NotMatched => "not_matched", MissingInput => "missing_input",
+        InvalidExpression => "invalid_expression", EvaluationError => "evaluation_error",
+    }
+    pub enum AggregateFieldAuthority {
+        TransitionAuthoritative => "transition_authoritative", AdvisoryOnly => "advisory_only",
+        ContradictionBearing => "contradiction_bearing", NonAuthoritative => "non_authoritative",
+    }
 }
 
 macro_rules! impl_graphql_name {
-    ($ty:ident { $($variant:ident => $name:literal),+ $(,)? }) => {
-        impl $ty {
+    ($($ty:ident { $($variant:ident => $name:literal),+ $(,)? })+) => {
+        $(impl $ty {
             pub fn graphql_name(&self) -> &'static str {
                 match self { $(Self::$variant => $name),+ }
             }
-        }
+        })+
     };
 }
 
-impl_graphql_name!(WorkflowConflictReason {
-    InvalidNextStageHint => "INVALID_NEXT_STAGE_HINT",
-    NoDeclarativeTransitionMatched => "NO_DECLARATIVE_TRANSITION_MATCHED",
-    MultipleDeclarativeTransitionsMatchedWithoutTieBreak => "MULTIPLE_DECLARATIVE_TRANSITIONS_MATCHED_WITHOUT_TIE_BREAK",
-    RequiredArtifactOrFieldMissingForTransition => "REQUIRED_ARTIFACT_OR_FIELD_MISSING_FOR_TRANSITION",
-    AggregateTransitionTruthConflicted => "AGGREGATE_TRANSITION_TRUTH_CONFLICTED",
-    WorkflowConflictUnverifiable => "WORKFLOW_CONFLICT_UNVERIFIABLE",
-    ImplementationHandoffUnavailable => "IMPLEMENTATION_HANDOFF_UNAVAILABLE",
-});
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum WorkflowConflictStatus {
-        #[default]
-        Unresolved => "unresolved",
-        LeadMediationPending => "lead_mediation_pending",
-        OperatorConfirmationRequired => "operator_confirmation_required",
-        Resolved => "resolved",
-        Superseded => "superseded",
-        TerminalUnverifiable => "terminal_unverifiable",
+impl_graphql_name! {
+    WorkflowConflictReason {
+        InvalidNextStageHint => "INVALID_NEXT_STAGE_HINT",
+        NoDeclarativeTransitionMatched => "NO_DECLARATIVE_TRANSITION_MATCHED",
+        MultipleDeclarativeTransitionsMatchedWithoutTieBreak => "MULTIPLE_DECLARATIVE_TRANSITIONS_MATCHED_WITHOUT_TIE_BREAK",
+        RequiredArtifactOrFieldMissingForTransition => "REQUIRED_ARTIFACT_OR_FIELD_MISSING_FOR_TRANSITION",
+        AggregateTransitionTruthConflicted => "AGGREGATE_TRANSITION_TRUTH_CONFLICTED",
+        WorkflowConflictUnverifiable => "WORKFLOW_CONFLICT_UNVERIFIABLE",
+        ImplementationHandoffUnavailable => "IMPLEMENTATION_HANDOFF_UNAVAILABLE",
     }
-    parse_error("Unknown WorkflowConflictStatus: ");
+    WorkflowConflictStatus {
+        Unresolved => "UNRESOLVED", LeadMediationPending => "LEAD_MEDIATION_PENDING",
+        OperatorConfirmationRequired => "OPERATOR_CONFIRMATION_REQUIRED", Resolved => "RESOLVED",
+        Superseded => "SUPERSEDED", TerminalUnverifiable => "TERMINAL_UNVERIFIABLE",
+    }
+    CandidateTransitionResult {
+        Matched => "MATCHED", NotMatched => "NOT_MATCHED", MissingInput => "MISSING_INPUT",
+        InvalidExpression => "INVALID_EXPRESSION", EvaluationError => "EVALUATION_ERROR",
+    }
 }
 
 impl WorkflowConflictStatus {
@@ -60,93 +70,114 @@ impl WorkflowConflictStatus {
             Self::Unresolved | Self::LeadMediationPending | Self::OperatorConfirmationRequired
         )
     }
-
     pub fn is_terminal_or_operator(&self) -> bool {
         !matches!(self, Self::Unresolved)
     }
 }
 
-impl_graphql_name!(WorkflowConflictStatus {
-    Unresolved => "UNRESOLVED",
-    LeadMediationPending => "LEAD_MEDIATION_PENDING",
-    OperatorConfirmationRequired => "OPERATOR_CONFIRMATION_REQUIRED",
-    Resolved => "RESOLVED",
-    Superseded => "SUPERSEDED",
-    TerminalUnverifiable => "TERMINAL_UNVERIFIABLE",
-});
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum CandidateTransitionResult {
-        Matched => "matched",
-        #[default]
-        NotMatched => "not_matched",
-        MissingInput => "missing_input",
-        InvalidExpression => "invalid_expression",
-        EvaluationError => "evaluation_error",
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]];
+    #[derive(Default)]
+    pub struct CandidateTransitionEvaluation {
+        pub transition_id: String, pub from_state_id: String, pub to_state_id: String,
+        pub condition_expression_id: Option<String>, pub result: CandidateTransitionResult,
+        pub required_artifacts: Vec<String>, pub missing_artifacts: Vec<String>,
+        pub missing_fields: Vec<String>, pub source_artifact_ids: Vec<String>,
+        pub source_agent_execution_id: Option<String>, pub sanitized_diagnostic: Option<String>,
     }
-    parse_error("Unknown CandidateTransitionResult: ");
+    #[derive(Default)]
+    pub struct WorkflowConflictRecord {
+        pub conflict_id: String, pub conflict_fingerprint: String, pub run_id: String,
+        pub stage_execution_id: Option<String>, pub lineage_id: Option<String>,
+        pub current_state_id: String, pub reason: WorkflowConflictReason, pub operator_label: String,
+        pub status: WorkflowConflictStatus, pub candidate_transitions: Vec<CandidateTransitionEvaluation>,
+        pub candidate_transition_hash: String, pub advisory_evidence_refs: Vec<String>,
+        pub lead_agent_id: Option<String>, pub mediation_record_id: Option<String>,
+        pub created_at: DateTime<Utc>, pub updated_at: DateTime<Utc>,
+        pub resolved_at: Option<DateTime<Utc>>, pub superseded_by_conflict_id: Option<String>,
+        pub resolution_record_json: Option<serde_json::Value>, pub terminal_failure_reason: Option<String>,
+        pub diagnostic_redaction_tier: String,
+    }
+    pub struct WorkflowAdvisoryRejectionRecord {
+        pub rejection_id: String, pub run_id: String, pub stage_execution_id: Option<String>,
+        pub lineage_id: Option<String>, pub current_state_id: String, pub selected_transition_id: String,
+        pub selected_next_state_id: String, pub advisory_next_stage_hint: Option<String>,
+        pub advisory_next_action: Option<String>, pub advisory_hint_hash: String,
+        pub advisory_hint_provenance: Vec<AdvisoryHintExtraction>, pub graph_membership_result: String,
+        pub created_at: DateTime<Utc>,
+    }
+    pub struct ImplementationHandoffStatus {
+        pub schema_version: String, pub run_id: String, pub current_state_id: String,
+        pub task_name: String, pub required_input_artifacts: Vec<String>,
+        pub available_input_artifacts: Vec<String>, pub missing_input_artifacts: Vec<String>,
+        pub approved_proposal_present: bool,
+        #[serde(default)] pub approved_proposal_artifact_id: Option<String>,
+        #[serde(default)] pub approved_proposal_digest: Option<String>,
+        pub worktree_root: Option<String>, pub workspace_root: String, pub artifact_root: String,
+        pub code_writer_start_status: String, pub status: String,
+        #[serde(default)] pub missing_handoff_outputs: Vec<String>,
+        #[serde(default)] pub last_handoff_agent_execution_id: Option<String>,
+        #[serde(default)] pub retryable_from: Option<String>,
+        #[serde(default)] pub blocked_before_code_reason: Option<String>,
+        pub updated_at: DateTime<Utc>,
+    }
+    pub struct WorkflowTransitionCursorRecord {
+        pub schema_version: String, pub run_id: String, pub current_state_id: String,
+        pub cursor_status: String, pub resume_policy: String, pub selected_transition_id: Option<String>,
+        pub selected_next_state_id: Option<String>, pub conflict_id: Option<String>,
+        pub conflict_fingerprint: Option<String>, pub candidate_transition_hash: Option<String>,
+        pub terminal_failure_reason: Option<String>, pub updated_at: DateTime<Utc>,
+    }
+    pub struct AdvisoryHintExtraction {
+        pub source_artifact_id: String, pub source_agent_execution_id: Option<String>,
+        pub advisory_path: String, pub raw_value_hash: String, pub redacted_value: Option<String>,
+        pub graph_membership_result: String, pub superseded_by_projection: bool,
+        pub included_in_candidate_transition_hash: bool,
+    }
+    pub struct AggregateFieldAuthorityEntry {
+        pub contract_id: String, pub field: String, pub authority: AggregateFieldAuthority,
+        pub use_description: String,
+    }
 }
 
-impl_graphql_name!(CandidateTransitionResult {
-    Matched => "MATCHED",
-    NotMatched => "NOT_MATCHED",
-    MissingInput => "MISSING_INPUT",
-    InvalidExpression => "INVALID_EXPRESSION",
-    EvaluationError => "EVALUATION_ERROR",
-});
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CandidateTransitionEvaluation {
-    pub transition_id: String,
-    pub from_state_id: String,
-    pub to_state_id: String,
-    pub condition_expression_id: Option<String>,
-    pub result: CandidateTransitionResult,
-    pub required_artifacts: Vec<String>,
-    pub missing_artifacts: Vec<String>,
-    pub missing_fields: Vec<String>,
-    pub source_artifact_ids: Vec<String>,
-    pub source_agent_execution_id: Option<String>,
-    pub sanitized_diagnostic: Option<String>,
+impl ImplementationHandoffStatus {
+    pub const SCHEMA_VERSION: &'static str = "p017_implementation_handoff_status_v1";
+}
+impl WorkflowTransitionCursorRecord {
+    pub const SCHEMA_VERSION: &'static str = "p017_workflow_transition_cursor_v1";
 }
 
 pub fn classify_workflow_conflict_reason(
-    candidate_transitions: &[CandidateTransitionEvaluation],
+    candidates: &[CandidateTransitionEvaluation],
 ) -> Option<WorkflowConflictReason> {
-    let matched_count = candidate_transitions
+    let matched = candidates
         .iter()
-        .filter(|candidate| candidate.result == CandidateTransitionResult::Matched)
+        .filter(|c| c.result == CandidateTransitionResult::Matched)
         .count();
-    if matched_count == 1 {
-        return None;
-    }
-    if matched_count > 1 {
-        return Some(WorkflowConflictReason::MultipleDeclarativeTransitionsMatchedWithoutTieBreak);
-    }
-    if candidate_transitions.iter().any(|candidate| {
+    if matched == 1 {
+        None
+    } else if matched > 1 {
+        Some(WorkflowConflictReason::MultipleDeclarativeTransitionsMatchedWithoutTieBreak)
+    } else if candidates.iter().any(|c| {
         matches!(
-            candidate.result,
+            c.result,
             CandidateTransitionResult::InvalidExpression
                 | CandidateTransitionResult::EvaluationError
         )
     }) {
-        return Some(WorkflowConflictReason::WorkflowConflictUnverifiable);
-    }
-    if candidate_transitions
+        Some(WorkflowConflictReason::WorkflowConflictUnverifiable)
+    } else if candidates
         .iter()
-        .any(|candidate| candidate.result == CandidateTransitionResult::MissingInput)
+        .any(|c| c.result == CandidateTransitionResult::MissingInput)
     {
-        return Some(WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition);
+        Some(WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition)
+    } else {
+        Some(WorkflowConflictReason::NoDeclarativeTransitionMatched)
     }
-    Some(WorkflowConflictReason::NoDeclarativeTransitionMatched)
 }
 
-pub fn candidate_transition_hash(
-    candidate_transitions: &[CandidateTransitionEvaluation],
-) -> String {
-    sha256_prefixed_json(candidate_transitions)
+pub fn candidate_transition_hash(candidates: &[CandidateTransitionEvaluation]) -> String {
+    sha256_prefixed_json(candidates)
 }
 
 pub fn workflow_conflict_fingerprint(
@@ -165,11 +196,7 @@ pub fn workflow_conflict_fingerprint(
         candidate_transition_hash: &'a str,
         advisory_evidence_refs: Vec<&'a str>,
     }
-
-    let mut advisory_refs: Vec<&str> = advisory_evidence_refs
-        .iter()
-        .map(std::string::String::as_str)
-        .collect();
+    let mut advisory_refs: Vec<&str> = advisory_evidence_refs.iter().map(String::as_str).collect();
     advisory_refs.sort_unstable();
     sha256_prefixed_json(&FingerprintInput {
         schema: "workflow_conflict_fingerprint_v1",
@@ -181,169 +208,22 @@ pub fn workflow_conflict_fingerprint(
     })
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkflowConflictRecord {
-    pub conflict_id: String,
-    pub conflict_fingerprint: String,
-    pub run_id: String,
-    pub stage_execution_id: Option<String>,
-    pub lineage_id: Option<String>,
-    pub current_state_id: String,
-    pub reason: WorkflowConflictReason,
-    pub operator_label: String,
-    pub status: WorkflowConflictStatus,
-    pub candidate_transitions: Vec<CandidateTransitionEvaluation>,
-    pub candidate_transition_hash: String,
-    pub advisory_evidence_refs: Vec<String>,
-    pub lead_agent_id: Option<String>,
-    pub mediation_record_id: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub resolved_at: Option<DateTime<Utc>>,
-    pub superseded_by_conflict_id: Option<String>,
-    pub resolution_record_json: Option<serde_json::Value>,
-    pub terminal_failure_reason: Option<String>,
-    pub diagnostic_redaction_tier: String,
-}
-
 pub fn workflow_conflict_suggested_operator_action(
     record: &WorkflowConflictRecord,
 ) -> Option<&'static str> {
-    if record.reason != WorkflowConflictReason::NoDeclarativeTransitionMatched {
-        return None;
-    }
-    if record.candidate_transitions.iter().any(|candidate| {
-        candidate.result == CandidateTransitionResult::NotMatched
-            && candidate
-                .sanitized_diagnostic
-                .as_deref()
-                .is_some_and(|diagnostic| diagnostic.contains("Loop budget exhausted"))
-    }) {
-        Some("choose_transition_or_provide_refine_instruction")
-    } else {
-        None
-    }
+    (record.reason == WorkflowConflictReason::NoDeclarativeTransitionMatched
+        && record.candidate_transitions.iter().any(|c| {
+            c.result == CandidateTransitionResult::NotMatched
+                && c.sanitized_diagnostic
+                    .as_deref()
+                    .is_some_and(|d| d.contains("Loop budget exhausted"))
+        }))
+    .then_some("choose_transition_or_provide_refine_instruction")
 }
 
 fn sha256_prefixed_json<T: Serialize + ?Sized>(value: &T) -> String {
     let json = serde_json::to_vec(value).expect("workflow conflict hash payload should serialize");
-    let digest = Sha256::digest(json);
-    format!("sha256:{digest:x}")
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkflowAdvisoryRejectionRecord {
-    pub rejection_id: String,
-    pub run_id: String,
-    pub stage_execution_id: Option<String>,
-    pub lineage_id: Option<String>,
-    pub current_state_id: String,
-    pub selected_transition_id: String,
-    pub selected_next_state_id: String,
-    pub advisory_next_stage_hint: Option<String>,
-    pub advisory_next_action: Option<String>,
-    pub advisory_hint_hash: String,
-    pub advisory_hint_provenance: Vec<AdvisoryHintExtraction>,
-    pub graph_membership_result: String,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImplementationHandoffStatus {
-    pub schema_version: String,
-    pub run_id: String,
-    pub current_state_id: String,
-    pub task_name: String,
-    pub required_input_artifacts: Vec<String>,
-    pub available_input_artifacts: Vec<String>,
-    pub missing_input_artifacts: Vec<String>,
-    pub approved_proposal_present: bool,
-    #[serde(default)]
-    pub approved_proposal_artifact_id: Option<String>,
-    #[serde(default)]
-    pub approved_proposal_digest: Option<String>,
-    pub worktree_root: Option<String>,
-    pub workspace_root: String,
-    pub artifact_root: String,
-    pub code_writer_start_status: String,
-    pub status: String,
-    #[serde(default)]
-    pub missing_handoff_outputs: Vec<String>,
-    #[serde(default)]
-    pub last_handoff_agent_execution_id: Option<String>,
-    #[serde(default)]
-    pub retryable_from: Option<String>,
-    #[serde(default)]
-    pub blocked_before_code_reason: Option<String>,
-    pub updated_at: DateTime<Utc>,
-}
-
-impl ImplementationHandoffStatus {
-    pub const SCHEMA_VERSION: &'static str = "p017_implementation_handoff_status_v1";
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkflowTransitionCursorRecord {
-    pub schema_version: String,
-    pub run_id: String,
-    pub current_state_id: String,
-    pub cursor_status: String,
-    pub resume_policy: String,
-    pub selected_transition_id: Option<String>,
-    pub selected_next_state_id: Option<String>,
-    pub conflict_id: Option<String>,
-    pub conflict_fingerprint: Option<String>,
-    pub candidate_transition_hash: Option<String>,
-    pub terminal_failure_reason: Option<String>,
-    pub updated_at: DateTime<Utc>,
-}
-
-impl WorkflowTransitionCursorRecord {
-    pub const SCHEMA_VERSION: &'static str = "p017_workflow_transition_cursor_v1";
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdvisoryHintExtraction {
-    pub source_artifact_id: String,
-    pub source_agent_execution_id: Option<String>,
-    pub advisory_path: String,
-    pub raw_value_hash: String,
-    pub redacted_value: Option<String>,
-    pub graph_membership_result: String,
-    pub superseded_by_projection: bool,
-    pub included_in_candidate_transition_hash: bool,
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum AggregateFieldAuthority {
-        TransitionAuthoritative => "transition_authoritative",
-        AdvisoryOnly => "advisory_only",
-        ContradictionBearing => "contradiction_bearing",
-        NonAuthoritative => "non_authoritative",
-    }
-    parse_error("Unknown AggregateFieldAuthority: ");
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AggregateFieldAuthorityEntry {
-    pub contract_id: String,
-    pub field: String,
-    pub authority: AggregateFieldAuthority,
-    pub use_description: String,
-}
-
-pub fn proposal_review_summary_v1_field_authority(field: &str) -> Option<AggregateFieldAuthority> {
-    Some(match field {
-        "pass" | "blocker_count" | "blocking_issues" | "required_changes" => {
-            AggregateFieldAuthority::TransitionAuthoritative
-        }
-        "decision" => AggregateFieldAuthority::ContradictionBearing,
-        "next_action" | "next_stage" => AggregateFieldAuthority::AdvisoryOnly,
-        "summary" => AggregateFieldAuthority::NonAuthoritative,
-        _ => return None,
-    })
+    format!("sha256:{:x}", Sha256::digest(json))
 }
 
 fn authority_table(
@@ -395,6 +275,18 @@ fn shared_review_authority_prefix(
 }
 
 const OPERATOR_EXPLANATION_DESC: &str = "Operator explanation only; not transition input.";
+
+pub fn proposal_review_summary_v1_field_authority(field: &str) -> Option<AggregateFieldAuthority> {
+    Some(match field {
+        "pass" | "blocker_count" | "blocking_issues" | "required_changes" => {
+            AggregateFieldAuthority::TransitionAuthoritative
+        }
+        "decision" => AggregateFieldAuthority::ContradictionBearing,
+        "next_action" | "next_stage" => AggregateFieldAuthority::AdvisoryOnly,
+        "summary" => AggregateFieldAuthority::NonAuthoritative,
+        _ => return None,
+    })
+}
 
 pub fn proposal_review_summary_v1_authority_table() -> Vec<AggregateFieldAuthorityEntry> {
     use AggregateFieldAuthority::*;

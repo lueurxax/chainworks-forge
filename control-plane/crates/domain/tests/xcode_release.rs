@@ -13,123 +13,45 @@ const NOW: &str = "2026-09-20T12:00:00Z";
 const H: &str = "installed_host";
 const F: &str = "fixture";
 const G: &str = "repository_gate";
-const CHECKS: &[(&str, &str, &[&str])] = &[
-    ("ide_absent", H, &["ide_absent_before_and_after"]),
-    (
-        "packaged_launch_identity",
-        H,
-        &["packaged_signing_and_launch_chain"],
-    ),
-    (
-        "consent_scope",
-        H,
-        &[
-            "exact_principal_and_folder",
-            "global_permission_disabled",
-            "no_automatic_grants",
-        ],
-    ),
-    (
-        "cold_start",
-        H,
-        &["selected_service_acquired", "foreign_clients_untouched"],
-    ),
-    ("warm_attach", H, &["no_ide_or_service_restart"]),
-    (
-        "project_binding",
-        H,
-        &[
-            "initial_structured_id_and_exact_path",
-            "same_service_generation",
-            "fresh_exact_path_presence",
-            "explicit_id_read_via_broker_lease",
-        ],
-    ),
-    (
-        "foreign_project_rejection",
-        F,
-        &["foreign_selectors_handles_paths_denied_via_lease"],
-    ),
-    (
-        "trusted_project_admission",
-        F,
-        &[
-            "operator_trust_pins_root_project_uid_installation_generation_mapping",
-            "evaluated_permissions_and_tool_allowlist",
-            "absent_revoked_mismatched_authority_denied",
-        ],
-    ),
-    (
-        "scope_controls",
-        F,
-        &[
-            "closed_tested_adapters",
-            "explicit_bound_ids_and_path_handle_rules",
-            "fresh_drift_checks",
-            "unknown_default_prose_and_close_reopen_denied",
-            "blind_interval_and_external_references_acknowledged",
-        ],
-    ),
-    (
-        "reuse_revalidation",
-        F,
-        &["stale_project_service_policy_denied_before_prompt"],
-    ),
-    (
-        "broker_shim_exclusion",
-        F,
-        &["shared_coordinator", "concurrent_effect_dispatch_excluded"],
-    ),
-    (
-        "restart_recovery",
-        F,
-        &[
-            "stale_leases_invalidated",
-            "uncertainty_restored",
-            "zero_automatic_replay",
-        ],
-    ),
-    (
-        "effect_dedupe",
-        F,
-        &[
-            "repeat_nonce_and_new_key_zero_second_dispatch",
-            "fault_boundaries_and_journal_transitions",
-        ],
-    ),
-    (
-        "public_redaction",
-        F,
-        &["health_and_errors_no_private_details"],
-    ),
-    ("mixed_versions", F, &["old_new_clients_and_future_values"]),
-    (
-        "canonical_gates",
-        G,
-        &["required_gates_passed", "remote_only_ui_policy"],
-    ),
-    (
-        "required_capabilities",
-        F,
-        &["frozen_workflow_inventory_and_admitted_routes"],
-    ),
-];
+
+macro_rules! checks {
+    ($($n:literal, $k:expr => [$($a:literal),+]);+ $(;)?) => {
+        const CHECKS: &[(&str, &str, &[&str])] = &[$(($n, $k, &[$($a),+])),+];
+    };
+}
+
+checks! {
+    "ide_absent", H => ["ide_absent_before_and_after"];
+    "packaged_launch_identity", H => ["packaged_signing_and_launch_chain"];
+    "consent_scope", H => ["exact_principal_and_folder", "global_permission_disabled", "no_automatic_grants"];
+    "cold_start", H => ["selected_service_acquired", "foreign_clients_untouched"];
+    "warm_attach", H => ["no_ide_or_service_restart"];
+    "project_binding", H => ["initial_structured_id_and_exact_path", "same_service_generation", "fresh_exact_path_presence", "explicit_id_read_via_broker_lease"];
+    "foreign_project_rejection", F => ["foreign_selectors_handles_paths_denied_via_lease"];
+    "trusted_project_admission", F => ["operator_trust_pins_root_project_uid_installation_generation_mapping", "evaluated_permissions_and_tool_allowlist", "absent_revoked_mismatched_authority_denied"];
+    "scope_controls", F => ["closed_tested_adapters", "explicit_bound_ids_and_path_handle_rules", "fresh_drift_checks", "unknown_default_prose_and_close_reopen_denied", "blind_interval_and_external_references_acknowledged"];
+    "reuse_revalidation", F => ["stale_project_service_policy_denied_before_prompt"];
+    "broker_shim_exclusion", F => ["shared_coordinator", "concurrent_effect_dispatch_excluded"];
+    "restart_recovery", F => ["stale_leases_invalidated", "uncertainty_restored", "zero_automatic_replay"];
+    "effect_dedupe", F => ["repeat_nonce_and_new_key_zero_second_dispatch", "fault_boundaries_and_journal_transitions"];
+    "public_redaction", F => ["health_and_errors_no_private_details"];
+    "mixed_versions", F => ["old_new_clients_and_future_values"];
+    "canonical_gates", G => ["required_gates_passed", "remote_only_ui_policy"];
+    "required_capabilities", F => ["frozen_workflow_inventory_and_admitted_routes"];
+}
 
 fn digest(ch: char) -> String {
     ch.to_string().repeat(64)
 }
-
 fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-
 fn seal(receipt: &Value) -> Vec<u8> {
     let mut receipt = receipt.clone();
     receipt.as_object_mut().unwrap().remove("receipt_digest");
     receipt["receipt_digest"] = json!(canonical_digest("cw.xcode.receipt.v1", &receipt).unwrap());
     serde_json::to_vec(&receipt).unwrap()
 }
-
 fn validate(
     receipt: &Value,
     candidate: &ReleaseCandidate,
@@ -137,7 +59,6 @@ fn validate(
 ) -> Result<ReleaseValidation, ReleaseError> {
     validate_release_receipt(&seal(receipt), candidate, evidence)
 }
-
 fn assert_holds(
     receipt: &mut Value,
     candidate: &ReleaseCandidate,
@@ -217,9 +138,9 @@ fn rewrite_evidence(
 #[test]
 fn complete_identity_bound_synthetic_evidence_passes_validation_only() {
     let (receipt, candidate, evidence) = fixture();
-    let validated = validate(&receipt, &candidate, &evidence).unwrap();
-    assert_eq!(validated.verdict, ReleaseVerdict::Pass);
-    assert!(validated.holds.is_empty());
+    let v = validate(&receipt, &candidate, &evidence).unwrap();
+    assert_eq!(v.verdict, ReleaseVerdict::Pass);
+    assert!(v.holds.is_empty());
 }
 
 #[test]
@@ -230,7 +151,7 @@ fn missing_or_unknown_checks_and_fields_are_rejected() {
         changed.as_object_mut().unwrap().remove(field);
         assert!(
             validate(&changed, &candidate, &evidence).is_err(),
-            "removed {field}"
+            "{field}"
         );
     }
     for (name, _, _) in CHECKS {
@@ -238,7 +159,7 @@ fn missing_or_unknown_checks_and_fields_are_rejected() {
         changed["checks"].as_object_mut().unwrap().remove(*name);
         assert!(validate(&changed, &candidate, &evidence).is_err());
     }
-    for pointer in [
+    for ptr in [
         "",
         "/app",
         "/daemon",
@@ -253,15 +174,12 @@ fn missing_or_unknown_checks_and_fields_are_rejected() {
     ] {
         let mut changed = receipt.clone();
         changed
-            .pointer_mut(pointer)
+            .pointer_mut(ptr)
             .unwrap()
             .as_object_mut()
             .unwrap()
             .insert("unexpected".into(), json!(true));
-        assert!(
-            validate(&changed, &candidate, &evidence).is_err(),
-            "extra field {pointer}"
-        );
+        assert!(validate(&changed, &candidate, &evidence).is_err(), "{ptr}");
     }
 }
 
@@ -272,9 +190,9 @@ fn incomplete_checks_hold_and_cannot_be_promoted_by_manual_pass() {
         let mut changed = receipt.clone();
         changed["checks"]["cold_start"]["status"] = json!(status);
         changed["verdict"] = json!("hold");
-        let result = validate(&changed, &candidate, &evidence).unwrap();
-        assert_eq!(result.verdict, ReleaseVerdict::Hold);
-        assert!(result.holds.contains(&HoldReason::IncompleteChecks));
+        let r = validate(&changed, &candidate, &evidence).unwrap();
+        assert_eq!(r.verdict, ReleaseVerdict::Hold);
+        assert!(r.holds.contains(&HoldReason::IncompleteChecks));
         changed["verdict"] = json!("pass");
         assert_eq!(
             validate(&changed, &candidate, &evidence),
@@ -307,13 +225,7 @@ fn missing_modified_or_unreferenced_evidence_never_supplies_a_pass() {
             "empty_refs" => receipt["checks"]["cold_start"]["evidence_refs"] = json!([]),
             _ => receipt["checks"]["cold_start"]["evidence_refs"] = json!(["missing.json"]),
         }
-        assert!(validate(&receipt, &candidate, &evidence).is_err(), "{mode}");
-        receipt["verdict"] = json!("hold");
-        assert_eq!(
-            validate(&receipt, &candidate, &evidence).unwrap().verdict,
-            ReleaseVerdict::Hold,
-            "{mode}"
-        );
+        assert_holds(&mut receipt, &candidate, &evidence, None, mode);
     }
 }
 
@@ -326,7 +238,7 @@ fn receipt_digest_duplicate_keys_future_versions_and_invalid_numbers_are_rejecte
         validate_release_receipt(&serde_json::to_vec(&sealed).unwrap(), &candidate, &evidence),
         Err(ReleaseError::ReceiptDigestMismatch)
     );
-    for (pointer, value) in [
+    for (ptr, val) in [
         ("/schema_version", json!(2)),
         ("/schema_version", json!(1.0)),
         ("/unresolved_attempt_count", json!(-1)),
@@ -335,27 +247,27 @@ fn receipt_digest_duplicate_keys_future_versions_and_invalid_numbers_are_rejecte
         ("/app/artifact_digest", json!("A".repeat(64))),
     ] {
         let mut changed = receipt.clone();
-        *changed.pointer_mut(pointer).unwrap() = value;
-        let bytes = if pointer == "/unresolved_attempt_count" {
+        *changed.pointer_mut(ptr).unwrap() = val;
+        let bytes = if ptr == "/unresolved_attempt_count" {
             serde_json::to_vec(&changed).unwrap()
         } else {
             seal(&changed)
         };
         assert!(validate_release_receipt(&bytes, &candidate, &evidence).is_err());
     }
-    let duplicate = String::from_utf8(seal(&receipt)).unwrap().replacen(
+    let dup = String::from_utf8(seal(&receipt)).unwrap().replacen(
         "\"status\":\"pass\"",
         "\"status\":\"pass\",\"status\":\"pass\"",
         1,
     );
-    assert!(validate_release_receipt(duplicate.as_bytes(), &candidate, &evidence).is_err());
+    assert!(validate_release_receipt(dup.as_bytes(), &candidate, &evidence).is_err());
     assert!(validate_release_receipt(b"{} {}", &candidate, &evidence).is_err());
 }
 
 #[test]
 fn candidate_source_artifact_contract_and_consent_identity_mismatches_hold() {
     let (receipt, candidate, evidence) = fixture();
-    for pointer in [
+    for ptr in [
         "/release_id",
         "/source_commit",
         "/source_content_digest",
@@ -370,7 +282,7 @@ fn candidate_source_artifact_contract_and_consent_identity_mismatches_hold() {
         "/service_generation/executable_identity_digest",
     ] {
         let mut changed = receipt.clone();
-        *changed.pointer_mut(pointer).unwrap() = json!(match pointer {
+        *changed.pointer_mut(ptr).unwrap() = json!(match ptr {
             "/release_id" => "another-candidate".into(),
             "/source_commit" => "0".repeat(40),
             _ => digest('0'),
@@ -380,14 +292,14 @@ fn candidate_source_artifact_contract_and_consent_identity_mismatches_hold() {
             &candidate,
             &evidence,
             Some(HoldReason::IdentityMismatch),
-            pointer,
+            ptr,
         );
     }
 }
 
 #[test]
 fn wrong_evidence_source_kind_revision_or_observation_time_never_passes() {
-    for (pointer, value) in [
+    for (ptr, val) in [
         ("/source_identity_digest", json!(digest('0'))),
         ("/kind", json!("fixture")),
         ("/contract_revision", json!(3)),
@@ -396,12 +308,9 @@ fn wrong_evidence_source_kind_revision_or_observation_time_never_passes() {
     ] {
         let (mut receipt, candidate, mut evidence) = fixture();
         rewrite_evidence(&mut receipt, &mut evidence, "project_binding.json", |v| {
-            *v.pointer_mut(pointer).unwrap() = value;
+            *v.pointer_mut(ptr).unwrap() = val;
         });
-        assert!(
-            validate(&receipt, &candidate, &evidence).is_err(),
-            "{pointer}"
-        );
+        assert!(validate(&receipt, &candidate, &evidence).is_err(), "{ptr}");
     }
     let (mut receipt, candidate, evidence) = fixture();
     receipt["checks"]["cold_start"]["source_identity_digest"] = json!(digest('0'));
@@ -435,9 +344,9 @@ fn dev_launch_denied_unknown_consent_and_unresolved_journal_count_hold() {
 #[test]
 fn trust_policy_and_required_admission_binding_scope_proofs_cannot_be_substituted() {
     let (receipt, candidate, evidence) = fixture();
-    for pointer in ["/contract/trust_policy_id", "/contract/trust_policy_digest"] {
+    for ptr in ["/contract/trust_policy_id", "/contract/trust_policy_digest"] {
         let mut changed = receipt.clone();
-        *changed.pointer_mut(pointer).unwrap() = json!(if pointer.ends_with("_id") {
+        *changed.pointer_mut(ptr).unwrap() = json!(if ptr.ends_with("_id") {
             "other_policy".into()
         } else {
             digest('0')
@@ -538,22 +447,16 @@ fn bounds_apply_before_receipt_and_evidence_decoding() {
     );
     let mut oversized = evidence.clone();
     oversized.insert("large.json".into(), vec![b' '; MAX_EVIDENCE_BYTES + 1]);
-    assert_eq!(
-        validate(&receipt, &candidate, &oversized),
-        Err(ReleaseError::InputTooLarge)
-    );
     let too_many: BTreeMap<_, _> = (0..=MAX_EVIDENCE_FILES)
         .map(|n| (format!("{n}.json"), vec![]))
         .collect();
-    assert_eq!(
-        validate(&receipt, &candidate, &too_many),
-        Err(ReleaseError::InputTooLarge)
-    );
     let total: BTreeMap<_, _> = (0..=(MAX_TOTAL_EVIDENCE_BYTES / MAX_EVIDENCE_BYTES))
         .map(|n| (format!("{n}.json"), vec![b' '; MAX_EVIDENCE_BYTES]))
         .collect();
-    assert_eq!(
-        validate(&receipt, &candidate, &total),
-        Err(ReleaseError::InputTooLarge)
-    );
+    for ev in [oversized, too_many, total] {
+        assert_eq!(
+            validate(&receipt, &candidate, &ev),
+            Err(ReleaseError::InputTooLarge)
+        );
+    }
 }

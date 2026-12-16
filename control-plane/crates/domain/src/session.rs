@@ -1,65 +1,42 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionGenerationStatus {
-    #[default]
-    Active,
-    Invalidated,
-    Closed,
-    Reset,
-}
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]];
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionEventType {
-    Created,
-    Reused,
-    Invalidated,
-    Closed,
-    OperatorReset,
-    BudgetExceeded,
-    Compacted,
-    OutputContractRepairStarted,
-    OutputContractRepairSucceeded,
-    OutputContractRepairFailed,
-    OutputContractRepairSkipped,
-    CodeWriterCompletionStarted,
-    CodeWriterCompletionSucceeded,
-    CodeWriterCompletionFailed,
-}
+    #[derive(Default)]
+    pub enum SessionGenerationStatus { #[default] Active, Invalidated, Closed, Reset }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionReuseDisposition {
-    Fresh,
-    Reused,
-    ReusedAfterResume,
-    FreshAfterReset,
-    FreshAfterInvalidation,
-    FreshAfterBudget,
-    FreshAfterCompaction,
-    FreshAfterTransportError,
-    FreshAfterTimeout,
-    FreshSessionRequired,
-    UnverifiableSessionHistory,
+    pub enum SessionEventType {
+        Created, Reused, Invalidated, Closed, OperatorReset, BudgetExceeded, Compacted,
+        OutputContractRepairStarted, OutputContractRepairSucceeded,
+        OutputContractRepairFailed, OutputContractRepairSkipped,
+        CodeWriterCompletionStarted, CodeWriterCompletionSucceeded, CodeWriterCompletionFailed,
+    }
+
+    pub enum SessionReuseDisposition {
+        Fresh, Reused, ReusedAfterResume, FreshAfterReset, FreshAfterInvalidation,
+        FreshAfterBudget, FreshAfterCompaction, FreshAfterTransportError, FreshAfterTimeout,
+        FreshSessionRequired, UnverifiableSessionHistory,
+    }
 }
 
 /// Whether the persisted session disposition started a new provider process.
 pub fn fresh_provider_process_for_disposition(disposition: Option<&str>) -> Option<bool> {
     match disposition {
         Some("reused") => Some(false),
-        Some("fresh")
-        | Some("reused_after_resume")
-        | Some("fresh_after_reset")
-        | Some("fresh_after_invalidation")
-        | Some("fresh_after_budget")
-        | Some("fresh_after_compaction")
-        | Some("fresh_after_transport_error")
-        | Some("fresh_after_timeout")
-        | Some("fresh_session_required")
-        | Some("unverifiable_session_history") => Some(true),
+        Some(
+            "fresh"
+            | "reused_after_resume"
+            | "fresh_after_reset"
+            | "fresh_after_invalidation"
+            | "fresh_after_budget"
+            | "fresh_after_compaction"
+            | "fresh_after_transport_error"
+            | "fresh_after_timeout"
+            | "fresh_session_required"
+            | "unverifiable_session_history",
+        ) => Some(true),
         Some(_) | None => None,
     }
 }
@@ -120,7 +97,7 @@ mod tests {
 
     #[test]
     fn proposal_088_code_writer_completion_event_types_serialize_as_contract_names() {
-        let cases = [
+        for (event_type, expected) in [
             (
                 SessionEventType::CodeWriterCompletionStarted,
                 "\"code_writer_completion_started\"",
@@ -133,11 +110,11 @@ mod tests {
                 SessionEventType::CodeWriterCompletionFailed,
                 "\"code_writer_completion_failed\"",
             ),
-        ];
-
-        for (event_type, expected) in cases {
-            let json = serde_json::to_string(&event_type).expect("serialize event type");
-            assert_eq!(json, expected);
+        ] {
+            assert_eq!(
+                serde_json::to_string(&event_type).expect("serialize event type"),
+                expected
+            );
         }
     }
 }

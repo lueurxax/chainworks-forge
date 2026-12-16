@@ -3,17 +3,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{DynamicMaterializationId, RoutingReceiptId, RunId, SystemExecutionId};
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [test_pairs(ALL); parse_error_auto("Unknown ");];
     pub enum SystemExecutionStatus {
-        Queued => "queued",
-        Running => "running",
-        Succeeded => "succeeded",
-        Blocked => "blocked",
-        Failed => "failed",
+        Queued => "queued", Running => "running", Succeeded => "succeeded",
+        Blocked => "blocked", Failed => "failed",
     }
-    parse_error("Unknown SystemExecutionStatus: ");
+    pub enum RoutingReceiptStatus { Succeeded => "succeeded", Failed => "failed", Blocked => "blocked" }
+    #[derive(Default)]
+    pub enum ReviewRoutingMode {
+        #[default] Dynamic => "dynamic", LegacyFixed => "legacy_fixed", ShadowDynamic => "shadow_dynamic",
+    }
+    pub enum RoutingFailureKind {
+        OverrideConflict => "override_conflict", MandatoryOverflow => "mandatory_overflow",
+        DisabledRolloutWave => "disabled_rollout_wave", UnknownAgent => "unknown_agent",
+        PlaceholderResolvedAgent => "placeholder_resolved_agent",
+        MalformedRoutingMetadata => "malformed_routing_metadata",
+        MixedVersionSnapshot => "mixed_version_snapshot", MissingOutputContract => "missing_output_contract",
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -32,17 +40,6 @@ pub struct SystemExecution {
     pub failure_kind: Option<String>,
 }
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum RoutingReceiptStatus {
-        Succeeded => "succeeded",
-        Failed => "failed",
-        Blocked => "blocked",
-    }
-    parse_error("Unknown RoutingReceiptStatus: ");
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoutingReceipt {
     pub receipt_id: RoutingReceiptId,
@@ -58,32 +55,97 @@ pub struct RoutingReceipt {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct AgentSelectionPlanV1 {
-    pub schema_version: String,
-    pub routing_rules_version: String,
-    pub proposal_md5: String,
-    pub plan_hash: String,
-    pub mode: ReviewRoutingMode,
-    pub fingerprint: Vec<String>,
-    pub selected_agents: Vec<SelectedAgent>,
-    pub rejected_alternatives: Vec<RejectedAlternative>,
-    pub ineligible_candidates: Vec<IneligibleCandidate>,
-    pub warnings: Vec<String>,
-    pub input_snapshot_hashes: InputSnapshotHashes,
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, Serialize, Deserialize)]];
+    pub struct AgentSelectionPlanV1 {
+        pub schema_version: String, pub routing_rules_version: String, pub proposal_md5: String,
+        pub plan_hash: String, pub mode: ReviewRoutingMode, pub fingerprint: Vec<String>,
+        pub selected_agents: Vec<SelectedAgent>, pub rejected_alternatives: Vec<RejectedAlternative>,
+        pub ineligible_candidates: Vec<IneligibleCandidate>, pub warnings: Vec<String>,
+        pub input_snapshot_hashes: InputSnapshotHashes,
+    }
+    #[derive(PartialEq, Eq)]
+    pub struct ScoreWeights {
+        pub force_include: i64, pub stack_matches: i64, pub surface_matches: i64,
+        pub risk_matches: i64, pub strong_keyword_matches: i64, pub repo_signal_matches: i64,
+        pub cross_stack_dependency_matches: i64, pub baseline_gap_matches: i64, pub overlap_penalty: i64,
+    }
+    pub struct SelectedAgent {
+        pub agent_id: String, pub routing_id: String, pub score: i64, pub mandatory: bool,
+        pub override_source: Option<String>, pub score_terms: ScoreTerms, pub rationale: String,
+        pub evidence_refs: Vec<RoutingEvidenceRef>, pub materialization_binding_id: String,
+    }
+    #[derive(Default)]
+    pub struct ScoreTerms {
+        pub force_include: i64, pub stack_matches: i64, pub surface_matches: i64,
+        pub risk_matches: i64, pub strong_keyword_matches: i64, pub repo_signal_matches: i64,
+        pub cross_stack_dependency_matches: i64, pub baseline_gap_matches: i64, pub overlap_penalty: i64,
+    }
+    pub struct RejectedAlternative {
+        pub agent_id: String, pub routing_id: String, pub score: i64, pub reason: String,
+        pub score_terms: ScoreTerms,
+    }
+    pub struct IneligibleCandidate { pub agent_id: String, pub routing_id: String, pub reason: String }
+    pub struct RoutingEvidenceRef {
+        pub evidence_id: String, pub evidence_type: String, pub hash: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub normalized_value: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub symbol: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub span: Option<String>,
+    }
+    #[derive(Default)]
+    pub struct InputSnapshotHashes {
+        pub workflow_snapshot_hash: String, pub catalog_snapshot_hash: String,
+        pub routing_metadata_hash: String, pub candidate_binding_hash: String,
+        pub evidence_hash: String, pub override_hash: Option<String>,
+    }
+    #[derive(Default)]
+    pub struct ReviewRoutingOptions {
+        #[serde(default)] pub mode: ReviewRoutingMode,
+        #[serde(default)] pub force_include: Vec<String>,
+        #[serde(default)] pub force_exclude: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub override_reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub operator_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub created_at: Option<DateTime<Utc>>,
+    }
+    pub struct RoutingMetadata {
+        pub routing_id: String, pub family: String, pub capabilities: Vec<String>,
+        pub stacks: Vec<String>, pub surfaces: Vec<String>, pub risks: Vec<String>,
+        pub enabled_for_proposal_review: bool, pub rollout_wave: String,
+        #[serde(default)] pub mandatory_when: Vec<String>,
+        #[serde(default)] pub usually_pair_with: Vec<String>,
+        #[serde(default)] pub close_alternatives: Vec<String>,
+        #[serde(default)] pub strong_proposal_keywords: Vec<String>,
+        #[serde(default)] pub strong_repo_files: Vec<String>,
+        #[serde(default)] pub strong_repo_symbols: Vec<String>,
+        #[serde(default)] pub score_weights: ScoreWeights,
+    }
+    pub struct CompiledDynamicAgentBinding {
+        pub binding_id: String, pub agent_id: String, pub resolved_agent_snapshot_json: String,
+        pub output_contracts: Vec<String>, pub permission_hash: String, pub worktree_hash: String,
+        pub mcp_profile_hash: String, pub skill_hash: String, pub routing_metadata_hash: String,
+        pub enabled_for_proposal_review: bool, pub rollout_wave: String,
+        pub catalog_snapshot_hash: String, pub routing_metadata: RoutingMetadata,
+    }
+    pub struct ReviewCorpusBundleV2 {
+        pub selected_review_artifacts: Vec<String>, pub selected_reviewer_ids: Vec<String>,
+        pub reviewer_count: usize, pub selection_plan_hash: String,
+        pub selection_plan: AgentSelectionPlanV1, pub legacy_fixed_mode: bool,
+    }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ScoreWeights {
-    pub force_include: i64,
-    pub stack_matches: i64,
-    pub surface_matches: i64,
-    pub risk_matches: i64,
-    pub strong_keyword_matches: i64,
-    pub repo_signal_matches: i64,
-    pub cross_stack_dependency_matches: i64,
-    pub baseline_gap_matches: i64,
-    pub overlap_penalty: i64,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DynamicMaterializationRecord {
+    pub id: DynamicMaterializationId,
+    pub run_id: RunId,
+    pub stage_id: String,
+    pub attempt_id: i64,
+    pub phase_id: String,
+    pub plan_hash: String,
+    pub binding_id: String,
+    pub agent_execution_id: String,
+    pub idempotency_key: String,
+    pub created_at: DateTime<Utc>,
 }
 
 impl Default for ScoreWeights {
@@ -102,36 +164,7 @@ impl Default for ScoreWeights {
     }
 }
 
-/// A reviewer selected by the routing algorithm.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SelectedAgent {
-    pub agent_id: String,
-    pub routing_id: String,
-    pub score: i64,
-    pub mandatory: bool,
-    pub override_source: Option<String>,
-    pub score_terms: ScoreTerms,
-    pub rationale: String,
-    pub evidence_refs: Vec<RoutingEvidenceRef>,
-    pub materialization_binding_id: String,
-}
-
-/// Score breakdown for a selected or rejected candidate.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct ScoreTerms {
-    pub force_include: i64,
-    pub stack_matches: i64,
-    pub surface_matches: i64,
-    pub risk_matches: i64,
-    pub strong_keyword_matches: i64,
-    pub repo_signal_matches: i64,
-    pub cross_stack_dependency_matches: i64,
-    pub baseline_gap_matches: i64,
-    pub overlap_penalty: i64,
-}
-
 impl ScoreTerms {
-    /// Compute the total score from the formula in P060 §5.
     pub fn total(&self) -> i64 {
         self.total_with_weights(&ScoreWeights::default())
     }
@@ -147,39 +180,6 @@ impl ScoreTerms {
             + self.baseline_gap_matches * weights.baseline_gap_matches
             - self.overlap_penalty * weights.overlap_penalty
     }
-}
-
-/// A candidate that scored but was not selected.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RejectedAlternative {
-    pub agent_id: String,
-    pub routing_id: String,
-    pub score: i64,
-    pub reason: String,
-    pub score_terms: ScoreTerms,
-}
-
-/// A candidate that was ineligible (disabled, wrong rollout wave, etc.).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct IneligibleCandidate {
-    pub agent_id: String,
-    pub routing_id: String,
-    pub reason: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RoutingEvidenceRef {
-    pub evidence_id: String,
-    pub evidence_type: String,
-    pub hash: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub normalized_value: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub symbol: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub span: Option<String>,
 }
 
 impl RoutingEvidenceRef {
@@ -221,12 +221,10 @@ impl RoutingEvidenceProjectionAuthorizer {
     }
 
     pub fn for_principal_class<P: PrincipalClassDebugRoutingHook + ?Sized>(class: &P) -> Self {
-        if !class.is_operator_with_full_routing_evidence() {
-            return Self::redacted_only();
-        }
-        let allow = std::env::var("CHAINWORKS_OPERATOR_DEBUG_ROUTING_EVIDENCE")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        if allow {
+        if class.is_operator_with_full_routing_evidence()
+            && std::env::var("CHAINWORKS_OPERATOR_DEBUG_ROUTING_EVIDENCE")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        {
             Self::full()
         } else {
             Self::redacted_only()
@@ -265,28 +263,6 @@ impl PrincipalClassDebugRoutingHook for crate::PrincipalClass {
     fn is_operator_with_full_routing_evidence(&self) -> bool {
         matches!(self, crate::PrincipalClass::Operator)
     }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct InputSnapshotHashes {
-    pub workflow_snapshot_hash: String,
-    pub catalog_snapshot_hash: String,
-    pub routing_metadata_hash: String,
-    pub candidate_binding_hash: String,
-    pub evidence_hash: String,
-    pub override_hash: Option<String>,
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum ReviewRoutingMode {
-        #[default]
-        Dynamic => "dynamic",
-        LegacyFixed => "legacy_fixed",
-        ShadowDynamic => "shadow_dynamic",
-    }
-    parse_error("Unknown ReviewRoutingMode: ");
 }
 
 pub const ROUTING_MODE_OVERRIDE_ENV: &str = "CHAINWORKS_P060_ROUTING_MODE_OVERRIDE";
@@ -329,105 +305,6 @@ pub fn resolve_effective_routing_mode(
         },
         Err(_) => EffectiveRoutingModeResolution::UsedPerRunMode(per_run_mode.clone()),
     }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct ReviewRoutingOptions {
-    #[serde(default)]
-    pub mode: ReviewRoutingMode,
-    #[serde(default)]
-    pub force_include: Vec<String>,
-    #[serde(default)]
-    pub force_exclude: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub override_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RoutingMetadata {
-    pub routing_id: String,
-    pub family: String,
-    pub capabilities: Vec<String>,
-    pub stacks: Vec<String>,
-    pub surfaces: Vec<String>,
-    pub risks: Vec<String>,
-    pub enabled_for_proposal_review: bool,
-    pub rollout_wave: String,
-    #[serde(default)]
-    pub mandatory_when: Vec<String>,
-    #[serde(default)]
-    pub usually_pair_with: Vec<String>,
-    #[serde(default)]
-    pub close_alternatives: Vec<String>,
-    #[serde(default)]
-    pub strong_proposal_keywords: Vec<String>,
-    #[serde(default)]
-    pub strong_repo_files: Vec<String>,
-    #[serde(default)]
-    pub strong_repo_symbols: Vec<String>,
-    #[serde(default)]
-    pub score_weights: ScoreWeights,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CompiledDynamicAgentBinding {
-    pub binding_id: String,
-    pub agent_id: String,
-    pub resolved_agent_snapshot_json: String,
-    pub output_contracts: Vec<String>,
-    pub permission_hash: String,
-    pub worktree_hash: String,
-    pub mcp_profile_hash: String,
-    pub skill_hash: String,
-    pub routing_metadata_hash: String,
-    pub enabled_for_proposal_review: bool,
-    pub rollout_wave: String,
-    pub catalog_snapshot_hash: String,
-    pub routing_metadata: RoutingMetadata,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct DynamicMaterializationRecord {
-    pub id: DynamicMaterializationId,
-    pub run_id: RunId,
-    pub stage_id: String,
-    pub attempt_id: i64,
-    pub phase_id: String,
-    pub plan_hash: String,
-    pub binding_id: String,
-    pub agent_execution_id: String,
-    pub idempotency_key: String,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ReviewCorpusBundleV2 {
-    pub selected_review_artifacts: Vec<String>,
-    pub selected_reviewer_ids: Vec<String>,
-    pub reviewer_count: usize,
-    pub selection_plan_hash: String,
-    pub selection_plan: AgentSelectionPlanV1,
-    pub legacy_fixed_mode: bool,
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum RoutingFailureKind {
-        OverrideConflict => "override_conflict",
-        MandatoryOverflow => "mandatory_overflow",
-        DisabledRolloutWave => "disabled_rollout_wave",
-        UnknownAgent => "unknown_agent",
-        PlaceholderResolvedAgent => "placeholder_resolved_agent",
-        MalformedRoutingMetadata => "malformed_routing_metadata",
-        MixedVersionSnapshot => "mixed_version_snapshot",
-        MissingOutputContract => "missing_output_contract",
-    }
-    parse_error("Unknown RoutingFailureKind: ");
 }
 
 #[cfg(test)]
@@ -509,6 +386,16 @@ mod tests {
         }
     }
 
+    fn roundtrip_pairs<T: std::str::FromStr + ToString + PartialEq + std::fmt::Debug>(
+        pairs: &[(T, &str)],
+    ) where
+        T::Err: std::fmt::Debug,
+    {
+        for (v, _) in pairs {
+            assert_eq!(v.to_string().parse::<T>().unwrap(), *v);
+        }
+    }
+
     #[test]
     fn score_terms_formula_matches_proposal() {
         let t = ScoreTerms {
@@ -540,10 +427,20 @@ mod tests {
         let auth = RoutingEvidenceProjectionAuthorizer::full();
         assert_eq!(auth.projection(), Proj::Full);
         let p = auth.project_ref(&sample_ref());
-        assert_eq!(p.normalized_value.as_deref(), Some("security"));
-        assert_eq!(p.path.as_deref(), Some("src/auth.rs"));
-        assert_eq!(p.symbol.as_deref(), Some("validate_token"));
-        assert_eq!(p.span.as_deref(), Some("10:15"));
+        assert_eq!(
+            (
+                p.normalized_value.as_deref(),
+                p.path.as_deref(),
+                p.symbol.as_deref(),
+                p.span.as_deref()
+            ),
+            (
+                Some("security"),
+                Some("src/auth.rs"),
+                Some("validate_token"),
+                Some("10:15")
+            )
+        );
     }
 
     #[test]
@@ -570,10 +467,7 @@ mod tests {
 
     #[test]
     fn system_execution_status_roundtrip() {
-        use SystemExecutionStatus::*;
-        for s in [Queued, Running, Succeeded, Blocked, Failed] {
-            assert_eq!(s.to_string().parse::<SystemExecutionStatus>().unwrap(), s);
-        }
+        roundtrip_pairs(SystemExecutionStatus::ALL);
     }
 
     #[test]
@@ -622,26 +516,12 @@ mod tests {
 
     #[test]
     fn routing_mode_roundtrip() {
-        for m in [Mode::Dynamic, Mode::LegacyFixed, Mode::ShadowDynamic] {
-            assert_eq!(m.to_string().parse::<Mode>().unwrap(), m);
-        }
+        roundtrip_pairs(Mode::ALL);
     }
 
     #[test]
     fn routing_failure_kind_roundtrip() {
-        use RoutingFailureKind::*;
-        for k in [
-            OverrideConflict,
-            MandatoryOverflow,
-            DisabledRolloutWave,
-            UnknownAgent,
-            PlaceholderResolvedAgent,
-            MalformedRoutingMetadata,
-            MixedVersionSnapshot,
-            MissingOutputContract,
-        ] {
-            assert_eq!(k.to_string().parse::<RoutingFailureKind>().unwrap(), k);
-        }
+        roundtrip_pairs(RoutingFailureKind::ALL);
     }
 
     #[test]
@@ -701,8 +581,13 @@ mod tests {
         let r: ReviewCorpusBundleV2 =
             serde_json::from_str(&serde_json::to_string(&bundle).unwrap()).unwrap();
         assert_eq!((r.reviewer_count, r.selected_reviewer_ids.len()), (3, 3));
-        assert_eq!(r.selection_plan_hash, "abc123hash");
-        assert_eq!(r.selection_plan.plan_hash, plan.plan_hash);
+        assert_eq!(
+            (
+                r.selection_plan_hash.as_str(),
+                r.selection_plan.plan_hash.as_str()
+            ),
+            ("abc123hash", plan.plan_hash.as_str())
+        );
         assert!(!r.legacy_fixed_mode && r.selected_review_artifacts.len() == 3);
     }
 

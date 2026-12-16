@@ -3,21 +3,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{AgentExecutionId, RunId};
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum EscalationTierKind {
-        SameBackendRetry => "same_backend_retry",
-        BackendProfile => "backend_profile",
-        LeadMediation => "lead_mediation",
-        Pause => "pause",
-    }
-    parse_error("Unknown EscalationTierKind: ");
-}
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [test_pairs(ALL); parse_error_auto("Unknown ");];
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+    pub enum EscalationTierKind {
+        SameBackendRetry => "same_backend_retry", BackendProfile => "backend_profile",
+        LeadMediation => "lead_mediation", Pause => "pause",
+    }
+
     pub enum EscalationTrigger {
         RepeatedSameBlockerDigest => "repeated_same_blocker_digest",
         ContractOutputFailure => "contract_output_failure",
@@ -27,11 +21,7 @@ crate::enum_text::impl_text_codec! {
         LoopBudgetThreshold => "loop_budget_threshold",
         OperatorForcedReservedRejected => "operator_forced_reserved_rejected",
     }
-}
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
     pub enum EscalationPauseReason {
         EscalationPolicyUnknownBackendProfile => "escalation_policy_unknown_backend_profile",
         EscalationPolicyAmbiguousAtCompile => "escalation_policy_ambiguous_at_compile",
@@ -47,7 +37,6 @@ crate::enum_text::impl_text_codec! {
         HumanTierDeadlineElapsed => "human_tier_deadline_elapsed",
         EscalationPolicyDrift => "escalation_policy_drift",
     }
-    parse_error("Unknown EscalationPauseReason: ");
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -70,31 +59,6 @@ pub struct EscalationLedger {
     pub runbook_anchor: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EscalationDeadlineWindow {
-    pub id: String,
-    pub escalation_ledger_id: String,
-    pub previous_window_id: Option<String>,
-    pub tier_id: String,
-    pub tier_kind_raw: String,
-    pub policy_hash: String,
-    pub source_pause_reason_raw: String,
-    pub source_deadline_at: DateTime<Utc>,
-    pub opened_by_principal_id: String,
-    pub command_journal_id: String,
-    pub resume_idempotency_key: String,
-    pub resume_request_hash: String,
-    pub source_stage_execution_id: String,
-    pub source_agent_execution_id: String,
-    pub retry_stage_execution_id: String,
-    pub work_item_id: String,
-    pub target_backend_profile_id: String,
-    pub target_provider: String,
-    pub starts_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -131,39 +95,47 @@ pub struct EscalationEvent {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EscalationDeadlineWindow {
+    pub id: String,
+    pub escalation_ledger_id: String,
+    pub previous_window_id: Option<String>,
+    pub tier_id: String,
+    pub tier_kind_raw: String,
+    pub policy_hash: String,
+    pub source_pause_reason_raw: String,
+    pub source_deadline_at: DateTime<Utc>,
+    pub opened_by_principal_id: String,
+    pub command_journal_id: String,
+    pub resume_idempotency_key: String,
+    pub resume_request_hash: String,
+    pub source_stage_execution_id: String,
+    pub source_agent_execution_id: String,
+    pub retry_stage_execution_id: String,
+    pub work_item_id: String,
+    pub target_backend_profile_id: String,
+    pub target_provider: String,
+    pub starts_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn tier_kind_roundtrip() {
-        use EscalationTierKind::*;
-        for k in [SameBackendRetry, BackendProfile, LeadMediation, Pause] {
-            assert_eq!(k.to_string().parse::<EscalationTierKind>().unwrap(), k);
+        for (k, _) in EscalationTierKind::ALL {
+            assert_eq!(k.to_string().parse::<EscalationTierKind>().unwrap(), *k);
         }
     }
 
     #[test]
     fn pause_reason_roundtrip() {
-        use EscalationPauseReason::*;
-        let reasons = [
-            EscalationPolicyUnknownBackendProfile,
-            EscalationPolicyAmbiguousAtCompile,
-            EscalationPolicyUnsafeForSideEffectStage,
-            EscalationPolicyDisabled,
-            EscalationKillSwitchEngaged,
-            EscalationChainExhausted,
-            CapacityProbeFailed,
-            ProviderSessionForceDetached,
-            EscalationRecoveryInconsistent,
-            EscalationRepeatedDigestNoProgress,
-            EscalationDeadlineElapsed,
-            HumanTierDeadlineElapsed,
-            EscalationPolicyDrift,
-        ];
-        assert_eq!(reasons.len(), 13);
-        for r in reasons {
-            assert_eq!(r.to_string().parse::<EscalationPauseReason>().unwrap(), r);
+        assert_eq!(EscalationPauseReason::ALL.len(), 13);
+        for (r, _) in EscalationPauseReason::ALL {
+            assert_eq!(r.to_string().parse::<EscalationPauseReason>().unwrap(), *r);
         }
     }
 

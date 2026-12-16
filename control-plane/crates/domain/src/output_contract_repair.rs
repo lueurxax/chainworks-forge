@@ -1,32 +1,39 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [test_pairs(ALL); parse_error_auto("Unknown ");];
     pub enum OutputContractRepairStatus {
-        NotAttempted => "not_attempted",
-        InProgress => "in_progress",
-        Recovered => "recovered",
-        Blocked => "blocked",
-        Skipped => "skipped",
-        Cancelled => "cancelled",
-        Failed => "failed",
+        NotAttempted => "not_attempted", InProgress => "in_progress", Recovered => "recovered",
+        Blocked => "blocked", Skipped => "skipped", Cancelled => "cancelled", Failed => "failed",
     }
-    parse_error("Unknown OutputContractRepairStatus: ");
+    pub enum InitialFailureClass {
+        NoOutputProduced => "no_output_produced", EmptyOutput => "empty_output",
+        MissingRequiredOutputs => "missing_required_outputs",
+        InvalidRequiredOutputs => "invalid_required_outputs",
+        OutputContractMismatch => "output_contract_mismatch",
+        ProviderModeMismatch => "provider_mode_mismatch",
+    }
+    pub enum LeaseState { Reserved => "reserved", PromptSent => "prompt_sent", Settled => "settled" }
+    pub enum LeaseReclamationReason {
+        TtlExpiredReserved => "ttl_expired_reserved", TtlExpiredPromptSent => "ttl_expired_prompt_sent",
+        Cancellation => "cancellation", Supersession => "supersession", PrincipalRevoked => "principal_revoked",
+    }
 }
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [];
     pub enum PresentationCategory {
-        Informational => "informational",
-        Recovered => "recovered",
-        Blocked => "blocked",
-        Skipped => "skipped",
-        Failed => "failed",
-        Cancelled => "cancelled",
+        Informational => "informational", Recovered => "recovered", Blocked => "blocked",
+        Skipped => "skipped", Failed => "failed", Cancelled => "cancelled",
     }
+    pub enum AdapterFamily {
+        Codex => "codex", Claude => "claude", Antigravity => "antigravity",
+        Junie => "junie", Auggie => "auggie", Fixture => "fixture",
+    }
+    pub enum LeaseKind { Repair => "repair", Fallback => "fallback" }
 }
 
 impl PresentationCategory {
@@ -43,145 +50,98 @@ impl PresentationCategory {
     }
 }
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum InitialFailureClass {
-        NoOutputProduced => "no_output_produced",
-        EmptyOutput => "empty_output",
-        MissingRequiredOutputs => "missing_required_outputs",
-        InvalidRequiredOutputs => "invalid_required_outputs",
-        OutputContractMismatch => "output_contract_mismatch",
-        ProviderModeMismatch => "provider_mode_mismatch",
-    }
-    parse_error("Unknown InitialFailureClass: ");
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum AdapterFamily {
-        Codex => "codex",
-        Claude => "claude",
-        Antigravity => "antigravity",
-        Junie => "junie",
-        Auggie => "auggie",
-        Fixture => "fixture",
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]];
+    pub enum ProviderFamily { Codex, Claude, Junie, Auggie, Antigravity, Fixture }
+    pub enum LeaseSettledResult {
+        Accepted, RejectedInvalid, SkippedIneligible, Unavailable, FailedTransport,
+        DeadlineExceeded, Cancelled, SupersededIgnored, LeaseContended, BudgetExhausted,
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderFamily {
-    Codex,
-    Claude,
-    Junie,
-    Auggie,
-    Antigravity,
-    Fixture,
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum LeaseState {
-        Reserved => "reserved",
-        PromptSent => "prompt_sent",
-        Settled => "settled",
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]];
+    pub enum SameSessionRepairResult {
+        NotNeeded, Accepted, RejectedInvalid, Unavailable, SkippedIneligible,
+        FailedTransport, BudgetExhausted, DeadlineExceeded, Cancelled, SupersededIgnored,
     }
-    parse_error("Unknown LeaseState: ");
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum LeaseKind {
-        Repair => "repair",
-        Fallback => "fallback",
+    pub enum TranscriptRecoveryResult {
+        NotNeeded, Accepted, RejectedInvalid, SkippedIneligible, FailedTransport, Cancelled, Unavailable,
+    }
+    pub enum RecoverySource { Transcript, ProviderEnvelope }
+    pub enum ProviderFallbackResult {
+        NotNeeded, Scheduled, Accepted, RejectedInvalid, Unavailable, SkippedIneligible,
+        FailedTransport, DeadlineExceeded, Cancelled, BudgetExhausted, LeaseContended, SupersededIgnored,
+    }
+    pub enum PermissionDecisionValue { Allowed, Denied }
+    pub enum PermissionResourceKind {
+        FsWriteCanonicalOutputPath, FsWriteOther, FsRead, Shell, Network, ToolCustom, ToolMcp,
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LeaseSettledResult {
-    Accepted,
-    RejectedInvalid,
-    SkippedIneligible,
-    Unavailable,
-    FailedTransport,
-    DeadlineExceeded,
-    Cancelled,
-    SupersededIgnored,
-    LeaseContended,
-    BudgetExhausted,
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum LeaseReclamationReason {
-        TtlExpiredReserved => "ttl_expired_reserved",
-        TtlExpiredPromptSent => "ttl_expired_prompt_sent",
-        Cancellation => "cancellation",
-        Supersession => "supersession",
-        PrincipalRevoked => "principal_revoked",
+crate::enum_text::shared_items! {
+    [#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]];
+    pub struct SameSessionRepair {
+        pub result: SameSessionRepairResult, pub turn_count: u32, pub deadline_seconds: Option<u32>,
+        pub reason: Option<String>, pub repair_attempt_id: Option<String>,
     }
-    parse_error("Unknown LeaseReclamationReason: ");
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SameSessionRepairResult {
-    NotNeeded,
-    Accepted,
-    RejectedInvalid,
-    Unavailable,
-    SkippedIneligible,
-    FailedTransport,
-    BudgetExhausted,
-    DeadlineExceeded,
-    Cancelled,
-    SupersededIgnored,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SameSessionRepair {
-    pub result: SameSessionRepairResult,
-    pub turn_count: u32,
-    pub deadline_seconds: Option<u32>,
-    pub reason: Option<String>,
-    pub repair_attempt_id: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TranscriptRecoveryResult {
-    NotNeeded,
-    Accepted,
-    RejectedInvalid,
-    SkippedIneligible,
-    FailedTransport,
-    Cancelled,
-    Unavailable,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecoverySource {
-    Transcript,
-    ProviderEnvelope,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TranscriptRecovery {
-    pub result: TranscriptRecoveryResult,
-    pub result_subtype: Option<String>,
-    pub recovery_source: Option<RecoverySource>,
-    pub bytes_examined: Option<u64>,
-    pub max_recovery_payload_bytes: u64,
-    pub max_json_depth: u32,
-    pub max_chunks_examined: u32,
-    pub recovery_parser_version: String,
+    pub struct TranscriptRecovery {
+        pub result: TranscriptRecoveryResult, pub result_subtype: Option<String>,
+        pub recovery_source: Option<RecoverySource>, pub bytes_examined: Option<u64>,
+        pub max_recovery_payload_bytes: u64, pub max_json_depth: u32,
+        pub max_chunks_examined: u32, pub recovery_parser_version: String,
+    }
+    pub struct ProviderFallback {
+        pub result: ProviderFallbackResult, pub fallback_profile: Option<String>,
+        pub fallback_agent_execution_id: Option<String>, pub parent_failed_agent_execution_id: Option<String>,
+        pub fallback_packet_hash: Option<String>, pub fallback_principal_id: Option<String>,
+        pub fallback_principal_capability_hash: Option<String>, pub deadline_seconds: Option<u32>,
+    }
+    pub struct ProviderPlanEvidence {
+        pub paths: Vec<String>, pub redactions_applied: Vec<String>,
+        pub truncated_at_cap: bool, pub accepted_as_output: bool,
+    }
+    pub struct RequiredOutputBinding { pub name: String, pub contract_id: String, pub canonical_path: String }
+    pub struct PermissionDecision {
+        pub method: String, pub resource_kind: PermissionResourceKind,
+        pub decision: PermissionDecisionValue, pub reason: String,
+    }
+    pub struct OutputContractRepairLease {
+        pub key: String, pub kind: LeaseKind, pub state: LeaseState,
+        pub settled_result: Option<LeaseSettledResult>, pub reclamation_reason: Option<LeaseReclamationReason>,
+        pub idempotency_token: String, pub owner_principal_id: String,
+        pub acquired_at: DateTime<Utc>, pub expires_at: DateTime<Utc>,
+        pub lease_seconds: u32, pub dispatch_committed_at: Option<DateTime<Utc>>,
+    }
+    pub struct OutputContractBudget {
+        pub repair_consumed: bool, pub fallback_consumed: bool,
+        pub repair_max_per_invocation: u32, pub fallback_max_per_invocation: u32,
+    }
+    pub struct OutputContractRepairEvidence {
+        pub schema_version: String, pub repair_attempt_id: String, pub run_id: String,
+        pub stage_execution_id: String, pub agent_execution_id: String, pub session_generation_id: String,
+        pub role: String, pub provider_family: ProviderFamily, pub adapter_family: AdapterFamily,
+        pub required_output_mode: String, pub initial_failure_class: InitialFailureClass,
+        pub initial_failure_subtype: Option<String>, pub status: OutputContractRepairStatus,
+        pub presentation_category: PresentationCategory, pub recommended_next_action: String,
+        pub required_outputs: Vec<RequiredOutputBinding>, pub same_session_repair: Option<SameSessionRepair>,
+        pub transcript_recovery: Option<TranscriptRecovery>, pub provider_fallback: Option<ProviderFallback>,
+        pub provider_plan_evidence: Option<ProviderPlanEvidence>,
+        pub permission_decisions: Vec<PermissionDecision>, pub budget: OutputContractBudget,
+        pub lease: Option<OutputContractRepairLease>, pub policy_feature_flags: Vec<String>,
+        pub repair_prompt_template_version: Option<String>, pub final_output_settlement: Option<String>,
+        pub evidence_artifact_path: Option<String>, pub evidence_version: u64,
+        pub projection_integrity: String, pub projection_stale_since: Option<DateTime<Utc>>,
+        pub recorded_at: DateTime<Utc>, pub created_at: DateTime<Utc>, pub updated_at: DateTime<Utc>,
+    }
+    pub struct OutputContractFallbackPacket {
+        pub schema_version: String, pub validation_failure_class: String,
+        pub validation_failure_subtype: Option<String>, pub required_output_names: Vec<String>,
+        pub required_output_contract_ids: Vec<String>,
+        pub required_output_canonical_paths_relative: Vec<String>,
+        pub prior_attempt_summary: String, pub repair_prompt_template_version: String,
+        pub recovery_parser_version: String,
+    }
 }
 
 impl Default for TranscriptRecovery {
@@ -199,100 +159,6 @@ impl Default for TranscriptRecovery {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderFallbackResult {
-    NotNeeded,
-    Scheduled,
-    Accepted,
-    RejectedInvalid,
-    Unavailable,
-    SkippedIneligible,
-    FailedTransport,
-    DeadlineExceeded,
-    Cancelled,
-    BudgetExhausted,
-    LeaseContended,
-    SupersededIgnored,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProviderFallback {
-    pub result: ProviderFallbackResult,
-    pub fallback_profile: Option<String>,
-    pub fallback_agent_execution_id: Option<String>,
-    pub parent_failed_agent_execution_id: Option<String>,
-    pub fallback_packet_hash: Option<String>,
-    pub fallback_principal_id: Option<String>,
-    pub fallback_principal_capability_hash: Option<String>,
-    pub deadline_seconds: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProviderPlanEvidence {
-    pub paths: Vec<String>,
-    pub redactions_applied: Vec<String>,
-    pub truncated_at_cap: bool,
-    pub accepted_as_output: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RequiredOutputBinding {
-    pub name: String,
-    pub contract_id: String,
-    pub canonical_path: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermissionDecisionValue {
-    Allowed,
-    Denied,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermissionResourceKind {
-    FsWriteCanonicalOutputPath,
-    FsWriteOther,
-    FsRead,
-    Shell,
-    Network,
-    ToolCustom,
-    ToolMcp,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PermissionDecision {
-    pub method: String,
-    pub resource_kind: PermissionResourceKind,
-    pub decision: PermissionDecisionValue,
-    pub reason: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OutputContractRepairLease {
-    pub key: String,
-    pub kind: LeaseKind,
-    pub state: LeaseState,
-    pub settled_result: Option<LeaseSettledResult>,
-    pub reclamation_reason: Option<LeaseReclamationReason>,
-    pub idempotency_token: String,
-    pub owner_principal_id: String,
-    pub acquired_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub lease_seconds: u32,
-    pub dispatch_committed_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OutputContractBudget {
-    pub repair_consumed: bool,
-    pub fallback_consumed: bool,
-    pub repair_max_per_invocation: u32,
-    pub fallback_max_per_invocation: u32,
-}
-
 impl Default for OutputContractBudget {
     fn default() -> Self {
         Self {
@@ -304,60 +170,10 @@ impl Default for OutputContractBudget {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OutputContractRepairEvidence {
-    pub schema_version: String,
-    pub repair_attempt_id: String,
-    pub run_id: String,
-    pub stage_execution_id: String,
-    pub agent_execution_id: String,
-    pub session_generation_id: String,
-    pub role: String,
-    pub provider_family: ProviderFamily,
-    pub adapter_family: AdapterFamily,
-    pub required_output_mode: String,
-    pub initial_failure_class: InitialFailureClass,
-    pub initial_failure_subtype: Option<String>,
-    pub status: OutputContractRepairStatus,
-    pub presentation_category: PresentationCategory,
-    pub recommended_next_action: String,
-    pub required_outputs: Vec<RequiredOutputBinding>,
-    pub same_session_repair: Option<SameSessionRepair>,
-    pub transcript_recovery: Option<TranscriptRecovery>,
-    pub provider_fallback: Option<ProviderFallback>,
-    pub provider_plan_evidence: Option<ProviderPlanEvidence>,
-    pub permission_decisions: Vec<PermissionDecision>,
-    pub budget: OutputContractBudget,
-    pub lease: Option<OutputContractRepairLease>,
-    pub policy_feature_flags: Vec<String>,
-    pub repair_prompt_template_version: Option<String>,
-    pub final_output_settlement: Option<String>,
-    pub evidence_artifact_path: Option<String>,
-    pub evidence_version: u64,
-    pub projection_integrity: String,
-    pub projection_stale_since: Option<DateTime<Utc>>,
-    pub recorded_at: DateTime<Utc>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
 impl OutputContractRepairEvidence {
     pub const SCHEMA_VERSION: &'static str = "output_contract_repair.v1";
     pub const REPAIR_PROMPT_TEMPLATE_VERSION: &'static str = "p079_repair_v1";
     pub const RECOVERY_PARSER_VERSION: &'static str = "p079_recovery_v1";
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OutputContractFallbackPacket {
-    pub schema_version: String,
-    pub validation_failure_class: String,
-    pub validation_failure_subtype: Option<String>,
-    pub required_output_names: Vec<String>,
-    pub required_output_contract_ids: Vec<String>,
-    pub required_output_canonical_paths_relative: Vec<String>,
-    pub prior_attempt_summary: String,
-    pub repair_prompt_template_version: String,
-    pub recovery_parser_version: String,
 }
 
 impl OutputContractFallbackPacket {
@@ -521,33 +337,18 @@ mod tests {
 
     #[test]
     fn proposal_079_status_roundtrip() {
-        for s in [
-            "not_attempted",
-            "in_progress",
-            "recovered",
-            "blocked",
-            "skipped",
-            "cancelled",
-            "failed",
-        ] {
+        for (_, s) in OutputContractRepairStatus::ALL {
             assert_eq!(
                 s.parse::<OutputContractRepairStatus>().unwrap().to_string(),
-                s
+                *s
             );
         }
     }
 
     #[test]
     fn proposal_079_failure_class_roundtrip() {
-        for s in [
-            "no_output_produced",
-            "empty_output",
-            "missing_required_outputs",
-            "invalid_required_outputs",
-            "output_contract_mismatch",
-            "provider_mode_mismatch",
-        ] {
-            assert_eq!(s.parse::<InitialFailureClass>().unwrap().to_string(), s);
+        for (_, s) in InitialFailureClass::ALL {
+            assert_eq!(s.parse::<InitialFailureClass>().unwrap().to_string(), *s);
         }
     }
 
@@ -628,8 +429,13 @@ mod tests {
             updated_at: now.into(),
             ..Default::default()
         };
-        assert_eq!(row.repair_attempt_id, "rep-001");
-        assert_eq!(row.recommended_next_action, "continue");
-        assert_eq!(row.presentation_category, "informational");
+        assert_eq!(
+            (
+                row.repair_attempt_id.as_str(),
+                row.recommended_next_action.as_str(),
+                row.presentation_category.as_str()
+            ),
+            ("rep-001", "continue", "informational")
+        );
     }
 }

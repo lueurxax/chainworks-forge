@@ -15,43 +15,27 @@ pub const IMPLEMENTATION_CLOSEOUT_INPUTS_ARTIFACT_PATH: &str =
 pub const CLOSEOUT_HANDOFF_STATUS_V1_CONTRACT_ID: &str = "closeout_handoff_status_v1";
 pub const CLOSEOUT_HANDOFF_STATUS_ARTIFACT_PATH: &str = "review/closeout-handoff-status.json";
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [as_str(&self); test_pairs(ALL); parse_error_auto("unknown ");];
+
     pub enum CloseoutReadinessStatus {
-        Ready => "ready",
-        ReadyWithRisks => "ready_with_risks",
-        HandoffRequired => "handoff_required",
-        NotReady => "not_ready",
-        Blocked => "blocked",
-        Invalid => "invalid",
-        #[default]
-        Unknown => "unknown",
+        Ready => "ready", ReadyWithRisks => "ready_with_risks",
+        HandoffRequired => "handoff_required", NotReady => "not_ready",
+        Blocked => "blocked", Invalid => "invalid", #[default] Unknown => "unknown",
     }
-    as_str(&self);
-    parse_error("unknown CloseoutReadinessStatus: ");
+
+    pub enum CloseoutReadinessDecision {
+        EnterManualRelease => "enter_manual_release", ReturnToCodeRefine => "return_to_code_refine",
+        AwaitNonCodeHandoff => "await_non_code_handoff", AwaitGateDefinition => "await_gate_definition",
+        #[default] AwaitOperatorDecision => "await_operator_decision", BlockWithEvidence => "block_with_evidence",
+    }
 }
 
 impl CloseoutReadinessStatus {
     pub fn is_fail_closed_domain_status(&self) -> bool {
         matches!(self, Self::Invalid | Self::Unknown | Self::Blocked)
     }
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum CloseoutReadinessDecision {
-        EnterManualRelease => "enter_manual_release",
-        ReturnToCodeRefine => "return_to_code_refine",
-        AwaitNonCodeHandoff => "await_non_code_handoff",
-        AwaitGateDefinition => "await_gate_definition",
-        #[default]
-        AwaitOperatorDecision => "await_operator_decision",
-        BlockWithEvidence => "block_with_evidence",
-    }
-    as_str(&self);
-    parse_error("unknown CloseoutReadinessDecision: ");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,16 +125,15 @@ pub fn parse_closeout_readiness(
         .as_object()
         .ok_or_else(|| "implementation_closeout_readiness_v1: expected JSON object".to_string())?;
     let str_opt = |k: &str| obj.get(k).and_then(serde_json::Value::as_str);
-    let status: CloseoutReadinessStatus = str_opt("status")
-        .ok_or_else(|| {
-            "implementation_closeout_readiness_v1: missing required field 'status'".to_string()
-        })?
+    let parse_req = |field: &str| -> Result<&str, String> {
+        str_opt(field).ok_or_else(|| {
+            format!("implementation_closeout_readiness_v1: missing required field '{field}'")
+        })
+    };
+    let status: CloseoutReadinessStatus = parse_req("status")?
         .parse()
         .map_err(|e| format!("implementation_closeout_readiness_v1: invalid status: {e}"))?;
-    let decision: CloseoutReadinessDecision = str_opt("decision")
-        .ok_or_else(|| {
-            "implementation_closeout_readiness_v1: missing required field 'decision'".to_string()
-        })?
+    let decision: CloseoutReadinessDecision = parse_req("decision")?
         .parse()
         .map_err(|e| format!("implementation_closeout_readiness_v1: invalid decision: {e}"))?;
 
@@ -192,32 +175,17 @@ mod tests {
 
     #[test]
     fn all_statuses_round_trip() {
-        for (s, expected) in [
-            ("ready", S::Ready),
-            ("ready_with_risks", S::ReadyWithRisks),
-            ("handoff_required", S::HandoffRequired),
-            ("not_ready", S::NotReady),
-            ("blocked", S::Blocked),
-            ("invalid", S::Invalid),
-            ("unknown", S::Unknown),
-        ] {
+        for (expected, s) in S::ALL {
             let parsed: S = s.parse().unwrap();
-            assert_eq!((parsed.clone(), parsed.as_str()), (expected, s));
+            assert_eq!((parsed.clone(), parsed.as_str()), (expected.clone(), *s));
         }
     }
 
     #[test]
     fn all_decisions_round_trip() {
-        for (s, expected) in [
-            ("enter_manual_release", D::EnterManualRelease),
-            ("return_to_code_refine", D::ReturnToCodeRefine),
-            ("await_non_code_handoff", D::AwaitNonCodeHandoff),
-            ("await_gate_definition", D::AwaitGateDefinition),
-            ("await_operator_decision", D::AwaitOperatorDecision),
-            ("block_with_evidence", D::BlockWithEvidence),
-        ] {
+        for (expected, s) in D::ALL {
             let parsed: D = s.parse().unwrap();
-            assert_eq!((parsed.clone(), parsed.as_str()), (expected, s));
+            assert_eq!((parsed.clone(), parsed.as_str()), (expected.clone(), *s));
         }
     }
 
@@ -235,25 +203,23 @@ mod tests {
     fn schema_invalid_payload_is_err() {
         assert!(parse(json!("string")).is_err() && parse(json!(null)).is_err());
     }
-
     #[test]
     fn missing_status_returns_err() {
         assert!(parse(json!({"decision": "enter_manual_release"})).is_err());
     }
-
     #[test]
     fn missing_decision_returns_err() {
         assert!(parse(json!({"status": "ready"})).is_err());
     }
-
     #[test]
     fn valid_ready_payload_parses() {
         let r = parse(json!({"status": "ready", "decision": "enter_manual_release", "run_id": "run-abc", "stage_id": "state_9", "readiness_mode": "enforcement"})).unwrap();
-        assert_eq!(r.status, S::Ready);
-        assert_eq!(r.decision, D::EnterManualRelease);
+        assert_eq!(
+            (r.status.clone(), r.decision.clone()),
+            (S::Ready, D::EnterManualRelease)
+        );
         assert!(r.is_schema_valid());
     }
-
     #[test]
     fn well_formed_fail_closed_statuses_parse_as_valid_active_generations() {
         for s in ["invalid", "unknown", "blocked"] {
@@ -261,7 +227,6 @@ mod tests {
             assert!(r.is_schema_valid() && r.status.is_fail_closed_domain_status());
         }
     }
-
     #[test]
     fn fail_closed_unknown_constructor_produces_valid_generation() {
         let r = CloseoutReadiness::fail_closed_unknown(
@@ -273,7 +238,6 @@ mod tests {
         assert_eq!(r.status, S::Unknown);
         assert!(r.is_schema_valid() && r.diagnostic_reason.is_some());
     }
-
     #[test]
     fn fingerprint_short_hash_is_8_chars() {
         let fp = CloseoutFingerprint {

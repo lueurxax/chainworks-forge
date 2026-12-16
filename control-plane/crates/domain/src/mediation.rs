@@ -1,32 +1,32 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum OwnerKind {
-        StageExecution => "stage_execution",
-        LeadConflictMediation => "lead_conflict_mediation",
-    }
-    parse_error("Unknown OwnerKind: ");
-}
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [test_pairs(ALL); parse_error_auto("Unknown ");];
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+    pub enum OwnerKind { StageExecution => "stage_execution", LeadConflictMediation => "lead_conflict_mediation" }
+
+    #[derive(Default)]
     pub enum LeadMediationStatus {
-        #[default]
-        Pending => "pending",
-        Queued => "queued",
-        Running => "running",
+        #[default] Pending => "pending", Queued => "queued", Running => "running",
         AwaitingOutputValidation => "awaiting_output_validation",
         OperatorConfirmationRequired => "operator_confirmation_required",
-        Settled => "settled",
-        TerminalUnverifiable => "terminal_unverifiable",
-        Canceled => "canceled",
-        Superseded => "superseded",
+        Settled => "settled", TerminalUnverifiable => "terminal_unverifiable",
+        Canceled => "canceled", Superseded => "superseded",
     }
-    parse_error("Unknown LeadMediationStatus: ");
+
+    pub enum MediationConfirmationStatus {
+        Pending => "pending", Resolved => "resolved", Superseded => "superseded",
+        Expired => "expired", Canceled => "canceled",
+    }
+
+    pub enum MediationConfirmationDecision { Confirm => "confirm", ManualFallback => "manual_fallback" }
+
+    pub enum ApprovalSubjectKind {
+        StageApproval => "stage_approval",
+        LeadMediationConfirmation => "lead_mediation_confirmation",
+    }
 }
 
 impl LeadMediationStatus {
@@ -78,19 +78,6 @@ pub struct LeadConflictMediationRecord {
     pub settled_at: Option<DateTime<Utc>>,
 }
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum MediationConfirmationStatus {
-        Pending => "pending",
-        Resolved => "resolved",
-        Superseded => "superseded",
-        Expired => "expired",
-        Canceled => "canceled",
-    }
-    parse_error("Unknown MediationConfirmationStatus: ");
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeadMediationConfirmation {
     pub id: String,
@@ -108,25 +95,6 @@ pub struct LeadMediationConfirmation {
     pub resolved_by_principal_id: Option<String>,
     pub resolution_decision: Option<String>,
     pub resolution_comment: Option<String>,
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum MediationConfirmationDecision {
-        Confirm => "confirm",
-        ManualFallback => "manual_fallback",
-    }
-    parse_error("Unknown MediationConfirmationDecision: ");
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum ApprovalSubjectKind {
-        StageApproval => "stage_approval",
-        LeadMediationConfirmation => "lead_mediation_confirmation",
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -170,8 +138,8 @@ mod tests {
 
     #[test]
     fn owner_kind_roundtrip() {
-        for kind in [OwnerKind::StageExecution, OwnerKind::LeadConflictMediation] {
-            assert_eq!(kind.to_string().parse::<OwnerKind>().unwrap(), kind);
+        for (k, _) in OwnerKind::ALL {
+            assert_eq!(k.to_string().parse::<OwnerKind>().unwrap(), *k);
         }
     }
 
@@ -186,15 +154,12 @@ mod tests {
 
     #[test]
     fn mediation_confirmation_decision_roundtrip() {
-        for d in [
-            MediationConfirmationDecision::Confirm,
-            MediationConfirmationDecision::ManualFallback,
-        ] {
+        for (d, _) in MediationConfirmationDecision::ALL {
             assert_eq!(
                 d.to_string()
                     .parse::<MediationConfirmationDecision>()
                     .unwrap(),
-                d
+                *d
             );
         }
     }

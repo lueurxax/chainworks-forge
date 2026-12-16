@@ -3,17 +3,61 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{AgentExecutionId, StageExecutionId};
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+crate::enum_text::text_enums! {
+    [#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]]
+    [parse_error_auto("Unknown ");];
+
+    #[derive(Default)]
     pub enum AgentStatus {
-        #[default]
-        Running => "running",
-        Completed => "completed",
-        Failed => "failed",
-        Cancelled => "cancelled",
+        #[default] Running => "running", Completed => "completed",
+        Failed => "failed", Cancelled => "cancelled",
     }
-    parse_error("Unknown AgentStatus: ");
+
+    pub enum AgentFailureKind {
+        ProviderQuota => "provider_quota",
+        ProviderPermissionRequired => "provider_permission_required",
+        ProviderPermissionRejected => "provider_permission_rejected",
+        ProviderTimeout => "provider_timeout",
+        ProviderInternalError => "provider_internal_error",
+        ToolOutputBudgetPreflightDenied => "tool_output_budget_preflight_denied",
+        ToolOutputBudgetExceeded => "tool_output_budget_exceeded",
+        TransportEpipe => "transport_epipe",
+        TransportProtocolError => "transport_protocol_error",
+        TransportClosed => "transport_closed",
+        McpStartupTimeout => "mcp_startup_timeout",
+        McpPermissionModalStall => "mcp_permission_modal_stall",
+        XcodeHostEnvironmentError => "xcode_host_environment_error",
+        HostInterruption => "host_interruption",
+        MissingRequiredOutputs => "missing_required_outputs",
+        InvalidOutputContract => "invalid_output_contract",
+        CancelledByOperator => "cancelled_by_operator",
+        SupersededByRetry => "superseded_by_retry",
+        Unknown => "unknown",
+    }
+
+    #[derive(Default)]
+    pub enum AgentOutputSettlement {
+        #[default] None => "none",
+        MissingRequiredOutputs => "missing_required_outputs",
+        InvalidRequiredOutputs => "invalid_required_outputs",
+        ValidOutputsFromCompletedExecution => "valid_outputs_from_completed_execution",
+        ValidOutputsFromFailedExecution => "valid_outputs_from_failed_execution",
+        IgnoredLateOutputs => "ignored_late_outputs",
+        ValidOutputsFromRepair => "valid_outputs_from_repair",
+    }
+
+    pub enum OperatorActionHint {
+        Retry => "retry", WaitUntilRetryAfter => "wait_until_retry_after",
+        SwitchProvider => "switch_provider", AuthorizeXcode => "authorize_xcode",
+        RecoveringFromSystemSleep => "recovering_from_system_sleep",
+        ResumingAfterNetworkChange => "resuming_after_network_change",
+        IgnoreStaleOutput => "ignore_stale_output", InspectLogs => "inspect_logs",
+    }
+
+    pub enum ArtifactSourceClaimState {
+        Active => "active", SupersededPendingRetry => "superseded_pending_retry",
+        Superseded => "superseded", Closed => "closed", LegacyUnowned => "legacy_unowned",
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -78,65 +122,6 @@ pub struct AgentExecution {
     pub escalation_ledger_id: Option<String>,
 }
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum AgentFailureKind {
-        ProviderQuota => "provider_quota",
-        ProviderPermissionRequired => "provider_permission_required",
-        ProviderPermissionRejected => "provider_permission_rejected",
-        ProviderTimeout => "provider_timeout",
-        ProviderInternalError => "provider_internal_error",
-        ToolOutputBudgetPreflightDenied => "tool_output_budget_preflight_denied",
-        ToolOutputBudgetExceeded => "tool_output_budget_exceeded",
-        TransportEpipe => "transport_epipe",
-        TransportProtocolError => "transport_protocol_error",
-        TransportClosed => "transport_closed",
-        McpStartupTimeout => "mcp_startup_timeout",
-        McpPermissionModalStall => "mcp_permission_modal_stall",
-        XcodeHostEnvironmentError => "xcode_host_environment_error",
-        HostInterruption => "host_interruption",
-        MissingRequiredOutputs => "missing_required_outputs",
-        InvalidOutputContract => "invalid_output_contract",
-        CancelledByOperator => "cancelled_by_operator",
-        SupersededByRetry => "superseded_by_retry",
-        Unknown => "unknown",
-    }
-    parse_error("Unknown AgentFailureKind: ");
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum AgentOutputSettlement {
-        #[default]
-        None => "none",
-        MissingRequiredOutputs => "missing_required_outputs",
-        InvalidRequiredOutputs => "invalid_required_outputs",
-        ValidOutputsFromCompletedExecution => "valid_outputs_from_completed_execution",
-        ValidOutputsFromFailedExecution => "valid_outputs_from_failed_execution",
-        IgnoredLateOutputs => "ignored_late_outputs",
-        ValidOutputsFromRepair => "valid_outputs_from_repair",
-    }
-    parse_error("Unknown AgentOutputSettlement: ");
-}
-
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum OperatorActionHint {
-        Retry => "retry",
-        WaitUntilRetryAfter => "wait_until_retry_after",
-        SwitchProvider => "switch_provider",
-        AuthorizeXcode => "authorize_xcode",
-        RecoveringFromSystemSleep => "recovering_from_system_sleep",
-        ResumingAfterNetworkChange => "resuming_after_network_change",
-        IgnoreStaleOutput => "ignore_stale_output",
-        InspectLogs => "inspect_logs",
-    }
-    parse_error("Unknown OperatorActionHint: ");
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentExecutionRuntimeFacts {
     pub agent_execution_id: AgentExecutionId,
@@ -163,19 +148,6 @@ pub struct AgentExecutionRuntimeFacts {
     pub runtime_preflight_json: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-}
-
-impl AgentExecutionRuntimeFacts {
-    pub fn defaults_for(agent_execution_id: AgentExecutionId, now: DateTime<Utc>) -> Self {
-        Self {
-            agent_execution_id,
-            failure_kind_version: 1,
-            failure_message_redaction_version: 1,
-            created_at: now,
-            updated_at: now,
-            ..Self::default()
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,15 +181,15 @@ pub struct AgentExecutionRuntimePromptReceiptRecord {
     pub runtime_receipt: AgentExecutionRuntimeReceiptRecord,
 }
 
-crate::enum_text::impl_text_codec! {
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum ArtifactSourceClaimState {
-        Active => "active",
-        SupersededPendingRetry => "superseded_pending_retry",
-        Superseded => "superseded",
-        Closed => "closed",
-        LegacyUnowned => "legacy_unowned",
+impl AgentExecutionRuntimeFacts {
+    pub fn defaults_for(agent_execution_id: AgentExecutionId, now: DateTime<Utc>) -> Self {
+        Self {
+            agent_execution_id,
+            failure_kind_version: 1,
+            failure_message_redaction_version: 1,
+            created_at: now,
+            updated_at: now,
+            ..Self::default()
+        }
     }
-    parse_error("Unknown ArtifactSourceClaimState: ");
 }

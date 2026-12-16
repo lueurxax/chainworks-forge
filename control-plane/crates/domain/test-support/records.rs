@@ -26,70 +26,38 @@ use domain::stage::{StageExecution, StageStatus};
 use domain::workflow_conflict::{CandidateTransitionEvaluation, WorkflowConflictRecord};
 use uuid::Uuid;
 
-pub(crate) fn run() -> Run {
-    Run {
-        id: RunId(Uuid::nil()),
-        idea_id: IdeaId(Uuid::nil()),
-        ..Run::default()
-    }
+macro_rules! record_bases {
+    ($($fn_name:ident -> $ty:ident { $($field:ident : $val:expr),* $(,)? };)+) => {
+        $(
+            pub(crate) fn $fn_name() -> $ty {
+                $ty { $($field: $val,)* ..$ty::default() }
+            }
+        )+
+    };
 }
 
-pub(crate) fn idea() -> Idea {
-    Idea {
-        id: IdeaId(Uuid::nil()),
-        ..Idea::default()
-    }
-}
-
-pub(crate) fn stage_execution() -> StageExecution {
-    StageExecution {
-        id: StageExecutionId(Uuid::nil()),
+record_bases! {
+    run -> Run { id: RunId(Uuid::nil()), idea_id: IdeaId(Uuid::nil()) };
+    idea -> Idea { id: IdeaId(Uuid::nil()) };
+    stage_execution -> StageExecution { id: StageExecutionId(Uuid::nil()), run_id: RunId(Uuid::nil()) };
+    agent_execution -> AgentExecution { id: AgentExecutionId(Uuid::nil()) };
+    escalation_ledger -> EscalationLedger { run_id: RunId(Uuid::nil()) };
+    artifact -> Artifact { id: ArtifactId(Uuid::nil()), run_id: RunId(Uuid::nil()) };
+    artifact_generation -> ActiveArtifactGenerationInput {
         run_id: RunId(Uuid::nil()),
-        ..StageExecution::default()
-    }
-}
-
-pub(crate) fn agent_execution() -> AgentExecution {
-    AgentExecution {
-        id: AgentExecutionId(Uuid::nil()),
-        ..AgentExecution::default()
-    }
-}
-
-pub(crate) fn escalation_ledger() -> EscalationLedger {
-    EscalationLedger {
-        run_id: RunId(Uuid::nil()),
-        ..EscalationLedger::default()
-    }
-}
-
-pub(crate) fn artifact() -> Artifact {
-    Artifact {
-        id: ArtifactId(Uuid::nil()),
-        run_id: RunId(Uuid::nil()),
-        ..Artifact::default()
-    }
+        artifact_id: ArtifactId(Uuid::nil()),
+        output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
+    };
 }
 
 pub(crate) fn session_generation() -> SessionGeneration {
     SessionGeneration::default()
 }
-
 pub(crate) fn lead_mediation() -> LeadConflictMediationRecord {
     LeadConflictMediationRecord::default()
 }
-
 pub(crate) fn workflow_conflict() -> WorkflowConflictRecord {
     WorkflowConflictRecord::default()
-}
-
-pub(crate) fn artifact_generation() -> ActiveArtifactGenerationInput {
-    ActiveArtifactGenerationInput {
-        run_id: RunId(Uuid::nil()),
-        artifact_id: ArtifactId(Uuid::nil()),
-        output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-        ..ActiveArtifactGenerationInput::default()
-    }
 }
 
 // boundary-no-op: Test-only setup preserves case inputs/assertions; APIs are unchanged.

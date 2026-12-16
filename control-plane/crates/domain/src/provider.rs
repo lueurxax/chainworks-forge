@@ -20,34 +20,32 @@ crate::enum_text::impl_text_codec! {
 
 impl ProviderFamily {
     pub const ALL: [ProviderFamily; 6] = [
-        ProviderFamily::Claude,
-        ProviderFamily::Codex,
-        ProviderFamily::Auggie,
-        ProviderFamily::Junie,
-        ProviderFamily::Antigravity,
-        ProviderFamily::OllamaText,
+        Self::Claude,
+        Self::Codex,
+        Self::Auggie,
+        Self::Junie,
+        Self::Antigravity,
+        Self::OllamaText,
     ];
 
-    /// Which recognized provider families may be selected by newly admitted runs.
     pub fn is_admitted_for_new_runs(self) -> bool {
-        matches!(self, Self::Claude | Self::Antigravity | Self::Codex | Self::OllamaText)
+        matches!(
+            self,
+            Self::Claude | Self::Antigravity | Self::Codex | Self::OllamaText
+        )
     }
 
     pub fn resolve(alias: impl AsRef<str>) -> Result<Self, UnknownProviderFamily> {
         let raw = alias.as_ref();
-        match normalize_provider_alias(raw).as_str() {
-            "claude" | "claude_acp" | "claude_agent" | "claude_agent_acp" => {
-                Ok(ProviderFamily::Claude)
-            }
+        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "claude" | "claude_acp" | "claude_agent" | "claude_agent_acp" => Ok(Self::Claude),
             "codex" | "codex_acp" | "codex_cli" | "codex_cli_acp" | "openai_codex" => {
-                Ok(ProviderFamily::Codex)
+                Ok(Self::Codex)
             }
-            "auggie" | "auggie_acp" => Ok(ProviderFamily::Auggie),
-            "junie" | "junie_acp" => Ok(ProviderFamily::Junie),
-            "ollama_text" => Ok(ProviderFamily::OllamaText),
-            "antigravity" | "antigravity_acp" | "antigravity_cli_acp" => {
-                Ok(ProviderFamily::Antigravity)
-            }
+            "auggie" | "auggie_acp" => Ok(Self::Auggie),
+            "junie" | "junie_acp" => Ok(Self::Junie),
+            "ollama_text" => Ok(Self::OllamaText),
+            "antigravity" | "antigravity_acp" | "antigravity_cli_acp" => Ok(Self::Antigravity),
             _ => Err(UnknownProviderFamily {
                 alias: raw.to_string(),
             }),
@@ -59,15 +57,12 @@ impl ProviderFamily {
     }
 
     pub fn canonicalize_known_alias(alias: impl AsRef<str>) -> Option<String> {
-        Self::resolve(alias)
-            .ok()
-            .map(|family| family.as_str().to_string())
+        Self::resolve(alias).ok().map(|f| f.as_str().to_string())
     }
 }
 
 impl FromStr for ProviderFamily {
     type Err = UnknownProviderFamily;
-
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::resolve(s)
     }
@@ -119,108 +114,96 @@ impl Default for InvokeAgentCapacityConfig {
     }
 }
 
-fn normalize_provider_alias(alias: &str) -> String {
-    alias.trim().to_ascii_lowercase().replace('-', "_")
-}
-
 #[cfg(test)]
 mod tests {
+    use super::{InvokeAgentCapacityConfig, ProviderFamily as F};
+
     #[test]
     fn ollama_text_is_an_explicit_single_slot_provider_family() {
-        let family = super::ProviderFamily::resolve("ollama_text")
-            .expect("bounded text provider requires a first-class scheduler family");
+        let family = F::resolve("ollama_text").expect("ollama_text family");
         assert_eq!(family.as_str(), "ollama_text");
-        assert_eq!(super::InvokeAgentCapacityConfig::default().provider_cap(family), 1);
+        assert_eq!(InvokeAgentCapacityConfig::default().provider_cap(family), 1);
     }
-    use super::{InvokeAgentCapacityConfig, ProviderFamily};
 
     #[test]
     fn provider_family_resolves_approved_aliases_to_canonical_values() {
-        let cases = [
-            ("claude", ProviderFamily::Claude),
-            ("claude_acp", ProviderFamily::Claude),
-            ("claude_agent", ProviderFamily::Claude),
-            ("claude_agent_acp", ProviderFamily::Claude),
-            ("codex", ProviderFamily::Codex),
-            ("codex_acp", ProviderFamily::Codex),
-            ("codex_cli", ProviderFamily::Codex),
-            ("codex_cli_acp", ProviderFamily::Codex),
-            ("openai_codex", ProviderFamily::Codex),
-            ("auggie", ProviderFamily::Auggie),
-            ("auggie_acp", ProviderFamily::Auggie),
-            ("junie", ProviderFamily::Junie),
-            ("junie_acp", ProviderFamily::Junie),
-        ];
-
-        for (alias, expected) in cases {
-            let resolved = ProviderFamily::resolve(alias).unwrap();
-            assert_eq!(resolved, expected);
-            assert_eq!(
-                ProviderFamily::canonicalize_alias(alias).unwrap(),
-                expected.as_str()
-            );
+        for (alias, expected) in [
+            ("claude", F::Claude),
+            ("claude_acp", F::Claude),
+            ("claude_agent", F::Claude),
+            ("claude_agent_acp", F::Claude),
+            ("codex", F::Codex),
+            ("codex_acp", F::Codex),
+            ("codex_cli", F::Codex),
+            ("codex_cli_acp", F::Codex),
+            ("openai_codex", F::Codex),
+            ("auggie", F::Auggie),
+            ("auggie_acp", F::Auggie),
+            ("junie", F::Junie),
+            ("junie_acp", F::Junie),
+        ] {
+            assert_eq!(F::resolve(alias).unwrap(), expected);
+            assert_eq!(F::canonicalize_alias(alias).unwrap(), expected.as_str());
         }
     }
 
     #[test]
     fn p111_antigravity_has_its_own_scheduled_family() {
         for alias in ["antigravity", "antigravity_acp", "antigravity_cli_acp"] {
-            let family = ProviderFamily::resolve(alias).unwrap();
-            assert_eq!(family.as_str(), "antigravity");
-            assert!(family.is_admitted_for_new_runs());
-            assert!(ProviderFamily::ALL.contains(&family));
-            assert_eq!(InvokeAgentCapacityConfig::default().provider_cap(family), 4);
+            let f = F::resolve(alias).unwrap();
+            assert_eq!(f.as_str(), "antigravity");
+            assert!(f.is_admitted_for_new_runs() && F::ALL.contains(&f));
+            assert_eq!(InvokeAgentCapacityConfig::default().provider_cap(f), 4);
         }
-        assert!(ProviderFamily::resolve("gemini_acp").is_err());
+        assert!(F::resolve("gemini_acp").is_err());
     }
 
     #[test]
     fn provider_family_unknown_alias_fails_loudly() {
-        let error = ProviderFamily::resolve("provider-that-would-bypass-caps").unwrap_err();
-
-        assert_eq!(error.alias(), "provider-that-would-bypass-caps");
+        let err = F::resolve("provider-that-would-bypass-caps").unwrap_err();
+        assert_eq!(err.alias(), "provider-that-would-bypass-caps");
     }
 
     #[test]
     fn examples_agent_provider_strings_resolve_to_known_families() {
-        let catalogs = [
+        let mut checked = 0;
+        for catalog in [
             include_str!("../../../../examples/agents/agents.yaml"),
             include_str!("../../../../examples/agents/proposal-po-reviewer.yaml"),
-        ];
-
-        let mut checked = 0;
-        for catalog in catalogs {
-            for line in catalog.lines() {
-                let Some((_, provider)) = line.trim().split_once("provider:") else {
-                    continue;
-                };
-                let provider = provider.trim();
-                if provider.is_empty() {
-                    continue;
-                }
-                ProviderFamily::resolve(provider).unwrap_or_else(|error| {
-                    panic!("examples/agents provider alias must resolve: {error}")
-                });
+        ] {
+            for p in catalog
+                .lines()
+                .filter_map(|l| l.trim().split_once("provider:").map(|(_, p)| p.trim()))
+                .filter(|p| !p.is_empty())
+            {
+                F::resolve(p).unwrap_or_else(|e| panic!("provider alias must resolve: {e}"));
                 checked += 1;
             }
         }
-
         assert!(checked > 0, "expected examples/agents provider aliases");
     }
 
     #[test]
     fn invoke_agent_capacity_defaults_match_proposal_061() {
-        let config = InvokeAgentCapacityConfig::default();
-
-        assert_eq!(config.global_active_agent_executions, 20);
-        assert_eq!(config.per_run_active_agent_executions, 4);
-        assert_eq!(config.xcode_mcp_active_invocations, 4);
-        assert_eq!(config.provider_cap(ProviderFamily::Claude), 8);
-        assert_eq!(config.provider_cap(ProviderFamily::Codex), 10);
-        assert_eq!(config.provider_cap(ProviderFamily::Antigravity), 4);
-        assert!(!ProviderFamily::Auggie.is_admitted_for_new_runs());
-        assert!(!ProviderFamily::Junie.is_admitted_for_new_runs());
-        assert!(!config.provider_caps.contains_key(&ProviderFamily::Auggie));
-        assert!(!config.provider_caps.contains_key(&ProviderFamily::Junie));
+        let cfg = InvokeAgentCapacityConfig::default();
+        assert_eq!(
+            (
+                cfg.global_active_agent_executions,
+                cfg.per_run_active_agent_executions,
+                cfg.xcode_mcp_active_invocations
+            ),
+            (20, 4, 4)
+        );
+        assert_eq!(
+            (
+                cfg.provider_cap(F::Claude),
+                cfg.provider_cap(F::Codex),
+                cfg.provider_cap(F::Antigravity)
+            ),
+            (8, 10, 4)
+        );
+        for legacy in [F::Auggie, F::Junie] {
+            assert!(!legacy.is_admitted_for_new_runs() && !cfg.provider_caps.contains_key(&legacy));
+        }
     }
 }

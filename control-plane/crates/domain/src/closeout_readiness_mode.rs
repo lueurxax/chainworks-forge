@@ -8,6 +8,7 @@ crate::enum_text::impl_text_codec! {
         Enforcement => "enforcement",
     }
     as_str(&self);
+    test_pairs(ALL);
 }
 
 impl CloseoutReadinessMode {
@@ -97,83 +98,70 @@ mod tests {
 
     #[test]
     fn advisory_and_enforcement_round_trip() {
-        for (s, exp) in [("advisory", M::Advisory), ("enforcement", M::Enforcement)] {
+        for (exp, s) in M::ALL {
             let p: M = s.parse().unwrap();
-            assert_eq!((p.clone(), p.as_str()), (exp, s));
+            assert_eq!((&p, p.as_str()), (exp, *s));
         }
     }
-
     #[test]
     fn unknown_mode_value_is_error() {
         assert!(matches!("unknown_mode".parse::<M>(), Err(E::Unknown(_))));
     }
-
     #[test]
     fn empty_mode_value_is_missing_error() {
         assert!(matches!("".parse::<M>(), Err(E::Missing)));
     }
-
     #[test]
     fn missing_column_without_migration_record_returns_legacy_fallback_advisory() {
         let r = res(None, false);
-        assert_eq!(r, R::LegacyFallbackAdvisory);
-        assert_eq!(r.effective_mode(), M::Advisory);
+        assert_eq!(
+            (&r, r.effective_mode()),
+            (&R::LegacyFallbackAdvisory, M::Advisory)
+        );
         assert!(!r.is_enforcement() && !r.is_diagnostic());
     }
-
     #[test]
     fn missing_column_with_migration_record_returns_enforcement() {
         let r = res(None, true);
-        assert_eq!(r, R::Known(M::Enforcement));
-        assert!(r.is_enforcement());
+        assert!(r == R::Known(M::Enforcement) && r.is_enforcement());
     }
-
     #[test]
     fn advisory_column_returns_known_advisory() {
         let r = res(Some("advisory"), false);
-        assert_eq!(r, R::Known(M::Advisory));
-        assert!(!r.is_enforcement() && !r.is_diagnostic());
+        assert!(r == R::Known(M::Advisory) && !r.is_enforcement() && !r.is_diagnostic());
     }
-
     #[test]
     fn enforcement_column_returns_known_enforcement() {
         let r = res(Some("enforcement"), false);
-        assert_eq!(r, R::Known(M::Enforcement));
-        assert!(r.is_enforcement());
+        assert!(r == R::Known(M::Enforcement) && r.is_enforcement());
     }
-
     #[test]
     fn unknown_column_value_returns_diagnostic() {
         let r = res(Some("something_else"), false);
-        assert!(r.is_diagnostic() && !r.is_enforcement());
-        assert_eq!(r.effective_mode(), M::Advisory);
+        assert!(r.is_diagnostic() && !r.is_enforcement() && r.effective_mode() == M::Advisory);
     }
-
     #[test]
     fn advisory_mode_has_no_transition_side_effects() {
         assert!(M::Advisory.is_advisory() && !M::Advisory.is_enforcement());
     }
-
     #[test]
     fn enforcement_mode_requires_enter_manual_release() {
         assert!(M::Enforcement.is_enforcement() && !M::Enforcement.is_advisory());
     }
-
     #[test]
     fn diagnostic_mode_resolves_to_advisory_for_effective_mode() {
         let r = R::Diagnostic(E::Malformed("test".into()));
-        assert_eq!(r.effective_mode(), M::Advisory);
-        assert!(r.is_diagnostic());
+        assert!(r.effective_mode() == M::Advisory && r.is_diagnostic());
     }
-
     #[test]
     fn fallback_snapshot_reads_cannot_bypass_accessor() {
         assert!(res(Some("enforcement"), false).is_enforcement());
     }
-
     #[test]
     fn in_flight_mode_stability_survives_workflow_edits() {
-        assert!(!res(Some("advisory"), false).is_enforcement());
-        assert!(res(Some("enforcement"), false).is_enforcement());
+        assert!(
+            !res(Some("advisory"), false).is_enforcement()
+                && res(Some("enforcement"), false).is_enforcement()
+        );
     }
 }
