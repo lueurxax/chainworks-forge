@@ -35,15 +35,8 @@ struct Proposal086ContinuationReadbackTests {
             providerSessionResurrectionPromptSentTotal: 1, orphanReapAttemptedTotal: 0,
             orphanReapVerifiedTotal: 0, resurrectionUnsupportedTotal: 0
         )
-
-        let presentation = try #require(P086ContinuationReadbackPresenter.presentationIfPresent(records: [record], metrics: metrics))
-        #expect(presentation.title == "Agent Continuation")
-        #expect(presentation.latestStatus == "Succeeded")
-        #expect(presentation.latestMode == "Provider session resurrection")
-        #expect(presentation.latestContinuationID == "cont-1")
-        #expect(presentation.artifactSummary == "7 evidence artifacts")
-        #expect(presentation.metricSummary.contains("1 fresh session avoided"))
-        #expect(presentation.metricSummary.contains("useful progress 100%"))
-        #expect(presentation.accessibilityLabel.contains("P086 continuation readback"))
+        let p = try #require(P086ContinuationReadbackPresenter.presentationIfPresent(records: [record], metrics: metrics))
+        #expect(p.title == "Agent Continuation" && p.latestStatus == "Succeeded" && p.latestMode == "Provider session resurrection" && p.latestContinuationID == "cont-1")
+        #expect(p.artifactSummary == "7 evidence artifacts" && p.metricSummary.contains("1 fresh session avoided") && p.metricSummary.contains("useful progress 100%") && p.accessibilityLabel.contains("P086 continuation readback"))
     }
 }

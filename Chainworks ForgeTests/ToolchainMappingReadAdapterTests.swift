@@ -7,37 +7,14 @@ import Testing
 struct ToolchainMappingReadAdapterTests {
     @Test("Toolchain cache policy decode accepts known keys")
     func policyDecodeAcceptsKnownKeys() throws {
-        let json = """
-        {
-          "version": 1,
-          "enabled": true,
-          "xcode_scope": "run",
-          "go_scope": "session"
-        }
-        """
-
-        let policy = try ToolchainMappingReadAdapter.decodePolicyFromCatalogJSON(json)
-
-        #expect(policy?.version == 1)
-        #expect(policy?.enabled == true)
-        #expect(policy?.xcodeScope == .run)
-        #expect(policy?.goScope == .session)
+        let p = try ToolchainMappingReadAdapter.decodePolicyFromCatalogJSON(#"{"version":1,"enabled":true,"xcode_scope":"run","go_scope":"session"}"#)
+        #expect(p?.version == 1 && p?.enabled == true && p?.xcodeScope == .run && p?.goScope == .session)
     }
 
     @Test("Toolchain cache policy decode rejects unknown keys")
     func policyDecodeRejectsUnknownKeys() throws {
-        let json = """
-        {
-          "version": 1,
-          "enabled": true,
-          "xcode_scope": "run",
-          "go_scope": "session",
-          "unexpected": "value"
-        }
-        """
-
         do {
-            _ = try ToolchainMappingReadAdapter.decodePolicyFromCatalogJSON(json)
+            _ = try ToolchainMappingReadAdapter.decodePolicyFromCatalogJSON(#"{"version":1,"enabled":true,"xcode_scope":"run","go_scope":"session","unexpected":"value"}"#)
             Issue.record("unknown toolchain_cache_policy key should fail decode")
         } catch ToolchainMappingDecodeError.unknownKeys(let keys) {
             #expect(keys == ["unexpected"])

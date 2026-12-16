@@ -4,11 +4,6 @@ import Testing
 
 @Suite("Chainworks Forge App Bootstrap")
 struct Chainworks_ForgeAppTests {
-    private func writeFile(_ text: String, at url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(text.utf8).write(to: url)
-    }
-
     @Test("Window restoration is disabled unless explicitly enabled")
     func windowRestorationDefaultsToDisabled() {
         #expect(Chainworks_ForgeApp.shouldDisableWindowRestoration(for: [:]))
@@ -19,8 +14,7 @@ struct Chainworks_ForgeAppTests {
     func windowRestorationDefaultsDisablePersistentUISnapshots() {
         try! withTemporaryUserDefaults(prefix: "ChainworksForgeAppTests") { defaults in
             Chainworks_ForgeApp.applyWindowRestorationDefaults(userDefaults: defaults)
-            #expect(defaults.bool(forKey: "NSQuitAlwaysKeepsWindows") == false)
-            #expect(defaults.bool(forKey: "ApplePersistenceIgnoreState") == true)
+            #expect(!defaults.bool(forKey: "NSQuitAlwaysKeepsWindows") && defaults.bool(forKey: "ApplePersistenceIgnoreState"))
         }
     }
 
@@ -32,8 +26,7 @@ struct Chainworks_ForgeAppTests {
             try writeFile("stale", at: appState.appendingPathComponent("windows.plist"))
             try FileManager.default.createDirectory(at: otherState, withIntermediateDirectories: true)
             Chainworks_ForgeApp.clearSavedWindowState(bundleIdentifier: "xax.Chainworks-Forge", homeDirectory: root)
-            #expect(!FileManager.default.fileExists(atPath: appState.path))
-            #expect(FileManager.default.fileExists(atPath: otherState.path))
+            #expect(!FileManager.default.fileExists(atPath: appState.path) && FileManager.default.fileExists(atPath: otherState.path))
         }
     }
 
@@ -52,22 +45,22 @@ struct Chainworks_ForgeAppTests {
     @Test("Packaged daemon LaunchAgent lookup uses bundle root, not Resources")
     func packagedDaemonAgentLookupUsesBundleRoot() throws {
         try withTemporaryDirectory(prefix: "ChainworksForgeAppTests") { root in
-            let bundleURL = root.appendingPathComponent("Chainworks Forge.app", isDirectory: true)
-            let plistURL = bundleURL.appendingPathComponent("Contents/Library/LaunchAgents/com.chainworks.forge.daemon.plist", isDirectory: false)
-            try writeFile("<plist/>", at: plistURL)
-            #expect(Chainworks_ForgeApp.packagedDaemonAgentPlistURL(in: bundleURL) == plistURL)
+            let bundle = root.appendingPathComponent("Chainworks Forge.app", isDirectory: true)
+            let plist = bundle.appendingPathComponent("Contents/Library/LaunchAgents/com.chainworks.forge.daemon.plist", isDirectory: false)
+            try writeFile("<plist/>", at: plist)
+            #expect(Chainworks_ForgeApp.packagedDaemonAgentPlistURL(in: bundle) == plist)
         }
     }
 
     @Test("Bundled daemon build SHA is read from app resources")
     func bundledDaemonBuildSHAReadsResourceFile() throws {
         try withTemporaryDirectory(prefix: "ChainworksForgeAppTests") { root in
-            let bundleURL = root.appendingPathComponent("Chainworks Forge.app", isDirectory: true)
-            let resourcesURL = bundleURL.appendingPathComponent("Contents/Resources", isDirectory: true)
-            try FileManager.default.createDirectory(at: resourcesURL, withIntermediateDirectories: true)
-            #expect(Chainworks_ForgeApp.bundledDaemonBuildSHA(in: bundleURL) == nil)
-            try Data("  123abcd\n".utf8).write(to: resourcesURL.appendingPathComponent("bundled-daemon-build-sha.txt"))
-            #expect(Chainworks_ForgeApp.bundledDaemonBuildSHA(in: bundleURL) == "123abcd")
+            let bundle = root.appendingPathComponent("Chainworks Forge.app", isDirectory: true)
+            let resources = bundle.appendingPathComponent("Contents/Resources", isDirectory: true)
+            try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+            #expect(Chainworks_ForgeApp.bundledDaemonBuildSHA(in: bundle) == nil)
+            try writeFile("  123abcd\n", at: resources.appendingPathComponent("bundled-daemon-build-sha.txt"))
+            #expect(Chainworks_ForgeApp.bundledDaemonBuildSHA(in: bundle) == "123abcd")
         }
     }
 
@@ -75,13 +68,11 @@ struct Chainworks_ForgeAppTests {
     @MainActor
     func packagedBootstrapPrefersBundledWritePathGuide() throws {
         try withTemporaryDirectory(prefix: "ChainworksForgeAppTests") { root in
-            let bundledURL = root.appendingPathComponent("Bundle/p031-operator-write-path-guide.json", isDirectory: false)
-            try writeFile("bundled", at: bundledURL)
+            let bundled = root.appendingPathComponent("Bundle/p031-operator-write-path-guide.json", isDirectory: false)
+            try writeFile("bundled", at: bundled)
             try writeFile("source", at: root.appendingPathComponent("Repo/docs/reference/p031-operator-write-path-guide.json", isDirectory: false))
-            let sourceFilePath = root.appendingPathComponent("Repo/Chainworks Forge/Views/RunsHomeView.swift", isDirectory: false).path
-            let resource = P031OperatorWritePathGuideBootstrap.load(currentDirectoryPath: root.path, bundledURL: bundledURL, sourceFilePath: sourceFilePath)
-            #expect(resource.url == bundledURL)
-            #expect(resource.data == Data("bundled".utf8))
+            let res = P031OperatorWritePathGuideBootstrap.load(currentDirectoryPath: root.path, bundledURL: bundled, sourceFilePath: root.appendingPathComponent("Repo/Chainworks Forge/Views/RunsHomeView.swift", isDirectory: false).path)
+            #expect(res.url == bundled && res.data == Data("bundled".utf8))
         }
     }
 
@@ -90,10 +81,8 @@ struct Chainworks_ForgeAppTests {
     func packagedBootstrapDoesNotFallbackToSourceGuideByDefault() throws {
         try withTemporaryDirectory(prefix: "ChainworksForgeAppTests") { root in
             try writeFile("source", at: root.appendingPathComponent("Repo/docs/reference/p031-operator-write-path-guide.json", isDirectory: false))
-            let sourceFilePath = root.appendingPathComponent("Repo/Chainworks Forge/Views/RunsHomeView.swift", isDirectory: false).path
-            let resource = P031OperatorWritePathGuideBootstrap.load(currentDirectoryPath: root.path, bundledURL: nil, sourceFilePath: sourceFilePath, environment: [:])
-            #expect(resource.url == nil)
-            #expect(resource.data == nil)
+            let res = P031OperatorWritePathGuideBootstrap.load(currentDirectoryPath: root.path, bundledURL: nil, sourceFilePath: root.appendingPathComponent("Repo/Chainworks Forge/Views/RunsHomeView.swift", isDirectory: false).path, environment: [:])
+            #expect(res.url == nil && res.data == nil)
         }
     }
 

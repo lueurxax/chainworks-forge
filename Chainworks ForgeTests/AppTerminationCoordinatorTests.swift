@@ -5,47 +5,33 @@ import Testing
 struct AppTerminationCoordinatorTests {
     private final class ExecutionTerminationControllerSpy: ExecutionTerminationControlling {
         private(set) var prepareForTerminationCallCount = 0
-
-        func prepareForTermination() {
-            prepareForTerminationCallCount += 1
-        }
+        func prepareForTermination() { prepareForTerminationCallCount += 1 }
     }
 
     @Test("App termination coordinator invokes execution termination controller on termination")
     func coordinatorInvokesExecutionTermination() {
-        let executionSpy = ExecutionTerminationControllerSpy()
-        let coordinator = AppTerminationCoordinator()
-        coordinator.executionTerminationController = executionSpy
-
+        let spy = ExecutionTerminationControllerSpy(), coordinator = AppTerminationCoordinator()
+        coordinator.executionTerminationController = spy
         coordinator.prepareForTermination()
-
-        #expect(executionSpy.prepareForTerminationCallCount == 1)
+        #expect(spy.prepareForTerminationCallCount == 1)
     }
 
     @Test("App termination coordinator tolerates missing execution service")
     func coordinatorAllowsMissingExecutionService() {
-        let coordinator = AppTerminationCoordinator()
-
-        coordinator.prepareForTermination()
-
+        AppTerminationCoordinator().prepareForTermination()
         #expect(Bool(true))
     }
 
     @Test("Graceful termination exposes canonical bounded shutdown budgets")
     func gracefulTerminationExposesCanonicalBudgets() {
-        #expect(AppTerminationCoordinator.hostTotalMs == 30_000)
-        #expect(AppTerminationCoordinator.receiptFlushTailMs == 1_000)
+        #expect(AppTerminationCoordinator.hostTotalMs == 30_000 && AppTerminationCoordinator.receiptFlushTailMs == 1_000)
     }
 
     @Test("Graceful termination preparation is idempotent at coordinator boundary")
     func gracefulTerminationPreparationCanBeCalledRepeatedly() {
-        let executionSpy = ExecutionTerminationControllerSpy()
-        let coordinator = AppTerminationCoordinator()
-        coordinator.executionTerminationController = executionSpy
-
-        coordinator.prepareForTermination()
-        coordinator.prepareForTermination()
-
-        #expect(executionSpy.prepareForTerminationCallCount == 2)
+        let spy = ExecutionTerminationControllerSpy(), coordinator = AppTerminationCoordinator()
+        coordinator.executionTerminationController = spy
+        coordinator.prepareForTermination(); coordinator.prepareForTermination()
+        #expect(spy.prepareForTerminationCallCount == 2)
     }
 }

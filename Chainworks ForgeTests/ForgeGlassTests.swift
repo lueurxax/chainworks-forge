@@ -11,10 +11,6 @@ struct ForgeGlassTests {
 
     @Test("Liquid Glass roles expose stable accessibility-neutral identifiers")
     func liquidGlassRolesExposeStableIdentifiers() {
-        #expect(ForgeGlassRole.panel.identifier == "panel")
-        #expect(ForgeGlassRole.chrome.identifier == "chrome")
-        #expect(ForgeGlassRole.sidebar.identifier == "sidebar")
-        #expect(ForgeGlassRole.toolbar.identifier == "toolbar")
-        #expect(ForgeGlassRole.prominentAction.identifier == "prominent-action")
+        #expect(ForgeGlassRole.allCases.map(\.identifier) == ["panel", "chrome", "sidebar", "toolbar", "prominent-action"])
     }
 }

@@ -30,9 +30,7 @@ struct CrashBudgetResetTests {
             try Data(#"{"crash_count":5}"#.utf8).write(to: url)
             let restarter = StubRestarter()
             let result = await CrashBudgetResetCoordinator(appSupportDir: tmp, fileManager: .default, restarter: restarter).performReset()
-            #expect(result.isFullySuccessful)
-            #expect(restarter.restartCount == 1, "reset must request exactly one daemon restart")
-            #expect(!FileManager.default.fileExists(atPath: url.path), "crash-budget file must be deleted")
+            #expect(result.isFullySuccessful && restarter.restartCount == 1 && !FileManager.default.fileExists(atPath: url.path))
         }
     }
 
@@ -41,8 +39,7 @@ struct CrashBudgetResetTests {
         try await withTemporaryDirectory(prefix: "crashBudgetResetTests") { tmp in
             let restarter = StubRestarter()
             let result = await CrashBudgetResetCoordinator(appSupportDir: tmp, fileManager: .default, restarter: restarter).performReset()
-            #expect(result.isFullySuccessful)
-            #expect(restarter.restartCount == 1)
+            #expect(result.isFullySuccessful && restarter.restartCount == 1)
             if case .alreadyAbsent = result.fileOutcome {} else { Issue.record("expected .alreadyAbsent, got \(result.fileOutcome)") }
         }
     }
@@ -54,10 +51,7 @@ struct CrashBudgetResetTests {
             try Data("{}".utf8).write(to: url)
             struct RestartFailure: Error {}
             let result = await CrashBudgetResetCoordinator(appSupportDir: tmp, fileManager: .default, restarter: StubRestarter(error: RestartFailure())).performReset()
-            #expect(result.restartError != nil, "coordinator must surface restart failures to the UI")
-            #expect(!result.isFullySuccessful, "restart failure blocks `isFullySuccessful`")
-            #expect(!FileManager.default.fileExists(atPath: url.path))
-            #expect(result.summary.contains("restart request failed"))
+            #expect(result.restartError != nil && !result.isFullySuccessful && !FileManager.default.fileExists(atPath: url.path) && result.summary.contains("restart request failed"))
         }
     }
 }
@@ -67,8 +61,5 @@ private final class StubRestarter: DaemonRestarter {
     let error: Error?
     var restartCount = 0
     init(error: Error? = nil) { self.error = error }
-    func requestRestart() async throws {
-        if let error { throw error }
-        restartCount += 1
-    }
+    func requestRestart() async throws { if let error { throw error }; restartCount += 1 }
 }

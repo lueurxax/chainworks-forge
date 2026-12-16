@@ -4,7 +4,6 @@ import Testing
 
 struct PackagedBinaryTests {
     private static let binaryName = "chainworks-forge-daemon"
-
     private static var isReleaseLikeBuild: Bool {
         #if DEBUG
         false
@@ -26,8 +25,7 @@ struct PackagedBinaryTests {
             debugMessage: "\(Self.binaryName) not embedded in this Debug configuration; run the release build or wire the Embed Control-Plane Daemon build phase"
         ) else { return }
         #expect(FileManager.default.isExecutableFile(atPath: url.path), "bundled daemon must be marked executable: \(url.path)")
-        let size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
-        #expect(size > 0, "bundled daemon must be non-empty: \(url.path)")
+        #expect(((try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0) > 0, "bundled daemon must be non-empty: \(url.path)")
     }
 
     @Test func `Bundled daemon binary carries some signature`() throws {
@@ -35,16 +33,8 @@ struct PackagedBinaryTests {
             releaseMessage: "\(Self.binaryName) MUST be embedded + signed in Release configurations (P042 AC-9a)",
             debugMessage: "\(Self.binaryName) not embedded in this Debug configuration"
         ) else { return }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        proc.arguments = ["-dvv", url.path]
-        let stderr = Pipe()
-        proc.standardOutput = Pipe()
-        proc.standardError = stderr
-        try proc.run()
-        proc.waitUntilExit()
-        #expect(proc.terminationStatus == 0, "codesign -dvv must succeed on the embedded daemon")
-        let output = String(data: (try? stderr.fileHandleForReading.readToEnd()) ?? Data(), encoding: .utf8) ?? ""
-        #expect(output.contains("Signature=") || output.contains("Authority="), "codesign output must mention a signature: \(output)")
+        let r = try runProcess("/usr/bin/codesign", ["-dvv", url.path], captureStderrOnly: true)
+        #expect(r.exitCode == 0, "codesign -dvv must succeed on the embedded daemon")
+        #expect(r.output.contains("Signature=") || r.output.contains("Authority="), "codesign output must mention a signature: \(r.output)")
     }
 }

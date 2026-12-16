@@ -11,19 +11,12 @@ struct P111AntigravityProviderSetupTests {
             let url = dir.appendingPathComponent("provider-settings.json")
             let store = ProviderSettingsStore(fileURL: url)
             let family = try #require(ProviderFamily.from(runtimeIdentifier: "antigravity_acp"))
-            #expect(ProviderFamily.from(runtimeIdentifier: "antigravity") == family)
-            #expect(ProviderFamily.from(runtimeIdentifier: "antigravity_cli_acp") == family)
-            #expect(family.runtimeProviderIdentifier == "antigravity_acp")
-            #expect(MVPBoundaryPolicy.isWithinMVPBoundary("antigravity_acp"))
-
+            #expect(ProviderFamily.from(runtimeIdentifier: "antigravity") == family && ProviderFamily.from(runtimeIdentifier: "antigravity_cli_acp") == family)
+            #expect(family.runtimeProviderIdentifier == "antigravity_acp" && MVPBoundaryPolicy.isWithinMVPBoundary("antigravity_acp"))
             let preferredID = try #require(store.settings.preferredProviderIDsByFamily[family.rawValue])
             let provider = try #require(store.settings.configuredProviders.first { $0.id == preferredID })
-            #expect(provider.transport == .cli)
-            #expect(provider.authMode == .none)
-            #expect(provider.defaultModel == "gemini-4-hydrogen")
-            #expect(provider.capabilities.supportsStreaming)
-            #expect(provider.capabilities.supportsTools)
-            #expect(provider.capabilities.supportsEffortControl)
+            #expect(provider.transport == .cli && provider.authMode == .none && provider.defaultModel == "gemini-4-hydrogen")
+            #expect(provider.capabilities.supportsStreaming && provider.capabilities.supportsTools && provider.capabilities.supportsEffortControl)
             #expect(ProviderSettingsStore(fileURL: url).settings == store.settings)
         }
     }
@@ -35,39 +28,30 @@ struct P111AntigravityProviderSetupTests {
             try Data().write(to: appBinary)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appBinary.path)
             let daemonPath = dir.appendingPathComponent("daemon-agy").path
-            #expect(FileManager.default.isExecutableFile(atPath: appBinary.path))
-            #expect(!FileManager.default.fileExists(atPath: daemonPath))
-
-            let installation = try await health(daemonInstallation(path: daemonPath, available: true))
-            #expect(installation.available)
-            #expect(installation.path == daemonPath)
-            #expect(installation.availabilityLabel == "Available")
+            #expect(FileManager.default.isExecutableFile(atPath: appBinary.path) && !FileManager.default.fileExists(atPath: daemonPath))
+            let inst = try await health(daemonInstallation(path: daemonPath, available: true))
+            #expect(inst.available && inst.path == daemonPath && inst.availabilityLabel == "Available")
         }
     }
 
     @Test
     func healthReportsTheDaemonExecutableAsUnavailable() async throws {
-        let path = "/test/daemon/agy"
-        let installation = try await health(daemonInstallation(path: path, available: false))
-        #expect(!installation.available)
-        #expect(installation.path == path)
-        #expect(installation.availabilityLabel == "Unavailable")
+        let inst = try await health(daemonInstallation(path: "/test/daemon/agy", available: false))
+        #expect(!inst.available && inst.path == "/test/daemon/agy" && inst.availabilityLabel == "Unavailable")
     }
 
     @Test
     func healthDoesNotInferInstallationWhenDaemonReadbackFails() async {
-        do {
-            _ = try await health(#"{"errors":[{"message":"daemonStatus field unavailable"}]}"#)
-            Issue.record("Unavailable daemon readback must not fabricate installation health")
-        } catch {}
+        await expectHealthFailure(#"{"errors":[{"message":"daemonStatus field unavailable"}]}"#, "Unavailable daemon readback must not fabricate installation health")
     }
 
     @Test
     func healthRejectsMissingDaemonInstallationFields() async {
-        do {
-            _ = try await health(#"{"data":{"daemonStatus":{"antigravityInstallation":{"path":"/test/agy"}}}}"#)
-            Issue.record("Missing availability must not be interpreted as a healthy installation")
-        } catch {}
+        await expectHealthFailure(#"{"data":{"daemonStatus":{"antigravityInstallation":{"path":"/test/agy"}}}}"#, "Missing availability must not be interpreted as a healthy installation")
+    }
+
+    private func expectHealthFailure(_ response: String, _ message: Comment) async {
+        do { _ = try await health(response); Issue.record(message) } catch {}
     }
 
     private func daemonInstallation(path: String, available: Bool) throws -> String {
@@ -82,10 +66,7 @@ struct P111AntigravityProviderSetupTests {
 private struct InstallationFixture: P031GraphQLReadTransport {
     let response: String
     func send(_ request: P031GraphQLReadRequest) async throws -> Data {
-        #expect(!response.isEmpty)
-        #expect(request.operationKind == .query)
-        #expect(request.document.contains("daemonStatus"))
-        #expect(request.document.contains("antigravityInstallation"))
+        #expect(!response.isEmpty && request.operationKind == .query && request.document.contains("daemonStatus") && request.document.contains("antigravityInstallation"))
         return Data(response.utf8)
     }
 }
