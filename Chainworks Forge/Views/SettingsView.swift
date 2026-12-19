@@ -36,24 +36,23 @@ struct SettingsView: View {
     private var systemReadinessView: some View {
         List {
             Section("Overall readiness") {
+                let status: (String, String, Color) = workbench.freshnessAndHealth?.isReadinessDeferred == true
+                    ? ("Readiness pending", "clock.badge.questionmark", .secondary)
+                    : workbench.freshnessAndHealth?.isSystemReady == true
+                        ? ("Ready", "checkmark.circle.fill", ForgeStatusColor.success)
+                        : ("Check diagnostics", "exclamationmark.triangle.fill", ForgeStatusColor.warning)
                 HStack {
                     Text("Status")
                     Spacer()
-                    if workbench.freshnessAndHealth?.isReadinessDeferred == true {
-                        Label("Readiness pending", systemImage: "clock.badge.questionmark").foregroundStyle(.secondary)
-                    } else if workbench.freshnessAndHealth?.isSystemReady == true {
-                        Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(ForgeStatusColor.success)
-                    } else {
-                        Label("Check diagnostics", systemImage: "exclamationmark.triangle.fill").foregroundStyle(ForgeStatusColor.warning)
-                    }
+                    Label(status.0, systemImage: status.1).foregroundStyle(status.2)
                 }
             }
 
             Section {
                 DisclosureGroup("Diagnostics and configuration paths") {
                     VStack(alignment: .leading, spacing: 10) {
-                        LabeledContent("App bundle", value: redactedPath(Bundle.main.bundlePath))
-                        LabeledContent("Working directory", value: redactedPath(FileManager.default.currentDirectoryPath))
+                        LabeledContent("App bundle", value: forgeRedactedPath(Bundle.main.bundlePath))
+                        LabeledContent("Working directory", value: forgeRedactedPath(FileManager.default.currentDirectoryPath))
                     }
                     .padding(.vertical, 4)
                 }
@@ -99,20 +98,10 @@ struct SettingsView: View {
             if let runID = returnRunID {
                 let returnTitle = runsModel.runsHome?.rows.first(where: { $0.runID == runID })?.title
                 Section("Context") {
-                    Button {
+                    runNavigationRow(title: "Return to run", subtitle: returnTitle, icon: "arrow.uturn.left", iconColor: Color.accentColor) {
                         NotificationCenter.default.post(name: .chainworksOpenRunInRunsHome, object: runID)
                         onClearReturnRunID?()
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Return to run").font(.body)
-                                if let title = returnTitle { Text(title).font(.caption).foregroundStyle(.secondary) }
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.uturn.left").foregroundStyle(Color.accentColor)
-                        }
                     }
-                    .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-return-to-run")
                     .accessibilityLabel(returnTitle.map { "Return to run: \($0)" } ?? "Return to run")
                 }
@@ -121,17 +110,9 @@ struct SettingsView: View {
             if let blocked = runsModel.runsHome?.rows.filter({ $0.lane == .blocked }), !blocked.isEmpty {
                 Section("Actionable runs") {
                     ForEach(blocked, id: \.runID) { run in
-                        Button { NotificationCenter.default.post(name: .chainworksOpenRunInRunsHome, object: run.runID) } label: {
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(run.title)
-                                    Text(run.runID).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "arrow.right.circle")
-                            }
+                        runNavigationRow(title: run.title, subtitle: run.runID, icon: "arrow.right.circle", iconColor: .primary) {
+                            NotificationCenter.default.post(name: .chainworksOpenRunInRunsHome, object: run.runID)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -200,9 +181,17 @@ struct SettingsView: View {
         .accessibilityIdentifier("provider-settings-view")
     }
 
-    private func redactedPath(_ path: String) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if path.hasPrefix(home) { return "~" + path.dropFirst(home.count) }
-        return path.hasPrefix("/") ? "<redacted>" : path
+    private func runNavigationRow(title: String, subtitle: String?, icon: String, iconColor: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body)
+                    if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                Image(systemName: icon).foregroundStyle(iconColor)
+            }
+        }
+        .buttonStyle(.plain)
     }
 }

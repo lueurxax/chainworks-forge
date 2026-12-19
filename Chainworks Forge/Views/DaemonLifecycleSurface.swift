@@ -66,11 +66,7 @@ struct DaemonLifecycleBanner: View {
                 phaseView(for: status)
             } else {
                 row(symbol: "bolt.horizontal.icloud", tint: .orange, text: "Daemon unavailable") {
-                    HStack(spacing: 8) {
-                        Button("Retry") { Task { await viewModel.refresh() } }.controlSize(.small)
-                        Button("Export Diagnostics") { DaemonDiagnosticsExportCommand.run() }.controlSize(.small)
-                        schedulerHealthAction()
-                    }
+                    diagnosticActions(includeRetry: true)
                 }
             }
         }
@@ -126,19 +122,22 @@ struct DaemonLifecycleBanner: View {
         case .failed:
             let reason = status.failure?.kind.rawValue ?? "unknown"
             row(symbol: "xmark.octagon.fill", tint: .red, text: "Daemon failed — \(reason)") {
-                HStack(spacing: 8) {
-                    if status.failure?.kind == .crashLoopBudgetExhausted {
-                        Button("Reset Crash Budget") { performCrashBudgetReset() }
-                            .controlSize(.small)
-                            .accessibilityIdentifier("daemon-reset-crash-budget-button")
-                    }
-                    Button("Export Diagnostics") { DaemonDiagnosticsExportCommand.run(status: viewModel.status) }
-                        .controlSize(.small)
-                    schedulerHealthAction()
-                }
+                diagnosticActions(includeResetCrashBudget: status.failure?.kind == .crashLoopBudgetExhausted)
             }
         case .shutdown:
             row(symbol: "power", tint: .gray, text: "Daemon shut down")
+        }
+    }
+
+    private func diagnosticActions(includeRetry: Bool = false, includeResetCrashBudget: Bool = false) -> some View {
+        HStack(spacing: 8) {
+            if includeRetry { Button("Retry") { Task { await viewModel.refresh() } }.controlSize(.small) }
+            if includeResetCrashBudget {
+                Button("Reset Crash Budget") { performCrashBudgetReset() }
+                    .controlSize(.small).accessibilityIdentifier("daemon-reset-crash-budget-button")
+            }
+            Button("Export Diagnostics") { DaemonDiagnosticsExportCommand.run(status: viewModel.status) }.controlSize(.small)
+            schedulerHealthAction()
         }
     }
 

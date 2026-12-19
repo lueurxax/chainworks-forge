@@ -11,6 +11,7 @@ extension Notification.Name {
 
 struct ContentView: View {
     @State private var selectedTab: Tab
+    @State private var isNavigationCollapsed = false
     @State private var definitionsSegmentRequest: DefinitionsView.Segment? = nil
     @State private var systemReadinessReturnRunID: String? = nil
     @StateObject private var daemonStatus = DaemonStatusViewModel.bootstrap()
@@ -23,7 +24,7 @@ struct ContentView: View {
     private let notificationService: NotificationService
     private let focusWaitingApprovalOnLoad: Bool
 
-    enum Tab: String {
+    enum Tab: String, CaseIterable {
         case runs = "Runs", ideas = "Ideas", definitions = "Definitions", settings = "Settings"
 
         static func from(rawValue: String) -> Tab? {
@@ -33,6 +34,14 @@ struct ContentView: View {
             case "Agent Catalog", "agentCatalog", "Definitions", "Workflow Inspector", "workflowInspector": return .definitions
             case "Pilot Readiness", "pilotReadiness", "Settings", "providerSettings": return .settings
             default: return Tab(rawValue: rawValue)
+            }
+        }
+
+        static func definitionsSegment(for rawValue: String) -> DefinitionsView.Segment? {
+            switch rawValue {
+            case "workflowInspector", "Workflow Inspector": return .workflows
+            case "agentCatalog", "Agent Catalog": return .agents
+            default: return nil
             }
         }
     }
@@ -58,11 +67,7 @@ struct ContentView: View {
         forcedUISurface = nil
         #endif
         _selectedTab = State(initialValue: initialTab ?? .runs)
-        switch rawInitialTab {
-        case "workflowInspector", "Workflow Inspector": _definitionsSegmentRequest = State(initialValue: .workflows)
-        case "agentCatalog", "Agent Catalog": _definitionsSegmentRequest = State(initialValue: .agents)
-        default: break
-        }
+        if let segment = Tab.definitionsSegment(for: rawInitialTab) { _definitionsSegmentRequest = State(initialValue: segment) }
     }
 
     var body: some View {
@@ -93,12 +98,21 @@ struct ContentView: View {
 
     private var tabShell: AnyView {
         AnyView(
-            P036MainShell(
-                selectedTab: $selectedTab,
-                pendingApprovals: runsModel.totalPendingApprovalCount,
-                blockedRuns: runsModel.runsHome?.rows.filter { $0.lane == .blocked }.count ?? 0,
-                runningRuns: runsModel.runsHome?.rows.filter { $0.lane == .running }.count ?? 0
-            ) { selectedTabContent }
+            HStack(spacing: 0) {
+                P036ShellSidebar(
+                    selectedTab: selectedTab,
+                    pendingApprovals: runsModel.totalPendingApprovalCount,
+                    blockedRuns: runsModel.runsHome?.rows.filter { $0.lane == .blocked }.count ?? 0,
+                    runningRuns: runsModel.runsHome?.rows.filter { $0.lane == .running }.count ?? 0,
+                    isCollapsed: isNavigationCollapsed,
+                    onToggleCollapsed: { isNavigationCollapsed.toggle() },
+                    onSelect: { selectTab($0, result: "routed") }
+                )
+                Divider()
+                selectedTabContent.frame(maxWidth: .infinity, maxHeight: .infinity).background(ForgeColor.Surface.appBackground)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ForgeColor.Surface.appBackground)
             .onAppear(perform: applyStartupRoute)
             .onReceive(NotificationCenter.default.publisher(for: .chainworksSelectTab), perform: handleTabSelectionNotification)
             .onReceive(NotificationCenter.default.publisher(for: .chainworksOpenRunInRunsHome)) { _ in selectTab(.runs, result: "notification") }
@@ -140,12 +154,8 @@ struct ContentView: View {
             return
         }
         selectTab(tab, result: "routed")
-        switch rawValue {
-        case "workflowInspector", "Workflow Inspector": definitionsSegmentRequest = .workflows
-        case "agentCatalog", "Agent Catalog": definitionsSegmentRequest = .agents
-        case "Approvals", "approvals": focusWaitingApprovalLane()
-        default: break
-        }
+        if let segment = Tab.definitionsSegment(for: rawValue) { definitionsSegmentRequest = segment }
+        else if rawValue == "Approvals" || rawValue == "approvals" { focusWaitingApprovalLane() }
     }
 
     private func handleOpenURL(_ url: URL) {
@@ -222,94 +232,79 @@ struct ContentView: View {
     }
 }
 
-private struct P036MainShell<Content: View>: View {
-    @Binding var selectedTab: ContentView.Tab
-    @State private var isNavigationCollapsed = false
-    let pendingApprovals: Int, blockedRuns: Int, runningRuns: Int
-    @ViewBuilder let content: () -> Content
-
-    var body: AnyView {
-        AnyView(
-            HStack(spacing: 0) {
-                P036ShellSidebar(
-                    selectedTab: selectedTab, pendingApprovals: pendingApprovals, blockedRuns: blockedRuns, runningRuns: runningRuns,
-                    isCollapsed: isNavigationCollapsed, onToggleCollapsed: { isNavigationCollapsed.toggle() },
-                    onSelect: { tab in
-                        let previous = selectedTab; selectedTab = tab
-                        P036UICounters.shared.recordTabRouteResolution(source: previous.rawValue, target: tab.rawValue, result: previous == tab ? "already_selected" : "routed")
-                    }
-                )
-                Divider()
-                content().frame(maxWidth: .infinity, maxHeight: .infinity).background(ForgeColor.Surface.appBackground)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ForgeColor.Surface.appBackground)
-        )
-    }
-}
-
-private struct P031DaemonIdeasSurface: View {
-    @StateObject private var model = P031DaemonIdeasModel.bootstrap()
+private struct P031IdeasSplitLayout<Sidebar: View, Detail: View>: View {
+    let sidebarWidth: CGFloat
+    @ViewBuilder let sidebar: () -> Sidebar
+    @ViewBuilder let detail: () -> Detail
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 P031AccessibilityMarker(identifier: "ideas-root-view")
                 P031AccessibilityMarker(identifier: "idea-list")
-                HStack {
-                    Text("Ideas").font(.title2.weight(.semibold))
-                    Spacer()
-                    Button("Refresh") { Task { await model.refresh() } }.accessibilityIdentifier("ideas-refresh-button")
-                }
-                Text(model.summaryLabel).font(.caption).foregroundStyle(.secondary)
+                sidebar()
+                Spacer()
+            }
+            .frame(width: sidebarWidth).padding(20).background(.regularMaterial)
+            Divider()
+            detail()
+        }
+    }
+}
 
-                if model.isLoading && model.ideas.isEmpty {
-                    ProgressView().controlSize(.small)
-                } else if let error = model.errorDescription, model.ideas.isEmpty {
-                    ContentUnavailableView("Ideas unavailable", systemImage: "exclamationmark.triangle", description: Text(error))
-                } else if model.ideas.isEmpty {
-                    ContentUnavailableView("No ideas", systemImage: "lightbulb", description: Text("The daemon did not return active ideas."))
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(model.ideas, id: \.id) { idea in
-                                Button { model.selectIdea(idea.id) } label: {
-                                    P031DaemonIdeaRow(idea: idea, runCount: model.runCount(for: idea.id), isSelected: model.selectedIdeaID == idea.id)
+nonisolated func forgeRedactedPath(_ path: String) -> String {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    if path.hasPrefix(home) { return "~" + path.dropFirst(home.count) }
+    return path.hasPrefix("/") ? "<redacted>" : path
+}
+
+private struct P031DaemonIdeasSurface: View {
+    @StateObject private var model = P031DaemonIdeasModel.bootstrap()
+
+    var body: some View {
+        P031IdeasSplitLayout(sidebarWidth: 320) {
+            HStack {
+                Text("Ideas").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Refresh") { Task { await model.refresh() } }.accessibilityIdentifier("ideas-refresh-button")
+            }
+            Text(model.summaryLabel).font(.caption).foregroundStyle(.secondary)
+            if model.isLoading && model.ideas.isEmpty {
+                ProgressView().controlSize(.small)
+            } else if let error = model.errorDescription, model.ideas.isEmpty {
+                ContentUnavailableView("Ideas unavailable", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else if model.ideas.isEmpty {
+                ContentUnavailableView("No ideas", systemImage: "lightbulb", description: Text("The daemon did not return active ideas."))
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(model.ideas, id: \.id) { idea in
+                            let count = model.runCount(for: idea.id)
+                            Button { model.selectIdea(idea.id) } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(idea.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
+                                    HStack(spacing: 8) {
+                                        if let s = idea.status?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { Text(P031DaemonIdeasModel.displayStatus(s)) }
+                                        if let pk = idea.projectKey?.trimmingCharacters(in: .whitespacesAndNewlines), !pk.isEmpty { Text(pk) }
+                                        Text("\(count) run\(count == 1 ? "" : "s")")
+                                    }.font(.caption).foregroundStyle(.secondary)
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("idea-row-\(idea.title)")
-                                .accessibilityLabel(model.accessibilityLabel(for: idea))
+                                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(model.selectedIdeaID == idea.id ? Color.accentColor.opacity(0.18) : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("idea-row-\(idea.title)")
+                            .accessibilityLabel(model.accessibilityLabel(for: idea))
                         }
                     }
                 }
-                Spacer()
             }
-            .frame(width: 320).padding(20).background(.regularMaterial)
-            Divider()
+        } detail: {
             P031DaemonIdeaDetail(idea: model.selectedIdea, runs: model.runsForSelectedIdea, errorDescription: model.errorDescription, isLoading: model.isLoading)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .task { await model.refreshIfNeeded() }
-    }
-}
-
-private struct P031DaemonIdeaRow: View {
-    let idea: P031IdeaReadModel, runCount: Int, isSelected: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(idea.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
-            HStack(spacing: 8) {
-                if let s = idea.status?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { Text(P031DaemonIdeasModel.displayStatus(s)) }
-                if let pk = idea.projectKey?.trimmingCharacters(in: .whitespacesAndNewlines), !pk.isEmpty { Text(pk) }
-                Text("\(runCount) run\(runCount == 1 ? "" : "s")")
-            }.font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -329,7 +324,7 @@ private struct P031DaemonIdeaDetail: View {
                     VStack(alignment: .leading, spacing: 8) {
                         metadataRow("Status", P031DaemonIdeasModel.displayStatus(idea.status))
                         metadataRow("Project", idea.projectKey)
-                        metadataRow("Workspace", idea.workspaceRootPath.map(redactedPath))
+                        metadataRow("Workspace", idea.workspaceRootPath.map(forgeRedactedPath))
                         metadataRow("Created", idea.createdAt)
                     }
                     Divider()
@@ -340,13 +335,16 @@ private struct P031DaemonIdeaDetail: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, 20)
                                 .accessibilityIdentifier("idea-run-status-empty")
                         } else {
-                            let deferredCount = runs.filter { $0.lane == .deferred }.count
+                            let laneSpecs: [(String, P036RunLane, Color, Bool)] = [
+                                ("Waiting Approval", .waiting, .orange, true), ("Blocked or Failed", .blocked, .red, true),
+                                ("Running", .running, .blue, true), ("Completed", .completed, .green, true),
+                                ("Status Unknown", .deferred, .gray, false),
+                            ]
                             VStack(alignment: .leading, spacing: 8) {
-                                compactStatusStrip(label: "Waiting Approval", count: runs.filter { $0.lane == .waiting }.count, color: .orange)
-                                compactStatusStrip(label: "Blocked or Failed", count: runs.filter { $0.lane == .blocked }.count, color: .red)
-                                compactStatusStrip(label: "Running", count: runs.filter { $0.lane == .running }.count, color: .blue)
-                                compactStatusStrip(label: "Completed", count: runs.filter { $0.lane == .completed }.count, color: .green)
-                                if deferredCount > 0 { compactStatusStrip(label: "Status Unknown", count: deferredCount, color: .gray) }
+                                ForEach(laneSpecs, id: \.0) { label, lane, color, alwaysShow in
+                                    let count = runs.filter { $0.lane == lane }.count
+                                    if alwaysShow || count > 0 { compactStatusStrip(label: label, count: count, color: color) }
+                                }
                             }
                         }
                     }
@@ -358,12 +356,6 @@ private struct P031DaemonIdeaDetail: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(24)
         }
-    }
-
-    private func redactedPath(_ path: String) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if path.hasPrefix(home) { return "~" + path.dropFirst(home.count) }
-        return path.hasPrefix("/") ? "<redacted>" : path
     }
 
     @ViewBuilder
@@ -383,9 +375,7 @@ private struct P031DaemonIdeaDetail: View {
             Text("\(count)").font(.caption.monospacedDigit().bold()).padding(.horizontal, 6).padding(.vertical, 2)
                 .background(color.opacity(0.15)).foregroundStyle(color).clipShape(Capsule())
             if count > 0 {
-                Button {
-                    NotificationCenter.default.post(name: .chainworksSelectTab, object: nil, userInfo: ["tab": "Runs"])
-                } label: {
+                Button { NotificationCenter.default.post(name: .chainworksSelectTab, object: nil, userInfo: ["tab": "Runs"]) } label: {
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                 }.buttonStyle(.plain)
             }
@@ -483,85 +473,64 @@ private struct P031IdeasCompatibilitySurface: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
-                P031AccessibilityMarker(identifier: "ideas-root-view")
-                P031AccessibilityMarker(identifier: "idea-list")
-                HStack { Text("Ideas").font(.title2.weight(.semibold)); Spacer() }
-                HStack(spacing: 8) {
-                    Text("Total 1").accessibilityIdentifier("ideas-summary-chip-total")
-                    Text("Active 1").accessibilityIdentifier("ideas-summary-chip-active")
-                }.font(.caption).foregroundStyle(.secondary)
-                Button { selectedTitle = seedTitle } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(seedTitle).font(.headline)
-                            Text("Control-plane backed run").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("idea-row-\(seedTitle)")
-                Spacer()
-            }
-            .frame(width: 300).padding(20).background(.regularMaterial)
-            Divider()
+        P031IdeasSplitLayout(sidebarWidth: 300) {
+            HStack { Text("Ideas").font(.title2.weight(.semibold)); Spacer() }
+            HStack(spacing: 8) {
+                Text("Total 1").accessibilityIdentifier("ideas-summary-chip-total")
+                Text("Active 1").accessibilityIdentifier("ideas-summary-chip-active")
+            }.font(.caption).foregroundStyle(.secondary)
+            Button { selectedTitle = seedTitle } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(seedTitle).font(.headline)
+                        Text("Control-plane backed run").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("idea-row-\(seedTitle)")
+        } detail: {
             VStack(alignment: .leading, spacing: 18) {
                 Text(selectedTitle ?? seedTitle).font(.title2.weight(.semibold))
                 Text("Command/control execution is owned by the control plane. This surface keeps the operator route reachable while the P031 read UI remains daemon-backed.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button { isShowingStartRun = true } label: { Label("Start New Run", systemImage: "play.circle") }
                     .buttonStyle(.borderedProminent).accessibilityIdentifier("start-new-run-button")
-                P031RunProgressCompatibilitySurface()
+                VStack(alignment: .leading, spacing: 10) {
+                    P031AccessibilityMarker(identifier: "run-progress-view")
+                    Text("Overview").font(.headline)
+                    Text("waitingApproval").accessibilityIdentifier("run-status-waitingApproval")
+                    HStack(spacing: 12) { Text("Stages"); Text("Artifacts"); Text("Approval Gate") }
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
             }
             .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { selectedTitle = seedTitle }
         .sheet(isPresented: $isShowingStartRun) {
-            P031StartRunCompatibilitySheet(forceLiveRuntimeUnavailable: forceLiveRuntimeUnavailable, isPresented: $isShowingStartRun)
-        }
-    }
-}
-
-private struct P031StartRunCompatibilitySheet: View {
-    let forceLiveRuntimeUnavailable: Bool
-    @Binding var isPresented: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Start Run").font(.title2.weight(.semibold))
-            Button("Live") {}.accessibilityIdentifier("execution-mode-live-button")
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Proposal Loop (Live)"); Text("Full MVP (Live)")
-            }
-            .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.quaternary)
-            .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityIdentifier("workflow-preset-list")
-            if forceLiveRuntimeUnavailable {
-                VStack(alignment: .leading, spacing: 6) {
-                    P031AccessibilityMarker(identifier: "live-runtime-missing-block")
-                    Text("Live runtime unavailable").font(.headline).accessibilityIdentifier("live-runtime-unavailable-title")
-                    Text("Start through MCP or restore the packaged daemon before live execution.").accessibilityIdentifier("live-runtime-unavailable-guidance")
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Start Run").font(.title2.weight(.semibold))
+                Button("Live") {}.accessibilityIdentifier("execution-mode-live-button")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Proposal Loop (Live)"); Text("Full MVP (Live)")
+                }
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.quaternary)
+                .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityIdentifier("workflow-preset-list")
+                if forceLiveRuntimeUnavailable {
+                    VStack(alignment: .leading, spacing: 6) {
+                        P031AccessibilityMarker(identifier: "live-runtime-missing-block")
+                        Text("Live runtime unavailable").font(.headline).accessibilityIdentifier("live-runtime-unavailable-title")
+                        Text("Start through MCP or restore the packaged daemon before live execution.").accessibilityIdentifier("live-runtime-unavailable-guidance")
+                    }
+                }
+                HStack {
+                    Button("Cancel") { isShowingStartRun = false }
+                    Spacer()
+                    Button("Compile") {}.accessibilityIdentifier("workflow-compile-button").disabled(true)
+                    Button("Start Run") {}.accessibilityIdentifier("workflow-start-run-confirm-button").disabled(true)
                 }
             }
-            HStack {
-                Button("Cancel") { isPresented = false }
-                Spacer()
-                Button("Compile") {}.accessibilityIdentifier("workflow-compile-button").disabled(true)
-                Button("Start Run") {}.accessibilityIdentifier("workflow-start-run-confirm-button").disabled(true)
-            }
-        }
-        .padding(24).frame(width: 560)
-    }
-}
-
-private struct P031RunProgressCompatibilitySurface: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            P031AccessibilityMarker(identifier: "run-progress-view")
-            Text("Overview").font(.headline)
-            Text("waitingApproval").accessibilityIdentifier("run-status-waitingApproval")
-            HStack(spacing: 12) { Text("Stages"); Text("Artifacts"); Text("Approval Gate") }
-                .font(.caption).foregroundStyle(.secondary)
+            .padding(24).frame(width: 560)
         }
     }
 }
@@ -723,10 +692,6 @@ private struct P036ShellSidebar: View {
         Text("\(label) \(value)").font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(color)
             .padding(.horizontal, 7).padding(.vertical, 3).background(color.opacity(0.14), in: Capsule())
     }
-}
-
-extension ContentView.Tab: CaseIterable {
-    static var allCases: [ContentView.Tab] { [.runs, .ideas, .definitions, .settings] }
 }
 
 #Preview { ContentView(notificationService: NotificationService()) }

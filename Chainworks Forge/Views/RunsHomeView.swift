@@ -15,6 +15,61 @@ private func copyToHostPasteboard(_ value: String) -> Bool {
     #endif
 }
 
+private nonisolated func pluralized(_ count: Int, _ singular: String) -> String {
+    "\(count) \(singular)\(count == 1 ? "" : "s")"
+}
+
+private extension String {
+    nonisolated var trimmedNonEmpty: String? {
+        let t = trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
+    }
+}
+
+private extension View {
+    func p036CapsulePill(color: Color, opacity: Double = 0.14, hPad: CGFloat = 7, vPad: CGFloat = 2) -> some View {
+        padding(.horizontal, hPad).padding(.vertical, vPad)
+            .background(color.opacity(opacity), in: Capsule()).foregroundStyle(color)
+    }
+
+    func p031SelectableSurface(
+        isSelected: Bool, cornerRadius: CGFloat,
+        selectedOpacity: Double = 0.16, borderOpacity: Double = 0.45,
+        idleFill: Color = Color(nsColor: .controlBackgroundColor)
+    ) -> some View {
+        background(isSelected ? Color.accentColor.opacity(selectedOpacity) : idleFill, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).stroke(isSelected ? Color.accentColor.opacity(borderOpacity) : Color.clear, lineWidth: 1))
+    }
+
+    func p036MutedCardSurface() -> some View {
+        padding(20).background(Color.primary.opacity(0.03)).cornerRadius(12)
+    }
+
+    func p036OverviewSubcard(
+        cornerRadius: CGFloat = 10, fill: Color = ForgeColor.Surface.elevated,
+        border: Color = ForgeColor.Surface.border, lineWidth: CGFloat = 1, padding: CGFloat = 12
+    ) -> some View {
+        self.padding(padding)
+            .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill))
+            .overlay { RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(border, lineWidth: lineWidth) }
+    }
+
+    @ViewBuilder
+    func p036ApprovalReorderContainer(orderedRows: Binding<[RunsWorkbenchPresentationModel.ApprovalRow]>) -> some View {
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, *) {
+            reorderContainer(for: RunsWorkbenchPresentationModel.ApprovalRow.self) { difference in
+                var rows = orderedRows.wrappedValue
+                difference.apply(to: &rows)
+                orderedRows.wrappedValue = rows
+            }
+        } else { self }
+        #else
+        self
+        #endif
+    }
+}
+
 private extension P031RuntimeTimelineEventPresentation {
     func toTimelineEntry(includeEventKind: Bool) -> RunsWorkbenchPresentationModel.TimelineEntry {
         let resolvedOutcome = includeEventKind
@@ -245,11 +300,13 @@ struct RunsHomeView: View {
         if focusedLaneID == lane.id { focusedLaneLabel(lane.title, laneID: lane.id) } else { Text(lane.title) }
     }
 
+    private func focusLane(_ laneID: String, tab: P031RunDetailTab, firstRunID: String?) {
+        focusedLaneID = laneID
+        if let firstRunID { selectedRunDetailTab = tab; model.selectRun(firstRunID) }
+    }
+
     private func focusWaitingApprovalLane() {
-        focusedLaneID = waitingApprovalLaneID
-        if let firstRun = workbench.sidebarLanes.first(where: { $0.id == waitingApprovalLaneID })?.runs.first {
-            selectedRunDetailTab = .approvals; model.selectRun(firstRun.runID)
-        }
+        focusLane(waitingApprovalLaneID, tab: .approvals, firstRunID: workbench.sidebarLanes.first(where: { $0.id == waitingApprovalLaneID })?.runs.first?.runID)
     }
 
     private var runsSidebar: some View {
@@ -312,15 +369,15 @@ struct RunsHomeView: View {
         }
         .onReceive(workbench.$sidebarLanes) { sidebarLanes in
             guard model.selectedRunID == nil else { return }
-            if focusedLaneID == waitingApprovalLaneID, let firstRun = sidebarLanes.first(where: { $0.id == waitingApprovalLaneID })?.runs.first {
-                selectedRunDetailTab = .approvals; model.selectRun(firstRun.runID)
-            } else if focusedLaneID == escalationAttentionLaneID, let firstRun = escalationAttentionRows(from: sidebarLanes).first {
-                selectedRunDetailTab = .overview; model.selectRun(firstRun.runID)
+            if focusedLaneID == waitingApprovalLaneID, let id = sidebarLanes.first(where: { $0.id == waitingApprovalLaneID })?.runs.first?.runID {
+                selectedRunDetailTab = .approvals; model.selectRun(id)
+            } else if focusedLaneID == escalationAttentionLaneID, let id = escalationAttentionRows(from: sidebarLanes).first?.runID {
+                selectedRunDetailTab = .overview; model.selectRun(id)
             }
         }
         .onChange(of: model.escalationAttentionSnapshots) {
-            guard focusedLaneID == escalationAttentionLaneID, model.selectedRunID == nil, let firstRun = escalationAttentionRows.first else { return }
-            selectedRunDetailTab = .overview; model.selectRun(firstRun.runID)
+            guard focusedLaneID == escalationAttentionLaneID, model.selectedRunID == nil, let id = escalationAttentionRows.first?.runID else { return }
+            selectedRunDetailTab = .overview; model.selectRun(id)
         }
     }
 
@@ -332,8 +389,7 @@ struct RunsHomeView: View {
     }
 
     private func focusEscalationAttentionLane() {
-        focusedLaneID = escalationAttentionLaneID
-        if let firstRun = escalationAttentionRows.first { selectedRunDetailTab = .overview; model.selectRun(firstRun.runID) }
+        focusLane(escalationAttentionLaneID, tab: .overview, firstRunID: escalationAttentionRows.first?.runID)
     }
 
     private var runDetailPane: some View {
@@ -365,11 +421,16 @@ struct RunsHomeView: View {
     @ViewBuilder
     private var runDetailAlert: some View {
         if let message = model.daemonSchemaMismatchMessage ?? model.daemonBuildMismatchMessage {
-            P031DaemonUpdateRequiredCard(
-                title: model.daemonSchemaMismatchMessage != nil ? "Daemon schema mismatch" : "Daemon update required",
-                message: message, restartError: model.daemonRestartError, isRestarting: model.isRestartingDaemon,
-                onRestart: { Task { await model.restartDaemonForUpdateRequired() } }
-            ).padding(.horizontal, 20).padding(.top, 20)
+            P031CalloutCard(title: model.daemonSchemaMismatchMessage != nil ? "Daemon schema mismatch" : "Daemon update required", bodyText: message, accentColor: .orange) {
+                HStack(spacing: 10) {
+                    Button { Task { await model.restartDaemonForUpdateRequired() } } label: {
+                        Label(model.isRestartingDaemon ? "Restarting daemon" : "Restart daemon", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(model.isRestartingDaemon).controlSize(.small)
+                    .accessibilityIdentifier("p031-daemon-schema-mismatch-restart")
+                    if let restartError = model.daemonRestartError { Text(restartError).font(.caption).foregroundStyle(.red) }
+                }
+            }.padding(.horizontal, 20).padding(.top, 20)
         } else if let daemonLifecycle = model.daemonLifecycle, daemonLifecycle.state == nil, daemonLifecycle.title == "Daemon unavailable" {
             P031CalloutCard(title: daemonLifecycle.title, bodyText: daemonLifecycle.errorDescription ?? daemonLifecycle.refreshFeedbackText, accentColor: .orange) {
                 P031FreshnessBadge(snapshot: daemonLifecycle.freshness)
@@ -589,6 +650,10 @@ struct P036RuntimeTimelineBuffer {
         }
     }
 
+    private static func isFullRawAvailable(truncated: Bool, handle: String?, available: Bool) -> Bool {
+        !truncated || (handle != nil && available)
+    }
+
     private mutating func mergeResponseChunk(_ event: P031RuntimeTimelineEventPresentation, inspectionHold: inout TimelineInspectionHold) {
         guard let existingIndex = events.indices.reversed().first(where: {
             Self.isResponseChunk(events[$0]) && Self.matchesAgentSession(events[$0], terminalEvent: event)
@@ -610,7 +675,7 @@ struct P036RuntimeTimelineBuffer {
             rawDetailBytes: .some(Self.combinedRawDetailBytes(previous.rawDetailBytes, event.rawDetailBytes)),
             rawDetailTruncated: truncated, rawDetailHandle: .some(handle),
             rawDetailDigest: .some(event.rawDetailDigest ?? previous.rawDetailDigest),
-            fullRawAvailable: !truncated || (handle != nil && event.fullRawAvailable && previous.fullRawAvailable),
+            fullRawAvailable: Self.isFullRawAvailable(truncated: truncated, handle: handle, available: event.fullRawAvailable && previous.fullRawAvailable),
             detailCharCount: .some(rawDetail.count),
             chunkCount: .some((previous.chunkCount ?? 1) + (event.chunkCount ?? 1)),
             isStreaming: true, isTerminal: false,
@@ -660,10 +725,9 @@ struct P036RuntimeTimelineBuffer {
         let effectiveDetail = !rawDetail.isEmpty ? rawDetail
             : (!fallbackTerminalEvent.detail.isEmpty ? fallbackTerminalEvent.detail
                 : (fallbackTerminalEvent.eventKind == "session_failed" ? "Session failed" : "Session completed"))
-        let trimmedOverride = terminalDetailOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedFallback = fallbackTerminalEvent.detail.trimmingCharacters(in: .whitespacesAndNewlines)
-        let structuredSummaryCandidate = (trimmedOverride?.isEmpty == false ? trimmedOverride : nil)
-            ?? (trimmedFallback.isEmpty ? nil : trimmedFallback)
+        let trimmedOverride = terminalDetailOverride?.trimmedNonEmpty
+        let trimmedFallback = fallbackTerminalEvent.detail.trimmedNonEmpty
+        let structuredSummaryCandidate = trimmedOverride ?? trimmedFallback
         let summaryDetail = Self.summaryDetail(for: matchingChunks, rawDetail: effectiveDetail, structuredSummary: structuredSummaryCandidate)
         let truncated = matchingChunks.contains(where: \.rawDetailTruncated) || effectiveDetail.utf8.count >= Self.retainedRawResponseDetailLimitBytes
         let summaryID = "\(fallbackTerminalEvent.id):response-summary"
@@ -682,7 +746,7 @@ struct P036RuntimeTimelineBuffer {
             rawDetailBytes: .some(Self.accumulatedRawDetailBytes(for: matchingChunks, fallback: fallbackTerminalEvent)),
             rawDetailTruncated: truncated, rawDetailHandle: .some(handle),
             rawDetailDigest: .some(lastChunk.rawDetailDigest ?? fallbackTerminalEvent.rawDetailDigest),
-            fullRawAvailable: !truncated || (handle != nil && lastChunk.fullRawAvailable && fallbackTerminalEvent.fullRawAvailable),
+            fullRawAvailable: Self.isFullRawAvailable(truncated: truncated, handle: handle, available: lastChunk.fullRawAvailable && fallbackTerminalEvent.fullRawAvailable),
             detailCharCount: .some(effectiveDetail.count),
             chunkCount: .some(matchingChunks.reduce(0) { $0 + ($1.chunkCount ?? 1) }),
             isStreaming: false, isTerminal: true,
@@ -750,7 +814,7 @@ struct P036RuntimeTimelineBuffer {
             from: event, detail: Self.boundedLiveResponseDetail(rawDetail),
             rawDetail: .some(rawDetail), rawDetailBytes: .some(Self.boundedRawDetailBytes(event.rawDetailBytes)),
             rawDetailTruncated: truncated,
-            fullRawAvailable: !truncated || (event.rawDetailHandle != nil && event.fullRawAvailable),
+            fullRawAvailable: Self.isFullRawAvailable(truncated: truncated, handle: event.rawDetailHandle, available: event.fullRawAvailable),
             detailCharCount: .some(rawDetail.count), chunkCount: .some(event.chunkCount ?? 1),
             isStreaming: true, isTerminal: false, terminalOutcome: .some(nil)
         )
@@ -790,8 +854,7 @@ struct P036RuntimeTimelineBuffer {
     private static func summaryDetail(for chunks: [P031RuntimeTimelineEventPresentation], rawDetail: String, structuredSummary: String? = nil) -> String {
         if let structured = structuredSummary, !structured.isEmpty { return structured }
         let chunkCount = chunks.reduce(0) { $0 + ($1.chunkCount ?? 1) }
-        let byteCount = rawDetail.utf8.count
-        return "Response complete · \(chunkCount) chunk\(chunkCount == 1 ? "" : "s") · \(byteCount) byte\(byteCount == 1 ? "" : "s") retained"
+        return "Response complete · \(pluralized(chunkCount, "chunk")) · \(pluralized(rawDetail.utf8.count, "byte")) retained"
     }
 }
 
@@ -940,7 +1003,6 @@ final class P031ThinReadDashboardModel: ObservableObject {
     private let loadSchedulerHealthAction: @Sendable () async -> SchedulerHealthReadback?
     private let subscribeRunStatusAction: @Sendable (String, P031FreshnessSnapshot) throws -> AsyncThrowingStream<P031RunStatusSubscriptionPresentation, Error>
     private let subscribeAllRunStatusAction: @Sendable (P031FreshnessSnapshot) throws -> AsyncThrowingStream<P031RunStatusSubscriptionPresentation, Error>
-    private let subscribeRuntimeTimelineAction: @Sendable (String) throws -> AsyncThrowingStream<P031RuntimeTimelineEventPresentation, Error>
     private let subscribeRuntimeTimelineStreamAction: @Sendable (String) throws -> AsyncThrowingStream<P031RuntimeTimelineStreamItem, Error>
     private let settleApprovalAction: @Sendable (String, P072ApprovalDecisionAction) async -> String?
     private let restartDaemonAction: @MainActor @Sendable () async -> String?
@@ -993,8 +1055,8 @@ final class P031ThinReadDashboardModel: ObservableObject {
     }
 
     var daemonBuildMismatchMessage: String? {
-        guard let live = daemonLifecycle?.buildSHA?.trimmingCharacters(in: .whitespacesAndNewlines), !live.isEmpty,
-              let bundled = bundledDaemonBuildSHAAction()?.trimmingCharacters(in: .whitespacesAndNewlines), !bundled.isEmpty,
+        guard let live = daemonLifecycle?.buildSHA?.trimmedNonEmpty,
+              let bundled = bundledDaemonBuildSHAAction()?.trimmedNonEmpty,
               !Self.buildSHA(live, matches: bundled) else { return nil }
         return "Live daemon build \(live) does not match bundled daemon build \(bundled). Restart daemon to load the bundled control plane."
     }
@@ -1019,7 +1081,6 @@ final class P031ThinReadDashboardModel: ObservableObject {
         let subs = P031ThinWorkflowSubscriptionCoordinator(store: coordinator.store)
         subscribeRunStatusAction = { try subs.runStatusPresentations(runID: $0, currentFreshness: $1) }
         subscribeAllRunStatusAction = { try subs.allRunStatusPresentations(currentFreshness: $0) }
-        subscribeRuntimeTimelineAction = { try subs.runtimeTimelinePresentations(runID: $0) }
         subscribeRuntimeTimelineStreamAction = { try subs.runtimeTimelineStream(runID: $0) }
     }
 
@@ -1117,7 +1178,6 @@ final class P031ThinReadDashboardModel: ObservableObject {
         loadDaemonLifecycleAction = { _ in daemonLifecycle }
         subscribeRunStatusAction = { _, _ in Self.emptyStream() }
         subscribeAllRunStatusAction = { _ in Self.emptyStream() }
-        subscribeRuntimeTimelineAction = { _ in Self.emptyStream() }
         subscribeRuntimeTimelineStreamAction = { _ in Self.emptyStream() }
         settleApprovalAction = { _, _ in nil }
         restartDaemonAction = { nil }
@@ -1211,6 +1271,18 @@ final class P031ThinReadDashboardModel: ObservableObject {
         await refreshAll()
     }
 
+    private func fetchCoreReadback() async -> (runs: P031RunsHomePresentation, approvals: P031ApprovalInboxPresentation, scheduler: SchedulerHealthReadback?) {
+        async let runsTask = loadRunsHomeAction(runsFreshness, false)
+        async let approvalsTask = loadApprovalInboxAction(approvalFreshness)
+        async let schedulerTask = loadSchedulerHealthAction()
+        return await (runsTask, approvalsTask, schedulerTask)
+    }
+
+    private func applyCoreReadback(_ core: (runs: P031RunsHomePresentation, approvals: P031ApprovalInboxPresentation, scheduler: SchedulerHealthReadback?)) {
+        runsFreshness = core.runs.freshness; approvalFreshness = core.approvals.freshness
+        runsHome = core.runs; approvalInbox = core.approvals; schedulerHealth = core.scheduler
+    }
+
     func refreshAll() async {
         ensureEscalationAttentionObserver()
         startAllRunEscalationAttentionSubscription()
@@ -1218,16 +1290,13 @@ final class P031ThinReadDashboardModel: ObservableObject {
         isLoading = true
         defer { isLoading = false }
 
-        async let runsTask = loadRunsHomeAction(runsFreshness, false)
-        async let approvalsTask = loadApprovalInboxAction(approvalFreshness)
+        async let coreTask = fetchCoreReadback()
         async let daemonTask = loadDaemonLifecycleAction(daemonFreshness)
-        async let schedulerTask = loadSchedulerHealthAction()
+        let (core, daemonPresentation) = await (coreTask, daemonTask)
+        applyCoreReadback(core)
+        daemonFreshness = daemonPresentation.freshness; daemonLifecycle = daemonPresentation
 
-        let (runsPresentation, approvalsPresentation, daemonPresentation, schedulerResult) = await (runsTask, approvalsTask, daemonTask, schedulerTask)
-        runsFreshness = runsPresentation.freshness; approvalFreshness = approvalsPresentation.freshness; daemonFreshness = daemonPresentation.freshness
-        runsHome = runsPresentation; approvalInbox = approvalsPresentation; daemonLifecycle = daemonPresentation; schedulerHealth = schedulerResult
-
-        let availableRunIDs = runsPresentation.rows.map(\.runID)
+        let availableRunIDs = core.runs.rows.map(\.runID)
         if let selectedRunID, availableRunIDs.contains(selectedRunID) {
             await loadRunDetail(for: selectedRunID, expectedSelectionEpoch: selectionEpoch)
             startLiveSubscriptions(for: selectedRunID)
@@ -1483,14 +1552,10 @@ final class P031ThinReadDashboardModel: ObservableObject {
     private func refreshSelectedRunAfterSubscriptionEvent(runID: String) async {
         let expectedSelectionEpoch = selectionEpoch
         guard selectedRunID == runID else { return }
-        async let runsTask = loadRunsHomeAction(runsFreshness, false)
-        async let approvalsTask = loadApprovalInboxAction(approvalFreshness)
-        async let schedulerTask = loadSchedulerHealthAction()
-        let (runsPresentation, approvalsPresentation, schedulerResult) = await (runsTask, approvalsTask, schedulerTask)
+        let core = await fetchCoreReadback()
         guard selectedRunID == runID, selectionEpoch == expectedSelectionEpoch else { return }
-        runsFreshness = runsPresentation.freshness; approvalFreshness = approvalsPresentation.freshness
-        runsHome = runsPresentation; approvalInbox = approvalsPresentation; schedulerHealth = schedulerResult
-        await refreshEscalationAttentionSnapshots(for: runsPresentation.rows.map(\.runID))
+        applyCoreReadback(core)
+        await refreshEscalationAttentionSnapshots(for: core.runs.rows.map(\.runID))
         await loadRunDetail(for: runID, expectedSelectionEpoch: expectedSelectionEpoch)
     }
 
@@ -1518,23 +1583,6 @@ final class P031ThinReadDashboardModel: ObservableObject {
 
     nonisolated private static func buildSHA(_ live: String, matches bundled: String) -> Bool {
         live == bundled || live.hasPrefix("\(bundled)-") || bundled.hasPrefix("\(live)-")
-    }
-}
-
-private struct P031DaemonUpdateRequiredCard: View {
-    let title: String, message: String, restartError: String?, isRestarting: Bool, onRestart: () -> Void
-
-    var body: some View {
-        P031CalloutCard(title: title, bodyText: message, accentColor: .orange) {
-            HStack(spacing: 10) {
-                Button(action: onRestart) {
-                    Label(isRestarting ? "Restarting daemon" : "Restart daemon", systemImage: "arrow.triangle.2.circlepath")
-                }
-                .disabled(isRestarting).controlSize(.small)
-                .accessibilityIdentifier("p031-daemon-schema-mismatch-restart")
-                if let restartError { Text(restartError).font(.caption).foregroundStyle(.red) }
-            }
-        }
     }
 }
 
@@ -1609,8 +1657,7 @@ private struct P031RunsHomeRowCard: View {
             }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(isSelected ? Color.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1))
+        .p031SelectableSurface(isSelected: isSelected, cornerRadius: 14)
         .accessibilityLabel(row.accessibilityLabel).accessibilityIdentifier("runs-home-run-row")
     }
 
@@ -1830,9 +1877,8 @@ private struct TimelineEntryRow: View {
         guard isResponseEntry else { return previewDetail }
         if entry.isTerminal { return entry.detail }
         if entry.isStreaming {
-            let chunks = entry.chunkCount ?? 1
-            let chunkText = "\(chunks) chunk\(chunks == 1 ? "" : "s")"
-            return entry.rawDetailBytes.map { "Response streaming · \(chunkText) · \($0) byte\($0 == 1 ? "" : "s") retained" }
+            let chunkText = pluralized(entry.chunkCount ?? 1, "chunk")
+            return entry.rawDetailBytes.map { "Response streaming · \(chunkText) · \(pluralized($0, "byte")) retained" }
                 ?? "Response streaming · \(chunkText)"
         }
         return previewDetail
@@ -1858,13 +1904,13 @@ private struct TimelineEntryRow: View {
     private var statusCapsuleSpec: (text: String, color: Color, icon: String)? {
         if entry.isStreaming { return ("Streaming", ForgeStatusColor.running, "waveform") }
         guard entry.isTerminal else { return nil }
-        if entry.terminalOutcome == "failed" || entry.eventKind == "session_failed" || entry.surfaceLabel == "session_failed" {
-            return ("Failed", ForgeStatusColor.error, "xmark.circle")
-        }
-        if entry.terminalOutcome == "cancelled" || entry.eventKind == "session_cancelled" || entry.surfaceLabel == "session_cancelled" {
-            return ("Cancelled", ForgeStatusColor.cancelled, "slash.circle")
-        }
+        if matchesTerminalOutcome("failed") { return ("Failed", ForgeStatusColor.error, "xmark.circle") }
+        if matchesTerminalOutcome("cancelled") { return ("Cancelled", ForgeStatusColor.cancelled, "slash.circle") }
         return ("Complete", ForgeStatusColor.neutral, "checkmark.circle")
+    }
+
+    private func matchesTerminalOutcome(_ outcome: String) -> Bool {
+        entry.terminalOutcome == outcome || entry.eventKind == "session_\(outcome)" || entry.surfaceLabel == "session_\(outcome)"
     }
 
     private var metadataText: some View {
@@ -1901,8 +1947,7 @@ private struct TimelineEntryRow: View {
     @MainActor
     private func resolveRawDetailIfNeeded() async {
         guard resolvedFullRawDetail == nil, rawDetailResolutionStatus == nil,
-              let handle = entry.rawDetailHandle?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !handle.isEmpty, entry.fullRawAvailable
+              let handle = entry.rawDetailHandle?.trimmedNonEmpty, entry.fullRawAvailable
         else { return }
         isResolvingRawDetail = true
         let result = await resolveTimelineRawDetail(handle)
@@ -1922,7 +1967,7 @@ private struct TimelineEntryRow: View {
     }
 
     private func resolverDigestMatches(_ resolverDigest: String?) -> Bool {
-        guard let expected = entry.rawDetailDigest?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty else { return true }
+        guard let expected = entry.rawDetailDigest?.trimmedNonEmpty else { return true }
         return resolverDigest == expected
     }
 
@@ -2204,8 +2249,8 @@ private struct P086ContinuationReadbackCard: View {
             ForgeSectionHeader(title: presentation.title, subtitle: presentation.summary, symbol: "arrow.triangle.2.circlepath")
             HStack(alignment: .top, spacing: 12) {
                 Label(presentation.latestStatus, systemImage: style.symbol)
-                    .font(ForgeTypography.supporting.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(style.color.opacity(0.15), in: Capsule()).foregroundStyle(style.color)
+                    .font(ForgeTypography.supporting.weight(.semibold))
+                    .p036CapsulePill(color: style.color, opacity: 0.15, hPad: 8, vPad: 5)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(presentation.latestMode).font(ForgeTypography.body.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary)
                     Text([presentation.latestTrigger, presentation.artifactSummary, presentation.metricSummary].joined(separator: " · "))
@@ -2316,7 +2361,7 @@ private struct P031ArtifactViewerCard: View {
         filterOptions(from: rows.map { let kind = P031ArtifactTypeFilter.resolve($0); return (kind.rawValue, kind.title) })
     }
     private var filtersAreActive: Bool {
-        !artifactSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        artifactSearchText.trimmedNonEmpty != nil
             || selectedStageID != Self.allFilterID || selectedAgentID != Self.allFilterID || selectedTypeID != Self.allFilterID
     }
 
@@ -2408,8 +2453,7 @@ private struct P031ArtifactViewerCard: View {
             HStack {
                 Text(group.title).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 if isLatestGroup {
-                    Text("Latest").font(.caption2.weight(.semibold)).foregroundStyle(ForgeStatusColor.success)
-                        .padding(.horizontal, 6).padding(.vertical, 2).background(ForgeStatusColor.success.opacity(0.12), in: Capsule())
+                    Text("Latest").font(.caption2.weight(.semibold)).p036CapsulePill(color: ForgeStatusColor.success, opacity: 0.12, hPad: 6)
                 }
                 Spacer()
                 Text("\(group.rows.count)").font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
@@ -2436,8 +2480,7 @@ private struct P031ArtifactViewerCard: View {
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
-            .background(isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1))
+            .p031SelectableSurface(isSelected: isSelected, cornerRadius: 10, selectedOpacity: 0.12)
         }
         .buttonStyle(.plain).accessibilityLabel(row.accessibilityLabel)
     }
@@ -2534,24 +2577,17 @@ private struct P031ArtifactViewerCard: View {
 
     private func filterOptions(from pairs: [(String, String)]) -> [P031ArtifactFilterOption] {
         var titleByID: [String: String] = [:]
-        for (id, title) in pairs where !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { titleByID[id, default: title] = title }
+        for (id, title) in pairs where id.trimmedNonEmpty != nil { titleByID[id, default: title] = title }
         return titleByID.map { P031ArtifactFilterOption(id: $0.key, title: $0.value) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    private func agentFilterID(for row: P031ArtifactViewerPresentation) -> String {
-        let agent = row.agentID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return agent?.isEmpty == false ? agent! : Self.unknownAgentID
-    }
-    private func stageTitle(for row: P031ArtifactViewerPresentation) -> String {
-        let label = row.stageLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return label?.isEmpty == false ? label! : "Stage \(row.stageID)"
-    }
+    private func agentFilterID(for row: P031ArtifactViewerPresentation) -> String { row.agentID?.trimmedNonEmpty ?? Self.unknownAgentID }
+    private func stageTitle(for row: P031ArtifactViewerPresentation) -> String { row.stageLabel?.trimmedNonEmpty ?? "Stage \(row.stageID)" }
     private func stageFilterID(for row: P031ArtifactViewerPresentation) -> String { row.stageExecutionID ?? row.stageID }
 
     private func shortContext(for row: P031ArtifactViewerPresentation) -> String {
-        let labels = [row.iteration.map { "Iter \($0)" }, row.attemptNumber.map { "att \($0)" }, row.agentID]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let labels = [row.iteration.map { "Iter \($0)" }, row.attemptNumber.map { "att \($0)" }, row.agentID].compactMap { $0?.trimmedNonEmpty }
         return labels.isEmpty ? row.subtitle : labels.joined(separator: " / ")
     }
 
@@ -2594,11 +2630,9 @@ private enum P031ArtifactGrouping: String, CaseIterable, Identifiable {
             let title = row.iteration.map { iter in row.attemptNumber.map { "Iteration \(iter), attempt \($0)" } ?? "Iteration \(iter)" } ?? "Unknown iteration"
             return .init(id: id, title: title, rows: [])
         case .stage:
-            let label = row.stageLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .init(id: "stage:\(row.stageID)", title: label?.isEmpty == false ? label! : "Stage \(row.stageID)", rows: [])
+            return .init(id: "stage:\(row.stageID)", title: row.stageLabel?.trimmedNonEmpty ?? "Stage \(row.stageID)", rows: [])
         case .agent:
-            let agent = row.agentID?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = agent?.isEmpty == false ? agent! : "Unknown agent"
+            let title = row.agentID?.trimmedNonEmpty ?? "Unknown agent"
             return .init(id: "agent:\(title)", title: title, rows: [])
         case .type:
             let kind = P031ArtifactTypeFilter.resolve(row)
@@ -2691,7 +2725,12 @@ private struct P031DaemonLifecycleCard: View {
             if let presentation {
                 P031CalloutCard(title: presentation.title, bodyText: presentation.detailLabel ?? presentation.refreshFeedbackText, accentColor: daemonAccentColor(for: presentation.state)) {
                     VStack(alignment: .leading, spacing: 10) {
-                        P031BadgeRow(labels: presentation.badgeLabels)
+                        FlowLayout(spacing: 6) {
+                            ForEach(presentation.badgeLabels, id: \.self) {
+                                Text($0).font(.caption2.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 4)
+                                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            }
+                        }
                         P031CopyItemsView(items: presentation.copyItems)
                         if let errorDescription = presentation.errorDescription { Text(errorDescription).font(.caption).foregroundStyle(.secondary) }
                     }
@@ -2727,18 +2766,6 @@ private struct P031CopyItemsView: View {
     }
 }
 
-private struct P031BadgeRow: View {
-    let labels: [String]
-    var body: some View {
-        FlowLayout(spacing: 6) {
-            ForEach(labels, id: \.self) {
-                Text($0).font(.caption2.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
-            }
-        }
-    }
-}
-
 private struct P031FreshnessBadge: View {
     let label: String, tint: Color
     init(snapshot: P031FreshnessSnapshot) { self.init(state: snapshot.state) }
@@ -2753,8 +2780,8 @@ private struct P031FreshnessBadge: View {
         }
     }
     var body: some View {
-        Text(label).font(.caption2.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 4)
-            .background(tint.opacity(0.14), in: Capsule()).foregroundStyle(tint)
+        Text(label).font(.caption2.weight(.semibold))
+            .p036CapsulePill(color: tint, hPad: 8, vPad: 4)
             .accessibilityIdentifier("p031-freshness-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
     }
 }
@@ -2828,32 +2855,33 @@ CRITICAL: Each required output file must contain exactly one top-level JSON obje
 }
 
 #if DEBUG
+private struct DirectProofSurfaceScaffold<Content: View>: View {
+    let readyIdentifier: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ScrollView { content().padding(24) }.frame(minWidth: 920, minHeight: 620)
+            Color.clear.frame(width: 1, height: 1).accessibilityIdentifier(readyIdentifier)
+        }
+    }
+}
+
 struct P093TimelineProofSurface: View {
     var singleAgentOnly = false
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            ScrollView {
-                P036TimelineWorkbenchCard(
-                    entries: proofEntries,
-                    activeAgents: proofAgents,
-                    resolveTimelineRawDetail: { _ in
-                        P031TimelineRawDetailReadModel(
-                            status: .available,
-                            rawDetail: p093TimelinePromptPreviewDetail,
-                            rawDetailBytes: p093TimelinePromptPreviewDetail.utf8.count,
-                            rawDetailDigest: "p093-proof-detail",
-                            errorReason: nil
-                        )
-                    }
-                )
-                .padding(24)
-            }
-            .frame(minWidth: 920, minHeight: 620)
-
-            Color.clear
-                .frame(width: 1, height: 1)
-                .accessibilityIdentifier("ui-test-direct-surface-ready-p093_timeline_proof")
+        DirectProofSurfaceScaffold(readyIdentifier: "ui-test-direct-surface-ready-p093_timeline_proof") {
+            P036TimelineWorkbenchCard(
+                entries: proofEntries, activeAgents: proofAgents,
+                resolveTimelineRawDetail: { _ in
+                    P031TimelineRawDetailReadModel(
+                        status: .available, rawDetail: p093TimelinePromptPreviewDetail,
+                        rawDetailBytes: p093TimelinePromptPreviewDetail.utf8.count,
+                        rawDetailDigest: "p093-proof-detail", errorReason: nil
+                    )
+                }
+            )
         }
     }
 
@@ -2895,31 +2923,23 @@ struct P103TimelineProofSurface: View {
     @State private var selectedArtifactID: String? = nil
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    P036TimelineWorkbenchCard(
-                        entries: proofEntries, activeAgents: proofAgents, stageCards: proofStages, artifactViewerRows: proofArtifacts,
-                        resolveTimelineRawDetail: { _ in
-                            P031TimelineRawDetailReadModel(status: .available, rawDetail: "Proof details for P103", rawDetailBytes: 24, rawDetailDigest: "p103-proof-digest", errorReason: nil)
-                        },
-                        onSelectArtifact: { selectedArtifactID = $0 }
+        DirectProofSurfaceScaffold(readyIdentifier: "ui-test-direct-surface-ready-p103_timeline_proof") {
+            VStack(alignment: .leading, spacing: 20) {
+                P036TimelineWorkbenchCard(
+                    entries: proofEntries, activeAgents: proofAgents, stageCards: proofStages, artifactViewerRows: proofArtifacts,
+                    resolveTimelineRawDetail: { _ in
+                        P031TimelineRawDetailReadModel(status: .available, rawDetail: "Proof details for P103", rawDetailBytes: 24, rawDetailDigest: "p103-proof-digest", errorReason: nil)
+                    },
+                    onSelectArtifact: { selectedArtifactID = $0 }
+                )
+                if let selectedArtifactID {
+                    P031ArtifactViewerCard(
+                        rows: proofArtifacts, focusedStageID: nil,
+                        loadArtifactPreview: { id in proofArtifacts.first { $0.artifactID == id } },
+                        externalSelectedArtifactID: Binding(get: { selectedArtifactID }, set: { self.selectedArtifactID = $0 })
                     )
-
-                    if let selectedArtifactID {
-                        P031ArtifactViewerCard(
-                            rows: proofArtifacts, focusedStageID: nil,
-                            loadArtifactPreview: { id in proofArtifacts.first { $0.artifactID == id } },
-                            externalSelectedArtifactID: Binding(get: { selectedArtifactID }, set: { self.selectedArtifactID = $0 })
-                        )
-                    }
                 }
-                .padding(24)
             }
-            .frame(minWidth: 920, minHeight: 620)
-
-            Color.clear.frame(width: 1, height: 1)
-                .accessibilityIdentifier("ui-test-direct-surface-ready-p103_timeline_proof")
         }
     }
 
@@ -2949,24 +2969,6 @@ struct P103TimelineProofSurface: View {
     }
 }
 #endif
-
-private extension View {
-    func p036MutedCardSurface() -> some View {
-        padding(20).background(Color.primary.opacity(0.03)).cornerRadius(12)
-    }
-
-    func p036OverviewSubcard(
-        cornerRadius: CGFloat = 10,
-        fill: Color = ForgeColor.Surface.elevated,
-        border: Color = ForgeColor.Surface.border,
-        lineWidth: CGFloat = 1,
-        padding: CGFloat = 12
-    ) -> some View {
-        self.padding(padding)
-            .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill))
-            .overlay { RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(border, lineWidth: lineWidth) }
-    }
-}
 
 private struct P036SystemReadinessCard: View {
     let health: RunsWorkbenchPresentationModel.FreshnessHealth
@@ -3113,6 +3115,33 @@ private struct P036MetadataChipRow: View {
     }
 }
 
+private func p036StageMetadataChips(for stage: RunsWorkbenchPresentationModel.StageCard, includeEvents: Bool = false) -> [String] {
+    [
+        stage.iterationText, stage.attemptText, stage.approvalRequired ? "Approval" : nil,
+        stage.artifactCount > 0 ? "\(stage.artifactCount) artifacts" : nil,
+        includeEvents && stage.communicationCount > 0 ? "\(stage.communicationCount) events" : nil,
+    ].compactMap { $0?.trimmedNonEmpty }
+}
+
+private struct P036OccurrenceStackView: View {
+    let occurrences: [RunsWorkbenchPresentationModel.StageOccurrence]
+    let hiddenCount: Int
+    var spacing: CGFloat = 6
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(occurrences) { P036StageOccurrenceRow(occurrence: $0) }
+            if hiddenCount > 0 { Text("+ \(hiddenCount) more").font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary) }
+        }
+    }
+}
+
+private func p036CircledArrow(symbol: String, fontSize: CGFloat, size: CGFloat, tint: Color, borderOpacity: Double) -> some View {
+    Image(systemName: symbol).font(.system(size: fontSize, weight: .semibold)).foregroundStyle(tint)
+        .frame(width: size, height: size).background(tint.opacity(0.12), in: Circle())
+        .overlay { Circle().strokeBorder(tint.opacity(borderOpacity), lineWidth: 1) }
+}
+
 private struct P036OverviewStageSnapshotCard: View {
     enum Emphasis { case primary, secondary }
     let title: String
@@ -3133,10 +3162,7 @@ private struct P036OverviewStageSnapshotCard: View {
                     }
                 } else {
                     stageHeader(stage)
-                    let chips = [stage.iterationText, stage.attemptText, stage.approvalRequired ? "Approval" : nil,
-                                 stage.artifactCount > 0 ? "\(stage.artifactCount) artifacts" : nil,
-                                 stage.communicationCount > 0 ? "\(stage.communicationCount) events" : nil]
-                        .compactMap { $0 }.filter { !$0.isEmpty }
+                    let chips = p036StageMetadataChips(for: stage, includeEvents: true)
                     if !chips.isEmpty { P036MetadataChipRow(chips: chips) }
                     Divider()
                     occurrenceStack(for: stage, limit: 2)
@@ -3182,20 +3208,15 @@ private struct P036OverviewStageSnapshotCard: View {
             Text(stage.status == "terminal" ? "No agent rows in latest readback." : "No active agent rows in latest readback.")
                 .font(ForgeTypography.supporting).foregroundStyle(ForgeColor.Text.tertiary)
         } else {
-            VStack(alignment: .leading, spacing: 7) {
-                ForEach(stage.occurrences.prefix(limit)) { P036StageOccurrenceRow(occurrence: $0) }
-                if stage.hiddenOccurrenceCount > 0 {
-                    Text("+ \(stage.hiddenOccurrenceCount) more").font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
-                }
-            }
+            P036OccurrenceStackView(occurrences: Array(stage.occurrences.prefix(limit)), hiddenCount: stage.hiddenOccurrenceCount, spacing: 7)
         }
     }
 
     private func liveFacts(for stage: RunsWorkbenchPresentationModel.StageCard) -> some View {
         let facts: [(String, String)] = [
             ("Owner", stage.ownerAgentTitle),
-            ("Iteration", stage.iterationText.flatMap { $0.isEmpty ? nil : $0 } ?? "—"),
-            ("Attempt", stage.attemptText.flatMap { $0.isEmpty ? nil : $0 } ?? "—"),
+            ("Iteration", stage.iterationText?.trimmedNonEmpty ?? "—"),
+            ("Attempt", stage.attemptText?.trimmedNonEmpty ?? "—"),
             ("Artifacts", "\(stage.artifactCount)"), ("Events", "\(stage.communicationCount)"),
         ]
         return VStack(alignment: .leading, spacing: 8) {
@@ -3223,7 +3244,7 @@ private struct P036OverviewNextStagesCard: View {
                 Text("NEXT ROUTES").font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
                 Spacer(minLength: 8)
                 if !transitions.isEmpty {
-                    Text("\(transitions.count) route\(transitions.count == 1 ? "" : "s")")
+                    Text(pluralized(transitions.count, "route"))
                         .font(ForgeTypography.micro.monospacedDigit()).foregroundStyle(ForgeColor.Text.tertiary)
                 }
             }
@@ -3238,8 +3259,7 @@ private struct P036OverviewNextStagesCard: View {
                             Image(systemName: route.iconName).font(.system(size: 16, weight: .semibold)).foregroundStyle(route.color).frame(width: 18, height: 22)
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Text(route.label).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(route.color).lineLimit(1)
-                                        .padding(.horizontal, 7).padding(.vertical, 2).background(route.color.opacity(0.14), in: Capsule())
+                                    Text(route.label).font(ForgeTypography.micro.weight(.semibold)).lineLimit(1).p036CapsulePill(color: route.color)
                                     Spacer(minLength: 6)
                                 }
                                 Text(transition.toLabel).font(ForgeTypography.body.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary).lineLimit(2)
@@ -3319,7 +3339,7 @@ private struct P036OverviewRecoveryDigest: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Recovery evidence").font(ForgeTypography.body.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary)
-            Text(rows.isEmpty ? "No recovery facts" : "\(rows.count) diagnostic row\(rows.count == 1 ? "" : "s")")
+            Text(rows.isEmpty ? "No recovery facts" : pluralized(rows.count, "diagnostic row"))
                 .font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary)
             if rows.isEmpty {
                 Text("Nothing to review.").font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
@@ -3378,11 +3398,10 @@ struct P036ActiveAgentReadbackRow: View {
     let agent: RunsWorkbenchPresentationModel.ActiveTimelineAgent
 
     var body: some View {
-        let status = agent.status.trimmingCharacters(in: .whitespacesAndNewlines)
         P036ActiveAgentReadbackRowContent(agent: agent)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(P036PlannedAssignmentAccessibility.overviewLabel(
-                agentTitle: agent.title, status: status.isEmpty ? "running" : status,
+                agentTitle: agent.title, status: agent.status.trimmedNonEmpty ?? "running",
                 presentation: agent.plannedAssignment, stage: agent.stageLabel,
                 task: agent.taskLabel, session: agent.sessionID, eventCount: agent.eventCount
             ))
@@ -3395,13 +3414,12 @@ struct P036ActiveAgentReadbackRowContent: View {
     let agent: RunsWorkbenchPresentationModel.ActiveTimelineAgent
 
     var body: some View {
-        let status = agent.status.trimmingCharacters(in: .whitespacesAndNewlines)
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "bolt.circle.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(ForgeStatusColor.running).frame(width: 14)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(agent.title).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary).lineLimit(1)
-                    Text(status.isEmpty ? "running" : status).font(ForgeTypography.micro).foregroundStyle(ForgeStatusColor.running).lineLimit(1)
+                    Text(agent.status.trimmedNonEmpty ?? "running").font(ForgeTypography.micro).foregroundStyle(ForgeStatusColor.running).lineLimit(1)
                 }
                 P036PlannedAssignmentLine(presentation: agent.plannedAssignment, trailingComponents: activeTrailingComponents)
             }
@@ -3415,8 +3433,7 @@ struct P036ActiveAgentReadbackRowContent: View {
     }
 
     private var activeTrailingComponents: [String] {
-        [agent.stageLabel, agent.taskLabel, agent.sessionID.map { "session \($0)" }]
-            .compactMap { let t = $0?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; return t.isEmpty ? nil : t }
+        [agent.stageLabel, agent.taskLabel, agent.sessionID.map { "session \($0)" }].compactMap { $0?.trimmedNonEmpty }
     }
 }
 
@@ -3445,7 +3462,7 @@ private struct P036StageMapCard: View {
         VStack(alignment: .leading, spacing: 12) {
             ForgeSectionHeader(
                 title: "Stages",
-                subtitle: "Frozen workflow snapshot · \(map.stages.count) stage\(map.stages.count == 1 ? "" : "s")",
+                subtitle: "Frozen workflow snapshot · \(pluralized(map.stages.count, "stage"))",
                 symbol: "point.topleft.down.curvedto.point.bottomright.up"
             )
             if map.stages.isEmpty {
@@ -3456,10 +3473,8 @@ private struct P036StageMapCard: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 10) {
                         ForEach(Array(map.layoutColumns.enumerated()), id: \.element.id) { index, column in
-                            P036StageTopologyColumnView(column: column)
-                            if index < map.connectorColumns.count {
-                                P036StageTopologyConnectorColumnView(column: map.connectorColumns[index])
-                            }
+                            topologyColumn(column)
+                            if index < map.connectorColumns.count { connectorColumn(map.connectorColumns[index]) }
                         }
                     }
                     .padding(.vertical, 2).padding(.trailing, 4)
@@ -3468,68 +3483,34 @@ private struct P036StageMapCard: View {
         }
         .forgePanel()
     }
-}
 
-enum P036StageTopologyMetrics {
-    static let cardWidth: CGFloat = 292, cardHeight: CGFloat = 210, cardGap: CGFloat = 12, columnHeaderHeight: CGFloat = 22, connectorWidth: CGFloat = 34
-    static func slotHeight(units: Int) -> CGFloat { let n = max(1, units); return CGFloat(n) * cardHeight + CGFloat(n - 1) * cardGap }
-}
-
-private struct P036StageTopologyColumnView: View {
-    let column: RunsWorkbenchPresentationModel.StageTopologyColumn
-    var body: some View {
+    private func topologyColumn(_ column: RunsWorkbenchPresentationModel.StageTopologyColumn) -> some View {
         VStack(alignment: .leading, spacing: P036StageTopologyMetrics.cardGap) {
             Text(column.title.uppercased()).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
                 .lineLimit(1).frame(width: P036StageTopologyMetrics.cardWidth, height: P036StageTopologyMetrics.columnHeaderHeight, alignment: .leading)
             ForEach(column.slots) { slot in
                 switch slot.kind {
                 case .stage: if let stage = slot.stage { P036StageTopologyCard(stage: stage, heightUnits: slot.heightUnits) }
-                case .bridge: P036StageTopologyBridgeLane(label: slot.bridgeLabel ?? "Transition", heightUnits: slot.heightUnits)
+                case .bridge: bridgeLane(label: slot.bridgeLabel ?? "Transition", heightUnits: slot.heightUnits)
                 }
             }
         }
     }
-}
 
-private struct P036StageTopologyConnectorColumnView: View {
-    let column: RunsWorkbenchPresentationModel.StageTopologyConnectorColumn
-    var body: some View {
+    private func connectorColumn(_ column: RunsWorkbenchPresentationModel.StageTopologyConnectorColumn) -> some View {
         VStack(spacing: P036StageTopologyMetrics.cardGap) {
             Color.clear.frame(width: P036StageTopologyMetrics.connectorWidth, height: P036StageTopologyMetrics.columnHeaderHeight)
-            ForEach(column.connectors) { connector in
-                P036StageTopologyConnectorView(style: connector.style)
+            ForEach(column.connectors) {
+                P036StageTopologyConnectorView(style: $0.style)
                     .frame(width: P036StageTopologyMetrics.connectorWidth, height: P036StageTopologyMetrics.cardHeight)
             }
         }.accessibilityHidden(true)
     }
-}
 
-struct P036StageTopologyConnectorView: View {
-    let style: RunsWorkbenchPresentationModel.StageTopologyConnector.Style
-    var body: some View {
-        switch style {
-        case .primary: connector(symbol: "arrow.right", tint: ForgeStatusColor.running)
-        case .retry: connector(symbol: "arrow.uturn.left", tint: ForgeStatusColor.error)
-        case .manual: connector(symbol: "arrow.right", tint: ForgeStatusColor.warning)
-        case .hidden: Color.clear
-        }
-    }
-
-    private func connector(symbol: String, tint: Color) -> some View {
-        Image(systemName: symbol).font(.system(size: 18, weight: .semibold)).foregroundStyle(tint)
-            .frame(width: 30, height: 30).background(tint.opacity(0.12), in: Circle())
-            .overlay { Circle().strokeBorder(tint.opacity(0.45), lineWidth: 1) }
-    }
-}
-
-private struct P036StageTopologyBridgeLane: View {
-    let label: String, heightUnits: Int
-    var body: some View {
+    private func bridgeLane(label: String, heightUnits: Int) -> some View {
         VStack(spacing: 8) {
             Spacer()
-            Image(systemName: "arrow.right").font(.system(size: 22, weight: .semibold)).foregroundStyle(ForgeStatusColor.running)
-                .frame(width: 42, height: 42).background(ForgeStatusColor.running.opacity(0.12), in: Circle())
-                .overlay { Circle().strokeBorder(ForgeStatusColor.running.opacity(0.4), lineWidth: 1) }
+            p036CircledArrow(symbol: "arrow.right", fontSize: 22, size: 42, tint: ForgeStatusColor.running, borderOpacity: 0.4)
             Text(label.uppercased()).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary).lineLimit(1)
             Spacer()
         }
@@ -3537,6 +3518,23 @@ private struct P036StageTopologyBridgeLane: View {
         .background(ForgeColor.Surface.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3])).foregroundStyle(ForgeColor.Surface.border.opacity(0.7)) }
         .accessibilityLabel("\(label) transition lane")
+    }
+}
+
+enum P036StageTopologyMetrics {
+    static let cardWidth: CGFloat = 292, cardHeight: CGFloat = 210, cardGap: CGFloat = 12, columnHeaderHeight: CGFloat = 22, connectorWidth: CGFloat = 34
+    static func slotHeight(units: Int) -> CGFloat { let n = max(1, units); return CGFloat(n) * cardHeight + CGFloat(n - 1) * cardGap }
+}
+
+struct P036StageTopologyConnectorView: View {
+    let style: RunsWorkbenchPresentationModel.StageTopologyConnector.Style
+    var body: some View {
+        switch style {
+        case .primary: p036CircledArrow(symbol: "arrow.right", fontSize: 18, size: 30, tint: ForgeStatusColor.running, borderOpacity: 0.45)
+        case .retry: p036CircledArrow(symbol: "arrow.uturn.left", fontSize: 18, size: 30, tint: ForgeStatusColor.error, borderOpacity: 0.45)
+        case .manual: p036CircledArrow(symbol: "arrow.right", fontSize: 18, size: 30, tint: ForgeStatusColor.warning, borderOpacity: 0.45)
+        case .hidden: Color.clear
+        }
     }
 }
 
@@ -3562,12 +3560,8 @@ struct P036StageTopologyCard: View {
 
             P036MetadataChipRow(chips: stageMetadataChips).accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(stage.occurrences) { P036StageOccurrenceRow(occurrence: $0) }
-                if stage.hiddenOccurrenceCount > 0 {
-                    Text("+ \(stage.hiddenOccurrenceCount) more").font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
-                }
-            }.frame(minHeight: 46, alignment: .topLeading)
+            P036OccurrenceStackView(occurrences: stage.occurrences, hiddenCount: stage.hiddenOccurrenceCount)
+                .frame(minHeight: 46, alignment: .topLeading)
 
             if !stage.transitions.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
@@ -3594,10 +3588,7 @@ struct P036StageTopologyCard: View {
         return parts.isEmpty ? "No stage evidence yet" : parts.joined(separator: " · ")
     }
 
-    private var stageMetadataChips: [String] {
-        [stage.iterationText, stage.attemptText, stage.approvalRequired ? "Approval" : nil, stage.artifactCount > 0 ? "\(stage.artifactCount) artifacts" : nil]
-            .compactMap { $0 }.filter { !$0.isEmpty }
-    }
+    private var stageMetadataChips: [String] { p036StageMetadataChips(for: stage) }
 }
 
 struct P036StageOccurrenceRow: View {
@@ -3744,14 +3735,7 @@ private struct P036TimelineWorkbenchCard: View {
                                     if isStageCollapsed { collapsedStageIDs.remove(group.id); collapsedStageIDs.insert("expanded_\(group.id)") }
                                     else { collapsedStageIDs.insert(group.id); collapsedStageIDs.remove("expanded_\(group.id)") }
                                 },
-                                onToggleEntry: { entryID, laneKey in
-                                    let nextID = effectiveExpandedEntryID == entryID ? nil : entryID
-                                    localExpandedEntryID = nextID
-                                    if let nextID { followState = .inspecting(entryID: nextID) }
-                                    else if effectiveFocusedEntryID != nil || !heldEntryIDs.isEmpty { followState = .manualPaused(unseenEventCount: 0) }
-                                    else { followState = .following(laneKey: laneKey) }
-                                    onInspectEntryChanged?(nextID)
-                                },
+                                onToggleEntry: { toggleExpandedEntry($0, laneKey: $1) },
                                 onFocusEntry: { entryID in
                                     localFocusedEntryID = entryID
                                     if entryID != nil { followState = .manualPaused(unseenEventCount: 0) }
@@ -3778,12 +3762,7 @@ private struct P036TimelineWorkbenchCard: View {
                                 TimelineEntryRow(
                                     entry: entry, displayOrder: index, isExpanded: effectiveExpandedEntryID == entry.id,
                                     resolveTimelineRawDetail: resolveTimelineRawDetail, formatterCache: formatterCache,
-                                    onToggleExpanded: {
-                                        let nextID = effectiveExpandedEntryID == entry.id ? nil : entry.id
-                                        localExpandedEntryID = nextID
-                                        if let nextID { followState = .inspecting(entryID: nextID) }
-                                        onInspectEntryChanged?(nextID)
-                                    },
+                                    onToggleExpanded: { toggleExpandedEntry(entry.id, laneKey: nil) },
                                     onSelectArtifact: onSelectArtifact
                                 )
                             }
@@ -3836,16 +3815,26 @@ private struct P036TimelineWorkbenchCard: View {
     private var timelineSubtitle: String {
         if !stageGroups.isEmpty {
             let totalEvents = stageGroups.reduce(0) { $0 + $1.totalEventCount }
-            return "\(stageGroups.count) stage\(stageGroups.count == 1 ? "" : "s"), \(totalEvents) focused event\(totalEvents == 1 ? "" : "s") from active execution lanes."
+            return "\(pluralized(stageGroups.count, "stage")), \(pluralized(totalEvents, "focused event")) from active execution lanes."
         }
         if visibleEntries.isEmpty { return "Focused run-detail timeline from control-plane active-agent readback." }
-        return "\(visibleEntries.count) focused event\(visibleEntries.count == 1 ? "" : "s") from the selected active agent."
+        return "\(pluralized(visibleEntries.count, "focused event")) from the selected active agent."
     }
 
     private func forceScrollToNewest(_ proxy: ScrollViewProxy) {
         withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.82)) {
             proxy.scrollTo(visibleEntries.first?.id ?? stageGroups.first?.agentLanes.first?.entries.first?.id ?? "live-timeline-bottom", anchor: .top)
         }
+    }
+
+    private func toggleExpandedEntry(_ entryID: String, laneKey: ExecutionLaneKey?) {
+        let nextID = effectiveExpandedEntryID == entryID ? nil : entryID
+        localExpandedEntryID = nextID
+        if let nextID { followState = .inspecting(entryID: nextID) }
+        else if let laneKey {
+            followState = (effectiveFocusedEntryID != nil || !heldEntryIDs.isEmpty) ? .manualPaused(unseenEventCount: 0) : .following(laneKey: laneKey)
+        }
+        onInspectEntryChanged?(nextID)
     }
 
     private func scrollToNewestIfNotInspecting(_ proxy: ScrollViewProxy) {
@@ -3880,7 +3869,7 @@ private struct P103StageGroupView: View {
                     StatusCapsule(text: group.status, color: group.isCurrent ? ForgeStatusColor.running : ForgeStatusColor.neutral)
                     if group.hasActiveStreaming { StatusCapsule(text: "Live", color: ForgeStatusColor.running) }
                     Spacer()
-                    Text("\(group.totalEventCount) event\(group.totalEventCount == 1 ? "" : "s")").font(.caption2).foregroundStyle(ForgeColor.Text.tertiary)
+                    Text(pluralized(group.totalEventCount, "event")).font(.caption2).foregroundStyle(ForgeColor.Text.tertiary)
                 }
                 .padding(.horizontal, ForgeSpacing.compact).padding(.vertical, ForgeSpacing.compact)
                 .background(ForgeColor.Surface.muted, in: RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous))
@@ -3927,7 +3916,7 @@ private struct P103AgentLaneView: View {
         var parts = [
             "Agent \(lane.title)", "Stage \(lane.effectiveStageLabel)", "Attempt \(lane.attemptIndex)",
             "Turn \(lane.turnState.description)", "Status \(lane.status.capitalized)",
-            "\(lane.eventCount) event\(lane.eventCount == 1 ? "" : "s")",
+            pluralized(lane.eventCount, "event"),
         ]
         if let silenceText = TimelineSilenceFormatter.silenceLabel(lastObservedReceiptAt: lane.lastObservedReceiptAt, isConnected: observationState.isConnected, now: now) {
             parts.append(silenceText)
@@ -3988,7 +3977,7 @@ private struct P103AgentLaneView: View {
                 }
                 turnStatusCapsule
                 Spacer()
-                Text("\(lane.eventCount) event\(lane.eventCount == 1 ? "" : "s")").font(.caption2).foregroundStyle(ForgeColor.Text.tertiary)
+                Text(pluralized(lane.eventCount, "event")).font(.caption2).foregroundStyle(ForgeColor.Text.tertiary)
             }
             .padding(.horizontal, ForgeSpacing.small).padding(.vertical, ForgeSpacing.compact)
             .accessibilityElement(children: .combine).accessibilityLabel(compoundAccessibilityLabel(now: timeline.date))
@@ -4015,7 +4004,7 @@ private struct P103AgentLaneView: View {
                 DisclosureGroup(isExpanded: Binding(get: { isOlderExpanded || olderHeld }, set: { isOlderExpanded = $0 })) {
                     ForEach(Array(olderEntries.enumerated()), id: \.element.id) { index, entry in entryRow(entry, displayOrder: recentLimit + index) }
                 } label: {
-                    Text("Show \(olderEntries.count) earlier event\(olderEntries.count == 1 ? "" : "s") in attempt \(lane.attemptIndex)")
+                    Text("Show \(pluralized(olderEntries.count, "earlier event")) in attempt \(lane.attemptIndex)")
                         .font(.caption2.weight(.medium)).foregroundStyle(ForgeColor.Text.secondary)
                 }
                 .accessibilityIdentifier("p103-lane-history-accordion-\(lane.key.stringValue)")
@@ -4069,21 +4058,14 @@ private struct TimelineAgentSelector: View {
     }
 
     private func selectorDetailLabel(for option: RunsWorkbenchPresentationModel.ActiveTimelineAgent) -> String {
-        for raw in [option.taskLabel, option.stageLabel] {
-            if let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
-        }
-        if let sid = option.sessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
-            return "Session \(sid.count > 8 ? String(sid.prefix(8)) : sid)"
-        }
-        return "\(option.eventCount) event\(option.eventCount == 1 ? "" : "s")"
+        if let label = [option.taskLabel, option.stageLabel].compactMap({ $0?.trimmedNonEmpty }).first { return label }
+        if let sid = option.sessionID?.trimmedNonEmpty { return "Session \(sid.count > 8 ? String(sid.prefix(8)) : sid)" }
+        return pluralized(option.eventCount, "event")
     }
 
     private func selectionStatusLabel(for option: RunsWorkbenchPresentationModel.ActiveTimelineAgent) -> String {
-        if let reason = option.selectionUnavailableReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
-            return "Selector unavailable: \(reason)"
-        }
-        let status = option.status.trimmingCharacters(in: .whitespacesAndNewlines)
-        return status.isEmpty ? "Status unavailable" : status.replacingOccurrences(of: "_", with: " ").capitalized
+        if let reason = option.selectionUnavailableReason?.trimmedNonEmpty { return "Selector unavailable: \(reason)" }
+        return option.status.trimmedNonEmpty.map { $0.replacingOccurrences(of: "_", with: " ").capitalized } ?? "Status unavailable"
     }
 
     private func latestActivityLabel(for option: RunsWorkbenchPresentationModel.ActiveTimelineAgent) -> String {
@@ -4162,23 +4144,6 @@ private struct P036ApprovalWorkbenchCard: View {
     }
 }
 
-private extension View {
-    @ViewBuilder
-    func p036ApprovalReorderContainer(orderedRows: Binding<[RunsWorkbenchPresentationModel.ApprovalRow]>) -> some View {
-        #if compiler(>=6.4)
-        if #available(macOS 27.0, *) {
-            reorderContainer(for: RunsWorkbenchPresentationModel.ApprovalRow.self) { difference in
-                var rows = orderedRows.wrappedValue
-                difference.apply(to: &rows)
-                orderedRows.wrappedValue = rows
-            }
-        } else { self }
-        #else
-        self
-        #endif
-    }
-}
-
 private struct P036ArtifactWorkbenchCard: View {
     let rows: [RunsWorkbenchPresentationModel.ArtifactReportRow]
     private let visibleRowLimit = 24
@@ -4189,7 +4154,7 @@ private struct P036ArtifactWorkbenchCard: View {
         VStack(alignment: .leading, spacing: 12) {
             ForgeSectionHeader(
                 title: "Artifacts and reports",
-                subtitle: rows.isEmpty ? "No durable outputs yet" : "\(rows.count) durable output\(rows.count == 1 ? "" : "s")",
+                subtitle: rows.isEmpty ? "No durable outputs yet" : pluralized(rows.count, "durable output"),
                 symbol: "doc.text"
             )
             if rows.isEmpty {
@@ -4202,13 +4167,12 @@ private struct P036ArtifactWorkbenchCard: View {
                             Label(row.title, systemImage: "doc.fill").font(.subheadline)
                             Spacer()
                             Text(row.payloadAvailability.rawValue.capitalized)
-                                .font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(color.opacity(0.15)).foregroundStyle(color).clipShape(Capsule())
+                                .font(.caption2).p036CapsulePill(color: color, opacity: 0.15, hPad: 6)
                         }
                         .padding(10).background(Color.primary.opacity(0.04)).cornerRadius(8)
                     }
                     if hiddenRowCount > 0 {
-                        Text("\(hiddenRowCount) more durable output\(hiddenRowCount == 1 ? "" : "s") available in artifact detail")
+                        Text("\(pluralized(hiddenRowCount, "more durable output")) available in artifact detail")
                             .font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 2)
                     }
@@ -4236,7 +4200,7 @@ private struct P036RecoveryEvidenceCard: View {
         VStack(alignment: .leading, spacing: 12) {
             ForgeSectionHeader(
                 title: "Recovery evidence",
-                subtitle: rows.isEmpty ? "No recovery facts yet" : "\(rows.count) diagnostic row\(rows.count == 1 ? "" : "s")",
+                subtitle: rows.isEmpty ? "No recovery facts yet" : pluralized(rows.count, "diagnostic row"),
                 symbol: "bandage"
             )
             if rows.isEmpty {
@@ -4278,7 +4242,7 @@ private struct P046SessionObservabilityCard: View {
                 if model.isStale { Label("Stale", systemImage: "arrow.clockwise").font(.caption).foregroundStyle(.orange) }
                 Spacer()
                 if let kpi = model.kpiSummary {
-                    Text("\(kpi.lineageCount) lineage\(kpi.lineageCount == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                    Text(pluralized(kpi.lineageCount, "lineage")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             if let health = model.health { healthSection(health) }
@@ -4334,7 +4298,7 @@ private struct P046SessionObservabilityCard: View {
                             }
                         }
                         if let count = lineage.generationCount {
-                            Text("\(count) generation\(count == 1 ? "" : "s")").font(.caption2).foregroundStyle(.secondary)
+                            Text(pluralized(count, "generation")).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()

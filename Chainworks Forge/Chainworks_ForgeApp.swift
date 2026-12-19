@@ -143,14 +143,14 @@ struct Chainworks_ForgeApp: App {
         userDefaults.set(true, forKey: "ApplePersistenceIgnoreState")
     }
 
+    private static let daemonAgentPlistName = "com.chainworks.forge.daemon.plist"
+    private static let daemonAgentLabel = "com.chainworks.forge.daemon"
+
     static func savedApplicationStateURL(
         bundleIdentifier: String,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL {
-        homeDirectory
-            .appendingPathComponent("Library", isDirectory: true)
-            .appendingPathComponent("Saved Application State", isDirectory: true)
-            .appendingPathComponent("\(bundleIdentifier).savedState", isDirectory: true)
+        homeDirectory.appendingPath(["Library", "Saved Application State", "\(bundleIdentifier).savedState"], isDirectory: true)
     }
 
     static func clearSavedWindowState(
@@ -166,8 +166,7 @@ struct Chainworks_ForgeApp: App {
     #if os(macOS)
     @MainActor
     static func applyWindowRestorationPolicy(to window: NSWindow) {
-        window.isRestorable = false
-        window.restorationClass = nil
+        window.isRestorable = false; window.restorationClass = nil
     }
 
     @MainActor
@@ -177,19 +176,12 @@ struct Chainworks_ForgeApp: App {
     #endif
 
     static func packagedDaemonAgentPlistURL(in bundleURL: URL, fileManager: FileManager = .default) -> URL? {
-        let url = bundleURL
-            .appendingPathComponent("Contents", isDirectory: true)
-            .appendingPathComponent("Library", isDirectory: true)
-            .appendingPathComponent("LaunchAgents", isDirectory: true)
-            .appendingPathComponent("com.chainworks.forge.daemon.plist", isDirectory: false)
+        let url = bundleURL.appendingPath(["Contents", "Library", "LaunchAgents"], file: daemonAgentPlistName)
         return fileManager.fileExists(atPath: url.path) ? url : nil
     }
 
     nonisolated static func bundledDaemonBuildSHA(in bundleURL: URL, fileManager: FileManager = .default) -> String? {
-        let url = bundleURL
-            .appendingPathComponent("Contents", isDirectory: true)
-            .appendingPathComponent("Resources", isDirectory: true)
-            .appendingPathComponent("bundled-daemon-build-sha.txt", isDirectory: false)
+        let url = bundleURL.appendingPath(["Contents", "Resources"], file: "bundled-daemon-build-sha.txt")
         guard fileManager.fileExists(atPath: url.path),
               let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -201,27 +193,25 @@ struct Chainworks_ForgeApp: App {
         #if DEBUG
         guard DaemonClientEndpoint.uiTestFixturePath == nil else { return }
         #endif
-        let plistName = "com.chainworks.forge.daemon.plist"
-        let label = "com.chainworks.forge.daemon"
         cleanupStaleDaemonLaunchAgents()
         guard packagedDaemonAgentPlistURL(in: Bundle.main.bundleURL) != nil else {
             ForgeLogger.app.error("Packaged daemon LaunchAgent plist is missing from Contents/Library/LaunchAgents")
             return
         }
         #if DEBUG
-        if launchdServiceIsRegistered(label: label) {
-            kickstartPackagedDaemonAgentIfStopped(label: label)
+        if launchdServiceIsRegistered(label: daemonAgentLabel) {
+            kickstartPackagedDaemonAgentIfStopped(label: daemonAgentLabel)
             return
         }
         Task.detached {
             do { try await DebugPackagedDaemonProcess.shared.ensureStarted(bundleURL: Bundle.main.bundleURL) }
             catch { ForgeLogger.app.error("Failed to start debug packaged daemon process: \(error.localizedDescription)") }
-            try? await SMAppService.agent(plistName: plistName).unregister()
+            try? await SMAppService.agent(plistName: daemonAgentPlistName).unregister()
         }
         #else
-        do { try SMAppService.agent(plistName: plistName).register() }
+        do { try SMAppService.agent(plistName: daemonAgentPlistName).register() }
         catch { ForgeLogger.app.error("Failed to register packaged daemon LaunchAgent: \(error.localizedDescription)") }
-        kickstartPackagedDaemonAgentIfStopped(label: label)
+        kickstartPackagedDaemonAgentIfStopped(label: daemonAgentLabel)
         #endif
         #endif
     }
@@ -238,21 +228,19 @@ struct Chainworks_ForgeApp: App {
     nonisolated static func staleDaemonLaunchAgentLabels() -> [String] { ["com.chainworks.forge.daemon.local-restart"] }
 
     static func restartPackagedDaemonAgent() async throws {
-        let plistName = "com.chainworks.forge.daemon.plist"
-        let label = "com.chainworks.forge.daemon"
         cleanupStaleDaemonLaunchAgents()
         #if DEBUG
-        if launchdServiceIsRegistered(label: label) {
-            try await runLaunchctlKickstart(label: label, force: true)
+        if launchdServiceIsRegistered(label: daemonAgentLabel) {
+            try await runLaunchctlKickstart(label: daemonAgentLabel, force: true)
             return
         }
         try await DebugPackagedDaemonProcess.shared.restart(bundleURL: Bundle.main.bundleURL)
-        Task.detached { try? await SMAppService.agent(plistName: plistName).unregister() }
+        Task.detached { try? await SMAppService.agent(plistName: daemonAgentPlistName).unregister() }
         #else
-        let service = SMAppService.agent(plistName: plistName)
+        let service = SMAppService.agent(plistName: daemonAgentPlistName)
         try? await service.unregister()
         try service.register()
-        try await runLaunchctlKickstart(label: label, force: true)
+        try await runLaunchctlKickstart(label: daemonAgentLabel, force: true)
         #endif
     }
 
@@ -266,12 +254,8 @@ struct Chainworks_ForgeApp: App {
     private static func runLaunchctlKickstart(label: String, force: Bool) async throws {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                do {
-                    try runLaunchctlSync(launchctlKickstartArguments(label: label, force: force))
-                    continuation.resume()
-                } catch {
-                    continuation.resume(throwing: error)
-                }
+                do { try runLaunchctlSync(launchctlKickstartArguments(label: label, force: force)); continuation.resume() }
+                catch { continuation.resume(throwing: error) }
             }
         }
     }
@@ -280,10 +264,7 @@ struct Chainworks_ForgeApp: App {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = arguments
-        if silenceOutput {
-            process.standardOutput = Pipe()
-            process.standardError = Pipe()
-        }
+        if silenceOutput { process.standardOutput = Pipe(); process.standardError = Pipe() }
         try process.run()
         process.waitUntilExit()
         if process.terminationStatus != 0 { throw LaunchctlKickstartError(status: process.terminationStatus) }
@@ -293,10 +274,7 @@ struct Chainworks_ForgeApp: App {
         for label in staleDaemonLaunchAgentLabels() {
             do { try runLaunchctlSync(launchctlBootoutArguments(label: label)) }
             catch { ForgeLogger.app.debug("Stale daemon LaunchAgent bootout skipped for \(label): \(error.localizedDescription)") }
-            let url = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library", isDirectory: true)
-                .appendingPathComponent("LaunchAgents", isDirectory: true)
-                .appendingPathComponent("\(label).plist", isDirectory: false)
+            let url = FileManager.default.homeDirectoryForCurrentUser.appendingPath(["Library", "LaunchAgents"], file: "\(label).plist")
             if FileManager.default.fileExists(atPath: url.path) {
                 do { try FileManager.default.removeItem(at: url) }
                 catch { ForgeLogger.app.debug("Stale daemon LaunchAgent plist removal skipped for \(label): \(error.localizedDescription)") }
@@ -308,6 +286,16 @@ struct Chainworks_ForgeApp: App {
         (try? runLaunchctlSync(["print", "gui/\(getuid())/\(label)"], silenceOutput: true)) != nil
     }
     #endif
+}
+
+private extension URL {
+    nonisolated func appendingPath(_ directories: [String], isDirectory: Bool = true) -> URL {
+        directories.reduce(self) { $0.appendingPathComponent($1, isDirectory: isDirectory) }
+    }
+
+    nonisolated func appendingPath(_ directories: [String], file: String) -> URL {
+        appendingPath(directories, isDirectory: true).appendingPathComponent(file, isDirectory: false)
+    }
 }
 
 private struct UnitTestHostRootView: View {
@@ -359,10 +347,7 @@ private actor DebugPackagedDaemonProcess {
     }
 
     private func startProcess(bundleURL: URL) throws -> Process {
-        let executableURL = bundleURL
-            .appendingPathComponent("Contents", isDirectory: true)
-            .appendingPathComponent("MacOS", isDirectory: true)
-            .appendingPathComponent("chainworks-forge-daemon", isDirectory: false)
+        let executableURL = bundleURL.appendingPath(["Contents", "MacOS"], file: "chainworks-forge-daemon")
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
             throw DebugPackagedDaemonError.missingExecutable(executableURL.path)
         }
@@ -387,10 +372,10 @@ private actor DebugPackagedDaemonProcess {
     }
 
     private nonisolated static func bundledDaemonEnvironment(bundleURL: URL) -> [String: String] {
-        let contentsURL = bundleURL.appendingPathComponent("Contents", isDirectory: true)
+        let plistName = "com.chainworks.forge.daemon.plist"
         let plistCandidates = [
-            contentsURL.appendingPathComponent("Resources", isDirectory: true).appendingPathComponent("com.chainworks.forge.daemon.plist", isDirectory: false),
-            contentsURL.appendingPathComponent("Library", isDirectory: true).appendingPathComponent("LaunchAgents", isDirectory: true).appendingPathComponent("com.chainworks.forge.daemon.plist", isDirectory: false),
+            bundleURL.appendingPath(["Contents", "Resources"], file: plistName),
+            bundleURL.appendingPath(["Contents", "Library", "LaunchAgents"], file: plistName),
         ]
         for plistURL in plistCandidates {
             guard let data = try? Data(contentsOf: plistURL),
@@ -477,43 +462,24 @@ struct P083RunCommands: Commands {
     var body: some Commands {
         CommandMenu("Run") {
             Menu("Lifecycle") {
-                Button("Cancel Run") { actions?.cancelRun() }
-                    .keyboardShortcut(".", modifiers: .command)
-                    .disabled(!(state?.canUseSelectedRunCommand ?? false))
-                    .help("Cancel the selected run through the backend lifecycle authority")
-                Button("Retry Run") { actions?.retryRun() }
-                    .keyboardShortcut("r", modifiers: .command)
-                    .disabled(!(state?.canUseSelectedRunCommand ?? false))
-                    .help("Retry the selected run through the backend lifecycle authority")
-                Button("Retry Stage") { actions?.retryStage() }
-                    .keyboardShortcut("r", modifiers: [.command, .shift])
-                    .disabled(!(state?.canUseSelectedRunCommand ?? false))
-                    .help("Retry the focused stage through the backend lifecycle authority")
-                Button("Resolve Approval") { actions?.resolveApproval() }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!(state?.canResolveApproval ?? false))
-                    .help("Open the approval lane for the focused run")
-                Button("Shutdown Provider Session") { actions?.shutdownProviderSession() }
-                    .keyboardShortcut("k", modifiers: [.command, .shift])
-                    .disabled(!(state?.canUseSelectedRunCommand ?? false))
-                    .help("Request provider session shutdown through the backend lifecycle authority")
+                Button("Cancel Run") { actions?.cancelRun() }.p083Command(".", enabled: state?.canUseSelectedRunCommand, help: "Cancel the selected run through the backend lifecycle authority")
+                Button("Retry Run") { actions?.retryRun() }.p083Command("r", enabled: state?.canUseSelectedRunCommand, help: "Retry the selected run through the backend lifecycle authority")
+                Button("Retry Stage") { actions?.retryStage() }.p083Command("r", modifiers: [.command, .shift], enabled: state?.canUseSelectedRunCommand, help: "Retry the focused stage through the backend lifecycle authority")
+                Button("Resolve Approval") { actions?.resolveApproval() }.p083Command(.return, enabled: state?.canResolveApproval, help: "Open the approval lane for the focused run")
+                Button("Shutdown Provider Session") { actions?.shutdownProviderSession() }.p083Command("k", modifiers: [.command, .shift], enabled: state?.canUseSelectedRunCommand, help: "Request provider session shutdown through the backend lifecycle authority")
             }
-
             Menu("Recovery") {
-                Button("Retry Identity Check") { actions?.retryIdentityCheck() }
-                    .keyboardShortcut("i", modifiers: .command)
-                    .disabled(!(state?.canRetryIdentityCheck ?? false))
-                    .help("Refresh process identity evidence for held provider sessions")
-                Button("Copy Diagnostic") { actions?.copyDiagnostic() }
-                    .keyboardShortcut("c", modifiers: [.command, .shift])
-                    .disabled(!(state?.canCopyDiagnostic ?? false))
-                    .help("Copy the focused provider-session diagnostic")
-                Button("Export Text") { actions?.exportText() }
-                    .keyboardShortcut("e", modifiers: [.command, .shift])
-                    .disabled(!(state?.canExportText ?? false))
-                    .help("Copy a text export command for the selected run")
+                Button("Retry Identity Check") { actions?.retryIdentityCheck() }.p083Command("i", enabled: state?.canRetryIdentityCheck, help: "Refresh process identity evidence for held provider sessions")
+                Button("Copy Diagnostic") { actions?.copyDiagnostic() }.p083Command("c", modifiers: [.command, .shift], enabled: state?.canCopyDiagnostic, help: "Copy the focused provider-session diagnostic")
+                Button("Export Text") { actions?.exportText() }.p083Command("e", modifiers: [.command, .shift], enabled: state?.canExportText, help: "Copy a text export command for the selected run")
             }
         }
+    }
+}
+
+private extension View {
+    func p083Command(_ key: KeyEquivalent, modifiers: EventModifiers = .command, enabled: Bool?, help: String) -> some View {
+        keyboardShortcut(key, modifiers: modifiers).disabled(!(enabled ?? false)).help(help)
     }
 }
 #endif
