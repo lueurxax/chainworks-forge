@@ -57,20 +57,19 @@ def normalized_payload_text(obj):
     return normalized_term(json.dumps(obj, sort_keys=True, separators=(",", ":")))
 
 
+def has_any(text, terms):
+    return any(normalized_term(t) in text for t in terms)
+
+
+def has_all(text, terms):
+    return all(normalized_term(t) in text for t in terms)
+
+
 def matches_any_clause(text, clauses):
-    return any(all(normalized_term(t) in text for t in clause) for clause in clauses)
+    return any(has_all(text, clause) for clause in clauses)
 
 
-def require_term_groups(schema_name, groups):
-    text = normalized_payload_text(payload)
-    missing = [label for label, terms in groups if not any(normalized_term(t) in text for t in terms)]
-    if missing:
-        fail(f"{artifact_path} is missing minimum {schema_name} coverage: " + ", ".join(missing))
-
-
-def require_clauses(heading, clauses):
-    text = normalized_payload_text(payload)
-    missing = [label for label, terms in clauses if not all(normalized_term(t) in text for t in terms)]
+def fail_if_missing(heading, missing):
     if missing:
         fail(f"{artifact_path} is missing {heading}: " + ", ".join(missing))
 
@@ -97,8 +96,16 @@ def iter_path_values(obj, predicate, path=()):
             yield from iter_path_values(value, predicate, path + (str(index),))
 
 
-def record_key_text(record):
-    return normalized_payload_text(list(record.keys()))
+PAYLOAD_TEXT = normalized_payload_text(payload)
+RECORDS = [(r, normalized_payload_text(list(r.keys())), normalized_payload_text(r)) for r in iter_mapping_records(payload)]
+
+
+def require_term_groups(schema_name, groups):
+    fail_if_missing(f"minimum {schema_name} coverage", [label for label, terms in groups if not has_any(PAYLOAD_TEXT, terms)])
+
+
+def require_clauses(heading, clauses):
+    fail_if_missing(heading, [label for label, terms in clauses if not has_all(PAYLOAD_TEXT, terms)])
 
 
 def require_ticket_map_acceptance_coverage():
@@ -124,39 +131,26 @@ def require_ticket_map_acceptance_coverage():
         ("joint-review lens", ("joint_review", "swift_rust", "swift/rust")),
         ("cross-phase slip status", ("cross_phase_slip", "cross-phase slip")),
     )
-    records = list(iter_mapping_records(payload))
     key_terms = {normalized_term(t) for _, terms in mapping_field_groups for t in terms}
-    mapping_records = [r for r in records if any(t in record_key_text(r) for t in key_terms)]
+    mapping_records = [rtext for _, ktext, rtext in RECORDS if any(t in ktext for t in key_terms)]
 
     missing_ac = []
     for label, terms in acceptance_clauses:
-        norm = [normalized_term(t) for t in terms]
-        matched = [r for r in mapping_records if all(t in normalized_payload_text(r) for t in norm)]
+        matched = [rt for rt in mapping_records if has_all(rt, terms)]
         if not matched:
             missing_ac.append(label)
-            continue
-        unmapped = [
-            fl for fl, fterms in mapping_field_groups
-            if not any(any(normalized_term(ft) in normalized_payload_text(r) for ft in fterms) for r in matched)
-        ]
-        if unmapped:
+        elif (unmapped := [fl for fl, fterms in mapping_field_groups if not any(has_any(rt, fterms) for rt in matched)]):
             missing_ac.append(f"{label} mapping fields ({', '.join(unmapped)})")
-    if missing_ac:
-        fail(f"{artifact_path} is missing required implementation_ticket_map_v1 detail: " + ", ".join(missing_ac))
+    fail_if_missing("required implementation_ticket_map_v1 detail", missing_ac)
 
     missing = []
     for deliverable in ("routing_contract_fixtures_v1", "frozen_snapshot_helper_inventory_v1"):
-        matched = [r for r in records if normalized_term(deliverable) in normalized_payload_text(r)]
+        matched = [rt for _, _, rt in RECORDS if normalized_term(deliverable) in rt]
         if not matched:
             missing.append(f"{deliverable} ticket")
-        elif not any(
-            "high_parity_risk" in normalized_payload_text(r) and "owner" in normalized_payload_text(r)
-            and ("joint_review" in normalized_payload_text(r) or "swift_rust" in normalized_payload_text(r))
-            for r in matched
-        ):
+        elif not any("high_parity_risk" in rt and "owner" in rt and has_any(rt, ("joint_review", "swift_rust")) for rt in matched):
             missing.append(f"{deliverable} high-parity joint-review ownership")
-    if missing:
-        fail(f"{artifact_path} is missing implementation_ticket_map_v1 parity-risk controls: " + ", ".join(missing))
+    fail_if_missing("implementation_ticket_map_v1 parity-risk controls", missing)
 
 
 def require_baseline_shadow_corpus():
@@ -167,11 +161,9 @@ def require_baseline_shadow_corpus():
     ]
     if not collections:
         fail(f"{artifact_path} is missing proposal_review_baseline_v1 shadow corpus membership")
-
     largest = max(collections, key=len)
     if not 5 <= len(largest) <= 8:
         fail(f"{artifact_path} proposal_review_baseline_v1 shadow corpus must contain 5-8 proposals; found {len(largest)}")
-
     corpus_text = normalized_payload_text(largest)
     coverage_groups = (
         ("UI-only", (("ui_only",), ("ui", "macos"), ("ui", "swiftui"))),
@@ -181,125 +173,78 @@ def require_baseline_shadow_corpus():
         ("rollout", (("rollout",), ("cutover",), ("release",))),
         ("mixed-stack", (("mixed_stack",), ("mixed", "stack"), ("swift", "rust"), ("macos", "rust"))),
     )
-    missing = [label for label, clauses in coverage_groups if not matches_any_clause(corpus_text, clauses)]
-    if missing:
-        fail(f"{artifact_path} is missing proposal_review_baseline_v1 shadow corpus coverage: " + ", ".join(missing))
+    fail_if_missing(
+        "proposal_review_baseline_v1 shadow corpus coverage",
+        [label for label, clauses in coverage_groups if not matches_any_clause(corpus_text, clauses)],
+    )
 
 
 def require_baseline_dependency_confirmations():
-    text = normalized_payload_text(payload)
-    missing = []
-    if not all(normalized_term(t) in text for t in ("p017", "informative_only")):
-        missing.append("P017 informative-only confirmation")
-    if "p047" not in text or not any(t in text for t in ("extension", "fallback")):
-        missing.append("P047 extension or local compiler fallback")
-    if "token_measurement_mode" not in text:
-        missing.append("token measurement mode decision")
-    if missing:
-        fail(f"{artifact_path} is missing proposal_review_baseline_v1 dependency confirmations: " + ", ".join(missing))
+    checks = (
+        ("P017 informative-only confirmation", has_all(PAYLOAD_TEXT, ("p017", "informative_only"))),
+        ("P047 extension or local compiler fallback", "p047" in PAYLOAD_TEXT and has_any(PAYLOAD_TEXT, ("extension", "fallback"))),
+        ("token measurement mode decision", "token_measurement_mode" in PAYLOAD_TEXT),
+    )
+    fail_if_missing("proposal_review_baseline_v1 dependency confirmations", [label for label, ok in checks if not ok])
 
 
 def require_storage_compatibility_matrix_entity_coverage():
     entities = (
-        ("SystemExecution", "systemexecution"),
-        ("RoutingReceipt", "routingreceipt"),
-        ("AgentSelectionPlanV1", "agentselectionplanv1"),
-        ("DynamicMaterializationRecord", "dynamicmaterializationrecord"),
+        ("SystemExecution", "systemexecution"), ("RoutingReceipt", "routingreceipt"),
+        ("AgentSelectionPlanV1", "agentselectionplanv1"), ("DynamicMaterializationRecord", "dynamicmaterializationrecord"),
         ("ReviewCorpusBundleV2", "reviewcorpusbundlev2"),
     )
     behaviors = (
         ("old-run readback", ("old_run_readback", "old run readback")),
         ("rollback readback", ("rollback_readback", "rollback readback")),
-        ("GraphQL exposure", ("graphql",)),
-        ("MCP exposure", ("mcp",)),
+        ("GraphQL exposure", ("graphql",)), ("MCP exposure", ("mcp",)),
         ("report precedence", ("report_precedence", "report")),
         ("recovery precedence", ("recovery_precedence", "recovery")),
         ("migration behavior", ("migration_behavior", "migration")),
     )
-    records = list(iter_mapping_records(payload))
     row_keys = ("entity", "artifact", "contract", "record", "row", "name")
     missing = []
     for label, term in entities:
-        matched = [
-            r for r in records
-            if term in normalized_payload_text(r) and any(k in record_key_text(r) for k in row_keys)
-        ]
+        matched = [r for r, kt, rt in RECORDS if term in rt and any(k in kt for k in row_keys)]
         if not matched:
             missing.append(f"{label} matrix row")
-            continue
-        rtext = normalized_payload_text(matched)
-        absent = [bl for bl, bterms in behaviors if not any(normalized_term(t) in rtext for t in bterms)]
-        if absent:
+        elif (absent := [bl for bl, bterms in behaviors if not has_any(normalized_payload_text(matched), bterms)]):
             missing.append(f"{label} ({', '.join(absent)})")
-    if missing:
-        fail(f"{artifact_path} is missing storage_compatibility_matrix_v1 per-entity coverage: " + ", ".join(missing))
-
-
-def require_routing_fixture_dynamic_phase_contract():
-    require_clauses("routing_contract_fixtures_v1 dynamic phase contract", (
-        ("system.routing YAML fixture", ("system.routing", "yaml")),
-        ("system_task proposal_review_router fixture", ("system_task", "proposal_review_router")),
-        ("dynamic_parallel YAML fixture", ("dynamic_parallel", "yaml")),
-        ("compiler-owned candidate bindings", ("candidate_bindings",)),
-        ("selected_outputs_from selector fixture", ("selected_outputs_from",)),
-        ("Swift Codable representation", ("swift", "codable")),
-        ("Rust serde representation", ("rust", "serde")),
-        ("compiled-plan snapshot", ("compiled_plan", "snapshot")),
-        ("invalid-case parity matrix", ("invalid_case", "parity_matrix")),
-        ("attempt-scoped selected_outputs_from run identity", ("selected_outputs_from", "run_id", "attempt")),
-        ("attempt-scoped selected_outputs_from plan binding", ("selected_outputs_from", "plan_hash", "binding_id")),
-        ("attempt-scoped selected_outputs_from execution identity", ("selected_outputs_from", "agent_execution_id", "proposal_review_v1")),
-    ))
+    fail_if_missing("storage_compatibility_matrix_v1 per-entity coverage", missing)
 
 
 def require_routing_fixture_reviewer_count_coverage():
     count_records = [
-        r for r in iter_mapping_records(payload)
-        if any(t in record_key_text(r) for t in ("reviewer_count", "selected_count", "selected_reviewers", "selected_agents"))
+        (r, rt) for r, kt, rt in RECORDS
+        if any(t in kt for t in ("reviewer_count", "selected_count", "selected_reviewers", "selected_agents"))
     ]
     if not count_records:
         fail(f"{artifact_path} is missing routing_contract_fixtures_v1 selected reviewer count coverage")
     missing = []
     for count in (2, 3, 4, 5):
-        matched = [r for r in count_records if str(count) in normalized_payload_text(r)]
+        matched = [r for r, rt in count_records if str(count) in rt]
         if not matched:
             missing.append(f"{count} selected reviewers")
-        elif not all(t in normalized_payload_text(matched) for t in ("dynamic_parallel", "selected_outputs_from")):
+        elif not has_all(normalized_payload_text(matched), ("dynamic_parallel", "selected_outputs_from")):
             missing.append(f"{count} reviewer dynamic_parallel/selected_outputs_from coverage")
-    if missing:
-        fail(f"{artifact_path} is missing routing_contract_fixtures_v1 selected reviewer count coverage: " + ", ".join(missing))
-
-
-def require_routing_fixture_validation_guard_cases():
-    require_clauses("routing_contract_fixtures_v1 validation guard cases", (
-        ("force_include validation", ("force_include",)),
-        ("force_exclude validation", ("force_exclude",)),
-        ("mandatory conflict validation", ("mandatory_conflict",)),
-        ("disabled rollout wave validation", ("disabled_rollout_wave",)),
-        ("unknown agent validation", ("unknown_agent",)),
-        ("placeholder resolved agent validation", ("placeholder_resolved_agent",)),
-    ))
+    fail_if_missing("routing_contract_fixtures_v1 selected reviewer count coverage", missing)
 
 
 def require_routing_fixture_deterministic_parity():
-    parity_records = [
-        r for r in iter_mapping_records(payload)
-        if "same_input" in normalized_payload_text(r) or "deterministic_parity" in record_key_text(r)
-    ]
+    parity_records = [r for r, kt, rt in RECORDS if "same_input" in rt or "deterministic_parity" in kt]
     if not parity_records:
         fail(f"{artifact_path} is missing routing_contract_fixtures_v1 deterministic Swift/Rust parity cases: same fixture input")
     parity_text = normalized_payload_text(parity_records)
     required_terms = (
         ("same fixture input", ("same_input", "same fixture input")),
-        ("Swift implementation", ("swift",)),
-        ("Rust implementation", ("rust",)),
+        ("Swift implementation", ("swift",)), ("Rust implementation", ("rust",)),
         ("selected order", ("selected_order", "selected order")),
-        ("evidence IDs", ("evidence_ids", "evidence id")),
-        ("plan_hash", ("plan_hash",)),
+        ("evidence IDs", ("evidence_ids", "evidence id")), ("plan_hash", ("plan_hash",)),
     )
-    missing = [label for label, terms in required_terms if not any(normalized_term(t) in parity_text for t in terms)]
-    if missing:
-        fail(f"{artifact_path} is missing routing_contract_fixtures_v1 deterministic Swift/Rust parity cases: " + ", ".join(missing))
+    fail_if_missing(
+        "routing_contract_fixtures_v1 deterministic Swift/Rust parity cases",
+        [label for label, terms in required_terms if not has_any(parity_text, terms)],
+    )
 
 
 def require_routing_fixture_metadata_required_fields():
@@ -310,25 +255,19 @@ def require_routing_fixture_metadata_required_fields():
     collections = list(iter_path_values(
         payload, lambda k: "routing_metadata" in k and ("required_fields" in k or k.endswith("fields"))
     ))
-    if not collections:
-        fail(f"{artifact_path} is missing routing_contract_fixtures_v1 routing metadata required fields: " + ", ".join(required_fields))
-    text = normalized_payload_text(collections)
-    missing = [f for f in required_fields if normalized_term(f) not in text]
-    if missing:
-        fail(f"{artifact_path} is missing routing_contract_fixtures_v1 routing metadata required fields: " + ", ".join(missing))
+    text = normalized_payload_text(collections) if collections else ""
+    fail_if_missing(
+        "routing_contract_fixtures_v1 routing metadata required fields",
+        list(required_fields) if not collections else [f for f in required_fields if normalized_term(f) not in text],
+    )
 
 
 def require_routing_fixture_catalog_launch_scope():
-    text = normalized_payload_text(payload)
     reviewer_groups = (
-        ("existing reviewer", (
-            "proposal_reviewer_product_owner", "proposal_reviewer_ux",
-            "proposal_reviewer_ui", "proposal_reviewer_architect",
-        )),
+        ("existing reviewer", ("proposal_reviewer_product_owner", "proposal_reviewer_ux", "proposal_reviewer_ui", "proposal_reviewer_architect")),
         ("phase_3_core reviewer", (
-            "proposal_reviewer_macos", "proposal_reviewer_apple_architect",
-            "proposal_reviewer_rust_architect", "proposal_reviewer_reliability",
-            "proposal_reviewer_security", "proposal_reviewer_api_contract",
+            "proposal_reviewer_macos", "proposal_reviewer_apple_architect", "proposal_reviewer_rust_architect",
+            "proposal_reviewer_reliability", "proposal_reviewer_security", "proposal_reviewer_api_contract",
             "proposal_reviewer_observability_rollout",
         )),
         ("later-wave reviewer", (
@@ -336,41 +275,34 @@ def require_routing_fixture_catalog_launch_scope():
             "proposal_reviewer_golang", "proposal_reviewer_dba", "proposal_reviewer_performance",
         )),
     )
-    missing = [
-        f"{prefix} {reviewer}"
-        for prefix, reviewers in reviewer_groups
-        for reviewer in reviewers
-        if normalized_term(reviewer) not in text
-    ]
-    for label, terms in (
-        ("enabled phase_3_core executable scope", ("phase_3_core", "enabled_for_proposal_review", "true")),
-        ("disabled later-wave executable guard", ("later_wave", "enabled_for_proposal_review", "false")),
-        ("disabled rollout-wave materialization rejection", ("disabled_by_rollout_wave", "cannot_materialize")),
-    ):
-        if not all(normalized_term(t) in text for t in terms):
-            missing.append(label)
-    if missing:
-        fail(f"{artifact_path} is missing routing_contract_fixtures_v1 catalog launch scope: " + ", ".join(missing))
+    missing = [f"{prefix} {r}" for prefix, reviewers in reviewer_groups for r in reviewers if normalized_term(r) not in PAYLOAD_TEXT]
+    missing.extend(
+        label for label, terms in (
+            ("enabled phase_3_core executable scope", ("phase_3_core", "enabled_for_proposal_review", "true")),
+            ("disabled later-wave executable guard", ("later_wave", "enabled_for_proposal_review", "false")),
+            ("disabled rollout-wave materialization rejection", ("disabled_by_rollout_wave", "cannot_materialize")),
+        )
+        if not has_all(PAYLOAD_TEXT, terms)
+    )
+    fail_if_missing("routing_contract_fixtures_v1 catalog launch scope", missing)
 
 
 def require_frozen_snapshot_inventory_reader_mappings():
-    text = normalized_payload_text(payload)
-    records = [r for r in iter_mapping_records(payload) if "reader" in record_key_text(r)]
+    records = [rt for _, kt, rt in RECORDS if "reader" in kt]
     if not records:
         fail(f"{artifact_path} is missing frozen_snapshot_helper_inventory_v1 reader mappings")
-    if not any(t in text for t in ("repo_search", "search_pattern", "rg", "grep", "file_match")):
+    if not has_any(PAYLOAD_TEXT, ("repo_search", "search_pattern", "rg", "grep", "file_match")):
         fail(f"{artifact_path} is missing frozen_snapshot_helper_inventory_v1 repo search evidence")
     unmapped = []
-    for index, record in enumerate(records, start=1):
-        rtext = normalized_payload_text(record)
-        if "post_start" not in rtext and "post-start" not in rtext:
-            unmapped.append(f"reader row {index} missing post-start scope")
-        if "workflow" not in rtext and "catalog" not in rtext:
-            unmapped.append(f"reader row {index} missing workflow/catalog surface")
-        if not any(t in rtext for t in ("snapshot_backed", "legacy_fallback", "removal_ticket")):
-            unmapped.append(f"reader row {index} missing snapshot-backed, legacy fallback, or removal ticket mapping")
-    if unmapped:
-        fail(f"{artifact_path} is missing frozen_snapshot_helper_inventory_v1 row detail: " + ", ".join(unmapped))
+    for index, rt in enumerate(records, start=1):
+        for msg, ok in (
+            ("post-start scope", has_any(rt, ("post_start", "post-start"))),
+            ("workflow/catalog surface", has_any(rt, ("workflow", "catalog"))),
+            ("snapshot-backed, legacy fallback, or removal ticket mapping", has_any(rt, ("snapshot_backed", "legacy_fallback", "removal_ticket"))),
+        ):
+            if not ok:
+                unmapped.append(f"reader row {index} missing {msg}")
+    fail_if_missing("frozen_snapshot_helper_inventory_v1 row detail", unmapped)
 
 
 def require_fixed_quartet_inventory_surface_coverage():
@@ -380,83 +312,46 @@ def require_fixed_quartet_inventory_surface_coverage():
         ("rereview scope", ("rereview_scope", "rereview")), ("UI views", ("ui_views", "ui_view", "ui")),
     )
     records = [
-        r for r in iter_mapping_records(payload)
-        if any(t in normalized_payload_text(r) for t in ("product_owner", "ux", "architect", "fixed_quartet"))
-        and any(t in record_key_text(r) for t in ("surface", "module", "path", "assumption", "scope"))
+        rt for _, kt, rt in RECORDS
+        if has_any(rt, ("product_owner", "ux", "architect", "fixed_quartet"))
+        and any(t in kt for t in ("surface", "module", "path", "assumption", "scope"))
     ]
     missing = []
     for label, terms in required_surfaces:
-        matched = [r for r in records if any(normalized_term(t) in normalized_payload_text(r) for t in terms)]
+        matched = [rt for rt in records if has_any(rt, terms)]
         if not matched:
             missing.append(f"{label} surface")
-        elif not any(
-            any(t in normalized_payload_text(r) for t in ("migration", "legacy_behavior", "intentional_legacy"))
-            for r in matched
-        ):
+        elif not any(has_any(rt, ("migration", "legacy_behavior", "intentional_legacy")) for rt in matched):
             missing.append(f"{label} migration or legacy behavior")
-    if missing:
-        fail(f"{artifact_path} is missing hardcoded_fixed_quartet_inventory_v1 surface coverage: " + ", ".join(missing))
+    fail_if_missing("hardcoded_fixed_quartet_inventory_v1 surface coverage", missing)
 
 
 def require_routing_calibration_expected_selection_rows():
     sel_keys = ("expected_selection", "selected_reviewers", "selected_agents", "expected_outcome")
-    records = [
-        r for r in iter_mapping_records(payload)
-        if any(normalized_term(str(k)) in ("scenario", "case") for k in r.keys())
-    ]
-    missing = [
-        f"scenario row {i} expected selection"
-        for i, r in enumerate(records, start=1)
-        if not any(t in record_key_text(r) for t in sel_keys)
-    ]
+    records = [(kt, rt) for r, kt, rt in RECORDS if any(normalized_term(str(k)) in ("scenario", "case") for k in r.keys())]
+    missing = [f"scenario row {i} expected selection" for i, (kt, _) in enumerate(records, start=1) if not any(t in kt for t in sel_keys)]
     required_scenarios = (
-        ("UI/macOS", (("ui", "macos"), ("ui_only",))),
-        ("Rust retry/resume", (("rust", "retry", "resume"),)),
-        ("security/API", (("security", "api"),)),
-        ("reliability", (("reliability",),)),
-        ("rollout", (("rollout",),)),
+        ("UI/macOS", (("ui", "macos"), ("ui_only",))), ("Rust retry/resume", (("rust", "retry", "resume"),)),
+        ("security/API", (("security", "api"),)), ("reliability", (("reliability",),)), ("rollout", (("rollout",),)),
         ("under-specified", (("under_specified",), ("under-specified",))),
         ("override", (("override", "force_include", "force_exclude"),)),
         ("mandatory-overflow", (("mandatory_overflow",), ("mandatory-overflow",))),
     )
     for label, clauses in required_scenarios:
-        matched = [r for r in records if matches_any_clause(normalized_payload_text(r), clauses)]
+        matched = [(kt, rt) for kt, rt in records if matches_any_clause(rt, clauses)]
         if not matched:
             missing.append(f"{label} scenario")
-        elif not any(any(t in record_key_text(r) for t in sel_keys) for r in matched):
+        elif not any(any(t in kt for t in sel_keys) for kt, _ in matched):
             missing.append(f"{label} expected selection")
 
-    under_spec = [r for r in records if matches_any_clause(normalized_payload_text(r), (("under_specified",), ("under-specified",)))]
-    if under_spec and not any(
-        all(t in normalized_payload_text(r) for t in ("product_owner", "architect"))
-        and any(t in normalized_payload_text(r) for t in ("warning", "caution"))
-        for r in under_spec
+    for clauses, req_all, req_any, msg in (
+        ((("under_specified",), ("under-specified",)), ("product_owner", "architect"), ("warning", "caution"), "under-specified fallback product_owner plus architect caution"),
+        ((("mandatory_overflow",), ("mandatory-overflow",)), ("select_top_5", "mandatory_overflow_pruned", "rejected_alternatives"), (), "mandatory-overflow prune-with-warning outcome"),
     ):
-        missing.append("under-specified fallback product_owner plus architect caution")
-
-    overflow = [r for r in records if matches_any_clause(normalized_payload_text(r), (("mandatory_overflow",), ("mandatory-overflow",)))]
-    if overflow and not any(
-        all(t in normalized_payload_text(r) for t in ("select_top_5", "mandatory_overflow_pruned", "rejected_alternatives"))
-        for r in overflow
-    ):
-        missing.append("mandatory-overflow prune-with-warning outcome")
-
-    if missing:
-        fail(f"{artifact_path} is missing routing_calibration_report_v1 expected selection rows: " + ", ".join(missing))
-
-
-def require_ticket_map_review_routing_ingress_path():
-    require_clauses("implementation_ticket_map_v1 review_routing ingress path", (
-        ("RunStartOptionsV2.review_routing block", ("runstartoptionsv2", "review_routing")),
-        ("Swift launch/clone ingress", ("swift", "launch", "clone")),
-        ("Rust StartRunCmd ingress", ("startruncmd",)),
-        ("GraphQL startRun ingress", ("graphql", "startrun")),
-        ("MCP runs.start ingress", ("mcp", "runs.start")),
-        ("command journal redaction", ("command_journal", "redaction")),
-        ("persisted run snapshot truth", ("persisted", "snapshot")),
-        ("RoutingReceipt operator actions", ("routingreceipt", "operator_actions")),
-        ("AgentSelectionPlanV1 input snapshot hashes", ("agentselectionplanv1", "input_snapshot_hashes")),
-    ))
+        matched = [rt for _, rt in records if matches_any_clause(rt, clauses)]
+        if matched and not any(has_all(rt, req_all) and (not req_any or has_any(rt, req_any)) for rt in matched):
+            missing.append(msg)
+    fail_if_missing("routing_calibration_report_v1 expected selection rows", missing)
 
 
 contract_term_groups = {
@@ -523,22 +418,58 @@ contract_term_groups = {
     ),
 }
 
+SCHEMA_CLAUSES = {
+    "routing_contract_fixtures_v1": (
+        ("routing_contract_fixtures_v1 dynamic phase contract", (
+            ("system.routing YAML fixture", ("system.routing", "yaml")),
+            ("system_task proposal_review_router fixture", ("system_task", "proposal_review_router")),
+            ("dynamic_parallel YAML fixture", ("dynamic_parallel", "yaml")),
+            ("compiler-owned candidate bindings", ("candidate_bindings",)),
+            ("selected_outputs_from selector fixture", ("selected_outputs_from",)),
+            ("Swift Codable representation", ("swift", "codable")),
+            ("Rust serde representation", ("rust", "serde")),
+            ("compiled-plan snapshot", ("compiled_plan", "snapshot")),
+            ("invalid-case parity matrix", ("invalid_case", "parity_matrix")),
+            ("attempt-scoped selected_outputs_from run identity", ("selected_outputs_from", "run_id", "attempt")),
+            ("attempt-scoped selected_outputs_from plan binding", ("selected_outputs_from", "plan_hash", "binding_id")),
+            ("attempt-scoped selected_outputs_from execution identity", ("selected_outputs_from", "agent_execution_id", "proposal_review_v1")),
+        )),
+        ("routing_contract_fixtures_v1 validation guard cases", (
+            ("force_include validation", ("force_include",)), ("force_exclude validation", ("force_exclude",)),
+            ("mandatory conflict validation", ("mandatory_conflict",)), ("disabled rollout wave validation", ("disabled_rollout_wave",)),
+            ("unknown agent validation", ("unknown_agent",)), ("placeholder resolved agent validation", ("placeholder_resolved_agent",)),
+        )),
+    ),
+    "implementation_ticket_map_v1": (
+        ("implementation_ticket_map_v1 review_routing ingress path", (
+            ("RunStartOptionsV2.review_routing block", ("runstartoptionsv2", "review_routing")),
+            ("Swift launch/clone ingress", ("swift", "launch", "clone")),
+            ("Rust StartRunCmd ingress", ("startruncmd",)), ("GraphQL startRun ingress", ("graphql", "startrun")),
+            ("MCP runs.start ingress", ("mcp", "runs.start")), ("command journal redaction", ("command_journal", "redaction")),
+            ("persisted run snapshot truth", ("persisted", "snapshot")),
+            ("RoutingReceipt operator actions", ("routingreceipt", "operator_actions")),
+            ("AgentSelectionPlanV1 input snapshot hashes", ("agentselectionplanv1", "input_snapshot_hashes")),
+        )),
+    ),
+}
+
 SCHEMA_VALIDATORS = {
     "proposal_review_baseline_v1": (require_baseline_shadow_corpus, require_baseline_dependency_confirmations),
     "storage_compatibility_matrix_v1": (require_storage_compatibility_matrix_entity_coverage,),
     "routing_contract_fixtures_v1": (
-        require_routing_fixture_dynamic_phase_contract, require_routing_fixture_reviewer_count_coverage,
-        require_routing_fixture_validation_guard_cases, require_routing_fixture_deterministic_parity,
+        require_routing_fixture_reviewer_count_coverage, require_routing_fixture_deterministic_parity,
         require_routing_fixture_metadata_required_fields, require_routing_fixture_catalog_launch_scope,
     ),
     "frozen_snapshot_helper_inventory_v1": (require_frozen_snapshot_inventory_reader_mappings,),
     "hardcoded_fixed_quartet_inventory_v1": (require_fixed_quartet_inventory_surface_coverage,),
-    "implementation_ticket_map_v1": (require_ticket_map_acceptance_coverage, require_ticket_map_review_routing_ingress_path),
+    "implementation_ticket_map_v1": (require_ticket_map_acceptance_coverage,),
     "routing_calibration_report_v1": (require_routing_calibration_expected_selection_rows,),
 }
 
 if expected_schema not in contract_term_groups:
     fail(f"no minimum coverage validator registered for schema {expected_schema!r}")
 require_term_groups(expected_schema, contract_term_groups[expected_schema])
+for heading, clauses in SCHEMA_CLAUSES.get(expected_schema, ()):
+    require_clauses(heading, clauses)
 for validator in SCHEMA_VALIDATORS.get(expected_schema, ()):
     validator()

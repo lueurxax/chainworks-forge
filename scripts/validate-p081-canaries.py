@@ -25,12 +25,15 @@ class Canary:
     expected_decision: str
 
 
+def _require(cond: bool, message: str) -> None:
+    if not cond:
+        raise ValueError(message)
+
+
 def parse_scalar(line: str) -> tuple[str, str]:
-    if ":" not in line:
-        raise ValueError(f"expected key: value line, got {line!r}")
+    _require(":" in line, f"expected key: value line, got {line!r}")
     key, value = (part.strip() for part in line.split(":", 1))
-    if not key:
-        raise ValueError(f"expected non-empty key and value, got {line!r}")
+    _require(bool(key), f"expected non-empty key and value, got {line!r}")
     return key, value.strip('"').strip("'")
 
 
@@ -48,30 +51,24 @@ def parse_canaries(path: pathlib.Path) -> tuple[dict[str, str], list[Canary]]:
                 if current is not None:
                     canaries.append(current)
                 current = {}
-            elif current is None:
-                raise ValueError(f"{path}:{line_no}: canary field before list item")
+            else:
+                _require(current is not None, f"{path}:{line_no}: canary field before list item")
             key, value = parse_scalar(raw[4:])
-            if key not in CANARY_KEYS:
-                raise ValueError(f"{path}:{line_no}: unknown canary field {key!r}")
-            if key in current:
-                raise ValueError(f"{path}:{line_no}: duplicate canary field {key!r}")
+            _require(key in CANARY_KEYS, f"{path}:{line_no}: unknown canary field {key!r}")
+            _require(key not in current, f"{path}:{line_no}: duplicate canary field {key!r}")
             current[key] = value
             continue
-        if raw.startswith(" "):
-            raise ValueError(f"{path}:{line_no}: unsupported indentation")
+        _require(not raw.startswith(" "), f"{path}:{line_no}: unsupported indentation")
 
         if current is not None:
             canaries.append(current)
             current = None
         key, value = parse_scalar(raw)
-        if key not in TOP_LEVEL_KEYS:
-            raise ValueError(f"{path}:{line_no}: unknown top-level field {key!r}")
-        if key in seen_top:
-            raise ValueError(f"{path}:{line_no}: duplicate top-level field {key!r}")
+        _require(key in TOP_LEVEL_KEYS, f"{path}:{line_no}: unknown top-level field {key!r}")
+        _require(key not in seen_top, f"{path}:{line_no}: duplicate top-level field {key!r}")
         seen_top.add(key)
         if key == "canaries":
-            if value not in ("", "[]"):
-                raise ValueError(f"{path}:{line_no}: canaries must be a list, not scalar {value!r}")
+            _require(value in ("", "[]"), f"{path}:{line_no}: canaries must be a list, not scalar {value!r}")
         else:
             top[key] = value
 
@@ -80,62 +77,50 @@ def parse_canaries(path: pathlib.Path) -> tuple[dict[str, str], list[Canary]]:
 
     parsed: list[Canary] = []
     for index, item in enumerate(canaries, start=1):
-        if (missing := CANARY_KEYS - item.keys()):
-            raise ValueError(f"{path}: canary #{index} missing fields {sorted(missing)}")
-        if (extra := item.keys() - CANARY_KEYS):
-            raise ValueError(f"{path}: canary #{index} has unknown fields {sorted(extra)}")
-        if item["expected_decision"] not in EXPECTED_DECISIONS:
-            raise ValueError(f"{path}: canary #{index} has invalid expected_decision {item['expected_decision']!r}")
+        _require(not (missing := CANARY_KEYS - item.keys()), f"{path}: canary #{index} missing fields {sorted(missing)}")
+        _require(not (extra := item.keys() - CANARY_KEYS), f"{path}: canary #{index} has unknown fields {sorted(extra)}")
+        _require(
+            item["expected_decision"] in EXPECTED_DECISIONS,
+            f"{path}: canary #{index} has invalid expected_decision {item['expected_decision']!r}",
+        )
         parsed.append(Canary(row_id=item["row_id"], test_id=item["test_id"], expected_decision=item["expected_decision"]))
     return top, parsed
 
 
 def validate(root: pathlib.Path, canary_path: pathlib.Path, matrix_path: pathlib.Path, report_path: pathlib.Path) -> None:
     top, canaries = parse_canaries(canary_path)
-    if top.get("schema_version") != "boundary_policy_canaries_v1":
-        raise ValueError("P081: canary schema_version mismatch")
-    if top.get("proposal_id") != "proposal-081":
-        raise ValueError("P081: canary proposal_id mismatch")
-
     matrix, report = json.loads(matrix_path.read_text()), json.loads(report_path.read_text())
-    if top.get("matrix_id") != matrix.get("matrix_id"):
-        raise ValueError("P081: canary matrix_id does not match boundary matrix")
-    if report.get("schema_version") != "boundary_policy_shadow_coverage_report_v1":
-        raise ValueError("P081: shadow coverage report schema_version mismatch")
-    if report.get("matrix_id") != matrix.get("matrix_id"):
-        raise ValueError("P081: shadow coverage matrix_id mismatch")
+    for actual, expected, msg in (
+        (top.get("schema_version"), "boundary_policy_canaries_v1", "P081: canary schema_version mismatch"),
+        (top.get("proposal_id"), "proposal-081", "P081: canary proposal_id mismatch"),
+        (top.get("matrix_id"), matrix.get("matrix_id"), "P081: canary matrix_id does not match boundary matrix"),
+        (report.get("schema_version"), "boundary_policy_shadow_coverage_report_v1", "P081: shadow coverage report schema_version mismatch"),
+        (report.get("matrix_id"), matrix.get("matrix_id"), "P081: shadow coverage matrix_id mismatch"),
+    ):
+        _require(actual == expected, msg)
 
     matrix_ids = {row["row_id"] for row in matrix.get("rows") or []}
     canary_ids = [c.row_id for c in canaries]
-    if (dup := sorted({rid for rid in canary_ids if canary_ids.count(rid) > 1})):
-        raise ValueError(f"P081: duplicate canary row ids: {dup}")
-    if (missing := sorted(matrix_ids - set(canary_ids))):
-        raise ValueError(f"P081: canaries missing matrix rows: {missing}")
-    if (extra := sorted(set(canary_ids) - matrix_ids)):
-        raise ValueError(f"P081: canaries reference unknown matrix rows: {extra}")
+    _require(not (dup := sorted({rid for rid in canary_ids if canary_ids.count(rid) > 1})), f"P081: duplicate canary row ids: {dup}")
+    _require(not (missing := sorted(matrix_ids - set(canary_ids))), f"P081: canaries missing matrix rows: {missing}")
+    _require(not (extra := sorted(set(canary_ids) - matrix_ids)), f"P081: canaries reference unknown matrix rows: {extra}")
 
     by_row = {c.row_id: c for c in canaries}
     report_rows = report.get("rows") or []
     report_ids = {row.get("row_id") for row in report_rows}
-    if matrix_ids - report_ids:
-        raise ValueError(f"P081: shadow report missing matrix rows: {sorted(matrix_ids - report_ids)}")
+    _require(not (matrix_ids - report_ids), f"P081: shadow report missing matrix rows: {sorted(matrix_ids - report_ids)}")
     for row in report_rows:
         row_id = row.get("row_id")
-        if row_id not in by_row:
-            raise ValueError(f"P081: shadow report references non-canary row {row_id!r}")
+        _require(row_id in by_row, f"P081: shadow report references non-canary row {row_id!r}")
         canary = by_row[row_id]
-        if row.get("canary_covered") is not True:
-            raise ValueError(f"P081: shadow row {row_id} must be canary_covered=true")
-        if row.get("required_test_id") != canary.test_id:
-            raise ValueError(
-                f"P081: shadow row {row_id} required_test_id {row.get('required_test_id')!r} "
-                f"does not match canary {canary.test_id!r}"
-            )
-        if int(row.get("shadow_disagreement_count") or 0) != 0:
-            raise ValueError(f"P081: shadow row {row_id} has disagreement")
+        _require(row.get("canary_covered") is True, f"P081: shadow row {row_id} must be canary_covered=true")
+        _require(
+            row.get("required_test_id") == canary.test_id,
+            f"P081: shadow row {row_id} required_test_id {row.get('required_test_id')!r} does not match canary {canary.test_id!r}",
+        )
+        _require(int(row.get("shadow_disagreement_count") or 0) == 0, f"P081: shadow row {row_id} has disagreement")
 
-    if not any(c.expected_decision == "allow_redacted" for c in canaries):
-        raise ValueError("P081: canaries must include allow_redacted observer proof")
+    _require(any(c.expected_decision == "allow_redacted" for c in canaries), "P081: canaries must include allow_redacted observer proof")
     print(f"P081: structured canary validation passed for {len(canaries)} rows against {canary_path.relative_to(root)}")
 
 

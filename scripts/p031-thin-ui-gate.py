@@ -117,16 +117,11 @@ DEFAULT_FORBIDDEN_PATTERNS = {
         r"\bRunPlanFile\b", r"\brawArtifact",
     ],
     "removed_write_controls": [
-        r"\bideas\.create\b", r"\bruns\.start\b", r"\bruns\.cancel\b",
-        r"\bstages\.retry\b", r"\bapprovals\.resolve\b", r"\bsteward\.run_analysis\b",
-        r"\bsession\.reset\b", r"\bsession\.resume\b", r"\bruns\.clone\b",
-        r"\bruns\.compare\b", r"\bexperiments\.launch\b", r"\bruntime\.health\b",
-        r"\bagents\.reset\b", r"\bagent\.reset\b", r"\bruntime-health\b",
-        r"\bagent-reset\b", r"\breset-session\b", r"\bresume-session\b",
+        *[rf"\b{re.escape(cid)}\b" for cid in REMOVED_WRITE_CONTROL_IDS],
+        r"\bagent\.reset\b", r"\bruntime-health\b", r"\bagent-reset\b",
+        r"\breset-session\b", r"\bresume-session\b",
         r"(?mi)^\s*(query|subscription)\s+[A-Za-z0-9_]*(CreateIdea|StartRun|CancelRun|RetryStage|ResolveApproval|RunSteward|ResetSession|ResumeRun|CloneRun|CompareRun|LaunchExperiment|RuntimeHealth|AgentReset|ResetAgent|CommandReceipt|ClientCommandID)[A-Za-z0-9_]*\b",
-        r"Button\s*\(\s*\"Approve\"", r"Button\s*\(\s*\"Reject\"",
-        r"Button\s*\(\s*\"Start Run\"", r"Button\s*\(\s*\"Cancel Run\"",
-        r"Button\s*\(\s*\"Retry Stage\"",
+        *[rf'Button\s*\(\s*"{label}"' for label in ("Approve", "Reject", "Start Run", "Cancel Run", "Retry Stage")],
     ],
 }
 
@@ -163,6 +158,40 @@ def entry_path(entry: Any) -> str | None:
     if isinstance(entry, dict) and isinstance(entry.get("path"), str):
         return normalize_path(entry["path"])
     return None
+
+
+def _load_typed_list_doc(
+    repo_root: Path, rel_path: Path, missing_msg: str, label: str, expected_schema: str, list_key: str
+) -> tuple[list[Any] | None, list[str]]:
+    doc, load_err = _load_json_object(repo_root / rel_path, missing_msg, label)
+    if load_err or doc is None:
+        return None, [load_err or f"proposal-031: {label} must be a JSON object"]
+    errors: list[str] = []
+    if doc.get("schema_version") != expected_schema:
+        errors.append(f"{label} schema_version must be {expected_schema!r}, got {doc.get('schema_version')!r}")
+    items = doc.get(list_key)
+    if not isinstance(items, list):
+        errors.append(f"{label} key {list_key} must be an array")
+        return None, errors
+    return items, errors
+
+
+def _is_excluded_rel(rel: str) -> bool:
+    return rel.startswith(EXCLUDED_REPO_FILE_PREFIXES) or "/target/" in f"/{rel}/"
+
+
+def _check_git_ref_match(
+    errors: list[str], subject: str, commit_sha: str, tree_id: str, live_commit: str, live_tree: str
+) -> None:
+    for field, actual, live, live_label in (
+        ("commit_sha", commit_sha, live_commit, "live HEAD"),
+        ("tree_id", tree_id, live_tree, "live HEAD^{tree}"),
+    ):
+        if actual and actual != live:
+            errors.append(
+                f"P041 {subject} {field} {actual[:12]} does not match "
+                f"{live_label} {live[:12]}; rerun './scripts/test-gate.sh proposal-041'"
+            )
 
 
 def _load_json_object(path: Path, missing_msg: str, label: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -352,14 +381,14 @@ def repo_files(repo_root: Path, glob: str) -> set[str]:
                 if not filename.endswith(suffix):
                     continue
                 rel = normalize_path((Path(dirpath) / filename).relative_to(repo_root).as_posix())
-                if not rel.startswith(EXCLUDED_REPO_FILE_PREFIXES) and "/target/" not in f"/{rel}/":
+                if not _is_excluded_rel(rel):
                     files.add(rel)
         return files
 
     for path in repo_root.glob(glob):
         if path.is_file():
             rel = normalize_path(path.relative_to(repo_root).as_posix())
-            if not rel.startswith(EXCLUDED_REPO_FILE_PREFIXES) and "/target/" not in f"/{rel}/":
+            if not _is_excluded_rel(rel):
                 files.add(rel)
     return files
 
@@ -497,24 +526,16 @@ def validate_inventory(repo_root: Path) -> GateResult:
 
 
 def validate_write_path_guide(repo_root: Path) -> GateResult:
-    guide, load_err = _load_json_object(
-        repo_root / WRITE_PATH_GUIDE_PATH,
+    rows, errors = _load_typed_list_doc(
+        repo_root,
+        WRITE_PATH_GUIDE_PATH,
         "proposal-031: missing docs/reference/p031-operator-write-path-guide.json; "
         "P031 gate fails closed until the docs-owned operator write-path guide exists",
         "operator write-path guide",
+        REQUIRED_WRITE_PATH_GUIDE_SCHEMA_VERSION,
+        "rows",
     )
-    if load_err or guide is None:
-        return GateResult([load_err or "proposal-031: operator write-path guide must be a JSON object"])
-
-    errors: list[str] = []
-    if guide.get("schema_version") != REQUIRED_WRITE_PATH_GUIDE_SCHEMA_VERSION:
-        errors.append(
-            f"operator write-path guide schema_version must be "
-            f"{REQUIRED_WRITE_PATH_GUIDE_SCHEMA_VERSION!r}, got {guide.get('schema_version')!r}"
-        )
-    rows = guide.get("rows")
-    if not isinstance(rows, list):
-        errors.append("operator write-path guide key rows must be an array")
+    if rows is None:
         return GateResult(errors)
 
     seen_control_ids: dict[str, int] = {}
@@ -611,24 +632,16 @@ def evidence_status(path: Path) -> str | None:
 
 
 def validate_phase0_manifest(repo_root: Path) -> GateResult:
-    manifest, load_err = _load_json_object(
-        repo_root / PHASE0_MANIFEST_PATH,
+    entries, errors = _load_typed_list_doc(
+        repo_root,
+        PHASE0_MANIFEST_PATH,
         "proposal-031: missing docs/reference/p031-phase-0-artifact-manifest.json; "
         "P031 gate fails closed until Phase 0 artifacts are inventoried",
         "Phase 0 manifest",
+        REQUIRED_PHASE0_MANIFEST_SCHEMA_VERSION,
+        "entries",
     )
-    if load_err or manifest is None:
-        return GateResult([load_err or "proposal-031: Phase 0 manifest must be a JSON object"])
-
-    errors: list[str] = []
-    if manifest.get("schema_version") != REQUIRED_PHASE0_MANIFEST_SCHEMA_VERSION:
-        errors.append(
-            f"Phase 0 manifest schema_version must be "
-            f"{REQUIRED_PHASE0_MANIFEST_SCHEMA_VERSION!r}, got {manifest.get('schema_version')!r}"
-        )
-    entries = manifest.get("entries")
-    if not isinstance(entries, list):
-        errors.append("Phase 0 manifest key entries must be an array")
+    if entries is None:
         return GateResult(errors)
 
     entries_by_id: dict[str, dict[str, Any]] = {}
@@ -713,16 +726,7 @@ def _require_ready_provenance(
         if not non_empty_string(value):
             errors.append(f"P041 {label} provenance requires non-empty {field} for ready_same_tree_verified live git provenance")
 
-    if commit_sha and commit_sha != live_commit:
-        errors.append(
-            f"P041 {label} provenance commit_sha {commit_sha[:12]} does not match "
-            f"live HEAD {live_commit[:12]}; rerun './scripts/test-gate.sh proposal-041'"
-        )
-    if tree_id and tree_id != live_tree:
-        errors.append(
-            f"P041 {label} provenance tree_id {tree_id[:12]} does not match "
-            f"live HEAD^{{tree}} {live_tree[:12]}; rerun './scripts/test-gate.sh proposal-041'"
-        )
+    _check_git_ref_match(errors, f"{label} provenance", commit_sha or "", tree_id or "", live_commit, live_tree)
     if provenance.get("tree_clean") is not True:
         errors.append(f"P041 {label} provenance must set tree_clean=true for ready_same_tree_verified")
     if status_line_count != 0:
@@ -780,11 +784,7 @@ def validate_p041_parity_row(repo_root: Path) -> GateResult:
     live_status = _git_status_snapshot(repo_root) if ready else None
     prov = row.get("provenance", {})
     row_commit, row_tree = prov.get("commit_sha", ""), prov.get("tree_id", "")
-
-    if live_commit and row_commit and row_commit != live_commit:
-        errors.append(f"P041 runtime row commit_sha {row_commit[:12]} does not match live HEAD {live_commit[:12]}; rerun './scripts/test-gate.sh proposal-041'")
-    if live_tree and row_tree and row_tree != live_tree:
-        errors.append(f"P041 runtime row tree_id {row_tree[:12]} does not match live HEAD^{{tree}} {live_tree[:12]}; rerun './scripts/test-gate.sh proposal-041'")
+    _check_git_ref_match(errors, "runtime row", row_commit if live_commit else "", row_tree if live_tree else "", live_commit, live_tree)
 
     if ready:
         if not live_commit or not live_tree or live_status is None:
@@ -930,26 +930,53 @@ class P031ThinUIGateTests(unittest.TestCase):
         (pub / "p031-phase-0-manifest-row.json").write_text(json.dumps(row))
         (pub / "p031-p041-parity-evidence.json").write_text(json.dumps(detail))
 
+    def _assert_result_fails(self, result: GateResult, *tokens: str) -> None:
+        self.assertFalse(result.ok)
+        self.assertTrue(any(all(t in e for t in tokens) for e in result.errors), f"expected {tokens} in {result.errors}")
+
     def _assert_p041_row_error(self, row_updates: dict[str, Any], *tokens: str) -> None:
         root = self.make_repo()
         self.write_p041_runtime(root, row_updates=row_updates)
-        result = validate_p041_parity_row(root)
-        self.assertFalse(result.ok)
-        self.assertTrue(any(all(t in e for t in tokens) for e in result.errors), f"expected {tokens} in {result.errors}")
+        self._assert_result_fails(validate_p041_parity_row(root), *tokens)
 
     def _assert_forbidden_snippets(self, group: str, snippets: list[tuple[str, str]]) -> None:
         for name, snippet in snippets:
             with self.subTest(name=name):
                 root = self.make_repo(f"{snippet}\n")
                 self.write_inventory(root)
-                result = validate_inventory(root)
-                self.assertFalse(result.ok)
-                self.assertTrue(any(f"forbidden P031 {group} pattern" in e for e in result.errors), result.errors)
+                self._assert_result_fails(validate_inventory(root), f"forbidden P031 {group} pattern")
 
     def _assert_inventory_fails(self, root: Path, *tokens: str) -> None:
-        result = validate_inventory(root)
+        self._assert_result_fails(validate_inventory(root), *tokens)
+
+    def _assert_file_fails(self, rel_path: str, content: str, *tokens: str, **inv_updates: Any) -> None:
+        root = self.make_repo("struct RunsHomeView {}\n")
+        self.write_file(root, rel_path, content)
+        self.write_inventory(root, **inv_updates)
+        self._assert_inventory_fails(root, *tokens)
+
+    def _assert_guide_fails(self, rows: list[dict[str, Any]], *tokens: str) -> GateResult:
+        root = self.make_repo()
+        self.write_guide(root, rows=rows)
+        result = validate_write_path_guide(root)
         self.assertFalse(result.ok)
-        self.assertTrue(any(all(t in e for t in tokens) for e in result.errors), result.errors)
+        for token in tokens:
+            self.assertTrue(any(token in e for e in result.errors), result.errors)
+        return result
+
+    def _guide_rows_with(self, control_id: str, **updates: Any) -> list[dict[str, Any]]:
+        rows = self.complete_guide_rows()
+        for row in rows:
+            if row["removed_control_id"] == control_id:
+                row.update(updates)
+        return rows
+
+    @staticmethod
+    def _degraded_contract(path: str) -> dict[str, Any]:
+        return {
+            "path": path, "degraded_state_only": True, "control_plane_truth_only": True,
+            "restores_local_orchestration": False, "restores_local_writes": False,
+        }
 
     def test_missing_inventory_fails_closed(self) -> None:
         result = validate_inventory(self.make_repo())
@@ -1014,48 +1041,25 @@ class P031ThinUIGateTests(unittest.TestCase):
         self.assertTrue(validate_write_path_guide(root).ok)
 
     def test_write_path_guide_requires_complete_removed_control_coverage(self) -> None:
-        root = self.make_repo()
-        self.write_guide(root, rows=[r for r in self.complete_guide_rows() if r["removed_control_id"] != "runs.cancel"])
-        result = validate_write_path_guide(root)
-        self.assertFalse(result.ok)
-        self.assertTrue(any("runs.cancel" in e for e in result.errors), result.errors)
+        self._assert_guide_fails([r for r in self.complete_guide_rows() if r["removed_control_id"] != "runs.cancel"], "runs.cancel")
 
     def test_write_path_guide_rows_require_contract_fields(self) -> None:
-        root = self.make_repo()
         rows = self.complete_guide_rows()
         rows[0] = {
             "removed_control_id": "ideas.create", "removed_control_label": "",
             "external_workflow_kind": "CLI", "external_workflow_name_or_tool": "",
             "required_identifiers": [], "validation_status": "unknown",
         }
-        self.write_guide(root, rows=rows)
-        result = validate_write_path_guide(root)
-        self.assertFalse(result.ok)
-        for token in ("missing required keys", "removed_control_label must be non-empty", "required_identifiers must not be empty"):
-            self.assertTrue(any(token in e for e in result.errors), result.errors)
+        self._assert_guide_fails(rows, "missing required keys", "removed_control_label must be non-empty", "required_identifiers must not be empty")
 
     def test_write_path_guide_approval_resolution_requires_copied_identifiers(self) -> None:
-        root = self.make_repo()
-        rows = self.complete_guide_rows()
-        for row in rows:
-            if row["removed_control_id"] == "approvals.resolve":
-                row["required_identifiers"] = ["approval_id", "run_id"]
-        self.write_guide(root, rows=rows)
-        result = validate_write_path_guide(root)
-        self.assertFalse(result.ok)
-        self.assertTrue(any("stage_id" in e for e in result.errors), result.errors)
+        self._assert_guide_fails(self._guide_rows_with("approvals.resolve", required_identifiers=["approval_id", "run_id"]), "stage_id")
 
     def test_write_path_guide_requires_identifiers_for_normalized_approval_control_id(self) -> None:
-        root = self.make_repo()
-        rows = self.complete_guide_rows()
-        for row in rows:
-            if row["removed_control_id"] == "approvals.resolve":
-                row["removed_control_id"] = "approvals resolve"
-                row["required_identifiers"] = ["approval_id", "run_id"]
-        self.write_guide(root, rows=rows)
-        result = validate_write_path_guide(root)
-        self.assertFalse(result.ok)
-        self.assertTrue(any("stage_id" in e for e in result.errors), result.errors)
+        self._assert_guide_fails(
+            self._guide_rows_with("approvals.resolve", removed_control_id="approvals resolve", required_identifiers=["approval_id", "run_id"]),
+            "stage_id",
+        )
 
     def test_write_path_guide_removed_controls_require_control_specific_identifiers(self) -> None:
         for cid, ids, missing in (
@@ -1063,15 +1067,7 @@ class P031ThinUIGateTests(unittest.TestCase):
             ("runs.start", ["run_id"], "idea_id"), ("agents.reset", ["agent_id"], "run_id"),
         ):
             with self.subTest(control_id=cid):
-                root = self.make_repo()
-                rows = self.complete_guide_rows()
-                for row in rows:
-                    if row["removed_control_id"] == cid:
-                        row["required_identifiers"] = ids
-                self.write_guide(root, rows=rows)
-                result = validate_write_path_guide(root)
-                self.assertFalse(result.ok)
-                self.assertTrue(any(missing in e for e in result.errors), result.errors)
+                self._assert_guide_fails(self._guide_rows_with(cid, required_identifiers=ids), missing)
 
     def test_valid_inventory_passes_clean_view(self) -> None:
         root = self.make_repo("import SwiftUI\nstruct RunsHomeView {}\n")
@@ -1120,9 +1116,7 @@ class P031ThinUIGateTests(unittest.TestCase):
             "id": "freshness_baseline", "path": evidence_path,
             "owner_role": "P031 macOS thin UI owner", "validation_status": "ready", "blocking_phase": "Phase 0d",
         }])
-        result = validate_phase0_manifest(root)
-        self.assertFalse(result.ok)
-        self.assertTrue(any("evidence status is BLOCKED" in e for e in result.errors), result.errors)
+        self._assert_result_fails(validate_phase0_manifest(root), "evidence status is BLOCKED")
 
     def test_manifest_allows_later_phase_blockers_when_they_are_not_marked_ready(self) -> None:
         root = self.make_repo()
@@ -1141,32 +1135,25 @@ class P031ThinUIGateTests(unittest.TestCase):
         self.write_file(root, degraded_path, "struct DegradedRunsHomeView {}\n")
         self.write_inventory(root, degraded_fail_closed_files=[degraded_path])
         self._assert_inventory_fails(root, "degraded_fail_closed_files[0] must be an object")
-        self.write_inventory(root, degraded_fail_closed_files=[{
-            "path": degraded_path, "degraded_state_only": True, "control_plane_truth_only": True,
-            "restores_local_orchestration": False, "restores_local_writes": False,
-        }])
+        self.write_inventory(root, degraded_fail_closed_files=[self._degraded_contract(degraded_path)])
         self.assertTrue(validate_inventory(root).ok)
 
     def test_degraded_fail_closed_files_are_scanned_for_local_orchestration(self) -> None:
-        root = self.make_repo("struct RunsHomeView {}\n")
         degraded_path = "Chainworks Forge/Views/DegradedRunsHomeView.swift"
-        self.write_file(root, degraded_path, "let service: ExecutionService\n")
-        self.write_inventory(root, degraded_fail_closed_files=[{
-            "path": degraded_path, "degraded_state_only": True, "control_plane_truth_only": True,
-            "restores_local_orchestration": False, "restores_local_writes": False,
-        }])
-        self._assert_inventory_fails(root, degraded_path, "forbidden P031 local_write_fallback pattern")
+        self._assert_file_fails(
+            degraded_path, "let service: ExecutionService\n",
+            degraded_path, "forbidden P031 local_write_fallback pattern",
+            degraded_fail_closed_files=[self._degraded_contract(degraded_path)],
+        )
 
     def test_inventory_path_category_overlap_fails_closed(self) -> None:
-        view_path = "Chainworks Forge/Views/RunsHomeView.swift"
         root = self.make_repo("struct RunsHomeView {}\n")
-        self.write_inventory(root, explicit_exclusions=[view_path])
+        self.write_inventory(root, explicit_exclusions=["Chainworks Forge/Views/RunsHomeView.swift"])
         self._assert_inventory_fails(root, "overlaps")
 
     def test_inventory_path_category_nested_overlap_fails_closed(self) -> None:
-        view_path = "Chainworks Forge/Views/RunsHomeView.swift"
         root = self.make_repo("struct RunsHomeView {}\n")
-        self.write_inventory(root, governed_swift_files=["Chainworks Forge/Views"], explicit_exclusions=[{"path": view_path, "reason": "attempted nested exclusion"}])
+        self.write_inventory(root, governed_swift_files=["Chainworks Forge/Views"], explicit_exclusions=[{"path": "Chainworks Forge/Views/RunsHomeView.swift", "reason": "attempted nested exclusion"}])
         self._assert_inventory_fails(root, "overlaps")
 
     def test_explicit_exclusions_require_review_reason(self) -> None:
@@ -1179,23 +1166,14 @@ class P031ThinUIGateTests(unittest.TestCase):
         self.assertTrue(validate_inventory(root).ok)
 
     def test_uncovered_view_fails(self) -> None:
-        root = self.make_repo("struct RunsHomeView {}\n")
-        self.write_file(root, "Chainworks Forge/Views/NewThinView.swift", "struct NewThinView {}\n")
-        self.write_inventory(root)
-        self._assert_inventory_fails(root, "NewThinView.swift")
+        self._assert_file_fails("Chainworks Forge/Views/NewThinView.swift", "struct NewThinView {}\n", "NewThinView.swift")
 
     def test_uncovered_p031_support_file_fails(self) -> None:
-        root = self.make_repo("struct RunsHomeView {}\n")
-        self.write_file(root, "Chainworks Forge/Support/P031ThinStore.swift", "struct P031ThinStore {}\n")
-        self.write_inventory(root)
-        self._assert_inventory_fails(root, "P031ThinStore.swift")
+        self._assert_file_fails("Chainworks Forge/Support/P031ThinStore.swift", "struct P031ThinStore {}\n", "P031ThinStore.swift")
 
     def test_uncovered_p031_support_symbol_fails_even_without_p031_filename(self) -> None:
-        root = self.make_repo("struct RunsHomeView {}\n")
-        support_path = "Chainworks Forge/Support/ThinWorkflowReadStore.swift"
-        self.write_file(root, support_path, "struct ThinWorkflowReadStore: P031WorkflowReadStore {}\n")
-        self.write_inventory(root)
-        self._assert_inventory_fails(root, support_path)
+        path = "Chainworks Forge/Support/ThinWorkflowReadStore.swift"
+        self._assert_file_fails(path, "struct ThinWorkflowReadStore: P031WorkflowReadStore {}\n", path)
 
     def test_forbidden_pattern_fails(self) -> None:
         root = self.make_repo("let client = MCPCommandClient()\n")
@@ -1252,39 +1230,24 @@ class P031ThinUIGateTests(unittest.TestCase):
         self.assertTrue(validate_inventory(root).ok)
 
     def test_generated_graphql_mutation_output_fails(self) -> None:
-        root = self.make_repo("struct RunsHomeView {}\n")
-        generated_path = "Chainworks Forge/Generated/GraphQL/Mutations.swift"
-        self.write_file(root, generated_path, "struct StartRunMutation: GraphQLMutation {}\n")
-        self.write_inventory(root, generated_graphql_outputs=[generated_path])
-        self._assert_inventory_fails(root, "forbidden P031 graphql_mutations pattern")
+        path = "Chainworks Forge/Generated/GraphQL/Mutations.swift"
+        self._assert_file_fails(path, "struct StartRunMutation: GraphQLMutation {}\n", "forbidden P031 graphql_mutations pattern", generated_graphql_outputs=[path])
 
     def test_governed_graphql_mutation_document_fails(self) -> None:
-        root = self.make_repo("struct RunsHomeView {}\n")
         doc = "Chainworks Forge/GraphQL/StartRun.graphql"
-        self.write_file(root, doc, "mutation StartRun { startRun(input: {}) { run { id } } }\n")
-        self.write_inventory(root, governed_graphql_documents=[doc])
-        self._assert_inventory_fails(root, doc, "forbidden P031 graphql_mutations pattern")
+        self._assert_file_fails(doc, "mutation StartRun { startRun(input: {}) { run { id } } }\n", doc, "forbidden P031 graphql_mutations pattern", governed_graphql_documents=[doc])
 
     def test_uncovered_gql_document_fails_closed(self) -> None:
-        root = self.make_repo("struct RunsHomeView {}\n")
         doc = "Chainworks Forge/GraphQL/RunsHome.gql"
-        self.write_file(root, doc, "query RunsHome { runs { id } }\n")
-        self.write_inventory(root)
-        self._assert_inventory_fails(root, doc)
+        self._assert_file_fails(doc, "query RunsHome { runs { id } }\n", doc)
 
     def test_governed_gql_mutation_document_fails(self) -> None:
-        root = self.make_repo("struct RunsHomeView {}\n")
         doc = "Chainworks Forge/GraphQL/StartRun.gql"
-        self.write_file(root, doc, "mutation StartRun { startRun(input: {}) { run { id } } }\n")
-        self.write_inventory(root, governed_graphql_documents=[doc])
-        self._assert_inventory_fails(root, doc, "forbidden P031 graphql_mutations pattern")
+        self._assert_file_fails(doc, "mutation StartRun { startRun(input: {}) { run { id } } }\n", doc, "forbidden P031 graphql_mutations pattern", governed_graphql_documents=[doc])
 
     def test_governed_graphql_document_with_removed_control_operation_name_fails(self) -> None:
-        root = self.make_repo("struct RunsHomeView {}\n")
         doc = "Chainworks Forge/GraphQL/StartRunReadback.graphql"
-        self.write_file(root, doc, "query StartRunReadback { runs { id } }\n")
-        self.write_inventory(root, governed_graphql_documents=[doc])
-        self._assert_inventory_fails(root, doc, "forbidden P031 removed_write_controls pattern")
+        self._assert_file_fails(doc, "query StartRunReadback { runs { id } }\n", doc, "forbidden P031 removed_write_controls pattern", governed_graphql_documents=[doc])
 
     def test_directory_inventory_entry_covers_nested_view(self) -> None:
         root = self.make_repo("struct RunsHomeView {}\n")
@@ -1293,12 +1256,9 @@ class P031ThinUIGateTests(unittest.TestCase):
         self.assertTrue(validate_inventory(root).ok)
 
     def test_generated_graphql_output_directory_is_scanned(self) -> None:
-        root = self.make_repo("struct RunsHomeView {}\n")
         gen_dir = "Chainworks Forge/Generated/GraphQL"
         gen_path = f"{gen_dir}/Mutations.swift"
-        self.write_file(root, gen_path, "struct StartRunMutation: GraphQLMutation {}\n")
-        self.write_inventory(root, generated_graphql_outputs=[gen_dir])
-        self._assert_inventory_fails(root, gen_path, "forbidden P031 graphql_mutations pattern")
+        self._assert_file_fails(gen_path, "struct StartRunMutation: GraphQLMutation {}\n", gen_path, "forbidden P031 graphql_mutations pattern", generated_graphql_outputs=[gen_dir])
 
     def test_provider_toolchain_graphql_cache_is_not_repo_surface(self) -> None:
         root = self.make_repo("struct RunsHomeView {}\n")
