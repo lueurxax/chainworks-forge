@@ -64,43 +64,24 @@ impl AcpSession {
         Self::start_with_cleanup(child, req, config, None).await
     }
 
-    /// Start a new transport-backed session and remove `cleanup_path` when the
-    /// session is eventually closed.
+    /// Start a new transport-backed session and remove `cleanup_path` on close.
     pub async fn start_with_cleanup(
         child: tokio::process::Child,
         req: &ExecutionRequest,
         config: &AcpSessionConfig<'_>,
         cleanup_path: Option<PathBuf>,
     ) -> Result<Self> {
-        Self::start_with_cleanup_paths(
-            child,
-            req,
-            config,
-            cleanup_path
-                .into_iter()
-                .map(CleanupPathSpec::delete)
-                .collect(),
-        )
-        .await
+        Self::start_with_cleanup_paths(child, req, config, cleanup_path.into_iter().map(CleanupPathSpec::delete).collect()).await
     }
 
-    /// Start a new transport-backed session and remove every cleanup path when
-    /// the session is eventually closed. If transport startup fails, the paths
-    /// are removed before returning the error.
+    /// Start a new transport-backed session and remove every cleanup path on close.
     pub async fn start_with_cleanup_paths(
         child: tokio::process::Child,
         req: &ExecutionRequest,
         config: &AcpSessionConfig<'_>,
         cleanup_paths: Vec<CleanupPathSpec>,
     ) -> Result<Self> {
-        Self::start_with_cleanup_paths_and_xcode_shim_grants(
-            child,
-            req,
-            config,
-            cleanup_paths,
-            Vec::new(),
-        )
-        .await
+        Self::start_with_cleanup_paths_and_xcode_shim_grants(child, req, config, cleanup_paths, Vec::new()).await
     }
 
     pub async fn start_with_cleanup_paths_and_xcode_shim_grants(
@@ -113,30 +94,27 @@ impl AcpSession {
         let transport = match AcpTransportSession::start(child, req, config).await {
             Ok(transport) => transport,
             Err(err) => {
-                cleanup_paths
-                    .iter()
-                    .for_each(|spec| cleanup_path(&spec.path));
-                xcode_shim_grants
-                    .iter()
-                    .for_each(XcodeShimGrantCleanup::remove);
+                cleanup_paths.iter().for_each(|spec| { let _ = fs::remove_dir_all(&spec.path); });
+                xcode_shim_grants.iter().for_each(XcodeShimGrantCleanup::remove);
                 return Err(err);
             }
         };
+        let restricted = restricted_evidence_request(req);
         Ok(Self {
             transport,
-            cleanup_paths: if restricted_evidence_request(req) {
+            cleanup_paths: if restricted {
                 cleanup_paths.into_iter().map(|spec| CleanupPathSpec::delete(spec.path)).collect()
-            } else { cleanup_paths },
+            } else {
+                cleanup_paths
+            },
             xcode_shim_grants,
-            restricted_evidence: restricted_evidence_request(req),
+            restricted_evidence: restricted,
         })
     }
 
-    /// Send a prompt through the live ACP session and return the prompt
-    /// result. The transport stays open for later reuse.
+    /// Send a prompt through the live ACP session; transport stays open for reuse.
     pub async fn prompt(&mut self, req: &ExecutionRequest) -> Result<ExecutionResult> {
-        self.prompt_with_optional_close_signal(req, None, Arc::new(NoopAcpPromptProgressSink))
-            .await
+        self.prompt_with_optional_close_signal(req, None, Arc::new(NoopAcpPromptProgressSink)).await
     }
 
     pub async fn prompt_with_progress_sink(
@@ -144,8 +122,7 @@ impl AcpSession {
         req: &ExecutionRequest,
         progress_sink: Arc<dyn AcpPromptProgressSink>,
     ) -> Result<ExecutionResult> {
-        self.prompt_with_optional_close_signal(req, None, progress_sink)
-            .await
+        self.prompt_with_optional_close_signal(req, None, progress_sink).await
     }
 
     pub async fn prompt_with_close_signal(
@@ -153,12 +130,25 @@ impl AcpSession {
         req: &ExecutionRequest,
         close_rx: &mut watch::Receiver<bool>,
     ) -> Result<ExecutionResult> {
-        self.prompt_with_optional_close_signal(
-            req,
-            Some(close_rx),
-            Arc::new(NoopAcpPromptProgressSink),
-        )
-        .await
+        self.prompt_with_optional_close_signal(req, Some(close_rx), Arc::new(NoopAcpPromptProgressSink)).await
+    }
+
+    fn set_xcode_shim_active_prompt(&self, active: bool) {
+        self.xcode_shim_grants.iter().for_each(|grant| grant.set_active_prompt(active));
+    }
+
+    fn attach_external_and_receipt_capture(
+        &self,
+        mut capture: Option<ProviderSessionStoreCapture>,
+        context: &ProviderSessionStoreArchiveContext,
+    ) -> Result<Option<ProviderSessionStoreCapture>> {
+        if capture.is_none() {
+            capture = stage_external_provider_session_store(context)?;
+        }
+        if let Some(receipt) = self.transport.runtime_receipt() {
+            capture = Some(stage_runtime_receipt_capture(capture, context, receipt)?);
+        }
+        Ok(capture)
     }
 
     async fn prompt_with_optional_close_signal(
@@ -167,9 +157,7 @@ impl AcpSession {
         close_rx: Option<&mut watch::Receiver<bool>>,
         progress_sink: Arc<dyn AcpPromptProgressSink>,
     ) -> Result<ExecutionResult> {
-        self.xcode_shim_grants
-            .iter()
-            .for_each(|grant| grant.set_active_prompt(true));
+        self.set_xcode_shim_active_prompt(true);
         let prompt_result = match close_rx {
             Some(close_rx) => {
                 self.transport
@@ -183,12 +171,10 @@ impl AcpSession {
             }
         };
         crate::prompt_observation::finished();
+        self.set_xcode_shim_active_prompt(false);
         let prompt_result = match prompt_result {
             Ok(prompt_result) => prompt_result,
             Err(error) => {
-                self.xcode_shim_grants
-                    .iter()
-                    .for_each(|grant| grant.set_active_prompt(false));
                 if !req.uses_workflow_records() {
                     if let Some(result) = self
                         .recover_codex_task_complete_after_prompt_error(req, error.to_string())
@@ -212,9 +198,6 @@ impl AcpSession {
                 return Err(error);
             }
         };
-        self.xcode_shim_grants
-            .iter()
-            .for_each(|grant| grant.set_active_prompt(false));
         let (
             status,
             artifact_paths,
@@ -248,17 +231,9 @@ impl AcpSession {
             }
         }
         let mcp_observation = self.transport.mcp_observation();
-        let actual_mcp_extensions = mcp_observation
-            .as_ref()
-            .map(|observation| observation.actual_extensions.clone())
-            .unwrap_or_default();
-        let actual_mcp_runtime_ids = mcp_observation
-            .as_ref()
-            .map(|observation| observation.actual_runtime_ids.clone())
-            .unwrap_or_default();
+        let (actual_mcp_extensions, actual_mcp_runtime_ids) =
+            mcp_extensions_and_runtime_ids(&mcp_observation);
         Ok(ExecutionResult {
-            agent_execution_id: req.agent_execution_id.unwrap_or_else(AgentExecutionId::new),
-            status,
             artifact_paths,
             discovered_artifacts,
             pre_prompt_expected_outputs,
@@ -267,15 +242,11 @@ impl AcpSession {
             cost_cents: usage.as_ref().and_then(|snapshot| snapshot.cost_cents),
             usage,
             provider_session_id: Some(self.transport.session_id().to_string()),
-            reused_existing_session: false,
-            session_generation_id: None,
             mcp_observation,
             actual_mcp_extensions,
             actual_mcp_runtime_ids,
             mcp_session_startup_latency_ms: self.transport.mcp_session_startup_latency_ms(),
             xcode_shim_warning_events,
-            close_diagnostic: None,
-            provider_session_store_capture: None,
             provider_session_store_recovery,
             acp_pre_initialize_local_latency_ms: Some(acp_pre_initialize_local_latency_ms),
             acp_initialize_latency_ms: Some(acp_initialize_latency_ms),
@@ -286,7 +257,10 @@ impl AcpSession {
             acp_pre_prompt_metadata_digest_bytes,
             legacy_broad_discovery_snapshot,
             runtime_receipt: self.transport.runtime_receipt().cloned(),
-            runtime_tool_path_preflight_json: None,
+            ..ExecutionResult::new(
+                req.agent_execution_id.unwrap_or_else(AgentExecutionId::new),
+                status,
+            )
         })
     }
 
@@ -308,9 +282,7 @@ impl AcpSession {
         };
         for spec in self.cleanup_paths.drain(..) {
             match finalize_cleanup_spec(&spec, &behavior) {
-                Ok(Some(capture)) => {
-                    outcome.provider_session_store_capture = Some(capture);
-                }
+                Ok(Some(capture)) => outcome.provider_session_store_capture = Some(capture),
                 Ok(None) => {}
                 Err(error) => warn!(
                     cleanup_path = %spec.path.display(),
@@ -320,35 +292,29 @@ impl AcpSession {
             }
         }
         if !self.restricted_evidence {
-          if let AcpSessionCloseBehavior::ArchiveFailure(context) = &behavior {
-            let archive_result = (|| -> Result<()> {
-                if outcome.provider_session_store_capture.is_none() {
-                    outcome.provider_session_store_capture =
-                        stage_external_provider_session_store(context)?;
+            if let AcpSessionCloseBehavior::ArchiveFailure(context) = &behavior {
+                let archive_result = (|| -> Result<()> {
+                    outcome.provider_session_store_capture = self
+                        .attach_external_and_receipt_capture(
+                            outcome.provider_session_store_capture.take(),
+                            context,
+                        )?;
+                    if let Some(capture) = outcome.provider_session_store_capture.as_ref() {
+                        finalize_provider_session_store_capture(capture, true, context)?;
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = archive_result {
+                    warn!(
+                        provider = %context.provider,
+                        run_id = %context.run_id,
+                        stage_id = %context.stage_id,
+                        error = %error,
+                        "Failed to archive provider session store for failed ACP session"
+                    );
                 }
-                if let Some(receipt) = self.transport.runtime_receipt() {
-                    outcome.provider_session_store_capture = Some(stage_runtime_receipt_capture(
-                        outcome.provider_session_store_capture.take(),
-                        context,
-                        receipt,
-                    )?);
-                }
-                if let Some(capture) = outcome.provider_session_store_capture.as_ref() {
-                    finalize_provider_session_store_capture(capture, true, context)?;
-                }
-                Ok(())
-            })();
-            if let Err(error) = archive_result {
-                warn!(
-                    provider = %context.provider,
-                    run_id = %context.run_id,
-                    stage_id = %context.stage_id,
-                    error = %error,
-                    "Failed to archive provider session store for failed ACP session"
-                );
+                outcome.provider_session_store_capture = None;
             }
-            outcome.provider_session_store_capture = None;
-          }
         }
         for grant in self.xcode_shim_grants.drain(..) {
             grant.remove();
@@ -357,16 +323,15 @@ impl AcpSession {
     }
 
     /// Stage provider-native session evidence without closing the transport.
-    ///
-    /// The engine finalizes this staged copy after output settlement. Successful
-    /// executions delete it; failed settlement archives it with run metadata.
     pub fn stage_provider_session_store_for_outcome(
         &self,
         context: &ProviderSessionStoreArchiveContext,
     ) -> Result<Option<ProviderSessionStoreCapture>> {
-        if self.restricted_evidence { return Ok(None); }
+        if self.restricted_evidence {
+            return Ok(None);
+        }
         let mut capture = None;
-        for spec in self.cleanup_paths.iter() {
+        for spec in &self.cleanup_paths {
             match stage_cleanup_spec_for_outcome(spec) {
                 Ok(Some(staged)) => capture = Some(staged),
                 Ok(None) => {}
@@ -377,13 +342,7 @@ impl AcpSession {
                 ),
             }
         }
-        if capture.is_none() {
-            capture = stage_external_provider_session_store(context)?;
-        }
-        if let Some(receipt) = self.transport.runtime_receipt() {
-            capture = Some(stage_runtime_receipt_capture(capture, context, receipt)?);
-        }
-        Ok(capture)
+        self.attach_external_and_receipt_capture(capture, context)
     }
 
     pub fn is_live(&mut self) -> bool {
@@ -447,10 +406,8 @@ impl AcpSession {
         error_message: &str,
     ) -> ExecutionResult {
         let mcp_observation = self.transport.mcp_observation();
-        let (actual_mcp_extensions, actual_mcp_runtime_ids) = mcp_observation
-            .as_ref()
-            .map(|o| (o.actual_extensions.clone(), o.actual_runtime_ids.clone()))
-            .unwrap_or_default();
+        let (actual_mcp_extensions, actual_mcp_runtime_ids) =
+            mcp_extensions_and_runtime_ids(&mcp_observation);
         let runtime_receipt = recovered_task_complete_runtime_receipt(
             self.transport.runtime_receipt().cloned(),
             error_message,
@@ -487,12 +444,16 @@ impl AcpSession {
     }
 }
 
-pub(crate) fn restricted_evidence_request(req: &ExecutionRequest) -> bool {
-    !req.worktree_write_enabled && req.p079_repair_canonical_paths.is_some()
+fn mcp_extensions_and_runtime_ids(
+    obs: &Option<crate::McpActualObservation>,
+) -> (Vec<String>, Vec<String>) {
+    obs.as_ref()
+        .map(|o| (o.actual_extensions.clone(), o.actual_runtime_ids.clone()))
+        .unwrap_or_default()
 }
 
-fn cleanup_path(path: &PathBuf) {
-    let _ = std::fs::remove_dir_all(path);
+pub(crate) fn restricted_evidence_request(req: &ExecutionRequest) -> bool {
+    !req.worktree_write_enabled && req.p079_repair_canonical_paths.is_some()
 }
 
 fn finalize_cleanup_spec(
@@ -505,7 +466,10 @@ fn finalize_cleanup_spec(
         }
         _ => None,
     };
-    remove_cleanup_dir(&spec.path)?;
+    if spec.path.exists() {
+        fs::remove_dir_all(&spec.path)
+            .with_context(|| format!("remove cleanup path {}", spec.path.display()))?;
+    }
     Ok(capture)
 }
 
@@ -518,25 +482,24 @@ fn stage_cleanup_spec_for_outcome(
     }
 }
 
-fn remove_cleanup_dir(path: &Path) -> Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    fs::remove_dir_all(path).with_context(|| format!("remove cleanup path {}", path.display()))
-}
-
-fn app_support_runtime_root() -> PathBuf {
-    if let Ok(explicit) = std::env::var("CHAINWORKS_SESSION_STORE_ROOT") {
+fn env_path_or_home(env_var: &str, relative: &[&str]) -> PathBuf {
+    if let Ok(explicit) = std::env::var(env_var) {
         if !explicit.is_empty() {
             return PathBuf::from(explicit);
         }
     }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("Library")
-        .join("Application Support")
-        .join("Chainworks Forge")
-        .join("runtime")
+    let mut path = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    for segment in relative {
+        path.push(segment);
+    }
+    path
+}
+
+fn app_support_runtime_root() -> PathBuf {
+    env_path_or_home(
+        "CHAINWORKS_SESSION_STORE_ROOT",
+        &["Library", "Application Support", "Chainworks Forge", "runtime"],
+    )
 }
 
 fn pending_session_store_root(provider: &str) -> PathBuf {
@@ -635,10 +598,8 @@ fn stage_runtime_receipt_capture(
 ) -> Result<ProviderSessionStoreCapture> {
     let provider = provider_slug_for_capture(&context.provider);
     let mut capture = capture.unwrap_or_else(|| ProviderSessionStoreCapture {
-        provider: provider.clone(),
-        staging_root: pending_session_store_root(&provider)
-            .to_string_lossy()
-            .into_owned(),
+        staging_root: pending_session_store_root(&provider).to_string_lossy().into_owned(),
+        provider,
         captured_subdirs: Vec::new(),
     });
     let path = Path::new(&capture.staging_root).join("acp-runtime-receipt.json");
@@ -648,14 +609,8 @@ fn stage_runtime_receipt_capture(
     }
     fs::write(&path, serde_json::to_vec_pretty(receipt)?)
         .with_context(|| format!("write runtime receipt {}", path.display()))?;
-    if !capture
-        .captured_subdirs
-        .iter()
-        .any(|entry| entry == "acp-runtime-receipt.json")
-    {
-        capture
-            .captured_subdirs
-            .push("acp-runtime-receipt.json".to_string());
+    if !capture.captured_subdirs.iter().any(|e| e == "acp-runtime-receipt.json") {
+        capture.captured_subdirs.push("acp-runtime-receipt.json".to_string());
     }
     Ok(capture)
 }
@@ -668,19 +623,9 @@ fn provider_slug_for_capture(provider: &str) -> String {
         .trim()
         .to_ascii_lowercase()
         .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '-'
-            }
-        })
+        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' { ch } else { '-' })
         .collect();
-    if slug.is_empty() {
-        "acp".to_string()
-    } else {
-        slug
-    }
+    if slug.is_empty() { "acp".to_string() } else { slug }
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
@@ -823,49 +768,35 @@ fn claude_session_store_recovery_target_from_request(
     if !req.prompt.contains("# P086 Continuation Mode Reset") {
         return None;
     }
-    let target = ClaudeSessionStoreRecoveryTarget {
-        prompt_turn_marker_id: prompt_line_value(&req.prompt, "- Prompt turn marker id: "),
-        request_fingerprint_sha256: prompt_line_value(
-            &req.prompt,
-            "- Request fingerprint sha256: ",
-        ),
-        stage_execution_id: prompt_line_value(&req.prompt, "- Stage execution id: "),
-        agent_execution_id: prompt_line_value(&req.prompt, "- Agent execution id: "),
+    let line_val = |prefix: &str| {
+        req.prompt.lines().find_map(|line| {
+            let v = line.trim().strip_prefix(prefix)?.trim();
+            (!v.is_empty()).then(|| v.to_string())
+        })
     };
-    if target.prompt_turn_marker_id.is_none()
-        && target.request_fingerprint_sha256.is_none()
-        && target.stage_execution_id.is_none()
-        && target.agent_execution_id.is_none()
-    {
-        None
-    } else {
-        Some(target)
-    }
-}
-
-fn prompt_line_value(prompt: &str, prefix: &str) -> Option<String> {
-    prompt.lines().find_map(|line| {
-        let value = line.trim().strip_prefix(prefix)?.trim();
-        if value.is_empty() {
-            None
-        } else {
-            Some(value.to_string())
-        }
-    })
+    let target = ClaudeSessionStoreRecoveryTarget {
+        prompt_turn_marker_id: line_val("- Prompt turn marker id: "),
+        request_fingerprint_sha256: line_val("- Request fingerprint sha256: "),
+        stage_execution_id: line_val("- Stage execution id: "),
+        agent_execution_id: line_val("- Agent execution id: "),
+    };
+    let has_any = target.prompt_turn_marker_id.is_some()
+        || target.request_fingerprint_sha256.is_some()
+        || target.stage_execution_id.is_some()
+        || target.agent_execution_id.is_some();
+    has_any.then_some(target)
 }
 
 fn claude_session_store_text_matches_target(
     text: &str,
     target: Option<&ClaudeSessionStoreRecoveryTarget>,
 ) -> bool {
-    let Some(target) = target else {
-        return true;
-    };
+    let Some(t) = target else { return true; };
     [
-        target.prompt_turn_marker_id.as_deref(),
-        target.request_fingerprint_sha256.as_deref(),
-        target.stage_execution_id.as_deref(),
-        target.agent_execution_id.as_deref(),
+        t.prompt_turn_marker_id.as_deref(),
+        t.request_fingerprint_sha256.as_deref(),
+        t.stage_execution_id.as_deref(),
+        t.agent_execution_id.as_deref(),
     ]
     .into_iter()
     .flatten()
@@ -873,32 +804,21 @@ fn claude_session_store_text_matches_target(
 }
 
 fn jsonl_files_under(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    let mut visited = 0usize;
+    let (mut files, mut stack, mut visited) = (Vec::new(), vec![root.to_path_buf()], 0usize);
     while let Some(path) = stack.pop() {
         visited += 1;
         if visited > PROVIDER_SESSION_STORE_RECOVERY_SCAN_LIMIT {
-            warn!(
-                root = %root.display(),
-                "Provider task-complete recovery stopped after scan limit"
-            );
+            warn!(root = %root.display(), "Provider task-complete recovery stopped after scan limit");
             break;
         }
-        let Ok(entries) = fs::read_dir(&path) else {
-            continue;
-        };
+        let Ok(entries) = fs::read_dir(&path) else { continue; };
         for entry in entries.flatten() {
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            let path = entry.path();
-            if file_type.is_dir() {
-                stack.push(path);
-            } else if file_type.is_file()
-                && path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
-            {
-                files.push(path);
+            let Ok(ft) = entry.file_type() else { continue; };
+            let p = entry.path();
+            if ft.is_dir() {
+                stack.push(p);
+            } else if ft.is_file() && p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                files.push(p);
             }
         }
     }
@@ -987,27 +907,24 @@ fn claude_session_line_assistant_terminal_text(value: &serde_json::Value) -> Opt
 
 #[cfg_attr(not(test), allow(dead_code))]
 fn collect_claude_text_segments(value: &serde_json::Value, segments: &mut Vec<String>) {
-    if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
-        segments.push(text.to_string());
-    }
-    if let Some(text) = value.get("output").and_then(serde_json::Value::as_str) {
-        segments.push(text.to_string());
+    for key in ["text", "output"] {
+        if let Some(text) = value.get(key).and_then(serde_json::Value::as_str) {
+            segments.push(text.to_string());
+        }
     }
     match value.get("content") {
         Some(serde_json::Value::String(text)) => segments.push(text.clone()),
         Some(serde_json::Value::Array(items)) => {
             for item in items {
-                if item
+                let is_text_kind = item
                     .get("type")
                     .and_then(serde_json::Value::as_str)
-                    .is_some_and(|kind| kind == "text" || kind == "content")
-                {
-                    collect_claude_text_segments(item, segments);
-                } else if item
+                    .is_some_and(|k| k == "text" || k == "content");
+                let has_output = item
                     .get("text")
                     .and_then(serde_json::Value::as_str)
-                    .is_some_and(|text| text.contains("CHAINWORKS_OUTPUT"))
-                {
+                    .is_some_and(|t| t.contains("CHAINWORKS_OUTPUT"));
+                if is_text_kind || has_output {
                     collect_claude_text_segments(item, segments);
                 }
             }
@@ -1024,25 +941,16 @@ fn recovered_task_complete_runtime_receipt(
     original_error: &str,
 ) -> Option<AcpRuntimeReceipt> {
     let mut receipt = receipt?;
-    let original_failure_phase = receipt.failure_phase.clone();
+    let original_failure_phase = receipt.failure_phase.take();
     receipt.status = "completed".to_string();
-    receipt.failure_phase = None;
-    let at_ms = receipt
-        .last_events
-        .last()
-        .map(|event| event.at_ms.saturating_add(1))
-        .unwrap_or(0);
-    receipt
-        .handshake
-        .terminal_response_at_ms
-        .get_or_insert(at_ms);
+    let at_ms = receipt.last_events.last().map(|e| e.at_ms.saturating_add(1)).unwrap_or(0);
+    receipt.handshake.terminal_response_at_ms.get_or_insert(at_ms);
     receipt.last_events.push(AcpRuntimeReceiptEvent {
         at_ms,
         kind: "provider_session_store_task_complete_recovered".to_string(),
         detail: Some(format!(
-            "original_failure_phase={}; original_error={}",
-            original_failure_phase.unwrap_or_else(|| "unknown".to_string()),
-            original_error
+            "original_failure_phase={}; original_error={original_error}",
+            original_failure_phase.as_deref().unwrap_or("unknown"),
         )),
     });
     receipt.counters.agent_message_chunk_count =
@@ -1053,15 +961,7 @@ fn recovered_task_complete_runtime_receipt(
 }
 
 fn claude_projects_root() -> PathBuf {
-    if let Ok(explicit) = std::env::var("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT") {
-        if !explicit.is_empty() {
-            return PathBuf::from(explicit);
-        }
-    }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(".claude")
-        .join("projects")
+    env_path_or_home("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT", &[".claude", "projects"])
 }
 
 pub fn finalize_provider_session_store_capture(
@@ -1073,33 +973,22 @@ pub fn finalize_provider_session_store_capture(
     if !staging_root.exists() {
         return Ok(None);
     }
-
     if !preserve_failure {
-        fs::remove_dir_all(staging_root).with_context(|| {
-            format!(
-                "remove staged provider session store {}",
-                staging_root.display()
-            )
-        })?;
+        fs::remove_dir_all(staging_root)
+            .with_context(|| format!("remove staged provider session store {}", staging_root.display()))?;
         return Ok(None);
     }
-
-    refresh_external_provider_session_store_capture(capture, context)?;
-
+    if canonical_provider_for_capture(&capture.provider) == Some("claude") {
+        let _ = copy_claude_session_transcript(staging_root, context, "refresh")?;
+    }
     let archive_root = app_support_runtime_root()
         .join("session-store-archives")
         .join(&capture.provider)
         .join(Utc::now().format("%Y-%m-%d").to_string())
         .join(format!(
             "{}-{}",
-            context
-                .agent_execution_id
-                .as_deref()
-                .unwrap_or("unknown-agent-execution"),
-            context
-                .session_generation_id
-                .as_deref()
-                .unwrap_or("unknown-session-generation")
+            context.agent_execution_id.as_deref().unwrap_or("unknown-agent-execution"),
+            context.session_generation_id.as_deref().unwrap_or("unknown-session-generation"),
         ));
     if let Some(parent) = archive_root.parent() {
         fs::create_dir_all(parent)
@@ -1113,7 +1002,6 @@ pub fn finalize_provider_session_store_capture(
         fs::remove_dir_all(staging_root)?;
         Ok::<_, anyhow::Error>(())
     })?;
-
     let metadata_path = archive_root.join("metadata.json");
     let metadata = json!({
         "provider": capture.provider,
@@ -1127,31 +1015,9 @@ pub fn finalize_provider_session_store_capture(
         "captured_subdirs": capture.captured_subdirs,
         "archived_at": Utc::now().to_rfc3339(),
     });
-    fs::write(&metadata_path, serde_json::to_vec_pretty(&metadata)?).with_context(|| {
-        format!(
-            "write provider archive metadata {}",
-            metadata_path.display()
-        )
-    })?;
+    fs::write(&metadata_path, serde_json::to_vec_pretty(&metadata)?)
+        .with_context(|| format!("write provider archive metadata {}", metadata_path.display()))?;
     Ok(Some(archive_root))
-}
-
-fn refresh_external_provider_session_store_capture(
-    capture: &ProviderSessionStoreCapture,
-    context: &ProviderSessionStoreArchiveContext,
-) -> Result<()> {
-    match canonical_provider_for_capture(&capture.provider).as_deref() {
-        Some("claude") => refresh_claude_session_store_capture(capture, context),
-        _ => Ok(()),
-    }
-}
-
-fn refresh_claude_session_store_capture(
-    capture: &ProviderSessionStoreCapture,
-    context: &ProviderSessionStoreArchiveContext,
-) -> Result<()> {
-    let _ = copy_claude_session_transcript(Path::new(&capture.staging_root), context, "refresh")?;
-    Ok(())
 }
 
 fn copy_file(source: &Path, dest: &Path) -> Result<()> {
@@ -1171,55 +1037,39 @@ fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<()> {
         .with_context(|| format!("read source directory {}", source.display()))?
     {
         let entry = entry?;
-        let source_path = entry.path();
-        let dest_path = dest.join(entry.file_name());
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            copy_dir_recursive(&source_path, &dest_path)?;
-        } else if file_type.is_file() {
-            fs::copy(&source_path, &dest_path).with_context(|| {
-                format!(
-                    "copy file from {} to {}",
-                    source_path.display(),
-                    dest_path.display()
-                )
-            })?;
+        let (src, dst, ft) = (entry.path(), dest.join(entry.file_name()), entry.file_type()?);
+        if ft.is_dir() {
+            copy_dir_recursive(&src, &dst)?;
+        } else if ft.is_file() {
+            fs::copy(&src, &dst)
+                .with_context(|| format!("copy file from {} to {}", src.display(), dst.display()))?;
         }
     }
     Ok(())
 }
 
 fn find_file_named(root: &Path, name: &str) -> Result<Option<PathBuf>> {
-    let mut stack = vec![root.to_path_buf()];
-    let mut visited = 0usize;
+    let (mut stack, mut visited) = (vec![root.to_path_buf()], 0usize);
     while let Some(dir) = stack.pop() {
         visited += 1;
         if visited > 20_000 {
-            warn!(
-                root = %root.display(),
-                "Provider session-store search stopped after scan limit"
-            );
+            warn!(root = %root.display(), "Provider session-store search stopped after scan limit");
             return Ok(None);
         }
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) => {
-                warn!(
-                    path = %dir.display(),
-                    error = %error,
-                    "Skipping unreadable provider session-store directory"
-                );
+                warn!(path = %dir.display(), error = %error, "Skipping unreadable provider session-store directory");
                 continue;
             }
         };
         for entry in entries {
             let entry = entry?;
-            let file_type = entry.file_type()?;
-            let path = entry.path();
-            if file_type.is_file() && entry.file_name().to_string_lossy() == name {
+            let (ft, path) = (entry.file_type()?, entry.path());
+            if ft.is_file() && entry.file_name().to_string_lossy() == name {
                 return Ok(Some(path));
             }
-            if file_type.is_dir() {
+            if ft.is_dir() {
                 stack.push(path);
             }
         }
@@ -1240,16 +1090,12 @@ pub struct AcpSessionHandle {
 impl AcpSessionHandle {
     pub fn new(session: AcpSession) -> Self {
         let (close_tx, _close_rx) = watch::channel(false);
-        Self {
-            inner: Arc::new(Mutex::new(session)),
-            close_tx,
-        }
+        Self { inner: Arc::new(Mutex::new(session)), close_tx }
     }
 
     /// Send a prompt through the live session.
     pub async fn prompt(&self, req: &ExecutionRequest) -> Result<ExecutionResult> {
-        self.prompt_with_progress_sink(req, Arc::new(NoopAcpPromptProgressSink))
-            .await
+        self.prompt_with_progress_sink(req, Arc::new(NoopAcpPromptProgressSink)).await
     }
 
     /// Send a prompt through the live session and publish transport progress.
@@ -1259,59 +1105,43 @@ impl AcpSessionHandle {
         progress_sink: Arc<dyn AcpPromptProgressSink>,
     ) -> Result<ExecutionResult> {
         let mut close_rx = self.close_tx.subscribe();
-        let mut session = self.inner.lock().await;
-        session
-            .prompt_with_optional_close_signal(req, Some(&mut close_rx), progress_sink)
-            .await
+        self.inner.lock().await.prompt_with_optional_close_signal(req, Some(&mut close_rx), progress_sink).await
     }
 
     /// Signal an in-flight prompt to stop without waiting for its session lock.
-    pub fn request_close(&self) {
-        Self::send_close_signal(&self.close_tx);
-    }
+    pub fn request_close(&self) { Self::send_close_signal(&self.close_tx); }
 
-    fn send_close_signal(close_tx: &watch::Sender<bool>) {
-        let _ = close_tx.send(true);
-    }
+    fn send_close_signal(close_tx: &watch::Sender<bool>) { let _ = close_tx.send(true); }
 
     /// Close the live session.
     pub async fn close(&self) -> Result<()> {
         self.request_close();
-        let mut session = self.inner.lock().await;
-        session.close().await?;
+        self.inner.lock().await.close().await?;
         Ok(())
     }
 
-    pub async fn close_with_behavior(
-        &self,
-        behavior: AcpSessionCloseBehavior,
-    ) -> Result<AcpCloseOutcome> {
+    pub async fn close_with_behavior(&self, behavior: AcpSessionCloseBehavior) -> Result<AcpCloseOutcome> {
         self.request_close();
-        let mut session = self.inner.lock().await;
-        session.close_with_behavior(behavior).await
+        self.inner.lock().await.close_with_behavior(behavior).await
     }
 
     pub async fn stage_provider_session_store_for_outcome(
         &self,
         context: &ProviderSessionStoreArchiveContext,
     ) -> Result<Option<ProviderSessionStoreCapture>> {
-        let session = self.inner.lock().await;
-        session.stage_provider_session_store_for_outcome(context)
+        self.inner.lock().await.stage_provider_session_store_for_outcome(context)
     }
 
     pub async fn provider_session_id(&self) -> String {
-        let session = self.inner.lock().await;
-        session.transport.session_id().to_string()
+        self.inner.lock().await.transport.session_id().to_string()
     }
 
     pub async fn child_pid(&self) -> Option<u32> {
-        let session = self.inner.lock().await;
-        session.transport.child_pid()
+        self.inner.lock().await.transport.child_pid()
     }
 
     pub async fn is_live(&self) -> bool {
-        let mut session = self.inner.lock().await;
-        session.is_live()
+        self.inner.lock().await.is_live()
     }
 }
 

@@ -290,8 +290,7 @@ impl HeadlessWorkspaceController {
         request: WorkspaceOpenRequest,
         journal: Arc<dyn XcodeEffectJournal>,
     ) -> Result<PreparedWorkspace> {
-        self.prepare_inner(project, request, journal, true, None)
-            .await
+        self.prepare_inner(project, request, journal, true, None).await
     }
     pub async fn prepare_for_invocation(
         &self,
@@ -300,8 +299,7 @@ impl HeadlessWorkspaceController {
         journal: Arc<dyn XcodeEffectJournal>,
         binding_deadline: Instant,
     ) -> Result<PreparedWorkspace> {
-        self.prepare_inner(project, request, journal, true, Some(binding_deadline))
-            .await
+        self.prepare_inner(project, request, journal, true, Some(binding_deadline)).await
     }
     pub fn new(host: Arc<dyn HeadlessHostInspector>, peers: Arc<dyn HeadlessPeerFactory>) -> Self {
         Self {
@@ -320,8 +318,7 @@ impl HeadlessWorkspaceController {
         request: WorkspaceOpenRequest,
         journal: Arc<dyn XcodeEffectJournal>,
     ) -> Result<PreparedWorkspace> {
-        self.prepare_inner(project, request, journal, false, None)
-            .await
+        self.prepare_inner(project, request, journal, false, None).await
     }
 
     async fn prepare_inner(
@@ -332,27 +329,15 @@ impl HeadlessWorkspaceController {
         reuse_mapping: bool,
         binding_deadline: Option<Instant>,
     ) -> Result<PreparedWorkspace> {
-        ensure!(
-            !request.timeout.is_zero() && request.timeout <= Duration::from_secs(12 * 60),
-            "headless_deadline_invalid"
-        );
-        ensure!(
-            request.trust_policy_id == contract::TRUST_POLICY_ID,
-            "headless_project_trust_required"
-        );
-        validate_digest(
-            "permission_policy_digest",
-            &request.permission_policy_digest,
-        )?;
-        ensure!(
-            !self.closing.load(Ordering::Acquire),
-            "headless_runtime_closed"
-        );
-        let preparation_deadline = Instant::now() + request.timeout;
+        ensure!(!request.timeout.is_zero() && request.timeout <= Duration::from_secs(12 * 60), "headless_deadline_invalid");
+        ensure!(request.trust_policy_id == contract::TRUST_POLICY_ID, "headless_project_trust_required");
+        validate_digest("permission_policy_digest", &request.permission_policy_digest)?;
+        ensure!(!self.closing.load(Ordering::Acquire), "headless_runtime_closed");
+        let now = Instant::now();
+        let preparation_deadline = now + request.timeout;
         let binding_deadline = binding_deadline.unwrap_or(preparation_deadline);
         ensure!(
-            binding_deadline > Instant::now()
-                && binding_deadline <= Instant::now() + Duration::from_secs(24 * 60 * 60),
+            binding_deadline > now && binding_deadline <= now + Duration::from_secs(24 * 60 * 60),
             "headless_deadline_invalid"
         );
         let deadline = preparation_deadline.min(binding_deadline);
@@ -361,10 +346,7 @@ impl HeadlessWorkspaceController {
             .clone()
             .try_acquire_owned()
             .map_err(|_| anyhow::anyhow!("headless_capacity_exhausted"))?;
-        ensure!(
-            !self.closing.load(Ordering::Acquire),
-            "headless_runtime_closed"
-        );
+        ensure!(!self.closing.load(Ordering::Acquire), "headless_runtime_closed");
         let cancelled = Arc::new(AtomicBool::new(false));
         let _cancellation = CancelOnDrop(cancelled.clone());
         let (sender, receiver) = oneshot::channel();
@@ -385,13 +367,10 @@ impl HeadlessWorkspaceController {
         // The bounded driver owns the effect through outcome persistence even if
         // its caller drops the receiver after sending bytes to Apple.
         tokio::spawn(async move {
-            let result = driver.run().await;
-            let _ = sender.send(result);
+            let _ = sender.send(driver.run().await);
             drop(slot);
         });
-        receiver
-            .await
-            .map_err(|_| anyhow::anyhow!("headless_preparation_interrupted"))?
+        receiver.await.map_err(|_| anyhow::anyhow!("headless_preparation_interrupted"))?
     }
 
     pub async fn shutdown(&self) {
@@ -406,10 +385,14 @@ impl PreparedWorkspace {
         ensure_active_flags(&self.mapping_valid, &self.closing)
     }
 
+    fn read_deadline(&self) -> Instant {
+        self.deadline.min(Instant::now() + READ_TIMEOUT)
+    }
+
     pub async fn revalidate(&mut self) -> Result<()> {
         ensure!(!self.revoked && self.mapping_valid.load(Ordering::Acquire), "headless_binding_revoked");
         self.revoked = true;
-        let result = timeout_at(self.deadline.min(Instant::now() + READ_TIMEOUT), async {
+        let result = timeout_at(self.read_deadline(), async {
             let _access = self.access.lock().await;
             let mut revocation = RevokeOnDrop(Some(self.mapping_valid.clone()));
             validate_open_active(&*self.host, &self.project, &self.snapshot, &self.mapping_valid, &self.closing).await?;
@@ -434,7 +417,7 @@ impl PreparedWorkspace {
         let arguments = contract::ReadArguments::parse(&arguments, &self.alias)?;
         // Cancellation or an invalid response must not leave a reusable peer.
         self.revoked = true;
-        let result = timeout_at(self.deadline.min(Instant::now() + READ_TIMEOUT), async {
+        let result = timeout_at(self.read_deadline(), async {
             let _access = self.access.lock().await;
             // Queued abandonment is local. Once inspection starts, publish any
             // loss of continuity before releasing access to another binding.
@@ -532,6 +515,26 @@ impl Driver {
         Ok(())
     }
 
+    async fn invalidate_mappings(&self, only_generation: Option<&str>) {
+        for ((existing, _), mapping) in self.mappings.lock().await.iter() {
+            if only_generation.is_none_or(|gen| existing == gen) {
+                mapping.valid.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    async fn connect_and_init_peer(
+        &self,
+        snapshot: &HostSnapshot,
+        phase: &mut HeadlessPreparationPhase,
+    ) -> Result<Box<dyn HeadlessPeer>> {
+        *phase = HeadlessPreparationPhase::PeerConnect;
+        let mut peer = self.peers.connect(snapshot, self.binding_deadline).await?;
+        *phase = HeadlessPreparationPhase::PeerInitialize;
+        peer.initialize().await?;
+        Ok(peer)
+    }
+
     async fn run(self) -> Result<PreparedWorkspace> {
         let _access = timeout_at(self.deadline, self.access.lock())
             .await
@@ -541,25 +544,14 @@ impl Driver {
         let mut phase = HeadlessPreparationPhase::ServiceStartupPlan;
         let service = timeout_at(self.deadline, async {
             if let Some(plan) = self.host.prepare_service_startup().await? {
-                ensure!(
-                    plan.installation.uid == self.project.key().uid,
-                    "headless_host_uid_changed"
-                );
-                for mapping in self.mappings.lock().await.values() {
-                    mapping.valid.store(false, Ordering::Release);
-                }
+                ensure!(plan.installation.uid == self.project.key().uid, "headless_host_uid_changed");
+                self.invalidate_mappings(None).await;
                 return Ok(ServicePreparation::Cold(plan));
             }
             phase = HeadlessPreparationPhase::HostInspection;
             let snapshot = self.host.inspect().await?;
-            ensure!(
-                snapshot.generation.uid == self.project.key().uid,
-                "headless_host_uid_changed"
-            );
-            phase = HeadlessPreparationPhase::PeerConnect;
-            let mut peer = self.peers.connect(&snapshot, self.binding_deadline).await?;
-            phase = HeadlessPreparationPhase::PeerInitialize;
-            peer.initialize().await?;
+            ensure!(snapshot.generation.uid == self.project.key().uid, "headless_host_uid_changed");
+            let peer = self.connect_and_init_peer(&snapshot, &mut phase).await?;
             phase = HeadlessPreparationPhase::PreOpenValidation;
             validate_current(&*self.host, &self.project, &snapshot, false).await?;
             Ok::<_, anyhow::Error>(ServicePreparation::Warm(snapshot, peer))
@@ -599,20 +591,14 @@ impl Driver {
                     unreachable!()
                 };
                 let mut revocation = RevokeOnDrop(Some(mapping_valid.clone()));
-                ensure!(
-                    mapping_valid.load(Ordering::Acquire),
-                    "headless_binding_revoked"
-                );
-                timeout_at(
-                    self.deadline,
-                    validate_current(&*self.host, &self.project, &snapshot, true),
-                )
-                .await
-                .map_err(|_| anyhow::anyhow!("headless_preparation_timeout"))??;
+                ensure!(mapping_valid.load(Ordering::Acquire), "headless_binding_revoked");
+                timeout_at(self.deadline, validate_current(&*self.host, &self.project, &snapshot, true))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("headless_preparation_timeout"))??;
                 self.require_active()?;
                 let binding_digest = contract::canonical_digest(
                     "cw.xcode.binding.v1",
-                    &json!({"target":target,"workspace_identifier":upstream_id}),
+                    &json!({"target": target, "workspace_identifier": upstream_id}),
                 )?;
                 revocation.0 = None;
                 return Ok(self.prepared_workspace(peer, snapshot, upstream_id, binding_digest, mapping_valid));
@@ -629,19 +615,14 @@ impl Driver {
             binding_digest: None,
             request_digest: contract::canonical_digest(
                 "cw.xcode.operation.v1",
-                &json!({"operation":"workspace_open", "path":self.project.key().canonical_path}),
+                &json!({"operation": "workspace_open", "path": self.project.key().canonical_path}),
             )?,
             origin: EffectOrigin::Lifecycle,
             effect_class: EffectClass::Mutate,
             result_schema: contract::open_schema_identity()?,
         };
-        let prepared = timeout_at(self.deadline, self.journal.prepare(&intent))
-            .await
-            .map_err(|_| anyhow::anyhow!("headless_journal_timeout"))??;
-        ensure!(
-            prepared.state == AttemptState::Prepared,
-            "headless_open_already_recorded"
-        );
+        let prepared = journal_deadline(self.deadline, self.journal.prepare(&intent)).await?;
+        ensure!(prepared.state == AttemptState::Prepared, "headless_open_already_recorded");
         if self.require_active().is_err() {
             let payload = HistoricalPayload::Error {
                 code: EffectErrorCode::CancelledBeforeDispatch,
@@ -656,12 +637,7 @@ impl Driver {
                 )?,
                 payload,
             };
-            timeout(
-                SETTLEMENT_TIMEOUT,
-                self.journal.cancel(revision(&prepared), &outcome),
-            )
-            .await
-            .map_err(|_| anyhow::anyhow!("headless_journal_timeout"))??;
+            journal_settlement(self.journal.cancel(revision(&prepared), &outcome)).await?;
             bail!("headless_preparation_cancelled");
         }
         // A lost journal acknowledgement may conceal a committed hold. Keep
@@ -674,13 +650,11 @@ impl Driver {
             .filter(|((existing, _), _)| cold || existing == &generation)
             .map(|(_, mapping)| RevokeOnDrop(Some(mapping.valid.clone())))
             .collect();
-        let dispatched = match timeout_at(
+        let dispatched = match journal_deadline(
             self.deadline,
-            self.journal
-                .dispatch(prepared.nonce, &intent.request_digest, prepared.revision),
+            self.journal.dispatch(prepared.nonce, &intent.request_digest, prepared.revision),
         )
-        .await
-        .map_err(|_| anyhow::anyhow!("headless_journal_timeout"))??
+        .await?
         {
             XcodeDispatchDecision::Dispatch(attempt) => attempt,
             XcodeDispatchDecision::Existing(_) => bail!("headless_open_already_recorded"),
@@ -697,22 +671,11 @@ impl Driver {
                     self.require_active()?;
                     phase = HeadlessPreparationPhase::HostInspection;
                     let snapshot = self.host.inspect().await?;
-                    ensure!(
-                        snapshot.generation.uid == self.project.key().uid,
-                        "headless_host_uid_changed"
-                    );
+                    ensure!(snapshot.generation.uid == self.project.key().uid, "headless_host_uid_changed");
                     let mut observed_installation = snapshot.generation.clone();
-                    observed_installation.pid = 0;
-                    observed_installation.start_sec = 0;
-                    observed_installation.start_usec = 0;
-                    ensure!(
-                        observed_installation == installation,
-                        "headless_startup_installation_changed"
-                    );
-                    phase = HeadlessPreparationPhase::PeerConnect;
-                    let mut peer = self.peers.connect(&snapshot, self.binding_deadline).await?;
-                    phase = HeadlessPreparationPhase::PeerInitialize;
-                    peer.initialize().await?;
+                    (observed_installation.pid, observed_installation.start_sec, observed_installation.start_usec) = (0, 0, 0);
+                    ensure!(observed_installation == installation, "headless_startup_installation_changed");
+                    let peer = self.connect_and_init_peer(&snapshot, &mut phase).await?;
                     (snapshot, peer)
                 }
             };
@@ -730,12 +693,9 @@ impl Driver {
             phase = HeadlessPreparationPhase::WorkspaceMapping;
             self.project.revalidate()?;
             ensure!(
-                Path::new(&opened.workspace_path).is_absolute(),
-                "headless_workspace_mapping_mismatch"
-            );
-            ensure!(
-                Path::new(&opened.workspace_path).canonicalize()?
-                    == Path::new(&self.project.key().canonical_path),
+                Path::new(&opened.workspace_path).is_absolute()
+                    && Path::new(&opened.workspace_path).canonicalize()?
+                        == Path::new(&self.project.key().canonical_path),
                 "headless_workspace_mapping_mismatch"
             );
             phase = HeadlessPreparationPhase::PostOpenValidation;
@@ -754,20 +714,14 @@ impl Driver {
                     mapping.valid.store(false, Ordering::Release);
                     bail!("headless_workspace_identifier_reassigned");
                 }
-                ensure!(
-                    mapping.valid.load(Ordering::Acquire),
-                    "headless_workspace_identifier_reassigned"
-                );
+                ensure!(mapping.valid.load(Ordering::Acquire), "headless_workspace_identifier_reassigned");
                 mapping.valid.clone()
             } else {
                 ensure!(mappings.len() < 4096, "headless_mapping_capacity");
                 let valid = Arc::new(AtomicBool::new(true));
                 mappings.insert(
                     key,
-                    ObservedMapping {
-                        project: self.project.key().clone(),
-                        valid: valid.clone(),
-                    },
+                    ObservedMapping { project: self.project.key().clone(), valid: valid.clone() },
                 );
                 valid
             };
@@ -778,33 +732,19 @@ impl Driver {
         let (opened, mapping_valid, snapshot, peer) = match opened {
             Ok(opened) => opened,
             Err(error) => {
-                let failure = HeadlessPreparationFailure::from_error(
-                    phase,
-                    &error,
-                    Some(dispatched.attempt_id),
-                );
+                let failure = HeadlessPreparationFailure::from_error(phase, &error, Some(dispatched.attempt_id));
                 // Once an open may have reached Apple, an uncertain response can
                 // conceal reassignment of any observed identifier in this service.
-                for ((existing, _), mapping) in self.mappings.lock().await.iter() {
-                    if cold || existing == &generation {
-                        mapping.valid.store(false, Ordering::Release);
-                    }
-                }
-                let reason = if self.cancelled.load(Ordering::Acquire)
-                    || self.closing.load(Ordering::Acquire)
-                {
+                self.invalidate_mappings((!cold).then_some(generation.as_str())).await;
+                let reason = if self.cancelled.load(Ordering::Acquire) || self.closing.load(Ordering::Acquire) {
                     UncertaintyReason::CancelledAfterDispatch
                 } else {
                     UncertaintyReason::TransportLost
                 };
-                timeout(
-                    SETTLEMENT_TIMEOUT,
-                    self.journal
-                        .complete(revision(&dispatched), &Completion::Unknown { reason }),
+                journal_settlement(
+                    self.journal.complete(revision(&dispatched), &Completion::Unknown { reason }),
                 )
                 .await
-                .map_err(|_| anyhow::anyhow!("headless_journal_timeout"))
-                .and_then(|result| result.map_err(anyhow::Error::from))
                 .map_err(|error| error.context(failure.clone()))?;
                 return Err(failure.into());
             }
@@ -813,9 +753,7 @@ impl Driver {
         target["generation"] = serde_json::to_value(&snapshot.generation)?;
         let result_digest = contract::canonical_digest(
             "cw.xcode.operation.v1",
-            &json!({
-                "workspaceIdentifier":opened.workspace_identifier, "workspacePath": self.project.key().canonical_path,
-            }),
+            &json!({"workspaceIdentifier": opened.workspace_identifier, "workspacePath": self.project.key().canonical_path}),
         )?;
         let completion = Completion::Succeeded {
             outcome: HistoricalResult {
@@ -823,33 +761,21 @@ impl Driver {
                 schema: intent.result_schema.clone(),
                 result_digest: result_digest.clone(),
                 payload: HistoricalPayload::Result {
-                    summary: RedactedText::new(
-                        "Workspace open returned the exact selected project mapping",
-                    )?,
+                    summary: RedactedText::new("Workspace open returned the exact selected project mapping")?,
                 },
             },
             // This adapter settles synchronous workspace opening only, not the
             // indexing/build activity that a trusted Apple project may trigger.
             proof: SettlementProof {
                 evidence_ref: format!("xcode/open-response/{result_digest}"),
-                active_operation_check_ref: format!(
-                    "xcode/synchronous-open/{}",
-                    dispatched.attempt_id
-                ),
+                active_operation_check_ref: format!("xcode/synchronous-open/{}", dispatched.attempt_id),
                 no_operation_in_flight: true,
             },
         };
-        timeout(
-            SETTLEMENT_TIMEOUT,
-            self.journal.complete(revision(&dispatched), &completion),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("headless_journal_timeout"))??;
+        journal_settlement(self.journal.complete(revision(&dispatched), &completion)).await?;
         let binding_digest = contract::canonical_digest(
             "cw.xcode.binding.v1",
-            &json!({
-                "target":target, "workspace_identifier":opened.workspace_identifier,
-            }),
+            &json!({"target": target, "workspace_identifier": opened.workspace_identifier}),
         )?;
         for revocation in &mut dispatch_revocations {
             revocation.0 = None;
@@ -858,11 +784,21 @@ impl Driver {
     }
 }
 
+async fn journal_deadline<T>(
+    deadline: Instant,
+    fut: impl std::future::Future<Output = crate::XcodeJournalResult<T>>,
+) -> Result<T> {
+    timeout_at(deadline, fut).await.map_err(|_| anyhow::anyhow!("headless_journal_timeout"))?.map_err(Into::into)
+}
+
+async fn journal_settlement<T>(
+    fut: impl std::future::Future<Output = crate::XcodeJournalResult<T>>,
+) -> Result<T> {
+    timeout(SETTLEMENT_TIMEOUT, fut).await.map_err(|_| anyhow::anyhow!("headless_journal_timeout"))?.map_err(Into::into)
+}
+
 fn revision(attempt: &StoredAttempt) -> AttemptRevision {
-    AttemptRevision {
-        attempt_id: attempt.attempt_id,
-        revision: attempt.revision,
-    }
+    AttemptRevision { attempt_id: attempt.attempt_id, revision: attempt.revision }
 }
 
 async fn validate_current(
@@ -878,13 +814,9 @@ async fn validate_current(
         "headless_service_generation_changed"
     );
     if require_open {
+        let target = Path::new(&project.key().canonical_path);
         ensure!(
-            current
-                .open_projects
-                .iter()
-                .filter(|path| path.as_path() == Path::new(&project.key().canonical_path))
-                .count()
-                == 1,
+            current.open_projects.iter().filter(|p| p.as_path() == target).count() == 1,
             "headless_workspace_stale"
         );
     }

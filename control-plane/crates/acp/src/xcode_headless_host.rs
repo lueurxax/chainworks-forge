@@ -82,14 +82,9 @@ pub struct LocalHeadlessHostInspector {
 }
 
 impl LocalHeadlessHostInspector {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
+    pub fn new() -> Self { Self::default() }
     pub fn with_startup_on_absence() -> Self {
-        Self {
-            startup: tokio::sync::Mutex::new(ServiceStartupSlot::Available),
-        }
+        Self { startup: tokio::sync::Mutex::new(ServiceStartupSlot::Available) }
     }
 }
 
@@ -104,38 +99,40 @@ enum ServiceStartupSlot {
 
 impl ServiceStartupSlot {
     fn pin(&mut self, plan: Option<HeadlessServiceStartupPlan>) -> Result<()> {
-        ensure!(
-            matches!(self, Self::Available),
-            "headless_service_startup_consumed"
-        );
+        ensure!(matches!(self, Self::Available), "headless_service_startup_consumed");
         *self = plan.map(Self::Pinned).unwrap_or(Self::Spent);
         Ok(())
     }
 
     fn consume(&mut self, plan: &HeadlessServiceStartupPlan) -> Result<()> {
-        ensure!(
-            matches!(self, Self::Pinned(pinned) if pinned == plan),
-            "headless_service_startup_plan_mismatch_or_consumed"
-        );
+        ensure!(matches!(self, Self::Pinned(pinned) if pinned == plan), "headless_service_startup_plan_mismatch_or_consumed");
         *self = Self::Spent;
         Ok(())
     }
 }
 
-fn validate_startup_status(bytes: &[u8]) -> Result<()> {
+fn parse_startup_status(bytes: &[u8]) -> Result<serde_json::Value> {
     ensure!(bytes.len() <= METADATA_LIMIT, "headless_metadata_size");
     let status =
         domain::xcode_contract::parse_unique_json(bytes).context("headless_status_shape")?;
     for (pointer, required) in [
         ("/permission/enabled", true),
         ("/permission/unsafeAlwaysAllowAllAgents", false),
-        ("/running", false),
     ] {
         ensure!(
             status.pointer(pointer).and_then(serde_json::Value::as_bool) == Some(required),
             "headless_service_startup_action_required"
         );
     }
+    Ok(status)
+}
+
+fn validate_startup_status(bytes: &[u8]) -> Result<()> {
+    let status = parse_startup_status(bytes)?;
+    ensure!(
+        status.pointer("/running").and_then(serde_json::Value::as_bool) == Some(false),
+        "headless_service_startup_action_required"
+    );
     Ok(())
 }
 
@@ -146,18 +143,7 @@ struct ServiceStartupObservation {
 }
 
 fn startup_status_ready(bytes: &[u8]) -> Result<bool> {
-    ensure!(bytes.len() <= METADATA_LIMIT, "headless_metadata_size");
-    let status =
-        domain::xcode_contract::parse_unique_json(bytes).context("headless_status_shape")?;
-    for (pointer, required) in [
-        ("/permission/enabled", true),
-        ("/permission/unsafeAlwaysAllowAllAgents", false),
-    ] {
-        ensure!(
-            status.pointer(pointer).and_then(serde_json::Value::as_bool) == Some(required),
-            "headless_service_startup_action_required"
-        );
-    }
+    let status = parse_startup_status(bytes)?;
     let running = status
         .get("running")
         .and_then(serde_json::Value::as_bool)
@@ -356,27 +342,16 @@ impl TrustedProject {
         Ok(project)
     }
 
-    pub fn root(&self) -> &ResolvedExecutionRoot {
-        &self.root
-    }
-
-    pub fn key(&self) -> &ProjectKey {
-        &self.key
-    }
+    pub fn root(&self) -> &ResolvedExecutionRoot { &self.root }
+    pub fn key(&self) -> &ProjectKey { &self.key }
 
     pub fn revalidate(&self) -> Result<()> {
         crate::execution_root::revalidate_execution_root(&self.root)?;
         self.key.validate()?;
         let path = Path::new(&self.key.canonical_path);
-        ensure!(
-            canonical_project(path)? == path && path.starts_with(&self.root.effective),
-            "headless_project_changed"
-        );
+        ensure!(canonical_project(path)? == path && path.starts_with(&self.root.effective), "headless_project_changed");
         let (device, inode) = file_identity(path)?;
-        ensure!(
-            device == self.key.device && inode == self.key.inode,
-            "headless_project_changed"
-        );
+        ensure!(device == self.key.device && inode == self.key.inode, "headless_project_changed");
         Ok(())
     }
 }
@@ -392,18 +367,10 @@ fn package_marker(path: &Path) -> Option<&'static str> {
 fn canonical_project(path: &Path) -> Result<PathBuf> {
     let marker = package_marker(path).context("headless_project_kind")?;
     let canonical = path.canonicalize().context("headless_project_missing")?;
-    ensure!(
-        canonical.is_dir() && package_marker(&canonical) == Some(marker),
-        "headless_project_malformed"
-    );
+    ensure!(canonical.is_dir() && package_marker(&canonical) == Some(marker), "headless_project_malformed");
     // Project configuration may be edited normally, but must remain a regular
     // file in this bundle, never a link to an unrelated checkout.
-    ensure!(
-        fs::symlink_metadata(canonical.join(marker))?
-            .file_type()
-            .is_file(),
-        "headless_project_malformed"
-    );
+    ensure!(fs::symlink_metadata(canonical.join(marker))?.file_type().is_file(), "headless_project_malformed");
     Ok(canonical)
 }
 
@@ -423,32 +390,20 @@ fn file_identity(_path: &Path) -> Result<(String, String)> {
 fn status_projects(bytes: &[u8]) -> Result<Vec<PathBuf>> {
     use serde_json::Value;
     ensure!(bytes.len() <= METADATA_LIMIT, "headless_metadata_size");
-    let status =
-        domain::xcode_contract::parse_unique_json(bytes).context("headless_status_shape")?;
+    let status = domain::xcode_contract::parse_unique_json(bytes).context("headless_status_shape")?;
     for (pointer, required) in [
         ("/permission/enabled", true),
         ("/running", true),
         ("/permission/unsafeAlwaysAllowAllAgents", false),
     ] {
-        let actual = status
-            .pointer(pointer)
-            .and_then(Value::as_bool)
-            .context("headless_status_shape")?;
+        let actual = status.pointer(pointer).and_then(Value::as_bool).context("headless_status_shape")?;
         ensure!(actual == required, "headless_host_action_required: service must be enabled/running with unsafe allow-all disabled");
     }
-    let entries = status
-        .get("openWorkspaces")
-        .and_then(Value::as_array)
-        .context("headless_status_shape")?;
-    ensure!(
-        entries.len() <= DISCOVERY_LIMIT,
-        "headless_status_workspace_limit"
-    );
+    let entries = status.get("openWorkspaces").and_then(Value::as_array).context("headless_status_shape")?;
+    ensure!(entries.len() <= DISCOVERY_LIMIT, "headless_status_workspace_limit");
     let mut projects = BTreeSet::new();
     for entry in entries {
-        let object = entry
-            .as_object()
-            .context("headless_status_workspace_shape")?;
+        let object = entry.as_object().context("headless_status_workspace_shape")?;
         ensure!(object.len() == 3, "headless_status_workspace_shape");
         let text = |key| {
             object
@@ -459,23 +414,11 @@ fn status_projects(bytes: &[u8]) -> Result<Vec<PathBuf>> {
         };
         let path = Path::new(text("path")?);
         text("displayName")?;
-        // Only the observed string-valued schema is admitted; no invented ID or
-        // nullable-scheme compatibility fallback.
-        let scheme = object
-            .get("activeSchemeName")
-            .context("headless_status_workspace_shape")?;
-        ensure!(
-            scheme
-                .as_str()
-                .is_some_and(|s| !s.chars().any(char::is_control)),
-            "headless_status_workspace_shape"
-        );
+        // Only the observed string-valued schema is admitted; no invented ID or nullable-scheme fallback.
+        let scheme = object.get("activeSchemeName").context("headless_status_workspace_shape")?;
+        ensure!(scheme.as_str().is_some_and(|s| !s.chars().any(char::is_control)), "headless_status_workspace_shape");
         ensure!(path.is_absolute(), "headless_status_workspace_path");
-        let canonical = canonical_project(path)?;
-        ensure!(
-            projects.insert(canonical),
-            "headless_status_workspace_ambiguous"
-        );
+        ensure!(projects.insert(canonical_project(path)?), "headless_status_workspace_ambiguous");
     }
     Ok(projects.into_iter().collect())
 }
@@ -631,79 +574,41 @@ mod native {
         let mut found = std::ptr::null_mut();
         // passwd string pointers are valid only while this scratch buffer lives.
         let (home, account) = unsafe {
+            ensure!(libc::getuid() == libc::geteuid(), "headless_elevated_identity");
             ensure!(
-                libc::getuid() == libc::geteuid(),
-                "headless_elevated_identity"
-            );
-            ensure!(
-                libc::getpwuid_r(
-                    libc::geteuid(),
-                    record.as_mut_ptr(),
-                    buffer.as_mut_ptr(),
-                    buffer.len(),
-                    &mut found
-                ) == 0
+                libc::getpwuid_r(libc::geteuid(), record.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &mut found) == 0
                     && !found.is_null(),
                 "headless_account_unknown"
             );
             let record = record.assume_init();
-            ensure!(
-                !record.pw_dir.is_null() && !record.pw_name.is_null(),
-                "headless_account_unknown"
-            );
+            ensure!(!record.pw_dir.is_null() && !record.pw_name.is_null(), "headless_account_unknown");
             (
                 PathBuf::from(CStr::from_ptr(record.pw_dir).to_str()?),
                 CStr::from_ptr(record.pw_name).to_str()?.to_owned(),
             )
         };
-        ensure!(
-            home.is_absolute() && !account.is_empty() && !account.chars().any(char::is_control),
-            "headless_account_unknown"
-        );
+        ensure!(home.is_absolute() && !account.is_empty() && !account.chars().any(char::is_control), "headless_account_unknown");
         let home = home.canonicalize().context("headless_account_home")?;
         ensure!(home.is_dir(), "headless_account_home");
         let mut tmp = vec![0u8; 4096];
-        let length = unsafe {
-            libc::confstr(
-                libc::_CS_DARWIN_USER_TEMP_DIR,
-                tmp.as_mut_ptr().cast(),
-                tmp.len(),
-            )
-        };
+        let length = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, tmp.as_mut_ptr().cast(), tmp.len()) };
         ensure!(length > 1 && length <= tmp.len(), "headless_darwin_tmpdir");
         let tmpdir = PathBuf::from(CStr::from_bytes_with_nul(&tmp[..length])?.to_str()?);
         ensure!(tmpdir.is_absolute(), "headless_darwin_tmpdir");
         let tmpdir = tmpdir.canonicalize().context("headless_darwin_tmpdir")?;
         ensure!(tmpdir.is_dir(), "headless_darwin_tmpdir");
-        Ok(CommandEnvironment {
-            home,
-            account,
-            tmpdir,
-            developer: None,
-        })
+        Ok(CommandEnvironment { home, account, tmpdir, developer: None })
     }
 
     fn boot_identity() -> Result<String> {
         let mut bytes = [0u8; 128];
         let mut length = bytes.len();
         let result = unsafe {
-            libc::sysctlbyname(
-                c"kern.bootsessionuuid".as_ptr(),
-                bytes.as_mut_ptr().cast(),
-                &mut length,
-                std::ptr::null_mut(),
-                0,
-            )
+            libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), bytes.as_mut_ptr().cast(), &mut length, std::ptr::null_mut(), 0)
         };
-        ensure!(
-            result == 0 && length > 1 && length <= bytes.len(),
-            "headless_boot_identity_unknown"
-        );
+        ensure!(result == 0 && length > 1 && length <= bytes.len(), "headless_boot_identity_unknown");
         let value = CStr::from_bytes_with_nul(&bytes[..length])?.to_str()?;
-        ensure!(
-            uuid::Uuid::parse_str(value).is_ok(),
-            "headless_boot_identity_unknown"
-        );
+        ensure!(uuid::Uuid::parse_str(value).is_ok(), "headless_boot_identity_unknown");
         Ok(value.to_owned())
     }
 
@@ -712,13 +617,7 @@ mod native {
         let size = mem::size_of::<libc::proc_bsdinfo>();
         unsafe {
             ensure!(
-                libc::proc_pidinfo(
-                    pid,
-                    libc::PROC_PIDTBSDINFO,
-                    0,
-                    info.as_mut_ptr().cast(),
-                    size as i32
-                ) == size as i32,
+                libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size as i32) == size as i32,
                 "headless_process_unreadable"
             );
             Ok(info.assume_init())
@@ -727,12 +626,8 @@ mod native {
 
     fn process_executable(pid: i32) -> Result<PathBuf> {
         let mut bytes = [0u8; 4096];
-        let length =
-            unsafe { libc::proc_pidpath(pid, bytes.as_mut_ptr().cast(), bytes.len() as u32) };
-        ensure!(
-            length > 0 && (length as usize) < bytes.len(),
-            "headless_process_unreadable"
-        );
+        let length = unsafe { libc::proc_pidpath(pid, bytes.as_mut_ptr().cast(), bytes.len() as u32) };
+        ensure!(length > 0 && (length as usize) < bytes.len(), "headless_process_unreadable");
         Ok(PathBuf::from(CStr::from_bytes_until_nul(&bytes)?.to_str()?).canonicalize()?)
     }
 
@@ -761,15 +656,9 @@ mod native {
     fn services(installation: &ServiceGeneration) -> Result<Vec<ServiceGeneration>> {
         let mut pids = vec![0i32; 65_536];
         let count = unsafe {
-            libc::proc_listallpids(
-                pids.as_mut_ptr().cast(),
-                (pids.len() * mem::size_of::<i32>()) as i32,
-            )
+            libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * mem::size_of::<i32>()) as i32)
         };
-        ensure!(
-            count > 0 && (count as usize) < pids.len(),
-            "headless_process_inventory_unknown"
-        );
+        ensure!(count > 0 && (count as usize) < pids.len(), "headless_process_inventory_unknown");
         // No argv/comm filtering or IDE lookup. Kernel executable/start identity
         // decides whether a process belongs to this installed headless service.
         let mut candidates = Vec::new();
@@ -780,10 +669,7 @@ mod native {
             // Once a process is known to be this service, missing/changed start
             // evidence must not hide a second candidate from ambiguity checks.
             let candidate = process(pid, installation)?;
-            ensure!(
-                candidate.executable == installation.executable,
-                "headless_process_changed"
-            );
+            ensure!(candidate.executable == installation.executable, "headless_process_changed");
             candidates.push(candidate);
         }
         Ok(candidates)
@@ -793,57 +679,34 @@ mod native {
         let (ok, out, _) = metadata(
             environment,
             Path::new("/usr/bin/plutil"),
-            &[
-                OsStr::new("-extract"),
-                OsStr::new(key),
-                OsStr::new("raw"),
-                path.as_os_str(),
-            ],
+            &[OsStr::new("-extract"), OsStr::new(key), OsStr::new("raw"), path.as_os_str()],
         )
         .await?;
         ensure!(ok, "headless_installation_metadata_unknown");
         let value = std::str::from_utf8(&out)?.trim();
-        ensure!(
-            !value.is_empty() && !value.chars().any(char::is_control),
-            "headless_installation_metadata_unknown"
-        );
+        ensure!(!value.is_empty() && !value.chars().any(char::is_control), "headless_installation_metadata_unknown");
         Ok(value.to_owned())
     }
 
     async fn installation(environment: &CommandEnvironment) -> Result<ServiceGeneration> {
-        let developer = environment
-            .developer
-            .as_ref()
-            .context("headless_developer_unknown")?;
-        ensure!(
-            developer.canonicalize()? == *developer,
-            "headless_installation_changed"
-        );
+        let developer = environment.developer.as_ref().context("headless_developer_unknown")?;
+        ensure!(developer.canonicalize()? == *developer, "headless_installation_changed");
         let service = developer.join("Library/Xcode/Agents/Xcode Service.app/Contents");
         let info = service.join("Info.plist");
         let bundle_id = plist(environment, &info, "CFBundleIdentifier").await?;
         let bundle_version = plist(environment, &info, "CFBundleVersion").await?;
         let executable_name = plist(environment, &info, "CFBundleExecutable").await?;
-        ensure!(
-            bundle_id == SERVICE_BUNDLE_ID && executable_name == "Xcode Service",
-            "headless_service_bundle_identity"
-        );
+        ensure!(bundle_id == SERVICE_BUNDLE_ID && executable_name == "Xcode Service", "headless_service_bundle_identity");
         let source = plist(environment, &service.join("version.plist"), "SourceVersion").await?;
         let xcode_build = plist(
             environment,
-            &developer
-                .parent()
-                .context("headless_developer_unknown")?
-                .join("version.plist"),
+            &developer.parent().context("headless_developer_unknown")?.join("version.plist"),
             "ProductBuildVersion",
         )
         .await?;
         let build = tested_build(&xcode_build, &bundle_version, &source)?;
         let executable = service.join("MacOS/Xcode Service").canonicalize()?;
-        ensure!(
-            executable.starts_with(developer) && executable.is_file(),
-            "headless_service_executable"
-        );
+        ensure!(executable.starts_with(developer) && executable.is_file(), "headless_service_executable");
         Ok(ServiceGeneration {
             uid: unsafe { libc::geteuid() },
             pid: 0,
@@ -863,90 +726,60 @@ mod native {
         let developer = if let Some(path) = std::env::var_os("DEVELOPER_DIR") {
             PathBuf::from(path)
         } else {
-            let (ok, out, _) = metadata(
-                &environment,
-                Path::new("/usr/bin/xcode-select"),
-                &[OsStr::new("-p")],
-            )
-            .await?;
+            let (ok, out, _) = metadata(&environment, Path::new("/usr/bin/xcode-select"), &[OsStr::new("-p")]).await?;
             ensure!(ok, "headless_developer_unknown");
             PathBuf::from(std::str::from_utf8(&out)?.trim())
         };
         ensure!(developer.is_absolute(), "headless_developer_unknown");
-        let developer = developer
-            .canonicalize()
-            .context("headless_developer_unknown")?;
+        let developer = developer.canonicalize().context("headless_developer_unknown")?;
         ensure!(developer.is_dir(), "headless_developer_unknown");
         environment.developer = Some(developer);
         Ok(environment)
     }
 
     async fn status(environment: &CommandEnvironment) -> Result<Vec<u8>> {
-        let developer = environment
-            .developer
-            .as_ref()
-            .context("headless_developer_unknown")?;
+        let developer = environment.developer.as_ref().context("headless_developer_unknown")?;
         let cli = developer.join("usr/bin/mcp-server").canonicalize()?;
-        ensure!(
-            cli.starts_with(developer) && cli.is_file(),
-            "headless_status_command_identity"
-        );
+        ensure!(cli.starts_with(developer) && cli.is_file(), "headless_status_command_identity");
         let (ok, out, _) = metadata(
             environment,
             &cli,
-            &[
-                OsStr::new("status"),
-                OsStr::new("--format"),
-                OsStr::new("json"),
-            ],
+            &[OsStr::new("status"), OsStr::new("--format"), OsStr::new("json")],
         )
         .await?;
         ensure!(ok, "headless_status_unknown");
         Ok(out)
     }
 
+    fn running_service_for_uid(expected: &ServiceGeneration) -> Result<Option<ServiceGeneration>> {
+        let candidates = services(expected)?;
+        if candidates.iter().any(|candidate| candidate.uid == expected.uid) {
+            Ok(Some(select_service(expected, &candidates)?))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub(super) async fn prepare_startup() -> Result<Option<HeadlessServiceStartupPlan>> {
         let environment = selected_environment().await?;
         let expected = installation(&environment).await?;
-        let candidates = services(&expected)?;
-        if candidates
-            .iter()
-            .any(|candidate| candidate.uid == expected.uid)
-        {
-            select_service(&expected, &candidates)?;
+        if running_service_for_uid(&expected)?.is_some() {
             return Ok(None);
         }
         validate_startup_status(&status(&environment).await?)?;
         let bundle = expected
             .developer_dir
             .join("Library/Xcode/Agents/Xcode Service.app");
+        ensure!(bundle.canonicalize()? == bundle, "headless_service_bundle_redirected");
         ensure!(
-            bundle.canonicalize()? == bundle,
-            "headless_service_bundle_redirected"
-        );
-        ensure!(
-            plist(
-                &environment,
-                &bundle.join("Contents/Info.plist"),
-                "LSUIElement"
-            )
-            .await?
-                == "true",
+            plist(&environment, &bundle.join("Contents/Info.plist"), "LSUIElement").await? == "true",
             "headless_service_not_background_only"
         );
         confirm_generation(&expected, &installation(&environment).await?)?;
-        let candidates = services(&expected)?;
-        if candidates
-            .iter()
-            .any(|candidate| candidate.uid == expected.uid)
-        {
-            select_service(&expected, &candidates)?;
+        if running_service_for_uid(&expected)?.is_some() {
             return Ok(None);
         }
-        Ok(Some(HeadlessServiceStartupPlan {
-            installation: expected,
-            environment,
-        }))
+        Ok(Some(HeadlessServiceStartupPlan { installation: expected, environment }))
     }
 
     pub(super) async fn start_after_fence(plan: &HeadlessServiceStartupPlan) -> Result<()> {
@@ -961,27 +794,14 @@ mod native {
         await_startup_readiness(&plan.installation, deadline, || async {
             let observed_installation = installation(&plan.environment).await?;
             confirm_generation(&plan.installation, &observed_installation)?;
-            let current_generation = || -> Result<Option<ServiceGeneration>> {
-                let candidates = services(&plan.installation)?;
-                if candidates
-                    .iter()
-                    .any(|candidate| candidate.uid == plan.installation.uid)
-                {
-                    Ok(Some(select_service(&plan.installation, &candidates)?))
-                } else {
-                    Ok(None)
-                }
-            };
-            let generation = current_generation()?;
+            let generation = running_service_for_uid(&plan.installation)?;
             let observed_status = status(&plan.environment).await?;
             confirm_generation(&plan.installation, &installation(&plan.environment).await?)?;
-            let after = current_generation()?;
+            let after = running_service_for_uid(&plan.installation)?;
             if let Some(before) = &generation {
                 confirm_generation(
                     before,
-                    after
-                        .as_ref()
-                        .context("headless_service_generation_changed")?,
+                    after.as_ref().context("headless_service_generation_changed")?,
                 )?;
             }
             // A PID first appearing during the status probe needs a later stable
@@ -1070,28 +890,18 @@ mod native {
         }
 
         pub(super) fn dispatch(plan: &HeadlessServiceStartupPlan) -> Result<()> {
-            let bundle = plan
-                .installation
-                .developer_dir
-                .join("Library/Xcode/Agents/Xcode Service.app");
+            let bundle = plan.installation.developer_dir.join("Library/Xcode/Agents/Xcode Service.app");
+            ensure!(bundle.canonicalize()? == bundle, "headless_service_bundle_redirected");
             ensure!(
-                bundle.canonicalize()? == bundle,
-                "headless_service_bundle_redirected"
-            );
-            ensure!(
-                bundle.join("Contents/MacOS/Xcode Service").canonicalize()?
-                    == plan.installation.executable,
+                bundle.join("Contents/MacOS/Xcode Service").canonicalize()? == plan.installation.executable,
                 "headless_service_executable_changed"
             );
-            // SDK NSWorkspace.h declares these exact Objective-C signatures. All
-            // objects are confined to this synchronous autorelease scope; the
-            // asynchronous API retains its URL/configuration. A nil completion
-            // block is documented; native process inspection determines outcome.
+            // SDK NSWorkspace.h declares these exact Objective-C signatures. All objects stay in
+            // this autorelease scope; the async API retains its URL/configuration.
             unsafe {
                 let _pool = Pool(objc_autoreleasePoolPush());
                 let workspace = object(class(c"NSWorkspace")?, c"sharedWorkspace")?;
-                let configuration =
-                    object(class(c"NSWorkspaceOpenConfiguration")?, c"configuration")?;
+                let configuration = object(class(c"NSWorkspaceOpenConfiguration")?, c"configuration")?;
                 let send_bool: unsafe extern "C" fn(Object, Selector, bool) =
                     mem::transmute(objc_msgSend as unsafe extern "C" fn());
                 for (selector, value) in [
@@ -1109,53 +919,22 @@ mod native {
                 let put: unsafe extern "C" fn(Object, Selector, Object, Object) =
                     mem::transmute(objc_msgSend as unsafe extern "C" fn());
                 for (key, value) in [
-                    (
-                        "HOME",
-                        plan.environment
-                            .home
-                            .to_str()
-                            .context("headless_account_home")?,
-                    ),
+                    ("HOME", plan.environment.home.to_str().context("headless_account_home")?),
                     ("USER", plan.environment.account.as_str()),
                     ("LOGNAME", plan.environment.account.as_str()),
-                    (
-                        "TMPDIR",
-                        plan.environment
-                            .tmpdir
-                            .to_str()
-                            .context("headless_darwin_tmpdir")?,
-                    ),
-                    (
-                        "DEVELOPER_DIR",
-                        plan.installation
-                            .developer_dir
-                            .to_str()
-                            .context("headless_developer_unknown")?,
-                    ),
+                    ("TMPDIR", plan.environment.tmpdir.to_str().context("headless_darwin_tmpdir")?),
+                    ("DEVELOPER_DIR", plan.installation.developer_dir.to_str().context("headless_developer_unknown")?),
                     ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
                 ] {
-                    put(
-                        environment,
-                        sel_registerName(c"setObject:forKey:".as_ptr()),
-                        string(value)?,
-                        string(key)?,
-                    );
+                    put(environment, sel_registerName(c"setObject:forKey:".as_ptr()), string(value)?, string(key)?);
                 }
                 let set_object: unsafe extern "C" fn(Object, Selector, Object) =
                     mem::transmute(objc_msgSend as unsafe extern "C" fn());
-                set_object(
-                    configuration,
-                    sel_registerName(c"setEnvironment:".as_ptr()),
-                    environment,
-                );
-                set_object(
-                    configuration,
-                    sel_registerName(c"setArguments:".as_ptr()),
-                    object(class(c"NSArray")?, c"array")?,
-                );
-                let url: unsafe extern "C" fn(Object, Selector, Object) -> Object =
+                set_object(configuration, sel_registerName(c"setEnvironment:".as_ptr()), environment);
+                set_object(configuration, sel_registerName(c"setArguments:".as_ptr()), object(class(c"NSArray")?, c"array")?);
+                let make_url: unsafe extern "C" fn(Object, Selector, Object) -> Object =
                     mem::transmute(objc_msgSend as unsafe extern "C" fn());
-                let url = url(
+                let url = make_url(
                     class(c"NSURL")?,
                     sel_registerName(c"fileURLWithPath:".as_ptr()),
                     string(bundle.to_str().context("headless_service_bundle_path")?)?,
@@ -1165,9 +944,7 @@ mod native {
                     mem::transmute(objc_msgSend as unsafe extern "C" fn());
                 launch(
                     workspace,
-                    sel_registerName(
-                        c"openApplicationAtURL:configuration:completionHandler:".as_ptr(),
-                    ),
+                    sel_registerName(c"openApplicationAtURL:configuration:completionHandler:".as_ptr()),
                     url,
                     configuration,
                     std::ptr::null_mut(),
@@ -1224,12 +1001,25 @@ mod tests {
 
     #[cfg(unix)]
     fn temp_env(temp: &tempfile::TempDir) -> CommandEnvironment {
-        CommandEnvironment {
-            home: temp.path().into(),
-            account: "fixture".into(),
-            tmpdir: temp.path().into(),
-            developer: None,
-        }
+        CommandEnvironment { home: temp.path().into(), account: "fixture".into(), tmpdir: temp.path().into(), developer: None }
+    }
+
+    fn create_bundle(dir: &Path, name: &str, marker: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join(marker), b"fixture").unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    async fn poll_until(mut ready: impl FnMut() -> bool, msg: &str) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !ready() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect(msg);
     }
 
     #[test]
@@ -1388,9 +1178,7 @@ mod tests {
     fn observed_status_uses_nested_flags_and_paths_not_workspace_ids() {
         assert!(status_projects(&serde_json::to_vec(&status()).unwrap()).unwrap().is_empty());
         let temp = tempfile::tempdir().unwrap();
-        let project = temp.path().join("Fixture.xcodeproj");
-        std::fs::create_dir(&project).unwrap();
-        std::fs::write(project.join("project.pbxproj"), b"fixture").unwrap();
+        let project = create_bundle(temp.path(), "Fixture.xcodeproj", "project.pbxproj");
         let mut value = status();
         value["openWorkspaces"] = json!([{"path":project,"displayName":"Fixture","activeSchemeName":"Fixture"}]);
         assert_eq!(status_projects(&serde_json::to_vec(&value).unwrap()).unwrap(), vec![project.canonicalize().unwrap()]);
@@ -1419,9 +1207,7 @@ mod tests {
             assert!(status_projects(&serde_json::to_vec(&changed).unwrap()).is_err());
         }
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("A.xcworkspace");
-        std::fs::create_dir(&path).unwrap();
-        std::fs::write(path.join("contents.xcworkspacedata"), b"fixture").unwrap();
+        let path = create_bundle(temp.path(), "A.xcworkspace", "contents.xcworkspacedata");
         let entry = json!({"path":path,"displayName":"A","activeSchemeName":"A"});
         let mut duplicate = status();
         duplicate["openWorkspaces"] = json!([entry.clone(), entry]);
@@ -1467,9 +1253,7 @@ mod tests {
     #[test]
     fn malformed_status_entries_never_become_project_evidence() {
         let temp = tempfile::tempdir().unwrap();
-        let project = temp.path().join("Fixture.xcodeproj");
-        fs::create_dir(&project).unwrap();
-        fs::write(project.join("project.pbxproj"), b"fixture").unwrap();
+        let project = create_bundle(temp.path(), "Fixture.xcodeproj", "project.pbxproj");
         let entry = json!({"path":project,"displayName":"Fixture","activeSchemeName":"Fixture"});
         for key in ["path", "displayName", "activeSchemeName"] {
             for invalid in [Value::Null, json!(1), json!({})] {
@@ -1540,13 +1324,7 @@ mod tests {
         let marker = temp.path().join("normal-exit");
         let (ok, _, _) = metadata(&temp_env(&temp), Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("(/bin/sleep 0.2; printf 'survived' > \"$1\") </dev/null >/dev/null 2>&1 & exit 0"), OsStr::new("fixture"), marker.as_os_str()]).await.unwrap();
         assert!(ok);
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while !marker.exists() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("normal metadata completion must disarm the process-group guard");
+        poll_until(|| marker.exists(), "normal metadata completion must disarm the process-group guard").await;
         assert_eq!(fs::read(marker).unwrap(), b"survived");
     }
 
@@ -1559,13 +1337,7 @@ mod tests {
         let error = metadata(&temp_env(&temp), Path::new("/bin/sh"), &[OsStr::new("-c"), OsStr::new("/bin/sleep 30 & printf '%s' $! > \"$1\"; exit 0"), OsStr::new("fixture"), pidfile.as_os_str()]).await.unwrap_err();
         assert!(error.to_string().contains("metadata_timeout"), "{error:#}");
         let pid: i32 = fs::read_to_string(pidfile).unwrap().parse().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while unsafe { libc::kill(pid, 0) } == 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("timed-out descendant must be killed");
+        poll_until(|| unsafe { libc::kill(pid, 0) } != 0, "timed-out descendant must be killed").await;
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
     }
 

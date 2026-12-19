@@ -177,6 +177,14 @@ fn prepare_request_admission(req: &mut ExecutionRequest, canonicalize_provider: 
     Ok(())
 }
 
+fn read_rw<T: Clone>(lock: &RwLock<T>, label: &str) -> T {
+    lock.read().unwrap_or_else(|_| panic!("{label} lock poisoned")).clone()
+}
+
+fn write_rw<T>(lock: &RwLock<T>, label: &str, value: T) {
+    *lock.write().unwrap_or_else(|_| panic!("{label} lock poisoned")) = value;
+}
+
 impl AcpRuntimeManager {
     /// Create a manager with the supported live ACP and bounded local text adapters.
     pub fn new() -> Self {
@@ -186,57 +194,41 @@ impl AcpRuntimeManager {
             Arc::new(AntigravityAdapter::new()),
             Arc::new(OllamaTextAdapter::default()),
         ]);
-        info!(
-            registered_providers = ?manager.adapters.keys().collect::<Vec<_>>(),
-            "AcpRuntimeManager initialised"
-        );
+        info!(registered_providers = ?manager.adapters.keys().collect::<Vec<_>>(), "AcpRuntimeManager initialised");
         manager
     }
 
     pub fn get_adapter(&self, provider: &str) -> Option<Arc<dyn AcpAdapter>> {
         self.adapters.get(&canonical_acp_provider(provider)).cloned()
     }
-
     pub fn set_xcode_runtime_observation_sink(&self, sink: Arc<dyn XcodeRuntimeObservationSink>) {
-        *self.xcode_runtime_observation_sink.write().expect("xcode runtime observation sink lock poisoned") = sink;
+        write_rw(&self.xcode_runtime_observation_sink, "xcode runtime observation sink", sink);
     }
-
     pub fn set_prompt_progress_sink(&self, sink: Arc<dyn AcpPromptProgressSink>) {
-        *self.prompt_progress_sink.write().expect("prompt progress sink lock poisoned") = sink;
+        write_rw(&self.prompt_progress_sink, "prompt progress sink", sink);
     }
-
     pub fn set_provider_launch_gate(&self, gate: Arc<dyn AcpProviderLaunchGate>) {
-        *self.provider_launch_gate.write().expect("provider launch gate lock poisoned") = gate;
+        write_rw(&self.provider_launch_gate, "provider launch gate", gate);
     }
-
     fn prompt_progress_sink(&self) -> Arc<dyn AcpPromptProgressSink> {
-        self.prompt_progress_sink.read().expect("prompt progress sink lock poisoned").clone()
+        read_rw(&self.prompt_progress_sink, "prompt progress sink")
     }
-
     fn provider_launch_gate(&self) -> Arc<dyn AcpProviderLaunchGate> {
-        self.provider_launch_gate.read().expect("provider launch gate lock poisoned").clone()
+        read_rw(&self.provider_launch_gate, "provider launch gate")
     }
-
     pub fn xcode_runtime_observation_sink(&self) -> Arc<dyn XcodeRuntimeObservationSink> {
-        self.xcode_runtime_observation_sink.read().expect("xcode runtime observation sink lock poisoned").clone()
+        read_rw(&self.xcode_runtime_observation_sink, "xcode runtime observation sink")
     }
-
     pub fn set_xcode_broker_lease_attacher(&self, attacher: Arc<dyn XcodeBrokerLeaseAttacher>) {
-        *self.xcode_broker_lease_attacher.write().expect("xcode broker lease attacher lock poisoned") = attacher;
+        write_rw(&self.xcode_broker_lease_attacher, "xcode broker lease attacher", attacher);
     }
-
     pub fn set_headless_xcode_runtime(&self, runtime: Arc<HeadlessRuntime>) {
-        *self.headless_xcode_runtime.write().expect("headless runtime lock poisoned") = Some(runtime);
+        write_rw(&self.headless_xcode_runtime, "headless runtime", Some(runtime));
     }
-
-    pub fn headless_xcode_enabled(&self) -> bool {
-        self.headless_xcode_runtime().is_some()
-    }
-
+    pub fn headless_xcode_enabled(&self) -> bool { self.headless_xcode_runtime().is_some() }
     fn headless_xcode_runtime(&self) -> Option<Arc<HeadlessRuntime>> {
-        self.headless_xcode_runtime.read().expect("headless runtime lock poisoned").clone()
+        read_rw(&self.headless_xcode_runtime, "headless runtime")
     }
-
     pub async fn prepare_headless_xcode(
         &self,
         input: HeadlessPreparationInput,
@@ -248,29 +240,22 @@ impl AcpRuntimeManager {
             .prepare(input, journal)
             .await
     }
-
-    pub fn commit_headless_xcode(
-        &self,
-        prepared: &PreparedXcodeInvocation,
-        req: &ExecutionRequest,
-    ) -> Result<()> {
+    pub fn commit_headless_xcode(&self, prepared: &PreparedXcodeInvocation, req: &ExecutionRequest) -> Result<()> {
         self.headless_xcode_runtime()
             .ok_or_else(|| anyhow::anyhow!("headless_runtime_unavailable"))?
             .commit(prepared, req)
     }
-
     pub fn set_xcode_shim_runtime(
         &self,
         store: Arc<dyn XcodeShimGrantStore>,
         socket_path: impl Into<String>,
         shim_dir: impl Into<String>,
     ) {
-        *self.xcode_shim_runtime.write().expect("xcode shim runtime lock poisoned") =
-            Some(XcodeShimRuntimeConfig {
-                store,
-                socket_path: socket_path.into(),
-                shim_dir: shim_dir.into(),
-            });
+        write_rw(
+            &self.xcode_shim_runtime,
+            "xcode shim runtime",
+            Some(XcodeShimRuntimeConfig { store, socket_path: socket_path.into(), shim_dir: shim_dir.into() }),
+        );
     }
 
     async fn adapter_for(&self, provider: &str) -> Result<Arc<dyn AcpAdapter>> {
@@ -282,13 +267,48 @@ impl AcpRuntimeManager {
             .ok_or_else(|| anyhow::anyhow!("No adapter registered for provider '{provider}'"))
     }
 
+    async fn register_live_session(
+        &self,
+        generation_id: String,
+        session: AcpSessionHandle,
+        lease_cleanup: Option<BrokeredXcodeLeaseCleanup>,
+    ) {
+        self.live_sessions.lock().await.insert(generation_id.clone(), session);
+        if let Some(cleanup) = lease_cleanup {
+            self.live_xcode_leases.lock().await.insert(generation_id, cleanup);
+        }
+    }
+
+    async fn unregister_live_session(&self, generation_id: &str) -> Option<BrokeredXcodeLeaseCleanup> {
+        self.live_sessions.lock().await.remove(generation_id);
+        self.live_xcode_leases.lock().await.remove(generation_id)
+    }
+
+    async fn verify_opened_provider_session_id(
+        &self,
+        session: &AcpSessionHandle,
+        lease_cleanup: &mut Option<BrokeredXcodeLeaseCleanup>,
+        expected_id: &str,
+        context: &str,
+    ) -> Result<String> {
+        let actual_id = session.provider_session_id().await;
+        if actual_id != expected_id {
+            let _ = session.close_with_behavior(AcpSessionCloseBehavior::Delete).await;
+            self.release_xcode_leases(lease_cleanup.take()).await;
+            bail!(
+                "{}",
+                provider_session_identity_mismatch_message(context, expected_id, &actual_id)
+            );
+        }
+        Ok(actual_id)
+    }
+
     async fn get_live_session(&self, generation_id: &str) -> Option<AcpSessionHandle> {
         let session = self.live_sessions.lock().await.get(generation_id).cloned()?;
         if session.is_live().await {
             return Some(session);
         }
-        self.live_sessions.lock().await.remove(generation_id);
-        let cleanup = self.live_xcode_leases.lock().await.remove(generation_id);
+        let cleanup = self.unregister_live_session(generation_id).await;
         self.release_xcode_leases(cleanup).await;
         None
     }
@@ -320,10 +340,7 @@ impl AcpRuntimeManager {
         unregistered_cleanup: Option<BrokeredXcodeLeaseCleanup>,
     ) {
         let cleanup = match generation_id {
-            Some(id) => {
-                self.live_sessions.lock().await.remove(id);
-                self.live_xcode_leases.lock().await.remove(id)
-            }
+            Some(id) => self.unregister_live_session(id).await,
             None => unregistered_cleanup,
         };
         let provider_session_id = session.provider_session_id().await;
@@ -461,26 +478,17 @@ impl AcpRuntimeManager {
         };
         let OpenedAcpSession { session, session_req, mut lease_cleanup } = opened;
         if let Some(expected_id) = req.provider_session_id.as_deref() {
-            let actual_id = session.provider_session_id().await;
-            if actual_id != expected_id {
-                let _ = session.close_with_behavior(AcpSessionCloseBehavior::Delete).await;
-                self.release_xcode_leases(lease_cleanup.take()).await;
-                bail!(
-                    "{}",
-                    provider_session_identity_mismatch_message(
-                        "ACP provider_session_id mismatch before prompt",
-                        expected_id,
-                        &actual_id,
-                    )
-                );
-            }
+            self.verify_opened_provider_session_id(
+                &session,
+                &mut lease_cleanup,
+                expected_id,
+                "ACP provider_session_id mismatch before prompt",
+            )
+            .await?;
         }
         let registered_generation_id = req.session_generation_id.clone();
         if let Some(generation_id) = registered_generation_id.as_ref() {
-            self.live_sessions.lock().await.insert(generation_id.clone(), session.clone());
-            if let Some(cleanup) = lease_cleanup.clone() {
-                self.live_xcode_leases.lock().await.insert(generation_id.clone(), cleanup);
-            }
+            self.register_live_session(generation_id.clone(), session.clone(), lease_cleanup.clone()).await;
         }
 
         let mut result = match session
@@ -512,11 +520,8 @@ impl AcpRuntimeManager {
             })?;
             result.session_generation_id = Some(generation_id);
         } else {
-            let cleanup = match registered_generation_id.as_ref() {
-                Some(generation_id) => {
-                    self.live_sessions.lock().await.remove(generation_id);
-                    self.live_xcode_leases.lock().await.remove(generation_id)
-                }
+            let cleanup = match registered_generation_id.as_deref() {
+                Some(id) => self.unregister_live_session(id).await,
                 None => lease_cleanup,
             };
             let close_result = session.close_with_behavior(AcpSessionCloseBehavior::Delete).await;
@@ -581,28 +586,19 @@ impl AcpRuntimeManager {
             "AcpRuntimeManager: attaching provider session for resurrection"
         );
 
-        let opened = self
+        let mut opened = self
             .open_ordered_session_with_launch_observer(adapter, &req, launch_observer)
             .await?;
-        let actual_provider_session_id = opened.session.provider_session_id().await;
-        if actual_provider_session_id != requested_provider_session_id {
-            let _ = opened.session.close_with_behavior(AcpSessionCloseBehavior::Delete).await;
-            self.release_xcode_leases(opened.lease_cleanup).await;
-            bail!(
-                "{}",
-                provider_session_identity_mismatch_message(
-                    "provider_session_resurrection_identity_mismatch",
-                    &requested_provider_session_id,
-                    &actual_provider_session_id,
-                )
-            );
-        }
-
+        let actual_provider_session_id = self
+            .verify_opened_provider_session_id(
+                &opened.session,
+                &mut opened.lease_cleanup,
+                &requested_provider_session_id,
+                "provider_session_resurrection_identity_mismatch",
+            )
+            .await?;
         let managed_child_pid = opened.session.child_pid().await;
-        self.live_sessions.lock().await.insert(session_generation_id.clone(), opened.session);
-        if let Some(cleanup) = opened.lease_cleanup {
-            self.live_xcode_leases.lock().await.insert(session_generation_id.clone(), cleanup);
-        }
+        self.register_live_session(session_generation_id.clone(), opened.session, opened.lease_cleanup).await;
 
         Ok(ProviderSessionResurrectionAttachResult {
             provider,
@@ -639,11 +635,7 @@ impl AcpRuntimeManager {
             .ensure_brokered_xcode_http_capability(req, &launch_spec, &self.provider_capability_cache)
             .await?;
 
-        let attacher = self
-            .xcode_broker_lease_attacher
-            .read()
-            .expect("xcode broker lease attacher lock poisoned")
-            .clone();
+        let attacher = read_rw(&self.xcode_broker_lease_attacher, "xcode broker lease attacher");
         let attachment = attacher.attach_brokered_xcode_leases(req).await?;
         let lease_cleanup = (!attachment.lease_ids.is_empty()).then(|| BrokeredXcodeLeaseCleanup {
             attacher: attacher.clone(),
@@ -714,16 +706,11 @@ impl AcpRuntimeManager {
             return Ok(());
         }
         ensure_xcode_admission_enabled()?;
-        let config = self
-            .xcode_shim_runtime
-            .read()
-            .expect("xcode shim runtime lock poisoned")
-            .clone()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "p051_xcode_shim_runtime_unavailable: provider requested Xcode shim injection but daemon did not configure a shim socket"
-                )
-            })?;
+        let config = read_rw(&self.xcode_shim_runtime, "xcode shim runtime").ok_or_else(|| {
+            anyhow::anyhow!(
+                "p051_xcode_shim_runtime_unavailable: provider requested Xcode shim injection but daemon did not configure a shim socket"
+            )
+        })?;
         let token_id = uuid::Uuid::new_v4().to_string();
         let token_secret = uuid::Uuid::new_v4().to_string();
         let lease_id = format!("xcode-shim-{token_id}");
@@ -1247,10 +1234,18 @@ mod tests {
         })
     }
 
+    fn headless_manager(
+        fixture: &crate::xcode_broker::headless_fixture::Fixture,
+        adapters: Vec<Arc<dyn AcpAdapter>>,
+    ) -> AcpRuntimeManager {
+        let manager = AcpRuntimeManager::new_with_adapters(adapters);
+        manager.set_headless_xcode_runtime(fixture.runtime.clone());
+        manager
+    }
+
     async fn assert_disabled_preparation(invalid_selector: bool) {
         let fixture = crate::xcode_broker::headless_fixture::Fixture::new();
-        let manager = AcpRuntimeManager::new_with_adapters(Vec::new());
-        manager.set_headless_xcode_runtime(fixture.runtime.clone());
+        let manager = headless_manager(&fixture, Vec::new());
         let req = fixture.request();
         let mut input = fixture.input(&req);
         if invalid_selector {
@@ -1375,8 +1370,7 @@ mod tests {
     async fn headless_execute_checks_commit_before_adapter_execution() {
         let fixture = crate::xcode_broker::headless_fixture::Fixture::new();
         let adapter = active_probe(&fixture.runtime, false);
-        let manager = AcpRuntimeManager::new_with_adapters(vec![adapter.clone()]);
-        manager.set_headless_xcode_runtime(fixture.runtime.clone());
+        let manager = headless_manager(&fixture, vec![adapter.clone()]);
         let mut req = fixture.request();
         req.mcp_servers.clear();
         req.requires_xcode_host_execution = true;
@@ -1389,8 +1383,7 @@ mod tests {
         for wait in [false, true] {
             let fixture = crate::xcode_broker::headless_fixture::Fixture::new();
             let adapter = active_probe(&fixture.runtime, wait);
-            let manager = AcpRuntimeManager::new_with_adapters(vec![adapter.clone()]);
-            manager.set_headless_xcode_runtime(fixture.runtime.clone());
+            let manager = headless_manager(&fixture, vec![adapter.clone()]);
             let mut req = fixture.request();
             req.mcp_servers.clear();
             req.requires_xcode_host_execution = true;
@@ -1411,11 +1404,7 @@ mod tests {
                 assert_eq!(manager.execute(req.clone()).await.unwrap_err().to_string(), "fixture_prompt_finished");
             }
             assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
-            assert!(fixture
-                .runtime
-                .forward(req.agent_execution_id.unwrap(), serde_json::json!({"jsonrpc":"2.0","id":2,"method":"ping"}))
-                .await
-                .is_err());
+            assert!(fixture.runtime.forward(req.agent_execution_id.unwrap(), serde_json::json!({"jsonrpc":"2.0","id":2,"method":"ping"})).await.is_err());
             assert!(fixture.runtime.validate_committed(&req).is_err());
             drop(prepared);
         }

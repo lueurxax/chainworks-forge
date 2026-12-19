@@ -317,9 +317,7 @@ impl XcodeMcpBridgePool {
     ) -> Self {
         Self {
             config,
-            state: Mutex::new(XcodeMcpBridgePoolState {
-                ..XcodeMcpBridgePoolState::default()
-            }),
+            state: Mutex::new(XcodeMcpBridgePoolState::default()),
             queued_leases: AtomicUsize::new(0),
             queue_notify: Notify::new(),
             observation_sink,
@@ -343,30 +341,14 @@ impl XcodeMcpBridgePool {
     pub fn journal_authority_failure(&self) -> Option<&crate::xcode_coordinator::CoordinatorError> {
         self.journal_authority_failure.as_ref()
     }
-
-    pub fn has_backend(&self) -> bool {
-        self.backend.is_some()
-    }
-
+    pub fn has_backend(&self) -> bool { self.backend.is_some() }
     pub fn has_tool_allowlist_hash(&self, hash: &str) -> bool {
         self.config.tool_allowlists_by_hash.contains_key(hash)
     }
-
-    pub async fn active_lease_count(&self) -> usize {
-        self.state.lock().await.leases.len()
-    }
-
-    pub fn queued_lease_count(&self) -> usize {
-        self.queued_leases.load(Ordering::Acquire)
-    }
-
+    pub async fn active_lease_count(&self) -> usize { self.state.lock().await.leases.len() }
+    pub fn queued_lease_count(&self) -> usize { self.queued_leases.load(Ordering::Acquire) }
     pub async fn lease_state(&self, lease_id: &str) -> Option<XcodeMcpLeaseState> {
-        self.state
-            .lock()
-            .await
-            .leases
-            .get(lease_id)
-            .map(|lease| lease.state)
+        self.state.lock().await.leases.get(lease_id).map(|lease| lease.state)
     }
 
     pub async fn health_snapshot(&self) -> XcodeBrokerHealthSnapshot {
@@ -380,27 +362,25 @@ impl XcodeMcpBridgePool {
         let stale_lease_count = state_guard
             .leases
             .values()
-            .filter(|lease| {
-                lease.state == XcodeMcpLeaseState::Active
-                    && now.duration_since(lease.last_activity_at)
-                        >= XCODE_MCP_ACTIVE_LEASE_IDLE_TIMEOUT
+            .filter(|l| {
+                l.state == XcodeMcpLeaseState::Active
+                    && now.duration_since(l.last_activity_at) >= XCODE_MCP_ACTIVE_LEASE_IDLE_TIMEOUT
             })
             .count();
         let queued_leases = self.queued_lease_count();
         let broker_disabled = self.broker_disabled();
         let backend_available = self.has_backend();
-        let observation_persistence_failures = self
-            .observation_persistence_failures
-            .load(Ordering::Acquire);
+        let observation_persistence_failures =
+            self.observation_persistence_failures.load(Ordering::Acquire);
         let state = if broker_disabled {
             XcodeBrokerHealthState::Disabled
         } else if !backend_available {
             XcodeBrokerHealthState::Failed
-        } else if stale_lease_count > 0 {
-            XcodeBrokerHealthState::Degraded
-        } else if queued_leases > 0 || active_leases >= self.config.max_active_leases {
-            XcodeBrokerHealthState::Degraded
-        } else if observation_persistence_failures > 0 {
+        } else if stale_lease_count > 0
+            || queued_leases > 0
+            || active_leases >= self.config.max_active_leases
+            || observation_persistence_failures > 0
+        {
             XcodeBrokerHealthState::Degraded
         } else {
             XcodeBrokerHealthState::Healthy
@@ -412,28 +392,19 @@ impl XcodeMcpBridgePool {
             state_guard.health_last_transition_at = Utc::now().to_rfc3339();
         }
         let last_transition_at = state_guard.health_last_transition_at.clone();
-        let (reason_code, operator_message) = xcode_broker_health_reason(
-            state,
-            broker_disabled,
-            backend_available,
-            active_leases,
-            stale_lease_count,
-            queued_leases,
-            self.config.max_active_leases,
-            observation_persistence_failures,
-        );
         let (reason_code, operator_message) = if self.journal_authority_failure.is_some() {
             let (code, message) = self.disabled_reason();
             (code.to_owned(), message)
         } else {
-            (reason_code, operator_message)
+            xcode_broker_health_reason(
+                state, broker_disabled, backend_available, active_leases, stale_lease_count,
+                queued_leases, self.config.max_active_leases, observation_persistence_failures,
+            )
         };
-        let can_acquire_new_xcode_leases = state == XcodeBrokerHealthState::Healthy;
-
         XcodeBrokerHealthSnapshot {
             state,
             reason_code,
-            can_acquire_new_xcode_leases,
+            can_acquire_new_xcode_leases: state == XcodeBrokerHealthState::Healthy,
             active_lease_count: active_leases,
             initialize_queue_depth: queued_leases,
             last_transition_at,
@@ -473,10 +444,7 @@ impl XcodeMcpBridgePool {
                 .as_bytes()
                 .ct_eq(actual_hash.as_bytes())
                 .into();
-            if !hash_match {
-                bail!("xcode_mcp_unauthorized: unauthorized");
-            }
-            if lease.state == XcodeMcpLeaseState::Closing {
+            if !hash_match || lease.state == XcodeMcpLeaseState::Closing {
                 bail!("xcode_mcp_unauthorized: unauthorized");
             }
             if self.broker_disabled() {
@@ -486,28 +454,35 @@ impl XcodeMcpBridgePool {
                 lease.last_activity_at = Instant::now();
                 return Ok(XcodeBrokerHttpRouteState::AlreadyActive);
             }
-            lease.state = XcodeMcpLeaseState::Active;
-            lease.last_activity_at = Instant::now();
-            (
-                lease.agent_execution_id,
-                self.lease_observation(
-                    lease_id.to_string(),
-                    lease.endpoint.clone(),
-                    lease.agent_execution_id,
-                    "lease_active",
-                    None,
-                    format!(
-                        "Activated brokered Xcode MCP lease '{lease_id}' after first HTTP connect"
-                    ),
-                    Some(sibling_leases),
-                ),
-                XcodeBrokerHttpRouteState::Activated,
-            )
+            let (exec_id, obs) = self.activate_lease_locked(lease_id, lease, sibling_leases);
+            (exec_id, obs, XcodeBrokerHttpRouteState::Activated)
         };
 
         self.record_observation(agent_execution_id, observation)
             .await;
         Ok(route_state)
+    }
+
+    fn activate_lease_locked(
+        &self,
+        lease_id: &str,
+        lease: &mut LeaseRecord,
+        sibling_leases: i64,
+    ) -> (Option<AgentExecutionId>, McpBrokerObservation) {
+        lease.state = XcodeMcpLeaseState::Active;
+        lease.last_activity_at = Instant::now();
+        (
+            lease.agent_execution_id,
+            self.lease_observation(
+                lease_id.to_string(),
+                lease.endpoint.clone(),
+                lease.agent_execution_id,
+                "lease_active",
+                None,
+                format!("Activated brokered Xcode MCP lease '{lease_id}' after first HTTP connect"),
+                Some(sibling_leases),
+            ),
+        )
     }
 
     pub async fn authorize_json_rpc_request(
@@ -665,44 +640,27 @@ impl XcodeMcpBridgePool {
         };
         let latency_ms = started.elapsed().as_millis() as i64;
         let backend_process_id = backend.backend_process_id(&context.lease_id).await;
-        let observation = match &response {
-            Err(error) if error.to_string().contains("xcode_mcp_initialize_timeout") => self
-                .backend_request_observation(
-                    &context,
-                    "backend_request_timeout",
-                    Some(XcodeRuntimeFailureClass::XcodeMcpInitializeTimeout),
-                    latency_ms,
-                    backend_process_id,
-                    format!(
-                        "Brokered Xcode MCP backend timed out method '{}' for lease '{}' after {} ms: {}",
-                        method, context.lease_id, latency_ms, error
-                    ),
-                ),
-            Ok(_) => self.backend_request_observation(
-                &context,
+        let (disposition, failure_class, detail) = match &response {
+            Err(error) if error.to_string().contains("xcode_mcp_initialize_timeout") => (
+                "backend_request_timeout",
+                Some(XcodeRuntimeFailureClass::XcodeMcpInitializeTimeout),
+                format!("Brokered Xcode MCP backend timed out method '{}' for lease '{}' after {} ms: {}", method, context.lease_id, latency_ms, error),
+            ),
+            Ok(_) => (
                 "backend_request_completed",
                 None,
-                latency_ms,
-                backend_process_id,
-                format!(
-                    "Brokered Xcode MCP backend completed method '{}' for lease '{}' in {} ms",
-                    method, context.lease_id, latency_ms
-                ),
+                format!("Brokered Xcode MCP backend completed method '{}' for lease '{}' in {} ms", method, context.lease_id, latency_ms),
             ),
-            Err(error) => self.backend_request_observation(
-                &context,
+            Err(error) => (
                 "backend_request_failed",
                 Some(xcode_failure_class_from_backend_error(error)),
-                latency_ms,
-                backend_process_id,
-                format!(
-                    "Brokered Xcode MCP backend failed method '{}' for lease '{}' after {} ms: {}",
-                    method, context.lease_id, latency_ms, error
-                ),
+                format!("Brokered Xcode MCP backend failed method '{}' for lease '{}' after {} ms: {}", method, context.lease_id, latency_ms, error),
             ),
         };
-        self.record_observation(context.agent_execution_id, observation)
-            .await;
+        let observation = self.backend_request_observation(
+            &context, disposition, failure_class, latency_ms, backend_process_id, detail,
+        );
+        self.record_observation(context.agent_execution_id, observation).await;
         response
     }
 
@@ -780,76 +738,82 @@ impl XcodeMcpBridgePool {
             if lease.state == XcodeMcpLeaseState::Closing {
                 bail!("xcode_mcp_first_connect_timeout: lease '{lease_id}' is closing");
             }
-            lease.state = XcodeMcpLeaseState::Active;
-            lease.last_activity_at = Instant::now();
-            (
-                lease.agent_execution_id,
-                self.lease_observation(
-                    lease_id.to_string(),
-                    lease.endpoint.clone(),
-                    lease.agent_execution_id,
-                    "lease_active",
-                    None,
-                    format!(
-                        "Activated brokered Xcode MCP lease '{lease_id}' after first HTTP connect"
-                    ),
-                    Some(sibling_leases),
-                ),
-            )
+            self.activate_lease_locked(lease_id, lease, sibling_leases)
         };
         self.record_observation(agent_execution_id, observation)
             .await;
         Ok(())
     }
 
-    pub async fn cleanup_first_connect_timeouts(&self) -> Result<Vec<String>> {
+    async fn reap_leases(
+        &self,
+        disposition: &'static str,
+        failure_class: XcodeRuntimeFailureClass,
+        count_reaped: bool,
+        release_backend: bool,
+        mut matches: impl FnMut(&LeaseRecord, Instant) -> bool,
+        mut describe: impl FnMut(&str, &LeaseRecord, Instant) -> String,
+    ) -> Result<Vec<String>> {
         let now = Instant::now();
         let mut observations = Vec::new();
-        let mut expired_lease_ids = Vec::new();
+        let mut reaped_ids = Vec::new();
         {
             let mut state = self.state.lock().await;
-            let expired = state
+            let candidate_ids: Vec<String> = state
                 .leases
                 .iter()
-                .filter_map(|(lease_id, lease)| {
-                    (lease.state == XcodeMcpLeaseState::Reserved
-                        && lease.first_connect_deadline <= now)
-                        .then(|| lease_id.clone())
-                })
-                .collect::<Vec<_>>();
-
-            for lease_id in expired {
+                .filter_map(|(id, lease)| matches(lease, now).then(|| id.clone()))
+                .collect();
+            for lease_id in candidate_ids {
                 let Some(lease) = state.leases.remove(&lease_id) else {
                     continue;
                 };
+                let status = describe(&lease_id, &lease, now);
                 observations.push((
                     lease.agent_execution_id,
                     self.lease_observation(
                         lease_id.clone(),
                         lease.endpoint,
                         lease.agent_execution_id,
-                        "first_connect_timeout",
-                        Some(XcodeRuntimeFailureClass::XcodeMcpFirstConnectTimeout),
-                        format!(
-                            "Released brokered Xcode MCP lease '{lease_id}' after first-connect timeout"
-                        ),
+                        disposition,
+                        Some(failure_class.clone()),
+                        status,
                         Some(state.leases.len() as i64),
                     ),
                 ));
-                expired_lease_ids.push(lease_id);
+                reaped_ids.push(lease_id);
+            }
+            if count_reaped {
+                state.helper_cleanup_reaped_leases_total += reaped_ids.len() as u64;
             }
         }
-
         for (agent_execution_id, observation) in observations {
             self.record_observation(agent_execution_id, observation)
                 .await;
         }
-
-        if !expired_lease_ids.is_empty() {
+        if !reaped_ids.is_empty() {
+            if release_backend {
+                self.release_backend_leases(&reaped_ids).await;
+            }
             self.queue_notify.notify_waiters();
         }
+        Ok(reaped_ids)
+    }
 
-        Ok(expired_lease_ids)
+    pub async fn cleanup_first_connect_timeouts(&self) -> Result<Vec<String>> {
+        self.reap_leases(
+            "first_connect_timeout",
+            XcodeRuntimeFailureClass::XcodeMcpFirstConnectTimeout,
+            false,
+            false,
+            |lease, now| {
+                lease.state == XcodeMcpLeaseState::Reserved && lease.first_connect_deadline <= now
+            },
+            |lease_id, _, _| {
+                format!("Released brokered Xcode MCP lease '{lease_id}' after first-connect timeout")
+            },
+        )
+        .await
     }
 
     pub async fn cleanup_idle_active_leases(&self) -> Result<Vec<String>> {
@@ -861,56 +825,23 @@ impl XcodeMcpBridgePool {
         &self,
         idle_timeout: Duration,
     ) -> Result<Vec<String>> {
-        let now = Instant::now();
-        let mut observations = Vec::new();
-        let mut stale_lease_ids = Vec::new();
-        {
-            let mut state = self.state.lock().await;
-            let stale = state
-                .leases
-                .iter()
-                .filter_map(|(lease_id, lease)| {
-                    (lease.state == XcodeMcpLeaseState::Active
-                        && now.duration_since(lease.last_activity_at) >= idle_timeout)
-                        .then(|| lease_id.clone())
-                })
-                .collect::<Vec<_>>();
-
-            for lease_id in stale {
-                let Some(lease) = state.leases.remove(&lease_id) else {
-                    continue;
-                };
+        self.reap_leases(
+            "lease_idle_timeout",
+            XcodeRuntimeFailureClass::BrokerInfrastructure,
+            true,
+            true,
+            |lease, now| {
+                lease.state == XcodeMcpLeaseState::Active
+                    && now.duration_since(lease.last_activity_at) >= idle_timeout
+            },
+            |lease_id, lease, now| {
                 let idle_ms = now.duration_since(lease.last_activity_at).as_millis() as i64;
-                observations.push((
-                    lease.agent_execution_id,
-                    self.lease_observation(
-                        lease_id.clone(),
-                        lease.endpoint,
-                        lease.agent_execution_id,
-                        "lease_idle_timeout",
-                        Some(XcodeRuntimeFailureClass::BrokerInfrastructure),
-                        format!(
-                            "Released brokered Xcode MCP lease '{lease_id}' after {idle_ms} ms without provider activity"
-                        ),
-                        Some(state.leases.len() as i64),
-                    ),
-                ));
-                stale_lease_ids.push(lease_id);
-            }
-            state.helper_cleanup_reaped_leases_total += stale_lease_ids.len() as u64;
-        }
-
-        for (agent_execution_id, observation) in observations {
-            self.record_observation(agent_execution_id, observation)
-                .await;
-        }
-
-        if !stale_lease_ids.is_empty() {
-            self.release_backend_leases(&stale_lease_ids).await;
-            self.queue_notify.notify_waiters();
-        }
-
-        Ok(stale_lease_ids)
+                format!(
+                    "Released brokered Xcode MCP lease '{lease_id}' after {idle_ms} ms without provider activity"
+                )
+            },
+        )
+        .await
     }
 
     fn broker_disabled(&self) -> bool {
@@ -923,24 +854,17 @@ impl XcodeMcpBridgePool {
         if let Some(reason) = &self.journal_authority_failure {
             return (
                 "xcode_journal_authority_unavailable",
-                format!(
-                    "Xcode journal authority unavailable: {reason}; operator recovery required"
-                ),
+                format!("Xcode journal authority unavailable: {reason}; operator recovery required"),
             );
         }
-        if self.config.broker_disabled {
-            return (
-                "xcode_mcp_broker_disabled",
-                "Xcode broker disabled by configuration".into(),
-            );
-        }
-        if env_flag_enabled("CHAINWORKS_XCODE_BROKER_DISABLED") {
-            return (
-                "xcode_mcp_broker_disabled",
-                "Xcode broker disabled by CHAINWORKS_XCODE_BROKER_DISABLED".into(),
-            );
-        }
-        ("xcode_mcp_broker_disabled", "Xcode broker disabled".into())
+        let msg = if self.config.broker_disabled {
+            "Xcode broker disabled by configuration"
+        } else if env_flag_enabled("CHAINWORKS_XCODE_BROKER_DISABLED") {
+            "Xcode broker disabled by CHAINWORKS_XCODE_BROKER_DISABLED"
+        } else {
+            "Xcode broker disabled"
+        };
+        ("xcode_mcp_broker_disabled", msg.into())
     }
 
     fn try_acquire_queue_permit(&self, lease_count: usize) -> Option<QueueLeasePermit<'_>> {
@@ -969,6 +893,16 @@ impl XcodeMcpBridgePool {
             self.config.base_url.trim_end_matches('/'),
             lease_id
         )
+    }
+
+    async fn record_and_err(
+        &self,
+        agent_execution_id: Option<AgentExecutionId>,
+        observation: McpBrokerObservation,
+        message: String,
+    ) -> anyhow::Error {
+        self.record_observation(agent_execution_id, observation).await;
+        anyhow::anyhow!(message)
     }
 
     async fn record_observation(
@@ -1014,24 +948,22 @@ impl XcodeMcpBridgePool {
         }
     }
 
-    fn lease_observation(
+    fn base_observation(
         &self,
-        lease_id: String,
-        endpoint: String,
-        agent_execution_id: Option<AgentExecutionId>,
         disposition: impl Into<String>,
+        agent_execution_id: Option<AgentExecutionId>,
         failure_class: Option<XcodeRuntimeFailureClass>,
-        status_update: impl Into<String>,
         sibling_leases_at_spawn: Option<i64>,
+        status_update: impl Into<String>,
     ) -> McpBrokerObservation {
         McpBrokerObservation {
             source: "xcode_mcp_broker".to_string(),
             backend_start_disposition: disposition.into(),
             pool_id: Some(self.config.pool_id.clone()),
-            lease_id: Some(lease_id),
+            lease_id: None,
             xcode_pid: None,
             backend_process_id: None,
-            http_endpoint: Some(endpoint),
+            http_endpoint: None,
             xcode_home_disposition: None,
             xcode_tmpdir_disposition: None,
             simulator_selection: None,
@@ -1046,35 +978,44 @@ impl XcodeMcpBridgePool {
         }
     }
 
+    fn lease_observation(
+        &self,
+        lease_id: String,
+        endpoint: String,
+        agent_execution_id: Option<AgentExecutionId>,
+        disposition: impl Into<String>,
+        failure_class: Option<XcodeRuntimeFailureClass>,
+        status_update: impl Into<String>,
+        sibling_leases_at_spawn: Option<i64>,
+    ) -> McpBrokerObservation {
+        let mut obs = self.base_observation(
+            disposition,
+            agent_execution_id,
+            failure_class,
+            sibling_leases_at_spawn,
+            status_update,
+        );
+        obs.lease_id = Some(lease_id);
+        obs.http_endpoint = Some(endpoint);
+        obs
+    }
+
     fn capacity_observation(
         &self,
         agent_execution_id: Option<AgentExecutionId>,
         requested: usize,
         active: usize,
     ) -> McpBrokerObservation {
-        McpBrokerObservation {
-            source: "xcode_mcp_broker".to_string(),
-            backend_start_disposition: "capacity_rejected".to_string(),
-            pool_id: Some(self.config.pool_id.clone()),
-            lease_id: None,
-            xcode_pid: None,
-            backend_process_id: None,
-            http_endpoint: None,
-            xcode_home_disposition: None,
-            xcode_tmpdir_disposition: None,
-            simulator_selection: None,
-            sibling_leases_at_spawn: Some(active as i64),
-            backend_initialize_wait_ms: None,
-            backend_startup_latency_ms: None,
-            http_session_startup_latency_ms: None,
-            backend_failure_class: Some(XcodeRuntimeFailureClass::XcodeMcpCapacityExhausted),
-            originating_execution_id: agent_execution_id.map(|id| id.to_string()),
-            prompt_cycle_index: None,
-            status_update: Some(format!(
+        self.base_observation(
+            "capacity_rejected",
+            agent_execution_id,
+            Some(XcodeRuntimeFailureClass::XcodeMcpCapacityExhausted),
+            Some(active as i64),
+            format!(
                 "Rejected {requested} Xcode MCP lease request(s): active lease capacity {} exhausted",
                 self.config.max_active_leases
-            )),
-        }
+            ),
+        )
     }
 
     fn disabled_observation(
@@ -1083,34 +1024,21 @@ impl XcodeMcpBridgePool {
         requested: usize,
         active: usize,
     ) -> McpBrokerObservation {
-        McpBrokerObservation {
-            source: "xcode_mcp_broker".to_string(),
-            backend_start_disposition: if self.journal_authority_failure.is_some() {
-                "journal_authority_unavailable"
-            } else {
-                "broker_disabled"
-            }
-            .to_owned(),
-            pool_id: Some(self.config.pool_id.clone()),
-            lease_id: None,
-            xcode_pid: None,
-            backend_process_id: None,
-            http_endpoint: None,
-            xcode_home_disposition: None,
-            xcode_tmpdir_disposition: None,
-            simulator_selection: None,
-            sibling_leases_at_spawn: Some(active as i64),
-            backend_initialize_wait_ms: None,
-            backend_startup_latency_ms: None,
-            http_session_startup_latency_ms: None,
-            backend_failure_class: Some(XcodeRuntimeFailureClass::BrokerInfrastructure),
-            originating_execution_id: agent_execution_id.map(|id| id.to_string()),
-            prompt_cycle_index: None,
-            status_update: Some(format!(
+        let disposition = if self.journal_authority_failure.is_some() {
+            "journal_authority_unavailable"
+        } else {
+            "broker_disabled"
+        };
+        self.base_observation(
+            disposition,
+            agent_execution_id,
+            Some(XcodeRuntimeFailureClass::BrokerInfrastructure),
+            Some(active as i64),
+            format!(
                 "Rejected {requested} brokered Xcode MCP lease request(s): {}",
                 self.disabled_reason().1
-            )),
-        }
+            ),
+        )
     }
 
     fn queue_observation(
@@ -1122,31 +1050,20 @@ impl XcodeMcpBridgePool {
         failure_class: Option<XcodeRuntimeFailureClass>,
         status_update: impl Into<String>,
     ) -> McpBrokerObservation {
-        McpBrokerObservation {
-            source: "xcode_mcp_broker".to_string(),
-            backend_start_disposition: disposition.into(),
-            pool_id: Some(self.config.pool_id.clone()),
-            lease_id: None,
-            xcode_pid: None,
-            backend_process_id: None,
-            http_endpoint: None,
-            xcode_home_disposition: None,
-            xcode_tmpdir_disposition: None,
-            simulator_selection: None,
-            sibling_leases_at_spawn: Some(active as i64),
-            backend_initialize_wait_ms: Some(self.config.spawn_init_timeout.as_millis() as i64),
-            backend_startup_latency_ms: None,
-            http_session_startup_latency_ms: None,
-            backend_failure_class: failure_class,
-            originating_execution_id: agent_execution_id.map(|id| id.to_string()),
-            prompt_cycle_index: None,
-            status_update: Some(format!(
+        let mut obs = self.base_observation(
+            disposition,
+            agent_execution_id,
+            failure_class,
+            Some(active as i64),
+            format!(
                 "{} (requested {} lease(s), max queued {})",
                 status_update.into(),
                 requested,
                 self.config.max_queued_leases
-            )),
-        }
+            ),
+        );
+        obs.backend_initialize_wait_ms = Some(self.config.spawn_init_timeout.as_millis() as i64);
+        obs
     }
 
     fn backend_request_observation(
@@ -1186,24 +1103,25 @@ impl XcodeBrokerLeaseAttacher for XcodeMcpBridgePool {
         let requested_count = requested.len();
         if self.broker_disabled() {
             let active = self.active_lease_count().await;
-            let observation =
-                self.disabled_observation(req.agent_execution_id, requested_count, active);
-            self.record_observation(req.agent_execution_id, observation)
-                .await;
+            let obs = self.disabled_observation(req.agent_execution_id, requested_count, active);
             // Keep the established pre-provider failure code while preserving
             // the actual startup cause in its bounded diagnostic and receipt.
-            bail!("xcode_mcp_broker_disabled: {}", self.disabled_reason().1);
+            return Err(self
+                .record_and_err(
+                    req.agent_execution_id,
+                    obs,
+                    format!("xcode_mcp_broker_disabled: {}", self.disabled_reason().1),
+                )
+                .await);
         }
 
         let binding_digest = match &self.headless_runtime {
             Some(runtime) => {
                 runtime.validate_committed(req)?;
-                Some(
-                    runtime.binding_digest_for(
-                        req.agent_execution_id
-                            .ok_or_else(|| anyhow::anyhow!("headless_invocation_required"))?,
-                    )?,
-                )
+                let invocation = req
+                    .agent_execution_id
+                    .ok_or_else(|| anyhow::anyhow!("headless_invocation_required"))?;
+                Some(runtime.binding_digest_for(invocation)?)
             }
             None => None,
         };
@@ -1223,72 +1141,60 @@ impl XcodeBrokerLeaseAttacher for XcodeMcpBridgePool {
             let active = state.leases.len();
             if active + requested_count > self.config.max_active_leases {
                 drop(state);
-
                 if requested_count > self.config.max_active_leases {
-                    let observation =
-                        self.capacity_observation(req.agent_execution_id, requested_count, active);
-                    self.record_observation(req.agent_execution_id, observation)
-                        .await;
-                    bail!(
-                        "xcode_mcp_capacity_exhausted: requested {} brokered Xcode MCP lease(s) exceeds capacity {}",
-                        requested_count,
-                        self.config.max_active_leases
-                    );
+                    let obs = self.capacity_observation(req.agent_execution_id, requested_count, active);
+                    return Err(self
+                        .record_and_err(
+                            req.agent_execution_id,
+                            obs,
+                            format!(
+                                "xcode_mcp_capacity_exhausted: requested {} brokered Xcode MCP lease(s) exceeds capacity {}",
+                                requested_count, self.config.max_active_leases
+                            ),
+                        )
+                        .await);
                 }
-
                 if queue_permit.is_none() {
                     let Some(permit) = self.try_acquire_queue_permit(requested_count) else {
-                        let observation = self.capacity_observation(
-                            req.agent_execution_id,
-                            requested_count,
-                            active,
-                        );
-                        self.record_observation(req.agent_execution_id, observation)
-                            .await;
-                        bail!(
-                            "xcode_mcp_capacity_exhausted: requested {} brokered Xcode MCP lease(s) with {} active, {} queued, capacity {}, and queue capacity {}",
-                            requested_count,
-                            active,
-                            self.queued_lease_count(),
-                            self.config.max_active_leases,
-                            self.config.max_queued_leases
-                        );
+                        let obs = self.capacity_observation(req.agent_execution_id, requested_count, active);
+                        return Err(self
+                            .record_and_err(
+                                req.agent_execution_id,
+                                obs,
+                                format!(
+                                    "xcode_mcp_capacity_exhausted: requested {} brokered Xcode MCP lease(s) with {} active, {} queued, capacity {}, and queue capacity {}",
+                                    requested_count, active, self.queued_lease_count(),
+                                    self.config.max_active_leases, self.config.max_queued_leases
+                                ),
+                            )
+                            .await);
                     };
                     queue_permit = Some(permit);
-                    let observation = self.queue_observation(
-                        req.agent_execution_id,
-                        requested_count,
-                        active,
-                        "queue_waiting",
-                        None,
-                        "Waiting for Xcode MCP bridge lease capacity",
+                    let obs = self.queue_observation(
+                        req.agent_execution_id, requested_count, active,
+                        "queue_waiting", None, "Waiting for Xcode MCP bridge lease capacity",
                     );
-                    self.record_observation(req.agent_execution_id, observation)
-                        .await;
+                    self.record_observation(req.agent_execution_id, obs).await;
                     continue;
                 }
-
-                if tokio::time::timeout_at(queue_deadline, capacity_available)
-                    .await
-                    .is_err()
-                {
-                    let observation = self.queue_observation(
-                        req.agent_execution_id,
-                        requested_count,
-                        active,
+                if tokio::time::timeout_at(queue_deadline, capacity_available).await.is_err() {
+                    let obs = self.queue_observation(
+                        req.agent_execution_id, requested_count, active,
                         "queue_timeout",
                         Some(XcodeRuntimeFailureClass::XcodeMcpCapacityExhausted),
                         "Timed out waiting for Xcode MCP bridge lease capacity",
                     );
-                    self.record_observation(req.agent_execution_id, observation)
-                        .await;
-                    bail!(
-                        "xcode_mcp_capacity_exhausted: timed out after {:?} waiting for {} brokered Xcode MCP lease(s)",
-                        self.config.queue_timeout,
-                        requested_count
-                    );
+                    return Err(self
+                        .record_and_err(
+                            req.agent_execution_id,
+                            obs,
+                            format!(
+                                "xcode_mcp_capacity_exhausted: timed out after {:?} waiting for {} brokered Xcode MCP lease(s)",
+                                self.config.queue_timeout, requested_count
+                            ),
+                        )
+                        .await);
                 }
-
                 continue;
             }
 
@@ -1536,24 +1442,20 @@ fn lease_reserved_status(lease_id: &str, runtime_id: &str) -> String {
 
 fn xcode_failure_class_from_backend_error(error: &anyhow::Error) -> XcodeRuntimeFailureClass {
     let message = error.to_string();
-    if message.contains("xcode_mcp_initialize_timeout") {
-        XcodeRuntimeFailureClass::XcodeMcpInitializeTimeout
-    } else if message.contains("xcode_mcp_action_required") {
-        XcodeRuntimeFailureClass::XcodeMcpActionRequired
-    } else if message.contains("xcode_mcp_first_connect_timeout") {
-        XcodeRuntimeFailureClass::XcodeMcpFirstConnectTimeout
-    } else if message.contains("pool_pid_drift") {
-        XcodeRuntimeFailureClass::PoolPidDrift
-    } else if message.contains("host_env_unavailable") {
-        XcodeRuntimeFailureClass::HostEnvUnavailable
-    } else if message.contains("xcode_mcp_backend")
-        || message.contains("backend process")
-        || message.contains("backend response")
-    {
-        XcodeRuntimeFailureClass::PerLeaseBackend
-    } else {
-        XcodeRuntimeFailureClass::BrokerInfrastructure
-    }
+    const PATTERNS: &[(&str, XcodeRuntimeFailureClass)] = &[
+        ("xcode_mcp_initialize_timeout", XcodeRuntimeFailureClass::XcodeMcpInitializeTimeout),
+        ("xcode_mcp_action_required", XcodeRuntimeFailureClass::XcodeMcpActionRequired),
+        ("xcode_mcp_first_connect_timeout", XcodeRuntimeFailureClass::XcodeMcpFirstConnectTimeout),
+        ("pool_pid_drift", XcodeRuntimeFailureClass::PoolPidDrift),
+        ("host_env_unavailable", XcodeRuntimeFailureClass::HostEnvUnavailable),
+        ("xcode_mcp_backend", XcodeRuntimeFailureClass::PerLeaseBackend),
+        ("backend process", XcodeRuntimeFailureClass::PerLeaseBackend),
+        ("backend response", XcodeRuntimeFailureClass::PerLeaseBackend),
+    ];
+    PATTERNS
+        .iter()
+        .find_map(|(needle, class)| message.contains(needle).then(|| class.clone()))
+        .unwrap_or(XcodeRuntimeFailureClass::BrokerInfrastructure)
 }
 
 fn xcode_broker_health_reason(
@@ -1567,38 +1469,27 @@ fn xcode_broker_health_reason(
     observation_persistence_failures: u64,
 ) -> (String, String) {
     if broker_disabled || state == XcodeBrokerHealthState::Disabled {
-        return (
-            "xcode_mcp_broker_disabled".to_string(),
-            "Xcode broker disabled".to_string(),
-        );
+        ("xcode_mcp_broker_disabled".into(), "Xcode broker disabled".into())
+    } else if !backend_available || state == XcodeBrokerHealthState::Failed {
+        ("xcode_mcp_backend_unavailable".into(), "Xcode broker failed: backend unavailable".into())
+    } else if stale_lease_count > 0 {
+        (
+            "xcode_mcp_stale_leases".into(),
+            format!("Xcode broker degraded: {stale_lease_count} stale helper lease(s) need cleanup"),
+        )
+    } else if observation_persistence_failures > 0 {
+        (
+            "xcode_observation_persist_failed".into(),
+            "Xcode broker degraded: observation persistence failures".into(),
+        )
+    } else if queued_leases > 0 || active_leases >= max_active_leases {
+        (
+            "xcode_mcp_capacity_backpressure".into(),
+            "Xcode broker degraded: capacity backpressure".into(),
+        )
+    } else {
+        ("healthy".into(), "Xcode broker healthy".into())
     }
-    if !backend_available || state == XcodeBrokerHealthState::Failed {
-        return (
-            "xcode_mcp_backend_unavailable".to_string(),
-            "Xcode broker failed: backend unavailable".to_string(),
-        );
-    }
-    if stale_lease_count > 0 {
-        return (
-            "xcode_mcp_stale_leases".to_string(),
-            format!(
-                "Xcode broker degraded: {stale_lease_count} stale helper lease(s) need cleanup"
-            ),
-        );
-    }
-    if observation_persistence_failures > 0 {
-        return (
-            "xcode_observation_persist_failed".to_string(),
-            "Xcode broker degraded: observation persistence failures".to_string(),
-        );
-    }
-    if queued_leases > 0 || active_leases >= max_active_leases {
-        return (
-            "xcode_mcp_capacity_backpressure".to_string(),
-            "Xcode broker degraded: capacity backpressure".to_string(),
-        );
-    }
-    ("healthy".to_string(), "Xcode broker healthy".to_string())
 }
 
 fn hash_secret(secret: &str) -> String {
@@ -1660,21 +1551,10 @@ pub(crate) mod headless_fixture {
             rows.insert(row.attempt_id, row.clone());
             Ok(row)
         }
-        async fn dispatch(
-            &self,
-            nonce: Uuid,
-            digest: &str,
-            revision: i64,
-        ) -> XcodeJournalResult<XcodeDispatchDecision> {
+        async fn dispatch(&self, nonce: Uuid, digest: &str, revision: i64) -> XcodeJournalResult<XcodeDispatchDecision> {
             let mut rows = self.0.lock().await;
-            let row = rows
-                .values_mut()
-                .find(|row| row.nonce == nonce)
-                .ok_or(XcodeJournalError::NotFound)?;
-            if row.revision != revision
-                || row.intent.request_digest != digest
-                || row.state != AttemptState::Prepared
-            {
+            let row = rows.values_mut().find(|r| r.nonce == nonce).ok_or(XcodeJournalError::NotFound)?;
+            if row.revision != revision || row.intent.request_digest != digest || row.state != AttemptState::Prepared {
                 return Err(XcodeJournalError::RevisionConflict);
             }
             row.state = AttemptState::Dispatched;
@@ -1682,21 +1562,14 @@ pub(crate) mod headless_fixture {
             row.dispatched_at = Some(Utc::now());
             Ok(XcodeDispatchDecision::Dispatch(row.clone()))
         }
-        async fn complete(
-            &self,
-            attempt: AttemptRevision,
-            completion: &Completion,
-        ) -> XcodeJournalResult<StoredAttempt> {
+        async fn complete(&self, attempt: AttemptRevision, completion: &Completion) -> XcodeJournalResult<StoredAttempt> {
             let mut rows = self.0.lock().await;
-            let row = rows
-                .get_mut(&attempt.attempt_id)
-                .ok_or(XcodeJournalError::NotFound)?;
+            let row = rows.get_mut(&attempt.attempt_id).ok_or(XcodeJournalError::NotFound)?;
             if row.revision != attempt.revision || row.state != AttemptState::Dispatched {
                 return Err(XcodeJournalError::RevisionConflict);
             }
             match completion {
-                Completion::Succeeded { outcome, proof }
-                | Completion::Failed { outcome, proof } => {
+                Completion::Succeeded { outcome, proof } | Completion::Failed { outcome, proof } => {
                     row.state = if matches!(completion, Completion::Succeeded { .. }) {
                         AttemptState::Succeeded
                     } else {
@@ -1715,11 +1588,7 @@ pub(crate) mod headless_fixture {
             row.completed_at = Some(Utc::now());
             Ok(row.clone())
         }
-        async fn cancel(
-            &self,
-            _: AttemptRevision,
-            _: &HistoricalResult,
-        ) -> XcodeJournalResult<StoredAttempt> {
+        async fn cancel(&self, _: AttemptRevision, _: &HistoricalResult) -> XcodeJournalResult<StoredAttempt> {
             Err(XcodeJournalError::InvalidTransition)
         }
         async fn get(&self, id: Uuid) -> XcodeJournalResult<Option<StoredAttempt>> {
@@ -1730,16 +1599,12 @@ pub(crate) mod headless_fixture {
     struct Holds;
     #[async_trait]
     impl ProjectHoldCheck for Holds {
-        async fn is_held(&self, _: &ProjectKey) -> Result<bool, CoordinatorError> {
-            Ok(false)
-        }
+        async fn is_held(&self, _: &ProjectKey) -> Result<bool, CoordinatorError> { Ok(false) }
     }
     struct Trust;
     #[async_trait]
     impl HeadlessProjectTrust for Trust {
-        async fn check(&self, _: &TrustedProject) -> Result<String> {
-            Ok("a".repeat(64))
-        }
+        async fn check(&self, _: &TrustedProject) -> Result<String> { Ok("a".repeat(64)) }
     }
 
     pub(crate) struct Host {
@@ -1748,38 +1613,26 @@ pub(crate) mod headless_fixture {
     }
     #[async_trait]
     impl HeadlessHostInspector for Host {
-        async fn inspect(&self) -> Result<HostSnapshot> {
-            Ok(self.snapshot.lock().await.clone())
-        }
+        async fn inspect(&self) -> Result<HostSnapshot> { Ok(self.snapshot.lock().await.clone()) }
     }
     struct Peers(Arc<Host>);
     struct Peer(Arc<Host>);
     #[async_trait]
     impl HeadlessPeerFactory for Peers {
-        async fn connect(
-            &self,
-            _: &HostSnapshot,
-            _: tokio::time::Instant,
-        ) -> Result<Box<dyn HeadlessPeer>> {
+        async fn connect(&self, _: &HostSnapshot, _: tokio::time::Instant) -> Result<Box<dyn HeadlessPeer>> {
             Ok(Box::new(Peer(self.0.clone())))
         }
     }
     #[async_trait]
     impl HeadlessPeer for Peer {
-        async fn initialize(&mut self) -> Result<()> {
-            Ok(())
-        }
+        async fn initialize(&mut self) -> Result<()> { Ok(()) }
         async fn open(&mut self, path: &str) -> Result<Value> {
             self.0.opens.fetch_add(1, Ordering::SeqCst);
             self.0.snapshot.lock().await.open_projects = vec![path.into()];
-            Ok(
-                json!({"isError":false,"structuredContent":{"workspaceIdentifier":"fixture-workspace","workspacePath":path}}),
-            )
+            Ok(json!({"isError":false,"structuredContent":{"workspaceIdentifier":"fixture-workspace","workspacePath":path}}))
         }
         async fn read(&mut self, args: Value) -> Result<Value> {
-            Ok(
-                json!({"isError":false,"structuredContent":{"content":"1\tknown","filePath":args["filePath"],"fileSize":5,"totalLines":1,"linesRead":1,"startLine":1}}),
-            )
+            Ok(json!({"isError":false,"structuredContent":{"content":"1\tknown","filePath":args["filePath"],"fileSize":5,"totalLines":1,"linesRead":1,"startLine":1}}))
         }
     }
 

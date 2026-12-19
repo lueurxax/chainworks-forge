@@ -6,7 +6,7 @@ use domain::xcode_runtime::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::{Component, Path, PathBuf};
@@ -180,13 +180,11 @@ pub struct XcodeShimDispatchOutcome {
 impl XcodeShimDispatchOutcome {
     fn redacted_for_socket_response(mut self) -> Self {
         self.policy = self.policy.redacted_for_socket_response();
-        self.plan = self
-            .plan
-            .map(XcodeHostExecutorPlan::redacted_for_socket_response);
+        self.plan = self.plan.map(XcodeHostExecutorPlan::redacted_for_socket_response);
         self.process_output = self
             .process_output
             .map(XcodeHostExecutorProcessOutput::redacted_for_socket_response);
-        self.reason_code = self.reason_code.map(|value| redact_sensitive_text(&value));
+        self.reason_code = redact_opt(self.reason_code);
         self
     }
 }
@@ -248,20 +246,14 @@ pub struct XcodeHostExecutorPlan {
 
 impl XcodeHostExecutorPlan {
     fn redacted_for_socket_response(mut self) -> Self {
-        self.argv = self
-            .argv
-            .into_iter()
-            .map(|value| redact_sensitive_text(&value))
-            .collect();
+        self.argv = redact_vec(self.argv);
         self.cwd = redact_sensitive_text(&self.cwd);
         self.env = self
             .env
             .into_iter()
-            .map(|(key, value)| (key, redact_sensitive_text(&value)))
+            .map(|(k, v)| (k, redact_sensitive_text(&v)))
             .collect();
-        self.selected_simulator_id = self
-            .selected_simulator_id
-            .map(|value| redact_sensitive_text(&value));
+        self.selected_simulator_id = redact_opt(self.selected_simulator_id);
         self
     }
 }
@@ -292,17 +284,9 @@ pub struct XcodeHostExecutorProcessOutput {
 
 impl XcodeHostExecutorProcessOutput {
     fn redacted_for_socket_response(mut self) -> Self {
-        self.event.argv = self
-            .event
-            .argv
-            .into_iter()
-            .map(|value| redact_sensitive_text(&value))
-            .collect();
+        self.event.argv = redact_vec(self.event.argv);
         self.event.cwd = redact_sensitive_text(&self.event.cwd);
-        self.event.selected_simulator_id = self
-            .event
-            .selected_simulator_id
-            .map(|value| redact_sensitive_text(&value));
+        self.event.selected_simulator_id = redact_opt(self.event.selected_simulator_id);
         self.stdout = redact_sensitive_text(&self.stdout);
         self.stderr = redact_sensitive_text(&self.stderr);
         self
@@ -337,46 +321,34 @@ impl XcodeShimDispatchGrant {
     }
 
     pub fn authorize(&self, attempt: &XcodeShimDispatchAttempt) -> XcodeShimDispatchAuthorization {
-        if self.token_id != attempt.token_id {
-            return reject("p051_shim_token_id_mismatch");
-        }
-        if self.token_sha256 != sha256_hex(&attempt.token_secret) {
-            return reject("p051_shim_token_mismatch");
-        }
-        if attempt.now_epoch_ms < self.issued_at_epoch_ms {
-            return reject("p051_shim_token_not_yet_valid");
-        }
-        if attempt.now_epoch_ms > self.expires_at_epoch_ms {
-            return reject("p051_shim_token_stale");
-        }
-        if self.active_prompt_required && !attempt.active_prompt {
-            return reject("p051_shim_no_active_prompt");
-        }
-        if self.provider_process.uid != attempt.peer_process.uid {
-            return reject("p051_shim_peer_uid_mismatch");
-        }
-        if !self.peer_process_matches_bound_provider(&attempt.peer_process) {
-            return reject("p051_shim_peer_pid_mismatch");
-        }
-        if self.provider_process.pid == attempt.peer_process.pid {
-            if self.provider_process.parent_pid != attempt.peer_process.parent_pid {
-                return reject("p051_shim_process_tree_mismatch");
-            }
-            if self.provider_process.start_time_fingerprint
-                != attempt.peer_process.start_time_fingerprint
-            {
-                return reject("p051_shim_process_start_mismatch");
-            }
-            if self.provider_process.executable_fingerprint
-                != attempt.peer_process.executable_fingerprint
-            {
-                return reject("p051_shim_process_fingerprint_mismatch");
-            }
-        }
-
-        XcodeShimDispatchAuthorization {
-            allowed: true,
-            reason_code: None,
+        let p = &self.provider_process;
+        let peer = &attempt.peer_process;
+        let err = if self.token_id != attempt.token_id {
+            Some("p051_shim_token_id_mismatch")
+        } else if self.token_sha256 != sha256_hex(&attempt.token_secret) {
+            Some("p051_shim_token_mismatch")
+        } else if attempt.now_epoch_ms < self.issued_at_epoch_ms {
+            Some("p051_shim_token_not_yet_valid")
+        } else if attempt.now_epoch_ms > self.expires_at_epoch_ms {
+            Some("p051_shim_token_stale")
+        } else if self.active_prompt_required && !attempt.active_prompt {
+            Some("p051_shim_no_active_prompt")
+        } else if p.uid != peer.uid {
+            Some("p051_shim_peer_uid_mismatch")
+        } else if !self.peer_process_matches_bound_provider(peer) {
+            Some("p051_shim_peer_pid_mismatch")
+        } else if p.pid == peer.pid && p.parent_pid != peer.parent_pid {
+            Some("p051_shim_process_tree_mismatch")
+        } else if p.pid == peer.pid && p.start_time_fingerprint != peer.start_time_fingerprint {
+            Some("p051_shim_process_start_mismatch")
+        } else if p.pid == peer.pid && p.executable_fingerprint != peer.executable_fingerprint {
+            Some("p051_shim_process_fingerprint_mismatch")
+        } else {
+            None
+        };
+        match err {
+            Some(code) => reject(code),
+            None => XcodeShimDispatchAuthorization { allowed: true, reason_code: None },
         }
     }
 
@@ -436,22 +408,15 @@ fn process_ancestor_pids(pid: u32) -> anyhow::Result<Vec<u32>> {
 
 #[cfg(unix)]
 fn lookup_parent_pid(pid: u32) -> anyhow::Result<Option<u32>> {
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-o", "ppid=", "-p", &pid.to_string()])
-        .output()
-        .context("xcode_shim_parent_pid_lookup_failed")?;
-    if !output.status.success() {
+    let Some(trimmed) = ps_field_with_context(pid, "ppid", "xcode_shim_parent_pid_lookup_failed")?
+    else {
         return Ok(None);
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let parent_pid = trimmed
-        .parse::<u32>()
-        .context("xcode_shim_parent_pid_parse_failed")?;
-    Ok(Some(parent_pid))
+    };
+    Ok(Some(
+        trimmed
+            .parse::<u32>()
+            .context("xcode_shim_parent_pid_parse_failed")?,
+    ))
 }
 
 #[cfg(unix)]
@@ -475,18 +440,20 @@ fn process_executable_fingerprint(pid: u32) -> anyhow::Result<Option<String>> {
 
 #[cfg(unix)]
 fn ps_field(pid: u32, field: &str) -> anyhow::Result<Option<String>> {
+    ps_field_with_context(pid, field, &format!("xcode_shim_ps_lookup_failed:{field}"))
+}
+
+#[cfg(unix)]
+fn ps_field_with_context(pid: u32, field: &str, err_ctx: &str) -> anyhow::Result<Option<String>> {
     let output = std::process::Command::new("/bin/ps")
         .args(["-o", &format!("{field}="), "-p", &pid.to_string()])
         .output()
-        .with_context(|| format!("xcode_shim_ps_lookup_failed:{field}"))?;
+        .with_context(|| err_ctx.to_string())?;
     if !output.status.success() {
         return Ok(None);
     }
     let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if value.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(value))
+    Ok((!value.is_empty()).then_some(value))
 }
 
 #[cfg(unix)]
@@ -534,12 +501,8 @@ impl XcodeShimCommandPolicy {
     }
 
     fn redacted_for_socket_response(mut self) -> Self {
-        self.args = self
-            .args
-            .into_iter()
-            .map(|value| redact_sensitive_text(&value))
-            .collect();
-        self.reason_code = self.reason_code.map(|value| redact_sensitive_text(&value));
+        self.args = redact_vec(self.args);
+        self.reason_code = redact_opt(self.reason_code);
         self
     }
 }
@@ -599,49 +562,75 @@ impl XcodeHostExecutorPlan {
         &self,
         config: &XcodeHostExecutorProcessConfig,
     ) -> Result<XcodeHostExecutorProcessOutput, XcodeHostExecutorPlanError> {
-        let executable = config
-            .tool_paths
-            .get(&self.tool)
-            .cloned()
-            .unwrap_or_else(|| self.tool.clone());
-        let started_at = Utc::now();
-        let timer = Instant::now();
-        let mut command = Command::new(executable);
-        command
-            .args(&self.argv)
-            .current_dir(&self.cwd)
-            .envs(&self.env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        let output = match tokio::time::timeout(config.timeout, command.output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(_)) => return Err(plan_error("p051_host_executor_spawn_failed")),
-            Err(_) => return Err(plan_error("p051_host_executor_timeout")),
-        };
-        let duration_ms = timer.elapsed().as_millis().min(i64::MAX as u128) as i64;
-        let exit_status = output.status.code().unwrap_or(-1) as i64;
-
-        Ok(XcodeHostExecutorProcessOutput {
-            process_group_settled: false,
-            event: XcodeHostExecutorEvent {
-                ts: started_at,
-                tool: self.tool.clone(),
-                argv: self.argv.clone(),
-                cwd: self.cwd.clone(),
-                host_env_disposition: "allowlist_applied".to_string(),
-                env_allowlist_applied: self.env_allowlist_applied.clone(),
-                env_dropped_from_provider: self.env_dropped_from_provider.clone(),
-                selected_simulator_id: self.selected_simulator_id.clone(),
-                exit_status,
-                duration_ms,
-            },
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        execute_host_command(
+            &self.tool,
+            &self.argv,
+            &self.cwd,
+            &self.env,
+            self.env_allowlist_applied.clone(),
+            self.env_dropped_from_provider.clone(),
+            self.selected_simulator_id.clone(),
+            config,
+            "p051_host_executor_spawn_failed",
+            "p051_host_executor_timeout",
+        )
+        .await
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_host_command(
+    tool: &str,
+    argv: &[String],
+    cwd: &str,
+    env: &BTreeMap<String, String>,
+    env_allowlist_applied: Vec<String>,
+    env_dropped_from_provider: Vec<String>,
+    selected_simulator_id: Option<String>,
+    config: &XcodeHostExecutorProcessConfig,
+    spawn_err: &str,
+    timeout_err: &str,
+) -> Result<XcodeHostExecutorProcessOutput, XcodeHostExecutorPlanError> {
+    let executable = config
+        .tool_paths
+        .get(tool)
+        .cloned()
+        .unwrap_or_else(|| tool.to_string());
+    let started_at = Utc::now();
+    let timer = Instant::now();
+    let mut command = Command::new(executable);
+    command
+        .args(argv)
+        .current_dir(cwd)
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = match tokio::time::timeout(config.timeout, command.output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(_)) => return Err(plan_error(spawn_err)),
+        Err(_) => return Err(plan_error(timeout_err)),
+    };
+    let duration_ms = timer.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let exit_status = output.status.code().unwrap_or(-1) as i64;
+    Ok(XcodeHostExecutorProcessOutput {
+        process_group_settled: false,
+        event: XcodeHostExecutorEvent {
+            ts: started_at,
+            tool: tool.to_string(),
+            argv: argv.to_vec(),
+            cwd: cwd.to_string(),
+            host_env_disposition: "allowlist_applied".to_string(),
+            env_allowlist_applied,
+            env_dropped_from_provider,
+            selected_simulator_id,
+            exit_status,
+            duration_ms,
+        },
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
 }
 
 /// Server-pinned script identity, not a client-supplied authority document.
@@ -663,116 +652,35 @@ pub struct XcodeCanonicalGateIdentity {
 fn canonical_gate_name(args: &[String]) -> anyhow::Result<&str> {
     anyhow::ensure!(args.len() <= 1, "xcode_gate_invalid_arguments");
     let gate = args.first().map(String::as_str).unwrap_or("list");
-    let canonical = match gate {
-        "-h" | "--help" => "list",
-        "list"
-        | "guardrails"
-        | "build"
-        | "fast"
-        | "full"
-        | "ui-smoke"
-        | "agent-context-skills"
-        | "codex-planned-variant-slice"
-        | "xcode-headless-shim"
-        | "xcode-headless-catalog"
-        | "xcode-headless-project-trust"
-        | "xcode-headless-host-startup"
-        | "p051-scaffold"
-        | "p079-swift-readback"
-        | "p086-continuation-preflight"
-        | "p086-continuation-readback"
-        | "p086-continuation-negative-fixtures"
-        | "p086-continuation-operator-report" => gate,
+    const NAMED_GATES: &[&str] = &[
+        "list", "guardrails", "build", "fast", "full", "ui-smoke", "agent-context-skills",
+        "codex-planned-variant-slice", "xcode-headless-shim", "xcode-headless-catalog",
+        "xcode-headless-project-trust", "xcode-headless-host-startup", "p051-scaffold",
+        "p079-swift-readback", "p086-continuation-preflight", "p086-continuation-readback",
+        "p086-continuation-negative-fixtures", "p086-continuation-operator-report",
+    ];
+    const PROPOSAL_SUFFIXES: &[&str] = &[
+        "006", "012", "013", "014", "015", "017", "018", "019", "022", "024", "025", "026", "027",
+        "027r", "029", "029-mcp", "031", "031-readiness", "032", "033", "036", "037", "041", "042",
+        "042-swift", "042-packaging", "043", "044", "045", "046", "047", "048", "050", "051",
+        "053", "054", "054-v1-retirement", "057", "058", "060", "060-baseline", "060-storage",
+        "060-router-fixtures", "060-snapshot-inventory", "060-fixed-quartet", "060-ticket-map",
+        "060-calibration", "061", "064", "065", "066", "072", "075", "076", "077", "077-ui",
+        "078", "079", "080", "081", "082", "083", "084", "085", "086", "087", "088", "089",
+        "089-temp-inventory", "090", "091", "092", "093", "094", "096",
+    ];
+    match gate {
+        "-h" | "--help" => Ok("list"),
+        other if NAMED_GATES.contains(&other) => Ok(other),
         other => {
             let suffix = other
                 .strip_prefix("proposal-")
                 .or_else(|| other.strip_prefix('p'))
                 .ok_or_else(|| anyhow::anyhow!("xcode_gate_unknown_gate"))?;
-            anyhow::ensure!(
-                matches!(
-                    suffix,
-                    "006"
-                        | "012"
-                        | "013"
-                        | "014"
-                        | "015"
-                        | "017"
-                        | "018"
-                        | "019"
-                        | "022"
-                        | "024"
-                        | "025"
-                        | "026"
-                        | "027"
-                        | "027r"
-                        | "029"
-                        | "029-mcp"
-                        | "031"
-                        | "031-readiness"
-                        | "032"
-                        | "033"
-                        | "036"
-                        | "037"
-                        | "041"
-                        | "042"
-                        | "042-swift"
-                        | "042-packaging"
-                        | "043"
-                        | "044"
-                        | "045"
-                        | "046"
-                        | "047"
-                        | "048"
-                        | "050"
-                        | "051"
-                        | "053"
-                        | "054"
-                        | "054-v1-retirement"
-                        | "057"
-                        | "058"
-                        | "060"
-                        | "060-baseline"
-                        | "060-storage"
-                        | "060-router-fixtures"
-                        | "060-snapshot-inventory"
-                        | "060-fixed-quartet"
-                        | "060-ticket-map"
-                        | "060-calibration"
-                        | "061"
-                        | "064"
-                        | "065"
-                        | "066"
-                        | "072"
-                        | "075"
-                        | "076"
-                        | "077"
-                        | "077-ui"
-                        | "078"
-                        | "079"
-                        | "080"
-                        | "081"
-                        | "082"
-                        | "083"
-                        | "084"
-                        | "085"
-                        | "086"
-                        | "087"
-                        | "088"
-                        | "089"
-                        | "089-temp-inventory"
-                        | "090"
-                        | "091"
-                        | "092"
-                        | "093"
-                        | "094"
-                        | "096"
-                ),
-                "xcode_gate_unknown_gate"
-            );
-            gate
+            anyhow::ensure!(PROPOSAL_SUFFIXES.contains(&suffix), "xcode_gate_unknown_gate");
+            Ok(gate)
         }
-    };
-    Ok(canonical)
+    }
 }
 
 #[cfg(unix)]
@@ -1025,21 +933,13 @@ async fn drive_gate_process(
     group.0 = None;
     let (code, reason, settled) = match (completed, status) {
         (Some(reason), _) => (
-            if reason == "xcode_gate_timeout" {
-                124
-            } else {
-                -1
-            },
+            if reason == "xcode_gate_timeout" { 124 } else { -1 },
             Some(reason.to_owned()),
             false,
         ),
         (None, Ok(Ok(status))) => match status.code() {
             Some(0) => (0, None, true),
-            Some(code) => (
-                i64::from(code),
-                Some("xcode_gate_nonzero_exit".into()),
-                true,
-            ),
+            Some(code) => (i64::from(code), Some("xcode_gate_nonzero_exit".into()), true),
             None => (-1, Some("xcode_gate_signaled".into()), true),
         },
         (None, _) => (-1, Some("xcode_gate_wait_failed".into()), false),
@@ -1057,10 +957,7 @@ pub async fn dispatch_headless_canonical_gate(
     observation_sink: &dyn crate::XcodeRuntimeObservationSink,
 ) -> anyhow::Result<XcodeShimDispatchOutcome> {
     let input = &request.plan_input;
-    anyhow::ensure!(
-        input.invoked_tool == "chainworks-test-gate",
-        "xcode_shim_use_canonical_gate"
-    );
+    anyhow::ensure!(input.invoked_tool == "chainworks-test-gate", "xcode_shim_use_canonical_gate");
     anyhow::ensure!(input.args == identity.args, "xcode_gate_arguments_changed");
     anyhow::ensure!(
         Path::new(&input.workspace_root).canonicalize()? == identity.root
@@ -1070,10 +967,7 @@ pub async fn dispatch_headless_canonical_gate(
     let mut attempt = request.attempt.clone();
     attempt.now_epoch_ms = Utc::now().timestamp_millis();
     let authorization = request.grant.authorize(&attempt);
-    anyhow::ensure!(
-        authorization.allowed && attempt.active_prompt,
-        "xcode_gate_authorization_rejected"
-    );
+    anyhow::ensure!(authorization.allowed && attempt.active_prompt, "xcode_gate_authorization_rejected");
     anyhow::ensure!(
         pin_headless_canonical_gate(&identity.root, &input.args)? == *identity,
         "xcode_gate_script_identity_changed"
@@ -1081,38 +975,34 @@ pub async fn dispatch_headless_canonical_gate(
 
     let mut env = input.provider_env.clone();
     let shim_dir = env.get("CHAINWORKS_XCODE_SHIM_DIR").cloned();
-    let dropped = env
+    let dropped: Vec<String> = env
         .keys()
-        .filter(|key| {
-            key.starts_with("CHAINWORKS_XCODE_SHIM_")
-                || matches!(
-                    key.as_str(),
-                    "CHAINWORKS_TEST_GATE_ROOT_DIR" | "BASH_ENV" | "ENV"
-                )
-                || key.starts_with("BASH_FUNC_")
-                || key.starts_with("DYLD_")
-                || key.starts_with("LD_")
+        .filter(|k| {
+            k.starts_with("CHAINWORKS_XCODE_SHIM_")
+                || matches!(k.as_str(), "CHAINWORKS_TEST_GATE_ROOT_DIR" | "BASH_ENV" | "ENV")
+                || k.starts_with("BASH_FUNC_")
+                || k.starts_with("DYLD_")
+                || k.starts_with("LD_")
         })
         .cloned()
-        .collect::<Vec<_>>();
+        .collect();
     for key in &dropped {
         env.remove(key);
     }
-    if let Some(path) = env.get("PATH").cloned() {
-        let paths = std::env::split_paths(&path)
-            .filter(|path| {
-                path.is_absolute()
-                    && shim_dir.as_ref().is_none_or(|shim| path != Path::new(shim))
-                    && !path.join("chainworks-test-gate").exists()
-            })
-            .collect::<Vec<_>>();
-        env.insert(
-            "PATH".into(),
-            std::env::join_paths(paths)?.to_string_lossy().into_owned(),
-        );
-    } else {
-        env.insert("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into());
-    }
+    let sanitized_path = match env.get("PATH").cloned() {
+        Some(path) => {
+            let paths: Vec<_> = std::env::split_paths(&path)
+                .filter(|p| {
+                    p.is_absolute()
+                        && shim_dir.as_ref().is_none_or(|shim| p != Path::new(shim))
+                        && !p.join("chainworks-test-gate").exists()
+                })
+                .collect();
+            std::env::join_paths(paths)?.to_string_lossy().into_owned()
+        }
+        None => "/usr/bin:/bin:/usr/sbin:/sbin".into(),
+    };
+    env.insert("PATH".into(), sanitized_path);
     let plan = XcodeHostExecutorPlan {
         tool: identity.script_path.to_string_lossy().into_owned(),
         argv: input.args.clone(),
@@ -1128,8 +1018,7 @@ pub async fn dispatch_headless_canonical_gate(
         decision: XcodeShimRouteDecision::HostExecutor,
         reason_code: None,
     };
-    let started_at = Utc::now();
-    let timer = Instant::now();
+    let (started_at, timer) = (Utc::now(), Instant::now());
     // Fixed interpreter + exact script file + argv: no shell command text or tool-path overrides.
     let mut command = Command::new("/bin/bash");
     command
@@ -1171,22 +1060,10 @@ pub async fn dispatch_headless_canonical_gate(
         stderr,
     };
     record_shim_invocation(
-        request.agent_execution_id,
-        &request.grant,
-        &attempt,
-        input,
-        &policy,
-        reason_code.as_deref().unwrap_or("canonical_gate"),
-        exit_status,
-        observation_sink,
-    )
-    .await;
-    record_host_executor_event(
-        request.agent_execution_id,
-        process_output.event.clone(),
-        observation_sink,
-    )
-    .await;
+        request.agent_execution_id, &request.grant, &attempt, input, &policy,
+        reason_code.as_deref().unwrap_or("canonical_gate"), exit_status, observation_sink,
+    ).await;
+    record_host_executor_event(request.agent_execution_id, process_output.event.clone(), observation_sink).await;
     Ok(XcodeShimDispatchOutcome {
         authorization,
         policy,
@@ -1207,181 +1084,99 @@ pub async fn dispatch_xcode_shim_request(
         &request.plan_input.args,
     );
     let authorization = request.grant.authorize(&request.attempt);
-
     if !authorization.allowed {
         let reason_code = authorization.reason_code.clone();
-        record_shim_invocation(
-            request.agent_execution_id,
-            &request.grant,
-            &request.attempt,
-            &request.plan_input,
-            &policy,
-            reason_code
-                .as_deref()
-                .unwrap_or("p051_shim_authorization_rejected"),
-            126,
-            observation_sink,
-        )
-        .await;
-        return XcodeShimDispatchOutcome {
-            authorization,
-            policy,
-            plan: None,
-            process_output: None,
-            exit_status: 126,
-            reason_code,
+        let reason_label = reason_code
+            .as_deref()
+            .unwrap_or("p051_shim_authorization_rejected")
+            .to_string();
+        return finish_shim_dispatch(
+            &request, authorization, policy, None, None, 126, &reason_label, reason_code, observation_sink,
+        ).await;
+    }
+    if policy.decision == XcodeShimRouteDecision::XcrunPassthrough {
+        return match execute_xcrun_passthrough_process(&request.plan_input, config).await {
+            Ok(output) => {
+                let exit = output.event.exit_status;
+                finish_shim_dispatch(
+                    &request, authorization, policy, None, Some(output), exit, "xcrun_passthrough", None, observation_sink,
+                ).await
+            }
+            Err(err) => {
+                let reason = err.reason_code;
+                finish_shim_dispatch(
+                    &request, authorization, policy, None, None, 126, &reason, Some(reason.clone()), observation_sink,
+                ).await
+            }
         };
     }
-
-    if policy.decision == XcodeShimRouteDecision::XcrunPassthrough {
-        match execute_xcrun_passthrough_process(&request.plan_input, config).await {
-            Ok(process_output) => {
-                let exit_status = process_output.event.exit_status;
-                record_shim_invocation(
-                    request.agent_execution_id,
-                    &request.grant,
-                    &request.attempt,
-                    &request.plan_input,
-                    &policy,
-                    "xcrun_passthrough",
-                    exit_status,
-                    observation_sink,
-                )
-                .await;
-                return XcodeShimDispatchOutcome {
-                    authorization,
-                    policy,
-                    plan: None,
-                    process_output: Some(process_output),
-                    exit_status,
-                    reason_code: None,
-                };
-            }
-            Err(error) => {
-                record_shim_invocation(
-                    request.agent_execution_id,
-                    &request.grant,
-                    &request.attempt,
-                    &request.plan_input,
-                    &policy,
-                    &error.reason_code,
-                    126,
-                    observation_sink,
-                )
-                .await;
-                return XcodeShimDispatchOutcome {
-                    authorization,
-                    policy,
-                    plan: None,
-                    process_output: None,
-                    exit_status: 126,
-                    reason_code: Some(error.reason_code),
-                };
-            }
-        }
-    }
-
     if policy.decision != XcodeShimRouteDecision::HostExecutor {
-        let reason_code = policy
+        let reason = policy
             .reason_code
             .clone()
             .unwrap_or_else(|| "p051_host_executor_not_allowed".to_string());
-        record_shim_invocation(
-            request.agent_execution_id,
-            &request.grant,
-            &request.attempt,
-            &request.plan_input,
-            &policy,
-            &reason_code,
-            126,
-            observation_sink,
-        )
-        .await;
-        return XcodeShimDispatchOutcome {
-            authorization,
-            policy,
-            plan: None,
-            process_output: None,
-            exit_status: 126,
-            reason_code: Some(reason_code),
-        };
+        return finish_shim_dispatch(
+            &request, authorization, policy, None, None, 126, &reason, Some(reason.clone()), observation_sink,
+        ).await;
     }
-
     let plan = match XcodeHostExecutorPlan::build(request.plan_input.clone()) {
         Ok(plan) => plan,
-        Err(error) => {
-            record_shim_invocation(
-                request.agent_execution_id,
-                &request.grant,
-                &request.attempt,
-                &request.plan_input,
-                &policy,
-                &error.reason_code,
-                126,
-                observation_sink,
-            )
-            .await;
-            return XcodeShimDispatchOutcome {
-                authorization,
-                policy,
-                plan: None,
-                process_output: None,
-                exit_status: 126,
-                reason_code: Some(error.reason_code),
-            };
+        Err(err) => {
+            let reason = err.reason_code;
+            return finish_shim_dispatch(
+                &request, authorization, policy, None, None, 126, &reason, Some(reason.clone()), observation_sink,
+            ).await;
         }
     };
-
     match plan.execute_process(config).await {
-        Ok(process_output) => {
-            let exit_status = process_output.event.exit_status;
-            record_shim_invocation(
-                request.agent_execution_id,
-                &request.grant,
-                &request.attempt,
-                &request.plan_input,
-                &policy,
-                "host_executor",
-                exit_status,
-                observation_sink,
-            )
-            .await;
-            record_host_executor_event(
-                request.agent_execution_id,
-                process_output.event.clone(),
-                observation_sink,
-            )
-            .await;
-            XcodeShimDispatchOutcome {
-                authorization,
-                policy,
-                plan: Some(plan),
-                process_output: Some(process_output),
-                exit_status,
-                reason_code: None,
-            }
+        Ok(output) => {
+            let exit = output.event.exit_status;
+            let event = output.event.clone();
+            let outcome = finish_shim_dispatch(
+                &request, authorization, policy, Some(plan), Some(output), exit, "host_executor", None, observation_sink,
+            ).await;
+            record_host_executor_event(request.agent_execution_id, event, observation_sink).await;
+            outcome
         }
-        Err(error) => {
-            record_shim_invocation(
-                request.agent_execution_id,
-                &request.grant,
-                &request.attempt,
-                &request.plan_input,
-                &policy,
-                &error.reason_code,
-                126,
-                observation_sink,
-            )
-            .await;
-            XcodeShimDispatchOutcome {
-                authorization,
-                policy,
-                plan: Some(plan),
-                process_output: None,
-                exit_status: 126,
-                reason_code: Some(error.reason_code),
-            }
+        Err(err) => {
+            let reason = err.reason_code;
+            finish_shim_dispatch(
+                &request, authorization, policy, Some(plan), None, 126, &reason, Some(reason.clone()), observation_sink,
+            ).await
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_shim_dispatch(
+    request: &XcodeShimDispatchRequest,
+    authorization: XcodeShimDispatchAuthorization,
+    policy: XcodeShimCommandPolicy,
+    plan: Option<XcodeHostExecutorPlan>,
+    process_output: Option<XcodeHostExecutorProcessOutput>,
+    exit_status: i64,
+    policy_reason: &str,
+    reason_code: Option<String>,
+    observation_sink: &dyn crate::XcodeRuntimeObservationSink,
+) -> XcodeShimDispatchOutcome {
+    record_shim_invocation(
+        request.agent_execution_id,
+        &request.grant,
+        &request.attempt,
+        &request.plan_input,
+        &policy,
+        policy_reason,
+        exit_status,
+        observation_sink,
+    )
+    .await;
+    XcodeShimDispatchOutcome {
+        authorization,
+        policy,
+        plan,
+        process_output,
+        exit_status,
+        reason_code,
     }
 }
 
@@ -1392,48 +1187,39 @@ async fn execute_xcrun_passthrough_process(
     let cwd = resolve_cwd_inside_workspace(&input.cwd, &input.workspace_root)?;
     let (env, env_allowlist_applied, env_dropped_from_provider) =
         apply_host_executor_env_allowlist(input.provider_env.clone());
-    let executable = config
-        .tool_paths
-        .get("xcrun")
-        .cloned()
-        .unwrap_or_else(|| "xcrun".to_string());
-    let started_at = Utc::now();
-    let timer = Instant::now();
-    let mut command = Command::new(executable);
-    command
-        .args(&input.args)
-        .current_dir(&cwd)
-        .envs(&env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    execute_host_command(
+        "xcrun",
+        &input.args,
+        &cwd,
+        &env,
+        env_allowlist_applied,
+        env_dropped_from_provider,
+        None,
+        config,
+        "p051_xcrun_passthrough_spawn_failed",
+        "p051_xcrun_passthrough_timeout",
+    )
+    .await
+}
 
-    let output = match tokio::time::timeout(config.timeout, command.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(_)) => return Err(plan_error("p051_xcrun_passthrough_spawn_failed")),
-        Err(_) => return Err(plan_error("p051_xcrun_passthrough_timeout")),
-    };
-    let duration_ms = timer.elapsed().as_millis().min(i64::MAX as u128) as i64;
-    let exit_status = output.status.code().unwrap_or(-1) as i64;
-
-    Ok(XcodeHostExecutorProcessOutput {
-        process_group_settled: false,
-        event: XcodeHostExecutorEvent {
-            ts: started_at,
-            tool: "xcrun".to_string(),
-            argv: input.args.clone(),
-            cwd,
-            host_env_disposition: "allowlist_applied".to_string(),
-            env_allowlist_applied,
-            env_dropped_from_provider,
-            selected_simulator_id: None,
-            exit_status,
-            duration_ms,
+fn socket_to_dispatch_request(
+    request: XcodeShimSocketDispatchRequest,
+    grant: XcodeShimDispatchGrant,
+    peer_process: XcodeShimProcessBinding,
+    active_prompt: bool,
+) -> XcodeShimDispatchRequest {
+    XcodeShimDispatchRequest {
+        agent_execution_id: request.agent_execution_id,
+        grant,
+        attempt: XcodeShimDispatchAttempt {
+            token_id: request.token_id,
+            token_secret: request.token_secret,
+            peer_process,
+            now_epoch_ms: request.now_epoch_ms,
+            active_prompt,
         },
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
+        plan_input: request.plan_input,
+    }
 }
 
 pub async fn dispatch_xcode_shim_socket_request(
@@ -1443,19 +1229,8 @@ pub async fn dispatch_xcode_shim_socket_request(
     config: &XcodeHostExecutorProcessConfig,
     observation_sink: &dyn crate::XcodeRuntimeObservationSink,
 ) -> XcodeShimDispatchOutcome {
-    let dispatch_request = XcodeShimDispatchRequest {
-        agent_execution_id: request.agent_execution_id,
-        grant,
-        attempt: XcodeShimDispatchAttempt {
-            token_id: request.token_id,
-            token_secret: request.token_secret,
-            peer_process,
-            now_epoch_ms: request.now_epoch_ms,
-            active_prompt: request.active_prompt,
-        },
-        plan_input: request.plan_input,
-    };
-
+    let active_prompt = request.active_prompt;
+    let dispatch_request = socket_to_dispatch_request(request, grant, peer_process, active_prompt);
     dispatch_xcode_shim_request(dispatch_request, config, observation_sink).await
 }
 
@@ -1488,6 +1263,19 @@ async fn read_xcode_shim_socket_request<R: tokio::io::AsyncBufRead + Unpin>(
 }
 
 #[cfg(unix)]
+async fn write_socket_outcome(
+    mut writer: impl tokio::io::AsyncWrite + Unpin,
+    outcome: XcodeShimDispatchOutcome,
+) -> anyhow::Result<XcodeShimDispatchOutcome> {
+    let response_outcome = outcome.redacted_for_socket_response();
+    writer
+        .write_all(&serde_json::to_vec(&response_outcome)?)
+        .await?;
+    writer.write_all(b"\n").await?;
+    Ok(response_outcome)
+}
+
+#[cfg(unix)]
 pub async fn handle_xcode_shim_unix_stream(
     stream: UnixStream,
     grant: XcodeShimDispatchGrant,
@@ -1495,18 +1283,12 @@ pub async fn handle_xcode_shim_unix_stream(
     config: &XcodeHostExecutorProcessConfig,
     observation_sink: &dyn crate::XcodeRuntimeObservationSink,
 ) -> anyhow::Result<XcodeShimDispatchOutcome> {
-    let (reader, mut writer) = stream.into_split();
-    let mut reader = BufReader::new(reader);
-    let request = read_xcode_shim_socket_request(&mut reader).await?;
+    let (reader, writer) = stream.into_split();
+    let request = read_xcode_shim_socket_request(&mut BufReader::new(reader)).await?;
     let outcome =
         dispatch_xcode_shim_socket_request(request, grant, peer_process, config, observation_sink)
             .await;
-    let response_outcome = outcome.redacted_for_socket_response();
-    writer
-        .write_all(&serde_json::to_vec(&response_outcome)?)
-        .await?;
-    writer.write_all(b"\n").await?;
-    Ok(response_outcome)
+    write_socket_outcome(writer, outcome).await
 }
 
 #[cfg(unix)]
@@ -1538,43 +1320,25 @@ pub async fn handle_xcode_shim_unix_stream_with_grant_resolver(
             "xcode_shim_peer_inspection_mismatch"
         );
     }
-    let (reader, mut writer) = stream.into_split();
-    let mut reader = BufReader::new(reader);
-    let mut request = read_xcode_shim_socket_request(&mut reader).await?;
+    let (reader, writer) = stream.into_split();
+    let mut request = read_xcode_shim_socket_request(&mut BufReader::new(reader)).await?;
     let resolved = grant_resolver.resolve_grant(&request.token_id).await?;
-    request.active_prompt = resolved.active_prompt;
     if grant_resolver.requires_headless_authority() {
         request.agent_execution_id = None;
         request.now_epoch_ms = Utc::now().timestamp_millis();
     }
     let operation_key = request.operation_key;
-    let dispatch_request = XcodeShimDispatchRequest {
-        agent_execution_id: request.agent_execution_id,
-        grant: resolved.grant,
-        attempt: XcodeShimDispatchAttempt {
-            token_id: request.token_id,
-            token_secret: request.token_secret,
-            peer_process,
-            now_epoch_ms: request.now_epoch_ms,
-            active_prompt: resolved.active_prompt,
-        },
-        plan_input: request.plan_input,
-    };
+    let dispatch_request =
+        socket_to_dispatch_request(request, resolved.grant, peer_process, resolved.active_prompt);
     // Authentication precedes the server hook, including its journal/admission side effects.
-    let authorization = dispatch_request.grant.authorize(&dispatch_request.attempt);
-    let outcome = if !authorization.allowed {
+    let outcome = if !dispatch_request.grant.authorize(&dispatch_request.attempt).allowed {
         dispatch_xcode_shim_request(dispatch_request, config, observation_sink).await
     } else {
         grant_resolver
             .dispatch_authorized(operation_key, dispatch_request, config, observation_sink)
             .await?
     };
-    let response_outcome = outcome.redacted_for_socket_response();
-    writer
-        .write_all(&serde_json::to_vec(&response_outcome)?)
-        .await?;
-    writer.write_all(b"\n").await?;
-    Ok(response_outcome)
+    write_socket_outcome(writer, outcome).await
 }
 
 #[cfg(unix)]
@@ -1703,6 +1467,22 @@ fn route_decision_label(decision: XcodeShimRouteDecision) -> &'static str {
     }
 }
 
+fn skip_xcrun_scope_flag(args: &[String], idx: &mut usize) -> Result<bool, &'static str> {
+    let token = args[*idx].as_str();
+    if matches!(token, "--sdk" | "-sdk" | "--toolchain" | "-toolchain") {
+        if args.get(*idx + 1).is_none() {
+            return Err("p051_shim_xcrun_missing_flag_value");
+        }
+        *idx += 2;
+        return Ok(true);
+    }
+    if token.starts_with("--sdk=") || token.starts_with("--toolchain=") {
+        *idx += 1;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn host_executor_invocation(
     invoked_tool: &str,
     args: &[String],
@@ -1714,38 +1494,24 @@ fn host_executor_invocation(
     if invoked_tool != "xcrun" {
         return Err(plan_error("p051_host_executor_not_allowed"));
     }
-
     let mut idx = 0usize;
     while idx < args.len() {
+        if skip_xcrun_scope_flag(args, &mut idx).map_err(plan_error)? {
+            continue;
+        }
         let token = args[idx].as_str();
-        if token == "--" {
+        if token == "--" || matches!(token, "--run" | "-r") {
             return host_executor_xcrun_tool(args, idx + 1, idx + 2);
-        }
-        if matches!(token, "--sdk" | "-sdk" | "--toolchain" | "-toolchain") {
-            if args.get(idx + 1).is_none() {
-                return Err(plan_error("p051_shim_xcrun_missing_flag_value"));
-            }
-            idx += 2;
-            continue;
-        }
-        if token.starts_with("--sdk=") || token.starts_with("--toolchain=") {
-            idx += 1;
-            continue;
         }
         if is_xcrun_non_consuming_flag(token) {
             idx += 1;
             continue;
         }
-        if matches!(token, "--run" | "-r") {
-            return host_executor_xcrun_tool(args, idx + 1, idx + 2);
-        }
         if token.starts_with('-') {
             return Err(plan_error("p051_shim_xcrun_unknown_flag"));
         }
-
         return host_executor_xcrun_tool(args, idx, idx + 1);
     }
-
     Err(plan_error("p051_shim_xcrun_missing_mode"))
 }
 
@@ -1754,13 +1520,12 @@ fn host_executor_xcrun_tool(
     tool_index: usize,
     argv_start: usize,
 ) -> Result<(String, Vec<String>), XcodeHostExecutorPlanError> {
-    let Some(tool) = args.get(tool_index).map(|tool| basename(tool)) else {
+    let Some(tool) = args.get(tool_index).map(|t| basename(t)) else {
         return Err(plan_error("p051_shim_xcrun_missing_mode"));
     };
     if !is_host_executor_tool(&tool) {
         return Err(plan_error("p051_host_executor_not_allowed"));
     }
-
     Ok((tool, args[argv_start..].to_vec()))
 }
 
@@ -1772,14 +1537,12 @@ fn resolve_cwd_inside_workspace(
     if workspace.as_os_str().is_empty() || !workspace.is_absolute() {
         return Err(plan_error("p051_host_executor_invalid_workspace_root"));
     }
-
     let requested = Path::new(cwd);
-    let resolved = if requested.is_absolute() {
-        normalize_path(requested)
+    let resolved = normalize_path(&if requested.is_absolute() {
+        requested.to_path_buf()
     } else {
-        normalize_path(&workspace.join(requested))
-    };
-
+        workspace.join(requested)
+    });
     if resolved == workspace || resolved.starts_with(&workspace) {
         Ok(resolved.to_string_lossy().into_owned())
     } else {
@@ -1803,41 +1566,24 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
+const HOST_EXECUTOR_ENV_ALLOWLIST: &[&str] = &[
+    "ACTION", "ARCHS", "CONFIGURATION", "DEVELOPER_DIR", "DESTINATION", "ONLY_ACTIVE_ARCH",
+    "PLATFORM_NAME", "SDKROOT", "SCHEME", "XCODE_XCCONFIG_FILE",
+];
+
 fn apply_host_executor_env_allowlist(
     provider_env: BTreeMap<String, String>,
 ) -> (BTreeMap<String, String>, Vec<String>, Vec<String>) {
-    let allowed = host_executor_env_allowlist();
-    let mut env = BTreeMap::new();
-    let mut env_allowlist_applied = Vec::new();
-    let mut env_dropped_from_provider = Vec::new();
-
+    let (mut env, mut applied, mut dropped) = (BTreeMap::new(), Vec::new(), Vec::new());
     for (key, value) in provider_env {
-        if allowed.contains(key.as_str()) {
-            env_allowlist_applied.push(key.clone());
+        if HOST_EXECUTOR_ENV_ALLOWLIST.contains(&key.as_str()) {
+            applied.push(key.clone());
             env.insert(key, value);
         } else {
-            env_dropped_from_provider.push(key);
+            dropped.push(key);
         }
     }
-
-    (env, env_allowlist_applied, env_dropped_from_provider)
-}
-
-fn host_executor_env_allowlist() -> BTreeSet<&'static str> {
-    [
-        "ACTION",
-        "ARCHS",
-        "CONFIGURATION",
-        "DEVELOPER_DIR",
-        "DESTINATION",
-        "ONLY_ACTIVE_ARCH",
-        "PLATFORM_NAME",
-        "SDKROOT",
-        "SCHEME",
-        "XCODE_XCCONFIG_FILE",
-    ]
-    .into_iter()
-    .collect()
+    (env, applied, dropped)
 }
 
 fn rewrite_destination_to_simulator_id(
@@ -1850,19 +1596,15 @@ fn rewrite_destination_to_simulator_id(
     let Some(destination) = args.get(destination_index + 1) else {
         return Err(plan_error("p051_host_executor_missing_destination"));
     };
-    if !is_simulator_destination(destination) || destination_contains_id(destination) {
-        return Ok((args.to_vec(), destination_id(destination)));
+    let existing_id = destination_value(destination, "id");
+    let is_sim = destination_value(destination, "platform").is_some_and(|p| p.contains("Simulator"));
+    if !is_sim || existing_id.is_some() {
+        return Ok((args.to_vec(), existing_id));
     }
-
     let Some(name) = destination_value(destination, "name") else {
         return Ok((args.to_vec(), None));
     };
-
-    let matches = simulator_candidates
-        .iter()
-        .filter(|candidate| candidate.name == name)
-        .collect::<Vec<_>>();
-
+    let matches: Vec<_> = simulator_candidates.iter().filter(|c| c.name == name).collect();
     match matches.as_slice() {
         [] => Err(plan_error("p051_simulator_destination_not_found")),
         [candidate] => {
@@ -1873,25 +1615,9 @@ fn rewrite_destination_to_simulator_id(
         }
         many => Err(XcodeHostExecutorPlanError {
             reason_code: "p051_simulator_destination_ambiguous".to_string(),
-            candidate_simulator_ids: many
-                .iter()
-                .map(|candidate| candidate.udid.clone())
-                .collect(),
+            candidate_simulator_ids: many.iter().map(|c| c.udid.clone()).collect(),
         }),
     }
-}
-
-fn is_simulator_destination(destination: &str) -> bool {
-    destination_value(destination, "platform")
-        .is_some_and(|platform| platform.contains("Simulator"))
-}
-
-fn destination_contains_id(destination: &str) -> bool {
-    destination_value(destination, "id").is_some()
-}
-
-fn destination_id(destination: &str) -> Option<String> {
-    destination_value(destination, "id")
 }
 
 fn destination_value(destination: &str, key: &str) -> Option<String> {
@@ -1903,61 +1629,47 @@ fn destination_value(destination: &str, key: &str) -> Option<String> {
 
 fn replace_or_append_destination_value(destination: &str, key: &str, value: &str) -> String {
     let mut replaced = false;
-    let mut parts = destination
+    let mut parts: Vec<String> = destination
         .split(',')
-        .map(|part| {
-            let Some((candidate_key, _)) = part.split_once('=') else {
-                return part.to_string();
-            };
-            if candidate_key.trim() == key {
+        .map(|part| match part.split_once('=') {
+            Some((k, _)) if k.trim() == key => {
                 replaced = true;
-                format!("{candidate_key}={value}")
-            } else {
-                part.to_string()
+                format!("{k}={value}")
             }
+            _ => part.to_string(),
         })
-        .collect::<Vec<_>>();
-
+        .collect();
     if !replaced {
         parts.push(format!("{key}={value}"));
     }
-
     parts.join(",")
 }
 
+fn classify_xcrun_tool(tool: &str) -> (XcodeShimRouteDecision, Option<String>) {
+    if tool == "mcpbridge" {
+        (XcodeShimRouteDecision::Reject, Some("p051_shim_mcpbridge_broker_only".to_string()))
+    } else if is_host_executor_tool(tool) {
+        (XcodeShimRouteDecision::HostExecutor, None)
+    } else {
+        (XcodeShimRouteDecision::XcrunPassthrough, None)
+    }
+}
+
 fn evaluate_xcrun(args: &[String]) -> (XcodeShimRouteDecision, Option<String>) {
+    let reject_xcrun = |reason: &str| (XcodeShimRouteDecision::Reject, Some(reason.to_string()));
     let mut idx = 0usize;
     while idx < args.len() {
+        match skip_xcrun_scope_flag(args, &mut idx) {
+            Ok(true) => continue,
+            Err(reason) => return reject_xcrun(reason),
+            Ok(false) => {}
+        }
         let token = args[idx].as_str();
         if token == "--" {
-            return match args.get(idx + 1).map(|tool| basename(tool)) {
-                Some(tool) if is_host_executor_tool(&tool) => {
-                    (XcodeShimRouteDecision::HostExecutor, None)
-                }
-                Some(tool) if tool == "mcpbridge" => (
-                    XcodeShimRouteDecision::Reject,
-                    Some("p051_shim_mcpbridge_broker_only".to_string()),
-                ),
-                Some(_) => (XcodeShimRouteDecision::XcrunPassthrough, None),
-                None => (
-                    XcodeShimRouteDecision::Reject,
-                    Some("p051_shim_xcrun_missing_mode".to_string()),
-                ),
-            };
-        }
-        if matches!(token, "--sdk" | "-sdk" | "--toolchain" | "-toolchain") {
-            if args.get(idx + 1).is_none() {
-                return (
-                    XcodeShimRouteDecision::Reject,
-                    Some("p051_shim_xcrun_missing_flag_value".to_string()),
-                );
-            }
-            idx += 2;
-            continue;
-        }
-        if token.starts_with("--sdk=") || token.starts_with("--toolchain=") {
-            idx += 1;
-            continue;
+            return args
+                .get(idx + 1)
+                .map(|tool| classify_xcrun_tool(&basename(tool)))
+                .unwrap_or_else(|| reject_xcrun("p051_shim_xcrun_missing_mode"));
         }
         if token.starts_with("--show-sdk-") {
             return (XcodeShimRouteDecision::XcrunPassthrough, None);
@@ -1971,61 +1683,26 @@ fn evaluate_xcrun(args: &[String]) -> (XcodeShimRouteDecision, Option<String>) {
         }
         if matches!(token, "--find" | "-f") {
             let Some(tool) = args.get(idx + 1).map(|tool| basename(tool)) else {
-                return (
-                    XcodeShimRouteDecision::Reject,
-                    Some("p051_shim_xcrun_missing_find_tool".to_string()),
-                );
+                return reject_xcrun("p051_shim_xcrun_missing_find_tool");
             };
-            if is_guarded_tool(&tool) {
-                return (
-                    XcodeShimRouteDecision::Reject,
-                    Some("p051_shim_xcrun_find_guarded_tool".to_string()),
-                );
-            }
-            return (XcodeShimRouteDecision::XcrunPassthrough, None);
+            return if is_guarded_tool(&tool) {
+                reject_xcrun("p051_shim_xcrun_find_guarded_tool")
+            } else {
+                (XcodeShimRouteDecision::XcrunPassthrough, None)
+            };
         }
         if matches!(token, "--run" | "-r") {
-            let Some(tool) = args.get(idx + 1).map(|tool| basename(tool)) else {
-                return (
-                    XcodeShimRouteDecision::Reject,
-                    Some("p051_shim_xcrun_missing_run_tool".to_string()),
-                );
-            };
-            if tool == "mcpbridge" {
-                return (
-                    XcodeShimRouteDecision::Reject,
-                    Some("p051_shim_mcpbridge_broker_only".to_string()),
-                );
-            }
-            if is_host_executor_tool(&tool) {
-                return (XcodeShimRouteDecision::HostExecutor, None);
-            }
-            return (XcodeShimRouteDecision::XcrunPassthrough, None);
+            return args
+                .get(idx + 1)
+                .map(|tool| classify_xcrun_tool(&basename(tool)))
+                .unwrap_or_else(|| reject_xcrun("p051_shim_xcrun_missing_run_tool"));
         }
         if token.starts_with('-') {
-            return (
-                XcodeShimRouteDecision::Reject,
-                Some("p051_shim_xcrun_unknown_flag".to_string()),
-            );
+            return reject_xcrun("p051_shim_xcrun_unknown_flag");
         }
-
-        let tool = basename(token);
-        if tool == "mcpbridge" {
-            return (
-                XcodeShimRouteDecision::Reject,
-                Some("p051_shim_mcpbridge_broker_only".to_string()),
-            );
-        }
-        if is_host_executor_tool(&tool) {
-            return (XcodeShimRouteDecision::HostExecutor, None);
-        }
-        return (XcodeShimRouteDecision::XcrunPassthrough, None);
+        return classify_xcrun_tool(&basename(token));
     }
-
-    (
-        XcodeShimRouteDecision::Reject,
-        Some("p051_shim_xcrun_missing_mode".to_string()),
-    )
+    reject_xcrun("p051_shim_xcrun_missing_mode")
 }
 
 fn is_guarded_tool(tool: &str) -> bool {
@@ -2035,13 +1712,7 @@ fn is_guarded_tool(tool: &str) -> bool {
 fn is_xcrun_non_consuming_flag(token: &str) -> bool {
     matches!(
         token,
-        "-l" | "--log"
-            | "--verbose"
-            | "--no-cache"
-            | "--kill-cache"
-            | "--help"
-            | "-h"
-            | "--version"
+        "-l" | "--log" | "--verbose" | "--no-cache" | "--kill-cache" | "--help" | "-h" | "--version"
     )
 }
 
@@ -2050,67 +1721,50 @@ fn is_host_executor_tool(tool: &str) -> bool {
 }
 
 fn basename(token: &str) -> String {
-    token
-        .trim_matches('"')
-        .trim_matches('\'')
-        .rsplit('/')
-        .next()
-        .unwrap_or(token)
-        .to_string()
+    token.trim_matches('"').trim_matches('\'').rsplit('/').next().unwrap_or(token).to_string()
 }
 
-fn default_active_prompt_required() -> bool {
-    true
-}
+fn default_active_prompt_required() -> bool { true }
 
 fn reject(reason_code: &str) -> XcodeShimDispatchAuthorization {
-    XcodeShimDispatchAuthorization {
-        allowed: false,
-        reason_code: Some(reason_code.to_string()),
-    }
+    XcodeShimDispatchAuthorization { allowed: false, reason_code: Some(reason_code.to_string()) }
 }
 
 fn plan_error(reason_code: impl Into<String>) -> XcodeHostExecutorPlanError {
-    XcodeHostExecutorPlanError {
-        reason_code: reason_code.into(),
-        candidate_simulator_ids: Vec::new(),
-    }
+    XcodeHostExecutorPlanError { reason_code: reason_code.into(), candidate_simulator_ids: Vec::new() }
 }
 
 fn sha256_hex(value: &str) -> String {
-    let digest = Sha256::digest(value.as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+fn redact_vec(values: Vec<String>) -> Vec<String> {
+    values.into_iter().map(|v| redact_sensitive_text(&v)).collect()
+}
+
+fn redact_opt(value: Option<String>) -> Option<String> {
+    value.map(|v| redact_sensitive_text(&v))
 }
 
 fn redact_sensitive_text(input: &str) -> String {
-    let redacted_bearer = redact_after_markers(input, &["Bearer "], "<redacted>");
-    let redacted_lease = redact_after_markers(&redacted_bearer, &["xcode-lease-"], "<redacted>");
-    redact_after_markers(
-        &redacted_lease,
-        &["token=", "access_token=", "bearer_token=", "authorization="],
-        "<redacted>",
-    )
-}
-
-fn redact_after_markers(input: &str, markers: &[&str], replacement: &str) -> String {
-    let mut output = input.to_string();
-    for marker in markers {
-        output = redact_after_marker(&output, marker, replacement);
-    }
-    output
+    const MARKERS: &[&str] = &[
+        "Bearer ", "xcode-lease-", "token=", "access_token=", "bearer_token=", "authorization=",
+    ];
+    MARKERS.iter().fold(input.to_string(), |acc, marker| redact_after_marker(&acc, marker, "<redacted>"))
 }
 
 fn redact_after_marker(input: &str, marker: &str, replacement: &str) -> String {
     let mut output = String::with_capacity(input.len());
     let mut cursor = 0;
     while let Some(relative) = input[cursor..].find(marker) {
-        let marker_start = cursor + relative;
-        let secret_start = marker_start + marker.len();
+        let secret_start = cursor + relative + marker.len();
         output.push_str(&input[cursor..secret_start]);
-
         let secret_end = input[secret_start..]
             .char_indices()
-            .find_map(|(offset, ch)| is_secret_delimiter(ch).then_some(secret_start + offset))
+            .find_map(|(off, ch)| {
+                (ch.is_whitespace() || matches!(ch, '&' | ',' | '"' | '\'' | ']' | '}'))
+                    .then_some(secret_start + off)
+            })
             .unwrap_or(input.len());
         if secret_end > secret_start {
             output.push_str(replacement);
@@ -2119,10 +1773,6 @@ fn redact_after_marker(input: &str, marker: &str, replacement: &str) -> String {
     }
     output.push_str(&input[cursor..]);
     output
-}
-
-fn is_secret_delimiter(ch: char) -> bool {
-    ch.is_whitespace() || matches!(ch, '&' | ',' | '"' | '\'' | ']' | '}')
 }
 
 #[cfg(test)]
@@ -2236,6 +1886,28 @@ mod tests {
             tool_paths: BTreeMap::from([("xcodebuild".into(), tool_path.into())]),
             timeout: Duration::from_secs(5),
         }
+    }
+
+    #[cfg(unix)]
+    fn live_peer_binding(credentials: XcodeShimPeerCredentials) -> XcodeShimProcessBinding {
+        XcodeShimProcessBinding {
+            pid: credentials.pid,
+            uid: credentials.uid,
+            parent_pid: Some(77),
+            ancestor_pids: Vec::new(),
+            start_time_fingerprint: Some("live-start".into()),
+            executable_fingerprint: Some("live-executable".into()),
+        }
+    }
+
+    #[cfg(unix)]
+    fn forged_peer_payload(request: &XcodeShimSocketDispatchRequest, uid: u32) -> serde_json::Value {
+        let mut payload = serde_json::to_value(request).unwrap();
+        payload["peer_process"] = serde_json::json!({
+            "pid": 999, "uid": uid, "parent_pid": 999,
+            "start_time_fingerprint": "forged", "executable_fingerprint": "forged"
+        });
+        payload
     }
 
     #[cfg(unix)]
@@ -2522,9 +2194,7 @@ mod tests {
             let handler = tokio::spawn(async move {
                 handle_xcode_shim_unix_stream(server, grant(), provider_process(), &process_config("/bin/sh"), &*handler_sink).await
             });
-            let mut payload = serde_json::to_value(&request).unwrap();
-            payload["peer_process"] = serde_json::json!({"pid": 999, "uid": 501, "parent_pid": 999, "start_time_fingerprint": "forged", "executable_fingerprint": "forged"});
-            let response = send_socket_json(client, &payload).await;
+            let response = send_socket_json(client, &forged_peer_payload(&request, 501)).await;
             let handler_outcome = handler.await.unwrap().unwrap();
             assert!(response.authorization.allowed);
             assert_eq!((response.exit_status, handler_outcome.exit_status, response.process_output.as_ref().map(|o| o.stdout.as_str())), (4, 4, Some("socket-stdout")));
@@ -2544,23 +2214,14 @@ mod tests {
             let (client, server) = UnixStream::pair().unwrap();
             let credentials = xcode_shim_peer_credentials(&server).unwrap();
             assert!(credentials.pid > 0 && credentials.uid == unsafe { libc::getuid() });
-            let peer_process = XcodeShimProcessBinding {
-                pid: credentials.pid,
-                uid: credentials.uid,
-                parent_pid: Some(77),
-                ancestor_pids: Vec::new(),
-                start_time_fingerprint: Some("live-start".into()),
-                executable_fingerprint: Some("live-executable".into()),
-            };
+            let peer_process = live_peer_binding(credentials);
             let live_grant = XcodeShimDispatchGrant::new("token-live", "secret-live", "lease-live", peer_process.clone(), 1_000, 2_000);
             let handler_sink = sink.clone();
             let handler = tokio::spawn(async move {
                 let inspector = StaticPeerInspector { expected_credentials: credentials, peer_process };
                 handle_xcode_shim_unix_stream_with_peer_credentials(server, live_grant, &process_config("/bin/sh"), &*handler_sink, &inspector).await
             });
-            let mut payload = serde_json::to_value(&request).unwrap();
-            payload["peer_process"] = serde_json::json!({"pid": 999, "uid": 999, "parent_pid": 999, "start_time_fingerprint": "forged", "executable_fingerprint": "forged"});
-            let response = send_socket_json(client, &payload).await;
+            let response = send_socket_json(client, &forged_peer_payload(&request, 999)).await;
             let handler_outcome = handler.await.unwrap().unwrap();
             assert!(response.authorization.allowed);
             assert_eq!((response.exit_status, handler_outcome.exit_status, response.process_output.as_ref().map(|o| o.stdout.as_str())), (5, 5, Some("credential-stdout")));
@@ -2579,14 +2240,7 @@ mod tests {
         {
             let (client, server) = UnixStream::pair().unwrap();
             let credentials = xcode_shim_peer_credentials(&server).unwrap();
-            let peer_process = XcodeShimProcessBinding {
-                pid: credentials.pid,
-                uid: credentials.uid,
-                parent_pid: Some(77),
-                ancestor_pids: Vec::new(),
-                start_time_fingerprint: Some("live-start".into()),
-                executable_fingerprint: Some("live-executable".into()),
-            };
+            let peer_process = live_peer_binding(credentials);
             let handler_sink = sink.clone();
             let handler = tokio::spawn(async move {
                 let inspector = StaticPeerInspector { expected_credentials: credentials, peer_process: peer_process.clone() };

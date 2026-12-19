@@ -85,19 +85,15 @@ pub struct ApprovedMetadataRoot {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExecutionRequest {
-    /// Engine-persisted execution id, when this request is owned by a durable
-    /// agent_executions row. ACP uses this only for runtime observation sinks.
+    /// Engine-persisted execution id for runtime observation sinks.
     #[serde(default)]
     pub agent_execution_id: Option<AgentExecutionId>,
     pub run_id: RunId,
-    /// Durable stage execution UUID when this request originates from the
-    /// orchestrator. Adapter-level tests and legacy serialized requests fall
-    /// back to `stage_id`.
+    /// Durable stage execution UUID (legacy requests fall back to `stage_id`).
     #[serde(default)]
     pub stage_execution_id: Option<String>,
     pub stage_id: String,
-    /// Stage execution attempt number. P053 pre-prompt discovery metadata uses
-    /// this to keep retry baselines distinct from earlier attempts.
+    /// Stage execution attempt number for P053 pre-prompt discovery baselines.
     #[serde(default = "default_attempt_number")]
     pub attempt_number: u32,
     pub agent_id: String,
@@ -109,104 +105,65 @@ pub struct ExecutionRequest {
     /// Lossless input binding retained when repair/continuation replaces prompt text.
     #[serde(default)]
     pub input_manifest: Option<input_context::InputManifest>,
-    /// Provisioned worktree root. Used by write-enabled legacy requests and
-    /// explicit dedicated/shared-worktree strategies, including read-only work.
+    /// Provisioned worktree root for write-enabled or explicit worktree strategies.
     #[serde(default)]
     pub worktree_root: Option<String>,
-    /// Whether the agent has write access to the worktree.
     #[serde(default)]
     pub worktree_write_enabled: bool,
-    /// Worktree strategy from catalog (e.g. "dedicated", "shared_implementation_worktree").
     #[serde(default)]
     pub worktree_strategy: Option<String>,
     /// Canonical output paths declared by the compiled workflow task.
-    /// These must be reported back even when the agent overwrites an existing
-    /// file instead of creating a brand-new one.
     #[serde(default)]
     pub expected_output_paths: Vec<String>,
-    /// Typed P053 discovery specs. New runtime paths consume this when present;
-    /// `expected_output_paths` remains a compatibility projection for older
-    /// adapters and prompt rendering.
+    /// Typed P053 discovery specs (preferred over `expected_output_paths`).
     #[serde(default)]
     pub expected_outputs: Vec<ExpectedOutputSpec>,
-    /// Keep the ACP transport-backed session alive after the first prompt so
-    /// a later turn can reuse it via `session/prompt`.
     #[serde(default)]
     pub keep_session_alive: bool,
-    /// Prefer routing this turn through an already-open session handle.
     #[serde(default)]
     pub reuse_existing_session: bool,
-    /// Existing live-session generation handle to reuse. When present, the
-    /// runtime manager routes the prompt to the already-open session instead
-    /// of spawning a new `session/new` flow.
     #[serde(default)]
     pub session_generation_id: Option<String>,
-    /// Provider-native session id from the transport layer. This is mainly
-    /// useful for tracing and for proving the bridge between generation ids
-    /// and the underlying ACP session handle.
     #[serde(default)]
     pub provider_session_id: Option<String>,
-    /// Provider-local runtime home prepared for this ACP process. Codex uses
-    /// this as CODEX_HOME; the transport monitor uses it to read the exact
-    /// session store instead of bounded-scanning all historical runtime homes.
+    /// Provider-local runtime home (e.g. CODEX_HOME) for exact session-store monitoring.
     #[serde(default)]
     pub provider_runtime_home: Option<String>,
-    /// Executable MCP server payloads resolved from Chainworks extension ids
-    /// into provider-local runtime ids before ACP startup.
+    /// Executable MCP server payloads resolved before ACP startup.
     #[serde(default)]
     pub mcp_servers: Vec<AcpMcpServerPayload>,
-    /// P050: Per-run meta root for workspace isolation.
-    /// Set as `CHAINWORKS_META_ROOT` env var on ACP subprocess so
-    /// YAML artifact path templates resolve to the per-run directory.
+    /// P050: Per-run meta root exported as `CHAINWORKS_META_ROOT`.
     #[serde(default)]
     pub chainworks_meta_root: Option<String>,
-    /// Exact external metadata root approved by the engine for this execution.
-    /// JSON and environment variables cannot convey this authority.
+    /// Engine-approved external metadata root (never restored from JSON/env).
     #[serde(skip)]
     pub approved_metadata_root: Option<ApprovedMetadataRoot>,
-    /// P053 compatibility escape hatch. Broad workspace/worktree diffing is
-    /// disabled unless the frozen run plan or audited retry override enables it.
+    /// P053 compatibility escape hatch for broad workspace/worktree diffing.
     #[serde(default)]
     pub legacy_broad_discovery_policy: LegacyBroadDiscoveryPolicy,
-    /// P051 direct Xcode command guard. When true, the runtime injects
-    /// session-scoped PATH shims and dispatch credentials into the provider.
+    /// P051: Inject session-scoped PATH shims and dispatch credentials.
     #[serde(default)]
     pub xcode_shim_injection_signal: bool,
-    /// P051 host execution policy bit. Treated as requiring shim credentials
-    /// and included in session reuse/fingerprint decisions by the engine.
+    /// P051: Host execution policy bit included in shim credential & reuse decisions.
     #[serde(default)]
     pub requires_xcode_host_execution: bool,
-    /// P017 Phase B: Execution owner discriminator. For stage-owned executions
-    /// this is "stage_execution"; for mediation-owned it is "lead_conflict_mediation".
+    /// P017 Phase B: Execution owner discriminator (`stage_execution` or `lead_conflict_mediation`).
     #[serde(default = "default_owner_kind")]
     pub owner_kind: String,
-    /// P017 Phase B: Durable owner identifier. For stage-owned executions this
-    /// mirrors stage_execution_id; for mediation-owned it is the mediation record id.
     #[serde(default)]
     pub owner_id: Option<String>,
-    /// P017 Phase B: Origin stage id for compatibility context. Present for
-    /// mediation-owned executions to aid prompt rendering and correlation.
     #[serde(default)]
     pub origin_stage_id: Option<String>,
-    /// P017 Phase B: Origin stage execution id for compatibility context.
     #[serde(default)]
     pub origin_stage_execution_id: Option<String>,
-    /// P017 Phase B: Mediation record id when this execution is mediation-owned.
     #[serde(default)]
     pub mediation_record_id: Option<String>,
-    /// P066 T20: TOOLCHAIN_HOME path for session-scoped Go mapping setup.
-    /// When set with toolchain_go_scope_enabled=true, the manager prepares Go
-    /// isolation directories before session handoff and registers them for
-    /// cleanup on session close or failure (DiagCleanupPlan::DeleteOnClose).
+    /// P066 T20: TOOLCHAIN_HOME path for session-scoped Go isolation cleanup.
     #[serde(default)]
     pub toolchain_home: Option<String>,
-    /// P066 T20: Enables Go session-scoped toolchain isolation for this session.
-    /// Requires toolchain_home + session_generation_id to be set.
     #[serde(default)]
     pub toolchain_go_scope_enabled: bool,
-    /// P079: When set, this is a contract-repair turn. The transport applies the
-    /// P079 repair permission posture: grant only `fs.write` requests whose target
-    /// byte-matches a path in this set; deny everything else (unsafe_continuation).
+    /// P079: Contract-repair canonical paths; grants only exact `fs.write` matches and denies all else.
     #[serde(default)]
     pub p079_repair_canonical_paths: Option<Vec<String>>,
 }
@@ -325,16 +282,11 @@ pub struct ExecutionResult {
     pub artifact_paths: Vec<String>,
     #[serde(default)]
     pub discovered_artifacts: Vec<DiscoveredArtifact>,
-    /// P053 typed metadata captured for declared expected outputs immediately
-    /// before this prompt turn is sent to the provider.
+    /// P053 pre-prompt expected-output baseline metadata.
     #[serde(default)]
     pub pre_prompt_expected_outputs: Vec<PrePromptExpectedOutputMetadata>,
-    /// Sanitized text streamed by the ACP provider during this prompt turn.
-    /// This is persisted by the engine as recovery evidence when present.
     #[serde(default)]
     pub transcript_text: Option<String>,
-    /// Prompt-level ACP completion text capture used for CHAINWORKS_OUTPUT
-    /// extraction and durable diagnostics.
     #[serde(default)]
     pub completion_text_capture: AcpCompletionTextCaptureMetadata,
     pub cost_cents: Option<i64>,
@@ -344,15 +296,8 @@ pub struct ExecutionResult {
     pub provider_session_id: Option<String>,
     #[serde(default)]
     pub reused_existing_session: bool,
-    /// Live-session generation handle for reusable sessions. Populated when
-    /// the manager keeps a session alive or routes a prompt through an
-    /// existing live session.
     #[serde(default)]
     pub session_generation_id: Option<String>,
-    /// Transport-owned observation of the MCP runtime truth accepted for this
-    /// ACP session. When the provider does not return an explicit accepted
-    /// server list, this records an explicit predicted-after-success fallback
-    /// rather than silently treating predicted truth as observed truth.
     #[serde(default)]
     pub mcp_observation: Option<McpActualObservation>,
     #[serde(default)]
@@ -361,21 +306,13 @@ pub struct ExecutionResult {
     pub actual_mcp_runtime_ids: Vec<String>,
     #[serde(default)]
     pub mcp_session_startup_latency_ms: Option<i64>,
-    /// P051 residual Xcode path warnings detected in ACP session/update
-    /// notifications during this prompt turn.
+    /// P051 residual Xcode path warnings observed during this prompt turn.
     #[serde(default)]
     pub xcode_shim_warning_events: Vec<XcodeShimWarningEvent>,
-    /// Nonblocking diagnostics observed while closing a one-shot ACP session
-    /// after the provider already returned a prompt result.
     #[serde(default)]
     pub close_diagnostic: Option<AcpCloseDiagnostic>,
-    /// Provider session-store directories preserved from an isolated runtime
-    /// home before cleanup. The engine either deletes these staged copies on
-    /// overall success or archives them durably when settlement later fails.
     #[serde(default)]
     pub provider_session_store_capture: Option<ProviderSessionStoreCapture>,
-    /// Metadata for a prompt result recovered from a provider-native session
-    /// store after the ACP terminal response failed or disappeared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_session_store_recovery: Option<ProviderSessionStoreRecoveryMetadata>,
     #[serde(default)]
@@ -396,8 +333,7 @@ pub struct ExecutionResult {
     pub legacy_broad_discovery_snapshot: Option<LegacyBroadDiscoverySnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_receipt: Option<AcpRuntimeReceipt>,
-    /// Provider launch preflight diagnostics captured before session spawn.
-    /// P090 uses this for Junie tool-path remediation readback.
+    /// P090 launch preflight diagnostics for tool-path remediation readback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_tool_path_preflight_json: Option<String>,
 }
