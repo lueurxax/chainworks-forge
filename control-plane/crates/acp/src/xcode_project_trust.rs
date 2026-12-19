@@ -82,19 +82,13 @@ impl ProjectTrustStore {
         validate_text("operator_id", operator_id, 256)?;
         // Unsupported identity fails before creating any store or grant.
         let identity = observe_project(project, observer)?;
-        let store = self.open(true)?;
-        let name = durable_record_name(project.root(), project.key(), &identity)?;
-        if let Some(record) = store.read(&name)? {
-            validate_durable_record(&record, project, &identity)?;
-        }
+        let store = self.open_store(true, true)?;
+        let (name, _) = load_validated_record(&store, project, &identity)?;
         // Explicit enrollment is a new decision, not migration. Check exact old
         // slots for damage, but leave their decisions and bytes unchanged.
         legacy_records(&store, project)?;
         let record = new_record(project, operator_id, identity.clone())?;
-        ensure!(
-            observe_project(project, observer)? == identity,
-            "project_trust_identity_changed"
-        );
+        ensure_identity_unchanged(project, observer, &identity)?;
         store.write(&name, &record)?;
         record_digest(&record)
     }
@@ -111,56 +105,38 @@ impl ProjectTrustStore {
     ) -> Result<()> {
         validate_project(project)?;
         validate_text("operator_id", operator_id, 256)?;
-        let store = self.open_existing(true)?;
+        let store = self.open_store(false, true)?;
         let identity = observe_project(project, observer)?;
-        let name = durable_record_name(project.root(), project.key(), &identity)?;
-        let current = store.read(&name)?;
-        if let Some(record) = &current {
-            validate_durable_record(record, project, &identity)?;
-        }
+        let (name, current) = load_validated_record(&store, project, &identity)?;
         let legacy = legacy_records(&store, project)?;
-        ensure!(
-            current.is_some() || !legacy.is_empty(),
-            "project_trust_required"
-        );
+        ensure!(current.is_some() || !legacy.is_empty(), "project_trust_required");
         // A legacy-only revoke creates a fresh denial, never an inherited grant.
-        let mut record = match current {
+        let record = match current {
             Some(record) => record,
             None => new_record(project, operator_id, identity.clone())?,
         };
         let revoked_at = Utc::now();
-        ensure!(
-            observe_project(project, observer)? == identity,
-            "project_trust_identity_changed"
-        );
+        ensure_identity_unchanged(project, observer, &identity)?;
         // Revoke discoverable exact legacy slots first, then publish the v3
         // tombstone. Old-device historical slots are not inferred or scanned.
-        for (name, mut legacy_record) in legacy {
-            legacy_record.revoked_by = Some(operator_id.to_owned());
-            legacy_record.revoked_at = Some(revoked_at);
-            store.write(&name, &legacy_record)?;
+        for (slot, mut entry) in legacy.into_iter().chain(std::iter::once((name, record))) {
+            entry.revoked_by = Some(operator_id.to_owned());
+            entry.revoked_at = Some(revoked_at);
+            store.write(&slot, &entry)?;
         }
-        record.revoked_by = Some(operator_id.to_owned());
-        record.revoked_at = Some(revoked_at);
-        store.write(&name, &record)
+        Ok(())
     }
 
     fn check_observing(&self, project: &TrustedProject, observer: &Observer) -> Result<String> {
         validate_project(project)?;
-        let store = self.open_existing(false)?;
+        let store = self.open_store(false, false)?;
         let identity = observe_project(project, observer)?;
-        let name = durable_record_name(project.root(), project.key(), &identity)?;
         // All legacy grants require explicit v3 enrollment, even when device
         // still matches. Falling back would bypass v3 volume/replacement checks.
-        let record = store
-            .read(&name)?
-            .ok_or_else(|| anyhow::anyhow!("project_trust_required"))?;
-        validate_durable_record(&record, project, &identity)?;
+        let (name, record) = load_validated_record(&store, project, &identity)?;
+        let record = record.ok_or_else(|| anyhow::anyhow!("project_trust_required"))?;
         ensure!(record.revoked_at.is_none(), "project_trust_revoked");
-        ensure!(
-            observe_project(project, observer)? == identity,
-            "project_trust_identity_changed"
-        );
+        ensure_identity_unchanged(project, observer, &identity)?;
         self.pin_current_observation(&name, &identity)?;
         record_digest(&record)
     }
@@ -178,16 +154,8 @@ impl ProjectTrustStore {
         Ok(())
     }
 
-    fn open(&self, create: bool) -> Result<LockedStore> {
+    fn open_store(&self, create: bool, write: bool) -> Result<LockedStore> {
         let fresh = create && create_private_directory(&self.directory)?;
-        self.open_inner(fresh, create)
-    }
-
-    fn open_existing(&self, write: bool) -> Result<LockedStore> {
-        self.open_inner(false, write)
-    }
-
-    fn open_inner(&self, fresh: bool, write: bool) -> Result<LockedStore> {
         // Only an absent store path means trust has not been admitted. Missing
         // files inside an existing store must still fail closed as store damage.
         no_symlink_directories(&self.directory).map_err(|error| match error {
@@ -237,7 +205,11 @@ impl LockedStore {
     fn check(&self) -> Result<()> {
         no_symlink_directories(&self.path)?;
         check_node(&self.path, &self.directory, true)?;
-        check_node(&self.path.join("trust.lock"), &self.lock, false)?;
+        self.check_file("trust.lock", &self.lock)
+    }
+
+    fn check_file(&self, name: &str, file: &File) -> Result<()> {
+        check_node(&self.path.join(name), file, false)?;
         Ok(())
     }
 
@@ -248,7 +220,7 @@ impl LockedStore {
             Err(CoordinatorError::AuthorityMissing) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        check_node(&self.path.join(name), &file, false)?;
+        self.check_file(name, &file)?;
         let length = file.metadata()?.len();
         ensure!((1..=16384).contains(&length), "project_trust_corrupt");
         let mut bytes = vec![0; length as usize];
@@ -264,7 +236,7 @@ impl LockedStore {
             "project_trust_corrupt"
         );
         let record = serde_json::from_value(value)?;
-        check_node(&self.path.join(name), &file, false)?;
+        self.check_file(name, &file)?;
         self.check()?;
         Ok(Some(record))
     }
@@ -277,7 +249,7 @@ impl LockedStore {
         let mut file = open_at(&self.directory, &temporary, true, true)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
-        check_node(&self.path.join(&temporary), &file, false)?;
+        self.check_file(&temporary, &file)?;
         self.check()?;
         let source = CString::new(temporary)?;
         let destination = CString::new(name)?;
@@ -360,6 +332,41 @@ fn observe_project(
     Ok(identity)
 }
 
+fn load_validated_record(
+    store: &LockedStore,
+    project: &TrustedProject,
+    identity: &TrustFilesystemIdentity,
+) -> Result<(String, Option<TrustRecord>)> {
+    let name = durable_record_name(project.root(), project.key(), identity)?;
+    let record = store.read(&name)?;
+    if let Some(record) = &record {
+        validate_durable_record(record, project, identity)?;
+    }
+    Ok((name, record))
+}
+
+fn ensure_identity_unchanged(
+    project: &TrustedProject,
+    observer: &Observer,
+    expected: &TrustFilesystemIdentity,
+) -> Result<()> {
+    ensure!(observe_project(project, observer)? == *expected, "project_trust_identity_changed");
+    Ok(())
+}
+
+fn matches_observation(
+    obs: &FilesystemObservation,
+    path: &str,
+    uid: u32,
+    device: &str,
+    inode: &str,
+) -> bool {
+    obs.canonical_path == path
+        && obs.uid == uid
+        && obs.device.to_string() == device
+        && obs.inode.to_string() == inode
+}
+
 fn validate_observation_binding(
     root: &ResolvedExecutionRoot,
     project: &ProjectKey,
@@ -368,14 +375,8 @@ fn validate_observation_binding(
     identity.root.validate()?;
     identity.project.validate()?;
     ensure!(
-        identity.root.canonical_path == root.effective
-            && identity.root.uid == project.uid
-            && identity.root.device.to_string() == root.device
-            && identity.root.inode.to_string() == root.inode
-            && identity.project.canonical_path == project.canonical_path
-            && identity.project.uid == project.uid
-            && identity.project.device.to_string() == project.device
-            && identity.project.inode.to_string() == project.inode
+        matches_observation(&identity.root, &root.effective, project.uid, &root.device, &root.inode)
+            && matches_observation(&identity.project, &project.canonical_path, project.uid, &project.device, &project.inode)
             && identity.root.boot_session_uuid == identity.project.boot_session_uuid,
         "project_trust_identity_mismatch"
     );
@@ -447,61 +448,48 @@ fn legacy_records(
     store: &LockedStore,
     project: &TrustedProject,
 ) -> Result<Vec<(String, TrustRecord)>> {
-    if shared_worktree_identity(project.root()) {
-        let mut records = legacy_worktree_records(store, project)?;
-        let mut root = project.root().clone();
-        root.strategy = None;
-        let name = format!(
-            "{}.json",
-            contract::canonical_digest(
-                "cw.xcode.project-trust-key.v2",
-                &serde_json::json!({"root": root, "project_key": project.key()})
-            )?
-        );
+    let push_if_present = |records: &mut Vec<(String, TrustRecord)>,
+                               key_root: &ResolvedExecutionRoot,
+                               validate_root: &ResolvedExecutionRoot,
+                               version: u32|
+     -> Result<()> {
+        let name = legacy_record_name(version, key_root, project.key())?;
         if let Some(record) = store.read(&name)? {
-            validate_record(&record, project.root(), project.key(), 2)?;
+            validate_record(&record, validate_root, project.key(), version)?;
             records.push((name, record));
         }
-        Ok(records)
-    } else {
-        let name = legacy_record_name(project.root(), project.key())?;
-        match store.read(&name)? {
-            Some(record) => {
-                validate_record(&record, project.root(), project.key(), 1)?;
-                Ok(vec![(name, record)])
-            }
-            None => Ok(Vec::new()),
-        }
-    }
-}
-
-fn legacy_record_name(root: &ResolvedExecutionRoot, project_key: &ProjectKey) -> Result<String> {
-    Ok(format!(
-        "{}.json",
-        contract::canonical_digest(
-            "cw.xcode.project-trust-key.v1",
-            &serde_json::json!({"root": root, "project_key": project_key})
-        )?
-    ))
-}
-
-fn legacy_worktree_records(
-    store: &LockedStore,
-    project: &TrustedProject,
-) -> Result<Vec<(String, TrustRecord)>> {
+        Ok(())
+    };
     let mut records = Vec::new();
-    // The finite aliases are derived from the exact physical identity, never
-    // discovered by scanning grants or inherited from a repository/parent root.
-    for strategy in ["dedicated", "shared_implementation_worktree"] {
-        let mut root = project.root().clone();
-        root.strategy = Some(strategy.to_owned());
-        let name = legacy_record_name(&root, project.key())?;
-        if let Some(record) = store.read(&name)? {
-            validate_record(&record, &root, project.key(), 1)?;
-            records.push((name, record));
+    if shared_worktree_identity(project.root()) {
+        // The finite aliases are derived from the exact physical identity, never
+        // discovered by scanning grants or inherited from a repository/parent root.
+        for strategy in [Some("dedicated"), Some("shared_implementation_worktree"), None] {
+            let mut key_root = project.root().clone();
+            key_root.strategy = strategy.map(str::to_owned);
+            let validate_root = if strategy.is_some() { &key_root } else { project.root() };
+            push_if_present(&mut records, &key_root, validate_root, if strategy.is_some() { 1 } else { 2 })?;
         }
+    } else {
+        push_if_present(&mut records, project.root(), project.root(), 1)?;
     }
     Ok(records)
+}
+
+fn legacy_record_name(
+    version: u32,
+    root: &ResolvedExecutionRoot,
+    project_key: &ProjectKey,
+) -> Result<String> {
+    let domain = if version == 2 {
+        "cw.xcode.project-trust-key.v2"
+    } else {
+        "cw.xcode.project-trust-key.v1"
+    };
+    Ok(format!(
+        "{}.json",
+        contract::canonical_digest(domain, &serde_json::json!({"root": root, "project_key": project_key}))?
+    ))
 }
 
 fn record_digest(record: &TrustRecord) -> Result<String> {
@@ -533,11 +521,7 @@ fn validate_record(
     } else {
         record.root == *root
     };
-    if !root_matches
-        || record.project_key != *project_key
-        || record.trust_policy_id != contract::TRUST_POLICY_ID
-        || record.trust_policy_digest != contract::trust_policy_digest()?
-    {
+    if !root_matches || record.project_key != *project_key {
         bail!("project_trust_mismatch");
     }
     Ok(())

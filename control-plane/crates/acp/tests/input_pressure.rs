@@ -20,10 +20,13 @@ fn assert_err_contains<T: std::fmt::Debug>(res: anyhow::Result<T>, needle: &str)
     assert!(error.to_string().contains(needle), "{error:#}");
 }
 
+fn empty_manager() -> AcpRuntimeManager {
+    AcpRuntimeManager::new_with_adapters(vec![])
+}
+
 #[tokio::test]
 async fn p049_oversized_utf8_prompt_is_rejected_before_adapter_lookup() {
-    let manager = AcpRuntimeManager::new_with_adapters(vec![]);
-    let error = manager.execute(request("\u{00e9}".repeat(32769))).await.unwrap_err();
+    let error = empty_manager().execute(request("\u{00e9}".repeat(32769))).await.unwrap_err();
     assert!(error.to_string().contains("input_context_prompt_too_large"), "{error:#}");
     let receipt = acp::runtime_receipt_from_error(&error).expect("durable no-launch receipt");
     assert_eq!(receipt.failure_phase.as_deref(), Some("input_context_preflight"));
@@ -34,7 +37,7 @@ async fn p049_oversized_utf8_prompt_is_rejected_before_adapter_lookup() {
 
 #[tokio::test]
 async fn p049_cap_applies_to_direct_start_and_reused_session() {
-    let manager = AcpRuntimeManager::new_with_adapters(vec![]);
+    let manager = empty_manager();
     let req = request("x".repeat(65537));
     assert_err_contains(manager.start_session(req.clone()).await, "input_context_prompt_too_large");
     assert_err_contains(manager.prompt_session("no_session", req).await, "input_context_prompt_too_large");
@@ -42,18 +45,22 @@ async fn p049_cap_applies_to_direct_start_and_reused_session() {
 
 #[tokio::test]
 async fn p049_resurrection_attach_rejects_oversized_request_before_adapter_lookup() {
-    let manager = AcpRuntimeManager::new_with_adapters(vec![]);
     assert_err_contains(
-        manager.attach_provider_session_for_resurrection(request("x".repeat(65537))).await,
+        empty_manager().attach_provider_session_for_resurrection(request("x".repeat(65537))).await,
         "input_context_prompt_too_large",
     );
 }
 
 #[tokio::test]
 async fn p049_exact_boundary_is_admitted_without_truncation() {
-    let manager = AcpRuntimeManager::new_with_adapters(vec![]);
-    let error = manager.execute(request("x".repeat(65536))).await.unwrap_err();
+    let error = empty_manager().execute(request("x".repeat(65536))).await.unwrap_err();
     assert!(!error.to_string().contains("input_context_"), "{error:#}");
+}
+
+fn with_snapshot() -> (tempfile::TempDir, ExecutionRequest, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (req, snapshot) = snapshot_request(&tmp);
+    (tmp, req, snapshot)
 }
 
 fn snapshot_request(tmp: &tempfile::TempDir) -> (ExecutionRequest, std::path::PathBuf) {
@@ -70,8 +77,7 @@ fn snapshot_request(tmp: &tempfile::TempDir) -> (ExecutionRequest, std::path::Pa
 
 #[test]
 fn p049_snapshot_survives_source_change_but_missing_snapshot_fails_closed() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (req, snapshot) = snapshot_request(&tmp);
+    let (tmp, req, snapshot) = with_snapshot();
     std::fs::write(tmp.path().join("source.md"), "replacement").unwrap();
     validate_request(&req).unwrap();
     assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), "first fact\nlast required fact");
@@ -85,8 +91,7 @@ fn p049_snapshot_survives_source_change_but_missing_snapshot_fails_closed() {
 #[test]
 fn p049_same_size_tamper_and_writable_snapshot_fail_closed() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
-    let (req, snapshot) = snapshot_request(&tmp);
+    let (_tmp, req, snapshot) = with_snapshot();
     std::fs::set_permissions(&snapshot, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_err_contains(validate_request(&req), "input_context_snapshot_not_sealed");
     std::fs::write(&snapshot, "first fact\nlast REPLACED fact").unwrap();
@@ -97,8 +102,7 @@ fn p049_same_size_tamper_and_writable_snapshot_fail_closed() {
 #[cfg(unix)]
 #[test]
 fn p049_snapshot_symlink_and_directory_escape_fail_closed() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (req, snapshot) = snapshot_request(&tmp);
+    let (tmp, req, snapshot) = with_snapshot();
     std::fs::remove_file(&snapshot).unwrap();
     std::os::unix::fs::symlink(tmp.path().join("source.md"), &snapshot).unwrap();
     assert_err_contains(validate_request(&req), "input_context_snapshot_unreadable");
@@ -150,17 +154,14 @@ fn p049_inline_budget_is_aggregate_and_never_truncates_utf8() {
 
 #[tokio::test]
 async fn p049_tampered_snapshot_is_rejected_before_adapter_lookup() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (req, snapshot) = snapshot_request(&tmp);
+    let (_tmp, req, snapshot) = with_snapshot();
     std::fs::remove_file(snapshot).unwrap();
-    let manager = AcpRuntimeManager::new_with_adapters(vec![]);
-    assert_err_contains(manager.execute(req).await, "input_context_snapshot_unreadable");
+    assert_err_contains(empty_manager().execute(req).await, "input_context_snapshot_unreadable");
 }
 
 #[test]
 fn p049_replaced_prompt_keeps_durable_input_binding() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (mut req, snapshot) = snapshot_request(&tmp);
+    let (_tmp, mut req, snapshot) = with_snapshot();
     acp::input_context::bind_request_manifest(&mut req).unwrap();
     req.prompt = "Repair the output contract without changing the input".into();
     let restored: ExecutionRequest = serde_json::from_str(&serde_json::to_string(&req).unwrap()).unwrap();
@@ -171,8 +172,7 @@ fn p049_replaced_prompt_keeps_durable_input_binding() {
 
 #[test]
 fn p049_rendered_manifest_cannot_replace_a_bound_input() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (mut req, _) = snapshot_request(&tmp);
+    let (_tmp, mut req, _) = with_snapshot();
     acp::input_context::bind_request_manifest(&mut req).unwrap();
     req.prompt = req.prompt.replace("\"name\":\"proposal\"", "\"name\":\"different\"");
     assert_err_contains(validate_request(&req), "input_context_manifest_binding_changed");
@@ -180,8 +180,7 @@ fn p049_rendered_manifest_cannot_replace_a_bound_input() {
 
 #[test]
 fn p049_worktree_strategy_matches_real_session_cwd() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (mut req, _) = snapshot_request(&tmp);
+    let (_tmp, mut req, _) = with_snapshot();
     req.worktree_root = Some("/not_the_cwd".into());
     req.worktree_strategy = Some("meta_only".into());
     validate_request(&req).unwrap();
@@ -193,8 +192,7 @@ fn p049_worktree_strategy_matches_real_session_cwd() {
 #[test]
 fn p049_writable_snapshot_directory_and_nonregular_source_fail_closed() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
-    let (req, snapshot) = snapshot_request(&tmp);
+    let (tmp, req, snapshot) = with_snapshot();
     std::fs::set_permissions(snapshot.parent().unwrap(), std::fs::Permissions::from_mode(0o777)).unwrap();
     assert_err_contains(validate_request(&req), "input_context_snapshot_directory_unsafe");
     let fifo = tmp.path().join("fifo");
@@ -208,8 +206,7 @@ fn p049_writable_snapshot_directory_and_nonregular_source_fail_closed() {
 async fn p049_real_acp_fixture_reads_every_snapshot_byte_from_session_cwd() {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
-    let tmp = tempfile::tempdir().unwrap();
-    let (mut req, _) = snapshot_request(&tmp);
+    let (tmp, mut req, _) = with_snapshot();
     let script = tmp.path().join("read_snapshot.py");
     std::fs::write(
         &script,

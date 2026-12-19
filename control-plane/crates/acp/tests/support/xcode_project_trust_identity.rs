@@ -28,22 +28,31 @@ impl Fixture {
             project,
         }
     }
+    fn assert_grant_err(&self, observer: &Observer, expected: &str) {
+        assert_eq!(
+            self.store
+                .grant_observing(&self.project, "operator", observer)
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+    }
+}
+
+fn boot_observer(uuid: &'static str) -> impl Fn(&Path, IdentityKind) -> std::result::Result<FilesystemObservation, IdentityError> {
+    move |path, kind| {
+        let mut identity = filesystem::observe(path, kind)?;
+        identity.boot_session_uuid = uuid.into();
+        Ok(identity)
+    }
 }
 
 #[test]
 fn runtime_pins_accepted_current_boot_instead_of_reusing_the_grant_boot() {
     let f = Fixture::new();
     f.store.grant(&f.project, "operator").unwrap();
-    let boot_a = |path: &Path, kind| {
-        let mut identity = filesystem::observe(path, kind)?;
-        identity.boot_session_uuid = "bff3189b-e088-45c2-88ee-c63941ba0ddb".into();
-        Ok(identity)
-    };
-    let boot_b = |path: &Path, kind| {
-        let mut identity = filesystem::observe(path, kind)?;
-        identity.boot_session_uuid = "e561ac49-a1e6-45e9-bf99-dfae044a627a".into();
-        Ok(identity)
-    };
+    let boot_a = boot_observer("bff3189b-e088-45c2-88ee-c63941ba0ddb");
+    let boot_b = boot_observer("e561ac49-a1e6-45e9-bf99-dfae044a627a");
     assert!(f.store.check_observing(&f.project, &boot_a).is_ok());
     assert!(
         f.store.check_observing(&f.project, &boot_b).is_err(),
@@ -54,14 +63,7 @@ fn runtime_pins_accepted_current_boot_instead_of_reusing_the_grant_boot() {
 #[test]
 fn unsupported_identity_never_creates_a_store_or_grant() {
     let f = Fixture::new();
-    let unsupported = |_: &Path, _| Err(IdentityError::Unsupported);
-    assert_eq!(
-        f.store
-            .grant_observing(&f.project, "operator", &unsupported)
-            .unwrap_err()
-            .to_string(),
-        "persistent_identity_unsupported"
-    );
+    f.assert_grant_err(&|_: &Path, _| Err(IdentityError::Unsupported), "persistent_identity_unsupported");
     assert!(!f.store.directory.exists());
 }
 
@@ -120,13 +122,7 @@ fn changed_identity_between_observations_never_publishes_a_grant() {
         }
         Ok(identity)
     };
-    assert_eq!(
-        f.store
-            .grant_observing(&f.project, "operator", &observer)
-            .unwrap_err()
-            .to_string(),
-        "project_trust_identity_changed"
-    );
+    f.assert_grant_err(&observer, "project_trust_identity_changed");
     assert_eq!(
         fs::read_dir(&f.store.directory).unwrap().count(),
         1,
@@ -150,13 +146,7 @@ fn observation_binding_rejects_foreign_uid_and_root_or_project_device_mismatch()
             }
             Ok(identity)
         };
-        assert_eq!(
-            f.store
-                .grant_observing(&f.project, "operator", &observer)
-                .unwrap_err()
-                .to_string(),
-            "project_trust_identity_mismatch"
-        );
+        f.assert_grant_err(&observer, "project_trust_identity_mismatch");
         assert!(!f.store.directory.exists());
     }
 }

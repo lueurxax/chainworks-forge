@@ -47,6 +47,18 @@ fn request(root: &Path) -> XcodeShimDispatchRequest {
     }
 }
 
+fn pinned_fixture(body: &str) -> (tempfile::TempDir, XcodeShimDispatchRequest, XcodeCanonicalGateIdentity) {
+    let root = tempfile::tempdir().unwrap();
+    script(root.path(), body);
+    let req = request(root.path());
+    let identity = pin_headless_canonical_gate(root.path(), &req.plan_input.args).unwrap();
+    (root, req, identity)
+}
+
+fn timeout_config(timeout: Duration) -> XcodeHostExecutorProcessConfig {
+    XcodeHostExecutorProcessConfig { tool_paths: BTreeMap::new(), timeout }
+}
+
 async fn dispatch(
     req: XcodeShimDispatchRequest,
     identity: &XcodeCanonicalGateIdentity,
@@ -64,12 +76,11 @@ async fn dispatch_default(
 
 #[tokio::test]
 async fn pinned_gate_runs_exact_script_args_and_clears_recursive_authority() {
-    let root = tempfile::tempdir().unwrap();
-    script(root.path(), "set -e; printf '%s\\n' \"$PWD\" \"$@\"; test -z \"${CHAINWORKS_XCODE_SHIM_TOKEN:-}\"; test -z \"${CHAINWORKS_TEST_GATE_ROOT_DIR:-}\"; exit 7");
-    let mut request = request(root.path());
+    let (root, mut request, identity) = pinned_fixture(
+        "set -e; printf '%s\\n' \"$PWD\" \"$@\"; test -z \"${CHAINWORKS_XCODE_SHIM_TOKEN:-}\"; test -z \"${CHAINWORKS_TEST_GATE_ROOT_DIR:-}\"; exit 7",
+    );
     request.plan_input.provider_env.insert("CHAINWORKS_XCODE_SHIM_TOKEN".into(), "must-not-leak".into());
     request.plan_input.provider_env.insert("CHAINWORKS_TEST_GATE_ROOT_DIR".into(), "/wrong".into());
-    let identity = pin_headless_canonical_gate(root.path(), &request.plan_input.args).unwrap();
     let config = XcodeHostExecutorProcessConfig {
         tool_paths: BTreeMap::from([("chainworks-test-gate".into(), "/bin/false".into())]),
         timeout: Duration::from_secs(3),
@@ -84,10 +95,7 @@ async fn pinned_gate_runs_exact_script_args_and_clears_recursive_authority() {
 
 #[tokio::test]
 async fn script_drift_and_raw_tools_never_dispatch() {
-    let root = tempfile::tempdir().unwrap();
-    script(root.path(), "touch ran");
-    let request = request(root.path());
-    let identity = pin_headless_canonical_gate(root.path(), &request.plan_input.args).unwrap();
+    let (root, request, identity) = pinned_fixture("touch ran");
     script(root.path(), "touch changed");
     assert!(dispatch_default(request.clone(), &identity).await.is_err());
     let identity = pin_headless_canonical_gate(root.path(), &request.plan_input.args).unwrap();
@@ -118,12 +126,8 @@ fn gate_schema_is_closed_and_argument_identity_is_exact() {
 
 #[tokio::test]
 async fn gate_timeout_is_distinct_and_output_is_bounded() {
-    let root = tempfile::tempdir().unwrap();
-    script(root.path(), "while :; do printf '012345678901234567890123456789\\n'; done");
-    let request = request(root.path());
-    let identity = pin_headless_canonical_gate(root.path(), &request.plan_input.args).unwrap();
-    let config = XcodeHostExecutorProcessConfig { tool_paths: BTreeMap::new(), timeout: Duration::from_millis(150) };
-    let outcome = dispatch(request, &identity, &config).await.unwrap();
+    let (_root, request, identity) = pinned_fixture("while :; do printf '012345678901234567890123456789\\n'; done");
+    let outcome = dispatch(request, &identity, &timeout_config(Duration::from_millis(150))).await.unwrap();
     assert_eq!(outcome.reason_code.as_deref(), Some("xcode_gate_timeout"));
     assert_eq!(outcome.exit_status, 124);
     let output = outcome.process_output.unwrap();
@@ -187,11 +191,8 @@ async fn assert_process_gone(pid: i32) {
 
 #[tokio::test]
 async fn detached_stdio_descendants_prevent_settlement_and_are_cleaned() {
-    let root = tempfile::tempdir().unwrap();
-    script(root.path(), "/bin/sleep 30 >/dev/null 2>&1 &\necho $! > child-pid\nexit 0");
-    let request = request(root.path());
-    let identity = pin_headless_canonical_gate(root.path(), &request.plan_input.args).unwrap();
-    let config = XcodeHostExecutorProcessConfig { tool_paths: BTreeMap::new(), timeout: Duration::from_secs(2) };
+    let (root, request, identity) = pinned_fixture("/bin/sleep 30 >/dev/null 2>&1 &\necho $! > child-pid\nexit 0");
+    let config = timeout_config(Duration::from_secs(2));
     let task = tokio::spawn(async move { dispatch(request, &identity, &config).await });
     let pid = wait_pid_file(&root.path().join("child-pid")).await;
     assert!(!task.is_finished(), "live descendant must prevent settlement");
@@ -203,10 +204,7 @@ async fn detached_stdio_descendants_prevent_settlement_and_are_cleaned() {
 
 #[tokio::test]
 async fn cancelling_dispatch_driver_stops_descendants_and_reaps_leader() {
-    let root = tempfile::tempdir().unwrap();
-    script(root.path(), "echo $$ > leader-pid\nsleep 30 &\necho $! > child-pid\nwait");
-    let request = request(root.path());
-    let identity = pin_headless_canonical_gate(root.path(), &request.plan_input.args).unwrap();
+    let (root, request, identity) = pinned_fixture("echo $$ > leader-pid\nsleep 30 &\necho $! > child-pid\nwait");
     let task = tokio::spawn(async move { dispatch_default(request, &identity).await });
     let (leader, child) = (wait_pid_file(&root.path().join("leader-pid")).await, wait_pid_file(&root.path().join("child-pid")).await);
     task.abort();
@@ -220,11 +218,9 @@ async fn cancelling_dispatch_driver_stops_descendants_and_reaps_leader() {
 
 #[tokio::test]
 async fn changed_root_arguments_and_replaced_inode_fail_closed() {
-    let (root, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    script(root.path(), "touch ran");
+    let (root, original, identity) = pinned_fixture("touch ran");
+    let other = tempfile::tempdir().unwrap();
     script(other.path(), "touch ran");
-    let original = request(root.path());
-    let identity = pin_headless_canonical_gate(root.path(), &original.plan_input.args).unwrap();
     let mut wrong_root = original.clone();
     wrong_root.plan_input.workspace_root = other.path().to_string_lossy().into_owned();
     let mut wrong_args = original.clone();

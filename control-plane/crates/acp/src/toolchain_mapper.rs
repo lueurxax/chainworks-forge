@@ -110,42 +110,22 @@ impl ToolchainMappingResult {
 // ── Path validation ──────────────────────────────────────────────────────────
 
 /// Validate a single path segment for use under TOOLCHAIN_HOME.
-///
-/// Rejects:
-/// - Empty string (invalid)
-/// - "." or ".." (path traversal)
-/// - Any segment containing '/' or '\' (injection of separator)
-///
-/// Returns `PathEscape` for traversal-style rejections,
-/// `InvalidRoot` for absolute-prefix injections.
+/// Rejects empty strings, ".", "..", and embedded path separators ('/' or '\\').
 pub fn validate_path_segment(seg: &str) -> Result<(), ToolchainSetupFailureReason> {
-    if seg.is_empty() || seg == "." || seg == ".." {
+    if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['/', '\\']) {
         return Err(ToolchainSetupFailureReason::PathEscape);
-    }
-    // Reject embedded separators (injection).
-    if seg.contains('/') || seg.contains('\\') {
-        return Err(ToolchainSetupFailureReason::PathEscape);
-    }
-    // Reject leading slash (absolute path injection).
-    if seg.starts_with('/') || seg.starts_with('\\') {
-        return Err(ToolchainSetupFailureReason::InvalidRoot);
     }
     Ok(())
 }
 
-/// Verify that `candidate` is contained under `root`.
-/// Uses path component containment and rejects existing symlink components
-/// below the root so new mapping directories cannot be created through an
-/// escaping link.
+/// Verify that `candidate` is contained under `root`, rejecting symlink components below root.
 pub fn validate_path_containment(
     candidate: &Path,
     root: &Path,
 ) -> Result<(), ToolchainSetupFailureReason> {
-    let canonical_root =
-        std::fs::canonicalize(root).map_err(|_| ToolchainSetupFailureReason::PathEscape)?;
-    let relative_candidate = candidate
-        .strip_prefix(root)
-        .map_err(|_| ToolchainSetupFailureReason::PathEscape)?;
+    let escape = || ToolchainSetupFailureReason::PathEscape;
+    let canonical_root = std::fs::canonicalize(root).map_err(|_| escape())?;
+    let relative_candidate = candidate.strip_prefix(root).map_err(|_| escape())?;
 
     let mut checked = canonical_root.clone();
     for component in relative_candidate.components() {
@@ -154,23 +134,20 @@ pub fn validate_path_containment(
             Component::Normal(segment) => {
                 checked.push(segment);
                 if checked.strip_prefix(&canonical_root).is_err() {
-                    return Err(ToolchainSetupFailureReason::PathEscape);
+                    return Err(escape());
                 }
                 if let Ok(metadata) = std::fs::symlink_metadata(&checked) {
                     if metadata.file_type().is_symlink() {
-                        return Err(ToolchainSetupFailureReason::PathEscape);
+                        return Err(escape());
                     }
-                    let canonical_checked = std::fs::canonicalize(&checked)
-                        .map_err(|_| ToolchainSetupFailureReason::PathEscape)?;
+                    let canonical_checked = std::fs::canonicalize(&checked).map_err(|_| escape())?;
                     if canonical_checked.strip_prefix(&canonical_root).is_err() {
-                        return Err(ToolchainSetupFailureReason::PathEscape);
+                        return Err(escape());
                     }
                     checked = canonical_checked;
                 }
             }
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(ToolchainSetupFailureReason::PathEscape);
-            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return Err(escape()),
         }
     }
     Ok(())
@@ -208,12 +185,7 @@ pub fn check_free_space(
 }
 
 #[cfg(not(unix))]
-pub fn check_free_space(
-    _path: &Path,
-    _min_free_bytes: u64,
-) -> Result<(), ToolchainSetupFailureReason> {
-    Ok(())
-}
+pub fn check_free_space(_path: &Path, _min_free_bytes: u64) -> Result<(), ToolchainSetupFailureReason> { Ok(()) }
 
 // ── Directory preparation ─────────────────────────────────────────────────────
 
@@ -233,59 +205,31 @@ pub fn prepare_toolchain_mapping(
 ) -> Result<ToolchainMappingResult, ToolchainMappingSetupFailed> {
     let start = Instant::now();
     let family_str = family.as_str();
+    let fail = |reason| ToolchainMappingSetupFailed::new(reason, family_str);
 
-    // Validate scope_key.
-    validate_path_segment(scope_key)
-        .map_err(|reason| ToolchainMappingSetupFailed::new(reason, family_str))?;
+    validate_path_segment(scope_key).map_err(fail)?;
 
-    // Derive the root path.
-    // Xcode: providers/xcode/{run_id}/xcode/
-    // Others: providers/{family}/{scope_key}/
-    let root = if family == ToolchainFamily::Xcode {
-        toolchain_home
-            .join("providers")
-            .join(family_str)
-            .join(scope_key)
-            .join("xcode")
-    } else {
-        toolchain_home
-            .join("providers")
-            .join(family_str)
-            .join(scope_key)
-    };
+    // Xcode: providers/xcode/{run_id}/xcode/; others: providers/{family}/{scope_key}/
+    let mut root = toolchain_home.join("providers").join(family_str).join(scope_key);
+    if family == ToolchainFamily::Xcode {
+        root.push("xcode");
+    }
 
-    // Validate containment.
-    validate_path_containment(&root, toolchain_home)
-        .map_err(|reason| ToolchainMappingSetupFailed::new(reason, family_str))?;
-
-    // Free space check on TOOLCHAIN_HOME volume.
-    check_free_space(toolchain_home, min_free_bytes)
-        .map_err(|reason| ToolchainMappingSetupFailed::new(reason, family_str))?;
-
+    validate_path_containment(&root, toolchain_home).map_err(fail)?;
+    check_free_space(toolchain_home, min_free_bytes).map_err(fail)?;
     deadline_check(start, family_str)?;
 
-    // Create root and subdirectories with owner-only permissions.
     create_private_dir(&root, family_str)?;
-
     let mut created_directories = Vec::new();
     for &subdir in family.subdirectories() {
         create_private_dir(&root.join(subdir), family_str)?;
         created_directories.push(subdir.to_string());
     }
-
     deadline_check(start, family_str)?;
 
     let setup_duration_ms = start.elapsed().as_millis() as i64;
-    let relative_root_suffix = root
-        .strip_prefix(toolchain_home)
-        .unwrap_or(&root)
-        .to_string_lossy()
-        .to_string();
-    let env_vars = if family == ToolchainFamily::Go {
-        build_go_env_vars(&root)
-    } else {
-        BTreeMap::new()
-    };
+    let relative_root_suffix = root.strip_prefix(toolchain_home).unwrap_or(&root).to_string_lossy().into_owned();
+    let env_vars = if family == ToolchainFamily::Go { build_go_env_vars(&root) } else { BTreeMap::new() };
 
     Ok(ToolchainMappingResult {
         root,
@@ -333,12 +277,7 @@ fn set_owner_only_permissions(
 }
 
 #[cfg(not(unix))]
-fn set_owner_only_permissions(
-    _path: &Path,
-    _family_str: &str,
-) -> Result<(), ToolchainMappingSetupFailed> {
-    Ok(())
-}
+fn set_owner_only_permissions(_path: &Path, _family_str: &str) -> Result<(), ToolchainMappingSetupFailed> { Ok(()) }
 
 // ── Go env shaping ────────────────────────────────────────────────────────────
 

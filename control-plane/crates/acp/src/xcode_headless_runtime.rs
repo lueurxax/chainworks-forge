@@ -95,35 +95,25 @@ struct Capabilities {
 
 impl Capabilities {
     fn evaluate(policy: &Value) -> Result<Self> {
+        let invalid = || anyhow::anyhow!("headless_permission_invalid");
         let caps = policy
             .get("xcode_headless")
             .and_then(Value::as_object)
             .ok_or_else(|| anyhow::anyhow!("headless_permission_required"))?;
         ensure!(
-            caps.keys()
-                .all(|key| matches!(key.as_str(), "read" | "gates")),
+            caps.keys().all(|key| matches!(key.as_str(), "read" | "gates")),
             "headless_permission_invalid"
         );
-        let read = caps
-            .get("read")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| anyhow::anyhow!("headless_permission_invalid"))?;
-        let raw = caps
-            .get("gates")
-            .and_then(Value::as_array)
-            .ok_or_else(|| anyhow::anyhow!("headless_permission_invalid"))?;
+        let read = caps.get("read").and_then(Value::as_bool).ok_or_else(invalid)?;
+        let raw = caps.get("gates").and_then(Value::as_array).ok_or_else(invalid)?;
         ensure!(raw.len() <= 128, "headless_permission_invalid");
         let mut gates = BTreeSet::new();
         for gate in raw {
-            let gate = gate
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("headless_permission_invalid"))?;
+            let gate = gate.as_str().ok_or_else(invalid)?;
             ensure!(
                 !gate.is_empty()
                     && gate.len() <= 80
-                    && gate
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                    && gate.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
                 "headless_permission_invalid"
             );
             ensure!(gates.insert(gate.to_owned()), "headless_permission_invalid");
@@ -184,23 +174,48 @@ enum Phase {
 }
 
 impl Invocation {
+    fn phase(&self) -> std::sync::MutexGuard<'_, Phase> {
+        self.phase.lock().expect("headless phase")
+    }
+
     fn finish(&self) {
-        *self.phase.lock().expect("headless phase") = Phase::Finished;
+        *self.phase() = Phase::Finished;
         self.owner.revoke();
         self.active.send_replace(false);
     }
 
-    async fn lock_operation(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
-        timeout_at(self.deadline, self.operations.lock())
-            .await
-            .map_err(|_| anyhow::anyhow!("headless_operation_timeout"))
+    fn ensure_active_prompt(&self) -> Result<()> {
+        ensure!(*self.active.borrow(), "headless_active_prompt_required");
+        Ok(())
     }
 
-    async fn lock_workspace(&self) -> Result<tokio::sync::MutexGuard<'_, PreparedWorkspace>> {
-        timeout_at(self.deadline, self.workspace.lock())
-            .await
-            .map_err(|_| anyhow::anyhow!("headless_operation_timeout"))
+    async fn lock_timed<'a, T>(
+        &self,
+        mutex: &'a tokio::sync::Mutex<T>,
+    ) -> Result<tokio::sync::MutexGuard<'a, T>> {
+        with_deadline(self.deadline, mutex.lock(), "headless_operation_timeout").await
     }
+}
+
+async fn with_deadline<T>(
+    deadline: Instant,
+    fut: impl std::future::Future<Output = T>,
+    err: &'static str,
+) -> Result<T> {
+    timeout_at(deadline, fut)
+        .await
+        .map_err(|_| anyhow::anyhow!(err))
+}
+
+async fn complete_journal(
+    journal: &dyn XcodeEffectJournal,
+    attempt: domain::xcode_effect::AttemptRevision,
+    completion: &domain::xcode_effect::Completion,
+) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(10), journal.complete(attempt, completion))
+        .await
+        .map_err(|_| anyhow::anyhow!("headless_journal_timeout"))??;
+    Ok(())
 }
 
 pub struct PreparedXcodeInvocation {
@@ -282,28 +297,27 @@ impl HeadlessRuntime {
             .and_then(|result| result)
             .map_err(|error| {
                 let reason_code = match error.to_string().as_str() {
-                    "project_trust_required" => "project_trust_required",
-                    "project_trust_revoked" => "project_trust_revoked",
-                    "project_trust_ambiguous" => "project_trust_ambiguous",
-                    _ => "project_trust_unavailable",
+                    c @ ("project_trust_required"
+                    | "project_trust_revoked"
+                    | "project_trust_ambiguous") => c.to_owned(),
+                    _ => "project_trust_unavailable".to_owned(),
                 };
                 error.context(ProjectTrustAdmissionFailure {
                     root: project.root().clone(),
                     project_key: project.key().clone(),
-                    reason_code: reason_code.to_owned(),
+                    reason_code,
                 })
             })?;
         domain::xcode_effect::validate_digest("trust_record", &trust_digest)?;
         let owner = self.coordinator.new_owner(deadline);
         // Hold one exclusive owner across the whole invocation. Reentrant gates
         // borrow it; unrelated readers/writers queue without a lock upgrade.
-        let permit = timeout_at(
+        let permit = with_deadline(
             preparation_deadline,
-            self.coordinator
-                .acquire(&owner, project.key(), AccessMode::Mutate),
+            self.coordinator.acquire(&owner, project.key(), AccessMode::Mutate),
+            "headless_preparation_timeout",
         )
-        .await
-        .map_err(|_| anyhow::anyhow!("headless_preparation_timeout"))?
+        .await?
         .map_err(coordinator_error)?;
         self.authority.check()?;
         permit.check_dispatch().await?;
@@ -367,11 +381,7 @@ impl HeadlessRuntime {
             .and_then(Weak::upgrade)
             .ok_or(HeadlessRuntimeError::InactiveInvocation)?;
         ensure!(
-            Instant::now() < invocation.deadline,
-            HeadlessRuntimeError::InactiveInvocation
-        );
-        ensure!(
-            *invocation.phase.lock().expect("headless phase") != Phase::Finished,
+            Instant::now() < invocation.deadline && *invocation.phase() != Phase::Finished,
             HeadlessRuntimeError::InactiveInvocation
         );
         Ok(invocation)
@@ -404,7 +414,7 @@ impl HeadlessRuntime {
             "headless_foreign_preparation"
         );
         self.match_request(&invocation, req)?;
-        let mut phase = invocation.phase.lock().expect("headless phase");
+        let mut phase = invocation.phase();
         ensure!(*phase == Phase::Prepared, "headless_already_committed");
         *phase = Phase::Committed(req.session_generation_id.clone());
         Ok(())
@@ -416,9 +426,9 @@ impl HeadlessRuntime {
                 .ok_or_else(|| anyhow::anyhow!("headless_invocation_required"))?,
         )?;
         self.match_request(&invocation, req)?;
-        let phase = invocation.phase.lock().expect("headless phase");
+        let phase = invocation.phase();
         ensure!(
-            matches!(&*phase,Phase::Committed(generation)|Phase::Active(generation) if generation == &req.session_generation_id),
+            matches!(&*phase, Phase::Committed(generation) | Phase::Active(generation) if generation == &req.session_generation_id),
             "headless_generation_mismatch"
         );
         Ok(())
@@ -428,7 +438,7 @@ impl HeadlessRuntime {
         self.validate_committed(req)?;
         let inner = self.invocation(req.agent_execution_id.unwrap())?;
         {
-            let mut phase = inner.phase.lock().expect("headless phase");
+            let mut phase = inner.phase();
             ensure!(
                 *phase == Phase::Committed(req.session_generation_id.clone()),
                 "headless_prompt_already_started"
@@ -445,43 +455,36 @@ impl HeadlessRuntime {
 
     async fn check_invocation(&self, invocation: &Invocation) -> Result<()> {
         self.authority.check()?;
-        ensure!(
-            Instant::now() < invocation.deadline,
-            "headless_invocation_expired"
-        );
+        ensure!(Instant::now() < invocation.deadline, "headless_invocation_expired");
         invocation.project.revalidate()?;
         ensure!(
-            timeout_at(invocation.deadline, self.trust.check(&invocation.project))
-                .await
-                .map_err(|_| anyhow::anyhow!("headless_trust_timeout"))??
+            with_deadline(
+                invocation.deadline,
+                self.trust.check(&invocation.project),
+                "headless_trust_timeout",
+            )
+            .await??
                 == invocation.trust_digest,
             "headless_project_trust_changed"
         );
-        invocation
-            .permit
-            .check_dispatch()
-            .await
-            .map_err(coordinator_error)?;
-        Ok(())
+        invocation.permit.check_dispatch().await.map_err(coordinator_error)
     }
 
     pub async fn revalidate(&self, id: AgentExecutionId) -> Result<()> {
         let invocation = self.invocation(id)?;
         self.check_invocation(&invocation).await?;
-        timeout_at(invocation.deadline, async {
-            invocation.workspace.lock().await.revalidate().await
-        })
-        .await
-        .map_err(|_| anyhow::anyhow!("headless_binding_timeout"))?
+        with_deadline(
+            invocation.deadline,
+            async { invocation.workspace.lock().await.revalidate().await },
+            "headless_binding_timeout",
+        )
+        .await?
     }
 
     pub async fn forward(&self, id: AgentExecutionId, request: Value) -> Result<Value> {
         let invocation = self.invocation(id)?;
-        ensure!(
-            *invocation.active.borrow(),
-            HeadlessRuntimeError::InactiveInvocation
-        );
-        let _operation = invocation.lock_operation().await?;
+        ensure!(*invocation.active.borrow(), HeadlessRuntimeError::InactiveInvocation);
+        let _operation = invocation.lock_timed(&invocation.operations).await?;
         self.check_invocation(&invocation).await?;
         ensure!(*invocation.active.borrow(), HeadlessRuntimeError::InactiveInvocation);
         let result = match request.get("method").and_then(Value::as_str) {
@@ -501,16 +504,13 @@ impl HeadlessRuntime {
                     HeadlessRuntimeError::PermissionDenied
                 );
                 let args = request["params"]["arguments"].clone();
-                let mut workspace = invocation.lock_workspace().await?;
+                let mut workspace = invocation.lock_timed(&invocation.workspace).await?;
                 let mut cancellation = prompt_cancellation(&invocation.active)?;
                 let value = tokio::select! {
                     result = workspace.read(args) => result?,
                     _ = cancellation.changed() => bail!("headless_prompt_cancelled"),
                 };
-                ensure!(
-                    *invocation.active.borrow(),
-                    "headless_active_prompt_required"
-                );
+                invocation.ensure_active_prompt()?;
                 json!({"isError":false,"content":[{"type":"text","text":serde_json::to_string(&value)?}],"structuredContent":value})
             }
             _ => bail!("headless_method_not_admitted"),
@@ -531,15 +531,12 @@ impl crate::XcodeShimDispatchAuthority for HeadlessRuntime {
     ) -> Result<crate::XcodeShimDispatchOutcome> {
         use domain::xcode_effect::*;
         let invocation = self.invocation(invocation_id)?;
-        ensure!(
-            *invocation.active.borrow(),
-            "headless_active_prompt_required"
-        );
+        invocation.ensure_active_prompt()?;
         ensure!(!operation_key.is_nil(), "headless_operation_key_required");
-        let _operation = invocation.lock_operation().await?;
+        let _operation = invocation.lock_timed(&invocation.operations).await?;
         self.check_invocation(&invocation).await?;
         let nested = invocation.permit.borrow_nested(AccessMode::Mutate).await?;
-        let mut workspace = invocation.lock_workspace().await?;
+        let mut workspace = invocation.lock_timed(&invocation.workspace).await?;
         workspace.revalidate().await?;
         ensure!(
             request.plan_input.invoked_tool == "chainworks-test-gate",
@@ -560,20 +557,11 @@ impl crate::XcodeShimDispatchAuthority for HeadlessRuntime {
         // No client environment becomes host authority. In particular provider
         // PATH, test-root overrides, credentials and shim recursion are discarded.
         request.plan_input.provider_env = std::collections::BTreeMap::from([
-            (
-                "HOME".into(),
-                host.operator_home.to_string_lossy().into_owned(),
-            ),
+            ("HOME".into(), host.operator_home.to_string_lossy().into_owned()),
             ("USER".into(), host.account_name.clone()),
             ("LOGNAME".into(), host.account_name.clone()),
-            (
-                "TMPDIR".into(),
-                host.darwin_tmpdir.to_string_lossy().into_owned(),
-            ),
-            (
-                "DEVELOPER_DIR".into(),
-                host.generation.developer_dir.to_string_lossy().into_owned(),
-            ),
+            ("TMPDIR".into(), host.darwin_tmpdir.to_string_lossy().into_owned()),
+            ("DEVELOPER_DIR".into(), host.generation.developer_dir.to_string_lossy().into_owned()),
             (
                 "PATH".into(),
                 format!(
@@ -617,18 +605,18 @@ impl crate::XcodeShimDispatchAuthority for HeadlessRuntime {
             effect_class: EffectClass::Execute,
             result_schema: schema.clone(),
         };
-        let prepared = timeout_at(invocation.deadline, invocation.journal.prepare(&intent))
-            .await
-            .map_err(|_| anyhow::anyhow!("headless_journal_timeout"))??;
+        let prepared = with_deadline(
+            invocation.deadline,
+            invocation.journal.prepare(&intent),
+            "headless_journal_timeout",
+        )
+        .await??;
         ensure!(
             prepared.state == AttemptState::Prepared,
             HeadlessRuntimeError::AlreadyRecorded
         );
         nested.check_dispatch().await?;
-        ensure!(
-            *invocation.active.borrow(),
-            "headless_active_prompt_required"
-        );
+        invocation.ensure_active_prompt()?;
         // Arm before CAS: a lost acknowledgement may still leave a durable
         // dispatched row. Recovery must never classify that as safe to resend.
         let mut settlement = GateSettlement {
@@ -638,14 +626,14 @@ impl crate::XcodeShimDispatchAuthority for HeadlessRuntime {
                 revision: prepared.revision + 1,
             }),
         };
-        let dispatched = match timeout_at(
+        let dispatched = match with_deadline(
             invocation.deadline,
             invocation
                 .journal
                 .dispatch(prepared.nonce, &intent.request_digest, prepared.revision),
+            "headless_journal_timeout",
         )
-        .await
-        .map_err(|_| anyhow::anyhow!("headless_journal_timeout"))??
+        .await??
         {
             crate::XcodeDispatchDecision::Dispatch(attempt) => attempt,
             crate::XcodeDispatchDecision::Existing(_) => {
@@ -660,10 +648,7 @@ impl crate::XcodeShimDispatchAuthority for HeadlessRuntime {
         // though it belonged to a different owner after dispatch.
         self.authority.check()?;
         invocation.project.revalidate()?;
-        ensure!(
-            *invocation.active.borrow(),
-            "headless_active_prompt_required"
-        );
+        invocation.ensure_active_prompt()?;
         let bounded = crate::XcodeHostExecutorProcessConfig {
             tool_paths: Default::default(),
             timeout: config.timeout.min(
@@ -688,51 +673,32 @@ impl crate::XcodeShimDispatchAuthority for HeadlessRuntime {
                 "Canonical gate {} exited with status {}",
                 identity.gate, outcome.exit_status
             ))?;
-            let historical = HistoricalResult {
+            let ok = outcome.exit_status == 0;
+            let outcome = HistoricalResult {
                 schema_version: 1,
                 schema,
-                payload: if outcome.exit_status == 0 {
+                payload: if ok {
                     HistoricalPayload::Result { summary }
                 } else {
-                    HistoricalPayload::Error {
-                        code: EffectErrorCode::TerminalFailure,
-                        message: summary,
-                    }
+                    HistoricalPayload::Error { code: EffectErrorCode::TerminalFailure, message: summary }
                 },
                 result_digest: digest.clone(),
             };
             let proof = SettlementProof {
                 evidence_ref: format!("xcode/gate-result/{digest}"),
-                active_operation_check_ref: format!(
-                    "xcode/process-group-settled/{}",
-                    dispatched.attempt_id
-                ),
+                active_operation_check_ref: format!("xcode/process-group-settled/{}", dispatched.attempt_id),
                 no_operation_in_flight: true,
             };
-            if outcome.exit_status == 0 {
-                Completion::Succeeded {
-                    outcome: historical,
-                    proof,
-                }
-            } else {
-                Completion::Failed {
-                    outcome: historical,
-                    proof,
-                }
-            }
+            if ok { Completion::Succeeded { outcome, proof } } else { Completion::Failed { outcome, proof } }
         } else {
-            Completion::Unknown {
-                reason: UncertaintyReason::AsyncInFlight,
-            }
+            Completion::Unknown { reason: UncertaintyReason::AsyncInFlight }
         };
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            invocation
-                .journal
-                .complete(settlement.attempt.unwrap(), &completion),
+        complete_journal(
+            invocation.journal.as_ref(),
+            settlement.attempt.unwrap(),
+            &completion,
         )
-        .await
-        .map_err(|_| anyhow::anyhow!("headless_journal_timeout"))??;
+        .await?;
         settlement.attempt = None;
         if !settled {
             invocation.finish();
@@ -762,14 +728,12 @@ impl Drop for GateSettlement {
             self.invocation.finish();
             let invocation = self.invocation.clone();
             tokio::spawn(async move {
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    invocation.journal.complete(
-                        attempt,
-                        &domain::xcode_effect::Completion::Unknown {
-                            reason: domain::xcode_effect::UncertaintyReason::CancelledAfterDispatch,
-                        },
-                    ),
+                let _ = complete_journal(
+                    invocation.journal.as_ref(),
+                    attempt,
+                    &domain::xcode_effect::Completion::Unknown {
+                        reason: domain::xcode_effect::UncertaintyReason::CancelledAfterDispatch,
+                    },
                 )
                 .await;
             });

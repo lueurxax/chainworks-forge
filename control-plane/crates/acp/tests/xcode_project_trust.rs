@@ -16,21 +16,36 @@ struct Fixture {
     project: TrustedProject,
 }
 
+fn write_bundle(dir: &std::path::Path) {
+    fs::create_dir_all(dir.join("App.xcodeproj")).unwrap();
+    fs::write(dir.join("App.xcodeproj/project.pbxproj"), b"fixture").unwrap();
+}
+
+fn read_json(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn assert_files_preserved(before: &[(PathBuf, Vec<u8>)]) {
+    for (path, bytes) in before {
+        assert_eq!(fs::read(path).unwrap(), *bytes);
+    }
+}
+
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let checkout = root.join("checkout");
-        fs::create_dir_all(checkout.join("App.xcodeproj")).unwrap();
-        fs::write(checkout.join("App.xcodeproj/project.pbxproj"), b"fixture").unwrap();
+        write_bundle(&checkout);
         let resolved = resolve_execution_root(checkout.to_str().unwrap(), None, false, None).unwrap();
         let project = TrustedProject::resolve(resolved, Some("App.xcodeproj"), unsafe { libc::geteuid() }).unwrap();
         Self { _dir: dir, directory: root.join("trust"), root, project }
     }
 
-    fn store(&self) -> ProjectTrustStore {
-        ProjectTrustStore::new(self.directory.clone())
-    }
+    fn store(&self) -> ProjectTrustStore { ProjectTrustStore::new(self.directory.clone()) }
+    fn grant(&self, project: &TrustedProject) -> String { self.store().grant(project, "operator").unwrap() }
+    fn revoke(&self, project: &TrustedProject) { self.store().revoke(project, "operator").unwrap(); }
+    async fn check(&self, project: &TrustedProject) -> String { self.store().check(project).await.unwrap() }
 
     fn record(&self) -> PathBuf {
         fs::read_dir(&self.directory)
@@ -43,8 +58,7 @@ impl Fixture {
     fn worktree_project(&self, strategy: &str) -> TrustedProject {
         let checkout = self.root.join("checkout");
         let tree = self.root.join("worktree");
-        fs::create_dir_all(tree.join("App.xcodeproj")).unwrap();
-        fs::write(tree.join("App.xcodeproj/project.pbxproj"), b"fixture").unwrap();
+        write_bundle(&tree);
         let root = resolve_execution_root(checkout.to_str().unwrap(), Some(tree.to_str().unwrap()), true, Some(strategy)).unwrap();
         TrustedProject::resolve(root, Some("App.xcodeproj"), self.project.key().uid).unwrap()
     }
@@ -53,8 +67,27 @@ impl Fixture {
         (self.worktree_project("dedicated"), self.worktree_project("shared_implementation_worktree"))
     }
 
+    fn symlink_dir(&self) -> (PathBuf, PathBuf) {
+        let (actual, alias) = (self.root.join("actual"), self.root.join("alias"));
+        fs::create_dir(&actual).unwrap();
+        symlink(&actual, &alias).unwrap();
+        (actual, alias)
+    }
+
     async fn assert_err(&self, project: &TrustedProject, expected: &str) {
         assert_eq!(self.store().check(project).await.unwrap_err().to_string(), expected);
+    }
+
+    async fn assert_all_err(&self, projects: &[&TrustedProject], expected: &str) {
+        for project in projects {
+            self.assert_err(project, expected).await;
+        }
+    }
+
+    async fn assert_all_ops_err(&self, project: &TrustedProject, ctx: &str) {
+        assert!(self.store().check(project).await.is_err(), "{ctx}");
+        assert!(self.store().grant(project, "operator").is_err(), "{ctx}");
+        assert!(self.store().revoke(project, "operator").is_err(), "{ctx}");
     }
 
     fn legacy_grant(&self, project: &TrustedProject, revoked: bool) -> (PathBuf, String) {
@@ -122,16 +155,11 @@ async fn legacy_worktree_grants_require_explicit_v3_enrollment_without_changing_
             let granted = f.worktree_project(strategy);
             f.legacy_grant_version(&granted, false, version);
             let before = f.snapshot();
-            for project in [&writer, &reader] {
-                f.assert_err(project, "project_trust_required").await;
-            }
+            f.assert_all_err(&[&writer, &reader], "project_trust_required").await;
             assert_eq!(f.snapshot(), before);
-            let digest = f.store().grant(&granted, "operator").unwrap();
-            assert_eq!(f.store().check(&writer).await.unwrap(), digest);
-            assert_eq!(f.store().check(&reader).await.unwrap(), digest);
-            for (path, bytes) in before {
-                assert_eq!(fs::read(path).unwrap(), bytes);
-            }
+            let digest = f.grant(&granted);
+            assert_eq!((f.check(&writer).await, f.check(&reader).await), (digest.clone(), digest));
+            assert_files_preserved(&before);
         }
     }
 }
@@ -140,15 +168,13 @@ async fn legacy_worktree_grants_require_explicit_v3_enrollment_without_changing_
 async fn new_worktree_grant_and_revoke_have_one_identity_across_writer_and_reader() {
     let f = Fixture::new();
     let (writer, reader) = f.pair();
-    let digest = f.store().grant(&writer, "operator").unwrap();
-    assert_eq!(f.store().check(&reader).await.unwrap(), digest);
-    f.store().revoke(&reader, "operator").unwrap();
-    for project in [&writer, &reader] {
-        f.assert_err(project, "project_trust_revoked").await;
-    }
-    let renewed = f.store().grant(&reader, "operator").unwrap();
+    let digest = f.grant(&writer);
+    assert_eq!(f.check(&reader).await, digest);
+    f.revoke(&reader);
+    f.assert_all_err(&[&writer, &reader], "project_trust_revoked").await;
+    let renewed = f.grant(&reader);
     assert_ne!(renewed, digest);
-    assert_eq!(f.store().check(&writer).await.unwrap(), renewed);
+    assert_eq!(f.check(&writer).await, renewed);
     assert_eq!(fs::read_dir(&f.directory).unwrap().count(), 2);
 }
 
@@ -159,16 +185,11 @@ async fn independent_legacy_grants_require_explicit_regrant_instead_of_arbitrary
     f.legacy_grant(&writer, false);
     f.legacy_grant(&reader, false);
     let before = f.snapshot();
-    for project in [&writer, &reader] {
-        f.assert_err(project, "project_trust_required").await;
-    }
+    f.assert_all_err(&[&writer, &reader], "project_trust_required").await;
     assert_eq!(f.snapshot(), before);
-    let digest = f.store().grant(&reader, "operator").unwrap();
-    assert_eq!(f.store().check(&writer).await.unwrap(), digest);
-    assert_eq!(f.store().check(&reader).await.unwrap(), digest);
-    for (path, bytes) in before {
-        assert_eq!(fs::read(path).unwrap(), bytes);
-    }
+    let digest = f.grant(&reader);
+    assert_eq!((f.check(&writer).await, f.check(&reader).await), (digest.clone(), digest));
+    assert_files_preserved(&before);
 }
 
 #[tokio::test]
@@ -179,12 +200,10 @@ async fn either_legacy_revocation_blocks_both_strategies_until_explicit_regrant(
         f.legacy_grant(&writer, revoked_strategy == "dedicated");
         f.legacy_grant(&reader, revoked_strategy == "shared_implementation_worktree");
         let before = f.snapshot();
-        for project in [&writer, &reader] {
-            f.assert_err(project, "project_trust_required").await;
-        }
+        f.assert_all_err(&[&writer, &reader], "project_trust_required").await;
         assert_eq!(f.snapshot(), before);
-        let digest = f.store().grant(&reader, "operator").unwrap();
-        assert_eq!(f.store().check(&writer).await.unwrap(), digest);
+        let digest = f.grant(&reader);
+        assert_eq!(f.check(&writer).await, digest);
     }
 }
 
@@ -198,9 +217,7 @@ async fn legacy_alias_corruption_cannot_be_ignored_or_repaired_by_grant() {
         fs::write(if damaged_strategy == "dedicated" { writer_path } else { reader_path }, b"{broken").unwrap();
         let before = f.snapshot();
         for project in [&writer, &reader] {
-            assert!(f.store().check(project).await.is_err());
-            assert!(f.store().grant(project, "operator").is_err());
-            assert!(f.store().revoke(project, "operator").is_err());
+            f.assert_all_ops_err(project, damaged_strategy).await;
         }
         assert_eq!(f.snapshot(), before);
     }
@@ -214,11 +231,9 @@ async fn cross_strategy_revoke_revokes_legacy_files_before_publishing_shared_tom
         let (writer_path, _) = f.legacy_grant(&writer, false);
         let (reader_path, _) = f.legacy_grant(&reader, false);
         f.store().revoke(&f.worktree_project(strategy), "revoking-operator").unwrap();
-        for project in [&writer, &reader] {
-            f.assert_err(project, "project_trust_revoked").await;
-        }
+        f.assert_all_err(&[&writer, &reader], "project_trust_revoked").await;
         for path in [writer_path, reader_path] {
-            let record: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let record = read_json(&path);
             assert_eq!((record["version"].as_u64(), record["revoked_by"].as_str()), (Some(1), Some("revoking-operator")));
             assert!(record["revoked_at"].is_string());
         }
@@ -232,17 +247,12 @@ async fn authoritative_worktree_record_never_falls_back_to_an_active_legacy_gran
         let (writer, reader) = f.pair();
         let (legacy_path, _) = f.legacy_grant(&writer, false);
         let legacy_bytes = fs::read(&legacy_path).unwrap();
-        f.store().grant(&reader, "operator").unwrap();
+        f.grant(&reader);
         if corrupt {
-            let current = f
-                .snapshot()
-                .into_iter()
-                .find(|(path, _)| path != &legacy_path && path.extension().is_some_and(|ext| ext == "json"))
-                .unwrap()
-                .0;
+            let current = f.snapshot().into_iter().find(|(p, _)| p != &legacy_path && p.extension().is_some_and(|e| e == "json")).unwrap().0;
             fs::write(current, b"{broken").unwrap();
         } else {
-            f.store().revoke(&reader, "operator").unwrap();
+            f.revoke(&reader);
         }
         fs::write(legacy_path, legacy_bytes).unwrap();
         for project in [&writer, &reader] {
@@ -255,7 +265,7 @@ async fn authoritative_worktree_record_never_falls_back_to_an_active_legacy_gran
 async fn worktree_equivalence_does_not_cover_other_strategies_or_repository_roots() {
     let f = Fixture::new();
     let writer = f.worktree_project("dedicated");
-    f.store().grant(&writer, "operator").unwrap();
+    f.grant(&writer);
     for strategy in ["meta_only", "unknown", ""] {
         let other = f.worktree_project(strategy);
         assert_eq!(other.key(), writer.key());
@@ -269,7 +279,7 @@ async fn worktree_equivalence_does_not_cover_other_strategies_or_repository_root
     let mut root = resolve_execution_root(f.root.join("checkout").to_str().unwrap(), None, false, None).unwrap();
     root.strategy = Some("dedicated".into());
     let repo_writer = TrustedProject::resolve(root.clone(), Some("App.xcodeproj"), writer.key().uid).unwrap();
-    f.store().grant(&repo_writer, "operator").unwrap();
+    f.grant(&repo_writer);
     root.strategy = Some("shared_implementation_worktree".into());
     let repo_reader = TrustedProject::resolve(root, Some("App.xcodeproj"), writer.key().uid).unwrap();
     assert!(f.store().check(&repo_reader).await.is_err());
@@ -279,16 +289,10 @@ async fn worktree_equivalence_does_not_cover_other_strategies_or_repository_root
 async fn shared_worktree_identity_still_pins_repository_and_root_inode() {
     let f = Fixture::new();
     let writer = f.worktree_project("dedicated");
-    f.store().grant(&writer, "operator").unwrap();
+    f.grant(&writer);
     let other_repository = f.root.join("other-repository");
     fs::create_dir(&other_repository).unwrap();
-    let root = resolve_execution_root(
-        other_repository.to_str().unwrap(),
-        Some(&writer.root().effective),
-        false,
-        Some("shared_implementation_worktree"),
-    )
-    .unwrap();
+    let root = resolve_execution_root(other_repository.to_str().unwrap(), Some(&writer.root().effective), false, Some("shared_implementation_worktree")).unwrap();
     let other = TrustedProject::resolve(root, Some("App.xcodeproj"), writer.key().uid).unwrap();
     assert_eq!(other.key(), writer.key());
     assert!(f.store().check(&other).await.is_err());
@@ -309,11 +313,9 @@ async fn revoking_a_single_legacy_alias_never_synthesizes_a_peer_legacy_grant() 
     let f = Fixture::new();
     let (writer, reader) = f.pair();
     f.legacy_grant(&writer, false);
-    f.store().revoke(&reader, "operator").unwrap();
+    f.revoke(&reader);
     assert_eq!(fs::read_dir(&f.directory).unwrap().count(), 3);
-    for project in [&writer, &reader] {
-        f.assert_err(project, "project_trust_revoked").await;
-    }
+    f.assert_all_err(&[&writer, &reader], "project_trust_revoked").await;
 }
 
 #[tokio::test]
@@ -350,7 +352,7 @@ fn trust_records_are_private_and_bind_operator_policy_root_and_project() {
     assert_eq!(fs::metadata(&f.directory).unwrap().mode() & 0o777, 0o700);
     assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
     assert_eq!(fs::metadata(&path).unwrap().uid(), unsafe { libc::geteuid() });
-    let record: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let record = read_json(&path);
     assert_eq!(
         (record["operator_id"].as_str(), record["trust_policy_id"].as_str()),
         (Some("operator-a"), Some("trusted_local_project_v1"))
@@ -362,7 +364,7 @@ fn trust_records_are_private_and_bind_operator_policy_root_and_project() {
 #[tokio::test]
 async fn same_project_under_another_execution_root_is_not_trusted() {
     let f = Fixture::new();
-    f.store().grant(&f.project, "operator").unwrap();
+    f.grant(&f.project);
     let root = resolve_execution_root(f.root.to_str().unwrap(), None, false, None).unwrap();
     let other = TrustedProject::resolve(root, Some("checkout/App.xcodeproj"), f.project.key().uid).unwrap();
     assert_eq!(other.key(), f.project.key());
@@ -372,15 +374,15 @@ async fn same_project_under_another_execution_root_is_not_trusted() {
 #[tokio::test]
 async fn equivalent_project_in_another_checkout_requires_its_own_grant() {
     let (f, other) = (Fixture::new(), Fixture::new());
-    let digest = f.store().grant(&f.project, "operator").unwrap();
+    let digest = f.grant(&f.project);
     f.assert_err(&other.project, "project_trust_required").await;
-    assert_eq!(f.store().check(&f.project).await.unwrap(), digest);
+    assert_eq!(f.check(&f.project).await, digest);
 }
 
 #[tokio::test]
 async fn project_replacement_does_not_inherit_existing_trust() {
     let f = Fixture::new();
-    f.store().grant(&f.project, "operator").unwrap();
+    f.grant(&f.project);
     let path = PathBuf::from(&f.project.key().canonical_path);
     fs::rename(&path, path.with_extension("previous")).unwrap();
     fs::create_dir(&path).unwrap();
@@ -394,7 +396,7 @@ async fn project_replacement_does_not_inherit_existing_trust() {
 async fn corrupt_policy_or_unknown_fields_fail_closed() {
     for field in ["trust_policy_id", "unexpected"] {
         let f = Fixture::new();
-        f.store().grant(&f.project, "operator").unwrap();
+        f.grant(&f.project);
         rewrite_record(&f, |record| record[field] = serde_json::json!("not-an-approved-policy"));
         assert!(f.store().check(&f.project).await.is_err());
     }
@@ -404,18 +406,14 @@ async fn corrupt_policy_or_unknown_fields_fail_closed() {
 async fn trust_symlinks_hardlinks_and_permissive_modes_are_rejected() {
     for mode in ["symlink", "hardlink", "permissions"] {
         let f = Fixture::new();
-        f.store().grant(&f.project, "operator").unwrap();
+        f.grant(&f.project);
         let path = f.record();
         if mode == "permissions" {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         } else {
             let saved = f.root.join("record-backup");
             fs::rename(&path, &saved).unwrap();
-            if mode == "symlink" {
-                symlink(saved, &path).unwrap();
-            } else {
-                fs::hard_link(saved, &path).unwrap();
-            }
+            if mode == "symlink" { symlink(saved, &path).unwrap(); } else { fs::hard_link(saved, &path).unwrap(); }
         }
         assert!(f.store().check(&f.project).await.is_err());
         assert!(f.store().grant(&f.project, "operator").is_err());
@@ -436,7 +434,7 @@ fn grant_rejects_foreign_uid_and_never_repairs_insecure_store_permissions() {
 #[tokio::test]
 async fn stable_kernel_lock_serializes_grant_revoke_and_lookup() {
     let f = Fixture::new();
-    f.store().grant(&f.project, "operator").unwrap();
+    f.grant(&f.project);
     let path = f.directory.join("trust.lock");
     let inode = fs::metadata(&path).unwrap().ino();
     let lock = fs::File::open(&path).unwrap();
@@ -445,8 +443,8 @@ async fn stable_kernel_lock_serializes_grant_revoke_and_lookup() {
     assert!(f.store().grant(&f.project, "operator").is_err());
     assert!(f.store().revoke(&f.project, "operator").is_err());
     drop(lock);
-    f.store().revoke(&f.project, "operator").unwrap();
-    f.store().grant(&f.project, "operator").unwrap();
+    f.revoke(&f.project);
+    f.grant(&f.project);
     assert_eq!(fs::metadata(path).unwrap().ino(), inode);
 }
 
@@ -454,9 +452,7 @@ async fn stable_kernel_lock_serializes_grant_revoke_and_lookup() {
 fn missing_revoke_and_symlinked_parent_never_create_a_trust_store() {
     let f = Fixture::new();
     assert!(f.store().revoke(&f.project, "operator").is_err() && !f.directory.exists());
-    let (actual, alias) = (f.root.join("actual"), f.root.join("alias"));
-    fs::create_dir(&actual).unwrap();
-    symlink(&actual, &alias).unwrap();
+    let (actual, alias) = f.symlink_dir();
     assert!(ProjectTrustStore::new(alias.join("trust")).grant(&f.project, "operator").is_err());
     assert!(!actual.join("trust").exists());
 }
@@ -466,29 +462,13 @@ async fn unsafe_store_paths_are_not_classified_as_missing_trust() {
     for kind in ["symlinked-parent", "dangling-symlink", "file", "permissions"] {
         let f = Fixture::new();
         let directory = match kind {
-            "symlinked-parent" => {
-                let (actual, alias) = (f.root.join("actual"), f.root.join("alias"));
-                fs::create_dir(&actual).unwrap();
-                symlink(&actual, &alias).unwrap();
-                alias.join("trust")
-            }
-            "dangling-symlink" => {
-                symlink(f.root.join("missing-target"), &f.directory).unwrap();
-                f.directory.clone()
-            }
-            "file" => {
-                fs::write(&f.directory, b"not a directory").unwrap();
-                f.directory.clone()
-            }
-            "permissions" => {
-                f.store().grant(&f.project, "operator").unwrap();
-                fs::set_permissions(&f.directory, fs::Permissions::from_mode(0o755)).unwrap();
-                f.directory.clone()
-            }
+            "symlinked-parent" => f.symlink_dir().1.join("trust"),
+            "dangling-symlink" => { symlink(f.root.join("missing-target"), &f.directory).unwrap(); f.directory.clone() }
+            "file" => { fs::write(&f.directory, b"not a directory").unwrap(); f.directory.clone() }
+            "permissions" => { f.grant(&f.project); fs::set_permissions(&f.directory, fs::Permissions::from_mode(0o755)).unwrap(); f.directory.clone() }
             _ => unreachable!(),
         };
-        let error = ProjectTrustStore::new(directory).check(&f.project).await.unwrap_err();
-        assert_eq!(error.to_string(), "insecure_authority", "{kind}");
+        assert_eq!(ProjectTrustStore::new(directory).check(&f.project).await.unwrap_err().to_string(), "insecure_authority", "{kind}");
         assert!(!f.root.join("actual/trust").exists() && !f.root.join("missing-target").exists());
     }
 }
@@ -497,13 +477,9 @@ async fn unsafe_store_paths_are_not_classified_as_missing_trust() {
 async fn missing_or_hardlinked_trust_lock_is_not_repaired() {
     for hardlink in [false, true] {
         let f = Fixture::new();
-        f.store().grant(&f.project, "operator").unwrap();
+        f.grant(&f.project);
         let path = f.directory.join("trust.lock");
-        if hardlink {
-            fs::hard_link(&path, f.root.join("lock-alias")).unwrap();
-        } else {
-            fs::remove_file(&path).unwrap();
-        }
+        if hardlink { fs::hard_link(&path, f.root.join("lock-alias")).unwrap(); } else { fs::remove_file(&path).unwrap(); }
         assert_ne!(f.store().check(&f.project).await.unwrap_err().to_string(), "project_trust_required");
         assert!(f.store().grant(&f.project, "operator").is_err());
         assert_eq!(path.exists(), hardlink);
@@ -512,7 +488,7 @@ async fn missing_or_hardlinked_trust_lock_is_not_repaired() {
 
 fn rewrite_record(f: &Fixture, edit: impl FnOnce(&mut serde_json::Value)) {
     let path = f.record();
-    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut record = read_json(&path);
     edit(&mut record);
     fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
 }
@@ -531,7 +507,7 @@ fn previous_device(record: &mut serde_json::Value, component: &str, cross_boot: 
 async fn v3_native_apfs_grant_accepts_only_cross_boot_device_drift_without_rewriting() {
     for cross_boot in [false, true] {
         let f = Fixture::new();
-        f.store().grant(&f.project, "operator").unwrap();
+        f.grant(&f.project);
         rewrite_record(&f, |record| {
             assert_eq!(record["version"], 3);
             for component in ["root", "project"] {
@@ -556,16 +532,14 @@ async fn v3_root_and_project_foreign_volume_replacement_and_unsupported_evidence
     for component in ["root", "project"] {
         for changed in ["volume", "birth", "unsupported", "missing", "boot_mismatch"] {
             let f = Fixture::new();
-            f.store().grant(&f.project, "operator").unwrap();
+            f.grant(&f.project);
             rewrite_record(&f, |record| {
                 let obs = &mut record["filesystem"][component];
                 match changed {
                     "volume" => obs["persistent"]["volume_uuid"] = "bff3189b-e088-45c2-88ee-c63941ba0ddb".into(),
                     "birth" => obs["birth_nsec"] = ((obs["birth_nsec"].as_i64().unwrap() + 1) % 1_000_000_000).into(),
                     "unsupported" => obs["persistent"]["filesystem"] = "hfs".into(),
-                    "missing" => {
-                        obs.as_object_mut().unwrap().remove("persistent");
-                    }
+                    "missing" => { obs.as_object_mut().unwrap().remove("persistent"); }
                     "boot_mismatch" => obs["boot_session_uuid"] = "bff3189b-e088-45c2-88ee-c63941ba0ddb".into(),
                     _ => unreachable!(),
                 }
@@ -595,12 +569,12 @@ async fn legacy_v2_revocation_publishes_denial_and_explicit_enrollment_preserves
     let f = Fixture::new();
     let (writer, reader) = f.pair();
     let (path, _) = f.legacy_grant_version(&writer, false, 2);
-    f.store().revoke(&reader, "operator").unwrap();
+    f.revoke(&reader);
     let bytes = fs::read(&path).unwrap();
     let revoked: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert!(revoked["version"] == 2 && revoked["revoked_at"].is_string());
     f.assert_err(&writer, "project_trust_revoked").await;
-    f.store().grant(&writer, "operator").unwrap();
+    f.grant(&writer);
     assert!(f.store().check(&reader).await.is_ok());
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
@@ -611,7 +585,7 @@ async fn legacy_repository_slots_never_authorize_and_old_device_slots_are_not_sc
         let f = Fixture::new();
         let (mut path, _) = f.legacy_grant(&f.project, false);
         if old_device {
-            let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let mut record = read_json(&path);
             for field in ["root", "project_key"] {
                 record[field]["device"] = (record[field]["device"].as_str().unwrap().parse::<u64>().unwrap() + 1).to_string().into();
             }
@@ -632,16 +606,15 @@ async fn legacy_repository_slots_never_authorize_and_old_device_slots_are_not_sc
             assert_eq!(f.store().revoke(&f.project, "operator").unwrap_err().to_string(), "project_trust_required");
         }
         assert_eq!(f.snapshot(), before);
-        f.store().grant(&f.project, "operator").unwrap();
+        f.grant(&f.project);
         assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
         assert!(f.store().check(&f.project).await.is_ok());
-        f.store().revoke(&f.project, "operator").unwrap();
+        f.revoke(&f.project);
         f.assert_err(&f.project, "project_trust_revoked").await;
         if old_device {
             assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
         } else {
-            let legacy: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            assert!(legacy["revoked_at"].is_string());
+            assert!(read_json(&path)["revoked_at"].is_string());
         }
     }
 }
@@ -650,9 +623,9 @@ async fn legacy_repository_slots_never_authorize_and_old_device_slots_are_not_sc
 async fn v3_evidence_is_mandatory_and_duplicate_identity_fields_are_rejected() {
     for damage in ["missing", "legacy_version", "duplicate"] {
         let f = Fixture::new();
-        f.store().grant(&f.project, "operator").unwrap();
+        f.grant(&f.project);
         let path = f.record();
-        let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut record = read_json(&path);
         if damage != "duplicate" {
             record.as_object_mut().unwrap().remove("filesystem");
             if damage == "legacy_version" {
@@ -665,9 +638,7 @@ async fn v3_evidence_is_mandatory_and_duplicate_identity_fields_are_rejected() {
         }
         fs::write(path, bytes).unwrap();
         let before = f.snapshot();
-        assert!(f.store().check(&f.project).await.is_err(), "{damage}");
-        assert!(f.store().grant(&f.project, "operator").is_err(), "{damage}");
-        assert!(f.store().revoke(&f.project, "operator").is_err(), "{damage}");
+        f.assert_all_ops_err(&f.project, damage).await;
         assert_eq!(f.snapshot(), before);
     }
 }
@@ -678,7 +649,7 @@ fn legacy_schema_does_not_accept_a_null_v3_identity_extension() {
         let f = Fixture::new();
         let writer = f.worktree_project("dedicated");
         let (path, _) = f.legacy_grant_version(&writer, false, version);
-        let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut record = read_json(&path);
         record["filesystem"] = serde_json::Value::Null;
         fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
         let before = f.snapshot();

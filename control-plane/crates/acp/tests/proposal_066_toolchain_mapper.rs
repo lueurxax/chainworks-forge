@@ -6,9 +6,16 @@ use std::path::PathBuf;
 
 use acp::toolchain_mapper::{
     build_go_env_vars, prepare_toolchain_mapping, validate_path_segment, ToolchainFamily,
+    ToolchainMappingResult,
 };
 use acp::{XcodeHostExecutorPlan, XcodeHostExecutorPlanInput};
 use domain::toolchain::ToolchainSetupFailureReason;
+
+fn prepare_in_temp(family: ToolchainFamily, scope_key: &str) -> (tempfile::TempDir, ToolchainMappingResult) {
+    let tmp = tempfile::tempdir().unwrap();
+    let result = prepare_toolchain_mapping(tmp.path(), family, scope_key, 0).unwrap();
+    (tmp, result)
+}
 
 fn assert_scope_key_escape(scope_key: &str) {
     let tmp = tempfile::tempdir().unwrap();
@@ -18,24 +25,21 @@ fn assert_scope_key_escape(scope_key: &str) {
 
 #[test]
 fn p066_toolchain_mapper_xcode_prepares_correct_directories() {
-    let tmp = tempfile::tempdir().unwrap();
-    let toolchain_home = tmp.path();
-    let result = prepare_toolchain_mapping(toolchain_home, ToolchainFamily::Xcode, "run-abc123", 0).unwrap();
-    let expected_root = toolchain_home.join("providers/xcode/run-abc123/xcode");
+    let (tmp, result) = prepare_in_temp(ToolchainFamily::Xcode, "run-abc123");
+    let expected_root = tmp.path().join("providers/xcode/run-abc123/xcode");
     assert_eq!(result.root, expected_root);
     for dir in ["DerivedData", "SourcePackages", "tmp"] {
         assert!(expected_root.join(dir).is_dir(), "xcode mapping root must contain {dir}");
         assert!(result.created_directories.contains(&dir.to_string()));
     }
-    assert!(!result.relative_root_suffix.contains(toolchain_home.to_str().unwrap()));
+    assert!(!result.relative_root_suffix.contains(tmp.path().to_str().unwrap()));
     assert!(result.relative_root_suffix.contains("providers/xcode"));
     assert!(result.env_vars.is_empty());
 }
 
 #[test]
 fn p066_toolchain_mapper_go_prepares_correct_directories() {
-    let tmp = tempfile::tempdir().unwrap();
-    let result = prepare_toolchain_mapping(tmp.path(), ToolchainFamily::Go, "sess-xyz789", 0).unwrap();
+    let (tmp, result) = prepare_in_temp(ToolchainFamily::Go, "sess-xyz789");
     let expected_root = tmp.path().join("providers/go/sess-xyz789");
     assert_eq!(result.root, expected_root);
     for dir in ["cache", "mod", "go", "tmp"] {
@@ -48,8 +52,7 @@ fn p066_toolchain_mapper_go_prepares_correct_directories() {
 #[test]
 fn p066_toolchain_mapper_sets_owner_only_permissions_on_root_and_subdirectories() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
-    let result = prepare_toolchain_mapping(tmp.path(), ToolchainFamily::Go, "sess-perms", 0).unwrap();
+    let (_tmp, result) = prepare_in_temp(ToolchainFamily::Go, "sess-perms");
     assert_eq!(std::fs::metadata(&result.root).unwrap().permissions().mode() & 0o777, 0o700);
     for subdir in &result.created_directories {
         let mode = std::fs::metadata(result.root.join(subdir)).unwrap().permissions().mode() & 0o777;
@@ -59,17 +62,14 @@ fn p066_toolchain_mapper_sets_owner_only_permissions_on_root_and_subdirectories(
 
 #[test]
 fn p066_toolchain_mapper_setup_duration_recorded() {
-    let tmp = tempfile::tempdir().unwrap();
-    let result = prepare_toolchain_mapping(tmp.path(), ToolchainFamily::Xcode, "run-timing", 0).unwrap();
+    let (_tmp, result) = prepare_in_temp(ToolchainFamily::Xcode, "run-timing");
     assert!((0..2_000).contains(&result.setup_duration_ms));
 }
 
 #[test]
 fn p066_toolchain_mapper_diag_family_result_shape() {
-    let tmp = tempfile::tempdir().unwrap();
-    let family_result = prepare_toolchain_mapping(tmp.path(), ToolchainFamily::Xcode, "run-diag-shape", 0)
-        .unwrap()
-        .to_diag_family_result();
+    let (_tmp, result) = prepare_in_temp(ToolchainFamily::Xcode, "run-diag-shape");
+    let family_result = result.to_diag_family_result();
     assert_eq!(
         (family_result.family.as_str(), family_result.effective_scope.as_deref(), family_result.scope_key_kind.as_deref()),
         ("xcode", Some("run"), Some("run_id"))
@@ -170,8 +170,7 @@ fn p066_go_env_vars_gocache_gomodcache_gopath_tmpdir_correct_subdirs() {
 
 #[test]
 fn p066_go_mapping_produces_correct_env_vars() {
-    let tmp = tempfile::tempdir().unwrap();
-    let result = prepare_toolchain_mapping(tmp.path(), ToolchainFamily::Go, "sess-abc", 0).unwrap();
+    let (_tmp, result) = prepare_in_temp(ToolchainFamily::Go, "sess-abc");
     assert_eq!(result.env_vars.get("GOENV").map(String::as_str), Some("off"));
     for key in ["GOCACHE", "GOMODCACHE", "GOPATH", "TMPDIR"] {
         assert!(result.env_vars.contains_key(key), "Go mapping must include {key}");
@@ -191,22 +190,20 @@ fn make_xcodebuild_plan(toolchain_mapping_root: Option<PathBuf>) -> XcodeHostExe
     .expect("plan must build")
 }
 
+fn assert_xcodebuild_flag(flag: &str, needle: &str) {
+    let plan = make_xcodebuild_plan(Some(PathBuf::from("/tc/providers/xcode/run-abc/xcode")));
+    let pos = plan.argv.iter().position(|a| a == flag).unwrap_or_else(|| panic!("must inject {flag}"));
+    assert!(plan.argv[pos + 1].contains(needle));
+}
+
 #[test]
 fn p066_xcode_host_executor_plan_injects_derived_data_path() {
-    let plan = make_xcodebuild_plan(Some(PathBuf::from("/tc/providers/xcode/run-abc/xcode")));
-    let pos = plan.argv.iter().position(|a| a == "-derivedDataPath").expect("must inject -derivedDataPath");
-    assert!(plan.argv[pos + 1].contains("/tc/providers/xcode/run-abc/xcode/DerivedData"));
+    assert_xcodebuild_flag("-derivedDataPath", "/tc/providers/xcode/run-abc/xcode/DerivedData");
 }
 
 #[test]
 fn p066_xcode_host_executor_plan_injects_source_packages_path() {
-    let plan = make_xcodebuild_plan(Some(PathBuf::from("/tc/providers/xcode/run-abc/xcode")));
-    let pos = plan
-        .argv
-        .iter()
-        .position(|a| a == "-clonedSourcePackagesDirPath")
-        .expect("must inject -clonedSourcePackagesDirPath");
-    assert!(plan.argv[pos + 1].contains("/tc/providers/xcode/run-abc/xcode/SourcePackages"));
+    assert_xcodebuild_flag("-clonedSourcePackagesDirPath", "/tc/providers/xcode/run-abc/xcode/SourcePackages");
 }
 
 #[test]
@@ -239,8 +236,7 @@ fn p066_setup_failure_not_triggered_by_queue_timeout() {
 
 #[test]
 fn p066_go_session_root_cleanup_on_drop() {
-    let tmp = tempfile::tempdir().unwrap();
-    let result = prepare_toolchain_mapping(tmp.path(), ToolchainFamily::Go, "gen-session-abc", 0).unwrap();
+    let (_tmp, result) = prepare_in_temp(ToolchainFamily::Go, "gen-session-abc");
     assert!(result.root.exists());
     std::fs::remove_dir_all(&result.root).unwrap();
     assert!(!result.root.exists());
@@ -248,8 +244,7 @@ fn p066_go_session_root_cleanup_on_drop() {
 
 #[test]
 fn p066_go_session_root_layout_matches_session_scope_contract() {
-    let tmp = tempfile::tempdir().unwrap();
-    let result = prepare_toolchain_mapping(tmp.path(), ToolchainFamily::Go, "gen-abc", 0).unwrap();
+    let (tmp, result) = prepare_in_temp(ToolchainFamily::Go, "gen-abc");
     assert_eq!(result.root, tmp.path().join("providers/go/gen-abc"));
     assert_eq!(
         (result.family.scope_key_kind(), result.family.effective_scope()),

@@ -53,14 +53,18 @@ pub struct WorkflowInput {
 }
 
 impl InputManifest {
-    pub fn from_workflow_records(run_id: RunId, records: Vec<WorkflowInput>) -> Self {
+    fn empty(run_id: RunId) -> Self {
         Self {
             run_id,
             artifacts: Vec::new(),
-            records: Some(records),
+            records: None,
             file_outputs: None,
             review_external_waits: None,
         }
+    }
+
+    pub fn from_workflow_records(run_id: RunId, records: Vec<WorkflowInput>) -> Self {
+        Self { records: Some(records), ..Self::empty(run_id) }
     }
 
     pub fn from_workflow_records_for_file_outputs(
@@ -70,14 +74,11 @@ impl InputManifest {
         specifications: &[domain::discovery::ExpectedOutputSpec],
     ) -> Self {
         Self {
-            run_id,
-            artifacts: Vec::new(),
-            records: Some(records),
-            review_external_waits: None,
             file_outputs: Some(FileOutputBinding {
                 paths: paths.to_vec(),
                 specifications: specifications.to_vec(),
             }),
+            ..Self::from_workflow_records(run_id, records)
         }
     }
 
@@ -139,29 +140,35 @@ impl InputManifest {
     }
 }
 
+fn text_block(text: impl Into<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({"type": "text", "text": text.into()})
+}
+
 pub(crate) fn prompt_blocks(req: &crate::ExecutionRequest) -> Vec<serde_json::Value> {
-    let mut blocks = vec![serde_json::json!({"type": "text", "text": &req.prompt})];
-    if let Some(records) = req
-        .input_manifest
-        .as_ref()
-        .and_then(InputManifest::workflow_records)
-    {
-        for record in records {
-            blocks.push(
-                serde_json::json!({"type": "text", "text": serde_json::json!({
-                "forge_workflow_input": record
-            }).to_string()}),
-            );
+    let mut blocks = vec![text_block(req.prompt.as_str())];
+    if let Some(manifest) = req.input_manifest.as_ref() {
+        if let Some(records) = manifest.workflow_records() {
+            blocks.extend(records.iter().map(|record| {
+                text_block(serde_json::json!({"forge_workflow_input": record}).to_string())
+            }));
+        }
+        if let Some(waits) = manifest.review_external_waits() {
+            blocks.push(text_block(
+                serde_json::json!({"forge_review_external_waits": waits}).to_string(),
+            ));
         }
     }
-    if let Some(waits) = req
-        .input_manifest
-        .as_ref()
-        .and_then(InputManifest::review_external_waits)
-    {
-        blocks.push(serde_json::json!({"type":"text","text":serde_json::json!({"forge_review_external_waits":waits}).to_string()}));
-    }
     blocks
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn read_bounded(reader: impl Read, err: &'static str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(MAX_SOURCE_BYTES + 1).read_to_end(&mut bytes).context(err)?;
+    Ok(bytes)
 }
 
 pub struct InputContextBuilder {
@@ -174,13 +181,7 @@ impl InputContextBuilder {
     pub fn new(root: &str, run_id: RunId, inline_budget: usize) -> Self {
         Self {
             root: root.into(),
-            manifest: InputManifest {
-                run_id,
-                artifacts: Vec::new(),
-                records: None,
-                file_outputs: None,
-                review_external_waits: None,
-            },
+            manifest: InputManifest::empty(run_id),
             inline_remaining: inline_budget.min(MAX_INLINE_ARTIFACT_BYTES),
         }
     }
@@ -224,7 +225,7 @@ impl InputContextBuilder {
             self.manifest.artifacts.len() < 128,
             "input_context_manifest_too_large"
         );
-        let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+        let digest = sha256_hex(content.as_bytes());
         let root = self
             .root
             .canonicalize()
@@ -285,11 +286,7 @@ pub fn read_source(path: &Path) -> Result<Option<String>> {
         before.len() <= MAX_SOURCE_BYTES,
         "input_context_source_too_large"
     );
-    let mut bytes = Vec::new();
-    (&file)
-        .take(MAX_SOURCE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .context("input_context_source_unreadable")?;
+    let bytes = read_bounded(&file, "input_context_source_unreadable")?;
     let after = file.metadata().context("input_context_source_unreadable")?;
     ensure!(
         bytes.len() as u64 == before.len()
@@ -458,9 +455,20 @@ pub fn uses_worktree_read_root(write_enabled: bool, strategy: Option<&str>) -> b
 }
 
 #[cfg(unix)]
-fn snapshot_dir(root: &Path, run_id: RunId, create: bool) -> Result<File> {
+fn open_fd_at(dir: &File, name: &std::ffi::CStr, flags: libc::c_int, mode: Option<libc::c_uint>, err: &'static str) -> Result<File> {
     use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::fs::OpenOptionsExt;
+    let fd = match mode {
+        Some(mode) => unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, mode) },
+        None => unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) },
+    };
+    ensure!(fd >= 0, err);
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+#[cfg(unix)]
+fn snapshot_dir(root: &Path, run_id: RunId, create: bool) -> Result<File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut dir = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -470,95 +478,40 @@ fn snapshot_dir(root: &Path, run_id: RunId, create: bool) -> Result<File> {
         let name = std::ffi::CString::new(component.as_os_str().as_encoded_bytes())?;
         if create {
             let result = unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) };
-            if result != 0
-                && std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists
-            {
+            if result != 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists {
                 anyhow::bail!("input_context_snapshot_directory_unwritable");
             }
         }
-        let fd = unsafe {
-            libc::openat(
-                dir.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        ensure!(fd >= 0, "input_context_snapshot_directory_unsafe");
-        dir = unsafe { File::from_raw_fd(fd) };
-        use std::os::unix::fs::MetadataExt;
-        let metadata = dir
-            .metadata()
-            .context("input_context_snapshot_directory_unsafe")?;
-        ensure!(
-            metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o022 == 0,
-            "input_context_snapshot_directory_unsafe"
-        );
+        dir = open_fd_at(&dir, &name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC, None, "input_context_snapshot_directory_unsafe")?;
+        let metadata = dir.metadata().context("input_context_snapshot_directory_unsafe")?;
+        ensure!(metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o022 == 0, "input_context_snapshot_directory_unsafe");
     }
     Ok(dir)
 }
 
 #[cfg(unix)]
 fn open_snapshot(dir: &File, name: &str) -> Result<File> {
-    use std::os::fd::{AsRawFd, FromRawFd};
     let name = std::ffi::CString::new(name)?;
-    let fd = unsafe {
-        libc::openat(
-            dir.as_raw_fd(),
-            name.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-        )
-    };
-    ensure!(fd >= 0, "input_context_snapshot_unreadable");
-    Ok(unsafe { File::from_raw_fd(fd) })
+    open_fd_at(dir, &name, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC, None, "input_context_snapshot_unreadable")
 }
 
 #[cfg(unix)]
 fn publish_snapshot(dir: &File, name: &str, bytes: &[u8]) -> Result<()> {
-    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::fd::AsRawFd;
     let temporary = std::ffi::CString::new(format!(".{}.tmp", uuid::Uuid::new_v4()))?;
     let target = std::ffi::CString::new(name)?;
-    let fd = unsafe {
-        libc::openat(
-            dir.as_raw_fd(),
-            temporary.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600,
-        )
-    };
-    ensure!(fd >= 0, "input_context_snapshot_create_failed");
+    let mut file = open_fd_at(dir, &temporary, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, Some(0o600), "input_context_snapshot_create_failed")?;
     let result = (|| -> Result<()> {
-        let mut file = unsafe { File::from_raw_fd(fd) };
-        file.write_all(bytes)
-            .context("input_context_snapshot_write_failed")?;
-        ensure!(
-            unsafe { libc::fchmod(file.as_raw_fd(), 0o400) } == 0,
-            "input_context_snapshot_seal_failed"
-        );
-        file.sync_all()
-            .context("input_context_snapshot_sync_failed")?;
-        let result = unsafe {
-            libc::linkat(
-                dir.as_raw_fd(),
-                temporary.as_ptr(),
-                dir.as_raw_fd(),
-                target.as_ptr(),
-                0,
-            )
-        };
-        ensure!(
-            result == 0
-                || std::io::Error::last_os_error().kind() == std::io::ErrorKind::AlreadyExists,
-            "input_context_snapshot_publish_failed"
-        );
+        file.write_all(bytes).context("input_context_snapshot_write_failed")?;
+        ensure!(unsafe { libc::fchmod(file.as_raw_fd(), 0o400) } == 0, "input_context_snapshot_seal_failed");
+        file.sync_all().context("input_context_snapshot_sync_failed")?;
+        let linked = unsafe { libc::linkat(dir.as_raw_fd(), temporary.as_ptr(), dir.as_raw_fd(), target.as_ptr(), 0) };
+        ensure!(linked == 0 || std::io::Error::last_os_error().kind() == std::io::ErrorKind::AlreadyExists, "input_context_snapshot_publish_failed");
         Ok(())
     })();
-    unsafe {
-        libc::unlinkat(dir.as_raw_fd(), temporary.as_ptr(), 0);
-    }
+    unsafe { libc::unlinkat(dir.as_raw_fd(), temporary.as_ptr(), 0); }
     result?;
-    dir.sync_all()
-        .context("input_context_snapshot_sync_failed")?;
-    Ok(())
+    dir.sync_all().context("input_context_snapshot_sync_failed")
 }
 
 fn verify_snapshot(dir: &File, snapshot: &ArtifactSnapshot) -> Result<()> {
@@ -584,30 +537,20 @@ fn verify_snapshot(dir: &File, snapshot: &ArtifactSnapshot) -> Result<()> {
             "input_context_snapshot_not_sealed"
         );
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_SOURCE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .context("input_context_snapshot_unreadable")?;
+    let bytes = read_bounded(file, "input_context_snapshot_unreadable")?;
     ensure!(
-        bytes.len() as u64 == snapshot.size_bytes
-            && format!("{:x}", Sha256::digest(&bytes)) == snapshot.sha256,
+        bytes.len() as u64 == snapshot.size_bytes && sha256_hex(&bytes) == snapshot.sha256,
         "input_context_snapshot_changed"
     );
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn snapshot_dir(_: &Path, _: RunId, _: bool) -> Result<File> {
-    anyhow::bail!("input_context_snapshot_platform_unsupported")
-}
+fn snapshot_dir(_: &Path, _: RunId, _: bool) -> Result<File> { anyhow::bail!("input_context_snapshot_platform_unsupported") }
 #[cfg(not(unix))]
-fn open_snapshot(_: &File, _: &str) -> Result<File> {
-    anyhow::bail!("input_context_snapshot_platform_unsupported")
-}
+fn open_snapshot(_: &File, _: &str) -> Result<File> { anyhow::bail!("input_context_snapshot_platform_unsupported") }
 #[cfg(not(unix))]
-fn publish_snapshot(_: &File, _: &str, _: &[u8]) -> Result<()> {
-    anyhow::bail!("input_context_snapshot_platform_unsupported")
-}
+fn publish_snapshot(_: &File, _: &str, _: &[u8]) -> Result<()> { anyhow::bail!("input_context_snapshot_platform_unsupported") }
 
 #[cfg(test)]
 mod review_context_tests {
@@ -633,7 +576,7 @@ mod review_context_tests {
         let record = WorkflowInput {
             name: "score_lift_backlog".into(),
             generation: 7,
-            sha256: format!("{:x}", Sha256::digest(body.to_string().as_bytes())),
+            sha256: sha256_hex(body.to_string().as_bytes()),
             content: body.to_string(),
         };
         for mut manifest in [
