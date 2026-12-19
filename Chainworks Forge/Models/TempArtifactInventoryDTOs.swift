@@ -1,32 +1,53 @@
 import Foundation
 
-func isValidByteCountString(_ s: String) -> Bool {
+nonisolated func isValidByteCountString(_ s: String) -> Bool {
     !s.isEmpty && s.allSatisfy { $0.isASCII && $0.isNumber } && (s == "0" || s.first != "0")
 }
 
-extension KeyedDecodingContainer {
-    func decodeByteCountString(forKey key: Key) throws -> String {
-        let raw = try decode(String.self, forKey: key)
+@propertyWrapper
+nonisolated struct P089CanonicalLowercased: Decodable, Sendable {
+    var wrappedValue: String
+    init(wrappedValue: String) { self.wrappedValue = wrappedValue }
+    init(from decoder: Decoder) throws { wrappedValue = try decoder.singleValueContainer().decode(String.self).lowercased() }
+}
+
+@propertyWrapper
+nonisolated struct P089OptionalCanonicalLowercased: Decodable, Sendable {
+    var wrappedValue: String?
+    init(wrappedValue: String? = nil) { self.wrappedValue = wrappedValue }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        wrappedValue = c.decodeNil() ? nil : try c.decode(String.self).lowercased()
+    }
+}
+
+@propertyWrapper
+nonisolated struct P089ValidatedByteCountString: Decodable, Sendable {
+    var wrappedValue: String
+    init(wrappedValue: String) { self.wrappedValue = wrappedValue }
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
         guard isValidByteCountString(raw) else {
-            throw DecodingError.dataCorruptedError(
-                forKey: key, in: self,
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: decoder.codingPath,
                 debugDescription: "ByteCountString must match ^(0|[1-9][0-9]*)$, got \(raw.debugDescription)"
-            )
+            ))
         }
-        return raw
+        wrappedValue = raw
     }
+}
 
-    func decodeCanonicalEnumString(forKey key: Key) throws -> String {
-        try decode(String.self, forKey: key).lowercased()
-    }
-
-    func decodeCanonicalEnumStringIfPresent(forKey key: Key) throws -> String? {
-        try decodeIfPresent(String.self, forKey: key)?.lowercased()
+extension KeyedDecodingContainer {
+    nonisolated func decode(_ type: P089OptionalCanonicalLowercased.Type, forKey key: Key) throws -> P089OptionalCanonicalLowercased {
+        try decodeIfPresent(type, forKey: key) ?? .init()
     }
 }
 
 struct TempArtifactInventoryResponse: Decodable, Sendable {
-    let schemaVersion, status, enabledState, mode: String
+    let schemaVersion: String
+    @P089CanonicalLowercased private(set) var status: String
+    @P089CanonicalLowercased private(set) var enabledState: String
+    @P089CanonicalLowercased private(set) var mode: String
     let disabledReasonCode: String?
     let generatedAt: String
     let limitsApplied: LimitsApplied
@@ -43,22 +64,6 @@ struct TempArtifactInventoryResponse: Decodable, Sendable {
         case limitsApplied = "limits_applied", dryRun = "dry_run", mutationGuard = "mutation_guard"
     }
 
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = try c.decode(String.self, forKey: .schemaVersion)
-        status = try c.decodeCanonicalEnumString(forKey: .status)
-        enabledState = try c.decodeCanonicalEnumString(forKey: .enabledState)
-        mode = try c.decodeCanonicalEnumString(forKey: .mode)
-        disabledReasonCode = try c.decodeIfPresent(String.self, forKey: .disabledReasonCode)
-        generatedAt = try c.decode(String.self, forKey: .generatedAt)
-        limitsApplied = try c.decode(LimitsApplied.self, forKey: .limitsApplied)
-        summary = try c.decode(Summary.self, forKey: .summary)
-        rows = try c.decode([Row].self, forKey: .rows)
-        errors = try c.decode([ErrorEntry].self, forKey: .errors)
-        dryRun = try c.decodeIfPresent(DryRun.self, forKey: .dryRun)
-        mutationGuard = try c.decode(MutationGuard.self, forKey: .mutationGuard)
-    }
-
     struct LimitsApplied: Decodable, Sendable {
         let limit, timeoutMs: Int
         let scanDeadlineAt: String?
@@ -72,7 +77,7 @@ struct TempArtifactInventoryResponse: Decodable, Sendable {
 
     struct Summary: Decodable, Sendable {
         let artifactTreeCount: Int
-        let estimatedBytes: String
+        @P089ValidatedByteCountString private(set) var estimatedBytes: String
         let activeOrRecentCount, terminalCandidateCount, orphanCandidateCount, legacyUnmanagedCount, scanErrorCount, dryRunCandidateCount: Int
         let truncated: Bool
         let queueWaitMs: Int
@@ -85,28 +90,15 @@ struct TempArtifactInventoryResponse: Decodable, Sendable {
             case scanErrorCount = "scan_error_count", dryRunCandidateCount = "dry_run_candidate_count"
             case queueWaitMs = "queue_wait_ms"
         }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            artifactTreeCount = try c.decode(Int.self, forKey: .artifactTreeCount)
-            estimatedBytes = try c.decodeByteCountString(forKey: .estimatedBytes)
-            activeOrRecentCount = try c.decode(Int.self, forKey: .activeOrRecentCount)
-            terminalCandidateCount = try c.decode(Int.self, forKey: .terminalCandidateCount)
-            orphanCandidateCount = try c.decode(Int.self, forKey: .orphanCandidateCount)
-            legacyUnmanagedCount = try c.decode(Int.self, forKey: .legacyUnmanagedCount)
-            scanErrorCount = try c.decode(Int.self, forKey: .scanErrorCount)
-            dryRunCandidateCount = try c.decode(Int.self, forKey: .dryRunCandidateCount)
-            truncated = try c.decode(Bool.self, forKey: .truncated)
-            queueWaitMs = try c.decode(Int.self, forKey: .queueWaitMs)
-        }
     }
 
     struct Row: Decodable, Identifiable, Sendable {
-        let pathDisplay, pathHash, pathHashShort, correlationKey, rootKind: String
+        let pathDisplay, pathHash, pathHashShort, correlationKey: String
+        @P089CanonicalLowercased private(set) var rootKind: String
         let artifactKind, manifestState: String?
-        let lifecycleClassification: String
-        let dryRunRecommendation: String?
-        let estimatedSizeBytes: String
+        @P089CanonicalLowercased private(set) var lifecycleClassification: String
+        @P089OptionalCanonicalLowercased private(set) var dryRunRecommendation: String?
+        @P089ValidatedByteCountString private(set) var estimatedSizeBytes: String
         let lastTouchedAt, activeProcessEvidence, owner, ownerInference: String?
         let statusToken, generatedAt: String
         let partialErrors: [String]
@@ -127,48 +119,22 @@ struct TempArtifactInventoryResponse: Decodable, Sendable {
             case ownerInference = "owner_inference", statusToken = "status_token"
             case generatedAt = "generated_at", partialErrors = "partial_errors"
         }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            pathDisplay = try c.decode(String.self, forKey: .pathDisplay)
-            pathHash = try c.decode(String.self, forKey: .pathHash)
-            pathHashShort = try c.decode(String.self, forKey: .pathHashShort)
-            correlationKey = try c.decode(String.self, forKey: .correlationKey)
-            rootKind = try c.decodeCanonicalEnumString(forKey: .rootKind)
-            artifactKind = try c.decodeIfPresent(String.self, forKey: .artifactKind)
-            manifestState = try c.decodeIfPresent(String.self, forKey: .manifestState)
-            lifecycleClassification = try c.decodeCanonicalEnumString(forKey: .lifecycleClassification)
-            dryRunRecommendation = try c.decodeCanonicalEnumStringIfPresent(forKey: .dryRunRecommendation)
-            estimatedSizeBytes = try c.decodeByteCountString(forKey: .estimatedSizeBytes)
-            lastTouchedAt = try c.decodeIfPresent(String.self, forKey: .lastTouchedAt)
-            activeProcessEvidence = try c.decodeIfPresent(String.self, forKey: .activeProcessEvidence)
-            owner = try c.decodeIfPresent(String.self, forKey: .owner)
-            ownerInference = try c.decodeIfPresent(String.self, forKey: .ownerInference)
-            statusToken = try c.decode(String.self, forKey: .statusToken)
-            generatedAt = try c.decode(String.self, forKey: .generatedAt)
-            partialErrors = try c.decode([String].self, forKey: .partialErrors)
-        }
     }
 
     struct ErrorEntry: Decodable, Sendable {
-        let code, message: String
-        let rootKind, phase: String?
+        @P089CanonicalLowercased private(set) var code: String
+        let message: String
+        @P089OptionalCanonicalLowercased private(set) var rootKind: String?
+        let phase: String?
 
         init(code: String, message: String, rootKind: String?, phase: String? = nil) {
-            self.code = code; self.message = message; self.rootKind = rootKind; self.phase = phase
+            self._code = .init(wrappedValue: code); self.message = message
+            self._rootKind = .init(wrappedValue: rootKind); self.phase = phase
         }
 
         enum CodingKeys: String, CodingKey {
             case code, message, phase
             case rootKind = "root_kind"
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            code = try c.decodeCanonicalEnumString(forKey: .code)
-            message = try c.decode(String.self, forKey: .message)
-            rootKind = try c.decodeCanonicalEnumStringIfPresent(forKey: .rootKind)
-            phase = try c.decodeIfPresent(String.self, forKey: .phase)
         }
     }
 
@@ -183,7 +149,7 @@ struct TempArtifactInventoryResponse: Decodable, Sendable {
     }
 
     struct MutationGuard: Decodable, Sendable {
-        let status: String
+        @P089CanonicalLowercased private(set) var status: String
         let checkedAt: String?
         let noDelete, noPrune, noChmod, noPersist, noRetry: Bool?
         let evidence: String?
@@ -192,18 +158,6 @@ struct TempArtifactInventoryResponse: Decodable, Sendable {
             case status, evidence
             case checkedAt = "checked_at", noDelete = "no_delete", noPrune = "no_prune"
             case noChmod = "no_chmod", noPersist = "no_persist", noRetry = "no_retry"
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            status = try c.decodeCanonicalEnumString(forKey: .status)
-            checkedAt = try c.decodeIfPresent(String.self, forKey: .checkedAt)
-            noDelete = try c.decodeIfPresent(Bool.self, forKey: .noDelete)
-            noPrune = try c.decodeIfPresent(Bool.self, forKey: .noPrune)
-            noChmod = try c.decodeIfPresent(Bool.self, forKey: .noChmod)
-            noPersist = try c.decodeIfPresent(Bool.self, forKey: .noPersist)
-            noRetry = try c.decodeIfPresent(Bool.self, forKey: .noRetry)
-            evidence = try c.decodeIfPresent(String.self, forKey: .evidence)
         }
     }
 }

@@ -9,19 +9,7 @@ enum P036DeferredState: String, Codable, CaseIterable {
     case unauthorized, redacted, unavailable, unsupported, conflict, duplicate
     case alreadyResolved = "already_resolved"
 
-    var displayLabel: String {
-        switch self {
-        case .stale: "Stale"
-        case .projectionLag: "Projection Lag"
-        case .unauthorized: "Unauthorized"
-        case .redacted: "Redacted"
-        case .unavailable: "Unavailable"
-        case .unsupported: "Unsupported"
-        case .conflict: "Conflict"
-        case .duplicate: "Duplicate"
-        case .alreadyResolved: "Already Resolved"
-        }
-    }
+    var displayLabel: String { rawValue.replacingOccurrences(of: "_", with: " ").capitalized }
 
     #if canImport(SwiftUI)
     var tint: Color {
@@ -126,43 +114,34 @@ enum P036UICounterStore {
 
 @MainActor
 final class P036UICounters {
+    private typealias Store = P036UICounterStore
     static let shared = P036UICounters()
 
-    private(set) var tabRouteResolutionTotal = P036UICounterStore.value(for: P036UICounterStore.tabRouteResolutionTotal)
-    private(set) var inlineApprovalRenderTotal = P036UICounterStore.value(for: P036UICounterStore.inlineApprovalRenderTotal)
-    private(set) var timelineBatchFlushTotal = P036UICounterStore.value(for: P036UICounterStore.timelineBatchFlushTotal)
-    private(set) var artifactPayloadStateTotal = P036UICounterStore.value(for: P036UICounterStore.artifactPayloadStateTotal)
-    private(set) var projectionGapDeferredTotal = P036UICounterStore.value(for: P036UICounterStore.projectionGapDeferredTotal)
-    private(set) var attentionIndicatorTotal = P036UICounterStore.value(for: P036UICounterStore.attentionIndicatorTotal)
-    private(set) var timelineCardCollapseTotal = P036UICounterStore.value(for: P036UICounterStore.timelineCardCollapseTotal)
-    private(set) var operatorTaskAttemptTotal = P036UICounterStore.value(for: P036UICounterStore.operatorTaskAttemptTotal)
+    private(set) var tabRouteResolutionTotal = Store.value(for: Store.tabRouteResolutionTotal)
+    private(set) var inlineApprovalRenderTotal = Store.value(for: Store.inlineApprovalRenderTotal)
+    private(set) var timelineBatchFlushTotal = Store.value(for: Store.timelineBatchFlushTotal)
+    private(set) var artifactPayloadStateTotal = Store.value(for: Store.artifactPayloadStateTotal)
+    private(set) var projectionGapDeferredTotal = Store.value(for: Store.projectionGapDeferredTotal)
+    private(set) var attentionIndicatorTotal = Store.value(for: Store.attentionIndicatorTotal)
+    private(set) var timelineCardCollapseTotal = Store.value(for: Store.timelineCardCollapseTotal)
+    private(set) var operatorTaskAttemptTotal = Store.value(for: Store.operatorTaskAttemptTotal)
 
-    func recordTabRouteResolution(source: String, target: String, result: String) {
-        tabRouteResolutionTotal += 1; P036UICounterStore.increment(P036UICounterStore.tabRouteResolutionTotal)
+    private func bump(_ keyPath: ReferenceWritableKeyPath<P036UICounters, Int>, _ metric: String, by count: Int = 1) {
+        self[keyPath: keyPath] += count; Store.increment(metric, by: count)
     }
-    func recordInlineApprovalRender(count: Int, freshnessState: String, actionabilityState: String) {
-        inlineApprovalRenderTotal += count; P036UICounterStore.increment(P036UICounterStore.inlineApprovalRenderTotal, by: count)
-    }
-    func recordTimelineBatchFlush(entryCount: Int, reduceMotion: Bool) {
-        timelineBatchFlushTotal += 1; P036UICounterStore.increment(P036UICounterStore.timelineBatchFlushTotal)
-    }
-    func recordTimelineCardCollapse(count: Int, reason: String) {
-        timelineCardCollapseTotal += count; P036UICounterStore.increment(P036UICounterStore.timelineCardCollapseTotal, by: count)
-    }
-    func recordArtifactPayloadState(count: Int, payloadAvailabilityState: String, renderKind: String) {
-        artifactPayloadStateTotal += count; P036UICounterStore.increment(P036UICounterStore.artifactPayloadStateTotal, by: count)
-    }
-    func recordProjectionGapDeferred(count: Int, surface: String, gapClass: String) {
-        projectionGapDeferredTotal += count; P036UICounterStore.increment(P036UICounterStore.projectionGapDeferredTotal, by: count)
-    }
-    func recordAttentionIndicatorRecompute(attentionKind: String, countBucket: String, freshnessState: String) {
-        attentionIndicatorTotal += 1; P036UICounterStore.increment(P036UICounterStore.attentionIndicatorTotal)
-    }
+
+    func recordTabRouteResolution(source: String, target: String, result: String) { bump(\.tabRouteResolutionTotal, Store.tabRouteResolutionTotal) }
+    func recordInlineApprovalRender(count: Int, freshnessState: String, actionabilityState: String) { bump(\.inlineApprovalRenderTotal, Store.inlineApprovalRenderTotal, by: count) }
+    func recordTimelineBatchFlush(entryCount: Int, reduceMotion: Bool) { bump(\.timelineBatchFlushTotal, Store.timelineBatchFlushTotal) }
+    func recordTimelineCardCollapse(count: Int, reason: String) { bump(\.timelineCardCollapseTotal, Store.timelineCardCollapseTotal, by: count) }
+    func recordArtifactPayloadState(count: Int, payloadAvailabilityState: String, renderKind: String) { bump(\.artifactPayloadStateTotal, Store.artifactPayloadStateTotal, by: count) }
+    func recordProjectionGapDeferred(count: Int, surface: String, gapClass: String) { bump(\.projectionGapDeferredTotal, Store.projectionGapDeferredTotal, by: count) }
+    func recordAttentionIndicatorRecompute(attentionKind: String, countBucket: String, freshnessState: String) { bump(\.attentionIndicatorTotal, Store.attentionIndicatorTotal) }
     func recordOperatorTaskAttempt(taskID: String, result: String, blockedReason: String?) {
-        operatorTaskAttemptTotal += 1; P036UICounterStore.recordOperatorTaskAttempt(taskID: taskID, result: result, blockedReason: blockedReason)
+        operatorTaskAttemptTotal += 1; Store.recordOperatorTaskAttempt(taskID: taskID, result: result, blockedReason: blockedReason)
     }
     func reset() {
-        P036UICounterStore.resetAll()
+        Store.resetAll()
         tabRouteResolutionTotal = 0; inlineApprovalRenderTotal = 0; timelineBatchFlushTotal = 0
         artifactPayloadStateTotal = 0; projectionGapDeferredTotal = 0; attentionIndicatorTotal = 0
         timelineCardCollapseTotal = 0; operatorTaskAttemptTotal = 0
@@ -184,25 +163,23 @@ enum P103UICounterStore {
 
 @MainActor
 final class P103UICounters {
+    private typealias Store = P103UICounterStore
     static let shared = P103UICounters()
 
-    private(set) var lanesRenderedTotal = P103UICounterStore.value(for: P103UICounterStore.lanesRenderedTotal)
-    private(set) var identityScramblePreventedTotal = P103UICounterStore.value(for: P103UICounterStore.identityScramblePreventedTotal)
-    private(set) var autoscrollInspectionProtectedTotal = P103UICounterStore.value(for: P103UICounterStore.autoscrollInspectionProtectedTotal)
+    private(set) var lanesRenderedTotal = Store.value(for: Store.lanesRenderedTotal)
+    private(set) var identityScramblePreventedTotal = Store.value(for: Store.identityScramblePreventedTotal)
+    private(set) var autoscrollInspectionProtectedTotal = Store.value(for: Store.autoscrollInspectionProtectedTotal)
 
-    func recordLanesRendered(count: Int) {
-        guard count > 0 else { return }
-        lanesRenderedTotal += count; P103UICounterStore.increment(P103UICounterStore.lanesRenderedTotal, by: count)
+    private func bump(_ keyPath: ReferenceWritableKeyPath<P103UICounters, Int>, _ metric: String, by count: Int = 1) {
+        self[keyPath: keyPath] += count; Store.increment(metric, by: count)
     }
-    func recordIdentityScramblePrevented() {
-        identityScramblePreventedTotal += 1; P103UICounterStore.increment(P103UICounterStore.identityScramblePreventedTotal)
-    }
-    func recordAutoscrollInspectionProtected() {
-        autoscrollInspectionProtectedTotal += 1; P103UICounterStore.increment(P103UICounterStore.autoscrollInspectionProtectedTotal)
-    }
+
+    func recordLanesRendered(count: Int) { if count > 0 { bump(\.lanesRenderedTotal, Store.lanesRenderedTotal, by: count) } }
+    func recordIdentityScramblePrevented() { bump(\.identityScramblePreventedTotal, Store.identityScramblePreventedTotal) }
+    func recordAutoscrollInspectionProtected() { bump(\.autoscrollInspectionProtectedTotal, Store.autoscrollInspectionProtectedTotal) }
     func recordAutoscrollInspectionProtection(held: Bool = true) { if held { recordAutoscrollInspectionProtected() } }
     func reset() {
-        P103UICounterStore.resetAll()
+        Store.resetAll()
         lanesRenderedTotal = 0; identityScramblePreventedTotal = 0; autoscrollInspectionProtectedTotal = 0
     }
 }

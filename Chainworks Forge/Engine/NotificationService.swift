@@ -76,9 +76,7 @@ final class NotificationService {
 
     func applyP058EscalationSnapshots(_ snapshots: [EscalationSnapshot]) {
         p058EscalationSnapshots = snapshots
-        p058EscalationAttentionCount = snapshots.filter {
-            $0.pausedChainCount > 0 || $0.isPolicyDrift || $0.isKillSwitchEngaged || $0.hasActiveEscalation
-        }.count
+        p058EscalationAttentionCount = snapshots.filter(\.requiresAttention).count
         escalationAttentionCount = p058EscalationAttentionCount
         escalationForcesMenuBar = escalationAttentionCount > 0
         refreshMenuBarState()

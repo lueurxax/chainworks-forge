@@ -58,26 +58,18 @@ struct RolloutDecisionSummary: Codable, Equatable, Sendable {
     }
 }
 
-private nonisolated struct DualWireCodingKey: CodingKey {
-    let stringValue: String
-    var intValue: Int? { nil }
-    init?(stringValue: String) { self.stringValue = stringValue }
-    init?(intValue: Int) { nil }
-    init(_ raw: String) { self.stringValue = raw }
-}
-
 extension RolloutDecisionSummary {
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: DualWireCodingKey.self)
-        let isSnake = c.contains(DualWireCodingKey("schema_version"))
-        func k(_ snake: String, _ camel: String) -> DualWireCodingKey { DualWireCodingKey(isSnake ? snake : camel) }
+        let c = try decoder.container(keyedBy: P031FlexibleCodingKey.self)
+        let isSnake = c.contains(P031FlexibleCodingKey("schema_version"))
+        func k(_ snake: String, _ camel: String) -> P031FlexibleCodingKey { P031FlexibleCodingKey(isSnake ? snake : camel) }
 
         schemaVersion = try c.decode(String.self, forKey: k("schema_version", "schemaVersion"))
         authoritativeRecordID = try c.decodeIfPresent(String.self, forKey: k("authoritative_record_id", "authoritativeRecordId"))
         runID = try c.decodeIfPresent(String.self, forKey: k("run_id", "runId"))
         proposalID = try c.decodeIfPresent(String.self, forKey: k("proposal_id", "proposalId"))
         proposalRevisionID = try c.decodeIfPresent(String.self, forKey: k("proposal_revision_id", "proposalRevisionId"))
-        status = try c.decode(String.self, forKey: DualWireCodingKey("status"))
+        status = try c.decode(String.self, forKey: P031FlexibleCodingKey("status"))
         backendDecision = try c.decode(String.self, forKey: k("backend_decision", "backendDecision"))
         failureReasons = try c.decode([String].self, forKey: k("failure_reasons", "failureReasons"))
         waiverState = try c.decode(String.self, forKey: k("waiver_state", "waiverState"))
@@ -101,10 +93,9 @@ extension RolloutDecisionSummary {
 
 extension RolloutDecisionSummary.RollbackDisposition {
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: DualWireCodingKey.self)
-        let isSnake = c.contains(DualWireCodingKey("data_loss_risk"))
-        mode = try c.decode(String.self, forKey: DualWireCodingKey("mode"))
-        dataLossRisk = try c.decode(String.self, forKey: DualWireCodingKey(isSnake ? "data_loss_risk" : "dataLossRisk"))
-        steps = try c.decodeIfPresent([String].self, forKey: DualWireCodingKey("steps")) ?? []
+        let c = try decoder.container(keyedBy: P031FlexibleCodingKey.self)
+        mode = try c.decode(String.self, forKey: P031FlexibleCodingKey("mode"))
+        dataLossRisk = try c.decodeFlexible(String.self, keys: ["data_loss_risk", "dataLossRisk"])
+        steps = try c.decodeIfPresent([String].self, forKey: P031FlexibleCodingKey("steps")) ?? []
     }
 }

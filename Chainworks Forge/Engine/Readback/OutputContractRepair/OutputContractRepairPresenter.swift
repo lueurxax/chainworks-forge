@@ -35,9 +35,10 @@ nonisolated enum OutputContractRepairPresenter {
         if evidence.projectionIntegrity == "stale" { rows.append("Stale · retrying…") }
         else if evidence.projectionIntegrity == "permanently_stale" { rows.append("Projection permanently stale — manual investigation required") }
 
+        let meta = category.presentationMeta(inProgress: evidence.status == .inProgress)
         return OutputContractRepairPresentation(
-            compactSignalLabel: compactSignalLabel(for: evidence, category: category),
-            statusLabel: inspectorStatusLabel(for: evidence, category: category),
+            compactSignalLabel: "Contract Repair: \(meta.compact)",
+            statusLabel: meta.status,
             category: category,
             showProgressChip: showProgressChip,
             isStale: isStale,
@@ -58,40 +59,9 @@ nonisolated enum OutputContractRepairPresenter {
         return path
     }
 
-    private static func compactSignalLabel(for evidence: OutputContractRepairEvidence, category: PresentationCategory) -> String {
-        switch category {
-        case .informational: evidence.status == .inProgress ? "Contract Repair: in progress" : "Contract Repair: not attempted"
-        case .recovered: "Contract Repair: recovered"
-        case .blocked: "Contract Repair: blocked"
-        case .skipped: "Contract Repair: skipped"
-        case .failed: "Contract Repair: failed"
-        case .cancelled: "Contract Repair: cancelled"
-        case .unknownDiagnostic: "Contract Repair: unknown"
-        }
-    }
-
-    private static func inspectorStatusLabel(for evidence: OutputContractRepairEvidence, category: PresentationCategory) -> String {
-        switch category {
-        case .informational: evidence.status == .inProgress ? "Repair in progress" : "No repair attempted"
-        case .recovered: "Output recovered"
-        case .blocked: "Contract blocked — operator action required"
-        case .skipped: "Repair skipped"
-        case .failed: "Repair failed"
-        case .cancelled: "Repair cancelled"
-        case .unknownDiagnostic: "Unknown repair state"
-        }
-    }
-
     private static func staleSinceDisplayLabel(_ rawValue: String?) -> String? {
         guard let rawValue, !rawValue.isEmpty else { return nil }
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let parsed = parser.date(from: rawValue) ?? {
-            let fallback = ISO8601DateFormatter()
-            fallback.formatOptions = [.withInternetDateTime]
-            return fallback.date(from: rawValue)
-        }()
-        guard let parsed else { return rawValue }
+        guard let parsed = P031ReadBoundaryDateParser.date(from: rawValue) else { return rawValue }
         let relative = RelativeDateTimeFormatter()
         relative.unitsStyle = .full
         return "\(relative.localizedString(for: parsed, relativeTo: Date())) · \(rawValue)"
@@ -99,27 +69,25 @@ nonisolated enum OutputContractRepairPresenter {
 }
 
 extension PresentationCategory {
-    var sfSymbolName: String {
+    fileprivate nonisolated func presentationMeta(inProgress: Bool = false) -> (compact: String, status: String, symbol: String, a11y: String) {
         switch self {
-        case .informational: "info.circle"
-        case .recovered: "checkmark.shield"
-        case .blocked: "exclamationmark.octagon"
-        case .skipped: "slash.circle"
-        case .failed: "xmark.octagon"
-        case .cancelled: "xmark.circle"
-        case .unknownDiagnostic: "questionmark.diamond"
+        case .informational: (inProgress ? "in progress" : "not attempted", inProgress ? "Repair in progress" : "No repair attempted", "info.circle", "informational")
+        case .recovered: ("recovered", "Output recovered", "checkmark.shield", "recovered")
+        case .blocked: ("blocked", "Contract blocked — operator action required", "exclamationmark.octagon", "blocked: operator action required")
+        case .skipped: ("skipped", "Repair skipped", "slash.circle", "skipped")
+        case .failed: ("failed", "Repair failed", "xmark.octagon", "failed")
+        case .cancelled: ("cancelled", "Repair cancelled", "xmark.circle", "cancelled")
+        case .unknownDiagnostic: ("unknown", "Unknown repair state", "questionmark.diamond", "unknown diagnostic")
         }
     }
 
+    var sfSymbolName: String { presentationMeta().symbol }
+
     func accessibilityLabel(status: OutputContractRepairStatus) -> String {
+        let base = presentationMeta().a11y
         switch self {
-        case .informational: "Contract repair informational: \(status.rawValue)"
-        case .recovered: "Contract repair recovered"
-        case .blocked: "Contract repair blocked: operator action required"
-        case .skipped: "Contract repair skipped"
-        case .failed: "Contract repair failed"
-        case .cancelled: "Contract repair cancelled"
-        case .unknownDiagnostic: "Contract repair unknown diagnostic: \(status.rawValue)"
+        case .informational, .unknownDiagnostic: return "Contract repair \(base): \(status.rawValue)"
+        default: return "Contract repair \(base)"
         }
     }
 

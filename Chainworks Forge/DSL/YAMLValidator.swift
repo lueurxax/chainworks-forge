@@ -150,16 +150,13 @@ struct YAMLValidator: Sendable {
 
     static func validateArtifactRefs(_ catalog: AgentCatalog) -> [ValidationIssue] {
         let artifactIDs = Set(catalog.artifacts.keys)
-        var issues: [ValidationIssue] = []
-        for agent in catalog.agents {
-            for input in agent.inputs where !artifactIDs.contains(input) {
-                issues.append(.init(severity: .warning, message: "Agent '\(agent.id)' input '\(input)' not found in artifacts", location: "agents.\(agent.id).inputs"))
-            }
-            for output in agent.outputs where !artifactIDs.contains(output) {
-                issues.append(.init(severity: .warning, message: "Agent '\(agent.id)' output '\(output)' not found in artifacts", location: "agents.\(agent.id).outputs"))
+        return catalog.agents.flatMap { agent in
+            [("input", "inputs", agent.inputs), ("output", "outputs", agent.outputs)].flatMap { role, field, names in
+                names.filter { !artifactIDs.contains($0) }.map {
+                    ValidationIssue(severity: .warning, message: "Agent '\(agent.id)' \(role) '\($0)' not found in artifacts", location: "agents.\(agent.id).\(field)")
+                }
             }
         }
-        return issues
     }
 
     static func validateProviderCoverage(workflow: WorkflowDefinition, catalog: AgentCatalog) -> [ValidationIssue] {
@@ -199,15 +196,15 @@ struct YAMLValidator: Sendable {
 
     private static func validateSingleRunBlock(_ block: RunBlock, stateID: String, blockName: String) -> [ValidationIssue] {
         var issues: [ValidationIssue] = []
-        if let seq = block.sequence {
-            issues += seq.isEmpty
-                ? [.init(severity: .warning, message: "Empty sequence block", location: "states.\(stateID).\(blockName).sequence")]
-                : validateOutputPolicies(seq, stateID: stateID, blockName: blockName, phaseName: "sequence")
-        }
-        if let par = block.parallel {
-            issues += par.isEmpty
-                ? [.init(severity: .error, message: "Empty parallel block in fanout", location: "states.\(stateID).\(blockName).parallel")]
-                : validateOutputPolicies(par, stateID: stateID, blockName: blockName, phaseName: "parallel")
+        let phases: [(tasks: [AgentTask]?, phase: String, severity: ValidationIssue.Severity, emptyMessage: String)] = [
+            (block.sequence, "sequence", .warning, "Empty sequence block"),
+            (block.parallel, "parallel", .error, "Empty parallel block in fanout"),
+        ]
+        for (tasks, phase, severity, emptyMessage) in phases {
+            guard let tasks else { continue }
+            issues += tasks.isEmpty
+                ? [.init(severity: severity, message: emptyMessage, location: "states.\(stateID).\(blockName).\(phase)")]
+                : validateOutputPolicies(tasks, stateID: stateID, blockName: blockName, phaseName: phase)
         }
         if let then = block.then {
             issues += validateOutputPolicies(then, stateID: stateID, blockName: blockName, phaseName: "then")

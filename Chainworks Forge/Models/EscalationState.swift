@@ -66,6 +66,10 @@ struct EscalationSnapshot: Sendable, Equatable {
     let isKillSwitchEngaged, isPolicyDrift, hasActiveEscalation: Bool
     let pausedChainCount: Int
 
+    nonisolated var requiresAttention: Bool {
+        pausedChainCount > 0 || isPolicyDrift || isKillSwitchEngaged || hasActiveEscalation
+    }
+
     static let empty = EscalationSnapshot(
         runId: "", activeChains: [], pauseReasonRaw: nil, readPipelineState: .unavailable,
         isKillSwitchEngaged: false, isPolicyDrift: false, hasActiveEscalation: false, pausedChainCount: 0

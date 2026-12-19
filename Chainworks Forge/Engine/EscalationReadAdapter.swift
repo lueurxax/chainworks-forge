@@ -66,14 +66,9 @@ final class EscalationReadAdapterRegistry {
 
     @discardableResult
     func applyChains(_ chains: [EscalationChainStateDTO], for runId: String) -> EscalationSnapshot {
-        applyChains(chains, for: runId, notify: true)
-    }
-
-    @discardableResult
-    private func applyChains(_ chains: [EscalationChainStateDTO], for runId: String, notify: Bool) -> EscalationSnapshot {
         let adapter = adapter(for: runId)
         adapter.applyChains(chains)
-        if notify { notifyAttentionObservers() }
+        notifyAttentionObservers()
         return adapter.snapshot
     }
 
@@ -83,27 +78,21 @@ final class EscalationReadAdapterRegistry {
             adapters.removeValue(forKey: runId)
         }
         for (runId, chains) in chainsByRunId {
-            if chains.isEmpty { reset(runId: runId, notify: false) } else { applyChains(chains, for: runId, notify: false) }
+            let adapter = adapter(for: runId)
+            if chains.isEmpty { adapter.reset() } else { adapter.applyChains(chains) }
         }
         notifyAttentionObservers()
     }
 
     func retainAdapter(for runId: String) { retainedRunIds.insert(runId); _ = adapter(for: runId) }
     func releaseAdapter(for runId: String) { retainedRunIds.remove(runId) }
-    func reset(runId: String) { reset(runId: runId, notify: true) }
-
-    private func reset(runId: String, notify: Bool) {
-        adapter(for: runId).reset()
-        if notify { notifyAttentionObservers() }
-    }
+    func reset(runId: String) { adapter(for: runId).reset(); notifyAttentionObservers() }
 
     var snapshots: [EscalationSnapshot] {
         adapters.values.map(\.snapshot).filter { !$0.runId.isEmpty }.sorted { $0.runId < $1.runId }
     }
 
-    var attentionSnapshots: [EscalationSnapshot] {
-        snapshots.filter { $0.pausedChainCount > 0 || $0.isPolicyDrift || $0.isKillSwitchEngaged || $0.hasActiveEscalation }
-    }
+    var attentionSnapshots: [EscalationSnapshot] { snapshots.filter(\.requiresAttention) }
 
     func removeAdapter(for runId: String) {
         retainedRunIds.remove(runId)

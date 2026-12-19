@@ -25,22 +25,15 @@ struct ConfiguredProvider: Identifiable, Codable, Equatable, Sendable {
 }
 
 enum ProviderDefaults {
-    static func defaultModel(for family: ProviderFamily) -> String {
-        switch family {
-        case .codexACP: "gpt-5"
-        case .claudeACP: "sonnet"
-        case .antigravityACP: "gemini-4-hydrogen"
-        case .auggie: "auggie-default"
-        case .junie: "junie-default"
-        }
-    }
+    static func defaultModel(for family: ProviderFamily) -> String { family.spec.defaultModel }
 
     static func canonicalModel(_ model: String?, for family: ProviderFamily, transport: ProviderTransport? = nil) -> String? {
         guard let trimmed = model?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
         if family == .claudeACP {
             let lower = trimmed.lowercased()
-            if ["claude-opus", "anthropic/claude-opus", "anthropic.claude-opus"].contains(where: lower.hasPrefix) { return "opus" }
-            if ["claude-sonnet", "anthropic/claude-sonnet", "anthropic.claude-sonnet"].contains(where: lower.hasPrefix) { return "sonnet" }
+            for alias in ["opus", "sonnet"] where ["claude-\(alias)", "anthropic/claude-\(alias)", "anthropic.claude-\(alias)"].contains(where: lower.hasPrefix) {
+                return alias
+            }
         }
         return trimmed
     }
@@ -51,40 +44,25 @@ enum ProviderDefaults {
 
     static func model(_ model: String, isCompatibleWith family: ProviderFamily) -> Bool {
         let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !lower.isEmpty else { return true }
-        let expectedPrefixes: [String] = switch family {
-        case .codexACP: ["gpt", "codex", "o1", "o3", "o4"]
-        case .claudeACP: ["claude", "anthropic", "sonnet", "opus", "default"]
-        case .antigravityACP: ["gemini-", "claude-"]
-        case .auggie: ["auggie"]
-        case .junie: ["junie"]
-        }
-        return expectedPrefixes.contains(where: lower.hasPrefix)
+        return lower.isEmpty || family.spec.compatibleModelPrefixes.contains(where: lower.hasPrefix)
     }
 }
 
 enum ProviderFamily: String, Codable, CaseIterable, Sendable {
     case codexACP, claudeACP, antigravityACP, auggie, junie
 
-    var runtimeProviderIdentifier: String {
+    fileprivate var spec: (runtimeID: String, displayName: String, defaultModel: String, compatibleModelPrefixes: [String], capabilities: ProviderCapabilities) {
         switch self {
-        case .codexACP: "codex_acp"
-        case .claudeACP: "claude_acp"
-        case .antigravityACP: "antigravity_acp"
-        case .auggie: "auggie"
-        case .junie: "junie"
+        case .codexACP: ("codex_acp", "Codex ACP", "gpt-5", ["gpt", "codex", "o1", "o3", "o4"], .standard(sessionResume: true))
+        case .claudeACP: ("claude_acp", "Claude ACP", "sonnet", ["claude", "anthropic", "sonnet", "opus", "default"], .standard(structuredOutput: true, effortControl: true, sessionResume: true, sandboxHints: true, mcpReconciliation: true))
+        case .antigravityACP: ("antigravity_acp", "Antigravity", "gemini-4-hydrogen", ["gemini-", "claude-"], .standard(effortControl: true))
+        case .auggie: ("auggie", "Auggie", "auggie-default", ["auggie"], .standard())
+        case .junie: ("junie", "Junie", "junie-default", ["junie"], .standard())
         }
     }
 
-    var displayName: String {
-        switch self {
-        case .codexACP: "Codex ACP"
-        case .claudeACP: "Claude ACP"
-        case .antigravityACP: "Antigravity"
-        case .auggie: "Auggie"
-        case .junie: "Junie"
-        }
-    }
+    var runtimeProviderIdentifier: String { spec.runtimeID }
+    var displayName: String { spec.displayName }
 
     static func from(runtimeIdentifier: String) -> ProviderFamily? {
         switch runtimeIdentifier {
@@ -126,18 +104,18 @@ struct ProviderCapabilities: Codable, Equatable, Sendable {
     var supportsStreaming, supportsTools, supportsStructuredOutput, supportsEffortControl: Bool
     var supportsSessionResume, supportsFileEditing, supportsSandboxHints, supportsMCPReconciliation: Bool
 
-    static func `default`(for family: ProviderFamily) -> ProviderCapabilities {
-        switch family {
-        case .codexACP:
-            .init(supportsStreaming: true, supportsTools: true, supportsStructuredOutput: false, supportsEffortControl: false, supportsSessionResume: true, supportsFileEditing: true, supportsSandboxHints: false, supportsMCPReconciliation: false)
-        case .claudeACP:
-            .init(supportsStreaming: true, supportsTools: true, supportsStructuredOutput: true, supportsEffortControl: true, supportsSessionResume: true, supportsFileEditing: true, supportsSandboxHints: true, supportsMCPReconciliation: true)
-        case .antigravityACP:
-            .init(supportsStreaming: true, supportsTools: true, supportsStructuredOutput: false, supportsEffortControl: true, supportsSessionResume: false, supportsFileEditing: true, supportsSandboxHints: false, supportsMCPReconciliation: false)
-        case .auggie, .junie:
-            .init(supportsStreaming: true, supportsTools: true, supportsStructuredOutput: false, supportsEffortControl: false, supportsSessionResume: false, supportsFileEditing: true, supportsSandboxHints: false, supportsMCPReconciliation: false)
-        }
+    fileprivate static func standard(
+        structuredOutput: Bool = false, effortControl: Bool = false, sessionResume: Bool = false,
+        sandboxHints: Bool = false, mcpReconciliation: Bool = false
+    ) -> ProviderCapabilities {
+        .init(
+            supportsStreaming: true, supportsTools: true, supportsStructuredOutput: structuredOutput,
+            supportsEffortControl: effortControl, supportsSessionResume: sessionResume, supportsFileEditing: true,
+            supportsSandboxHints: sandboxHints, supportsMCPReconciliation: mcpReconciliation
+        )
     }
+
+    static func `default`(for family: ProviderFamily) -> ProviderCapabilities { family.spec.capabilities }
 
     func satisfies(_ token: String) -> Bool {
         switch token {

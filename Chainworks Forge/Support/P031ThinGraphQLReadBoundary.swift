@@ -61,6 +61,14 @@ struct P031GraphQLReadRequest: Equatable, Sendable {
     self.operationName = normalizedName; self.document = normalizedDocument; self.variables = variables
   }
 
+  var jsonPayload: [String: Any] {
+    ["operationName": operationName, "query": document, "variables": variables.p031JSONObject]
+  }
+
+  nonisolated private static func skipWhitespace(in s: String, from index: inout String.Index) {
+    while index < s.endIndex, s[index].isWhitespace { index = s.index(after: index) }
+  }
+
   nonisolated private static func readName(in s: String, from index: inout String.Index) -> String {
     let start = index
     index = s.index(after: index)
@@ -81,7 +89,7 @@ struct P031GraphQLReadRequest: Equatable, Sendable {
       switch token {
       case "query", "subscription", "mutation":
         var nameIdx = index
-        while nameIdx < scan.endIndex, scan[nameIdx].isWhitespace { nameIdx = scan.index(after: nameIdx) }
+        skipWhitespace(in: scan, from: &nameIdx)
         let opName = (nameIdx < scan.endIndex && isGraphQLNameStart(scan[nameIdx])) ? readName(in: scan, from: &nameIdx) : nil
         ops.append((token, opName)); acceptingDefinition = false
       case "fragment": acceptingDefinition = false
@@ -152,7 +160,7 @@ struct P031GraphQLReadRequest: Equatable, Sendable {
         guard globalDepth == 1, bodyParenDepth == 0, isGraphQLNameStart(bc) else { index = scan.index(after: index); continue }
         let fieldToken = readName(in: scan, from: &index)
         var peekIdx = index
-        while peekIdx < scan.endIndex, scan[peekIdx].isWhitespace { peekIdx = scan.index(after: peekIdx) }
+        skipWhitespace(in: scan, from: &peekIdx)
         if peekIdx < scan.endIndex, scan[peekIdx] == ":" { return nil }
         if fieldToken != "on" { fields.append(fieldToken) }
       }
@@ -166,21 +174,14 @@ extension String {
   nonisolated fileprivate func maskingGraphQLIgnoredTextForP031OperationScan() -> String {
     var masked = ""; masked.reserveCapacity(count); var index = startIndex
     func maskOne() { masked.append(self[index] == "\n" ? "\n" : " "); index = self.index(after: index) }
-    func isTripleQuote(at pos: String.Index) -> Bool {
-      guard pos < endIndex, self[pos] == "\"" else { return false }
-      let s2 = self.index(after: pos)
-      guard s2 < endIndex, self[s2] == "\"" else { return false }
-      let s3 = self.index(after: s2)
-      return s3 < endIndex && self[s3] == "\""
-    }
     while index < endIndex {
       let c = self[index]
       if c == "#" { while index < endIndex, self[index] != "\n" { maskOne() }; continue }
       if c == "\"" {
-        if isTripleQuote(at: index) {
+        if self[index...].hasPrefix("\"\"\"") {
           for _ in 0..<3 { maskOne() }
           while index < endIndex {
-            if isTripleQuote(at: index) { for _ in 0..<3 { maskOne() }; break }
+            if self[index...].hasPrefix("\"\"\"") { for _ in 0..<3 { maskOne() }; break }
             maskOne()
           }
           continue
@@ -250,6 +251,14 @@ struct P031GraphQLReadClient<Transport: P031GraphQLReadTransport>: Sendable {
   ) async throws -> Payload {
     try P031GraphQLResponseDecoder.decode(payloadType, from: try await execute(operationName: operationName, document: document, variables: variables), operationName: operationName)
   }
+
+  func executeField<Value: Decodable>(_ type: Value.Type, field: String, operationName: String, document: String, variables: [String: P031GraphQLVariableValue] = [:]) async throws -> Value {
+    try P031GraphQLResponseDecoder.decodeField(type, field: field, from: try await execute(operationName: operationName, document: document, variables: variables), operationName: operationName)
+  }
+
+  func executeOptionalField<Value: Decodable>(_ type: Value.Type, field: String, operationName: String, document: String, variables: [String: P031GraphQLVariableValue] = [:]) async throws -> Value? {
+    try P031GraphQLResponseDecoder.decodeOptionalField(type, field: field, from: try await execute(operationName: operationName, document: document, variables: variables), operationName: operationName)
+  }
 }
 
 enum P072ApprovalDecisionAction: Equatable, Sendable { case approve, reject(reason: String) }
@@ -273,21 +282,18 @@ struct P072ApprovalMutationClient<Transport: P031GraphQLReadTransport>: Sendable
   let transport: Transport
 
   func approve(approvalID: String, idempotencyKey: String) async throws -> P072ApprovalMutationResult {
-    try await execute(P072ApproveApprovalPayload.self, operationName: "P072ApproveApproval", document: P031GraphQLDocuments.approveApproval, variables: ["approvalId": .string(approvalID), "requestId": .string(idempotencyKey)]).approveApproval
+    try await executeMutation(field: "approveApproval", operationName: "P072ApproveApproval", document: P031GraphQLDocuments.approveApproval, variables: ["approvalId": .string(approvalID), "requestId": .string(idempotencyKey)])
   }
 
   func reject(approvalID: String, reason: String, idempotencyKey: String) async throws -> P072ApprovalMutationResult {
-    try await execute(P072RejectApprovalPayload.self, operationName: "P072RejectApproval", document: P031GraphQLDocuments.rejectApproval, variables: ["approvalId": .string(approvalID), "reason": .string(reason), "requestId": .string(idempotencyKey)]).rejectApproval
+    try await executeMutation(field: "rejectApproval", operationName: "P072RejectApproval", document: P031GraphQLDocuments.rejectApproval, variables: ["approvalId": .string(approvalID), "reason": .string(reason), "requestId": .string(idempotencyKey)])
   }
 
-  private func execute<Payload: Decodable>(_ payloadType: Payload.Type, operationName: String, document: String, variables: [String: P031GraphQLVariableValue]) async throws -> Payload {
+  private func executeMutation(field: String, operationName: String, document: String, variables: [String: P031GraphQLVariableValue]) async throws -> P072ApprovalMutationResult {
     let request = try P031GraphQLReadRequest(operationName: operationName, document: document, variables: variables)
     guard request.operationKind == .mutation else { throw P031GraphQLReadBoundaryError.mutationOperationForbidden(operationName) }
-    return try P031GraphQLResponseDecoder.decode(payloadType, from: try await transport.send(request), operationName: operationName)
+    return try P031GraphQLResponseDecoder.decodeField(P072ApprovalMutationResult.self, field: field, from: try await transport.send(request), operationName: operationName)
   }
-
-  private struct P072ApproveApprovalPayload: Decodable { let approveApproval: P072ApprovalMutationResult }
-  private struct P072RejectApprovalPayload: Decodable { let rejectApproval: P072ApprovalMutationResult }
 }
 
 struct P031GraphQLSubscriptionClient<Transport: P031GraphQLSubscriptionTransport>: Sendable {
@@ -306,6 +312,12 @@ struct P031GraphQLSubscriptionClient<Transport: P031GraphQLSubscriptionTransport
       data.isEmpty ? nil : try P031GraphQLResponseDecoder.decode(payloadType, from: data, operationName: operationName)
     }
   }
+
+  nonisolated func subscribeField<Value: Decodable & Sendable>(_ type: Value.Type, field: String, operationName: String, document: String, variables: [String: P031GraphQLVariableValue] = [:]) throws -> AsyncThrowingStream<Value, Error> {
+    try subscribe(operationName: operationName, document: document, variables: variables).compactMap { data in
+      data.isEmpty ? nil : try P031GraphQLResponseDecoder.decodeField(type, field: field, from: data, operationName: operationName)
+    }
+  }
 }
 
 struct P031URLSessionGraphQLReadTransport: P031GraphQLReadTransport, @unchecked Sendable {
@@ -314,9 +326,8 @@ struct P031URLSessionGraphQLReadTransport: P031GraphQLReadTransport, @unchecked 
   init(endpoint: DaemonClientEndpoint, urlSession: URLSession = .shared) { self.endpoint = endpoint; self.urlSession = urlSession }
 
   func send(_ request: P031GraphQLReadRequest) async throws -> Data {
-    let body: [String: Any] = ["operationName": request.operationName, "query": request.document, "variables": request.variables.p031JSONObject]
     let encodedBody: Data
-    do { encodedBody = try JSONSerialization.data(withJSONObject: body) }
+    do { encodedBody = try JSONSerialization.data(withJSONObject: request.jsonPayload) }
     catch { throw P031GraphQLReadBoundaryError.decodingFailed(error.localizedDescription) }
 
     var urlRequest = URLRequest(url: endpoint.graphqlURL)
@@ -359,10 +370,7 @@ struct P031URLSessionGraphQLSubscriptionTransport: P031GraphQLSubscriptionTransp
   }
 
   static func subscribeFrame(for request: P031GraphQLReadRequest) throws -> String {
-    try encodeJSON([
-      "id": request.operationName, "type": "subscribe",
-      "payload": ["operationName": request.operationName, "query": request.document, "variables": request.variables.p031JSONObject],
-    ])
+    try encodeJSON(["id": request.operationName, "type": "subscribe", "payload": request.jsonPayload])
   }
 
   static func decodeFrame(_ text: String) throws -> P031GraphQLWebSocketFrameAction {
@@ -384,30 +392,25 @@ struct P031URLSessionGraphQLSubscriptionTransport: P031GraphQLSubscriptionTransp
     socket: URLSessionWebSocketTask, bearerToken: String, request: P031GraphQLReadRequest,
     continuation: AsyncThrowingStream<Data, Error>.Continuation
   ) async {
-    socket.resume()
-    do { try await socket.send(.string(try connectionInitFrame(bearerToken: bearerToken))) }
-    catch { continuation.finish(throwing: P031GraphQLReadBoundaryError.transportFailed(error.localizedDescription)); return }
-
-    while !Task.isCancelled {
-      let message: URLSessionWebSocketTask.Message
-      do { message = try await socket.receive() }
-      catch { continuation.finish(throwing: P031GraphQLReadBoundaryError.transportFailed(error.localizedDescription)); return }
-      guard let text = message.stringValue else { continue }
-      let frame: P031GraphQLWebSocketFrameAction
-      do { frame = try decodeFrame(text) } catch { continuation.finish(throwing: error); return }
-
-      switch frame {
-      case .acknowledge:
-        do { try await socket.send(.string(try subscribeFrame(for: request))); continuation.yield(Data()) }
-        catch { continuation.finish(throwing: P031GraphQLReadBoundaryError.transportFailed(error.localizedDescription)); return }
-      case .next(let payload):
-        if case .dropped = continuation.yield(payload) {
-          continuation.finish(throwing: P031GraphQLReadBoundaryError.transportFailed("buffer_overflow")); return
-        }
-      case .complete: continuation.finish(); return
-      case .ignore: _ = try? await socket.send(.string(try encodeJSON(["type": "pong"])))
-      }
+    func transport<T>(_ op: () async throws -> T) async throws -> T {
+      do { return try await op() } catch { throw P031GraphQLReadBoundaryError.transportFailed(error.localizedDescription) }
     }
+    socket.resume()
+    do {
+      try await transport { try await socket.send(.string(try connectionInitFrame(bearerToken: bearerToken))) }
+      while !Task.isCancelled {
+        guard let text = try await transport({ try await socket.receive() }).stringValue else { continue }
+        switch try decodeFrame(text) {
+        case .acknowledge:
+          try await transport { try await socket.send(.string(try subscribeFrame(for: request))) }
+          continuation.yield(Data())
+        case .next(let payload):
+          if case .dropped = continuation.yield(payload) { throw P031GraphQLReadBoundaryError.transportFailed("buffer_overflow") }
+        case .complete: continuation.finish(); return
+        case .ignore: _ = try? await socket.send(.string(try encodeJSON(["type": "pong"])))
+        }
+      }
+    } catch { continuation.finish(throwing: error) }
   }
 
   private static func graphQLErrorMessages(from object: [String: Any]) -> [String] {
@@ -467,9 +470,30 @@ struct P081OperatorAlertLifecycle: Decodable, Equatable, Sendable {
   let state: String, dedupeKey: String, ackRequired: Bool, clearCondition: String
 }
 
+nonisolated private struct P031GraphQLRootField<Value: Decodable>: Decodable {
+  let value: Value
+  init(from decoder: Decoder) throws {
+    value = try decoder.container(keyedBy: P031FlexibleCodingKey.self).decode(Value.self, forKey: P031GraphQLResponseDecoder.rootKey(in: decoder))
+  }
+}
+
+nonisolated private struct P031GraphQLOptionalRootField<Value: Decodable>: Decodable {
+  let value: Value?
+  init(from decoder: Decoder) throws {
+    value = try decoder.container(keyedBy: P031FlexibleCodingKey.self).decodeIfPresent(Value.self, forKey: P031GraphQLResponseDecoder.rootKey(in: decoder))
+  }
+}
+
 enum P031GraphQLResponseDecoder {
-  nonisolated private static func decodeEnvelope<Payload: Decodable>(_ type: Payload.Type, from data: Data) throws -> P031GraphQLResponseEnvelope<Payload> {
-    do { return try JSONDecoder().decode(P031GraphQLResponseEnvelope<Payload>.self, from: data) }
+  nonisolated private static let rootFieldKey = CodingUserInfoKey(rawValue: "p031.rootField")!
+  nonisolated fileprivate static func rootKey(in decoder: Decoder) -> P031FlexibleCodingKey {
+    P031FlexibleCodingKey((decoder.userInfo[rootFieldKey] as? String) ?? "")
+  }
+
+  nonisolated private static func decodeEnvelope<Payload: Decodable>(_ type: Payload.Type, from data: Data, rootField: String? = nil) throws -> P031GraphQLResponseEnvelope<Payload> {
+    let decoder = JSONDecoder()
+    if let rootField { decoder.userInfo[rootFieldKey] = rootField }
+    do { return try decoder.decode(P031GraphQLResponseEnvelope<Payload>.self, from: data) }
     catch { throw P031GraphQLReadBoundaryError.decodingFailed(error.localizedDescription) }
   }
 
@@ -477,11 +501,19 @@ enum P031GraphQLResponseDecoder {
     try decodeEnvelope(P031EmptyGraphQLPayload.self, from: data).extensions ?? P081GraphQLResponseExtensions()
   }
 
-  nonisolated static func decode<Payload: Decodable>(_ payloadType: Payload.Type, from data: Data, operationName: String) throws -> Payload {
-    let envelope = try decodeEnvelope(payloadType, from: data)
+  nonisolated static func decode<Payload: Decodable>(_ payloadType: Payload.Type, from data: Data, operationName: String, rootField: String? = nil) throws -> Payload {
+    let envelope = try decodeEnvelope(payloadType, from: data, rootField: rootField)
     if let errors = envelope.errors, !errors.isEmpty { throw P031GraphQLReadBoundaryError.graphqlErrors(errors.map(\.message)) }
     guard let payload = envelope.data else { throw P031GraphQLReadBoundaryError.missingData(operationName) }
     return payload
+  }
+
+  nonisolated static func decodeField<Value: Decodable>(_ type: Value.Type, field: String, from data: Data, operationName: String) throws -> Value {
+    try decode(P031GraphQLRootField<Value>.self, from: data, operationName: operationName, rootField: field).value
+  }
+
+  nonisolated static func decodeOptionalField<Value: Decodable>(_ type: Value.Type, field: String, from data: Data, operationName: String) throws -> Value? {
+    try decode(P031GraphQLOptionalRootField<Value>.self, from: data, operationName: operationName, rootField: field).value
   }
 }
 
@@ -642,9 +674,7 @@ struct P031ReportMetadataReadModel: Decodable, Equatable, Sendable {
   let freshnessState: P031FreshnessState, payloadAvailabilityState: P031PayloadAvailabilityState
   let payloadUnavailableReasonCode: P031PayloadUnavailableReasonCode?, diagnosticID: String?, serverDebugDetail: String?
 
-  nonisolated var isReportMetadata: Bool {
-    format?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "report" || P031ThinPresentationFormatting.trimmed(reportKind) != nil
-  }
+  nonisolated var isReportMetadata: Bool { P031ThinPresentationFormatting.isReportMetadata(format: format, reportKind: reportKind) }
 
   enum CodingKeys: String, CodingKey {
     case id, name, format, reportKind, reportVersion, freshnessState
@@ -907,24 +937,29 @@ struct P077CloseoutReadinessSummaryReadModel: Decodable, Equatable, Sendable {
   }
 }
 
-struct P031FlexibleCodingKey: CodingKey {
+nonisolated struct P031FlexibleCodingKey: CodingKey {
   let stringValue: String, intValue: Int?
   init?(stringValue: String) { self.stringValue = stringValue; intValue = nil }
   init?(intValue: Int) { stringValue = String(intValue); self.intValue = intValue }
+  init(_ raw: String) { self.stringValue = raw; intValue = nil }
 }
 
 extension KeyedDecodingContainer where Key == P031FlexibleCodingKey {
-  func decodeFlexible<Value: Decodable>(_ type: Value.Type, keys: [String]) throws -> Value {
-    for key in keys { if let ck = P031FlexibleCodingKey(stringValue: key), contains(ck) { return try decode(type, forKey: ck) } }
+  nonisolated private func firstKey(in keys: [String]) -> P031FlexibleCodingKey? {
+    keys.lazy.map(P031FlexibleCodingKey.init).first(where: contains)
+  }
+
+  nonisolated func decodeFlexible<Value: Decodable>(_ type: Value.Type, keys: [String]) throws -> Value {
+    if let ck = firstKey(in: keys) { return try decode(type, forKey: ck) }
     throw DecodingError.keyNotFound(
-      P031FlexibleCodingKey(stringValue: keys.first ?? "<empty>")!,
+      P031FlexibleCodingKey(keys.first ?? "<empty>"),
       DecodingError.Context(codingPath: codingPath, debugDescription: "Missing any of keys: \(keys.joined(separator: ", "))")
     )
   }
 
-  func decodeFlexibleIfPresent<Value: Decodable>(_ type: Value.Type, keys: [String]) throws -> Value? {
-    for key in keys { if let ck = P031FlexibleCodingKey(stringValue: key), contains(ck) { return try decodeIfPresent(type, forKey: ck) } }
-    return nil
+  nonisolated func decodeFlexibleIfPresent<Value: Decodable>(_ type: Value.Type, keys: [String]) throws -> Value? {
+    guard let ck = firstKey(in: keys) else { return nil }
+    return try decodeIfPresent(type, forKey: ck)
   }
 }
 
@@ -974,9 +1009,8 @@ struct P031ArtifactReadModel: Decodable, Equatable, Sendable {
   let freshnessState: P031FreshnessState, payloadAvailabilityState: P031PayloadAvailabilityState
   private(set) var payloadUnavailableReasonCode: P031PayloadUnavailableReasonCode?, payloadText: String?, diagnosticID: String?, serverDebugDetail: String?
 
-  nonisolated var isReportMetadata: Bool {
-    format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "report" || P031ThinPresentationFormatting.trimmed(reportKind) != nil
-  }
+  nonisolated var isReportMetadata: Bool { P031ThinPresentationFormatting.isReportMetadata(format: format, reportKind: reportKind) }
+  nonisolated var detailSubtitle: String { [contractID, format, agentID].compactMap(P031ThinPresentationFormatting.trimmed).joined(separator: " / ") }
 
   nonisolated var reportMetadataReadModel: P031ReportMetadataReadModel {
     P031ReportMetadataReadModel(
@@ -1367,11 +1401,11 @@ struct P031GraphQLWorkflowReadStore<ReadTransport: P031GraphQLReadTransport, Sub
   }
 
   func fetchIdeas(includeArchived: Bool = false) async throws -> [P031IdeaReadModel] {
-    try await readClient.execute(IdeasPayload.self, operationName: "P031Ideas", document: documents.ideas, variables: ["includeArchived": .bool(includeArchived)]).ideas
+    try await readClient.executeField([P031IdeaReadModel].self, field: "ideas", operationName: "P031Ideas", document: documents.ideas, variables: ["includeArchived": .bool(includeArchived)])
   }
 
   func fetchRuns() async throws -> [P031RunRowReadModel] {
-    await enrichRunsWithIdeaTitles(try await readClient.execute(RunsPayload.self, operationName: "P031RunsHome", document: documents.runsHome).runs)
+    await enrichRunsWithIdeaTitles(try await readClient.executeField([P031RunRowReadModel].self, field: "runs", operationName: "P031RunsHome", document: documents.runsHome))
   }
 
   func fetchRunDetail(runID: String) async throws -> P031RunDetailReadModel {
@@ -1381,7 +1415,7 @@ struct P031GraphQLWorkflowReadStore<ReadTransport: P031GraphQLReadTransport, Sub
   }
 
   func fetchIdea(id: String) async throws -> P031IdeaReadModel? {
-    try await readClient.execute(IdeaPayload.self, operationName: "P031IdeaTitle", document: documents.ideaTitle, variables: ["ideaId": .string(id)]).idea
+    try await readClient.executeOptionalField(P031IdeaReadModel.self, field: "idea", operationName: "P031IdeaTitle", document: documents.ideaTitle, variables: ["ideaId": .string(id)])
   }
 
   func fetchStageDetail(stageExecutionID: String) async throws -> P031StageDetailReadModel {
@@ -1389,21 +1423,21 @@ struct P031GraphQLWorkflowReadStore<ReadTransport: P031GraphQLReadTransport, Sub
   }
 
   func fetchStages(runID: String) async throws -> [P031StageReadModel] {
-    try await readClient.execute(StagesPayload.self, operationName: "P031Stages", document: documents.stages, variables: ["runId": .string(runID)]).stages
+    try await readClient.executeField([P031StageReadModel].self, field: "stages", operationName: "P031Stages", document: documents.stages, variables: ["runId": .string(runID)])
   }
 
   func fetchApprovalInbox() async throws -> [P031ApprovalReadModel] {
-    try await readClient.execute(ApprovalInboxPayload.self, operationName: "P031ApprovalInbox", document: documents.approvalInbox).approvalInbox
+    try await readClient.executeField([P031ApprovalReadModel].self, field: "approvalInbox", operationName: "P031ApprovalInbox", document: documents.approvalInbox)
   }
 
   func fetchArtifacts(runID: String) async throws -> [P031ArtifactReadModel] {
-    try await readClient.execute(ArtifactsPayload.self, operationName: "P031Artifacts", document: documents.artifacts, variables: ["runId": .string(runID)]).artifacts
+    try await readClient.executeField([P031ArtifactReadModel].self, field: "artifacts", operationName: "P031Artifacts", document: documents.artifacts, variables: ["runId": .string(runID)])
   }
 
   func fetchArtifactPayload(artifactID: String) async throws -> P031ArtifactReadModel {
     ForgeLogger.ui.info("P031ArtifactPayload request artifactID=\(artifactID)")
     do {
-      guard let artifact = try await readClient.execute(ArtifactPayload.self, operationName: "P031ArtifactPayload", document: documents.artifactPayload, variables: ["artifactId": .string(artifactID)]).artifact else {
+      guard let artifact = try await readClient.executeOptionalField(P031ArtifactReadModel.self, field: "artifact", operationName: "P031ArtifactPayload", document: documents.artifactPayload, variables: ["artifactId": .string(artifactID)]) else {
         ForgeLogger.ui.error("P031ArtifactPayload missing artifact artifactID=\(artifactID)")
         throw P031GraphQLReadBoundaryError.missingData("P031ArtifactPayload")
       }
@@ -1416,15 +1450,15 @@ struct P031GraphQLWorkflowReadStore<ReadTransport: P031GraphQLReadTransport, Sub
   }
 
   func fetchTimelineRawDetail(handle: String) async throws -> P031TimelineRawDetailReadModel {
-    try await readClient.execute(TimelineRawDetailPayload.self, operationName: "P031TimelineRawDetail", document: documents.timelineRawDetail, variables: ["handle": .string(handle)]).timelineRawDetail
+    try await readClient.executeField(P031TimelineRawDetailReadModel.self, field: "timelineRawDetail", operationName: "P031TimelineRawDetail", document: documents.timelineRawDetail, variables: ["handle": .string(handle)])
   }
 
   func fetchReportMetadata(runID: String) async throws -> [P031ReportMetadataReadModel] {
-    try await readClient.execute(ReportMetadataPayload.self, operationName: "P031ReportMetadata", document: documents.reportMetadata, variables: ["runId": .string(runID)]).artifacts.filter(\.isReportMetadata)
+    try await readClient.executeField([P031ReportMetadataReadModel].self, field: "artifacts", operationName: "P031ReportMetadata", document: documents.reportMetadata, variables: ["runId": .string(runID)]).filter(\.isReportMetadata)
   }
 
   func fetchDaemonStatus() async throws -> P031DaemonStatusReadModel {
-    try Self.decodeDaemonStatusJSON(try await readClient.execute(DaemonStatusPayload.self, operationName: "P031DaemonStatus", document: documents.daemonStatus).daemonStatus.json)
+    try Self.decodeDaemonStatusJSON(try await readClient.executeField(DaemonStatusJSONPayload.self, field: "daemonStatus", operationName: "P031DaemonStatus", document: documents.daemonStatus).json)
   }
 
   nonisolated func subscribeToRunStatus(runID: String) throws -> AsyncThrowingStream<P031RunStatusChangedReadModel, Error> {
@@ -1460,8 +1494,8 @@ struct P031GraphQLWorkflowReadStore<ReadTransport: P031GraphQLReadTransport, Sub
   }
 
   nonisolated func subscribeToDaemonStatus() throws -> AsyncThrowingStream<P031DaemonStatusReadModel, Error> {
-    try subscriptionClient.subscribe(DaemonStatusChangedPayload.self, operationName: "P031DaemonStatusChanged", document: documents.daemonStatusChanged)
-      .map { try Self.decodeDaemonStatusJSON($0.daemonStatusChanged.json) }
+    try subscriptionClient.subscribeField(DaemonStatusJSONPayload.self, field: "daemonStatusChanged", operationName: "P031DaemonStatusChanged", document: documents.daemonStatusChanged)
+      .map { try Self.decodeDaemonStatusJSON($0.json) }
   }
 
   nonisolated private static func decodeDaemonStatusJSON(_ json: String) throws -> P031DaemonStatusReadModel {
@@ -1487,42 +1521,26 @@ struct P031GraphQLWorkflowReadStore<ReadTransport: P031GraphQLReadTransport, Sub
 
   private func fetchIdeaTitle(ideaID: String) async -> String? { (try? await fetchIdea(id: ideaID))?.title }
 
-  private struct RunsPayload: Decodable { let runs: [P031RunRowReadModel] }
-  private struct IdeasPayload: Decodable { let ideas: [P031IdeaReadModel] }
-  private struct IdeaPayload: Decodable { let idea: P031IdeaReadModel? }
-  private struct StagesPayload: Decodable { let stages: [P031StageReadModel] }
-  private struct ApprovalInboxPayload: Decodable { let approvalInbox: [P031ApprovalReadModel] }
-  private struct ArtifactsPayload: Decodable { let artifacts: [P031ArtifactReadModel] }
-  private struct ArtifactPayload: Decodable { let artifact: P031ArtifactReadModel? }
-  private struct TimelineRawDetailPayload: Decodable { let timelineRawDetail: P031TimelineRawDetailReadModel }
-  private struct ReportMetadataPayload: Decodable { let artifacts: [P031ReportMetadataReadModel] }
-  private struct DaemonStatusPayload: Decodable { let daemonStatus: DaemonStatusJSONPayload }
   nonisolated private struct RunStatusChangedPayload: Decodable { let runStatusChanged: P031RunStatusChangedReadModel }
   nonisolated private struct RuntimeStatusChangedPayload: Decodable { let runtimeStatusChanged: P031RuntimeTimelineEventReadModel }
-  nonisolated private struct DaemonStatusChangedPayload: Decodable { let daemonStatusChanged: DaemonStatusJSONPayload }
-  nonisolated private struct DaemonStatusJSONPayload: Decodable { let json: String }
+  nonisolated private struct DaemonStatusJSONPayload: Decodable, Sendable { let json: String }
 }
 
 // MARK: - P046 session observability store conformance
 
 extension P031GraphQLWorkflowReadStore: P046SessionStore {
-  private nonisolated struct P046CapabilityPayload: Decodable, Sendable { let sessionObservabilityAvailable: Bool }
-  private nonisolated struct P046LineagesPayload: Decodable, Sendable { let sessionLineages: P046SessionLineageConnectionReadModel }
-  private nonisolated struct P046KpiPayload: Decodable, Sendable { let sessionKpiSummary: P046SessionKpiSummaryReadModel }
-  private nonisolated struct P046HealthPayload: Decodable, Sendable { let sessionHealth: P046SessionHealthReadModel }
   private nonisolated struct P046StatusChangedPayload: Decodable, Sendable { let sessionStatusChanged: P046SessionStatusChangedReadModel }
-
   func checkP046SchemaAvailability() async throws -> Bool {
-    try await readClient.execute(P046CapabilityPayload.self, operationName: "P046CapabilityCheck", document: P046GraphQLDocuments.capabilityCheck, variables: [:]).sessionObservabilityAvailable
+    try await readClient.executeField(Bool.self, field: "sessionObservabilityAvailable", operationName: "P046CapabilityCheck", document: P046GraphQLDocuments.capabilityCheck)
   }
   func fetchP046SessionLineages(runID: String) async throws -> P046SessionLineageConnectionReadModel {
-    try await readClient.execute(P046LineagesPayload.self, operationName: "P046SessionLineages", document: P046GraphQLDocuments.sessionLineages, variables: ["runId": .string(runID), "first": .int(100)]).sessionLineages
+    try await readClient.executeField(P046SessionLineageConnectionReadModel.self, field: "sessionLineages", operationName: "P046SessionLineages", document: P046GraphQLDocuments.sessionLineages, variables: ["runId": .string(runID), "first": .int(100)])
   }
   func fetchP046SessionKpiSummary(runID: String) async throws -> P046SessionKpiSummaryReadModel {
-    try await readClient.execute(P046KpiPayload.self, operationName: "P046SessionKpiSummary", document: P046GraphQLDocuments.sessionKpiSummary, variables: ["runId": .string(runID)]).sessionKpiSummary
+    try await readClient.executeField(P046SessionKpiSummaryReadModel.self, field: "sessionKpiSummary", operationName: "P046SessionKpiSummary", document: P046GraphQLDocuments.sessionKpiSummary, variables: ["runId": .string(runID)])
   }
   func fetchP046SessionHealth(runID: String) async throws -> P046SessionHealthReadModel {
-    try await readClient.execute(P046HealthPayload.self, operationName: "P046SessionHealth", document: P046GraphQLDocuments.sessionHealth, variables: ["runId": .string(runID)]).sessionHealth
+    try await readClient.executeField(P046SessionHealthReadModel.self, field: "sessionHealth", operationName: "P046SessionHealth", document: P046GraphQLDocuments.sessionHealth, variables: ["runId": .string(runID)])
   }
   nonisolated func subscribeP046SessionStatusChanged(runID: String) throws -> AsyncThrowingStream<P046SessionStatusChangedReadModel, Error> {
     try subscriptionClient.subscribe(P046StatusChangedPayload.self, operationName: "P046SessionStatusChanged", document: P046GraphQLDocuments.sessionStatusChanged, variables: ["runId": .string(runID)]).map(\.sessionStatusChanged)
@@ -1599,15 +1617,10 @@ struct P031OperatorWritePathGuide: Decodable, Equatable, Sendable {
     let target = P031OperatorWritePathGuideRow.normalizedIdentifier(removedControlID)
     guard schemaVersion == Self.requiredSchemaVersion, hasCompleteRemovedControlCoverage,
           let row = rows.first(where: { P031OperatorWritePathGuideRow.normalizedIdentifier($0.removedControlID) == target }),
-          row.isGateCompatible, row.supportsExternalWorkflow(requiringIdentifiers: requiredIdentifiers)
+          row.isGateCompatible, row.supportsExternalWorkflow(requiringIdentifiers: requiredIdentifiers),
+          let workflow = row.externalWorkflowKind.externalWorkflow
     else { return .unavailable }
-    switch row.externalWorkflowKind {
-    case .cli: return .documented(.cli)
-    case .mcpTerminal: return .documented(.mcpTerminal)
-    case .automation: return .documented(.automation)
-    case .nonP031UI: return .documented(.nonP031UI)
-    case .temporarilyUnavailable, .unknown: return .unavailable
-    }
+    return .documented(workflow)
   }
 
   nonisolated var isCurrentSchema: Bool { schemaVersion == Self.requiredSchemaVersion }
@@ -1691,24 +1704,19 @@ struct P031OperatorWritePathGuideRow: Decodable, Equatable, Sendable {
           trim(minimumParameterShape) != nil || trim(unavailableReason) != nil,
           trim(expectedSuccessOutput) != nil || trim(followUpID) != nil
     else { return false }
-    switch externalWorkflowKind {
-    case .temporarilyUnavailable: return trim(unavailableReason) != nil && trim(followUpID) != nil
-    case .cli, .mcpTerminal, .automation, .nonP031UI: return trim(externalWorkflowNameOrTool) != nil && trim(expectedSuccessOutput) != nil
-    case .unknown: return false
-    }
+    if case .temporarilyUnavailable = externalWorkflowKind { return trim(unavailableReason) != nil && trim(followUpID) != nil }
+    guard case .some = externalWorkflowKind.externalWorkflow else { return false }
+    return trim(externalWorkflowNameOrTool) != nil && trim(expectedSuccessOutput) != nil
   }
 
   nonisolated var missingContractKeys: [String] { Self.requiredContractKeys.subtracting(presentContractKeys).sorted() }
 
   nonisolated func supportsExternalWorkflow(requiringIdentifiers requiredIdentifiers: Set<String>) -> Bool {
     let trim = P031ThinPresentationFormatting.trimmed
-    guard validationStatus.isValidated, trim(externalWorkflowNameOrTool) != nil, trim(expectedSuccessOutput) != nil,
-          !normalizedRequiredIdentifiers.isEmpty, requiredIdentifiers.isSubset(of: Set(normalizedRequiredIdentifiers))
-    else { return false }
-    switch externalWorkflowKind {
-    case .cli, .mcpTerminal, .automation, .nonP031UI: return true
-    case .temporarilyUnavailable, .unknown: return false
-    }
+    guard case .some = externalWorkflowKind.externalWorkflow else { return false }
+    return validationStatus.isValidated
+      && trim(externalWorkflowNameOrTool) != nil && trim(expectedSuccessOutput) != nil
+      && !normalizedRequiredIdentifiers.isEmpty && requiredIdentifiers.isSubset(of: Set(normalizedRequiredIdentifiers))
   }
 
   nonisolated var trimmedExternalWorkflowNameOrTool: String? { P031ThinPresentationFormatting.trimmed(externalWorkflowNameOrTool) }
@@ -1764,6 +1772,16 @@ enum P031OperatorWritePathExternalWorkflowKind: Equatable, Sendable, Decodable {
   }
 
   nonisolated var isKnown: Bool { if case .unknown = self { return false }; return true }
+
+  nonisolated var externalWorkflow: P031ExternalWriteWorkflow? {
+    switch self {
+    case .cli: .cli
+    case .mcpTerminal: .mcpTerminal
+    case .automation: .automation
+    case .nonP031UI: .nonP031UI
+    case .temporarilyUnavailable, .unknown: nil
+    }
+  }
 
   init(from decoder: Decoder) throws {
     let raw = try decoder.singleValueContainer().decode(String.self)
@@ -2158,26 +2176,87 @@ enum P086ContinuationReadbackPresenter {
 enum P077CloseoutReadinessPresenter {
   private enum DisplayState: Equatable { case applicable(P077CloseoutReadinessStatus), awaitingFirstGeneration, notApplicable }
 
+  private nonisolated struct DisplaySpec {
+    let status, defaultUnblock, lifecycle, command, backlink: String
+    let visual: P077CloseoutReadinessVisualState
+  }
+
+  private nonisolated static func spec(for state: DisplayState, summary: P077CloseoutReadinessSummaryReadModel) -> DisplaySpec {
+    let trim = P031ThinPresentationFormatting.trimmed
+    let releaseLifecycle = "Recovery lifecycle: enter manual release through governed control surfaces."
+    let releaseCommand = "enter manual release through governed control"
+    let inspectLifecycle = "Recovery lifecycle: inspect diagnostics, settle the gate, or rerun the readiness check."
+    let inspectCommand = "settle proposal gate or rerun readiness check"
+    switch state {
+    case .notApplicable:
+      return .init(status: "Not Applicable", defaultUnblock: "Closeout readiness not applicable for this run.", lifecycle: "Recovery lifecycle: no P077 action is available for this run.", command: "no P077 action", backlink: "Run detail", visual: .neutral)
+    case .awaitingFirstGeneration:
+      return .init(status: "Awaiting First Generation", defaultUnblock: "Awaiting first readiness check.", lifecycle: inspectLifecycle, command: inspectCommand, backlink: "Closeout diagnostics", visual: .warning)
+    case .applicable(.ready):
+      return .init(status: "Ready", defaultUnblock: "Ready for manual release.", lifecycle: releaseLifecycle, command: releaseCommand, backlink: "Manual release evidence", visual: .positive)
+    case .applicable(.readyWithRisks):
+      return .init(status: "Ready with Risks", defaultUnblock: summary.acceptedRiskCount > 0 ? "Accepted risks: \(summary.acceptedRiskCount)" : "Accepted risks require release-owner review.", lifecycle: releaseLifecycle, command: releaseCommand, backlink: "Manual release evidence", visual: .warning)
+    case .applicable(.handoffRequired):
+      return .init(status: "Handoff Required", defaultUnblock: "Complete non-code handoff before release.", lifecycle: "Recovery lifecycle: complete handoff owner action, then rerun closeout readiness.", command: "complete handoff settlement and rerun closeout readiness", backlink: trim(summary.handoffOwner).map { "Handoff owner: \($0)" } ?? "Handoff owner", visual: .warning)
+    case .applicable(.notReady):
+      return .init(status: "Not Ready", defaultUnblock: "Resolve code blockers before closeout.", lifecycle: "Recovery lifecycle: return to code refine and rerun closeout readiness.", command: "return to code refine and rerun closeout readiness", backlink: "Closeout diagnostics", visual: .blocking)
+    case .applicable(.blocked):
+      return .init(status: "Blocked", defaultUnblock: "Resolve blocking closeout evidence.", lifecycle: inspectLifecycle, command: inspectCommand, backlink: "Closeout diagnostics", visual: .blocking)
+    case .applicable(.invalid):
+      return .init(status: "Invalid", defaultUnblock: "Regenerate valid closeout readiness evidence.", lifecycle: inspectLifecycle, command: inspectCommand, backlink: "Closeout diagnostics", visual: .blocking)
+    case .applicable(.unknown):
+      return .init(status: "Unknown", defaultUnblock: "Closeout readiness is unknown.", lifecycle: inspectLifecycle, command: inspectCommand, backlink: "Closeout diagnostics", visual: .warning)
+    }
+  }
+
+  private nonisolated static func recoveryDetails(for state: DisplayState, summary: P077CloseoutReadinessSummaryReadModel) -> (ack: String, budget: String, actions: [String]) {
+    let trim = P031ThinPresentationFormatting.trimmed
+    switch state {
+    case .notApplicable:
+      return ("Acknowledgement: not applicable for this run.", "Freshness budget: no P077 freshness budget applies.", ["Return to run detail"])
+    case .applicable(.ready), .applicable(.readyWithRisks):
+      return ("Acknowledgement: current generation is settled for release review.", "Freshness budget: keep release evidence current before manual release.", ["Re-copy generation id", "Open manual-release evidence route"])
+    case .awaitingFirstGeneration:
+      return ("Acknowledgement: no governed recovery acknowledgement has been recorded yet.", "Freshness budget: publish the first closeout readiness generation before release review.", ["Re-issue closeout readiness", "Escalate missing generation to release owner"])
+    case .applicable(let status):
+      let ack = "Acknowledgement: blocker observed at \(trim(summary.synthesizedAt) ?? "unknown time"); wait for governed channel acknowledgement before release."
+      let budget = "Freshness budget: if no new generation replaces this blocker after \(trim(summary.synthesizedAt) ?? "unknown generation time"), treat recovery as stalled and re-issue through governed control."
+      let actions: [String]
+      if case .handoffRequired = status {
+        actions = ["Re-copy generation id", "Re-issue closeout readiness after handoff settlement", "Escalate to \(trim(summary.handoffOwner) ?? "handoff owner")"]
+      } else {
+        actions = ["Re-copy generation id", "Re-issue closeout readiness after recovery action", "Escalate to release owner"]
+      }
+      return (ack, budget, actions)
+    }
+  }
+
   nonisolated static func presentation(for summary: P077CloseoutReadinessSummaryReadModel) -> P077CloseoutReadinessPresentation {
     let trim = P031ThinPresentationFormatting.trimmed
     let state: DisplayState = !summary.isApplicable ? .notApplicable
       : (summary.diagnosticReason == "awaiting_first_generation" ? .awaitingFirstGeneration : .applicable(summary.readinessStatus))
-    let statusLabel = statusText(for: state)
-    let primaryUnblockText = primaryUnblock(for: state, summary: summary)
+    let s = spec(for: state, summary: summary)
+    let recovery = recoveryDetails(for: state, summary: summary)
+    let primaryUnblockText: String = {
+      if case .notApplicable = state { return s.defaultUnblock }
+      return [summary.primaryUnblock, summary.summary, summary.diagnosticReason].compactMap(trim).first ?? s.defaultUnblock
+    }()
     let modeTitle = P031ThinPresentationFormatting.titleCase(summary.readinessMode)
     let modeLabel = "Mode: \(modeTitle)"
     let modeExplainerText = "Closeout readiness mode: \(modeTitle). This view is read-only; closeout actions run through governed CLI, MCP, orchestrator, or approval paths."
     let generationCopyValue = summary.hasGenerationID ? summary.readinessGenerationID : nil
     let generationText = generationCopyValue == nil ? "No generation yet" : "Generation \(summary.generationDisplayID)"
-    let recoveryLifecycleText = recoveryLifecycle(for: state)
-    let recoveryAck = recoveryAcknowledgement(for: state, summary: summary)
     let recoveryCorr = "Correlation: run \(summary.runID), stage \(summary.stageID), readiness generation \(summary.generationDisplayID), gate \(trim(summary.gateGenerationID) ?? "missing gate generation"), fingerprint \(trim(summary.fingerprintHash) ?? "missing fingerprint")."
-    let recoveryBudget = recoveryFreshnessBudget(for: state, summary: summary)
-    let recoveryActionRows = recoveryActions(for: state, summary: summary)
-    let backlink = backlinkRoute(for: state, summary: summary)
+    let recoveryCopyTemplate = [
+      "P077 recovery escalation", "run=\(summary.runID)", "stage=\(summary.stageID)",
+      "generation=\(summary.generationDisplayID)", "decision=\(summary.readinessDecision)",
+      "status=\(summary.readinessStatus.rawValue)", "command=\(s.command)",
+      "owner=\(trim(summary.handoffOwner) ?? "release owner")", "primary_unblock=\(primaryUnblockText)",
+      "diagnostic=\(trim(summary.diagnosticReason) ?? "none")", "fingerprint=\(trim(summary.fingerprintHash) ?? "missing")",
+    ].joined(separator: "; ")
 
     return P077CloseoutReadinessPresentation(
-      statusLabel: statusLabel, compactSignalLabel: "Closeout: \(statusLabel)",
+      statusLabel: s.status, compactSignalLabel: "Closeout: \(s.status)",
       detailText: detailText(for: state, summary: summary, generationText: generationText),
       primaryUnblockText: primaryUnblockText, secondaryBlockerRows: secondaryBlockers(for: state, summary: summary),
       modeLabel: modeLabel, modeExplainerText: modeExplainerText,
@@ -2186,15 +2265,15 @@ enum P077CloseoutReadinessPresenter {
         trim(summary.auditStatus).map { "Audit: \($0)" }, trim(summary.diagnosticReason).map { "Diagnostic: \($0)" },
         trim(summary.fingerprintHash).map { "Fingerprint: \($0)" }, "Mode: \(summary.readinessMode)", generationText,
       ].compactMap { $0 },
-      recoveryLifecycleText: recoveryLifecycleText, recoveryLifecycleAcknowledgementText: recoveryAck,
-      recoveryLifecycleCorrelationText: recoveryCorr, recoveryLifecycleFreshnessBudgetText: recoveryBudget,
-      recoveryLifecycleActionRows: recoveryActionRows,
-      recoveryLifecycleCopyTemplate: recoveryCopyTemplate(for: state, summary: summary, primaryUnblockText: primaryUnblockText),
+      recoveryLifecycleText: s.lifecycle, recoveryLifecycleAcknowledgementText: recovery.ack,
+      recoveryLifecycleCorrelationText: recoveryCorr, recoveryLifecycleFreshnessBudgetText: recovery.budget,
+      recoveryLifecycleActionRows: recovery.actions,
+      recoveryLifecycleCopyTemplate: recoveryCopyTemplate,
       recoveryLifecycleAccessibilityLabel: [
-        "Recovery lifecycle, non-dismissible", recoveryLifecycleText, recoveryAck, recoveryCorr, recoveryBudget,
-        "Actions: \(recoveryActionRows.joined(separator: ", "))",
+        "Recovery lifecycle, non-dismissible", s.lifecycle, recovery.ack, recoveryCorr, recovery.budget,
+        "Actions: \(recovery.actions.joined(separator: ", "))",
       ].joined(separator: ". "),
-      backlinkRouteLabel: backlink, backlinkRouteAccessibilityLabel: "Closeout readiness readback route: \(backlink)",
+      backlinkRouteLabel: s.backlink, backlinkRouteAccessibilityLabel: "Closeout readiness readback route: \(s.backlink)",
       focusReturnLabel: "Returns focus to Closeout Readiness after copy or diagnostics dismissal.",
       copyFailureFallbackText: "Copy failed. Generation \(summary.generationDisplayID) remains visible in diagnostics.",
       voiceOverAnnouncementPolicy: "No automatic repeating announcements; VoiceOver reads compact signal, card summary, and diagnostics on demand.",
@@ -2204,41 +2283,11 @@ enum P077CloseoutReadinessPresenter {
       ],
       generationDisplayID: summary.generationDisplayID, generationCopyValue: generationCopyValue,
       generationCopyAccessibilityLabel: generationCopyValue == nil ? "No closeout readiness generation id to copy" : "Copy closeout readiness generation id \(summary.generationDisplayID)",
-      diagnosticsAccessibilityLabel: "Show closeout readiness diagnostics for \(statusLabel)",
-      compactActivationAccessibilityLabel: "Closeout readiness compact signal, \(statusLabel), \(primaryUnblockText)",
-      cardAccessibilityLabel: ["Closeout readiness", statusLabel, primaryUnblockText, modeLabel, generationText, recoveryLifecycleText].joined(separator: ", "),
-      modeExplainerAccessibilityLabel: modeExplainerText, visualState: visualState(for: state)
+      diagnosticsAccessibilityLabel: "Show closeout readiness diagnostics for \(s.status)",
+      compactActivationAccessibilityLabel: "Closeout readiness compact signal, \(s.status), \(primaryUnblockText)",
+      cardAccessibilityLabel: ["Closeout readiness", s.status, primaryUnblockText, modeLabel, generationText, s.lifecycle].joined(separator: ", "),
+      modeExplainerAccessibilityLabel: modeExplainerText, visualState: s.visual
     )
-  }
-
-  private nonisolated static func statusText(for state: DisplayState) -> String {
-    switch state {
-    case .notApplicable: "Not Applicable"
-    case .awaitingFirstGeneration: "Awaiting First Generation"
-    case .applicable(.ready): "Ready"
-    case .applicable(.readyWithRisks): "Ready with Risks"
-    case .applicable(.handoffRequired): "Handoff Required"
-    case .applicable(.notReady): "Not Ready"
-    case .applicable(.blocked): "Blocked"
-    case .applicable(.invalid): "Invalid"
-    case .applicable(.unknown): "Unknown"
-    }
-  }
-
-  private nonisolated static func primaryUnblock(for state: DisplayState, summary: P077CloseoutReadinessSummaryReadModel) -> String {
-    if case .notApplicable = state { return "Closeout readiness not applicable for this run." }
-    if let explicit = [summary.primaryUnblock, summary.summary, summary.diagnosticReason].compactMap(P031ThinPresentationFormatting.trimmed).first { return explicit }
-    switch state {
-    case .notApplicable: return "Closeout readiness not applicable for this run."
-    case .awaitingFirstGeneration: return "Awaiting first readiness check."
-    case .applicable(.ready): return "Ready for manual release."
-    case .applicable(.readyWithRisks): return summary.acceptedRiskCount > 0 ? "Accepted risks: \(summary.acceptedRiskCount)" : "Accepted risks require release-owner review."
-    case .applicable(.handoffRequired): return "Complete non-code handoff before release."
-    case .applicable(.notReady): return "Resolve code blockers before closeout."
-    case .applicable(.blocked): return "Resolve blocking closeout evidence."
-    case .applicable(.invalid): return "Regenerate valid closeout readiness evidence."
-    case .applicable(.unknown): return "Closeout readiness is unknown."
-    }
   }
 
   private nonisolated static func detailText(for state: DisplayState, summary: P077CloseoutReadinessSummaryReadModel, generationText: String) -> String {
@@ -2266,80 +2315,6 @@ enum P077CloseoutReadinessPresenter {
     if case .awaitingFirstGeneration = state { rows.append("No active readiness generation has been published yet") }
     if case .notApplicable = state { rows.append("This run is outside the P077 closeout-readiness scope") }
     return rows
-  }
-
-  private nonisolated static func recoveryLifecycle(for state: DisplayState) -> String {
-    switch state {
-    case .applicable(.ready), .applicable(.readyWithRisks): "Recovery lifecycle: enter manual release through governed control surfaces."
-    case .applicable(.notReady): "Recovery lifecycle: return to code refine and rerun closeout readiness."
-    case .applicable(.handoffRequired): "Recovery lifecycle: complete handoff owner action, then rerun closeout readiness."
-    case .applicable(.blocked), .applicable(.invalid), .applicable(.unknown), .awaitingFirstGeneration: "Recovery lifecycle: inspect diagnostics, settle the gate, or rerun the readiness check."
-    case .notApplicable: "Recovery lifecycle: no P077 action is available for this run."
-    }
-  }
-
-  private nonisolated static func recoveryAcknowledgement(for state: DisplayState, summary: P077CloseoutReadinessSummaryReadModel) -> String {
-    switch state {
-    case .notApplicable: "Acknowledgement: not applicable for this run."
-    case .applicable(.ready), .applicable(.readyWithRisks): "Acknowledgement: current generation is settled for release review."
-    case .awaitingFirstGeneration: "Acknowledgement: no governed recovery acknowledgement has been recorded yet."
-    case .applicable: "Acknowledgement: blocker observed at \(P031ThinPresentationFormatting.trimmed(summary.synthesizedAt) ?? "unknown time"); wait for governed channel acknowledgement before release."
-    }
-  }
-
-  private nonisolated static func recoveryFreshnessBudget(for state: DisplayState, summary: P077CloseoutReadinessSummaryReadModel) -> String {
-    switch state {
-    case .applicable(.ready), .applicable(.readyWithRisks): "Freshness budget: keep release evidence current before manual release."
-    case .notApplicable: "Freshness budget: no P077 freshness budget applies."
-    case .awaitingFirstGeneration: "Freshness budget: publish the first closeout readiness generation before release review."
-    case .applicable: "Freshness budget: if no new generation replaces this blocker after \(P031ThinPresentationFormatting.trimmed(summary.synthesizedAt) ?? "unknown generation time"), treat recovery as stalled and re-issue through governed control."
-    }
-  }
-
-  private nonisolated static func recoveryActions(for state: DisplayState, summary: P077CloseoutReadinessSummaryReadModel) -> [String] {
-    switch state {
-    case .notApplicable: ["Return to run detail"]
-    case .applicable(.ready), .applicable(.readyWithRisks): ["Re-copy generation id", "Open manual-release evidence route"]
-    case .applicable(.handoffRequired): ["Re-copy generation id", "Re-issue closeout readiness after handoff settlement", "Escalate to \(P031ThinPresentationFormatting.trimmed(summary.handoffOwner) ?? "handoff owner")"]
-    case .awaitingFirstGeneration: ["Re-issue closeout readiness", "Escalate missing generation to release owner"]
-    case .applicable: ["Re-copy generation id", "Re-issue closeout readiness after recovery action", "Escalate to release owner"]
-    }
-  }
-
-  private nonisolated static func recoveryCopyTemplate(for state: DisplayState, summary: P077CloseoutReadinessSummaryReadModel, primaryUnblockText: String) -> String {
-    let trim = P031ThinPresentationFormatting.trimmed
-    let commandLabel: String = switch state {
-    case .applicable(.notReady): "return to code refine and rerun closeout readiness"
-    case .applicable(.handoffRequired): "complete handoff settlement and rerun closeout readiness"
-    case .applicable(.ready), .applicable(.readyWithRisks): "enter manual release through governed control"
-    case .applicable(.blocked), .applicable(.invalid), .applicable(.unknown), .awaitingFirstGeneration: "settle proposal gate or rerun readiness check"
-    case .notApplicable: "no P077 action"
-    }
-    return [
-      "P077 recovery escalation", "run=\(summary.runID)", "stage=\(summary.stageID)",
-      "generation=\(summary.generationDisplayID)", "decision=\(summary.readinessDecision)",
-      "status=\(summary.readinessStatus.rawValue)", "command=\(commandLabel)",
-      "owner=\(trim(summary.handoffOwner) ?? "release owner")", "primary_unblock=\(primaryUnblockText)",
-      "diagnostic=\(trim(summary.diagnosticReason) ?? "none")", "fingerprint=\(trim(summary.fingerprintHash) ?? "missing")",
-    ].joined(separator: "; ")
-  }
-
-  private nonisolated static func backlinkRoute(for state: DisplayState, summary: P077CloseoutReadinessSummaryReadModel) -> String {
-    switch state {
-    case .applicable(.ready), .applicable(.readyWithRisks): "Manual release evidence"
-    case .applicable(.handoffRequired): P031ThinPresentationFormatting.trimmed(summary.handoffOwner).map { "Handoff owner: \($0)" } ?? "Handoff owner"
-    case .applicable(.notReady), .applicable(.blocked), .applicable(.invalid), .applicable(.unknown), .awaitingFirstGeneration: "Closeout diagnostics"
-    case .notApplicable: "Run detail"
-    }
-  }
-
-  private nonisolated static func visualState(for state: DisplayState) -> P077CloseoutReadinessVisualState {
-    switch state {
-    case .notApplicable: .neutral
-    case .applicable(.ready): .positive
-    case .awaitingFirstGeneration, .applicable(.readyWithRisks), .applicable(.handoffRequired), .applicable(.unknown): .warning
-    case .applicable(.notReady), .applicable(.blocked), .applicable(.invalid): .blocking
-    }
   }
 }
 
@@ -2650,7 +2625,7 @@ private struct P031StageExecutionWindow: Equatable, Sendable {
   nonisolated func contains(_ date: Date) -> Bool { date >= startedAt && (nextStartedAt.map { date < $0 } ?? true) }
 }
 
-private enum P031ReadBoundaryDateParser {
+enum P031ReadBoundaryDateParser {
   nonisolated private static let fractionalFormatterKey = "chainworks.p031.readBoundaryDateParser.fractional"
   nonisolated private static let standardFormatterKey = "chainworks.p031.readBoundaryDateParser.standard"
 
@@ -2801,7 +2776,7 @@ enum P031ArtifactViewerPresenter {
         renderMode = Self.renderMode(forIntent: preview.intent); preparedPreview = preview
       } else { renderMode = .unavailable; preparedPreview = nil }
     }
-    let subtitle = [artifact.contractID, artifact.format, artifact.agentID].compactMap(P031ThinPresentationFormatting.trimmed).joined(separator: " / ")
+    let subtitle = artifact.detailSubtitle
     let diagnostic = P085AffordancePresenter.diagnosticAffordance(diagnosticID: artifact.diagnosticID, serverDebugDetail: artifact.serverDebugDetail, freshnessState: P085FreshnessState(artifact.freshnessState))
     let guardedDebugDetail = (diagnostic.isAvailable && artifact.payloadUnavailableReasonCode != .notAuthorized) ? diagnostic.serverDebugDetail : nil
     let payloadUnavailableReason = guardedDebugDetail ?? artifact.payloadUnavailableReasonCode?.rawValue ?? (payloadText != nil ? nil : "Payload content is not exposed through GraphQL")
@@ -2850,7 +2825,7 @@ enum P031CatalogContextPresenter {
 enum P031ArtifactPresenter {
   nonisolated static func presentation(for artifact: P031ArtifactReadModel) -> P031ArtifactSummaryPresentation {
     let payload = PayloadUnavailableReasonPresenter.presentation(for: artifact.reportMetadataReadModel)
-    let detailLabel = [artifact.contractID, artifact.format, artifact.agentID].compactMap(P031ThinPresentationFormatting.trimmed).joined(separator: " / ")
+    let detailLabel = artifact.detailSubtitle
     let p085Affordance = P085AffordancePresenter.artifactListAffordance(for: artifact)
     let accessibilityParts = [artifact.name, detailLabel, p085Affordance.label, P031ThinPresentationFormatting.freshnessAccessibilityLabel(artifact.freshnessState)].compactMap { $0 }.filter { !$0.isEmpty }
     return P031ArtifactSummaryPresentation(
@@ -2936,6 +2911,15 @@ struct P031ThinWorkflowScreenCoordinator<Store: P031WorkflowReadStore>: Sendable
     do { return present(try await fetch()) } catch { return onError(error) }
   }
 
+  private nonisolated func load<Result, Presentation>(
+    currentFreshness: P031FreshnessSnapshot, checkedAt: Date,
+    _ fetch: () async throws -> Result,
+    present: (Result, P031FreshnessSnapshot, Date) -> Presentation,
+    onError: (Error, P031FreshnessSnapshot, Date) -> Presentation
+  ) async -> Presentation {
+    await load(fetch, present: { present($0, currentFreshness, checkedAt) }, onError: { onError($0, currentFreshness, checkedAt) })
+  }
+
   nonisolated func loadRunsHome(currentFreshness: P031FreshnessSnapshot, checkedAt: Date = Date(), showFirstRunOrientation: Bool = false) async -> P031RunsHomePresentation {
     await load(
       { try await store.fetchRuns() },
@@ -2945,38 +2929,26 @@ struct P031ThinWorkflowScreenCoordinator<Store: P031WorkflowReadStore>: Sendable
   }
 
   nonisolated func loadRunDetail(runID: String, currentFreshness: P031FreshnessSnapshot, checkedAt: Date = Date()) async -> P031RunDetailPresentation {
-    await load({
+    await load(currentFreshness: currentFreshness, checkedAt: checkedAt, {
       let detail = try await store.fetchRunDetail(runID: runID)
       guard detail.idea == nil, let ideaID = detail.run?.ideaID else { return detail }
       let idea = try? await store.fetchIdea(id: ideaID)
       return detail.with(run: detail.run.map { $0.withIdeaTitle(idea?.title) }, idea: idea)
     },
-    present: { P031RunDetailPresenter.presentation(for: $0, currentFreshness: currentFreshness, checkedAt: checkedAt, writePathGuideState: writePathGuideState) },
-    onError: { P031RunDetailPresenter.errorPresentation(error: $0, currentFreshness: currentFreshness, checkedAt: checkedAt) })
+    present: { P031RunDetailPresenter.presentation(for: $0, currentFreshness: $1, checkedAt: $2, writePathGuideState: writePathGuideState) },
+    onError: P031RunDetailPresenter.errorPresentation)
   }
 
   nonisolated func loadStageDetail(stageExecutionID: String, currentFreshness: P031FreshnessSnapshot, checkedAt: Date = Date()) async -> P031StageDetailPresentation {
-    await load(
-      { try await store.fetchStageDetail(stageExecutionID: stageExecutionID) },
-      present: { P031StageDetailPresenter.presentation(for: $0, currentFreshness: currentFreshness, checkedAt: checkedAt) },
-      onError: { P031StageDetailPresenter.errorPresentation(error: $0, currentFreshness: currentFreshness, checkedAt: checkedAt) }
-    )
+    await load(currentFreshness: currentFreshness, checkedAt: checkedAt, { try await store.fetchStageDetail(stageExecutionID: stageExecutionID) }, present: P031StageDetailPresenter.presentation, onError: P031StageDetailPresenter.errorPresentation)
   }
 
   nonisolated func loadApprovalInbox(currentFreshness: P031FreshnessSnapshot, checkedAt: Date = Date()) async -> P031ApprovalInboxPresentation {
-    await load(
-      { try await store.fetchApprovalInbox() },
-      present: { P031ApprovalInboxPresenter.presentation(for: $0, currentFreshness: currentFreshness, checkedAt: checkedAt, writePathGuideState: writePathGuideState) },
-      onError: { P031ApprovalInboxPresenter.errorPresentation(error: $0, currentFreshness: currentFreshness, checkedAt: checkedAt) }
-    )
+    await load(currentFreshness: currentFreshness, checkedAt: checkedAt, { try await store.fetchApprovalInbox() }, present: { P031ApprovalInboxPresenter.presentation(for: $0, currentFreshness: $1, checkedAt: $2, writePathGuideState: writePathGuideState) }, onError: P031ApprovalInboxPresenter.errorPresentation)
   }
 
   nonisolated func loadArtifacts(runID: String, currentFreshness: P031FreshnessSnapshot, checkedAt: Date = Date()) async -> P031ArtifactListPresentation {
-    await load(
-      { try await store.fetchArtifacts(runID: runID) },
-      present: { P031ArtifactListPresenter.presentation(for: $0, currentFreshness: currentFreshness, checkedAt: checkedAt) },
-      onError: { P031ArtifactListPresenter.errorPresentation(error: $0, currentFreshness: currentFreshness, checkedAt: checkedAt) }
-    )
+    await load(currentFreshness: currentFreshness, checkedAt: checkedAt, { try await store.fetchArtifacts(runID: runID) }, present: P031ArtifactListPresenter.presentation, onError: P031ArtifactListPresenter.errorPresentation)
   }
 
   nonisolated func loadArtifactPreview(artifactID: String) async -> P031ArtifactViewerPresentation? {
@@ -2997,19 +2969,11 @@ struct P031ThinWorkflowScreenCoordinator<Store: P031WorkflowReadStore>: Sendable
   }
 
   nonisolated func loadReportMetadata(runID: String, currentFreshness: P031FreshnessSnapshot, checkedAt: Date = Date()) async -> P031ReportMetadataListPresentation {
-    await load(
-      { try await store.fetchReportMetadata(runID: runID) },
-      present: { P031ReportMetadataListPresenter.presentation(for: $0, currentFreshness: currentFreshness, checkedAt: checkedAt) },
-      onError: { P031ReportMetadataListPresenter.errorPresentation(error: $0, currentFreshness: currentFreshness, checkedAt: checkedAt) }
-    )
+    await load(currentFreshness: currentFreshness, checkedAt: checkedAt, { try await store.fetchReportMetadata(runID: runID) }, present: P031ReportMetadataListPresenter.presentation, onError: P031ReportMetadataListPresenter.errorPresentation)
   }
 
   nonisolated func loadDaemonLifecycle(currentFreshness: P031FreshnessSnapshot, checkedAt: Date = Date()) async -> P031DaemonLifecyclePresentation {
-    await load(
-      { try await store.fetchDaemonStatus() },
-      present: { P031DaemonLifecyclePresenter.presentation(for: $0, currentFreshness: currentFreshness, checkedAt: checkedAt) },
-      onError: { P031DaemonLifecyclePresenter.errorPresentation(error: $0, currentFreshness: currentFreshness, checkedAt: checkedAt) }
-    )
+    await load(currentFreshness: currentFreshness, checkedAt: checkedAt, { try await store.fetchDaemonStatus() }, present: P031DaemonLifecyclePresenter.presentation, onError: P031DaemonLifecyclePresenter.errorPresentation)
   }
 }
 
@@ -3045,6 +3009,10 @@ private enum P031ThinPresentationFormatting {
 
   nonisolated static func trimmed(_ value: String?) -> String? {
     guard let t = value?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }; return t
+  }
+
+  nonisolated static func isReportMetadata(format: String?, reportKind: String?) -> Bool {
+    format?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "report" || trimmed(reportKind) != nil
   }
 
   nonisolated static func failedFreshness(error: Error, current: P031FreshnessSnapshot, checkedAt: Date) -> (P031FreshnessSnapshot, String) {
