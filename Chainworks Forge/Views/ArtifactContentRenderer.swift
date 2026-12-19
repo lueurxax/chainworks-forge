@@ -136,38 +136,28 @@ nonisolated enum MarkdownDocumentParser {
     }
 
     private static func matchGroups(_ regex: NSRegularExpression, in text: String, count: Int) -> [Substring]? {
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let m = regex.firstMatch(in: text, range: range) else { return nil }
-        var out: [Substring] = []
-        for i in 1...count {
-            guard let r = Range(m.range(at: i), in: text) else { return nil }
-            out.append(text[r])
-        }
-        return out
+        guard let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)) else { return nil }
+        let ranges = (1...count).compactMap { Range(m.range(at: $0), in: text) }
+        return ranges.count == count ? ranges.map { text[$0] } : nil
     }
 
     private static func parseStandaloneImage(_ paragraph: String, localRoots: [URL], policy: MarkdownImageSourcePolicy) -> MarkdownImageBlock? {
         guard let g = matchGroups(imagePattern, in: paragraph, count: 2) else { return nil }
-        let source = String(g[1])
-        let resolved = policy.resolve(source: source, localRoots: localRoots)
+        let source = String(g[1]), resolved = policy.resolve(source: source, localRoots: localRoots)
         return MarkdownImageBlock(altText: String(g[0]), source: source, resolvedURL: resolved, isAllowed: resolved != nil)
     }
 
     private static func parseHeading(_ line: String) -> MarkdownDocumentBlock? {
-        guard let g = matchGroups(headingPattern, in: line, count: 2) else { return nil }
-        return .heading(level: g[0].count, text: String(g[1]).trimmingCharacters(in: .whitespacesAndNewlines))
+        matchGroups(headingPattern, in: line, count: 2).map { .heading(level: $0[0].count, text: $0[1].trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
     private static func parseCodeBlock(lines: [String], startingAt index: Int) -> (language: String?, code: String, nextIndex: Int)? {
         let opener = lines[index].trimmingCharacters(in: .whitespaces)
         guard opener.hasPrefix("```") else { return nil }
         let lang = opener.dropFirst(3).trimmingCharacters(in: .whitespacesAndNewlines)
-        var cursor = index + 1
-        var codeLines: [String] = []
+        var cursor = index + 1, codeLines: [String] = []
         while cursor < lines.count {
-            if lines[cursor].trimmingCharacters(in: .whitespaces) == "```" {
-                return (lang.isEmpty ? nil : lang, codeLines.joined(separator: "\n"), cursor + 1)
-            }
+            if lines[cursor].trimmingCharacters(in: .whitespaces) == "```" { cursor += 1; break }
             codeLines.append(lines[cursor]); cursor += 1
         }
         return (lang.isEmpty ? nil : lang, codeLines.joined(separator: "\n"), cursor)
@@ -177,8 +167,7 @@ nonisolated enum MarkdownDocumentParser {
         guard index + 1 < lines.count else { return nil }
         let header = splitTableRow(lines[index])
         guard header.count >= 2, isTableSeparator(lines[index + 1]) else { return nil }
-        var rows: [[String]] = []
-        var cursor = index + 2
+        var rows: [[String]] = [], cursor = index + 2
         while cursor < lines.count {
             let row = splitTableRow(lines[cursor])
             guard row.count >= 2 else { break }
@@ -189,14 +178,11 @@ nonisolated enum MarkdownDocumentParser {
 
     private static func parseList(lines: [String], startingAt index: Int) -> (items: [MarkdownListItem], ordered: Bool, nextIndex: Int)? {
         guard let first = parseListItem(lines[index]) else { return nil }
-        var items = [first.item]
-        var cursor = index + 1
+        var items = [first.item], cursor = index + 1
         while cursor < lines.count {
             let line = lines[cursor]
             if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { break }
-            if let match = parseListItem(line), match.ordered == first.ordered {
-                items.append(match.item); cursor += 1; continue
-            }
+            if let match = parseListItem(line), match.ordered == first.ordered { items.append(match.item); cursor += 1; continue }
             guard !line.trimmingCharacters(in: .newlines).isEmpty, line.hasPrefix(" ") || line.hasPrefix("\t"), let last = items.indices.last else { break }
             items[last] = MarkdownListItem(ordinal: items[last].ordinal, text: items[last].text + " " + line.trimmingCharacters(in: .whitespacesAndNewlines))
             cursor += 1
@@ -206,30 +192,25 @@ nonisolated enum MarkdownDocumentParser {
 
     private static func parseListItem(_ line: String) -> (item: MarkdownListItem, ordered: Bool)? {
         if let g = matchGroups(orderedListPattern, in: line, count: 2), let ordinal = Int(g[0]) {
-            return (MarkdownListItem(ordinal: ordinal, text: String(g[1]).trimmingCharacters(in: .whitespacesAndNewlines)), true)
+            return (MarkdownListItem(ordinal: ordinal, text: g[1].trimmingCharacters(in: .whitespacesAndNewlines)), true)
         }
-        if let g = matchGroups(unorderedListPattern, in: line, count: 1) {
-            return (MarkdownListItem(ordinal: nil, text: String(g[0]).trimmingCharacters(in: .whitespacesAndNewlines)), false)
+        return matchGroups(unorderedListPattern, in: line, count: 1).map {
+            (MarkdownListItem(ordinal: nil, text: $0[0].trimmingCharacters(in: .whitespacesAndNewlines)), false)
         }
-        return nil
     }
 
     private static func parseBlockQuote(lines: [String], startingAt index: Int) -> (text: String, nextIndex: Int)? {
         guard lines[index].trimmingCharacters(in: .whitespaces).hasPrefix(">") else { return nil }
-        var quoteLines: [String] = []
-        var cursor = index
-        while cursor < lines.count {
-            let trimmed = lines[cursor].trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix(">") else { break }
-            quoteLines.append(trimmed.dropFirst().trimmingCharacters(in: .whitespaces))
+        var quoteLines: [String] = [], cursor = index
+        while cursor < lines.count, lines[cursor].trimmingCharacters(in: .whitespaces).hasPrefix(">") {
+            quoteLines.append(lines[cursor].trimmingCharacters(in: .whitespaces).dropFirst().trimmingCharacters(in: .whitespaces))
             cursor += 1
         }
         return (quoteLines.joined(separator: "\n"), cursor)
     }
 
     private static func parseParagraph(lines: [String], startingAt index: Int) -> (text: String, nextIndex: Int) {
-        var paragraphLines: [String] = []
-        var cursor = index
+        var paragraphLines: [String] = [], cursor = index
         while cursor < lines.count {
             let trimmed = lines[cursor].trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty || isStructuralBoundary(lines: lines, at: cursor) { break }
@@ -280,19 +261,20 @@ struct JSONTreeNode: Equatable {
 
     var collapsedSummary: String {
         switch kind {
-        case let .object(e): return "{\(e.count) \(e.count == 1 ? "key" : "keys")}"
-        case let .array(e): return "[\(e.count) \(e.count == 1 ? "item" : "items")]"
-        case let .string(v): return "\"\(v)\""
-        case let .number(v): return v
-        case let .boolean(v): return v ? "true" : "false"
-        case .null: return "null"
+        case let .object(e): "{\(e.count) \(e.count == 1 ? "key" : "keys")}"
+        case let .array(e): "[\(e.count) \(e.count == 1 ? "item" : "items")]"
+        case let .string(v): "\"\(v)\""
+        case let .number(v): v
+        case let .boolean(v): v ? "true" : "false"
+        case .null: "null"
         }
     }
 
     var isContainer: Bool {
-        if case .object = kind { return true }
-        if case .array = kind { return true }
-        return false
+        switch kind {
+        case .object, .array: return true
+        default: return false
+        }
     }
 
     static func parse(_ raw: String) throws -> JSONTreeNode {
@@ -537,13 +519,78 @@ private struct MarkdownDocumentBlockView: View {
 
     var body: some View {
         switch block {
-        case let .heading(level, text): MarkdownRichTextBlockView(content: text, role: .heading(level))
-        case let .paragraph(text): MarkdownRichTextBlockView(content: text, role: .body)
-        case let .list(items, ordered): MarkdownListBlockView(items: items, ordered: ordered)
-        case let .blockQuote(text): MarkdownBlockQuoteView(text: text)
-        case let .codeBlock(language, code): MarkdownCodeBlockView(language: language, code: code)
-        case let .table(table): MarkdownTableView(table: table)
-        case let .image(imageBlock): MarkdownImageBlockView(block: imageBlock)
+        case let .heading(level, text): richText(text, role: .heading(level))
+        case let .paragraph(text): richText(text, role: .body)
+        case let .list(items, ordered):
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    HStack(alignment: .top, spacing: 12) {
+                        Text(ordered ? "\(item.ordinal ?? (index + 1))." : "•")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary).frame(width: 28, alignment: .trailing)
+                        richText(item.text, role: .listItem)
+                    }
+                }
+            }
+        case let .blockQuote(text):
+            HStack(alignment: .top, spacing: 12) {
+                RoundedRectangle(cornerRadius: 999, style: .continuous).fill(Color.secondary.opacity(0.35)).frame(width: 4)
+                richText(text, role: .blockQuote)
+            }.padding(.vertical, 2)
+        case let .codeBlock(language, code):
+            VStack(alignment: .leading, spacing: 8) {
+                if let language, !language.isEmpty { Text(language.uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                MarkdownDocumentTextView(attributedString: MarkdownAttributedStringBuilder.build(markdown: code, role: .codeBlock), backgroundColor: NSColor.controlBackgroundColor)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    .background(Color.secondary.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        case let .table(table):
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(Array(table.header.enumerated()), id: \.offset) { _, cell in tableCell(cell, role: .tableHeader, fill: Color.secondary.opacity(0.08)) }
+                }
+                ForEach(Array(table.rows.enumerated()), id: \.offset) { rowIndex, row in
+                    GridRow {
+                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                            tableCell(cell, role: .tableCell, fill: rowIndex.isMultiple(of: 2) ? Color.clear : Color.secondary.opacity(0.03))
+                        }
+                    }
+                }
+            }
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.secondary.opacity(0.15), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        case let .image(imageBlock): imageView(imageBlock)
+        }
+    }
+
+    private func richText(_ content: String, role: MarkdownTextRole) -> some View {
+        MarkdownDocumentTextView(attributedString: MarkdownAttributedStringBuilder.build(markdown: content, role: role), backgroundColor: .clear)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func tableCell(_ content: String, role: MarkdownTextRole, fill: Color) -> some View {
+        richText(content, role: role).padding(.horizontal, 12).padding(.vertical, 10).background(fill)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.secondary.opacity(0.12)).frame(height: 1) }
+    }
+
+    @ViewBuilder
+    private func imageView(_ block: MarkdownImageBlock) -> some View {
+        if let url = block.resolvedURL, let image = NSImage(contentsOf: url) {
+            VStack(alignment: .leading, spacing: 6) {
+                Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 320).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                if !block.altText.isEmpty { Text(block.altText).font(.caption).foregroundStyle(.secondary) }
+            }
+        } else {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: block.isAllowed ? "photo" : "photo.badge.exclamationmark")
+                    .foregroundStyle(block.isAllowed ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.orange))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(block.altText.isEmpty ? "Image" : block.altText).font(.caption.bold())
+                    Text(block.source).font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.secondary.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
     }
 }
@@ -565,8 +612,7 @@ private enum MarkdownAttributedStringBuilder {
             attrs[.font] = font(for: role, inlineIntent: intent)
             attrs[.foregroundColor] = foregroundColor(for: role, link: run.link)
             if let link = run.link, ["https", "http"].contains(link.scheme?.lowercased() ?? "") {
-                attrs[.link] = link
-                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                attrs[.link] = link; attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
             if intent?.contains(.code) == true { attrs[.backgroundColor] = NSColor.controlBackgroundColor }
             mutable.append(NSAttributedString(string: text, attributes: attrs))
@@ -581,28 +627,23 @@ private enum MarkdownAttributedStringBuilder {
     private static func paragraphStyle(for role: MarkdownTextRole) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byWordWrapping
-        let (line, para): (CGFloat, CGFloat) = {
-            switch role {
-            case let .heading(level): return (3, level <= 2 ? 8 : 6)
-            case .body: return (4, 10)
-            case .listItem: return (4, 4)
-            case .blockQuote: return (4, 6)
-            case .codeBlock, .tableHeader, .tableCell: return (2, 0)
-            }
-        }()
+        let (line, para): (CGFloat, CGFloat) = switch role {
+        case let .heading(level): (3, level <= 2 ? 8 : 6)
+        case .body: (4, 10)
+        case .listItem: (4, 4)
+        case .blockQuote: (4, 6)
+        case .codeBlock, .tableHeader, .tableCell: (2, 0)
+        }
         style.lineSpacing = line; style.paragraphSpacing = para
         return style
     }
 
     private static func font(for role: MarkdownTextRole, inlineIntent: InlinePresentationIntent?) -> NSFont {
-        let baseFont: NSFont
-        switch role {
-        case let .heading(level):
-            let size: CGFloat = level == 1 ? 28 : level == 2 ? 24 : level == 3 ? 20 : 17
-            baseFont = .systemFont(ofSize: size, weight: .semibold)
-        case .body, .listItem, .blockQuote, .tableCell: baseFont = .systemFont(ofSize: 14)
-        case .tableHeader: baseFont = .systemFont(ofSize: 13, weight: .semibold)
-        case .codeBlock: baseFont = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        let baseFont: NSFont = switch role {
+        case let .heading(level): .systemFont(ofSize: level == 1 ? 28 : level == 2 ? 24 : level == 3 ? 20 : 17, weight: .semibold)
+        case .body, .listItem, .blockQuote, .tableCell: .systemFont(ofSize: 14)
+        case .tableHeader: .systemFont(ofSize: 13, weight: .semibold)
+        case .codeBlock: .monospacedSystemFont(ofSize: 13, weight: .regular)
         }
         guard let inlineIntent else { return baseFont }
         if inlineIntent.contains(.code) {
@@ -618,82 +659,6 @@ private enum MarkdownAttributedStringBuilder {
         if link != nil { return .linkColor }
         if case .blockQuote = role { return .secondaryLabelColor }
         return .labelColor
-    }
-}
-
-private struct MarkdownRichTextBlockView: View {
-    let content: String, role: MarkdownTextRole
-    var body: some View {
-        MarkdownDocumentTextView(attributedString: MarkdownAttributedStringBuilder.build(markdown: content, role: role), backgroundColor: .clear)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct MarkdownListBlockView: View {
-    let items: [MarkdownListItem], ordered: Bool
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                HStack(alignment: .top, spacing: 12) {
-                    Text(ordered ? "\(item.ordinal ?? (index + 1))." : "•")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.secondary).frame(width: 28, alignment: .trailing)
-                    MarkdownRichTextBlockView(content: item.text, role: .listItem)
-                }
-            }
-        }
-    }
-}
-
-private struct MarkdownBlockQuoteView: View {
-    let text: String
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            RoundedRectangle(cornerRadius: 999, style: .continuous).fill(Color.secondary.opacity(0.35)).frame(width: 4)
-            MarkdownRichTextBlockView(content: text, role: .blockQuote)
-        }.padding(.vertical, 2)
-    }
-}
-
-private struct MarkdownCodeBlockView: View {
-    let language: String?, code: String
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let language, !language.isEmpty { Text(language.uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary) }
-            MarkdownDocumentTextView(attributedString: MarkdownAttributedStringBuilder.build(markdown: code, role: .codeBlock), backgroundColor: NSColor.controlBackgroundColor)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                .background(Color.secondary.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-    }
-}
-
-private struct MarkdownTableView: View {
-    let table: MarkdownTableBlock
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(Array(table.header.enumerated()), id: \.offset) { _, cell in
-                        tableCell(content: cell, role: .tableHeader, fill: Color.secondary.opacity(0.08))
-                    }
-                }
-                ForEach(Array(table.rows.enumerated()), id: \.offset) { rowIndex, row in
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            tableCell(content: cell, role: .tableCell, fill: rowIndex.isMultiple(of: 2) ? Color.clear : Color.secondary.opacity(0.03))
-                        }
-                    }
-                }
-            }
-        }
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.secondary.opacity(0.15), lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func tableCell(content: String, role: MarkdownTextRole, fill: Color) -> some View {
-        MarkdownDocumentTextView(attributedString: MarkdownAttributedStringBuilder.build(markdown: content, role: role), backgroundColor: .clear)
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 10).background(fill)
-            .overlay(alignment: .bottom) { Rectangle().fill(Color.secondary.opacity(0.12)).frame(height: 1) }
     }
 }
 
@@ -753,8 +718,7 @@ private final class MarkdownIntrinsicTextView: NSTextView {
 
     @discardableResult
     func applyAttributedStringIfNeeded(_ attributedString: NSAttributedString) -> Bool {
-        let current = textStorage?.copy() as? NSAttributedString
-        guard MarkdownTextViewUpdatePolicy.needsAttributedStringUpdate(current: current, incoming: attributedString) else { return false }
+        guard MarkdownTextViewUpdatePolicy.needsAttributedStringUpdate(current: textStorage?.copy() as? NSAttributedString, incoming: attributedString) else { return false }
         textStorage?.setAttributedString(attributedString)
         return true
     }
@@ -766,29 +730,6 @@ private final class MarkdownIntrinsicTextView: NSTextView {
             guard let self else { return }
             self.intrinsicInvalidationScheduled = false
             self.invalidateIntrinsicContentSize()
-        }
-    }
-}
-
-private struct MarkdownImageBlockView: View {
-    let block: MarkdownImageBlock
-    var body: some View {
-        if let url = block.resolvedURL, let image = NSImage(contentsOf: url) {
-            VStack(alignment: .leading, spacing: 6) {
-                Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 320).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                if !block.altText.isEmpty { Text(block.altText).font(.caption).foregroundStyle(.secondary) }
-            }
-        } else {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: block.isAllowed ? "photo" : "photo.badge.exclamationmark")
-                    .foregroundStyle(block.isAllowed ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.orange))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(block.altText.isEmpty ? "Image" : block.altText).font(.caption.bold())
-                    Text(block.source).font(.caption.monospaced()).foregroundStyle(.secondary)
-                }
-            }
-            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.secondary.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
     }
 }
@@ -904,45 +845,36 @@ private struct JSONTreeNodeView: View {
     var body: some View {
         Group {
             switch node.kind {
-            case let .object(entries):
-                containerGroup(items: entries.map { ($0.key, $0.node) })
-            case let .array(elements):
-                containerGroup(items: elements.enumerated().map { ("[\($0.offset)]", $0.element) })
-            case let .string(v): JSONTreeLabel(key: key, valueSummary: "\"\(v)\"", valueColor: .green)
-            case let .number(v): JSONTreeLabel(key: key, valueSummary: v, valueColor: .blue)
-            case let .boolean(v): JSONTreeLabel(key: key, valueSummary: v ? "true" : "false", valueColor: .orange)
-            case .null: JSONTreeLabel(key: key, valueSummary: "null", valueColor: .secondary)
+            case let .object(entries): containerGroup(items: entries.map { ($0.key, $0.node) })
+            case let .array(elements): containerGroup(items: elements.enumerated().map { ("[\($0.offset)]", $0.element) })
+            case let .string(v): treeLabel("\"\(v)\"", color: .green)
+            case let .number(v): treeLabel(v, color: .blue)
+            case let .boolean(v): treeLabel(v ? "true" : "false", color: .orange)
+            case .null: treeLabel("null", color: .secondary)
             }
         }
         .padding(.leading, CGFloat(depth) * 14)
     }
 
     private func containerGroup(items: [(String, JSONTreeNode)]) -> some View {
-        DisclosureGroup(isExpanded: expansionBinding) {
+        DisclosureGroup(isExpanded: Binding(
+            get: { expandedPaths.contains(node.path) },
+            set: { if $0 { expandedPaths.insert(node.path) } else { expandedPaths.remove(node.path) } }
+        )) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     JSONTreeNodeView(node: item.1, key: item.0, depth: depth + 1, expandedPaths: $expandedPaths)
                 }
             }.padding(.top, 6)
         } label: {
-            JSONTreeLabel(key: key, valueSummary: node.collapsedSummary, valueColor: .secondary)
+            treeLabel(node.collapsedSummary, color: .secondary)
         }
     }
 
-    private var expansionBinding: Binding<Bool> {
-        Binding(
-            get: { expandedPaths.contains(node.path) },
-            set: { if $0 { expandedPaths.insert(node.path) } else { expandedPaths.remove(node.path) } }
-        )
-    }
-}
-
-private struct JSONTreeLabel: View {
-    let key: String?, valueSummary: String, valueColor: Color
-    var body: some View {
+    private func treeLabel(_ valueSummary: String, color: Color) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let key { Text(key).font(.system(.body, design: .monospaced)).foregroundStyle(.primary) }
-            Text(valueSummary).font(.system(.body, design: .monospaced)).foregroundStyle(valueColor)
+            Text(valueSummary).font(.system(.body, design: .monospaced)).foregroundStyle(color)
             Spacer(minLength: 0)
         }.textSelection(.enabled)
     }

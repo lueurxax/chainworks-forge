@@ -56,13 +56,12 @@ struct RunsHomeView: View {
 
     @MainActor
     init(workbench: RunsWorkbenchPresentationModel) {
-        let model = P031ThinReadDashboardModel.bootstrap()
         let endpoint = DaemonClientEndpoint.operatorDefault()
         let p046Store = P031GraphQLWorkflowReadStore(
             readTransport: P031URLSessionGraphQLReadTransport(endpoint: endpoint),
             subscriptionTransport: P031URLSessionGraphQLSubscriptionTransport(endpoint: endpoint)
         )
-        _model = StateObject(wrappedValue: model)
+        _model = StateObject(wrappedValue: P031ThinReadDashboardModel.bootstrap())
         _p046Model = StateObject(wrappedValue: P046SessionObservabilityModel.make(store: p046Store))
         _p083SessionsModel = StateObject(wrappedValue: P083IdentityHoldSessionsModel(endpoint: endpoint))
         self.workbench = workbench
@@ -71,11 +70,8 @@ struct RunsHomeView: View {
 
     @MainActor
     init(
-        model: P031ThinReadDashboardModel,
-        workbench: RunsWorkbenchPresentationModel,
-        initialTab: P031RunDetailTab,
-        p046Model: P046SessionObservabilityModel? = nil,
-        p083SessionsModel: P083IdentityHoldSessionsModel? = nil
+        model: P031ThinReadDashboardModel, workbench: RunsWorkbenchPresentationModel, initialTab: P031RunDetailTab,
+        p046Model: P046SessionObservabilityModel? = nil, p083SessionsModel: P083IdentityHoldSessionsModel? = nil
     ) {
         _model = StateObject(wrappedValue: model)
         _p046Model = StateObject(wrappedValue: p046Model ?? P046SessionObservabilityModel.noOp())
@@ -106,50 +102,30 @@ struct RunsHomeView: View {
         .toolbar {
             if let freshness = model.runsHome?.freshness {
                 ToolbarItem(placement: .automatic) {
-                    P031FreshnessBadge(snapshot: freshness)
-                        .help(model.runsHome?.refreshFeedbackText ?? "Read freshness")
+                    P031FreshnessBadge(snapshot: freshness).help(model.runsHome?.refreshFeedbackText ?? "Read freshness")
                 }
-                .forgeVisibilityPriority(.low)
-                .forgeContentMarginsRemovedWhenAvailable()
+                .forgeVisibilityPriority(.low).forgeContentMarginsRemovedWhenAvailable()
             }
-
             ToolbarItem(placement: .primaryAction) {
                 Button { Task { await model.refreshAll() } } label: {
-                    if model.isLoading { ProgressView().controlSize(.small) }
-                    else { Label("Refresh", systemImage: "arrow.clockwise") }
-                }
-                .disabled(model.isLoading)
-            }
-            .forgeVisibilityPriority(.high)
-
+                    if model.isLoading { ProgressView().controlSize(.small) } else { Label("Refresh", systemImage: "arrow.clockwise") }
+                }.disabled(model.isLoading)
+            }.forgeVisibilityPriority(.high)
             ToolbarItem(placement: .primaryAction) {
-                Menu { runCommandButtons } label: {
-                    Label("Run Actions", systemImage: "play.circle")
-                }
-                .disabled(!p083RunCommandState.hasSelectedRun)
-                .accessibilityLabel("Run actions")
-            }
-            .forgeVisibilityPriority(.high)
-
+                Menu { runCommandButtons } label: { Label("Run Actions", systemImage: "play.circle") }
+                    .disabled(!p083RunCommandState.hasSelectedRun).accessibilityLabel("Run actions")
+            }.forgeVisibilityPriority(.high)
             ToolbarItem(placement: .primaryAction) {
-                Button { isInspectorPresented.toggle() } label: {
-                    Label("Inspector", systemImage: "sidebar.trailing")
-                }
-                .help("Toggle the run inspector")
-                .accessibilityIdentifier("run-inspector-toggle-button")
-            }
-            .forgeVisibilityPriority(.high)
+                Button { isInspectorPresented.toggle() } label: { Label("Inspector", systemImage: "sidebar.trailing") }
+                    .help("Toggle the run inspector").accessibilityIdentifier("run-inspector-toggle-button")
+            }.forgeVisibilityPriority(.high)
         }
         .focusedSceneValue(\.p083RunCommandState, p083RunCommandState)
         .focusedSceneValue(\.p083RunCommandActions, p083RunCommandActions)
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("chainworks.selectRunDetailTab"))) { notification in
-            guard let rawValue = notification.userInfo?["tab"] as? String,
-                  let tab = P031RunDetailTab(rawValue: rawValue)
-            else {
+            guard let rawValue = notification.userInfo?["tab"] as? String, let tab = P031RunDetailTab(rawValue: rawValue) else {
                 #if DEBUG
-                if let rawValue = notification.userInfo?["tab"] as? String {
-                    print("[P036] selectRunDetailTab: unknown rawValue '\(rawValue)'")
-                }
+                if let rawValue = notification.userInfo?["tab"] as? String { print("[P036] selectRunDetailTab: unknown rawValue '\(rawValue)'") }
                 #endif
                 return
             }
@@ -178,36 +154,23 @@ struct RunsHomeView: View {
         )
     }
 
+    private func commandButton(_ title: String, disabled: Bool, help: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action).disabled(disabled).help(help)
+    }
+
     @ViewBuilder
     private var runCommandButtons: some View {
         Menu("Lifecycle") {
-            Button("Cancel Run") { p083RunCommandActions.cancelRun() }
-                .disabled(!p083RunCommandState.canUseSelectedRunCommand)
-                .help("Cancel the selected run through the backend lifecycle authority")
-            Button("Retry Run") { p083RunCommandActions.retryRun() }
-                .disabled(!p083RunCommandState.canUseSelectedRunCommand)
-                .help("Retry the selected run through the backend lifecycle authority")
-            Button("Retry Stage") { p083RunCommandActions.retryStage() }
-                .disabled(!p083RunCommandState.canUseSelectedRunCommand)
-                .help("Retry the focused stage through the backend lifecycle authority")
-            Button("Resolve Approval") { p083RunCommandActions.resolveApproval() }
-                .disabled(!p083RunCommandState.canResolveApproval)
-                .help("Open the approval lane for the focused run")
-            Button("Shutdown Provider Session") { p083RunCommandActions.shutdownProviderSession() }
-                .disabled(!p083RunCommandState.canUseSelectedRunCommand)
-                .help("Request provider session shutdown through the backend lifecycle authority")
+            commandButton("Cancel Run", disabled: !p083RunCommandState.canUseSelectedRunCommand, help: "Cancel the selected run through the backend lifecycle authority", action: p083RunCommandActions.cancelRun)
+            commandButton("Retry Run", disabled: !p083RunCommandState.canUseSelectedRunCommand, help: "Retry the selected run through the backend lifecycle authority", action: p083RunCommandActions.retryRun)
+            commandButton("Retry Stage", disabled: !p083RunCommandState.canUseSelectedRunCommand, help: "Retry the focused stage through the backend lifecycle authority", action: p083RunCommandActions.retryStage)
+            commandButton("Resolve Approval", disabled: !p083RunCommandState.canResolveApproval, help: "Open the approval lane for the focused run", action: p083RunCommandActions.resolveApproval)
+            commandButton("Shutdown Provider Session", disabled: !p083RunCommandState.canUseSelectedRunCommand, help: "Request provider session shutdown through the backend lifecycle authority", action: p083RunCommandActions.shutdownProviderSession)
         }
-
         Menu("Recovery") {
-            Button("Retry Identity Check") { p083RunCommandActions.retryIdentityCheck() }
-                .disabled(!p083RunCommandState.canRetryIdentityCheck)
-                .help("Refresh process identity evidence for held provider sessions")
-            Button("Copy Diagnostic") { p083RunCommandActions.copyDiagnostic() }
-                .disabled(!p083RunCommandState.canCopyDiagnostic)
-                .help("Copy the focused provider-session diagnostic")
-            Button("Export Text") { p083RunCommandActions.exportText() }
-                .disabled(!p083RunCommandState.canExportText)
-                .help("Copy a text export command for the selected run")
+            commandButton("Retry Identity Check", disabled: !p083RunCommandState.canRetryIdentityCheck, help: "Refresh process identity evidence for held provider sessions", action: p083RunCommandActions.retryIdentityCheck)
+            commandButton("Copy Diagnostic", disabled: !p083RunCommandState.canCopyDiagnostic, help: "Copy the focused provider-session diagnostic", action: p083RunCommandActions.copyDiagnostic)
+            commandButton("Export Text", disabled: !p083RunCommandState.canExportText, help: "Copy a text export command for the selected run", action: p083RunCommandActions.exportText)
         }
     }
 
@@ -272,23 +235,20 @@ struct RunsHomeView: View {
         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
     }
 
+    private func focusedLaneLabel(_ title: String, laneID: String) -> some View {
+        Label(title, systemImage: "scope").font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+            .accessibilityIdentifier("lane-focused-\(laneID)")
+    }
+
     @ViewBuilder
     private func laneSectionHeader(for lane: RunsWorkbenchPresentationModel.SidebarLane) -> some View {
-        if focusedLaneID == lane.id {
-            Label(lane.title, systemImage: "scope")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-                .accessibilityIdentifier("lane-focused-\(lane.id)")
-        } else {
-            Text(lane.title)
-        }
+        if focusedLaneID == lane.id { focusedLaneLabel(lane.title, laneID: lane.id) } else { Text(lane.title) }
     }
 
     private func focusWaitingApprovalLane() {
         focusedLaneID = waitingApprovalLaneID
         if let firstRun = workbench.sidebarLanes.first(where: { $0.id == waitingApprovalLaneID })?.runs.first {
-            selectedRunDetailTab = .approvals
-            model.selectRun(firstRun.runID)
+            selectedRunDetailTab = .approvals; model.selectRun(firstRun.runID)
         }
     }
 
@@ -296,9 +256,7 @@ struct RunsHomeView: View {
         List {
             if focusedLaneID == waitingApprovalLaneID {
                 P031AccessibilityMarker(identifier: "approval-inbox-view")
-                if workbench.inlineApprovals.isEmpty {
-                    P031AccessibilityMarker(identifier: "approval-inbox-empty-state")
-                }
+                if workbench.inlineApprovals.isEmpty { P031AccessibilityMarker(identifier: "approval-inbox-empty-state") }
             }
             if focusedLaneID == escalationAttentionLaneID {
                 P031AccessibilityMarker(identifier: "p058-escalation-attention-runs-view")
@@ -307,15 +265,11 @@ struct RunsHomeView: View {
                 Section("Runs") {
                     if model.isLoading {
                         VStack(alignment: .leading, spacing: 8) {
-                            ForgeSkeleton.text(width: 120)
-                            ForgeSkeleton.text(width: 180)
-                            ForgeSkeleton.text(width: 140)
-                        }
-                        .padding(.vertical, 8)
+                            ForgeSkeleton.text(width: 120); ForgeSkeleton.text(width: 180); ForgeSkeleton.text(width: 140)
+                        }.padding(.vertical, 8)
                     } else {
                         ForgeEmptyState(
-                            title: model.runsHome?.emptyStateTitle ?? "No runs",
-                            systemImage: "house",
+                            title: model.runsHome?.emptyStateTitle ?? "No runs", systemImage: "house",
                             description: model.runsHome?.errorDescription ?? model.runsHome?.refreshFeedbackText ?? ""
                         )
                     }
@@ -324,111 +278,74 @@ struct RunsHomeView: View {
                 Section {
                     let rows = escalationAttentionRows
                     if rows.isEmpty {
-                        ForgeEmptyState(
-                            title: "No paused escalation runs",
-                            systemImage: "clock.badge.exclamationmark",
-                            description: "Escalation attention is clear."
-                        )
-                        .padding(.vertical, 8)
+                        ForgeEmptyState(title: "No paused escalation runs", systemImage: "clock.badge.exclamationmark", description: "Escalation attention is clear.")
+                            .padding(.vertical, 8)
                     } else {
                         ForEach(rows, id: \.runID, content: runRow)
                     }
                 } header: {
-                    Label("Escalation attention", systemImage: "scope")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .accessibilityIdentifier("lane-focused-\(escalationAttentionLaneID)")
+                    focusedLaneLabel("Escalation attention", laneID: escalationAttentionLaneID)
                 }
             } else {
                 ForEach(workbench.sidebarLanes) { lane in
-                    Section {
-                        ForEach(lane.runs, id: \.runID, content: runRow)
-                    } header: {
-                        laneSectionHeader(for: lane)
-                    }
+                    Section { ForEach(lane.runs, id: \.runID, content: runRow) } header: { laneSectionHeader(for: lane) }
                 }
             }
         }
-        .listStyle(.sidebar)
-        .accessibilityIdentifier("runs-home-list")
+        .listStyle(.sidebar).accessibilityIdentifier("runs-home-list")
         .onReceive(model.$runDetail.compactMap { $0 }) { workbench.populate(from: $0) }
         .onReceive(model.$approvalInbox.compactMap { $0 }) { workbench.populate(from: $0) }
         .onReceive(NotificationCenter.default.publisher(for: .chainworksOpenRunInRunsHome)) { notification in
             if let runID = notification.object as? String {
-                selectedRunDetailTab = .overview
-                focusedArtifactStageID = nil
-                model.selectRun(runID)
+                selectedRunDetailTab = .overview; focusedArtifactStageID = nil; model.selectRun(runID)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .chainworksFocusWaitingApprovalLane)) { _ in
-            focusWaitingApprovalLane()
-        }
+        .onReceive(NotificationCenter.default.publisher(for: .chainworksFocusWaitingApprovalLane)) { _ in focusWaitingApprovalLane() }
         .onChange(of: workbench.pendingFocusWaitingApprovalLane, initial: true) {
             guard workbench.pendingFocusWaitingApprovalLane else { return }
-            workbench.clearFocusWaitingApprovalLane()
-            focusWaitingApprovalLane()
+            workbench.clearFocusWaitingApprovalLane(); focusWaitingApprovalLane()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .chainworksFocusEscalationAttentionRuns)) { _ in
-            focusEscalationAttentionLane()
-        }
+        .onReceive(NotificationCenter.default.publisher(for: .chainworksFocusEscalationAttentionRuns)) { _ in focusEscalationAttentionLane() }
         .onChange(of: workbench.pendingFocusEscalationAttentionLane, initial: true) {
             guard workbench.pendingFocusEscalationAttentionLane else { return }
-            workbench.clearFocusEscalationAttentionLane()
-            focusEscalationAttentionLane()
+            workbench.clearFocusEscalationAttentionLane(); focusEscalationAttentionLane()
         }
         .onReceive(workbench.$sidebarLanes) { sidebarLanes in
             guard model.selectedRunID == nil else { return }
-            if focusedLaneID == waitingApprovalLaneID,
-               let firstRun = sidebarLanes.first(where: { $0.id == waitingApprovalLaneID })?.runs.first {
-                selectedRunDetailTab = .approvals
-                model.selectRun(firstRun.runID)
-            } else if focusedLaneID == escalationAttentionLaneID,
-                      let firstRun = escalationAttentionRows(from: sidebarLanes).first {
-                selectedRunDetailTab = .overview
-                model.selectRun(firstRun.runID)
+            if focusedLaneID == waitingApprovalLaneID, let firstRun = sidebarLanes.first(where: { $0.id == waitingApprovalLaneID })?.runs.first {
+                selectedRunDetailTab = .approvals; model.selectRun(firstRun.runID)
+            } else if focusedLaneID == escalationAttentionLaneID, let firstRun = escalationAttentionRows(from: sidebarLanes).first {
+                selectedRunDetailTab = .overview; model.selectRun(firstRun.runID)
             }
         }
         .onChange(of: model.escalationAttentionSnapshots) {
-            guard focusedLaneID == escalationAttentionLaneID, model.selectedRunID == nil,
-                  let firstRun = escalationAttentionRows.first else { return }
-            selectedRunDetailTab = .overview
-            model.selectRun(firstRun.runID)
+            guard focusedLaneID == escalationAttentionLaneID, model.selectedRunID == nil, let firstRun = escalationAttentionRows.first else { return }
+            selectedRunDetailTab = .overview; model.selectRun(firstRun.runID)
         }
     }
 
-    private var escalationAttentionRows: [P031RunsHomeRowPresentation] {
-        escalationAttentionRows(from: workbench.sidebarLanes)
-    }
+    private var escalationAttentionRows: [P031RunsHomeRowPresentation] { escalationAttentionRows(from: workbench.sidebarLanes) }
 
     private func escalationAttentionRows(from lanes: [RunsWorkbenchPresentationModel.SidebarLane]) -> [P031RunsHomeRowPresentation] {
         let attentionRunIDs = Set(model.escalationAttentionSnapshots.map(\.runId))
-        guard !attentionRunIDs.isEmpty else { return [] }
-        return lanes.flatMap(\.runs).filter { attentionRunIDs.contains($0.runID) }
+        return attentionRunIDs.isEmpty ? [] : lanes.flatMap(\.runs).filter { attentionRunIDs.contains($0.runID) }
     }
 
     private func focusEscalationAttentionLane() {
         focusedLaneID = escalationAttentionLaneID
-        if let firstRun = escalationAttentionRows.first {
-            selectedRunDetailTab = .overview
-            model.selectRun(firstRun.runID)
-        }
+        if let firstRun = escalationAttentionRows.first { selectedRunDetailTab = .overview; model.selectRun(firstRun.runID) }
     }
 
     private var runDetailPane: some View {
         VStack(alignment: .leading, spacing: 14) {
             runDetailAlert
-
             if let runDetail = model.runDetail {
                 Picker("Run section", selection: $selectedRunDetailTab) {
                     ForEach(P031RunDetailTab.allCases) { tab in Text(tab.title).tag(tab) }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 720)
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
+                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 720)
+                .padding(.horizontal, 20).padding(.top, 20)
                 .accessibilityIdentifier("run-detail-section-picker")
-
                 runDetailTabContent(runDetail)
             } else {
                 ScrollView {
@@ -436,8 +353,7 @@ struct RunsHomeView: View {
                         title: "Run detail unavailable",
                         bodyText: model.runsHome?.emptyStateTitle ?? "Select a run to inspect server projections.",
                         accentColor: .secondary
-                    )
-                    .padding(20)
+                    ).padding(20)
                 }
             }
         }
@@ -451,25 +367,14 @@ struct RunsHomeView: View {
         if let message = model.daemonSchemaMismatchMessage ?? model.daemonBuildMismatchMessage {
             P031DaemonUpdateRequiredCard(
                 title: model.daemonSchemaMismatchMessage != nil ? "Daemon schema mismatch" : "Daemon update required",
-                message: message,
-                restartError: model.daemonRestartError,
-                isRestarting: model.isRestartingDaemon,
+                message: message, restartError: model.daemonRestartError, isRestarting: model.isRestartingDaemon,
                 onRestart: { Task { await model.restartDaemonForUpdateRequired() } }
-            )
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-        } else if let daemonLifecycle = model.daemonLifecycle,
-                  daemonLifecycle.state == nil,
-                  daemonLifecycle.title == "Daemon unavailable" {
-            P031CalloutCard(
-                title: daemonLifecycle.title,
-                bodyText: daemonLifecycle.errorDescription ?? daemonLifecycle.refreshFeedbackText,
-                accentColor: .orange
-            ) {
+            ).padding(.horizontal, 20).padding(.top, 20)
+        } else if let daemonLifecycle = model.daemonLifecycle, daemonLifecycle.state == nil, daemonLifecycle.title == "Daemon unavailable" {
+            P031CalloutCard(title: daemonLifecycle.title, bodyText: daemonLifecycle.errorDescription ?? daemonLifecycle.refreshFeedbackText, accentColor: .orange) {
                 P031FreshnessBadge(snapshot: daemonLifecycle.freshness)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
+            .padding(.horizontal, 20).padding(.top, 20)
             .accessibilityIdentifier("p031-daemon-unavailable-alert-\(daemonLifecycle.freshness.state.rawValue)")
         }
     }
@@ -482,9 +387,7 @@ struct RunsHomeView: View {
                     switch selectedRunDetailTab {
                     case .overview:
                         if let header = workbench.summaryHeader {
-                            P036RunDetailSummaryCard(header: header) {
-                                NotificationCenter.default.post(name: .chainworksOpenSystemReadiness, object: nil)
-                            }
+                            P036RunDetailSummaryCard(header: header) { NotificationCenter.default.post(name: .chainworksOpenSystemReadiness, object: nil) }
                         }
                         if !workbench.inlineApprovals.isEmpty { approvalCard }
                         if let stageMap = workbench.stageMap {
@@ -493,52 +396,34 @@ struct RunsHomeView: View {
                                 artifacts: workbench.artifactsAndReports, recoveryEvidence: workbench.recoveryEvidence
                             )
                         }
-                        if let continuationReadback = runDetail.continuationReadback {
-                            P086ContinuationReadbackCard(presentation: continuationReadback)
-                        }
-                        if !workbench.artifactsAndReports.isEmpty {
-                            P036ArtifactWorkbenchCard(rows: workbench.artifactsAndReports)
-                        }
-                        if !workbench.recoveryEvidence.isEmpty {
-                            P036RecoveryEvidenceCard(rows: workbench.recoveryEvidence)
-                        }
+                        if let continuationReadback = runDetail.continuationReadback { P086ContinuationReadbackCard(presentation: continuationReadback) }
+                        if !workbench.artifactsAndReports.isEmpty { P036ArtifactWorkbenchCard(rows: workbench.artifactsAndReports) }
+                        if !workbench.recoveryEvidence.isEmpty { P036RecoveryEvidenceCard(rows: workbench.recoveryEvidence) }
                         if let health = workbench.freshnessAndHealth { P036SystemReadinessCard(health: health) }
-                        P046SessionObservabilityCard(model: p046Model)
-                            .id("p083-provider-session-evidence-anchor")
+                        P046SessionObservabilityCard(model: p046Model).id("p083-provider-session-evidence-anchor")
                         p083IdentityInbox(proxy: proxy)
-
                     case .stages:
                         if let stageMap = workbench.stageMap { P036StageMapCard(map: stageMap) }
                         if !p083SessionsModel.sessions.isEmpty { p083IdentityInbox(proxy: proxy) }
                     case .artifacts:
                         P031ArtifactViewerCard(
-                            rows: runDetail.artifactViewerRows,
-                            focusedStageID: focusedArtifactStageID,
+                            rows: runDetail.artifactViewerRows, focusedStageID: focusedArtifactStageID,
                             loadArtifactPreview: { await model.loadArtifactPreview(artifactID: $0) },
                             externalSelectedArtifactID: $selectedViewerArtifactID
                         )
-                    case .approvals:
-                        approvalCard
+                    case .approvals: approvalCard
                     case .timeline:
                         P036TimelineWorkbenchCard(
-                            entries: timelineEntriesForSelectedRun(),
-                            activeAgents: workbench.activeTimelineAgents,
-                            stageCards: workbench.stageMap?.stages ?? [],
-                            escalationChains: runDetail.escalationChains,
-                            artifactViewerRows: runDetail.artifactViewerRows,
-                            stageExecutions: workbench.stageExecutions,
-                            inspectedEntryID: model.timelineInspectionHold.inspectedEntryID,
-                            focusedEntryID: model.timelineInspectionHold.focusedEntryID,
-                            inspectionHold: model.timelineInspectionHold,
-                            observationState: model.timelineObservationState,
+                            entries: timelineEntriesForSelectedRun(), activeAgents: workbench.activeTimelineAgents,
+                            stageCards: workbench.stageMap?.stages ?? [], escalationChains: runDetail.escalationChains,
+                            artifactViewerRows: runDetail.artifactViewerRows, stageExecutions: workbench.stageExecutions,
+                            inspectedEntryID: model.timelineInspectionHold.inspectedEntryID, focusedEntryID: model.timelineInspectionHold.focusedEntryID,
+                            inspectionHold: model.timelineInspectionHold, observationState: model.timelineObservationState,
                             receiptWatermarks: model.timelineReceiptWatermarks,
                             resolveTimelineRawDetail: { await model.resolveTimelineRawDetail(handle: $0) },
                             onInspectEntryChanged: { model.updateTimelineInspectionHold(entryID: $0) },
                             onFocusEntryChanged: { model.updateTimelineFocusedHold(entryID: $0) },
-                            onSelectArtifact: { artifactID in
-                                selectedViewerArtifactID = artifactID
-                                selectedRunDetailTab = .artifacts
-                            }
+                            onSelectArtifact: { selectedViewerArtifactID = $0; selectedRunDetailTab = .artifacts }
                         )
                     case .reports:
                         P031ReportMetadataCard(rows: workbench.reportRows)
@@ -546,18 +431,13 @@ struct RunsHomeView: View {
                     case .system:
                         if let health = workbench.freshnessAndHealth { P036SystemReadinessCard(health: health) }
                         if let runID = runDetail.runID, !runDetail.escalationChains.isEmpty {
-                            EscalationInspectorAdapterView(
-                                runID: runID, chains: runDetail.escalationChains,
-                                traceJSONRedacted: runDetail.escalationTraceJSONRedacted
-                            )
+                            EscalationInspectorAdapterView(runID: runID, chains: runDetail.escalationChains, traceJSONRedacted: runDetail.escalationTraceJSONRedacted)
                         }
                         P031DaemonLifecycleCard(presentation: model.daemonLifecycle)
                         if !p083SessionsModel.sessions.isEmpty { p083IdentityInbox(proxy: proxy) }
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 20)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .padding(.horizontal, 20).padding(.bottom, 20).frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .forgeSwipeActionsContainerWhenAvailable()
             .overlay(alignment: .bottomTrailing) {
@@ -565,21 +445,14 @@ struct RunsHomeView: View {
                     Button {
                         model.clearTimelineInspectionHold()
                         withAnimation { proxy.scrollTo("live-timeline-bottom", anchor: .bottom) }
-                    } label: {
-                        Label("Follow live", systemImage: "arrow.down.to.line").font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .shadow(radius: 4)
-                    .padding(ForgeSpacing.medium)
+                    } label: { Label("Follow live", systemImage: "arrow.down.to.line").font(.caption.weight(.medium)) }
+                    .buttonStyle(.borderedProminent).controlSize(.small).shadow(radius: 4).padding(ForgeSpacing.medium)
                     .accessibilityIdentifier("timeline-floating-follow-live-button")
                 }
             }
             .onChange(of: closeoutReadinessScrollRequest) {
                 guard selectedRunDetailTab == .overview else { return }
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    proxy.scrollTo(P077CloseoutReadinessAnchor.card, anchor: .top)
-                }
+                withAnimation(.easeInOut(duration: 0.16)) { proxy.scrollTo(P077CloseoutReadinessAnchor.card, anchor: .top) }
             }
         }
     }
@@ -607,96 +480,57 @@ struct P036RuntimeTimelineBuffer {
     private(set) var receiptWatermarks: [P103TimelineComposer.LanePartitionKey: Date] = [:]
     private var correlator = TimelineAttemptCorrelator()
 
-    mutating func reset() {
-        events = []
-        correlator.reset()
-        receiptWatermarks = [:]
-    }
-
-    mutating func invalidateUnprovenAttribution() {
-        correlator.invalidateUnprovenAttribution()
-    }
-
-    mutating func record(
-        _ event: P031RuntimeTimelineEventPresentation,
-        selectedRunID: String?
-    ) {
+    mutating func reset() { events = []; correlator.reset(); receiptWatermarks = [:] }
+    mutating func invalidateUnprovenAttribution() { correlator.invalidateUnprovenAttribution() }
+    mutating func record(_ event: P031RuntimeTimelineEventPresentation, selectedRunID: String?) {
         var dummyHold = TimelineInspectionHold()
         record(event, selectedRunID: selectedRunID, inspectionHold: &dummyHold)
     }
 
     private static func copyEvent(
         from base: P031RuntimeTimelineEventPresentation,
-        id: String? = nil,
-        stageID: String?? = nil,
-        title: String? = nil,
-        detail: String? = nil,
-        surfaceLabel: String? = nil,
-        sessionGenerationID: String?? = nil,
-        rawDetail: String?? = nil,
-        rawDetailBytes: Int?? = nil,
-        rawDetailTruncated: Bool? = nil,
-        rawDetailHandle: String?? = nil,
-        rawDetailDigest: String?? = nil,
-        fullRawAvailable: Bool? = nil,
-        detailCharCount: Int?? = nil,
-        chunkCount: Int?? = nil,
-        isStreaming: Bool? = nil,
-        isTerminal: Bool? = nil,
-        stateLabel: String?? = nil,
-        terminalOutcome: String?? = nil,
-        attemptIndex: Int?? = nil,
-        agentExecutionID: String?? = nil,
-        stageExecutionID: String?? = nil,
-        receivedAt: Date? = nil
+        id: String? = nil, stageID: String?? = nil, title: String? = nil, detail: String? = nil,
+        surfaceLabel: String? = nil, sessionGenerationID: String?? = nil, rawDetail: String?? = nil,
+        rawDetailBytes: Int?? = nil, rawDetailTruncated: Bool? = nil, rawDetailHandle: String?? = nil,
+        rawDetailDigest: String?? = nil, fullRawAvailable: Bool? = nil, detailCharCount: Int?? = nil,
+        chunkCount: Int?? = nil, isStreaming: Bool? = nil, isTerminal: Bool? = nil,
+        stateLabel: String?? = nil, terminalOutcome: String?? = nil, attemptIndex: Int?? = nil,
+        agentExecutionID: String?? = nil, stageExecutionID: String?? = nil, receivedAt: Date? = nil
     ) -> P031RuntimeTimelineEventPresentation {
         P031RuntimeTimelineEventPresentation(
             id: id ?? base.id, runID: base.runID, stageID: stageID ?? base.stageID,
             agentID: base.agentID, provider: base.provider, eventKind: base.eventKind,
-            title: title ?? base.title, detail: detail ?? base.detail,
-            surfaceLabel: surfaceLabel ?? base.surfaceLabel,
-            sessionGenerationID: sessionGenerationID ?? base.sessionGenerationID,
-            timestamp: base.timestamp, rawDetail: rawDetail ?? base.rawDetail,
-            rawDetailBytes: rawDetailBytes ?? base.rawDetailBytes,
-            rawDetailTruncated: rawDetailTruncated ?? base.rawDetailTruncated,
-            rawDetailHandle: rawDetailHandle ?? base.rawDetailHandle,
-            rawDetailDigest: rawDetailDigest ?? base.rawDetailDigest,
-            fullRawAvailable: fullRawAvailable ?? base.fullRawAvailable,
+            title: title ?? base.title, detail: detail ?? base.detail, surfaceLabel: surfaceLabel ?? base.surfaceLabel,
+            sessionGenerationID: sessionGenerationID ?? base.sessionGenerationID, timestamp: base.timestamp,
+            rawDetail: rawDetail ?? base.rawDetail, rawDetailBytes: rawDetailBytes ?? base.rawDetailBytes,
+            rawDetailTruncated: rawDetailTruncated ?? base.rawDetailTruncated, rawDetailHandle: rawDetailHandle ?? base.rawDetailHandle,
+            rawDetailDigest: rawDetailDigest ?? base.rawDetailDigest, fullRawAvailable: fullRawAvailable ?? base.fullRawAvailable,
             detailDigest: base.detailDigest, detailCharCount: detailCharCount ?? base.detailCharCount,
             chunkCount: chunkCount ?? base.chunkCount, isStreaming: isStreaming ?? base.isStreaming,
             isTerminal: isTerminal ?? base.isTerminal, stateLabel: stateLabel ?? base.stateLabel,
-            terminalOutcome: terminalOutcome ?? base.terminalOutcome,
-            attemptIndex: attemptIndex ?? base.attemptIndex,
-            agentExecutionID: agentExecutionID ?? base.agentExecutionID,
-            stageExecutionID: stageExecutionID ?? base.stageExecutionID,
+            terminalOutcome: terminalOutcome ?? base.terminalOutcome, attemptIndex: attemptIndex ?? base.attemptIndex,
+            agentExecutionID: agentExecutionID ?? base.agentExecutionID, stageExecutionID: stageExecutionID ?? base.stageExecutionID,
             receivedAt: receivedAt ?? base.receivedAt
         )
     }
 
     mutating func record(
-        _ event: P031RuntimeTimelineEventPresentation,
-        selectedRunID: String?,
-        inspectionHold: inout TimelineInspectionHold,
-        durableStageAttempt: Int? = nil,
-        activeAgentTimelineEntries: [P031ActiveAgentTimelinePresentation] = [],
-        isTopologyStaleAfterReconnect: Bool = false
+        _ event: P031RuntimeTimelineEventPresentation, selectedRunID: String?,
+        inspectionHold: inout TimelineInspectionHold, durableStageAttempt: Int? = nil,
+        activeAgentTimelineEntries: [P031ActiveAgentTimelinePresentation] = [], isTopologyStaleAfterReconnect: Bool = false
     ) {
         guard selectedRunID == event.runID else { return }
-
         let attribution = correlator.attribute(
             stageID: event.stageID, agentID: event.agentID, sessionGenerationID: event.sessionGenerationID,
             eventKind: event.eventKind, isTerminal: event.isTerminal, surfaceLabel: event.surfaceLabel,
             durableStageAttempt: durableStageAttempt, explicitAttemptIndex: event.attemptIndex
         )
-
         var attributedEvent = event
         if attributedEvent.attemptIndex == nil, let attemptNumber = attribution.attemptNumber {
             attributedEvent = attributedEvent.withAttemptIndex(attemptNumber)
         }
-
         if (attributedEvent.stageExecutionID == nil || attributedEvent.agentExecutionID == nil),
-           let attempt = attributedEvent.attemptIndex,
-           !isTopologyStaleAfterReconnect,
+           let attempt = attributedEvent.attemptIndex, !isTopologyStaleAfterReconnect,
            let matching = activeAgentTimelineEntries.first(where: {
                $0.agentID == attributedEvent.agentID
                    && (attributedEvent.stageID == nil || $0.stageID == attributedEvent.stageID)
@@ -708,20 +542,17 @@ struct P036RuntimeTimelineBuffer {
                 agentExecutionID: attributedEvent.agentExecutionID ?? (matching.agentExecutionID ?? matching.id)
             )
         }
-
         if let attempt = attributedEvent.attemptIndex {
             let key = P103TimelineComposer.LanePartitionKey(
                 stageExecutionID: attributedEvent.stageExecutionID ?? attributedEvent.stageID ?? "unknown_stage",
-                agentExecutionID: attributedEvent.agentExecutionID ?? attributedEvent.agentID,
-                attemptIndex: attempt
+                agentExecutionID: attributedEvent.agentExecutionID ?? attributedEvent.agentID, attemptIndex: attempt
             )
             let receiptDate = attributedEvent.receivedAt
             receiptWatermarks[key] = receiptWatermarks[key].map { max($0, receiptDate) } ?? receiptDate
             if let explicitStage = attributedEvent.stageExecutionID, let explicitAgent = attributedEvent.agentExecutionID {
-                receiptWatermarks[P103TimelineComposer.LanePartitionKey(stageExecutionID: explicitStage, agentExecutionID: explicitAgent, attemptIndex: attempt)] = receiptDate
+                receiptWatermarks[.init(stageExecutionID: explicitStage, agentExecutionID: explicitAgent, attemptIndex: attempt)] = receiptDate
             }
         }
-
         if attribution.isUnattributed {
             let fallbackDetail = attributedEvent.detail.isEmpty
                 ? (attributedEvent.eventKind == "session_failed" ? "Session failed" : (attributedEvent.eventKind == "session_completed" ? "Session completed" : attributedEvent.detail))
@@ -729,24 +560,17 @@ struct P036RuntimeTimelineBuffer {
             append(Self.copyEvent(from: attributedEvent, detail: fallbackDetail, chunkCount: .some(1), isStreaming: false, terminalOutcome: .some(nil), attemptIndex: .some(nil)), inspectionHold: &inspectionHold)
             return
         }
-
         if attributedEvent.surfaceLabel == "final_response" {
             collapseResponseChunks(matching: attributedEvent, fallbackTerminalEvent: attributedEvent, terminalDetailOverride: attributedEvent.detail, inspectionHold: &inspectionHold)
-            return
-        }
-        if attributedEvent.eventKind == "session_completed" || attributedEvent.eventKind == "session_failed" {
+        } else if attributedEvent.eventKind == "session_completed" || attributedEvent.eventKind == "session_failed" {
             collapseResponseChunks(matching: attributedEvent, fallbackTerminalEvent: attributedEvent, terminalDetailOverride: nil, inspectionHold: &inspectionHold)
-            return
-        }
-        if Self.isResponseChunk(attributedEvent) {
+        } else if Self.isResponseChunk(attributedEvent) {
             mergeResponseChunk(attributedEvent, inspectionHold: &inspectionHold)
-            return
-        }
-        if Self.isProviderActionCompletion(attributedEvent) {
+        } else if Self.isProviderActionCompletion(attributedEvent) {
             collapseProviderActionCompletion(attributedEvent, inspectionHold: &inspectionHold)
-            return
+        } else {
+            append(attributedEvent, inspectionHold: &inspectionHold)
         }
-        append(attributedEvent, inspectionHold: &inspectionHold)
     }
 
     private mutating func append(_ event: P031RuntimeTimelineEventPresentation, inspectionHold: inout TimelineInspectionHold) {
@@ -932,83 +756,40 @@ struct P036RuntimeTimelineBuffer {
         )
     }
 
-    private static func matchesAgentSession(
-        _ event: P031RuntimeTimelineEventPresentation,
-        terminalEvent: P031RuntimeTimelineEventPresentation
-    ) -> Bool {
-        guard event.agentID == terminalEvent.agentID else { return false }
-        guard event.runID == terminalEvent.runID else { return false }
-        guard event.stageID == terminalEvent.stageID else { return false }
-
-        // Attempt index is strictly required to correlate attempts; fail-closed if either is unattributed
-        guard let existingAttempt = event.attemptIndex,
-              let termAttempt = terminalEvent.attemptIndex,
-              existingAttempt == termAttempt else {
-            return false
-        }
-
-        // Durable execution lineage compound keys must match when present on both (REL-001)
-        if let existingAgentExec = event.agentExecutionID, let termAgentExec = terminalEvent.agentExecutionID {
-            guard existingAgentExec == termAgentExec else { return false }
-        }
-        if let existingStageExec = event.stageExecutionID, let termStageExec = terminalEvent.stageExecutionID {
-            guard existingStageExec == termStageExec else { return false }
-        }
-
-        // If session generations are present on both, they must also match
-        if let existingGen = event.sessionGenerationID, let termGen = terminalEvent.sessionGenerationID {
-            guard existingGen == termGen else { return false }
-        }
-
+    private static func matchesAgentSession(_ event: P031RuntimeTimelineEventPresentation, terminalEvent: P031RuntimeTimelineEventPresentation) -> Bool {
+        guard event.agentID == terminalEvent.agentID, event.runID == terminalEvent.runID, event.stageID == terminalEvent.stageID,
+              let existingAttempt = event.attemptIndex, let termAttempt = terminalEvent.attemptIndex, existingAttempt == termAttempt
+        else { return false }
+        if let a = event.agentExecutionID, let b = terminalEvent.agentExecutionID, a != b { return false }
+        if let a = event.stageExecutionID, let b = terminalEvent.stageExecutionID, a != b { return false }
+        if let a = event.sessionGenerationID, let b = terminalEvent.sessionGenerationID, a != b { return false }
         return true
     }
 
     private static func boundedLiveResponseDetail(_ detail: String) -> String {
-        guard detail.count > liveResponseDetailLimit else { return detail }
-        return String(detail.suffix(liveResponseDetailLimit))
+        detail.count > liveResponseDetailLimit ? String(detail.suffix(liveResponseDetailLimit)) : detail
     }
 
     private static func boundedRawResponseDetail(_ detail: String) -> String {
         guard detail.utf8.count > retainedRawResponseDetailLimitBytes else { return detail }
-
         var retained = ""
         retained.reserveCapacity(min(detail.count, retainedRawResponseDetailLimitBytes))
         for character in detail.reversed() {
-            let next = String(character)
-            if retained.utf8.count + next.utf8.count > retainedRawResponseDetailLimitBytes {
-                break
-            }
+            if retained.utf8.count + String(character).utf8.count > retainedRawResponseDetailLimitBytes { break }
             retained.insert(character, at: retained.startIndex)
         }
         return retained
     }
 
-    private static func accumulatedResponseDetail(
-        for chunks: [P031RuntimeTimelineEventPresentation],
-        override: String?
-    ) -> String {
-        var detail = chunks
-            .map { $0.rawDetail ?? $0.detail }
-            .filter { !$0.isEmpty }
-            .joined()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if detail.isEmpty {
-            detail = override?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        }
+    private static func accumulatedResponseDetail(for chunks: [P031RuntimeTimelineEventPresentation], override: String?) -> String {
+        var detail = chunks.map { $0.rawDetail ?? $0.detail }.filter { !$0.isEmpty }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        if detail.isEmpty { detail = override?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
         return boundedRawResponseDetail(detail)
     }
 
-    private static func summaryDetail(
-        for chunks: [P031RuntimeTimelineEventPresentation],
-        rawDetail: String,
-        structuredSummary: String? = nil
-    ) -> String {
-        if let structured = structuredSummary, !structured.isEmpty {
-            return structured
-        }
-        let chunkCount = chunks.reduce(0) { total, chunk in
-            total + (chunk.chunkCount ?? 1)
-        }
+    private static func summaryDetail(for chunks: [P031RuntimeTimelineEventPresentation], rawDetail: String, structuredSummary: String? = nil) -> String {
+        if let structured = structuredSummary, !structured.isEmpty { return structured }
+        let chunkCount = chunks.reduce(0) { $0 + ($1.chunkCount ?? 1) }
         let byteCount = rawDetail.utf8.count
         return "Response complete · \(chunkCount) chunk\(chunkCount == 1 ? "" : "s") · \(byteCount) byte\(byteCount == 1 ? "" : "s") retained"
     }
@@ -1017,93 +798,56 @@ struct P036RuntimeTimelineBuffer {
 @MainActor
 enum P031RuntimeTimelineSubscriptionLoop {
     static func run(
-        runID: String,
-        reconnectDelayNanoseconds: UInt64,
-        shouldContinue: () -> Bool,
+        runID: String, reconnectDelayNanoseconds: UInt64, shouldContinue: () -> Bool,
         subscribeStream: (String) throws -> AsyncThrowingStream<P031RuntimeTimelineStreamItem, Error>,
         onConnectionStateChanged: ((TimelineObservationState) -> Void)? = nil,
         onEvent: (P031RuntimeTimelineEventPresentation) -> Void
     ) async {
-        var attempt = 0
-        var currentState: TimelineObservationState? = nil
+        var attempt = 0, currentState: TimelineObservationState? = nil
         let publishState: (TimelineObservationState) -> Void = { newState in
-            if currentState != newState {
-                currentState = newState
-                onConnectionStateChanged?(newState)
-            }
+            if currentState != newState { currentState = newState; onConnectionStateChanged?(newState) }
         }
-
         while !Task.isCancelled, shouldContinue() {
             do {
-                let stream = try subscribeStream(runID)
-                for try await item in stream {
+                for try await item in try subscribeStream(runID) {
                     try Task.checkCancellation()
                     guard shouldContinue() else { return }
-                    switch item {
-                    case .ready:
-                        attempt = 0
-                        publishState(.connected)
-                    case .event(let event):
-                        attempt = 0
-                        publishState(.connected)
-                        onEvent(event)
-                    }
+                    attempt = 0; publishState(.connected)
+                    if case .event(let event) = item { onEvent(event) }
                 }
             } catch is CancellationError {
-                publishState(.disconnected(reason: "cancelled"))
-                return
-            } catch {
-                // A dropped daemon or WebSocket connection is recoverable for the selected run.
-            }
-
-            guard !Task.isCancelled, shouldContinue() else {
-                publishState(.disconnected(reason: "stopped"))
-                return
-            }
-            attempt += 1
-            publishState(.reconnecting(attempt: attempt, since: Date()))
-            do {
-                try await Task.sleep(nanoseconds: reconnectDelayNanoseconds)
-            } catch {
-                publishState(.disconnected(reason: "reconnect sleep cancelled"))
-                return
-            }
+                publishState(.disconnected(reason: "cancelled")); return
+            } catch {}
+            guard !Task.isCancelled, shouldContinue() else { publishState(.disconnected(reason: "stopped")); return }
+            attempt += 1; publishState(.reconnecting(attempt: attempt, since: Date()))
+            do { try await Task.sleep(nanoseconds: reconnectDelayNanoseconds) }
+            catch { publishState(.disconnected(reason: "reconnect sleep cancelled")); return }
         }
         publishState(.disconnected(reason: "loop terminated"))
     }
 
-    // Convenience overload for simple event-only streams
     static func run(
-        runID: String,
-        reconnectDelayNanoseconds: UInt64,
-        shouldContinue: () -> Bool,
+        runID: String, reconnectDelayNanoseconds: UInt64, shouldContinue: () -> Bool,
         subscribe: @escaping (String) throws -> AsyncThrowingStream<P031RuntimeTimelineEventPresentation, Error>,
         onConnectionStateChanged: ((TimelineObservationState) -> Void)? = nil,
         onEvent: @escaping (P031RuntimeTimelineEventPresentation) -> Void
     ) async {
         await run(
-            runID: runID,
-            reconnectDelayNanoseconds: reconnectDelayNanoseconds,
-            shouldContinue: shouldContinue,
+            runID: runID, reconnectDelayNanoseconds: reconnectDelayNanoseconds, shouldContinue: shouldContinue,
             subscribeStream: { runID in
                 let eventStream = try subscribe(runID)
                 return AsyncThrowingStream { continuation in
                     let task = Task {
                         continuation.yield(.ready)
                         do {
-                            for try await event in eventStream {
-                                continuation.yield(.event(event))
-                            }
+                            for try await event in eventStream { continuation.yield(.event(event)) }
                             continuation.finish()
-                        } catch {
-                            continuation.finish(throwing: error)
-                        }
+                        } catch { continuation.finish(throwing: error) }
                     }
                     continuation.onTermination = { _ in task.cancel() }
                 }
             },
-            onConnectionStateChanged: onConnectionStateChanged,
-            onEvent: onEvent
+            onConnectionStateChanged: onConnectionStateChanged, onEvent: onEvent
         )
     }
 }
@@ -1117,102 +861,52 @@ enum P031RunDetailTab: String, CaseIterable, Identifiable {
 private enum P077CloseoutReadinessAnchor: Hashable { case card }
 
 nonisolated final class P081ApprovalActionAttemptStore: @unchecked Sendable {
-    private let defaults: UserDefaults
-    private let storageKey: String
-    private let makeID: @Sendable () -> String
-    private let lock = NSLock()
+    private let defaults: UserDefaults, storageKey: String, makeID: @Sendable () -> String, lock = NSLock()
 
-    init(
-        defaults: UserDefaults = .standard,
-        storageKey: String = "chainworks.p081.approval-action-attempts.v1",
-        makeID: @escaping @Sendable () -> String = { makeCallerRequestID() }
-    ) {
-        self.defaults = defaults
-        self.storageKey = storageKey
-        self.makeID = makeID
+    init(defaults: UserDefaults = .standard, storageKey: String = "chainworks.p081.approval-action-attempts.v1", makeID: @escaping @Sendable () -> String = { makeCallerRequestID() }) {
+        self.defaults = defaults; self.storageKey = storageKey; self.makeID = makeID
     }
 
     func idempotencyKey(for approvalID: String, action: P072ApprovalDecisionAction) -> String {
         let attemptKey = Self.attemptStorageKey(approvalID: approvalID, action: action)
-        lock.lock()
-        defer { lock.unlock() }
-
-        var attempts = loadLocked()
-        if let existing = attempts[attemptKey], Self.isValidCallerRequestID(existing) {
-            return existing
+        return withLock {
+            var attempts = loadLocked()
+            if let existing = attempts[attemptKey], Self.isValidCallerRequestID(existing) { return existing }
+            let created = makeID()
+            attempts[attemptKey] = created; saveLocked(attempts)
+            return created
         }
-
-        let created = makeID()
-        attempts[attemptKey] = created
-        saveLocked(attempts)
-        return created
     }
 
     func clear(approvalID: String, action: P072ApprovalDecisionAction) {
         let attemptKey = Self.attemptStorageKey(approvalID: approvalID, action: action)
-        lock.lock()
-        defer { lock.unlock() }
-
-        var attempts = loadLocked()
-        attempts.removeValue(forKey: attemptKey)
-        saveLocked(attempts)
+        withLock { var attempts = loadLocked(); attempts.removeValue(forKey: attemptKey); saveLocked(attempts) }
     }
 
-    func clearAll() {
-        lock.lock()
-        defer { lock.unlock() }
-        defaults.removeObject(forKey: storageKey)
-    }
+    func clearAll() { withLock { defaults.removeObject(forKey: storageKey) } }
 
-    private func loadLocked() -> [String: String] {
-        guard let raw = defaults.dictionary(forKey: storageKey) else {
-            return [:]
-        }
-        return raw.compactMapValues { $0 as? String }
-    }
-
+    private func withLock<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
+    private func loadLocked() -> [String: String] { (defaults.dictionary(forKey: storageKey) ?? [:]).compactMapValues { $0 as? String } }
     private func saveLocked(_ attempts: [String: String]) {
-        if attempts.isEmpty {
-            defaults.removeObject(forKey: storageKey)
-        } else {
-            defaults.set(attempts, forKey: storageKey)
-        }
+        if attempts.isEmpty { defaults.removeObject(forKey: storageKey) } else { defaults.set(attempts, forKey: storageKey) }
     }
 
-    private static func attemptStorageKey(
-        approvalID: String,
-        action: P072ApprovalDecisionAction
-    ) -> String {
-        let actionComponent: String
+    private static func attemptStorageKey(approvalID: String, action: P072ApprovalDecisionAction) -> String {
+        let component: String
         switch action {
-        case .approve:
-            actionComponent = "approve"
-        case .reject(let reason):
-            actionComponent = "reject:\(escaped(reason))"
+        case .approve: component = "approve"
+        case .reject(let reason): component = "reject:\(escaped(reason))"
         }
-        return "approval:\(escaped(approvalID))|action:\(actionComponent)"
+        return "approval:\(escaped(approvalID))|action:\(component)"
     }
 
-    private static func escaped(_ value: String) -> String {
-        value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? value
-    }
+    private static func escaped(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? value }
 
     private static func isValidCallerRequestID(_ value: String) -> Bool {
         let chars = Array(value)
-        guard chars.count == 36 else { return false }
-        for index in [8, 13, 18, 23] where chars[index] != "-" {
-            return false
-        }
-        guard chars[14] == "4" else { return false }
-        guard ["8", "9", "a", "b"].contains(chars[19]) else { return false }
-        return value.unicodeScalars.allSatisfy { scalar in
-            switch scalar.value {
-            case 45, 48...57, 97...102:
-                return true
-            default:
-                return false
-            }
-        }
+        guard chars.count == 36, [8, 13, 18, 23].allSatisfy({ chars[$0] == "-" }),
+              chars[14] == "4", ["8", "9", "a", "b"].contains(chars[19]) else { return false }
+        return value.unicodeScalars.allSatisfy { s in s.value == 45 || (48...57).contains(s.value) || (97...102).contains(s.value) }
     }
 }
 
@@ -1294,143 +988,67 @@ final class P031ThinReadDashboardModel: ObservableObject {
     }
 
     var daemonSchemaMismatchMessage: String? {
-        [
-            runsHome?.errorDescription,
-            runDetail?.errorDescription,
-            approvalInbox?.errorDescription,
-            daemonLifecycle?.errorDescription,
-        ]
-        .compactMap { $0 }
-        .first(where: P031ReadErrorPresenter.isSchemaMismatchDescription)
+        [runsHome?.errorDescription, runDetail?.errorDescription, approvalInbox?.errorDescription, daemonLifecycle?.errorDescription]
+            .compactMap { $0 }.first(where: P031ReadErrorPresenter.isSchemaMismatchDescription)
     }
 
     var daemonBuildMismatchMessage: String? {
-        guard let liveBuildSHA = daemonLifecycle?.buildSHA?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !liveBuildSHA.isEmpty,
-              let bundledBuildSHA = bundledDaemonBuildSHAAction()?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !bundledBuildSHA.isEmpty,
-              !Self.buildSHA(liveBuildSHA, matches: bundledBuildSHA)
-        else {
-            return nil
-        }
-        return "Live daemon build \(liveBuildSHA) does not match bundled daemon build \(bundledBuildSHA). Restart daemon to load the bundled control plane."
+        guard let live = daemonLifecycle?.buildSHA?.trimmingCharacters(in: .whitespacesAndNewlines), !live.isEmpty,
+              let bundled = bundledDaemonBuildSHAAction()?.trimmingCharacters(in: .whitespacesAndNewlines), !bundled.isEmpty,
+              !Self.buildSHA(live, matches: bundled) else { return nil }
+        return "Live daemon build \(live) does not match bundled daemon build \(bundled). Restart daemon to load the bundled control plane."
     }
 
     init<Store: P031WorkflowReadStore>(
         coordinator: P031ThinWorkflowScreenCoordinator<Store>,
-        settleApprovalAction: @escaping @Sendable (String, P072ApprovalDecisionAction) async -> String? = { _, _ in
-            "Approval write path is unavailable in this build."
-        },
-        restartDaemonAction: @escaping @MainActor @Sendable () async -> String? = {
-            await P031ThinReadDashboardModel.restartPackagedDaemon()
-        },
-        bundledDaemonBuildSHAAction: @escaping @Sendable () -> String? = {
-            P031ThinReadDashboardModel.bundledDaemonBuildSHA()
-        },
+        settleApprovalAction: @escaping @Sendable (String, P072ApprovalDecisionAction) async -> String? = { _, _ in "Approval write path is unavailable in this build." },
+        restartDaemonAction: @escaping @MainActor @Sendable () async -> String? = { await P031ThinReadDashboardModel.restartPackagedDaemon() },
+        bundledDaemonBuildSHAAction: @escaping @Sendable () -> String? = { P031ThinReadDashboardModel.bundledDaemonBuildSHA() },
         loadSchedulerHealthAction: @escaping @Sendable () async -> SchedulerHealthReadback? = { nil },
         runtimeTimelineFlushInterval: TimeInterval = 2.0
     ) {
-        self.settleApprovalAction = settleApprovalAction
-        self.restartDaemonAction = restartDaemonAction
-        self.bundledDaemonBuildSHAAction = bundledDaemonBuildSHAAction
-        self.loadSchedulerHealthAction = loadSchedulerHealthAction
+        self.settleApprovalAction = settleApprovalAction; self.restartDaemonAction = restartDaemonAction
+        self.bundledDaemonBuildSHAAction = bundledDaemonBuildSHAAction; self.loadSchedulerHealthAction = loadSchedulerHealthAction
         self.runtimeTimelineFlushInterval = runtimeTimelineFlushInterval
-        loadRunsHomeAction = { currentFreshness, showFirstRunOrientation in
-            await coordinator.loadRunsHome(
-                currentFreshness: currentFreshness,
-                showFirstRunOrientation: showFirstRunOrientation
-            )
-        }
-        loadRunDetailAction = { runID, currentFreshness in
-            await coordinator.loadRunDetail(runID: runID, currentFreshness: currentFreshness)
-        }
-        loadArtifactPreviewAction = { artifactID in
-            await coordinator.loadArtifactPreview(artifactID: artifactID)
-        }
-        resolveTimelineRawDetailAction = { handle in
-            await coordinator.resolveTimelineRawDetail(handle: handle)
-        }
-        loadApprovalInboxAction = { currentFreshness in
-            await coordinator.loadApprovalInbox(currentFreshness: currentFreshness)
-        }
-        loadDaemonLifecycleAction = { currentFreshness in
-            await coordinator.loadDaemonLifecycle(currentFreshness: currentFreshness)
-        }
-        let subscriptionCoordinator = P031ThinWorkflowSubscriptionCoordinator(store: coordinator.store)
-        subscribeRunStatusAction = { runID, currentFreshness in
-            try subscriptionCoordinator.runStatusPresentations(
-                runID: runID,
-                currentFreshness: currentFreshness
-            )
-        }
-        subscribeAllRunStatusAction = { currentFreshness in
-            try subscriptionCoordinator.allRunStatusPresentations(
-                currentFreshness: currentFreshness
-            )
-        }
-        subscribeRuntimeTimelineAction = { runID in
-            try subscriptionCoordinator.runtimeTimelinePresentations(runID: runID)
-        }
-        subscribeRuntimeTimelineStreamAction = { runID in
-            try subscriptionCoordinator.runtimeTimelineStream(runID: runID)
-        }
+        loadRunsHomeAction = { await coordinator.loadRunsHome(currentFreshness: $0, showFirstRunOrientation: $1) }
+        loadRunDetailAction = { await coordinator.loadRunDetail(runID: $0, currentFreshness: $1) }
+        loadArtifactPreviewAction = { await coordinator.loadArtifactPreview(artifactID: $0) }
+        resolveTimelineRawDetailAction = { await coordinator.resolveTimelineRawDetail(handle: $0) }
+        loadApprovalInboxAction = { await coordinator.loadApprovalInbox(currentFreshness: $0) }
+        loadDaemonLifecycleAction = { await coordinator.loadDaemonLifecycle(currentFreshness: $0) }
+        let subs = P031ThinWorkflowSubscriptionCoordinator(store: coordinator.store)
+        subscribeRunStatusAction = { try subs.runStatusPresentations(runID: $0, currentFreshness: $1) }
+        subscribeAllRunStatusAction = { try subs.allRunStatusPresentations(currentFreshness: $0) }
+        subscribeRuntimeTimelineAction = { try subs.runtimeTimelinePresentations(runID: $0) }
+        subscribeRuntimeTimelineStreamAction = { try subs.runtimeTimelineStream(runID: $0) }
     }
 
     deinit {
-        runStatusSubscriptionTask?.cancel()
-        allRunStatusSubscriptionTask?.cancel()
-        runtimeTimelineSubscriptionTask?.cancel()
-        runtimeTimelinePublishTask?.cancel()
+        runStatusSubscriptionTask?.cancel(); allRunStatusSubscriptionTask?.cancel()
+        runtimeTimelineSubscriptionTask?.cancel(); runtimeTimelinePublishTask?.cancel()
     }
 
-    static func bootstrap(
-        approvalActionAttemptStore: P081ApprovalActionAttemptStore = P081ApprovalActionAttemptStore()
-    ) -> P031ThinReadDashboardModel {
+    static func bootstrap(approvalActionAttemptStore: P081ApprovalActionAttemptStore = P081ApprovalActionAttemptStore()) -> P031ThinReadDashboardModel {
         let endpoint = DaemonClientEndpoint.operatorDefault()
-        let guideResource = P031OperatorWritePathGuideBootstrap.load()
-        let store = P031GraphQLWorkflowReadStore(
-            readTransport: P031URLSessionGraphQLReadTransport(endpoint: endpoint),
-            subscriptionTransport: P031URLSessionGraphQLSubscriptionTransport(endpoint: endpoint)
-        )
-        let approvalMutationClient = P072ApprovalMutationClient(
-            transport: P031URLSessionGraphQLReadTransport(endpoint: endpoint)
-        )
-        let coordinator = P031ThinWorkflowScreenCoordinator(
-            store: store,
-            writePathGuideData: guideResource.data
-        )
+        let readTransport = P031URLSessionGraphQLReadTransport(endpoint: endpoint)
+        let store = P031GraphQLWorkflowReadStore(readTransport: readTransport, subscriptionTransport: P031URLSessionGraphQLSubscriptionTransport(endpoint: endpoint))
+        let approvalMutationClient = P072ApprovalMutationClient(transport: readTransport)
+        let coordinator = P031ThinWorkflowScreenCoordinator(store: store, writePathGuideData: P031OperatorWritePathGuideBootstrap.load().data)
         let lifecycleClient = DaemonLifecycleClient(endpoint: endpoint)
         return P031ThinReadDashboardModel(
             coordinator: coordinator,
             settleApprovalAction: { approvalID, action in
                 do {
-                    let idempotencyKey = approvalActionAttemptStore.idempotencyKey(
-                        for: approvalID,
-                        action: action
-                    )
+                    let key = approvalActionAttemptStore.idempotencyKey(for: approvalID, action: action)
                     switch action {
-                    case .approve:
-                        _ = try await approvalMutationClient.approve(
-                            approvalID: approvalID,
-                            idempotencyKey: idempotencyKey
-                        )
-                    case .reject(let reason):
-                        _ = try await approvalMutationClient.reject(
-                            approvalID: approvalID,
-                            reason: reason,
-                            idempotencyKey: idempotencyKey
-                        )
+                    case .approve: _ = try await approvalMutationClient.approve(approvalID: approvalID, idempotencyKey: key)
+                    case .reject(let reason): _ = try await approvalMutationClient.reject(approvalID: approvalID, reason: reason, idempotencyKey: key)
                     }
                     approvalActionAttemptStore.clear(approvalID: approvalID, action: action)
                     return nil
-                } catch {
-                    // On error the key is retained so the next retry reuses the same key.
-                    return P031ReadErrorPresenter.description(for: error)
-                }
+                } catch { return P031ReadErrorPresenter.description(for: error) }
             },
-            loadSchedulerHealthAction: {
-                try? await lifecycleClient.schedulerReadback()
-            }
+            loadSchedulerHealthAction: { try? await lifecycleClient.schedulerReadback() }
         )
     }
 
@@ -1605,35 +1223,20 @@ final class P031ThinReadDashboardModel: ObservableObject {
         async let daemonTask = loadDaemonLifecycleAction(daemonFreshness)
         async let schedulerTask = loadSchedulerHealthAction()
 
-        let runsPresentation = await runsTask
-        let approvalsPresentation = await approvalsTask
-        let daemonPresentation = await daemonTask
-        let schedulerResult = await schedulerTask
+        let (runsPresentation, approvalsPresentation, daemonPresentation, schedulerResult) = await (runsTask, approvalsTask, daemonTask, schedulerTask)
+        runsFreshness = runsPresentation.freshness; approvalFreshness = approvalsPresentation.freshness; daemonFreshness = daemonPresentation.freshness
+        runsHome = runsPresentation; approvalInbox = approvalsPresentation; daemonLifecycle = daemonPresentation; schedulerHealth = schedulerResult
 
-        runsFreshness = runsPresentation.freshness
-        approvalFreshness = approvalsPresentation.freshness
-        daemonFreshness = daemonPresentation.freshness
-
-        runsHome = runsPresentation
-        approvalInbox = approvalsPresentation
-        daemonLifecycle = daemonPresentation
-        schedulerHealth = schedulerResult
-
-        let availableRunIDs = runsPresentation.rows.map { $0.runID }
+        let availableRunIDs = runsPresentation.rows.map(\.runID)
         if let selectedRunID, availableRunIDs.contains(selectedRunID) {
-            let currentSelectionEpoch = selectionEpoch
-            await loadRunDetail(for: selectedRunID, expectedSelectionEpoch: currentSelectionEpoch)
+            await loadRunDetail(for: selectedRunID, expectedSelectionEpoch: selectionEpoch)
             startLiveSubscriptions(for: selectedRunID)
         } else if let firstRunID = availableRunIDs.first {
-            selectionEpoch += 1
-            let currentSelectionEpoch = selectionEpoch
-            selectedRunID = firstRunID
-            await loadRunDetail(for: firstRunID, expectedSelectionEpoch: currentSelectionEpoch)
+            selectionEpoch += 1; selectedRunID = firstRunID
+            await loadRunDetail(for: firstRunID, expectedSelectionEpoch: selectionEpoch)
             startLiveSubscriptions(for: firstRunID)
         } else {
-            selectedRunID = nil
-            runDetail = nil
-            stopLiveSubscriptions()
+            selectedRunID = nil; runDetail = nil; stopLiveSubscriptions()
         }
         await refreshEscalationAttentionSnapshots(for: availableRunIDs)
     }
@@ -1647,12 +1250,9 @@ final class P031ThinReadDashboardModel: ObservableObject {
         selectionEpoch += 1
         let currentSelectionEpoch = selectionEpoch
         recordTaskAttempt("runs.select_run", result: "started")
-        selectedRunID = runID
-        runDetail = nil
-        isTopologyStaleAfterReconnect = false
+        selectedRunID = runID; runDetail = nil; isTopologyStaleAfterReconnect = false
         resetRuntimeTimelineBuffer()
-        reconnectDetailTask?.cancel()
-        reconnectDetailTask = nil
+        reconnectDetailTask?.cancel(); reconnectDetailTask = nil
         startLiveSubscriptions(for: runID)
         Task { await loadRunDetail(for: runID, expectedSelectionEpoch: currentSelectionEpoch) }
     }
@@ -1663,113 +1263,76 @@ final class P031ThinReadDashboardModel: ObservableObject {
         return preview
     }
 
-    func resolveTimelineRawDetail(handle: String) async -> P031TimelineRawDetailReadModel {
-        await resolveTimelineRawDetailAction(handle)
-    }
-
+    func resolveTimelineRawDetail(handle: String) async -> P031TimelineRawDetailReadModel { await resolveTimelineRawDetailAction(handle) }
     func isResolvingApproval(_ approvalID: String) -> Bool { resolvingApprovalIDs.contains(approvalID) }
 
     func settleApproval(_ approvalID: String, action: P072ApprovalDecisionAction) async {
         guard !resolvingApprovalIDs.contains(approvalID) else {
-            recordTaskAttempt("runs.settle_approval", result: "blocked", blockedReason: "already_resolving")
-            return
+            recordTaskAttempt("runs.settle_approval", result: "blocked", blockedReason: "already_resolving"); return
         }
-        resolvingApprovalIDs.insert(approvalID)
-        approvalActionError = nil
+        resolvingApprovalIDs.insert(approvalID); approvalActionError = nil
         defer { resolvingApprovalIDs.remove(approvalID) }
-
         if let error = await settleApprovalAction(approvalID, action) {
-            approvalActionError = error
-            recordTaskAttempt("runs.settle_approval", result: "blocked", blockedReason: "write_failed")
-            return
+            approvalActionError = error; recordTaskAttempt("runs.settle_approval", result: "blocked", blockedReason: "write_failed"); return
         }
-        recordTaskAttempt("runs.settle_approval", result: "succeeded")
-        await refreshAll()
+        recordTaskAttempt("runs.settle_approval", result: "succeeded"); await refreshAll()
     }
 
     func restartDaemonForSchemaMismatch() async { await restartDaemonForUpdateRequired() }
 
     func restartDaemonForUpdateRequired() async {
         guard !isRestartingDaemon else {
-            recordTaskAttempt("system.restart_daemon", result: "blocked", blockedReason: "already_restarting")
-            return
+            recordTaskAttempt("system.restart_daemon", result: "blocked", blockedReason: "already_restarting"); return
         }
-        isRestartingDaemon = true
-        daemonRestartError = nil
+        isRestartingDaemon = true; daemonRestartError = nil
         defer { isRestartingDaemon = false }
-
         if let error = await restartDaemonAction() {
-            daemonRestartError = error
-            recordTaskAttempt("system.restart_daemon", result: "blocked", blockedReason: "restart_failed")
-            return
+            daemonRestartError = error; recordTaskAttempt("system.restart_daemon", result: "blocked", blockedReason: "restart_failed"); return
         }
-        recordTaskAttempt("system.restart_daemon", result: "succeeded")
-        await refreshAll()
+        recordTaskAttempt("system.restart_daemon", result: "succeeded"); await refreshAll()
     }
 
     func refreshDaemonLifecycle() async {
         let presentation = await loadDaemonLifecycleAction(daemonFreshness)
-        daemonFreshness = presentation.freshness
-        daemonLifecycle = presentation
+        daemonFreshness = presentation.freshness; daemonLifecycle = presentation
         schedulerHealth = await loadSchedulerHealthAction()
     }
 
     private func loadRunDetail(for runID: String, expectedSelectionEpoch: Int? = nil) async {
         detailRequestEpoch += 1
-        let thisDetailEpoch = detailRequestEpoch
-        let targetSelectionEpoch = expectedSelectionEpoch ?? selectionEpoch
+        let thisDetailEpoch = detailRequestEpoch, targetSelectionEpoch = expectedSelectionEpoch ?? selectionEpoch
         ensureEscalationAttentionObserver()
         let presentation = await loadRunDetailAction(runID, runDetailFreshness)
-        guard selectedRunID == runID,
-              selectionEpoch == targetSelectionEpoch,
-              detailRequestEpoch == thisDetailEpoch else { return }
+        guard selectedRunID == runID, selectionEpoch == targetSelectionEpoch, detailRequestEpoch == thisDetailEpoch else { return }
 
-        // OPS-002: Preserve clientObservedAt for unchanged active agents across refetches
         var adjustedEntries = presentation.activeAgentTimelineEntries
         if let existing = runDetail, existing.runID == runID {
             adjustedEntries = adjustedEntries.map { newEntry in
-                if let old = existing.activeAgentTimelineEntries.first(where: {
-                    $0.agentID == newEntry.agentID &&
-                    $0.agentExecutionID == newEntry.agentExecutionID &&
-                    $0.stageExecutionID == newEntry.stageExecutionID &&
-                    $0.attemptIndex == newEntry.attemptIndex
-                }) {
-                    let hasChanged = old.status != newEntry.status
-                        || old.eventCount != newEntry.eventCount
-                        || old.timestamp != newEntry.timestamp
-                    if !hasChanged {
-                        return newEntry.withClientObservedAt(old.clientObservedAt)
-                    }
-                }
-                return newEntry
+                guard let old = existing.activeAgentTimelineEntries.first(where: {
+                    $0.agentID == newEntry.agentID && $0.agentExecutionID == newEntry.agentExecutionID
+                        && $0.stageExecutionID == newEntry.stageExecutionID && $0.attemptIndex == newEntry.attemptIndex
+                }), old.status == newEntry.status, old.eventCount == newEntry.eventCount, old.timestamp == newEntry.timestamp
+                else { return newEntry }
+                return newEntry.withClientObservedAt(old.clientObservedAt)
             }
         }
-
         runDetailFreshness = presentation.freshness
         runDetail = presentation.withActiveAgentTimelineEntries(adjustedEntries)
         isTopologyStaleAfterReconnect = false
-        if presentation.escalationChains.isEmpty {
-            EscalationReadAdapterRegistry.shared.reset(runId: runID)
-        } else {
-            EscalationReadAdapterRegistry.shared.applyChains(presentation.escalationChains, for: runID)
-        }
+        if presentation.escalationChains.isEmpty { EscalationReadAdapterRegistry.shared.reset(runId: runID) }
+        else { EscalationReadAdapterRegistry.shared.applyChains(presentation.escalationChains, for: runID) }
     }
 
     private func refreshEscalationAttentionSnapshots(for runIDs: [String]) async {
         ensureEscalationAttentionObserver()
         let uniqueRunIDs = Array(Set(runIDs)).sorted()
-        guard !uniqueRunIDs.isEmpty else {
-            EscalationReadAdapterRegistry.shared.applyVisibleRunChains([:])
-            return
-        }
-
+        guard !uniqueRunIDs.isEmpty else { EscalationReadAdapterRegistry.shared.applyVisibleRunChains([:]); return }
         var chainsByRunID: [String: [EscalationChainStateDTO]] = [:]
         for runID in uniqueRunIDs {
-            if selectedRunID == runID, let runDetail {
-                chainsByRunID[runID] = runDetail.escalationChains
+            if selectedRunID == runID, let chains = runDetail?.escalationChains {
+                chainsByRunID[runID] = chains
             } else {
-                let presentation = await loadRunDetailAction(runID, runDetailFreshness)
-                chainsByRunID[runID] = presentation.escalationChains
+                chainsByRunID[runID] = (await loadRunDetailAction(runID, runDetailFreshness)).escalationChains
             }
         }
         EscalationReadAdapterRegistry.shared.applyVisibleRunChains(chainsByRunID)
@@ -1777,15 +1340,11 @@ final class P031ThinReadDashboardModel: ObservableObject {
 
     private func ensureEscalationAttentionObserver() {
         guard escalationAttentionObserverID == nil else { return }
-        escalationAttentionObserverID = EscalationReadAdapterRegistry.shared.addAttentionObserver { [weak self] snapshots in
-            self?.escalationAttentionSnapshots = snapshots
-        }
+        escalationAttentionObserverID = EscalationReadAdapterRegistry.shared.addAttentionObserver { [weak self] in self?.escalationAttentionSnapshots = $0 }
     }
 
     private func startLiveSubscriptions(for runID: String) {
-        startAllRunEscalationAttentionSubscription()
-        startRunStatusSubscription(for: runID)
-        startRuntimeTimelineSubscription(for: runID)
+        startAllRunEscalationAttentionSubscription(); startRunStatusSubscription(for: runID); startRuntimeTimelineSubscription(for: runID)
     }
 
     private func startAllRunEscalationAttentionSubscription() {
@@ -1794,37 +1353,27 @@ final class P031ThinReadDashboardModel: ObservableObject {
         allRunStatusSubscriptionTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let stream = try self.subscribeAllRunStatusAction(freshness)
-                for try await _ in stream {
-                    try Task.checkCancellation()
-                    await self.refreshEscalationAttentionFromAllRuns()
+                for try await _ in try self.subscribeAllRunStatusAction(freshness) {
+                    try Task.checkCancellation(); await self.refreshEscalationAttentionFromAllRuns()
                 }
-            } catch is CancellationError {
-                return
-            } catch {
-                return
-            }
+            } catch {}
         }
     }
 
     private func startRunStatusSubscription(for runID: String) {
         guard subscribedRunID != runID || runStatusSubscriptionTask == nil || runStatusSubscriptionTask?.isCancelled == true else { return }
-        runStatusSubscriptionTask?.cancel()
-        subscribedRunID = runID
-        let freshness = runDetailFreshness
-        let currentSelectionEpoch = selectionEpoch
+        runStatusSubscriptionTask?.cancel(); subscribedRunID = runID
+        let freshness = runDetailFreshness, currentSelectionEpoch = selectionEpoch
         runStatusSubscriptionTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let stream = try self.subscribeRunStatusAction(runID, freshness)
-                for try await event in stream {
+                for try await event in try self.subscribeRunStatusAction(runID, freshness) {
                     try Task.checkCancellation()
                     guard self.selectedRunID == runID, self.selectionEpoch == currentSelectionEpoch else { return }
                     await self.refreshSelectedRunAfterSubscriptionEvent(runID: event.runID)
                 }
-            } catch is CancellationError {
-                return
-            } catch {
+            } catch is CancellationError { return }
+            catch {
                 guard self.selectedRunID == runID, self.selectionEpoch == currentSelectionEpoch else { return }
                 await self.refreshSelectedRunAfterSubscriptionEvent(runID: runID)
             }
@@ -1835,44 +1384,33 @@ final class P031ThinReadDashboardModel: ObservableObject {
         isTopologyStaleAfterReconnect = true
         runtimeTimelineBuffer.invalidateUnprovenAttribution()
         reconnectDetailTask?.cancel()
-        reconnectDetailTask = Task { [weak self] in
-            await self?.loadRunDetail(for: runID, expectedSelectionEpoch: expectedSelectionEpoch)
-        }
+        reconnectDetailTask = Task { [weak self] in await self?.loadRunDetail(for: runID, expectedSelectionEpoch: expectedSelectionEpoch) }
     }
 
     private func startRuntimeTimelineSubscription(for runID: String) {
         guard subscribedRuntimeTimelineRunID != runID || runtimeTimelineSubscriptionTask == nil || runtimeTimelineSubscriptionTask?.isCancelled == true else { return }
-        runtimeTimelineSubscriptionTask?.cancel()
-        subscribedRuntimeTimelineRunID = runID
+        runtimeTimelineSubscriptionTask?.cancel(); subscribedRuntimeTimelineRunID = runID
         subscriptionEpoch += 1
-        let thisSubEpoch = subscriptionEpoch
-        let thisSelEpoch = selectionEpoch
+        let thisSubEpoch = subscriptionEpoch, thisSelEpoch = selectionEpoch
         let isCurrent: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
             return self.selectedRunID == runID && self.subscribedRuntimeTimelineRunID == runID
                 && self.subscriptionEpoch == thisSubEpoch && self.selectionEpoch == thisSelEpoch
         }
-        resetRuntimeTimelineBuffer()
-        timelineObservationState = .connecting
+        resetRuntimeTimelineBuffer(); timelineObservationState = .connecting
         runtimeTimelineSubscriptionTask = Task { [weak self] in
             guard let self else { return }
             await P031RuntimeTimelineSubscriptionLoop.run(
-                runID: runID,
-                reconnectDelayNanoseconds: self.runtimeTimelineReconnectDelayNanoseconds,
-                shouldContinue: isCurrent,
-                subscribeStream: self.subscribeRuntimeTimelineStreamAction,
+                runID: runID, reconnectDelayNanoseconds: self.runtimeTimelineReconnectDelayNanoseconds,
+                shouldContinue: isCurrent, subscribeStream: self.subscribeRuntimeTimelineStreamAction,
                 onConnectionStateChanged: { [weak self] state in
                     guard let self, isCurrent() else { return }
                     self.timelineObservationState = state
-                    if state.isReconnecting {
-                        self.handleTimelineReconnectOrGap(runID: runID, expectedSelectionEpoch: thisSelEpoch)
-                    }
+                    if state.isReconnecting { self.handleTimelineReconnectOrGap(runID: runID, expectedSelectionEpoch: thisSelEpoch) }
                 },
                 onEvent: { [weak self] event in
                     guard let self, isCurrent() else { return }
-                    if event.gapDetected {
-                        self.handleTimelineReconnectOrGap(runID: runID, expectedSelectionEpoch: thisSelEpoch)
-                    }
+                    if event.gapDetected { self.handleTimelineReconnectOrGap(runID: runID, expectedSelectionEpoch: thisSelEpoch) }
                     self.recordRuntimeTimelineEvent(event)
                 }
             )
@@ -1881,152 +1419,91 @@ final class P031ThinReadDashboardModel: ObservableObject {
 
     private func stopLiveSubscriptions() {
         stopRunStatusSubscription()
-        runtimeTimelineSubscriptionTask?.cancel()
-        runtimeTimelineSubscriptionTask = nil
-        reconnectDetailTask?.cancel()
-        reconnectDetailTask = nil
-        runtimeTimelinePublishTask?.cancel()
-        runtimeTimelinePublishTask = nil
+        runtimeTimelineSubscriptionTask?.cancel(); runtimeTimelineSubscriptionTask = nil
+        reconnectDetailTask?.cancel(); reconnectDetailTask = nil
+        runtimeTimelinePublishTask?.cancel(); runtimeTimelinePublishTask = nil
         subscribedRuntimeTimelineRunID = nil
         timelineObservationState = .disconnected(reason: "subscriptions stopped")
         resetRuntimeTimelineBuffer()
     }
 
-    private func stopRunStatusSubscription() {
-        runStatusSubscriptionTask?.cancel()
-        runStatusSubscriptionTask = nil
-        subscribedRunID = nil
-    }
+    private func stopRunStatusSubscription() { runStatusSubscriptionTask?.cancel(); runStatusSubscriptionTask = nil; subscribedRunID = nil }
 
     private func recordRuntimeTimelineEvent(_ event: P031RuntimeTimelineEventPresentation) {
         let forcePublish = Self.isRuntimeTimelineTerminalEvent(event)
-        let durableAttempt = currentDurableStageAttempt(for: event.stageID, runID: event.runID)
-        let activeEntries: [P031ActiveAgentTimelinePresentation] = {
-            guard !isTopologyStaleAfterReconnect,
-                  let currentRunDetail = runDetail,
-                  currentRunDetail.runID == event.runID,
-                  event.runID == selectedRunID else { return [] }
-            return currentRunDetail.activeAgentTimelineEntries
-        }()
+        let activeEntries = (!isTopologyStaleAfterReconnect && runDetail?.runID == event.runID && event.runID == selectedRunID)
+            ? (runDetail?.activeAgentTimelineEntries ?? []) : []
         var holdCopy = timelineInspectionHold
         runtimeTimelineBuffer.record(
-            event,
-            selectedRunID: selectedRunID,
-            inspectionHold: &holdCopy,
-            durableStageAttempt: durableAttempt,
-            activeAgentTimelineEntries: activeEntries,
-            isTopologyStaleAfterReconnect: isTopologyStaleAfterReconnect
+            event, selectedRunID: selectedRunID, inspectionHold: &holdCopy,
+            durableStageAttempt: currentDurableStageAttempt(for: event.stageID, runID: event.runID),
+            activeAgentTimelineEntries: activeEntries, isTopologyStaleAfterReconnect: isTopologyStaleAfterReconnect
         )
-        if holdCopy != timelineInspectionHold {
-            timelineInspectionHold = holdCopy
-        }
+        if holdCopy != timelineInspectionHold { timelineInspectionHold = holdCopy }
         scheduleRuntimeTimelinePublish(force: forcePublish || runtimeTimelineEvents.isEmpty)
     }
 
     private func currentDurableStageAttempt(for stageID: String?, runID: String? = nil) -> Int? {
-        guard !isTopologyStaleAfterReconnect else { return nil }
-        guard let stageID, let currentRunDetail = runDetail else { return nil }
-        if let runID, currentRunDetail.runID != runID { return nil }
-        guard currentRunDetail.runID == selectedRunID else { return nil }
-        guard let stage = currentRunDetail.stageTopology.first(where: { $0.stageID == stageID }) else {
-            return nil
-        }
-        if let attemptNumber = stage.attemptNumber {
-            return attemptNumber
-        }
-        if let attemptText = stage.attemptText,
-           let lastToken = attemptText.split(separator: " ").last,
-           let num = Int(lastToken) {
-            return num
-        }
-        if !stage.occurrences.isEmpty {
-            return stage.occurrences.count
-        }
-        return nil
+        guard !isTopologyStaleAfterReconnect, let stageID, let currentRunDetail = runDetail,
+              (runID == nil || currentRunDetail.runID == runID), currentRunDetail.runID == selectedRunID,
+              let stage = currentRunDetail.stageTopology.first(where: { $0.stageID == stageID }) else { return nil }
+        if let n = stage.attemptNumber { return n }
+        if let token = stage.attemptText?.split(separator: " ").last, let n = Int(token) { return n }
+        return stage.occurrences.isEmpty ? nil : stage.occurrences.count
     }
 
     private func scheduleRuntimeTimelinePublish(force: Bool) {
         guard !runtimeTimelineBuffer.events.isEmpty else { return }
         let elapsed = Date().timeIntervalSince(runtimeTimelineLastPublish)
-        if force || runtimeTimelineFlushInterval <= 0 || elapsed >= runtimeTimelineFlushInterval {
-            publishRuntimeTimelineEvents()
-            return
-        }
+        if force || runtimeTimelineFlushInterval <= 0 || elapsed >= runtimeTimelineFlushInterval { publishRuntimeTimelineEvents(); return }
         guard runtimeTimelinePublishTask == nil else { return }
         let delay = max(0, runtimeTimelineFlushInterval - elapsed)
         runtimeTimelinePublishTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            await MainActor.run {
-                self?.publishRuntimeTimelineEvents()
-            }
+            await MainActor.run { self?.publishRuntimeTimelineEvents() }
         }
     }
 
     private func publishRuntimeTimelineEvents() {
-        runtimeTimelinePublishTask?.cancel()
-        runtimeTimelinePublishTask = nil
-        runtimeTimelineEvents = runtimeTimelineBuffer.events
-        runtimeTimelineLastPublish = Date()
-        P036UICounters.shared.recordTimelineBatchFlush(
-            entryCount: runtimeTimelineEvents.count,
-            reduceMotion: false
-        )
+        runtimeTimelinePublishTask?.cancel(); runtimeTimelinePublishTask = nil
+        runtimeTimelineEvents = runtimeTimelineBuffer.events; runtimeTimelineLastPublish = Date()
+        P036UICounters.shared.recordTimelineBatchFlush(entryCount: runtimeTimelineEvents.count, reduceMotion: false)
     }
 
     private func resetRuntimeTimelineBuffer() {
-        runtimeTimelinePublishTask?.cancel()
-        runtimeTimelinePublishTask = nil
-        runtimeTimelineBuffer.reset()
-        timelineInspectionHold.clear()
-        runtimeTimelineEvents = []
-        runtimeTimelineLastPublish = Date.distantPast
+        runtimeTimelinePublishTask?.cancel(); runtimeTimelinePublishTask = nil
+        runtimeTimelineBuffer.reset(); timelineInspectionHold.clear()
+        runtimeTimelineEvents = []; runtimeTimelineLastPublish = Date.distantPast
     }
 
-    private static func isRuntimeTimelineTerminalEvent(
-        _ event: P031RuntimeTimelineEventPresentation
-    ) -> Bool {
-        event.surfaceLabel == "final_response"
-            || event.eventKind == "session_completed"
-            || event.eventKind == "session_failed"
+    private static func isRuntimeTimelineTerminalEvent(_ event: P031RuntimeTimelineEventPresentation) -> Bool {
+        event.surfaceLabel == "final_response" || event.eventKind == "session_completed" || event.eventKind == "session_failed"
     }
 
     private func refreshSelectedRunAfterSubscriptionEvent(runID: String) async {
         let expectedSelectionEpoch = selectionEpoch
         guard selectedRunID == runID else { return }
-
         async let runsTask = loadRunsHomeAction(runsFreshness, false)
         async let approvalsTask = loadApprovalInboxAction(approvalFreshness)
         async let schedulerTask = loadSchedulerHealthAction()
-
-        let runsPresentation = await runsTask
-        let approvalsPresentation = await approvalsTask
-        let schedulerResult = await schedulerTask
-
+        let (runsPresentation, approvalsPresentation, schedulerResult) = await (runsTask, approvalsTask, schedulerTask)
         guard selectedRunID == runID, selectionEpoch == expectedSelectionEpoch else { return }
-        runsFreshness = runsPresentation.freshness
-        approvalFreshness = approvalsPresentation.freshness
-        runsHome = runsPresentation
-        approvalInbox = approvalsPresentation
-        schedulerHealth = schedulerResult
+        runsFreshness = runsPresentation.freshness; approvalFreshness = approvalsPresentation.freshness
+        runsHome = runsPresentation; approvalInbox = approvalsPresentation; schedulerHealth = schedulerResult
         await refreshEscalationAttentionSnapshots(for: runsPresentation.rows.map(\.runID))
         await loadRunDetail(for: runID, expectedSelectionEpoch: expectedSelectionEpoch)
     }
 
     private func refreshEscalationAttentionFromAllRuns() async {
         let runsPresentation = await loadRunsHomeAction(runsFreshness, false)
-        runsFreshness = runsPresentation.freshness
-        runsHome = runsPresentation
+        runsFreshness = runsPresentation.freshness; runsHome = runsPresentation
         await refreshEscalationAttentionSnapshots(for: runsPresentation.rows.map(\.runID))
     }
 
     private static func restartPackagedDaemon() async -> String? {
 #if os(macOS)
-        do {
-            try await Chainworks_ForgeApp.restartPackagedDaemonAgent()
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+        do { try await Chainworks_ForgeApp.restartPackagedDaemonAgent(); return nil }
+        catch { return error.localizedDescription }
 #else
         return "Daemon restart is only available on macOS."
 #endif
@@ -2034,65 +1511,34 @@ final class P031ThinReadDashboardModel: ObservableObject {
 
     nonisolated static func bundledDaemonBuildSHA(bundle: Bundle = .main) -> String? {
         guard let url = bundle.url(forResource: "bundled-daemon-build-sha", withExtension: "txt"),
-              let data = try? Data(contentsOf: url),
-              let raw = String(data: data, encoding: .utf8)
-        else {
-            return nil
-        }
+              let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    nonisolated private static func buildSHA(
-        _ liveBuildSHA: String,
-        matches bundledBuildSHA: String
-    ) -> Bool {
-        liveBuildSHA == bundledBuildSHA
-            || liveBuildSHA.hasPrefix("\(bundledBuildSHA)-")
-            || bundledBuildSHA.hasPrefix("\(liveBuildSHA)-")
+    nonisolated private static func buildSHA(_ live: String, matches bundled: String) -> Bool {
+        live == bundled || live.hasPrefix("\(bundled)-") || bundled.hasPrefix("\(live)-")
     }
 }
 
 private struct P031DaemonUpdateRequiredCard: View {
-    let title: String
-    let message: String
-    let restartError: String?
-    let isRestarting: Bool
-    let onRestart: () -> Void
+    let title: String, message: String, restartError: String?, isRestarting: Bool, onRestart: () -> Void
 
     var body: some View {
-        P031CalloutCard(
-            title: title,
-            bodyText: message,
-            accentColor: .orange
-        ) {
+        P031CalloutCard(title: title, bodyText: message, accentColor: .orange) {
             HStack(spacing: 10) {
-                Button {
-                    onRestart()
-                } label: {
-                    Label(
-                        isRestarting ? "Restarting daemon" : "Restart daemon",
-                        systemImage: "arrow.triangle.2.circlepath"
-                    )
+                Button(action: onRestart) {
+                    Label(isRestarting ? "Restarting daemon" : "Restart daemon", systemImage: "arrow.triangle.2.circlepath")
                 }
-                .disabled(isRestarting)
-                .controlSize(.small)
+                .disabled(isRestarting).controlSize(.small)
                 .accessibilityIdentifier("p031-daemon-schema-mismatch-restart")
-
-                if let restartError {
-                    Text(restartError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
+                if let restartError { Text(restartError).font(.caption).foregroundStyle(.red) }
             }
         }
     }
 }
 
-struct P031OperatorWritePathGuideBootstrapResource {
-    let data: Data?
-    let url: URL?
-}
+struct P031OperatorWritePathGuideBootstrapResource { let data: Data?; let url: URL? }
 
 enum P031OperatorWritePathGuideBootstrap {
     private static let guideResourceName = "p031-operator-write-path-guide"
@@ -2101,28 +1547,17 @@ enum P031OperatorWritePathGuideBootstrap {
 
     static func load(
         currentDirectoryPath: String = FileManager.default.currentDirectoryPath,
-        bundledURL: URL? = Bundle.main.url(
-            forResource: guideResourceName,
-            withExtension: guideResourceExtension
-        ),
+        bundledURL: URL? = Bundle.main.url(forResource: guideResourceName, withExtension: guideResourceExtension),
         sourceFilePath: String = #filePath,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> P031OperatorWritePathGuideBootstrapResource {
-        if let bundledURL, let data = try? Data(contentsOf: bundledURL) {
-            return P031OperatorWritePathGuideBootstrapResource(data: data, url: bundledURL)
-        }
-        guard shouldUseSourceFallback(environment: environment) else {
-            return P031OperatorWritePathGuideBootstrapResource(data: nil, url: nil)
-        }
-
+        if let bundledURL, let data = try? Data(contentsOf: bundledURL) { return .init(data: data, url: bundledURL) }
+        guard shouldUseSourceFallback(environment: environment) else { return .init(data: nil, url: nil) }
         let url = AppConfiguration.preferredExampleURL(
-            repoRelativePath: guideRepoRelativePath,
-            bundledURL: bundledURL,
-            currentDirectoryPath: currentDirectoryPath,
-            sourceFilePath: sourceFilePath
+            repoRelativePath: guideRepoRelativePath, bundledURL: bundledURL,
+            currentDirectoryPath: currentDirectoryPath, sourceFilePath: sourceFilePath
         )
-        let data = url.flatMap { try? Data(contentsOf: $0) }
-        return P031OperatorWritePathGuideBootstrapResource(data: data, url: url)
+        return .init(data: url.flatMap { try? Data(contentsOf: $0) }, url: url)
     }
 
     static func shouldUseSourceFallback(environment: [String: String]) -> Bool {
@@ -2131,39 +1566,22 @@ enum P031OperatorWritePathGuideBootstrap {
 }
 
 private struct P031CalloutCard<Footer: View>: View {
-    let title: String
-    let bodyText: String
-    let accentColor: Color
+    let title: String, bodyText: String, accentColor: Color
     @ViewBuilder var footer: Footer
 
-    init(
-        title: String,
-        bodyText: String,
-        accentColor: Color,
-        @ViewBuilder footer: () -> Footer = { EmptyView() }
-    ) {
-        self.title = title
-        self.bodyText = bodyText
-        self.accentColor = accentColor
-        self.footer = footer()
+    init(title: String, bodyText: String, accentColor: Color, @ViewBuilder footer: () -> Footer = { EmptyView() }) {
+        self.title = title; self.bodyText = bodyText; self.accentColor = accentColor; self.footer = footer()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.headline)
-            Text(bodyText)
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            Text(title).font(.headline)
+            Text(bodyText).font(.callout).foregroundStyle(.secondary)
             footer
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
         .background(accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(accentColor.opacity(0.2), lineWidth: 1)
-        )
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(accentColor.opacity(0.2), lineWidth: 1))
     }
 }
 
@@ -2174,61 +1592,33 @@ private struct P031RunsHomeRowCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(row.title)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
+                Text(row.title).font(.headline).foregroundStyle(.primary)
                 Spacer()
                 P031FreshnessBadge(state: row.freshnessState)
             }
             if let workflowLabel = row.workflowLabel {
-                Text(workflowLabel)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                Text(workflowLabel).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
-            Text(row.statusLabel)
-                .font(.subheadline.weight(.medium))
-            if let closeoutReadinessSignalLabel = row.closeoutReadinessSignalLabel {
-                Label(closeoutReadinessSignalLabel, systemImage: "checkmark.seal")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("p077-closeout-readiness-sidebar-signal")
-            }
-            if let implementationCompletionSignalLabel = row.implementationCompletionSignalLabel {
-                Label(implementationCompletionSignalLabel, systemImage: "wrench.and.screwdriver")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("p088-implementation-completion-sidebar-signal")
-            }
-            if let sideEffectSignalLabel = row.sideEffectSignalLabel {
-                Label(sideEffectSignalLabel, systemImage: "externaldrive.badge.exclamationmark")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("p078-side-effect-sidebar-signal")
-            }
-            if let progressLabel = row.progressLabel {
-                Text(progressLabel)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Text(row.statusLabel).font(.subheadline.weight(.medium))
+            signalRow(row.closeoutReadinessSignalLabel, icon: "checkmark.seal", id: "p077-closeout-readiness-sidebar-signal")
+            signalRow(row.implementationCompletionSignalLabel, icon: "wrench.and.screwdriver", id: "p088-implementation-completion-sidebar-signal")
+            signalRow(row.sideEffectSignalLabel, icon: "externaldrive.badge.exclamationmark", id: "p078-side-effect-sidebar-signal")
+            if let progressLabel = row.progressLabel { Text(progressLabel).font(.caption).foregroundStyle(.secondary) }
             if let pendingApprovalsLabel = row.pendingApprovalsLabel {
-                Label(pendingApprovalsLabel, systemImage: "checklist")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Label(pendingApprovalsLabel, systemImage: "checklist").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(isSelected ? Color.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
-        )
-        .accessibilityLabel(row.accessibilityLabel)
-        .accessibilityIdentifier("runs-home-run-row")
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(isSelected ? Color.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1))
+        .accessibilityLabel(row.accessibilityLabel).accessibilityIdentifier("runs-home-run-row")
+    }
+
+    @ViewBuilder
+    private func signalRow(_ text: String?, icon: String, id: String) -> some View {
+        if let text {
+            Label(text, systemImage: icon).font(.caption.weight(.medium)).foregroundStyle(.secondary).accessibilityIdentifier(id)
+        }
     }
 }
 
@@ -2269,9 +1659,13 @@ private struct TimelineEntryRow: View {
             .onAppear {
                 if focusedEntryID == entry.id { isFocused = true; isAccessibilityFocused = true }
             }
-            .onChange(of: isFocused) { _, focused in handleFocusChanged(focused) }
-            .onChange(of: isAccessibilityFocused) { _, focused in handleAccessibilityFocusChanged(focused) }
-            .onChange(of: focusedEntryID) { _, targetID in handleTargetFocusChanged(targetID) }
+            .onChange(of: isFocused) { _, focused in syncFocusChange(focused, peerFocused: isAccessibilityFocused) }
+            .onChange(of: isAccessibilityFocused) { _, focused in syncFocusChange(focused, peerFocused: isFocused) }
+            .onChange(of: focusedEntryID) { _, targetID in
+                let shouldBeFocused = (targetID == entry.id)
+                if isFocused != shouldBeFocused { isFocused = shouldBeFocused }
+                if isAccessibilityFocused != shouldBeFocused { isAccessibilityFocused = shouldBeFocused }
+            }
             .onKeyPress(.space) { onToggleExpanded(); return .handled }
             .onKeyPress(.return) { onToggleExpanded(); return .handled }
             .onHover { isHovering = $0 }
@@ -2473,10 +1867,6 @@ private struct TimelineEntryRow: View {
         return ("Complete", ForgeStatusColor.neutral, "checkmark.circle")
     }
 
-    private func rawDetailErrorLabel(for reason: P031TimelineRawDetailErrorReason) -> String {
-        reason == .digestValidationFailed ? "digest_mismatch" : reason.rawValue
-    }
-
     private var metadataText: some View {
         HStack(spacing: ForgeSpacing.small) {
             if let stageID = entry.stageID, !stageID.isEmpty { Text(stageID) }
@@ -2536,20 +1926,9 @@ private struct TimelineEntryRow: View {
         return resolverDigest == expected
     }
 
-    private func handleFocusChanged(_ focused: Bool) {
+    private func syncFocusChange(_ focused: Bool, peerFocused: Bool) {
         if focused { onFocusChanged?(entry.id) }
-        else if focusedEntryID == entry.id && !isAccessibilityFocused { onFocusChanged?(nil) }
-    }
-
-    private func handleAccessibilityFocusChanged(_ focused: Bool) {
-        if focused { onFocusChanged?(entry.id) }
-        else if focusedEntryID == entry.id && !isFocused { onFocusChanged?(nil) }
-    }
-
-    private func handleTargetFocusChanged(_ targetID: String?) {
-        let shouldBeFocused = (targetID == entry.id)
-        if isFocused != shouldBeFocused { isFocused = shouldBeFocused }
-        if isAccessibilityFocused != shouldBeFocused { isAccessibilityFocused = shouldBeFocused }
+        else if focusedEntryID == entry.id && !peerFocused { onFocusChanged?(nil) }
     }
 
     private var isResponseEntry: Bool {
@@ -2560,57 +1939,19 @@ private struct TimelineEntryRow: View {
 @MainActor
 private final class P093TimelineFormatterCache {
     private let maxCacheEntries = 32
-    private var entries: [String: P093TimelineFormattedResult] = [:]
-    private var accessOrder: [String] = []
+    private var entries: [String: P093TimelineFormattedResult] = [:], accessOrder: [String] = []
 
-    func render(
-        event: RunsWorkbenchPresentationModel.TimelineEntry,
-        detail: String,
-        detailDigest: String?,
-        detailCharCount: Int?,
-        chunkCount: Int?
-    ) -> P093TimelineFormattedResult {
-        let key = cacheKey(
-            event: event,
-            detailDigest: detailDigest,
-            detailCharCount: detailCharCount,
-            chunkCount: chunkCount
-        )
-        if let cached = entries[key] {
-            markRecentlyUsed(key)
-            return cached
-        }
+    func render(event: RunsWorkbenchPresentationModel.TimelineEntry, detail: String, detailDigest: String?, detailCharCount: Int?, chunkCount: Int?) -> P093TimelineFormattedResult {
+        let ver = P093TimelineFormattedResult.formatterVersion
+        let key = (detailDigest?.isEmpty == false) ? "\(event.id):\(detailDigest!):\(ver)" : "\(event.id):\(detailCharCount ?? 0):\(chunkCount ?? 0):\(ver)"
+        if let cached = entries[key] { markRecentlyUsed(key); return cached }
         let rendered = P093TimelineFormattedResult.render(detail: detail, now: Date.init)
-        entries[key] = rendered
-        markRecentlyUsed(key)
-        evictLeastRecentlyUsedEntry()
+        entries[key] = rendered; markRecentlyUsed(key)
+        while accessOrder.count > maxCacheEntries, let evicted = accessOrder.first { accessOrder.removeFirst(); entries.removeValue(forKey: evicted) }
         return rendered
     }
 
-    private func cacheKey(
-        event: RunsWorkbenchPresentationModel.TimelineEntry,
-        detailDigest: String?,
-        detailCharCount: Int?,
-        chunkCount: Int?
-    ) -> String {
-        let formatterVersion = P093TimelineFormattedResult.formatterVersion
-        if let detailDigest, !detailDigest.isEmpty {
-            return "\(event.id):\(detailDigest):\(formatterVersion)"
-        }
-        return "\(event.id):\(detailCharCount ?? 0):\(chunkCount ?? 0):\(formatterVersion)"
-    }
-
-    private func markRecentlyUsed(_ key: String) {
-        accessOrder.removeAll { $0 == key }
-        accessOrder.append(key)
-    }
-
-    private func evictLeastRecentlyUsedEntry() {
-        while accessOrder.count > maxCacheEntries, let evicted = accessOrder.first {
-            accessOrder.removeFirst()
-            entries.removeValue(forKey: evicted)
-        }
-    }
+    private func markRecentlyUsed(_ key: String) { accessOrder.removeAll { $0 == key }; accessOrder.append(key) }
 }
 
 struct P093TimelineFormattedResult: Equatable {
@@ -2620,19 +1961,10 @@ struct P093TimelineFormattedResult: Equatable {
     static let codeBlockPreviewLimit = 32 * 1024
     static let parseTimeFallbackLimitSeconds = 0.050
 
-    let content: String
-    let blocks: [Block]
-    let previewTruncated: Bool
-    let fallbackReason: FallbackReason?
+    let content: String, blocks: [Block], previewTruncated: Bool, fallbackReason: FallbackReason?
 
-    enum Block: Equatable {
-        case text(String)
-        case code(String)
-    }
-
-    enum FallbackReason: Equatable {
-        case parseBudgetExceeded
-    }
+    enum Block: Equatable { case text(String), code(String) }
+    enum FallbackReason: Equatable { case parseBudgetExceeded }
 
     static func expandedMinimumHeight(for detail: String) -> CGFloat {
         let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2641,9 +1973,7 @@ struct P093TimelineFormattedResult: Equatable {
         return min(max(CGFloat(lineCount * 22 + 36), 72), 220)
     }
 
-    static func render(detail: String) -> P093TimelineFormattedResult {
-        render(detail: detail, now: Date.init)
-    }
+    static func render(detail: String) -> P093TimelineFormattedResult { render(detail: detail, now: Date.init) }
 
     static func render(detail: String, now: () -> Date) -> P093TimelineFormattedResult {
         let startedAt = now()
@@ -2651,32 +1981,18 @@ struct P093TimelineFormattedResult: Equatable {
         let normalizedContent = P093FormattedTimelineDetail.normalizedMarkdownContent(from: budgeted.text)
         let blocks = P093FormattedTimelineDetail.blocks(from: normalizedContent)
         if now().timeIntervalSince(startedAt) > parseTimeFallbackLimitSeconds {
-            return P093TimelineFormattedResult(
-                content: normalizedContent,
-                blocks: [.text(normalizedContent)],
-                previewTruncated: true,
-                fallbackReason: .parseBudgetExceeded
-            )
+            return .init(content: normalizedContent, blocks: [.text(normalizedContent)], previewTruncated: true, fallbackReason: .parseBudgetExceeded)
         }
-        return P093TimelineFormattedResult(
-            content: normalizedContent,
-            blocks: blocks.isEmpty ? [.text(normalizedContent)] : blocks,
-            previewTruncated: budgeted.truncated,
-            fallbackReason: nil
-        )
+        return .init(content: normalizedContent, blocks: blocks.isEmpty ? [.text(normalizedContent)] : blocks, previewTruncated: budgeted.truncated, fallbackReason: nil)
     }
 
     static func capped(_ text: String, utf8Limit: Int) -> (text: String, truncated: Bool) {
-        guard text.utf8.count > utf8Limit else {
-            return (text, false)
-        }
+        guard text.utf8.count > utf8Limit else { return (text, false) }
         var capped = ""
         capped.reserveCapacity(utf8Limit)
-        for character in text {
-            if (capped.utf8.count + String(character).utf8.count) > utf8Limit {
-                break
-            }
-            capped.append(character)
+        for ch in text {
+            if capped.utf8.count + String(ch).utf8.count > utf8Limit { break }
+            capped.append(ch)
         }
         return (capped, true)
     }
@@ -2685,175 +2001,85 @@ struct P093TimelineFormattedResult: Equatable {
 private struct P093FormattedTimelineDetail: View {
     fileprivate let result: P093TimelineFormattedResult
 
-    fileprivate init(result: P093TimelineFormattedResult) {
-        self.result = result
-    }
+    fileprivate init(result: P093TimelineFormattedResult) { self.result = result }
 
     var body: some View {
-        stableScrollContainer
-        .background(ForgeColor.Surface.muted.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(alignment: .topLeading) {
-            if hasAccessibleContent {
-                P031AccessibilityMarker(identifier: "p093-timeline-detail-non-empty")
-                    .accessibilityLabel(accessibilitySummary)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilitySummary)
-    }
-
-    @ViewBuilder
-    private var stableScrollContainer: some View {
         ScrollView {
-            formattedContent
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var formattedContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if result.previewTruncated {
-                Label("Preview truncated", systemImage: "scissors")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(ForgeColor.Text.tertiary)
-            }
-            if result.fallbackReason == .parseBudgetExceeded {
-                Label("Formatter budget fallback", systemImage: "timer")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(ForgeColor.Text.tertiary)
-            }
-
-            ForEach(Array(result.blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .text(let text):
-                    P093TimelineMarkdownTextBlock(text: text)
-                case .code(let code):
-                    P093TimelineCodeBlock(code: code)
+            VStack(alignment: .leading, spacing: 8) {
+                if result.previewTruncated {
+                    Label("Preview truncated", systemImage: "scissors").font(.caption2.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
+                }
+                if result.fallbackReason == .parseBudgetExceeded {
+                    Label("Formatter budget fallback", systemImage: "timer").font(.caption2.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
+                }
+                ForEach(Array(result.blocks.enumerated()), id: \.offset) { _, block in
+                    switch block {
+                    case .text(let text):
+                        Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .full))) ?? AttributedString(text))
+                            .font(.system(size: 13)).foregroundStyle(ForgeColor.Text.secondary).lineSpacing(3)
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel(text)
+                    case .code(let code):
+                        Text(code).font(.system(size: 12, design: .monospaced)).foregroundStyle(ForgeColor.Text.secondary)
+                            .textSelection(.enabled).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                            .background(Color(nsColor: .textBackgroundColor).opacity(0.72), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
                 }
             }
+            .padding(8).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(8)
+        .background(ForgeColor.Surface.muted.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(alignment: .topLeading) {
+            if accessibilitySummary != "Timeline detail preview is empty" {
+                P031AccessibilityMarker(identifier: "p093-timeline-detail-non-empty").accessibilityLabel(accessibilitySummary)
+            }
+        }
+        .accessibilityElement(children: .combine).accessibilityLabel(accessibilitySummary)
     }
 
     private var accessibilitySummary: String {
-        let text = result.blocks
-            .map { block -> String in
-                switch block {
-                case .text(let text), .code(let text):
-                    return text
-                }
-            }
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return "Timeline detail preview is empty" }
-        return String(text.prefix(1_000))
-    }
-
-    private var hasAccessibleContent: Bool {
-        accessibilitySummary != "Timeline detail preview is empty"
+        let text = result.blocks.map { block -> String in switch block { case .text(let t), .code(let t): return t } }
+            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "Timeline detail preview is empty" : String(text.prefix(1_000))
     }
 
     fileprivate static func normalizedMarkdownContent(from detail: String) -> String {
-        let normalizedNewlines = detail.replacingOccurrences(of: "\r\n", with: "\n")
-        let lines = normalizedNewlines.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var output: [String] = []
-        var inCodeFence = false
-
-        func appendLine(_ line: String) {
-            output.append(line)
-        }
+        let lines = detail.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var output: [String] = [], inCodeFence = false
 
         func processTextLine(_ line: String) {
-            guard let markerRange = line.range(of: "```") else {
-                appendLine(line)
-                return
-            }
-
-            let prefix = String(line[..<markerRange.lowerBound])
-            if !prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                appendLine(prefix)
-            }
-
-            let afterMarker = String(line[markerRange.upperBound...])
-            let parsed = parseOpeningFenceRemainder(afterMarker, forceSplitPayload: !prefix.isEmpty)
-            appendLine("```" + parsed.info)
-            inCodeFence = true
-            if let payload = parsed.payload, !payload.isEmpty {
-                appendLine(payload)
-            }
+            guard let r = line.range(of: "```") else { output.append(line); return }
+            let prefix = String(line[..<r.lowerBound])
+            if !prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { output.append(prefix) }
+            let parsed = parseOpeningFenceRemainder(String(line[r.upperBound...]), forceSplitPayload: !prefix.isEmpty)
+            output.append("```" + parsed.info); inCodeFence = true
+            if let payload = parsed.payload, !payload.isEmpty { output.append(payload) }
         }
 
         func processCodeLine(_ line: String) {
-            guard let markerRange = line.range(of: "```") else {
-                appendLine(line)
-                return
-            }
-
-            let codePrefix = String(line[..<markerRange.lowerBound])
-            if !codePrefix.isEmpty {
-                appendLine(codePrefix)
-            }
-            appendLine("```")
-            inCodeFence = false
-
-            let trailing = String(line[markerRange.upperBound...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trailing.isEmpty {
-                processTextLine(trailing)
-            }
+            guard let r = line.range(of: "```") else { output.append(line); return }
+            let codePrefix = String(line[..<r.lowerBound])
+            if !codePrefix.isEmpty { output.append(codePrefix) }
+            output.append("```"); inCodeFence = false
+            let trailing = String(line[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trailing.isEmpty { processTextLine(trailing) }
         }
 
-        for line in lines {
-            if inCodeFence {
-                processCodeLine(line)
-            } else {
-                processTextLine(line)
-            }
-        }
-
+        for line in lines { if inCodeFence { processCodeLine(line) } else { processTextLine(line) } }
         return output.joined(separator: "\n")
     }
 
-    private static func parseOpeningFenceRemainder(
-        _ remainder: String,
-        forceSplitPayload: Bool
-    ) -> (info: String, payload: String?) {
-        let trimmedLeading = remainder.trimmingCharacters(in: .whitespaces)
-        guard !trimmedLeading.isEmpty else {
-            return ("", nil)
-        }
-
-        guard forceSplitPayload else {
-            return (trimmedLeading, nil)
-        }
-
-        let pieces = trimmedLeading.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
-        guard let first = pieces.first else {
-            return ("", nil)
-        }
-
-        let language = String(first)
-        guard isLikelyFenceLanguage(language) else {
-            return ("", trimmedLeading)
-        }
-
-        let payload = pieces.count > 1
-            ? String(pieces[1]).trimmingCharacters(in: .whitespaces)
-            : nil
-        return (language, payload?.isEmpty == true ? nil : payload)
-    }
-
-    private static func isLikelyFenceLanguage(_ value: String) -> Bool {
-        guard !value.isEmpty, value.count <= 32 else { return false }
-        return value.allSatisfy { character in
-            character.isLetter
-                || character.isNumber
-                || character == "_"
-                || character == "-"
-                || character == "+"
-                || character == "#"
-                || character == "."
-        }
+    private static func parseOpeningFenceRemainder(_ remainder: String, forceSplitPayload: Bool) -> (info: String, payload: String?) {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return ("", nil) }
+        guard forceSplitPayload else { return (trimmed, nil) }
+        let pieces = trimmed.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
+        guard let first = pieces.first else { return ("", nil) }
+        let lang = String(first)
+        guard !lang.isEmpty, lang.count <= 32, lang.allSatisfy({ $0.isLetter || $0.isNumber || "_-+#.".contains($0) }) else { return ("", trimmed) }
+        let payload = pieces.count > 1 ? String(pieces[1]).trimmingCharacters(in: .whitespaces) : nil
+        return (lang, payload?.isEmpty == true ? nil : payload)
     }
 
     private static func cappedCodeBlock(_ text: String) -> P093TimelineFormattedResult.Block {
@@ -2862,38 +2088,26 @@ private struct P093FormattedTimelineDetail: View {
     }
 
     fileprivate static func blocks(from detail: String) -> [P093TimelineFormattedResult.Block] {
-        let lines = detail.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var blocks: [P093TimelineFormattedResult.Block] = []
-        var current: [String] = []
-        var code: [String] = []
-        var inCode = false
-
-        func flushText() {
-            let text = current.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { blocks.append(contentsOf: plainTextBlocks(from: text)) }
-            current.removeAll()
-        }
-        func flushCode() {
-            let text = code.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { blocks.append(cappedCodeBlock(text)) }
-            code.removeAll()
-        }
-
-        for line in lines {
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                if inCode { flushCode() } else { flushText() }
-                inCode.toggle()
-                continue
+        var blocks: [P093TimelineFormattedResult.Block] = [], current: [String] = [], code: [String] = [], inCode = false
+        func flush() {
+            let text = (inCode ? code : current).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                if inCode { blocks.append(cappedCodeBlock(text)) } else { blocks.append(contentsOf: plainTextBlocks(from: text)) }
             }
+            if inCode { code.removeAll() } else { current.removeAll() }
+        }
+        for line in detail.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { flush(); inCode.toggle(); continue }
             if inCode { code.append(line) } else { current.append(line) }
         }
-        if inCode { flushCode() } else { flushText() }
+        flush()
         return blocks.isEmpty ? [.text(detail)] : blocks
     }
 
     private static func plainTextBlocks(from text: String) -> [P093TimelineFormattedResult.Block] {
         if let prettyJSON = prettyPrintedJSON(text) { return [.code(prettyJSON)] }
-        if looksLikeChainworksOutputJSON(text) { return [cappedCodeBlock(text.trimmingCharacters(in: .whitespacesAndNewlines))] }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix(#"{"CHAINWORKS_OUTPUT""#) || trimmed.hasPrefix(#"{ "CHAINWORKS_OUTPUT""#) { return [cappedCodeBlock(trimmed)] }
         if let markerBlocks = chainworksOutputBlocks(from: text) { return markerBlocks }
         return [.text(text)]
     }
@@ -2904,10 +2118,8 @@ private struct P093FormattedTimelineDetail: View {
         let preface = String(text[..<markerRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
         if !preface.isEmpty { blocks.append(.text(preface)) }
         blocks.append(.text("CHAINWORKS_OUTPUT"))
-
         let payload = String(text[markerRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !payload.isEmpty else { return blocks }
-
         if let prettyJSON = prettyPrintedJSON(payload) {
             blocks.append(.code(prettyJSON))
         } else if let extracted = firstPrettyPrintedJSONFragment(in: payload) {
@@ -2922,78 +2134,45 @@ private struct P093FormattedTimelineDetail: View {
         return blocks
     }
 
-    private static func looksLikeChainworksOutputJSON(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.hasPrefix(#"{"CHAINWORKS_OUTPUT""#)
-            || trimmed.hasPrefix(#"{ "CHAINWORKS_OUTPUT""#)
-    }
-
     private static func chainworksOutputMarkerRange(in text: String) -> Range<String.Index>? {
         var cursor = text.startIndex
         while cursor < text.endIndex {
             let lineEnd = text[cursor...].firstIndex(of: "\n") ?? text.endIndex
-            let lineRange = cursor..<lineEnd
-            let trimmed = text[lineRange].trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed == "CHAINWORKS_OUTPUT" || trimmed == "CHAINWORKS_OUTPUT:" {
-                return lineRange
-            }
+            let trimmed = text[cursor..<lineEnd].trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == "CHAINWORKS_OUTPUT" || trimmed == "CHAINWORKS_OUTPUT:" { return cursor..<lineEnd }
             cursor = lineEnd == text.endIndex ? text.endIndex : text.index(after: lineEnd)
         }
         return nil
     }
 
-    private static func firstPrettyPrintedJSONFragment(
-        in text: String
-    ) -> (range: Range<String.Index>, prettyJSON: String)? {
+    private static func firstPrettyPrintedJSONFragment(in text: String) -> (range: Range<String.Index>, prettyJSON: String)? {
         for start in text.indices where text[start] == "{" || text[start] == "[" {
-            guard let end = matchingJSONEnd(in: text, startingAt: start) else {
-                continue
-            }
-            let candidateRange = start..<text.index(after: end)
-            let candidate = String(text[candidateRange])
-            if let prettyJSON = prettyPrintedJSON(candidate) {
-                return (candidateRange, prettyJSON)
-            }
+            guard let end = matchingJSONEnd(in: text, startingAt: start) else { continue }
+            let range = start..<text.index(after: end)
+            if let prettyJSON = prettyPrintedJSON(String(text[range])) { return (range, prettyJSON) }
         }
         return nil
     }
 
     private static func matchingJSONEnd(in text: String, startingAt start: String.Index) -> String.Index? {
-        var stack: [Character] = []
-        var isInString = false
-        var isEscaped = false
-        var index = start
-        while index < text.endIndex {
-            let character = text[index]
-            if isInString {
-                if isEscaped {
-                    isEscaped = false
-                } else if character == "\\" {
-                    isEscaped = true
-                } else if character == "\"" {
-                    isInString = false
-                }
+        var stack: [Character] = [], inString = false, escaped = false, idx = start
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if inString {
+                if escaped { escaped = false } else if ch == "\\" { escaped = true } else if ch == "\"" { inString = false }
             } else {
-                switch character {
-                case "\"":
-                    isInString = true
-                case "{":
-                    stack.append("}")
-                case "[":
-                    stack.append("]")
+                switch ch {
+                case "\"": inString = true
+                case "{": stack.append("}")
+                case "[": stack.append("]")
                 case "}", "]":
-                    guard stack.last == character else {
-                        return nil
-                    }
+                    guard stack.last == ch else { return nil }
                     stack.removeLast()
-                    if stack.isEmpty {
-                        return index
-                    }
-                default:
-                    break
+                    if stack.isEmpty { return idx }
+                default: break
                 }
             }
-            index = text.index(after: index)
+            idx = text.index(after: idx)
         }
         return nil
     }
@@ -3005,53 +2184,9 @@ private struct P093FormattedTimelineDetail: View {
               let data = trimmed.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data),
               JSONSerialization.isValidJSONObject(object),
-              let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]),
-              let rendered = String(data: pretty, encoding: .utf8)
-        else {
-            return nil
-        }
-        return rendered
-    }
-}
-
-private struct P093TimelineMarkdownTextBlock: View {
-    let text: String
-
-    var body: some View {
-        Text(renderedText)
-            .font(.system(size: 13))
-            .foregroundStyle(ForgeColor.Text.secondary)
-            .lineSpacing(3)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel(text)
-    }
-
-    private var renderedText: AttributedString {
-        if let attributed = try? AttributedString(
-            markdown: text,
-            options: .init(interpretedSyntax: .full)
-        ) {
-            return attributed
-        }
-        return AttributedString(text)
-    }
-}
-
-private struct P093TimelineCodeBlock: View {
-    let code: String
-
-    var body: some View {
-        Text(code)
-            .font(.system(size: 12, design: .monospaced))
-            .foregroundStyle(ForgeColor.Text.secondary)
-            .textSelection(.enabled)
-            .lineSpacing(2)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.72), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+              let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        else { return nil }
+        return String(data: pretty, encoding: .utf8)
     }
 }
 
@@ -3059,91 +2194,46 @@ private struct P086ContinuationReadbackCard: View {
     let presentation: P086ContinuationReadbackPresentation
 
     var body: some View {
+        let style = statusStyle
+        let pills: [(String, String?)] = [
+            ("Continuation", presentation.latestContinuationID),
+            ("Agent execution", presentation.latestAgentExecutionID),
+            ("Stage execution", presentation.latestStageExecutionID),
+        ]
         VStack(alignment: .leading, spacing: 12) {
-            ForgeSectionHeader(
-                title: presentation.title,
-                subtitle: presentation.summary,
-                symbol: "arrow.triangle.2.circlepath"
-            )
-
+            ForgeSectionHeader(title: presentation.title, subtitle: presentation.summary, symbol: "arrow.triangle.2.circlepath")
             HStack(alignment: .top, spacing: 12) {
-                Label(presentation.latestStatus, systemImage: statusSymbolName)
-                    .font(ForgeTypography.supporting.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(statusColor.opacity(0.15), in: Capsule())
-                    .foregroundStyle(statusColor)
-
+                Label(presentation.latestStatus, systemImage: style.symbol)
+                    .font(ForgeTypography.supporting.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(style.color.opacity(0.15), in: Capsule()).foregroundStyle(style.color)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(presentation.latestMode)
-                        .font(ForgeTypography.body.weight(.semibold))
-                        .foregroundStyle(ForgeColor.Text.primary)
-                    Text([
-                        presentation.latestTrigger,
-                        presentation.artifactSummary,
-                        presentation.metricSummary,
-                    ].joined(separator: " · "))
-                    .font(ForgeTypography.supporting)
-                    .foregroundStyle(ForgeColor.Text.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    Text(presentation.latestMode).font(ForgeTypography.body.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary)
+                    Text([presentation.latestTrigger, presentation.artifactSummary, presentation.metricSummary].joined(separator: " · "))
+                        .font(ForgeTypography.supporting).foregroundStyle(ForgeColor.Text.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
             }
-
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 8) {
-                if let id = presentation.latestContinuationID {
-                    P086ContinuationMetadataPill(label: "Continuation", value: id)
-                }
-                if let id = presentation.latestAgentExecutionID {
-                    P086ContinuationMetadataPill(label: "Agent execution", value: id)
-                }
-                if let id = presentation.latestStageExecutionID {
-                    P086ContinuationMetadataPill(label: "Stage execution", value: id)
+                ForEach(pills.compactMap { l, v in v.map { (l, $0) } }, id: \.0) { label, value in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(label).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
+                        Text(value).font(ForgeTypography.micro.monospaced()).foregroundStyle(ForgeColor.Text.secondary)
+                            .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(ForgeColor.Surface.muted, in: RoundedRectangle(cornerRadius: 8))
                 }
             }
         }
-        .forgePanel()
-        .accessibilityIdentifier("p086-continuation-readback-card")
-        .accessibilityLabel(presentation.accessibilityLabel)
+        .forgePanel().accessibilityIdentifier("p086-continuation-readback-card").accessibilityLabel(presentation.accessibilityLabel)
     }
 
-    private var statusColor: Color {
-        let status = presentation.latestStatus.lowercased()
-        if status.contains("succeeded") { return ForgeColor.Status.success }
-        if status.contains("failed") || status.contains("no progress") { return ForgeColor.Status.error }
-        if status.contains("cancel") { return ForgeColor.Status.warning }
-        return ForgeColor.Status.running
-    }
-
-    private var statusSymbolName: String {
-        let status = presentation.latestStatus.lowercased()
-        if status.contains("succeeded") { return "checkmark.circle.fill" }
-        if status.contains("failed") || status.contains("no progress") { return "exclamationmark.triangle.fill" }
-        if status.contains("cancel") { return "xmark.circle.fill" }
-        return "arrow.triangle.2.circlepath"
-    }
-}
-
-private struct P086ContinuationMetadataPill: View {
-    let label: String
-    let value: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(ForgeTypography.micro.weight(.semibold))
-                .foregroundStyle(ForgeColor.Text.tertiary)
-            Text(value)
-                .font(ForgeTypography.micro.monospaced())
-                .foregroundStyle(ForgeColor.Text.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(ForgeColor.Surface.muted, in: RoundedRectangle(cornerRadius: 8))
+    private var statusStyle: (color: Color, symbol: String) {
+        let s = presentation.latestStatus.lowercased()
+        if s.contains("succeeded") { return (ForgeColor.Status.success, "checkmark.circle.fill") }
+        if s.contains("failed") || s.contains("no progress") { return (ForgeColor.Status.error, "exclamationmark.triangle.fill") }
+        if s.contains("cancel") { return (ForgeColor.Status.warning, "xmark.circle.fill") }
+        return (ForgeColor.Status.running, "arrow.triangle.2.circlepath")
     }
 }
 
@@ -3152,56 +2242,33 @@ private struct P078SideEffectReadbackCard: View {
     @State private var copyFeedback: String?
 
     var body: some View {
-        P031CalloutCard(
-            title: "Release Side Effects",
-            bodyText: presentation.statusLabel,
-            accentColor: presentation.visualState == .blocking ? .red : .secondary
-        ) {
+        P031CalloutCard(title: "Release Side Effects", bodyText: presentation.statusLabel, accentColor: presentation.visualState == .blocking ? .red : .secondary) {
             VStack(alignment: .leading, spacing: 10) {
                 Label(presentation.nextOperatorActionLabel, systemImage: "arrow.right.circle")
-                    .font(.caption.weight(.medium))
-                    .accessibilityIdentifier("p078-side-effect-next-action")
-
+                    .font(.caption.weight(.medium)).accessibilityIdentifier("p078-side-effect-next-action")
                 if !presentation.diagnosticRows.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(presentation.diagnosticRows, id: \.self) { row in
-                            Text(row)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
+                        ForEach(presentation.diagnosticRows, id: \.self) {
+                            Text($0).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                         }
-                    }
-                    .accessibilityIdentifier("p078-side-effect-diagnostics")
+                    }.accessibilityIdentifier("p078-side-effect-diagnostics")
                 }
-
                 if !presentation.copyItems.isEmpty {
                     HStack(spacing: 8) {
                         ForEach(presentation.copyItems, id: \.label) { item in
-                            Button {
-                                copy(item)
-                            } label: {
+                            Button { copyFeedback = copyToHostPasteboard(item.value) ? "Copied \(item.label.lowercased())" : "Copy failed" } label: {
                                 Label(item.label, systemImage: "doc.on.doc")
-                            }
-                            .controlSize(.small)
+                            }.controlSize(.small)
                         }
                     }
                 }
-
                 if let copyFeedback {
-                    Text(copyFeedback)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("p078-side-effect-copy-feedback")
+                    Text(copyFeedback).font(.caption2).foregroundStyle(.secondary).accessibilityIdentifier("p078-side-effect-copy-feedback")
                 }
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(presentation.accessibilityLabel)
+            .accessibilityElement(children: .combine).accessibilityLabel(presentation.accessibilityLabel)
             .accessibilityIdentifier("p078-side-effect-readback-card")
         }
-    }
-
-    private func copy(_ item: P031DiagnosticCopyItem) {
-        copyFeedback = copyToHostPasteboard(item.value) ? "Copied \(item.label.lowercased())" : "Copy failed"
     }
 }
 
@@ -3211,17 +2278,6 @@ private struct P031ArtifactViewerCard: View {
     let loadArtifactPreview: (String) async -> P031ArtifactViewerPresentation?
     var externalSelectedArtifactID: Binding<String?>? = nil
     @State private var internalSelectedArtifactID: String? = nil
-
-    private var selectedArtifactID: String? {
-        get { externalSelectedArtifactID?.wrappedValue ?? internalSelectedArtifactID }
-        nonmutating set {
-            if let binding = externalSelectedArtifactID {
-                binding.wrappedValue = newValue
-            } else {
-                internalSelectedArtifactID = newValue
-            }
-        }
-    }
     @State private var previewRowsByArtifactID: [String: P031ArtifactViewerPresentation] = [:]
     @State private var loadingPreviewArtifactID: String?
     @State private var artifactSearchText = ""
@@ -3231,506 +2287,272 @@ private struct P031ArtifactViewerCard: View {
     @State private var selectedGrouping: P031ArtifactGrouping = .iteration
     private let artifactViewerPaneHeight: CGFloat = 620
     private let artifactPreviewTopAnchorID = "p031-artifact-preview-top"
-    private static let allFilterID = "__all__"
-    private static let unknownAgentID = "__unknown_agent__"
+    private static let allFilterID = "__all__", unknownAgentID = "__unknown_agent__"
 
-    private func selectedRow(in visibleRows: [P031ArtifactViewerPresentation]) -> P031ArtifactViewerPresentation? {
-        if let selectedArtifactID,
-           let row = visibleRows.first(where: { $0.artifactID == selectedArtifactID }) {
-            return row
+    private var selectedArtifactID: String? {
+        get { externalSelectedArtifactID?.wrappedValue ?? internalSelectedArtifactID }
+        nonmutating set {
+            if let binding = externalSelectedArtifactID { binding.wrappedValue = newValue } else { internalSelectedArtifactID = newValue }
         }
-        return nil
     }
 
-    private var visibleRows: [P031ArtifactViewerPresentation] {
-        rows.filter(matchesFilters)
-    }
+    private var visibleRows: [P031ArtifactViewerPresentation] { rows.filter(matchesFilters) }
 
     private func groupedRows(from visibleRows: [P031ArtifactViewerPresentation]) -> [P031ArtifactGroup] {
-        var groups: [P031ArtifactGroup] = []
-        var groupIndexByID: [String: Int] = [:]
+        var groups: [P031ArtifactGroup] = [], indexByID: [String: Int] = [:]
         for row in visibleRows {
             let group = selectedGrouping.group(for: row)
-            if let index = groupIndexByID[group.id] {
-                groups[index].rows.append(row)
-            } else {
-                groupIndexByID[group.id] = groups.count
-                groups.append(P031ArtifactGroup(id: group.id, title: group.title, rows: [row]))
-            }
+            if let idx = indexByID[group.id] { groups[idx].rows.append(row) }
+            else { indexByID[group.id] = groups.count; groups.append(P031ArtifactGroup(id: group.id, title: group.title, rows: [row])) }
         }
         return selectedGrouping.sortedGroups(groups)
     }
 
-    private var stageOptions: [P031ArtifactFilterOption] {
-        filterOptions(from: rows.map { (stageFilterID(for: $0), stageTitle(for: $0)) })
-    }
-
+    private var stageOptions: [P031ArtifactFilterOption] { filterOptions(from: rows.map { (stageFilterID(for: $0), stageTitle(for: $0)) }) }
     private var agentOptions: [P031ArtifactFilterOption] {
-        filterOptions(
-            from: rows.map { row in
-                let id = agentFilterID(for: row)
-                return (id, agentTitle(forFilterID: id))
-            }
-        )
+        filterOptions(from: rows.map { let id = agentFilterID(for: $0); return (id, id == Self.unknownAgentID ? "Unknown agent" : id) })
     }
-
     private var typeOptions: [P031ArtifactFilterOption] {
-        filterOptions(
-            from: rows.map { row in
-                let kind = P031ArtifactTypeFilter.resolve(row)
-                return (kind.rawValue, kind.title)
-            }
-        )
+        filterOptions(from: rows.map { let kind = P031ArtifactTypeFilter.resolve($0); return (kind.rawValue, kind.title) })
     }
-
     private var filtersAreActive: Bool {
         !artifactSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || selectedStageID != Self.allFilterID
-            || selectedAgentID != Self.allFilterID
-            || selectedTypeID != Self.allFilterID
+            || selectedStageID != Self.allFilterID || selectedAgentID != Self.allFilterID || selectedTypeID != Self.allFilterID
     }
 
     var body: some View {
         let visibleRows = visibleRows
-        let selectedListRow = selectedRow(in: visibleRows)
-        let selectedRow = selectedListRow.flatMap { row in
-            previewRowsByArtifactID[row.artifactID] ?? row
-        }
+        let selectedListRow = selectedArtifactID.flatMap { id in visibleRows.first { $0.artifactID == id } }
+        let selectedRow = selectedListRow.map { previewRowsByArtifactID[$0.artifactID] ?? $0 }
         let groupedRows = groupedRows(from: visibleRows)
-        let selectedRowID = selectedListRow?.artifactID
 
         VStack(alignment: .leading, spacing: 12) {
-            Text("Artifacts")
-                .font(.headline)
+            Text("Artifacts").font(.headline)
             if rows.isEmpty {
-                ForgeEmptyState(
-                    title: "No artifacts",
-                    systemImage: "doc",
-                    description: "No artifact projections returned."
-                )
+                ForgeEmptyState(title: "No artifacts", systemImage: "doc", description: "No artifact projections returned.")
             } else {
                 VStack(alignment: .leading, spacing: 12) {
                     filterControls(visibleCount: visibleRows.count)
-
                     HStack(alignment: .top, spacing: 14) {
-                        artifactList(
-                            visibleRows: visibleRows,
-                            groupedRows: groupedRows,
-                            selectedRowID: selectedRowID
-                        )
-                            .frame(width: 340)
-
+                        artifactList(visibleRows: visibleRows, groupedRows: groupedRows, selectedRowID: selectedListRow?.artifactID).frame(width: 340)
                         Divider()
-
-                        artifactPreviewScroll(selectedRow: selectedRow, selectedListRow: selectedListRow)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                        artifactPreviewScroll(selectedRow: selectedRow, selectedListRow: selectedListRow).frame(maxWidth: .infinity, alignment: .topLeading)
                     }
                     .frame(height: artifactViewerPaneHeight)
                 }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
             }
         }
-        .onAppear {
-            applyFocusedStageIfNeeded(focusedStageID)
-            synchronizeSelection(with: visibleRows)
-        }
-        .onChange(of: focusedStageID) {
-            applyFocusedStageIfNeeded(focusedStageID)
-            synchronizeSelection(with: visibleRows)
-        }
-        .onChange(of: visibleRows.map(\.artifactID)) {
-            synchronizeSelection(with: visibleRows)
-        }
+        .onAppear { applyFocusedStageIfNeeded(focusedStageID); synchronizeSelection(with: visibleRows) }
+        .onChange(of: focusedStageID) { applyFocusedStageIfNeeded(focusedStageID); synchronizeSelection(with: visibleRows) }
+        .onChange(of: visibleRows.map(\.artifactID)) { synchronizeSelection(with: visibleRows) }
         .accessibilityIdentifier("p031-artifact-viewer-card")
     }
 
-    private func filterMenuPicker(
-        _ title: String, allLabel: String, options: [P031ArtifactFilterOption],
-        selection: Binding<String>
-    ) -> some View {
+    private func filterMenuPicker(_ title: String, allLabel: String, options: [P031ArtifactFilterOption], selection: Binding<String>) -> some View {
         Picker(title, selection: selection) {
             Text(allLabel).tag(Self.allFilterID)
             ForEach(options) { Text($0.title).tag($0.id) }
-        }
-        .pickerStyle(.menu)
+        }.pickerStyle(.menu)
     }
 
     private func filterControls(visibleCount: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                filterMenuPicker("Stage", allLabel: "All stages", options: stageOptions, selection: $selectedStageID)
-                    .accessibilityIdentifier("p031-artifact-stage-filter")
-                filterMenuPicker("Agent", allLabel: "All agents", options: agentOptions, selection: $selectedAgentID)
-                    .accessibilityIdentifier("p031-artifact-agent-filter")
-                filterMenuPicker("Type", allLabel: "All types", options: typeOptions, selection: $selectedTypeID)
-                    .accessibilityIdentifier("p031-artifact-type-filter")
-
-                Picker("Group", selection: $selectedGrouping) {
-                    ForEach(P031ArtifactGrouping.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .frame(minWidth: 300, maxWidth: 360)
-                .accessibilityIdentifier("p031-artifact-grouping-picker")
-
+                filterMenuPicker("Stage", allLabel: "All stages", options: stageOptions, selection: $selectedStageID).accessibilityIdentifier("p031-artifact-stage-filter")
+                filterMenuPicker("Agent", allLabel: "All agents", options: agentOptions, selection: $selectedAgentID).accessibilityIdentifier("p031-artifact-agent-filter")
+                filterMenuPicker("Type", allLabel: "All types", options: typeOptions, selection: $selectedTypeID).accessibilityIdentifier("p031-artifact-type-filter")
+                Picker("Group", selection: $selectedGrouping) { ForEach(P031ArtifactGrouping.allCases) { Text($0.title).tag($0) } }
+                    .pickerStyle(.segmented).frame(minWidth: 300, maxWidth: 360).accessibilityIdentifier("p031-artifact-grouping-picker")
                 Spacer(minLength: 8)
-
                 if filtersAreActive {
-                    Button("Reset", systemImage: "xmark.circle") { resetFilters() }
-                        .buttonStyle(.borderless)
-                        .controlSize(.small)
+                    Button("Reset", systemImage: "xmark.circle") {
+                        artifactSearchText = ""; selectedStageID = Self.allFilterID; selectedAgentID = Self.allFilterID; selectedTypeID = Self.allFilterID
+                    }.buttonStyle(.borderless).controlSize(.small)
                 }
             }
-
             HStack(spacing: 8) {
-                TextField("Search artifacts", text: $artifactSearchText)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("p031-artifact-filter-search")
-
-                Text("\(visibleCount)/\(rows.count)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                TextField("Search artifacts", text: $artifactSearchText).textFieldStyle(.roundedBorder).accessibilityIdentifier("p031-artifact-filter-search")
+                Text("\(visibleCount)/\(rows.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
     }
 
-    private func artifactList(
-        visibleRows: [P031ArtifactViewerPresentation],
-        groupedRows: [P031ArtifactGroup],
-        selectedRowID: String?
-    ) -> some View {
+    private func artifactList(visibleRows: [P031ArtifactViewerPresentation], groupedRows: [P031ArtifactGroup], selectedRowID: String?) -> some View {
         ScrollViewReader { proxy in
             List {
                 if visibleRows.isEmpty {
-                    ForgeEmptyState(
-                        title: "No matching artifacts",
-                        systemImage: "line.3.horizontal.decrease.circle",
-                        description: "Adjust artifact filters or search text."
-                    )
+                    ForgeEmptyState(title: "No matching artifacts", systemImage: "line.3.horizontal.decrease.circle", description: "Adjust artifact filters or search text.")
                 } else {
                     ForEach(groupedRows) { group in
-                        artifactGroupSection(
-                            group,
-                            selectedRowID: selectedRowID,
-                            isLatestGroup: selectedGrouping == .iteration
-                                && group.id == groupedRows.first?.id
-                        )
+                        artifactGroupSection(group, selectedRowID: selectedRowID, isLatestGroup: selectedGrouping == .iteration && group.id == groupedRows.first?.id)
                     }
                 }
             }
-            .listStyle(.plain)
-            .accessibilityIdentifier("p031-artifact-list-scroll")
+            .listStyle(.plain).accessibilityIdentifier("p031-artifact-list-scroll")
             .onChange(of: selectedRowID) {
                 guard let newValue = selectedRowID else { return }
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    proxy.scrollTo(newValue, anchor: .center)
-                }
+                withAnimation(.easeInOut(duration: 0.16)) { proxy.scrollTo(newValue, anchor: .center) }
             }
         }
     }
 
-    private func artifactGroupSection(
-        _ group: P031ArtifactGroup,
-        selectedRowID: String?,
-        isLatestGroup: Bool
-    ) -> some View {
+    private func artifactGroupSection(_ group: P031ArtifactGroup, selectedRowID: String?, isLatestGroup: Bool) -> some View {
         Section {
             ForEach(group.rows, id: \.artifactID) { row in
-                artifactListRow(for: row, selectedRowID: selectedRowID)
-                    .id(row.artifactID)
-                    .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 4))
-                    .listRowSeparator(.hidden)
+                artifactListRow(for: row, selectedRowID: selectedRowID).id(row.artifactID)
+                    .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 4)).listRowSeparator(.hidden)
             }
         } header: {
             HStack {
-                Text(group.title)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                Text(group.title).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 if isLatestGroup {
-                    Text("Latest")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(ForgeStatusColor.success)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(ForgeStatusColor.success.opacity(0.12), in: Capsule())
+                    Text("Latest").font(.caption2.weight(.semibold)).foregroundStyle(ForgeStatusColor.success)
+                        .padding(.horizontal, 6).padding(.vertical, 2).background(ForgeStatusColor.success.opacity(0.12), in: Capsule())
                 }
                 Spacer()
-                Text("\(group.rows.count)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-            .accessibilityIdentifier("p031-artifact-group-section")
+                Text("\(group.rows.count)").font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+            }.accessibilityIdentifier("p031-artifact-group-section")
         }
     }
 
     private func artifactListRow(for row: P031ArtifactViewerPresentation, selectedRowID: String?) -> some View {
-        let displayRow = displayRow(for: row)
+        let displayRow = previewRowsByArtifactID[row.artifactID] ?? row
+        let badge = modeBadge(for: displayRow), isSelected = row.artifactID == selectedRowID
         return Button {
-            ForgeLogger.ui.info(
-                "P031 artifact selected artifactID=\(row.artifactID) title=\(row.title) payloadState=\(row.payloadState.rawValue) renderMode=\(String(describing: row.renderMode)) hasCachedPreview=\((previewRowsByArtifactID[row.artifactID] != nil)) listReason=\(row.unavailableReason ?? "nil")"
-            )
+            ForgeLogger.ui.info("P031 artifact selected artifactID=\(row.artifactID) title=\(row.title) payloadState=\(row.payloadState.rawValue) renderMode=\(String(describing: row.renderMode)) hasCachedPreview=\(previewRowsByArtifactID[row.artifactID] != nil) listReason=\(row.unavailableReason ?? "nil")")
             selectedArtifactID = row.artifactID
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(displayRow.title)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    Text(displayRow.title).font(.caption.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     P031FreshnessBadge(state: row.freshnessState)
                 }
                 HStack(spacing: 8) {
-                    Label(label(for: displayRow), systemImage: symbol(for: displayRow))
-                        .font(.caption2.weight(.medium))
-                    Text(shortContext(for: displayRow))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    Label(badge.label, systemImage: badge.symbol).font(.caption2.weight(.medium))
+                    Text(shortContext(for: displayRow)).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                row.artifactID == selectedRowID
-                    ? Color.accentColor.opacity(0.12)
-                    : Color(nsColor: .controlBackgroundColor),
-                in: RoundedRectangle(cornerRadius: 10)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(
-                        row.artifactID == selectedRowID
-                            ? Color.accentColor.opacity(0.45)
-                            : Color.clear,
-                        lineWidth: 1
-                    )
-            )
+            .padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
+            .background(isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(row.accessibilityLabel)
+        .buttonStyle(.plain).accessibilityLabel(row.accessibilityLabel)
     }
 
-    private func displayRow(
-        for row: P031ArtifactViewerPresentation
-    ) -> P031ArtifactViewerPresentation {
-        previewRowsByArtifactID[row.artifactID] ?? row
-    }
-
-    private func artifactPreviewScroll(
-        selectedRow: P031ArtifactViewerPresentation?,
-        selectedListRow: P031ArtifactViewerPresentation?
-    ) -> some View {
+    private func artifactPreviewScroll(selectedRow: P031ArtifactViewerPresentation?, selectedListRow: P031ArtifactViewerPresentation?) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                Color.clear
-                    .frame(height: 0)
-                    .id(artifactPreviewTopAnchorID)
-                artifactPreview(selectedRow: selectedRow)
-                    .padding(.trailing, 6)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                Color.clear.frame(height: 0).id(artifactPreviewTopAnchorID)
+                artifactPreview(selectedRow: selectedRow).padding(.trailing, 6).frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .accessibilityIdentifier("p031-artifact-preview-scroll")
-            .onChange(of: selectedRow?.artifactID) {
-                proxy.scrollTo(artifactPreviewTopAnchorID, anchor: .top)
-            }
-            .task(id: selectedListRow?.artifactID) {
-                await loadPreviewIfNeeded(for: selectedListRow)
-            }
+            .onChange(of: selectedRow?.artifactID) { proxy.scrollTo(artifactPreviewTopAnchorID, anchor: .top) }
+            .task(id: selectedListRow?.artifactID) { await loadPreviewIfNeeded(for: selectedListRow) }
         }
     }
 
     @ViewBuilder
     private func artifactPreview(selectedRow: P031ArtifactViewerPresentation?) -> some View {
         if let selectedRow {
+            let badge = modeBadge(for: selectedRow)
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(selectedRow.title)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(2)
-                            .truncationMode(.middle)
-                        Text(selectedRow.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .truncationMode(.middle)
+                        Text(selectedRow.title).font(.subheadline.weight(.semibold)).lineLimit(2).truncationMode(.middle)
+                        Text(selectedRow.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                     }
                     Spacer()
-                    Label(label(for: selectedRow), systemImage: symbol(for: selectedRow))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+                    Label(badge.label, systemImage: badge.symbol).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
                 Divider()
-                if loadingPreviewArtifactID == selectedRow.artifactID,
-                   selectedRow.preparedPreview == nil {
+                if loadingPreviewArtifactID == selectedRow.artifactID, selectedRow.preparedPreview == nil {
                     VStack(alignment: .leading, spacing: 12) {
-                        ForgeSkeleton.headline(width: 250)
-                        ForgeSkeleton.text(width: .infinity)
-                        ForgeSkeleton.text(width: .infinity)
-                        ForgeSkeleton.text(width: 300)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
-                } else if let preparedPreview = selectedRow.preparedPreview,
-                   let context = renderContext(for: selectedRow) {
+                        ForgeSkeleton.headline(width: 250); ForgeSkeleton.text(width: .infinity)
+                        ForgeSkeleton.text(width: .infinity); ForgeSkeleton.text(width: 300)
+                    }.frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
+                } else if let preparedPreview = selectedRow.preparedPreview, let context = renderContext(for: selectedRow) {
                     ArtifactContentRenderer(preparedPreview: preparedPreview, context: context)
                         .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
                 } else {
                     ForgeEmptyState(
-                        title: "Payload unavailable",
-                        systemImage: "exclamationmark.triangle",
+                        title: "Payload unavailable", systemImage: "exclamationmark.triangle",
                         description: selectedRow.unavailableReason ?? "GraphQL did not return renderable artifact content."
                     )
                 }
             }
         } else if !rows.isEmpty {
             ForgeEmptyState(
-                title: "No artifact selected",
-                systemImage: "doc.text.magnifyingglass",
+                title: "No artifact selected", systemImage: "doc.text.magnifyingglass",
                 description: "The first visible artifact is selected automatically when filters match results."
             )
         }
     }
 
     private func synchronizeSelection(with visibleRows: [P031ArtifactViewerPresentation]) {
-        let displayedRows = groupedRows(from: visibleRows).flatMap(\.rows)
-        let visibleIDs = Set(visibleRows.map(\.artifactID))
-        if let selectedArtifactID, visibleIDs.contains(selectedArtifactID) {
-            return
-        }
-        selectedArtifactID = displayedRows.first?.artifactID
+        if let selectedArtifactID, visibleRows.contains(where: { $0.artifactID == selectedArtifactID }) { return }
+        selectedArtifactID = groupedRows(from: visibleRows).flatMap(\.rows).first?.artifactID
     }
 
     private func applyFocusedStageIfNeeded(_ stageID: String?) {
-        guard let stageID,
-              rows.contains(where: { stageFilterID(for: $0) == stageID })
-        else { return }
-        selectedStageID = stageID
+        if let stageID, rows.contains(where: { stageFilterID(for: $0) == stageID }) { selectedStageID = stageID }
     }
 
     private func loadPreviewIfNeeded(for row: P031ArtifactViewerPresentation?) async {
-        guard let row else {
-            ForgeLogger.ui.debug("P031 artifact preview skipped: no selected row")
-            return
-        }
-        guard previewRowsByArtifactID[row.artifactID] == nil else {
-            ForgeLogger.ui.debug("P031 artifact preview skipped: cached artifactID=\(row.artifactID)")
-            return
-        }
-        ForgeLogger.ui.info(
-            "P031 artifact preview request starting artifactID=\(row.artifactID) listPayloadState=\(row.payloadState.rawValue) listRenderMode=\(String(describing: row.renderMode)) listHasPreview=\((row.preparedPreview != nil)) listReason=\(row.unavailableReason ?? "nil")"
-        )
+        guard let row else { ForgeLogger.ui.debug("P031 artifact preview skipped: no selected row"); return }
+        guard previewRowsByArtifactID[row.artifactID] == nil else { ForgeLogger.ui.debug("P031 artifact preview skipped: cached artifactID=\(row.artifactID)"); return }
+        ForgeLogger.ui.info("P031 artifact preview request starting artifactID=\(row.artifactID) listPayloadState=\(row.payloadState.rawValue) listRenderMode=\(String(describing: row.renderMode)) listHasPreview=\(row.preparedPreview != nil) listReason=\(row.unavailableReason ?? "nil")")
         loadingPreviewArtifactID = row.artifactID
+        defer { if loadingPreviewArtifactID == row.artifactID { loadingPreviewArtifactID = nil } }
         let preview = await loadArtifactPreview(row.artifactID)
         guard selectedArtifactID == row.artifactID else {
-            ForgeLogger.ui.info(
-                "P031 artifact preview ignored stale response artifactID=\(row.artifactID) currentSelection=\(selectedArtifactID ?? "nil")"
-            )
-            if loadingPreviewArtifactID == row.artifactID {
-                loadingPreviewArtifactID = nil
-            }
-            return
+            ForgeLogger.ui.info("P031 artifact preview ignored stale response artifactID=\(row.artifactID) currentSelection=\(selectedArtifactID ?? "nil")"); return
         }
         if let preview {
-            ForgeLogger.ui.info(
-                "P031 artifact preview received artifactID=\(row.artifactID) payloadState=\(preview.payloadState.rawValue) renderMode=\(String(describing: preview.renderMode)) hasPreview=\((preview.preparedPreview != nil)) previewChars=\(preview.preparedPreview?.content.count ?? 0) reason=\(preview.unavailableReason ?? "nil")"
-            )
+            ForgeLogger.ui.info("P031 artifact preview received artifactID=\(row.artifactID) payloadState=\(preview.payloadState.rawValue) renderMode=\(String(describing: preview.renderMode)) hasPreview=\(preview.preparedPreview != nil) previewChars=\(preview.preparedPreview?.content.count ?? 0) reason=\(preview.unavailableReason ?? "nil")")
             previewRowsByArtifactID[row.artifactID] = preview
         } else {
-            ForgeLogger.ui.error(
-                "P031 artifact preview loader returned nil artifactID=\(row.artifactID)"
-            )
-        }
-        if loadingPreviewArtifactID == row.artifactID {
-            loadingPreviewArtifactID = nil
+            ForgeLogger.ui.error("P031 artifact preview loader returned nil artifactID=\(row.artifactID)")
         }
     }
 
     private func matchesFilters(_ row: P031ArtifactViewerPresentation) -> Bool {
-        if selectedStageID != Self.allFilterID, stageFilterID(for: row) != selectedStageID {
-            return false
-        }
-        if selectedAgentID != Self.allFilterID, agentFilterID(for: row) != selectedAgentID {
-            return false
-        }
-        if selectedTypeID != Self.allFilterID,
-           P031ArtifactTypeFilter.resolve(row).rawValue != selectedTypeID {
-            return false
-        }
-
+        if selectedStageID != Self.allFilterID, stageFilterID(for: row) != selectedStageID { return false }
+        if selectedAgentID != Self.allFilterID, agentFilterID(for: row) != selectedAgentID { return false }
+        if selectedTypeID != Self.allFilterID, P031ArtifactTypeFilter.resolve(row).rawValue != selectedTypeID { return false }
         let query = artifactSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return true }
-        return searchableText(for: row).localizedCaseInsensitiveContains(query)
-    }
-
-    private func searchableText(for row: P031ArtifactViewerPresentation) -> String {
-        [
-            row.title,
-            row.subtitle,
-            row.stageID,
-            row.stageLabel,
-            row.iteration.map { "Iteration \($0)" },
-            row.attemptNumber.map { "Attempt \($0)" },
-            row.agentID,
-            row.contractID,
-            row.format,
-            row.unavailableReason,
-        ]
-        .compactMap { $0 }
-        .joined(separator: " ")
+        let haystack = [
+            row.title, row.subtitle, row.stageID, row.stageLabel,
+            row.iteration.map { "Iteration \($0)" }, row.attemptNumber.map { "Attempt \($0)" },
+            row.agentID, row.contractID, row.format, row.unavailableReason,
+        ].compactMap { $0 }.joined(separator: " ")
+        return haystack.localizedCaseInsensitiveContains(query)
     }
 
     private func filterOptions(from pairs: [(String, String)]) -> [P031ArtifactFilterOption] {
         var titleByID: [String: String] = [:]
-        for pair in pairs where !pair.0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            titleByID[pair.0, default: pair.1] = pair.1
-        }
-        return titleByID
-            .map { P031ArtifactFilterOption(id: $0.key, title: $0.value) }
-            .sorted {
-                $0.title.localizedStandardCompare($1.title) == .orderedAscending
-            }
+        for (id, title) in pairs where !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { titleByID[id, default: title] = title }
+        return titleByID.map { P031ArtifactFilterOption(id: $0.key, title: $0.value) }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     private func agentFilterID(for row: P031ArtifactViewerPresentation) -> String {
         let agent = row.agentID?.trimmingCharacters(in: .whitespacesAndNewlines)
         return agent?.isEmpty == false ? agent! : Self.unknownAgentID
     }
-
-    private func agentTitle(forFilterID id: String) -> String {
-        id == Self.unknownAgentID ? "Unknown agent" : id
-    }
-
     private func stageTitle(for row: P031ArtifactViewerPresentation) -> String {
         let label = row.stageLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
         return label?.isEmpty == false ? label! : "Stage \(row.stageID)"
     }
-
-    private func stageFilterID(for row: P031ArtifactViewerPresentation) -> String {
-        row.stageExecutionID ?? row.stageID
-    }
+    private func stageFilterID(for row: P031ArtifactViewerPresentation) -> String { row.stageExecutionID ?? row.stageID }
 
     private func shortContext(for row: P031ArtifactViewerPresentation) -> String {
-        let labels = [
-            row.iteration.map { "Iter \($0)" },
-            row.attemptNumber.map { "att \($0)" },
-            row.agentID,
-        ]
-        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
+        let labels = [row.iteration.map { "Iter \($0)" }, row.attemptNumber.map { "att \($0)" }, row.agentID]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         return labels.isEmpty ? row.subtitle : labels.joined(separator: " / ")
-    }
-
-    private func resetFilters() {
-        artifactSearchText = ""
-        selectedStageID = Self.allFilterID
-        selectedAgentID = Self.allFilterID
-        selectedTypeID = Self.allFilterID
     }
 
     private func renderContext(for row: P031ArtifactViewerPresentation) -> ArtifactRenderContext? {
@@ -3745,39 +2567,20 @@ private struct P031ArtifactViewerCard: View {
         return format.map { ArtifactRenderContext.explicitNamed(format: $0, artifactName: row.title) }
     }
 
-    private func label(for row: P031ArtifactViewerPresentation) -> String {
+    private func modeBadge(for row: P031ArtifactViewerPresentation) -> (label: String, symbol: String) {
         switch row.renderMode {
-        case .markdown: return "Markdown"
-        case .json: return "JSON"
-        case .diff: return "Diff"
-        case .plainText: return "Text"
-        case .metadataOnly: return "Metadata"
-        case .unavailable: return row.payloadState == .available ? "Open to preview" : "No preview"
-        }
-    }
-
-    private func symbol(for row: P031ArtifactViewerPresentation) -> String {
-        switch row.renderMode {
-        case .markdown: return "doc.richtext"
-        case .json: return "curlybraces"
-        case .diff: return "plusminus"
-        case .plainText: return "doc.text"
-        case .metadataOnly: return "info.circle"
-        case .unavailable: return row.payloadState == .available ? "doc.text.magnifyingglass" : "exclamationmark.triangle"
+        case .markdown: ("Markdown", "doc.richtext")
+        case .json: ("JSON", "curlybraces")
+        case .diff: ("Diff", "plusminus")
+        case .plainText: ("Text", "doc.text")
+        case .metadataOnly: ("Metadata", "info.circle")
+        case .unavailable: row.payloadState == .available ? ("Open to preview", "doc.text.magnifyingglass") : ("No preview", "exclamationmark.triangle")
         }
     }
 }
 
-private struct P031ArtifactFilterOption: Identifiable, Equatable {
-    let id: String
-    let title: String
-}
-
-private struct P031ArtifactGroup: Identifiable, Equatable {
-    let id: String
-    let title: String
-    var rows: [P031ArtifactViewerPresentation]
-}
+private struct P031ArtifactFilterOption: Identifiable, Equatable { let id: String, title: String }
+private struct P031ArtifactGroup: Identifiable, Equatable { let id: String, title: String; var rows: [P031ArtifactViewerPresentation] }
 
 private enum P031ArtifactGrouping: String, CaseIterable, Identifiable {
     case iteration, stage, agent, type
@@ -3787,17 +2590,19 @@ private enum P031ArtifactGrouping: String, CaseIterable, Identifiable {
     func group(for row: P031ArtifactViewerPresentation) -> P031ArtifactGroup {
         switch self {
         case .iteration:
-            return P031ArtifactGroup(id: iterationGroupID(for: row), title: iterationGroupTitle(for: row), rows: [])
+            let id = row.iteration.map { "iteration:\($0):attempt:\(row.attemptNumber.map(String.init) ?? "unknown")" } ?? "iteration:unknown"
+            let title = row.iteration.map { iter in row.attemptNumber.map { "Iteration \(iter), attempt \($0)" } ?? "Iteration \(iter)" } ?? "Unknown iteration"
+            return .init(id: id, title: title, rows: [])
         case .stage:
             let label = row.stageLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return P031ArtifactGroup(id: "stage:\(row.stageID)", title: label?.isEmpty == false ? label! : "Stage \(row.stageID)", rows: [])
+            return .init(id: "stage:\(row.stageID)", title: label?.isEmpty == false ? label! : "Stage \(row.stageID)", rows: [])
         case .agent:
             let agent = row.agentID?.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = agent?.isEmpty == false ? agent! : "Unknown agent"
-            return P031ArtifactGroup(id: "agent:\(title)", title: title, rows: [])
+            return .init(id: "agent:\(title)", title: title, rows: [])
         case .type:
             let kind = P031ArtifactTypeFilter.resolve(row)
-            return P031ArtifactGroup(id: "type:\(kind.rawValue)", title: kind.title, rows: [])
+            return .init(id: "type:\(kind.rawValue)", title: kind.title, rows: [])
         }
     }
 
@@ -3805,23 +2610,13 @@ private enum P031ArtifactGrouping: String, CaseIterable, Identifiable {
         guard self == .iteration else { return groups }
         return groups.sorted { lhs, rhs in
             let l = iterationSortKey(for: lhs), r = iterationSortKey(for: rhs)
-            if l.iteration != r.iteration { return l.iteration < r.iteration }
-            if l.attempt != r.attempt { return l.attempt < r.attempt }
-            return l.title.localizedStandardCompare(r.title) == .orderedAscending
+            if l.0 != r.0 { return l.0 < r.0 }
+            if l.1 != r.1 { return l.1 < r.1 }
+            return l.2.localizedStandardCompare(r.2) == .orderedAscending
         }
     }
 
-    private func iterationGroupID(for row: P031ArtifactViewerPresentation) -> String {
-        guard let iteration = row.iteration else { return "iteration:unknown" }
-        return "iteration:\(iteration):attempt:\(row.attemptNumber.map(String.init) ?? "unknown")"
-    }
-
-    private func iterationGroupTitle(for row: P031ArtifactViewerPresentation) -> String {
-        guard let iteration = row.iteration else { return "Unknown iteration" }
-        return row.attemptNumber.map { "Iteration \(iteration), attempt \($0)" } ?? "Iteration \(iteration)"
-    }
-
-    private func iterationSortKey(for group: P031ArtifactGroup) -> (iteration: Int, attempt: Int, title: String) {
+    private func iterationSortKey(for group: P031ArtifactGroup) -> (Int, Int, String) {
         guard let row = group.rows.first, let iteration = row.iteration else { return (Int.max, Int.max, group.title) }
         return (-iteration, -(row.attemptNumber ?? 0), group.title)
     }
@@ -3835,16 +2630,14 @@ private enum P031ArtifactTypeFilter: String, CaseIterable, Identifiable {
 
     static func resolve(_ row: P031ArtifactViewerPresentation) -> P031ArtifactTypeFilter {
         let h = [row.title, row.contractID, row.subtitle, row.format].joined(separator: " ").lowercased()
-        if h.contains("summary") { return .summary }
-        if h.contains("review") { return .review }
-        if h.contains("report") { return .report }
-        if h.contains("diff") || h.contains("patch") || row.renderMode == .diff { return .diff }
-        if h.contains("diagnostic") || h.contains("trace") || h.contains("debug") || h.contains("log") { return .diagnostic }
-        if h.contains("receipt") { return .receipt }
-        if h.contains("transcript") { return .transcript }
-        if h.contains("release") || h.contains("manifest") { return .release }
-        if h.contains("delivery") || h.contains("publish") || h.contains("upload") { return .delivery }
-        if h.contains("test") { return .test }
+        let keywordRules: [([String], P031ArtifactTypeFilter)] = [
+            (["summary"], .summary), (["review"], .review), (["report"], .report), (["diff", "patch"], .diff),
+            (["diagnostic", "trace", "debug", "log"], .diagnostic), (["receipt"], .receipt), (["transcript"], .transcript),
+            (["release", "manifest"], .release), (["delivery", "publish", "upload"], .delivery), (["test"], .test),
+        ]
+        for (keys, kind) in keywordRules {
+            if keys.contains(where: h.contains) || (kind == .diff && row.renderMode == .diff) { return kind }
+        }
         switch row.renderMode {
         case .markdown: return .markdown
         case .json: return .json
@@ -3861,34 +2654,22 @@ private struct P031ReportMetadataCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Reports")
-                .font(.headline)
+            Text("Reports").font(.headline)
             if rows.isEmpty {
-                ForgeEmptyState(
-                    title: "No reports",
-                    systemImage: "terminal",
-                    description: "No report metadata projections returned."
-                )
+                ForgeEmptyState(title: "No reports", systemImage: "terminal", description: "No report metadata projections returned.")
             } else {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .center, spacing: 12) {
-                            Text(row.title)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            Text(row.title).font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 8)
                             Label(row.availabilityLabel, systemImage: row.availabilitySymbolName)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(row.canOpenPayload ? .primary : .secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(width: CGFloat(row.payloadIndicatorSlotWidth), alignment: .trailing)
+                                .font(.caption.weight(.medium)).foregroundStyle(row.canOpenPayload ? .primary : .secondary)
+                                .lineLimit(1).truncationMode(.middle).frame(width: CGFloat(row.payloadIndicatorSlotWidth), alignment: .trailing)
                         }
                         P031CopyItemsView(items: row.copyItems)
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
                     .accessibilityLabel(row.accessibilityLabel)
                 }
@@ -3903,35 +2684,20 @@ private struct P031DaemonLifecycleCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Daemon lifecycle")
-                    .font(.headline)
+                Text("Daemon lifecycle").font(.headline)
                 Spacer()
-                if let presentation {
-                    P031FreshnessBadge(snapshot: presentation.freshness)
-                }
+                if let presentation { P031FreshnessBadge(snapshot: presentation.freshness) }
             }
             if let presentation {
-                P031CalloutCard(
-                    title: presentation.title,
-                    bodyText: presentation.detailLabel ?? presentation.refreshFeedbackText,
-                    accentColor: daemonAccentColor(for: presentation.state)
-                ) {
+                P031CalloutCard(title: presentation.title, bodyText: presentation.detailLabel ?? presentation.refreshFeedbackText, accentColor: daemonAccentColor(for: presentation.state)) {
                     VStack(alignment: .leading, spacing: 10) {
                         P031BadgeRow(labels: presentation.badgeLabels)
                         P031CopyItemsView(items: presentation.copyItems)
-                        if let errorDescription = presentation.errorDescription {
-                            Text(errorDescription)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        if let errorDescription = presentation.errorDescription { Text(errorDescription).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForgeSkeleton.headline(width: 200)
-                    ForgeSkeleton.text(width: 150)
-                }
-                .padding()
+                VStack(alignment: .leading, spacing: 6) { ForgeSkeleton.headline(width: 200); ForgeSkeleton.text(width: 150) }.padding()
             }
         }
         .accessibilityIdentifier("p031-daemon-lifecycle-card")
@@ -3939,53 +2705,34 @@ private struct P031DaemonLifecycleCard: View {
 
     private func daemonAccentColor(for state: P031DaemonLifecycleState?) -> Color {
         switch state {
-        case .ready:
-            return .green
-        case .degraded:
-            return .orange
-        case .failed:
-            return .red
-        case .restarting, .starting, .notStarted, .shutdown, nil:
-            return .secondary
+        case .ready: return .green
+        case .degraded: return .orange
+        case .failed: return .red
+        default: return .secondary
         }
     }
 }
 
 private struct P031CopyItemsView: View {
     let items: [P031DiagnosticCopyItem]
-
     var body: some View {
-        if items.isEmpty {
-            EmptyView()
-        } else {
+        if !items.isEmpty {
             FlowLayout(spacing: 8) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    Button {
-                        copyToPasteboard(item.value)
-                    } label: {
-                        Label(item.label, systemImage: "doc.on.doc")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    Button { copyToHostPasteboard(item.value) } label: { Label(item.label, systemImage: "doc.on.doc").font(.caption) }
+                        .buttonStyle(.bordered).controlSize(.small)
                 }
             }
         }
     }
-
-    private func copyToPasteboard(_ value: String) { copyToHostPasteboard(value) }
 }
 
 private struct P031BadgeRow: View {
     let labels: [String]
-
     var body: some View {
         FlowLayout(spacing: 6) {
-            ForEach(labels, id: \.self) { label in
-                Text(label)
-                    .font(.caption2.weight(.medium))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+            ForEach(labels, id: \.self) {
+                Text($0).font(.caption2.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 4)
                     .background(Color.accentColor.opacity(0.12), in: Capsule())
             }
         }
@@ -3993,78 +2740,46 @@ private struct P031BadgeRow: View {
 }
 
 private struct P031FreshnessBadge: View {
-    let label: String
-    let tint: Color
-
+    let label: String, tint: Color
     init(snapshot: P031FreshnessSnapshot) { self.init(state: snapshot.state) }
-
     init(state: P031FreshnessState) {
         switch state {
-        case .live: (label, tint) = ("Live", .green)
-        case .refreshing: (label, tint) = ("Refreshing", .blue)
-        case .projectionLag: (label, tint) = ("Projection lag", .orange)
-        case .stale: (label, tint) = ("Stale", .yellow)
-        case .unavailable: (label, tint) = ("Unavailable", .red)
-        case .unauthorized: (label, tint) = ("Unauthorized", .secondary)
+        case .live: label = "Live"; tint = .green
+        case .refreshing: label = "Refreshing"; tint = .blue
+        case .projectionLag: label = "Projection lag"; tint = .orange
+        case .stale: label = "Stale"; tint = .yellow
+        case .unavailable: label = "Unavailable"; tint = .red
+        case .unauthorized: label = "Unauthorized"; tint = .secondary
         }
     }
-
     var body: some View {
-        Text(label)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(tint.opacity(0.14), in: Capsule())
-            .foregroundStyle(tint)
+        Text(label).font(.caption2.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 4)
+            .background(tint.opacity(0.14), in: Capsule()).foregroundStyle(tint)
             .accessibilityIdentifier("p031-freshness-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
     }
 }
 
-private nonisolated func makeCallerRequestID() -> String {
-    UUID().uuidString.lowercased()
-}
+private nonisolated func makeCallerRequestID() -> String { UUID().uuidString.lowercased() }
 
 #if DEBUG
-#Preview("Stages") {
-    P036RunsHomePreviewHost(initialTab: .stages)
-        .frame(width: 1200, height: 780)
-}
-
-#Preview("Artifacts") {
-    P036RunsHomePreviewHost(initialTab: .artifacts)
-        .frame(width: 1200, height: 780)
-}
-
-#Preview("Overview") {
-    P036RunsHomePreviewHost(initialTab: .overview)
-        .frame(width: 1200, height: 780)
-}
-
-#Preview("Timeline") {
-    P036RunsHomePreviewHost(initialTab: .timeline)
-        .frame(width: 1200, height: 780)
-}
+#Preview("Stages") { P036RunsHomePreviewHost(initialTab: .stages).frame(width: 1200, height: 780) }
+#Preview("Artifacts") { P036RunsHomePreviewHost(initialTab: .artifacts).frame(width: 1200, height: 780) }
+#Preview("Overview") { P036RunsHomePreviewHost(initialTab: .overview).frame(width: 1200, height: 780) }
+#Preview("Timeline") { P036RunsHomePreviewHost(initialTab: .timeline).frame(width: 1200, height: 780) }
 
 private struct P036RunsHomePreviewHost: View {
     let initialTab: P031RunDetailTab
-
     @StateObject private var model = P031ThinReadDashboardModel.previewLoaded()
     @StateObject private var workbench = RunsWorkbenchPresentationModel()
 
     var body: some View {
-        RunsHomeView(model: model, workbench: workbench, initialTab: initialTab)
-            .onAppear {
-                if let runsHome = model.runsHome {
-                    workbench.populate(from: runsHome)
-                }
-                if let runDetail = model.runDetail {
-                    workbench.populate(from: runDetail)
-                }
-                workbench.populate(daemon: model.daemonLifecycle, scheduler: model.schedulerHealth)
-            }
+        RunsHomeView(model: model, workbench: workbench, initialTab: initialTab).onAppear {
+            if let runsHome = model.runsHome { workbench.populate(from: runsHome) }
+            if let runDetail = model.runDetail { workbench.populate(from: runDetail) }
+            workbench.populate(daemon: model.daemonLifecycle, scheduler: model.schedulerHealth)
+        }
     }
 }
-
 #endif
 
 #Preview("Timeline Card") {
@@ -4074,9 +2789,7 @@ private struct P036RunsHomePreviewHost: View {
         .init(id: "completed-agent-noise", kind: .text, title: "Previous Agent", detail: "Collapsed after completion", timestamp: Date(), displayTime: "07:58", stageID: "implementation_reviewed", surfaceLabel: "text", agentID: "previous-agent", sessionID: "session-complete", isCollapsed: true),
     ], activeAgents: [], resolveTimelineRawDetail: { _ in
         P031TimelineRawDetailReadModel(status: .missing, rawDetail: nil, rawDetailBytes: nil, rawDetailDigest: nil, errorReason: .handleNotFound)
-    })
-    .frame(width: 760)
-    .padding()
+    }).frame(width: 760).padding()
 }
 
 private let p093TimelinePromptPreviewDetail = """
@@ -4665,28 +3378,16 @@ struct P036ActiveAgentReadbackRow: View {
     let agent: RunsWorkbenchPresentationModel.ActiveTimelineAgent
 
     var body: some View {
+        let status = agent.status.trimmingCharacters(in: .whitespacesAndNewlines)
         P036ActiveAgentReadbackRowContent(agent: agent)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(activeAccessibilityLabel)
+            .accessibilityLabel(P036PlannedAssignmentAccessibility.overviewLabel(
+                agentTitle: agent.title, status: status.isEmpty ? "running" : status,
+                presentation: agent.plannedAssignment, stage: agent.stageLabel,
+                task: agent.taskLabel, session: agent.sessionID, eventCount: agent.eventCount
+            ))
             .accessibilityIdentifier("p036-active-agent-\(agent.id)")
             .help(agent.plannedAssignment.fullAccessibilityValue)
-    }
-
-    private var statusLabel: String {
-        let status = agent.status.trimmingCharacters(in: .whitespacesAndNewlines)
-        return status.isEmpty ? "running" : status
-    }
-
-    private var activeAccessibilityLabel: String {
-        P036PlannedAssignmentAccessibility.overviewLabel(
-            agentTitle: agent.title,
-            status: statusLabel,
-            presentation: agent.plannedAssignment,
-            stage: agent.stageLabel,
-            task: agent.taskLabel,
-            session: agent.sessionID,
-            eventCount: agent.eventCount
-        )
     }
 }
 
@@ -4694,57 +3395,28 @@ struct P036ActiveAgentReadbackRowContent: View {
     let agent: RunsWorkbenchPresentationModel.ActiveTimelineAgent
 
     var body: some View {
+        let status = agent.status.trimmingCharacters(in: .whitespacesAndNewlines)
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "bolt.circle.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(ForgeStatusColor.running)
-                .frame(width: 14)
-
+            Image(systemName: "bolt.circle.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(ForgeStatusColor.running).frame(width: 14)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(agent.title)
-                        .font(ForgeTypography.micro.weight(.semibold))
-                        .foregroundStyle(ForgeColor.Text.primary)
-                        .lineLimit(1)
-                    Text(statusLabel)
-                        .font(ForgeTypography.micro)
-                        .foregroundStyle(ForgeStatusColor.running)
-                        .lineLimit(1)
+                    Text(agent.title).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary).lineLimit(1)
+                    Text(status.isEmpty ? "running" : status).font(ForgeTypography.micro).foregroundStyle(ForgeStatusColor.running).lineLimit(1)
                 }
-
-                P036PlannedAssignmentLine(
-                    presentation: agent.plannedAssignment,
-                    trailingComponents: activeTrailingComponents
-                )
+                P036PlannedAssignmentLine(presentation: agent.plannedAssignment, trailingComponents: activeTrailingComponents)
             }
-
             Spacer(minLength: 8)
-
             if agent.eventCount > 0 {
-                Text("\(agent.eventCount) events")
-                    .font(ForgeTypography.micro.monospacedDigit())
-                    .foregroundStyle(ForgeColor.Text.secondary)
-                    .lineLimit(1)
+                Text("\(agent.eventCount) events").font(ForgeTypography.micro.monospacedDigit()).foregroundStyle(ForgeColor.Text.secondary).lineLimit(1)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("p036-active-agent-content-\(agent.id)")
     }
 
-    private var statusLabel: String {
-        let status = agent.status.trimmingCharacters(in: .whitespacesAndNewlines)
-        return status.isEmpty ? "running" : status
-    }
-
     private var activeTrailingComponents: [String] {
-        [
-            agent.stageLabel,
-            agent.taskLabel,
-            agent.sessionID.map { "session \($0)" },
-        ].compactMap { value -> String? in
-            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return trimmed.isEmpty ? nil : trimmed
-        }
+        [agent.stageLabel, agent.taskLabel, agent.sessionID.map { "session \($0)" }]
+            .compactMap { let t = $0?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; return t.isEmpty ? nil : t }
     }
 }
 
@@ -4755,26 +3427,14 @@ struct P036PlannedAssignmentLine: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             if let token = presentation.variantToken {
-                Text(token)
-                    .font(ForgeTypography.micro.weight(.semibold))
-                    .foregroundStyle(ForgeColor.Text.secondary)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(2)
+                Text(token).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.secondary)
+                    .fixedSize(horizontal: true, vertical: false).layoutPriority(2)
             }
-            Text(suffixText)
-                .font(ForgeTypography.micro)
-                .foregroundStyle(ForgeColor.Text.tertiary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .layoutPriority(1)
+            Text(([presentation.visualSuffix] + trailingComponents).filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
+                .lineLimit(1).truncationMode(.tail).layoutPriority(1)
         }
         .help(presentation.fullAccessibilityValue)
-    }
-
-    private var suffixText: String {
-        ([presentation.visualSuffix] + trailingComponents)
-            .filter { !$0.isEmpty }
-            .joined(separator: " · ")
     }
 }
 
@@ -4788,11 +3448,8 @@ private struct P036StageMapCard: View {
                 subtitle: "Frozen workflow snapshot · \(map.stages.count) stage\(map.stages.count == 1 ? "" : "s")",
                 symbol: "point.topleft.down.curvedto.point.bottomright.up"
             )
-
             if map.stages.isEmpty {
-                Text("No topology readback yet")
-                    .font(ForgeTypography.body)
-                    .foregroundStyle(ForgeColor.Text.secondary)
+                Text("No topology readback yet").font(ForgeTypography.body).foregroundStyle(ForgeColor.Text.secondary)
                     .frame(maxWidth: .infinity, minHeight: 92, alignment: .center)
                     .background(ForgeColor.Surface.muted, in: RoundedRectangle(cornerRadius: 8))
             } else {
@@ -4801,14 +3458,11 @@ private struct P036StageMapCard: View {
                         ForEach(Array(map.layoutColumns.enumerated()), id: \.element.id) { index, column in
                             P036StageTopologyColumnView(column: column)
                             if index < map.connectorColumns.count {
-                                P036StageTopologyConnectorColumnView(
-                                    column: map.connectorColumns[index]
-                                )
+                                P036StageTopologyConnectorColumnView(column: map.connectorColumns[index])
                             }
                         }
                     }
-                    .padding(.vertical, 2)
-                    .padding(.trailing, 4)
+                    .padding(.vertical, 2).padding(.trailing, 4)
                 }
             }
         }
@@ -4817,44 +3471,20 @@ private struct P036StageMapCard: View {
 }
 
 enum P036StageTopologyMetrics {
-    static let cardWidth: CGFloat = 292
-    static let cardHeight: CGFloat = 210
-    static let cardGap: CGFloat = 12
-    static let columnHeaderHeight: CGFloat = 22
-    static let connectorWidth: CGFloat = 34
-
-    static func slotHeight(units: Int) -> CGFloat {
-        let safeUnits = max(1, units)
-        return CGFloat(safeUnits) * cardHeight + CGFloat(safeUnits - 1) * cardGap
-    }
+    static let cardWidth: CGFloat = 292, cardHeight: CGFloat = 210, cardGap: CGFloat = 12, columnHeaderHeight: CGFloat = 22, connectorWidth: CGFloat = 34
+    static func slotHeight(units: Int) -> CGFloat { let n = max(1, units); return CGFloat(n) * cardHeight + CGFloat(n - 1) * cardGap }
 }
 
 private struct P036StageTopologyColumnView: View {
     let column: RunsWorkbenchPresentationModel.StageTopologyColumn
-
     var body: some View {
         VStack(alignment: .leading, spacing: P036StageTopologyMetrics.cardGap) {
-            Text(column.title.uppercased())
-                .font(ForgeTypography.micro.weight(.semibold))
-                .foregroundStyle(ForgeColor.Text.tertiary)
-                .lineLimit(1)
-                .frame(
-                    width: P036StageTopologyMetrics.cardWidth,
-                    height: P036StageTopologyMetrics.columnHeaderHeight,
-                    alignment: .leading
-                )
-
+            Text(column.title.uppercased()).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
+                .lineLimit(1).frame(width: P036StageTopologyMetrics.cardWidth, height: P036StageTopologyMetrics.columnHeaderHeight, alignment: .leading)
             ForEach(column.slots) { slot in
                 switch slot.kind {
-                case .stage:
-                    if let stage = slot.stage {
-                        P036StageTopologyCard(stage: stage, heightUnits: slot.heightUnits)
-                    }
-                case .bridge:
-                    P036StageTopologyBridgeLane(
-                        label: slot.bridgeLabel ?? "Transition",
-                        heightUnits: slot.heightUnits
-                    )
+                case .stage: if let stage = slot.stage { P036StageTopologyCard(stage: stage, heightUnits: slot.heightUnits) }
+                case .bridge: P036StageTopologyBridgeLane(label: slot.bridgeLabel ?? "Transition", heightUnits: slot.heightUnits)
                 }
             }
         }
@@ -4863,88 +3493,49 @@ private struct P036StageTopologyColumnView: View {
 
 private struct P036StageTopologyConnectorColumnView: View {
     let column: RunsWorkbenchPresentationModel.StageTopologyConnectorColumn
-
     var body: some View {
         VStack(spacing: P036StageTopologyMetrics.cardGap) {
-            Color.clear
-                .frame(
-                    width: P036StageTopologyMetrics.connectorWidth,
-                    height: P036StageTopologyMetrics.columnHeaderHeight
-                )
-
+            Color.clear.frame(width: P036StageTopologyMetrics.connectorWidth, height: P036StageTopologyMetrics.columnHeaderHeight)
             ForEach(column.connectors) { connector in
                 P036StageTopologyConnectorView(style: connector.style)
-                    .frame(
-                        width: P036StageTopologyMetrics.connectorWidth,
-                        height: P036StageTopologyMetrics.cardHeight
-                    )
+                    .frame(width: P036StageTopologyMetrics.connectorWidth, height: P036StageTopologyMetrics.cardHeight)
             }
-        }
-        .accessibilityHidden(true)
+        }.accessibilityHidden(true)
     }
 }
 
 struct P036StageTopologyConnectorView: View {
     let style: RunsWorkbenchPresentationModel.StageTopologyConnector.Style
-
     var body: some View {
-        Group {
-            switch style {
-            case .primary:
-                connector(symbol: "arrow.right", tint: ForgeStatusColor.running)
-            case .retry:
-                connector(symbol: "arrow.uturn.left", tint: ForgeStatusColor.error)
-            case .manual:
-                connector(symbol: "arrow.right", tint: ForgeStatusColor.warning)
-            case .hidden:
-                Color.clear
-            }
+        switch style {
+        case .primary: connector(symbol: "arrow.right", tint: ForgeStatusColor.running)
+        case .retry: connector(symbol: "arrow.uturn.left", tint: ForgeStatusColor.error)
+        case .manual: connector(symbol: "arrow.right", tint: ForgeStatusColor.warning)
+        case .hidden: Color.clear
         }
     }
 
     private func connector(symbol: String, tint: Color) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 18, weight: .semibold))
-            .foregroundStyle(tint)
-            .frame(width: 30, height: 30)
-            .background(tint.opacity(0.12), in: Circle())
-            .overlay {
-                Circle().strokeBorder(tint.opacity(0.45), lineWidth: 1)
-            }
+        Image(systemName: symbol).font(.system(size: 18, weight: .semibold)).foregroundStyle(tint)
+            .frame(width: 30, height: 30).background(tint.opacity(0.12), in: Circle())
+            .overlay { Circle().strokeBorder(tint.opacity(0.45), lineWidth: 1) }
     }
 }
 
 private struct P036StageTopologyBridgeLane: View {
-    let label: String
-    let heightUnits: Int
-
+    let label: String, heightUnits: Int
     var body: some View {
         VStack(spacing: 8) {
             Spacer()
-            Image(systemName: "arrow.right")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(ForgeStatusColor.running)
-                .frame(width: 42, height: 42)
-                .background(ForgeStatusColor.running.opacity(0.12), in: Circle())
-                .overlay {
-                    Circle().strokeBorder(ForgeStatusColor.running.opacity(0.4), lineWidth: 1)
-                }
-            Text(label.uppercased())
-                .font(ForgeTypography.micro.weight(.semibold))
-                .foregroundStyle(ForgeColor.Text.tertiary)
-                .lineLimit(1)
+            Image(systemName: "arrow.right").font(.system(size: 22, weight: .semibold)).foregroundStyle(ForgeStatusColor.running)
+                .frame(width: 42, height: 42).background(ForgeStatusColor.running.opacity(0.12), in: Circle())
+                .overlay { Circle().strokeBorder(ForgeStatusColor.running.opacity(0.4), lineWidth: 1) }
+            Text(label.uppercased()).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary).lineLimit(1)
             Spacer()
         }
-        .frame(
-            width: P036StageTopologyMetrics.cardWidth,
-            height: P036StageTopologyMetrics.slotHeight(units: heightUnits)
-        )
+        .frame(width: P036StageTopologyMetrics.cardWidth, height: P036StageTopologyMetrics.slotHeight(units: heightUnits))
         .background(ForgeColor.Surface.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                .foregroundStyle(ForgeColor.Surface.border.opacity(0.7))
-        }
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3])).foregroundStyle(ForgeColor.Surface.border.opacity(0.7)) }
         .accessibilityLabel("\(label) transition lane")
     }
 }
@@ -4952,76 +3543,49 @@ private struct P036StageTopologyBridgeLane: View {
 struct P036StageTopologyCard: View {
     let stage: RunsWorkbenchPresentationModel.StageCard
     let heightUnits: Int
-
-    init(stage: RunsWorkbenchPresentationModel.StageCard, heightUnits: Int = 1) {
-        self.stage = stage
-        self.heightUnits = heightUnits
-    }
+    init(stage: RunsWorkbenchPresentationModel.StageCard, heightUnits: Int = 1) { self.stage = stage; self.heightUnits = heightUnits }
 
     var body: some View {
         let style = P036StageStatusStyle.resolve(stage.status)
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
-                Text(String(format: "%02d", stage.ordinal))
-                    .font(ForgeTypography.micro.monospacedDigit())
-                    .foregroundStyle(ForgeColor.Text.tertiary)
-                    .frame(width: 24, alignment: .leading)
-
+                Text(String(format: "%02d", stage.ordinal)).font(ForgeTypography.micro.monospacedDigit()).foregroundStyle(ForgeColor.Text.tertiary).frame(width: 24, alignment: .leading)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(stage.title)
-                        .font(ForgeTypography.cardTitle)
-                        .foregroundStyle(ForgeColor.Text.primary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(stage.ownerAgentTitle)
-                        .font(ForgeTypography.micro)
-                        .foregroundStyle(ForgeColor.Text.secondary)
-                        .lineLimit(1)
+                    Text(stage.title).font(ForgeTypography.cardTitle).foregroundStyle(ForgeColor.Text.primary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Text(stage.ownerAgentTitle).font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary).lineLimit(1)
                 }
-
                 Spacer(minLength: 8)
                 StatusCapsule(text: style.label, color: style.color, icon: style.icon, size: .small)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(stage.ordinal). \(stage.title), \(stage.ownerAgentTitle), \(style.label), \(stageMetadata)")
 
-            P036MetadataChipRow(chips: stageMetadataChips)
-                .accessibilityHidden(true)
+            P036MetadataChipRow(chips: stageMetadataChips).accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(stage.occurrences) { P036StageOccurrenceRow(occurrence: $0) }
                 if stage.hiddenOccurrenceCount > 0 {
-                    Text("+ \(stage.hiddenOccurrenceCount) more")
-                        .font(ForgeTypography.micro)
-                        .foregroundStyle(ForgeColor.Text.tertiary)
+                    Text("+ \(stage.hiddenOccurrenceCount) more").font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
                 }
-            }
-            .frame(minHeight: 46, alignment: .topLeading)
+            }.frame(minHeight: 46, alignment: .topLeading)
 
             if !stage.transitions.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(stage.transitions.prefix(2)) { transition in
                         HStack(spacing: 5) {
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(ForgeColor.Text.tertiary)
-                            Text(transition.toLabel)
-                                .font(ForgeTypography.micro)
-                                .foregroundStyle(ForgeColor.Text.secondary)
-                                .lineLimit(1)
+                            Image(systemName: "arrow.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(ForgeColor.Text.tertiary)
+                            Text(transition.toLabel).font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary).lineLimit(1)
                         }
                     }
                 }
             }
         }
         .frame(width: P036StageTopologyMetrics.cardWidth, height: P036StageTopologyMetrics.slotHeight(units: heightUnits), alignment: .topLeading)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 8).fill(stage.isCurrent ? ForgeStatusColor.running.opacity(0.08) : ForgeColor.Surface.elevated))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(stage.isCurrent ? ForgeStatusColor.running : ForgeColor.Surface.border, lineWidth: stage.isCurrent ? 2 : 1)
-        }
-        .modifier(P036RunningPulse(isActive: stage.status == "active" && stage.isCurrent))
+        .p036OverviewSubcard(
+            cornerRadius: 8, fill: stage.isCurrent ? ForgeStatusColor.running.opacity(0.08) : ForgeColor.Surface.elevated,
+            border: stage.isCurrent ? ForgeStatusColor.running : ForgeColor.Surface.border, lineWidth: stage.isCurrent ? 2 : 1
+        )
+        .shadow(color: (stage.status == "active" && stage.isCurrent) ? ForgeStatusColor.running.opacity(0.35) : .clear, radius: 5)
         .accessibilityElement(children: .contain)
     }
 
@@ -5031,49 +3595,32 @@ struct P036StageTopologyCard: View {
     }
 
     private var stageMetadataChips: [String] {
-        [
-            stage.iterationText, stage.attemptText,
-            stage.approvalRequired ? "Approval" : nil,
-            stage.artifactCount > 0 ? "\(stage.artifactCount) artifacts" : nil,
-        ].compactMap { $0 }.filter { !$0.isEmpty }
+        [stage.iterationText, stage.attemptText, stage.approvalRequired ? "Approval" : nil, stage.artifactCount > 0 ? "\(stage.artifactCount) artifacts" : nil]
+            .compactMap { $0 }.filter { !$0.isEmpty }
     }
 }
 
 struct P036StageOccurrenceRow: View {
     let occurrence: RunsWorkbenchPresentationModel.StageOccurrence
-
     var body: some View {
         P036StageOccurrenceRowContent(occurrence: occurrence)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(stageAccessibilityLabel)
+            .accessibilityLabel(P036PlannedAssignmentAccessibility.stageOccurrenceLabel(
+                agentTitle: occurrence.agentTitle, task: occurrence.taskName, status: occurrence.statusText,
+                presentation: occurrence.plannedAssignment, executionCount: occurrence.executionCountLabel
+            ))
             .accessibilityIdentifier("p036-stage-occurrence-\(occurrence.id)")
             .help(occurrence.plannedAssignment.fullAccessibilityValue)
-    }
-
-    private var stageAccessibilityLabel: String {
-        P036PlannedAssignmentAccessibility.stageOccurrenceLabel(
-            agentTitle: occurrence.agentTitle,
-            task: occurrence.taskName,
-            status: occurrence.statusText,
-            presentation: occurrence.plannedAssignment,
-            executionCount: occurrence.executionCountLabel
-        )
     }
 }
 
 struct P036StageOccurrenceRowContent: View {
     let occurrence: RunsWorkbenchPresentationModel.StageOccurrence
-
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "person.crop.circle")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(ForgeColor.Text.tertiary)
+            Image(systemName: "person.crop.circle").font(.system(size: 11, weight: .medium)).foregroundStyle(ForgeColor.Text.tertiary)
             VStack(alignment: .leading, spacing: 1) {
-                Text(occurrence.agentTitle)
-                    .font(ForgeTypography.micro.weight(.semibold))
-                    .foregroundStyle(ForgeColor.Text.primary)
-                    .lineLimit(1)
+                Text(occurrence.agentTitle).font(ForgeTypography.micro.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary).lineLimit(1)
                 P036StageOccurrenceDetailLine(occurrence: occurrence)
             }
         }
@@ -5084,46 +3631,14 @@ struct P036StageOccurrenceRowContent: View {
 
 struct P036StageOccurrenceDetailLine: View {
     let occurrence: RunsWorkbenchPresentationModel.StageOccurrence
-
     var body: some View {
+        let trailing = [occurrence.taskName, occurrence.statusText, occurrence.executionCountLabel].compactMap { $0 }
         if occurrence.plannedAssignment.isCodexPlannedLine {
-            P036PlannedAssignmentLine(
-                presentation: occurrence.plannedAssignment,
-                trailingComponents: stageTrailingComponents
-            )
+            P036PlannedAssignmentLine(presentation: occurrence.plannedAssignment, trailingComponents: trailing)
         } else {
-            Text(legacyDetailText)
-                .font(ForgeTypography.micro)
-                .foregroundStyle(ForgeColor.Text.tertiary)
-                .lineLimit(1)
+            Text((trailing + [occurrence.plannedAssignment.visualSuffix]).filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary).lineLimit(1)
                 .accessibilityIdentifier("p036-stage-legacy-detail")
-        }
-    }
-
-    private var stageTrailingComponents: [String] {
-        [
-            occurrence.taskName,
-            occurrence.statusText,
-            occurrence.executionCountLabel,
-        ].compactMap { $0 }
-    }
-
-    private var legacyDetailText: String {
-        (stageTrailingComponents + [occurrence.plannedAssignment.visualSuffix])
-            .filter { !$0.isEmpty }
-            .joined(separator: " · ")
-    }
-}
-
-private struct P036RunningPulse: ViewModifier {
-    let isActive: Bool
-
-    func body(content: Content) -> some View {
-        if isActive {
-            content
-                .shadow(color: ForgeStatusColor.running.opacity(0.35), radius: 5)
-        } else {
-            content
         }
     }
 }
@@ -5154,13 +3669,8 @@ private struct P036TimelineWorkbenchCard: View {
     @State private var followState: TimelineScrollFollowState = .following(laneKey: nil)
     @State private var formatterCache = P093TimelineFormatterCache()
 
-    private var effectiveExpandedEntryID: String? {
-        inspectedEntryID ?? localExpandedEntryID
-    }
-
-    private var effectiveFocusedEntryID: String? {
-        focusedEntryID ?? localFocusedEntryID
-    }
+    private var effectiveExpandedEntryID: String? { inspectedEntryID ?? localExpandedEntryID }
+    private var effectiveFocusedEntryID: String? { focusedEntryID ?? localFocusedEntryID }
 
     private var heldEntryIDs: Set<String> {
         var ids = inspectionHold?.heldEntryIDs ?? []
@@ -5170,94 +3680,51 @@ private struct P036TimelineWorkbenchCard: View {
     }
 
     private var allVisibleEntries: [RunsWorkbenchPresentationModel.TimelineEntry] {
-        entries.filter { !$0.isCollapsed }.sorted { lhs, rhs in
-            if lhs.timestamp == rhs.timestamp { return lhs.id > rhs.id }
-            return lhs.timestamp > rhs.timestamp
-        }
+        entries.filter { !$0.isCollapsed }.sorted { $0.timestamp == $1.timestamp ? $0.id > $1.id : $0.timestamp > $1.timestamp }
     }
 
     private var stageGroups: [TimelineStageLaneGroup] {
         P103TimelineComposer.composeStageGroups(
-            stages: stageCards,
-            activeAgents: activeAgents,
-            entries: allVisibleEntries,
-            escalationChains: escalationChains,
-            observationState: observationState,
-            receiptWatermarks: receiptWatermarks,
-            stageExecutions: stageExecutions
+            stages: stageCards, activeAgents: activeAgents, entries: allVisibleEntries, escalationChains: escalationChains,
+            observationState: observationState, receiptWatermarks: receiptWatermarks, stageExecutions: stageExecutions
         )
     }
 
-    private var agentOptions: [TimelineAgentOption] {
-        activeAgents.map { agent in
-            TimelineAgentOption(
-                id: agent.id,
-                title: agent.title,
-                providerID: agent.providerID,
-                stageID: agent.stageID,
-                stageLabel: agent.stageLabel,
-                taskLabel: agent.taskLabel,
-                status: agent.status,
-                sessionID: agent.sessionID,
-                latestAt: agent.latestAt,
-                eventCount: agent.eventCount,
-                selectionOrder: agent.selectionOrder,
-                selectionUnavailableReason: agent.selectionUnavailableReason
-            )
-        }
-    }
-
     private var resolvedSelectedAgentID: String? {
-        if let selectedAgentID,
-           agentOptions.contains(where: { $0.id == selectedAgentID }) {
-            return selectedAgentID
-        }
-        return agentOptions.first?.id
+        if let selectedAgentID, activeAgents.contains(where: { $0.id == selectedAgentID }) { return selectedAgentID }
+        return activeAgents.first?.id
     }
 
     private var visibleEntries: [RunsWorkbenchPresentationModel.TimelineEntry] {
-        guard let agentID = resolvedSelectedAgentID else { return [] }
-        return allVisibleEntries.filter { $0.agentID == agentID }
+        resolvedSelectedAgentID.map { id in allVisibleEntries.filter { $0.agentID == id } } ?? []
     }
 
-    private var activeAgentReadbackUnavailable: Bool {
-        activeAgents.isEmpty && !allVisibleEntries.isEmpty && stageCards.isEmpty
-    }
+    private var activeAgentReadbackUnavailable: Bool { activeAgents.isEmpty && !allVisibleEntries.isEmpty && stageCards.isEmpty }
 
     var body: some View {
         ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: ForgeSpacing.medium) {
                 VStack(alignment: .leading, spacing: ForgeSpacing.compact) {
                     HStack(alignment: .center, spacing: ForgeSpacing.small) {
-                        Text("Timeline")
-                            .font(.title3.weight(.semibold))
+                        Text("Timeline").font(.title3.weight(.semibold))
                         if let warningLabel = observationState.connectionWarningLabel {
-                            let newestReceipt = allVisibleEntries.compactMap(\.receivedAt).max()
-                            StatusCapsule(
-                                text: warningLabel,
-                                color: ForgeStatusColor.warning
-                            )
-                            .accessibilityLabel(observationState.accessibilityObservationHint(lastObservedReceiptAt: newestReceipt))
-                            .accessibilityIdentifier("timeline-observation-warning-capsule")
+                            StatusCapsule(text: warningLabel, color: ForgeStatusColor.warning)
+                                .accessibilityLabel(observationState.accessibilityObservationHint(lastObservedReceiptAt: allVisibleEntries.compactMap(\.receivedAt).max()))
+                                .accessibilityIdentifier("timeline-observation-warning-capsule")
                         }
                         Spacer()
                         if isHeldFromFollowing {
-                            followLiveButton(proxy: proxy, prominent: false)
-                                .accessibilityIdentifier("timeline-follow-live-button")
+                            followLiveButton(proxy: proxy, prominent: false).accessibilityIdentifier("timeline-follow-live-button")
                         }
                     }
-                    Text(timelineSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(ForgeColor.Text.secondary)
+                    Text(timelineSubtitle).font(.caption).foregroundStyle(ForgeColor.Text.secondary)
                 }
 
                 if activeAgentReadbackUnavailable {
                     ContentUnavailableView(
-                        "Active-agent selector unavailable",
-                        systemImage: "person.crop.circle.badge.exclamationmark",
+                        "Active-agent selector unavailable", systemImage: "person.crop.circle.badge.exclamationmark",
                         description: Text("Control-plane active-agent readback is unavailable; Timeline will resume when daemon selector data is present.")
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 120)
+                    ).frame(maxWidth: .infinity, minHeight: 120)
                 }
 
                 if !stageGroups.isEmpty {
@@ -5274,11 +3741,8 @@ private struct P036TimelineWorkbenchCard: View {
                                 artifacts: artifactViewerRows, resolveTimelineRawDetail: resolveTimelineRawDetail,
                                 formatterCache: formatterCache,
                                 onToggleStageCollapse: {
-                                    if isStageCollapsed {
-                                        collapsedStageIDs.remove(group.id); collapsedStageIDs.insert("expanded_\(group.id)")
-                                    } else {
-                                        collapsedStageIDs.insert(group.id); collapsedStageIDs.remove("expanded_\(group.id)")
-                                    }
+                                    if isStageCollapsed { collapsedStageIDs.remove(group.id); collapsedStageIDs.insert("expanded_\(group.id)") }
+                                    else { collapsedStageIDs.insert(group.id); collapsedStageIDs.remove("expanded_\(group.id)") }
                                 },
                                 onToggleEntry: { entryID, laneKey in
                                     let nextID = effectiveExpandedEntryID == entryID ? nil : entryID
@@ -5299,16 +3763,14 @@ private struct P036TimelineWorkbenchCard: View {
                     }
                 } else if visibleEntries.isEmpty && !activeAgentReadbackUnavailable {
                     ContentUnavailableView(
-                        "No Timeline Data",
-                        systemImage: "waveform.path.ecg",
+                        "No Timeline Data", systemImage: "waveform.path.ecg",
                         description: Text("No active control-plane timeline events for the selected agent yet.")
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 160)
+                    ).frame(maxWidth: .infinity, minHeight: 160)
                 } else if !visibleEntries.isEmpty {
                     GroupBox("Timeline") {
                         VStack(alignment: .leading, spacing: ForgeSpacing.compact) {
-                            if agentOptions.count > 1 {
-                                TimelineAgentSelector(options: agentOptions, selectedAgentID: resolvedSelectedAgentID) { agentID in
+                            if activeAgents.count > 1 {
+                                TimelineAgentSelector(options: activeAgents, selectedAgentID: resolvedSelectedAgentID) { agentID in
                                     selectedAgentID = agentID; localExpandedEntryID = nil; onInspectEntryChanged?(nil)
                                 }
                             }
@@ -5335,9 +3797,7 @@ private struct P036TimelineWorkbenchCard: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 if isHeldFromFollowing {
-                    followLiveButton(proxy: proxy, prominent: true)
-                        .shadow(radius: 4)
-                        .padding(ForgeSpacing.medium)
+                    followLiveButton(proxy: proxy, prominent: true).shadow(radius: 4).padding(ForgeSpacing.medium)
                         .accessibilityIdentifier("timeline-floating-follow-live-button")
                 }
             }
@@ -5350,10 +3810,7 @@ private struct P036TimelineWorkbenchCard: View {
             .onChange(of: entries.first?.chunkCount) { scrollToNewestIfNotInspecting(proxy) }
         }
         .forgePanel()
-        .overlay(alignment: .topLeading) {
-            Color.clear.frame(width: 1, height: 1)
-                .accessibilityIdentifier("p036-timeline-workbench-card")
-        }
+        .overlay(alignment: .topLeading) { Color.clear.frame(width: 1, height: 1).accessibilityIdentifier("p036-timeline-workbench-card") }
     }
 
     private var isHeldFromFollowing: Bool {
@@ -5417,29 +3874,15 @@ private struct P103StageGroupView: View {
         VStack(alignment: .leading, spacing: ForgeSpacing.small) {
             Button(action: onToggleStageCollapse) {
                 HStack(spacing: ForgeSpacing.small) {
-                    Image(systemName: isStageCollapsed ? "chevron.right" : "chevron.down")
-                        .imageScale(.small)
-                        .foregroundStyle(ForgeColor.Text.secondary)
-                    Text(group.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(ForgeColor.Text.primary)
-                    Text("#\(group.ordinal)")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(ForgeColor.Text.tertiary)
-                    StatusCapsule(
-                        text: group.status,
-                        color: group.isCurrent ? ForgeStatusColor.running : ForgeStatusColor.neutral
-                    )
-                    if group.hasActiveStreaming {
-                        StatusCapsule(text: "Live", color: ForgeStatusColor.running)
-                    }
+                    Image(systemName: isStageCollapsed ? "chevron.right" : "chevron.down").imageScale(.small).foregroundStyle(ForgeColor.Text.secondary)
+                    Text(group.title).font(.subheadline.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary)
+                    Text("#\(group.ordinal)").font(.caption2.monospaced()).foregroundStyle(ForgeColor.Text.tertiary)
+                    StatusCapsule(text: group.status, color: group.isCurrent ? ForgeStatusColor.running : ForgeStatusColor.neutral)
+                    if group.hasActiveStreaming { StatusCapsule(text: "Live", color: ForgeStatusColor.running) }
                     Spacer()
-                    Text("\(group.totalEventCount) event\(group.totalEventCount == 1 ? "" : "s")")
-                        .font(.caption2)
-                        .foregroundStyle(ForgeColor.Text.tertiary)
+                    Text("\(group.totalEventCount) event\(group.totalEventCount == 1 ? "" : "s")").font(.caption2).foregroundStyle(ForgeColor.Text.tertiary)
                 }
-                .padding(.horizontal, ForgeSpacing.compact)
-                .padding(.vertical, ForgeSpacing.compact)
+                .padding(.horizontal, ForgeSpacing.compact).padding(.vertical, ForgeSpacing.compact)
                 .background(ForgeColor.Surface.muted, in: RoundedRectangle(cornerRadius: ForgeRadius.card, style: .continuous))
             }
             .buttonStyle(.plain)
@@ -5449,19 +3892,10 @@ private struct P103StageGroupView: View {
                 VStack(alignment: .leading, spacing: ForgeSpacing.compact) {
                     ForEach(group.agentLanes) { lane in
                         P103AgentLaneView(
-                            lane: lane,
-                            expandedEntryID: expandedEntryID,
-                            focusedEntryID: focusedEntryID,
-                            heldEntryIDs: heldEntryIDs,
-                            observationState: observationState,
-                            artifacts: artifacts,
-                            resolveTimelineRawDetail: resolveTimelineRawDetail,
-                            formatterCache: formatterCache,
-                            onToggleEntry: { entryID in
-                                onToggleEntry(entryID, lane.key)
-                            },
-                            onFocusEntry: onFocusEntry,
-                            onSelectArtifact: onSelectArtifact
+                            lane: lane, expandedEntryID: expandedEntryID, focusedEntryID: focusedEntryID,
+                            heldEntryIDs: heldEntryIDs, observationState: observationState, artifacts: artifacts,
+                            resolveTimelineRawDetail: resolveTimelineRawDetail, formatterCache: formatterCache,
+                            onToggleEntry: { onToggleEntry($0, lane.key) }, onFocusEntry: onFocusEntry, onSelectArtifact: onSelectArtifact
                         )
                     }
                 }
@@ -5598,19 +4032,8 @@ private struct P103AgentLaneView: View {
     }
 }
 
-private struct TimelineAgentOption: Identifiable, Equatable {
-    let id, title: String
-    let providerID, stageID, stageLabel, taskLabel: String?
-    let status: String
-    let sessionID: String?
-    let latestAt: Date
-    let eventCount: Int
-    let selectionOrder: Int?
-    let selectionUnavailableReason: String?
-}
-
 private struct TimelineAgentSelector: View {
-    let options: [TimelineAgentOption]
+    let options: [RunsWorkbenchPresentationModel.ActiveTimelineAgent]
     let selectedAgentID: String?
     let onSelect: (String) -> Void
 
@@ -5645,7 +4068,7 @@ private struct TimelineAgentSelector: View {
         .accessibilityIdentifier("p093-active-agent-selector")
     }
 
-    private func selectorDetailLabel(for option: TimelineAgentOption) -> String {
+    private func selectorDetailLabel(for option: RunsWorkbenchPresentationModel.ActiveTimelineAgent) -> String {
         for raw in [option.taskLabel, option.stageLabel] {
             if let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
         }
@@ -5655,7 +4078,7 @@ private struct TimelineAgentSelector: View {
         return "\(option.eventCount) event\(option.eventCount == 1 ? "" : "s")"
     }
 
-    private func selectionStatusLabel(for option: TimelineAgentOption) -> String {
+    private func selectionStatusLabel(for option: RunsWorkbenchPresentationModel.ActiveTimelineAgent) -> String {
         if let reason = option.selectionUnavailableReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
             return "Selector unavailable: \(reason)"
         }
@@ -5663,11 +4086,9 @@ private struct TimelineAgentSelector: View {
         return status.isEmpty ? "Status unavailable" : status.replacingOccurrences(of: "_", with: " ").capitalized
     }
 
-    private func latestActivityLabel(for option: TimelineAgentOption) -> String {
+    private func latestActivityLabel(for option: RunsWorkbenchPresentationModel.ActiveTimelineAgent) -> String {
         let age = max(0, Int(Date().timeIntervalSince(option.latestAt)))
-        if age < 60 { return "Latest \(age)s ago" }
-        let minutes = age / 60
-        return minutes < 60 ? "Latest \(minutes)m ago" : "Latest \(minutes / 60)h ago"
+        return age < 60 ? "Latest \(age)s ago" : (age / 60 < 60 ? "Latest \(age / 60)m ago" : "Latest \(age / 3600)h ago")
     }
 }
 
@@ -5949,45 +4370,30 @@ private struct P046SessionObservabilityCard: View {
     }
 }
 
-/// Simple flow layout for stage cards
 private struct FlowLayout: Layout {
     var spacing: CGFloat
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 0
-        var currentX: CGFloat = 0
-        var currentY: CGFloat = 0
-        var maxHeight: CGFloat = 0
-
+    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> (positions: [CGPoint], height: CGFloat) {
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, positions: [CGPoint] = []
         for subview in subviews {
             let size = subview.sizeThatFits(.unspecified)
-            if currentX + size.width > width && currentX > 0 {
-                currentX = 0
-                currentY += maxHeight + spacing
-                maxHeight = 0
-            }
-            currentX += size.width + spacing
-            maxHeight = max(maxHeight, size.height)
+            if x + size.width > maxWidth && x > 0 { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            positions.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
         }
+        return (positions, y + rowHeight)
+    }
 
-        return CGSize(width: width, height: currentY + maxHeight)
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 0
+        return CGSize(width: width, height: arrange(maxWidth: width, subviews: subviews).height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var currentX: CGFloat = bounds.minX
-        var currentY: CGFloat = bounds.minY
-        var maxHeight: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if currentX + size.width > bounds.maxX && currentX > bounds.minX {
-                currentX = bounds.minX
-                currentY += maxHeight + spacing
-                maxHeight = 0
-            }
-            subview.place(at: CGPoint(x: currentX, y: currentY), proposal: .unspecified)
-            currentX += size.width + spacing
-            maxHeight = max(maxHeight, size.height)
+        let positions = arrange(maxWidth: bounds.width, subviews: subviews).positions
+        for (subview, pos) in zip(subviews, positions) {
+            subview.place(at: CGPoint(x: bounds.minX + pos.x, y: bounds.minY + pos.y), proposal: .unspecified)
         }
     }
 }

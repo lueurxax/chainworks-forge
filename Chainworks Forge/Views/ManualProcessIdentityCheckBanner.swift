@@ -5,16 +5,10 @@ import AppKit
 
 /// P083 SCORE-LIFT-UI-P083-R66-001: Manual process identity check recovery banner.
 struct ManualProcessIdentityCheckBanner: View {
-    let providerName: String
-    let sessionId: String
-    let cancellationEpoch: Int?
-    let lastSeenPid: Int?
-    let processStartIdentityHash: String?
-    let latestReceiptId: String?
-    let reasonDetail: String?
-    let onRetryIdentityCheck: () -> Void
-    let onMarkProcessAbsent: () -> Void
-    let onOpenProviderSessionEvidence: () -> Void
+    let providerName: String, sessionId: String
+    let cancellationEpoch: Int?, lastSeenPid: Int?
+    let processStartIdentityHash: String?, latestReceiptId: String?, reasonDetail: String?
+    let onRetryIdentityCheck: () -> Void, onMarkProcessAbsent: () -> Void, onOpenProviderSessionEvidence: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copyConfirmed = false
@@ -29,11 +23,9 @@ struct ManualProcessIdentityCheckBanner: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "person.badge.key.fill")
-                    .foregroundStyle(.orange).font(.subheadline.weight(.semibold)).accessibilityHidden(true)
+                Image(systemName: "person.badge.key.fill").foregroundStyle(.orange).font(.subheadline.weight(.semibold)).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Process identity needs review").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                        .accessibilityAddTraits(.isHeader)
+                    Text("Process identity needs review").font(.subheadline.weight(.semibold)).foregroundStyle(.primary).accessibilityAddTraits(.isHeader)
                     Text(providerName).font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -43,19 +35,22 @@ struct ManualProcessIdentityCheckBanner: View {
                 retryIdentityCheckButton
                 markProcessAbsentButton
                 Spacer(minLength: 8)
-                openEvidenceButton
+                Menu { Button("Open Provider Session Evidence", action: onOpenProviderSessionEvidence) } label: {
+                    Image(systemName: "ellipsis.circle").font(.caption.weight(.medium)).foregroundStyle(Color.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .accessibilityLabel("More process identity actions")
+                .accessibilityHint("Opens recovery actions including provider session evidence")
                 copyDiagnosticButton
             }
             if let retryStatusText {
-                Text(retryStatusText).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                    .accessibilityLabel(retryStatusText)
+                Text(retryStatusText).font(.caption2.weight(.medium)).foregroundStyle(.secondary).accessibilityLabel(retryStatusText)
             }
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption2).accessibilityHidden(true)
                 Text("Automatic retry paused: process identity is ambiguous.").font(.caption2).foregroundStyle(.secondary)
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Automatic retry paused: process identity is ambiguous.")
+            .accessibilityElement(children: .combine).accessibilityLabel("Automatic retry paused: process identity is ambiguous.")
         }
         .padding(12)
         .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
@@ -73,9 +68,7 @@ struct ManualProcessIdentityCheckBanner: View {
             .buttonStyle(.borderless)
             .accessibilityLabel(copyConfirmed ? "Diagnostic copied" : "Copy Diagnostic")
             .accessibilityHint("Copies the provider session diagnostic payload to the clipboard for sharing")
-            if copyConfirmed {
-                Text("Copied").font(.caption2.weight(.medium)).foregroundStyle(Color.green).accessibilityHidden(true)
-            }
+            if copyConfirmed { Text("Copied").font(.caption2.weight(.medium)).foregroundStyle(Color.green).accessibilityHidden(true) }
         }
     }
 
@@ -83,11 +76,8 @@ struct ManualProcessIdentityCheckBanner: View {
         Button(action: retryIdentityCheck) {
             HStack(spacing: 6) {
                 Text(isRetryChecking ? "Checking identity..." : "Retry Identity Check")
-                if isRetryChecking {
-                    ProgressView(value: 0.55).controlSize(.mini).frame(width: 34).accessibilityHidden(true)
-                }
-            }
-            .font(.caption.weight(.medium))
+                if isRetryChecking { ProgressView(value: 0.55).controlSize(.mini).frame(width: 34).accessibilityHidden(true) }
+            }.font(.caption.weight(.medium))
         }
         .buttonStyle(.borderedProminent).disabled(isRetryChecking)
         .accessibilityLabel("Retry identity check for \(providerName)")
@@ -100,10 +90,7 @@ struct ManualProcessIdentityCheckBanner: View {
         }
         .buttonStyle(.bordered)
         .confirmationDialog("Mark provider process absent?", isPresented: $showingMarkAbsentConfirmation, titleVisibility: .visible) {
-            Button("Mark Process Absent", role: .destructive) {
-                onMarkProcessAbsent()
-                showingMarkAbsentConfirmation = false
-            }
+            Button("Mark Process Absent", role: .destructive) { onMarkProcessAbsent(); showingMarkAbsentConfirmation = false }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This copies the approved MCP operator command for \(providerName). It does not bypass backend lifecycle authority.")
@@ -112,21 +99,11 @@ struct ManualProcessIdentityCheckBanner: View {
         .accessibilityHint("Records that the provider process is no longer running and clears the identity hold")
     }
 
-    private var openEvidenceButton: some View {
-        Menu { Button("Open Provider Session Evidence", action: onOpenProviderSessionEvidence) } label: {
-            Image(systemName: "ellipsis.circle").font(.caption.weight(.medium)).foregroundStyle(Color.secondary)
-        }
-        .menuStyle(.borderlessButton)
-        .accessibilityLabel("More process identity actions")
-        .accessibilityHint("Opens recovery actions including provider session evidence")
-    }
-
     private func copyDiagnostic() {
-        let payload = defaultDiagnosticPayload
         #if canImport(AppKit)
         let pasteboard = NSPasteboard.general
         pasteboard.prepareForNewContents(with: .currentHostOnly)
-        pasteboard.setString(payload, forType: .string)
+        pasteboard.setString(defaultDiagnosticPayload, forType: .string)
         #endif
         setCopyConfirmed(true)
         Task {
@@ -136,15 +113,10 @@ struct ManualProcessIdentityCheckBanner: View {
     }
 
     private func retryIdentityCheck() {
-        isRetryChecking = true
-        retryStatusText = nil
-        onRetryIdentityCheck()
+        isRetryChecking = true; retryStatusText = nil; onRetryIdentityCheck()
         Task {
             try? await Task.sleep(nanoseconds: 650_000_000)
-            await MainActor.run {
-                isRetryChecking = false
-                retryStatusText = "Identity refresh requested."
-            }
+            await MainActor.run { isRetryChecking = false; retryStatusText = "Identity refresh requested." }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             await MainActor.run { retryStatusText = nil }
         }
@@ -155,17 +127,13 @@ struct ManualProcessIdentityCheckBanner: View {
     }
 
     private var defaultDiagnosticPayload: String {
-        var lines = [
-            "provider_session_id: \(sessionId)",
-            "provider: \(providerName)",
-            "process_fate: identity_ambiguous",
-            "operator_next_step_code: manual_process_identity_check",
-        ]
-        if let epoch = cancellationEpoch { lines.append("cancellation_epoch: \(epoch)") }
-        if let pid = lastSeenPid { lines.append("last_seen_pid: \(pid)") }
-        lines.append("process_start_identity_hash: \(processStartIdentityHash ?? "<not_available>")")
-        lines.append("latest_receipt_id: \(latestReceiptId ?? "<not_available>")")
-        return lines.joined(separator: "\n")
+        ([
+            "provider_session_id: \(sessionId)", "provider: \(providerName)",
+            "process_fate: identity_ambiguous", "operator_next_step_code: manual_process_identity_check",
+            cancellationEpoch.map { "cancellation_epoch: \($0)" }, lastSeenPid.map { "last_seen_pid: \($0)" },
+            "process_start_identity_hash: \(processStartIdentityHash ?? "<not_available>")",
+            "latest_receipt_id: \(latestReceiptId ?? "<not_available>")",
+        ] as [String?]).compactMap { $0 }.joined(separator: "\n")
     }
 }
 

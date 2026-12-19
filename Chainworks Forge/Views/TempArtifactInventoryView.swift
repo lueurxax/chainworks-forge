@@ -55,35 +55,21 @@ struct TempArtifactInventoryView: View {
             headerBar
             stateContent
         }
-        .onAppear {
-            diagnosticsFocus = .refresh
-            viewModel.setSceneActivity(isVisible: true, isFocused: true)
-        }
-        .onChange(of: diagnosticsFocus) { _, focus in
-            viewModel.setSceneActivity(isVisible: true, isFocused: focus != nil)
-        }
+        .onAppear { diagnosticsFocus = .refresh; viewModel.setSceneActivity(isVisible: true, isFocused: true) }
+        .onChange(of: diagnosticsFocus) { _, focus in viewModel.setSceneActivity(isVisible: true, isFocused: focus != nil) }
         .onDisappear { viewModel.onSceneClose() }
         .accessibilityIdentifier("temp-artifact-inventory-content")
     }
 
     private var headerBar: some View {
         HStack(spacing: ForgeSpacing.small) {
-            Text("Temporary Artifacts").font(.headline)
-                .accessibilityIdentifier("temp-artifact-inventory-title")
+            Text("Temporary Artifacts").font(.headline).accessibilityIdentifier("temp-artifact-inventory-title")
             Spacer()
             if viewModel.inFlightGenerationID != nil {
-                Button("Cancel Refresh") { viewModel.cancelRefresh() }
-                    .focused($diagnosticsFocus, equals: .cancel)
-                    .accessibilityIdentifier("temp-artifact-cancel-refresh")
+                Button("Cancel Refresh") { viewModel.cancelRefresh() }.focused($diagnosticsFocus, equals: .cancel).accessibilityIdentifier("temp-artifact-cancel-refresh")
             }
-            Button("Copy Redacted Row") { copySelectedRow() }
-                .disabled(!canCopySelectedRow)
-                .focused($diagnosticsFocus, equals: .copy)
-                .accessibilityIdentifier("temp-artifact-copy-redacted-row")
-            Button("Refresh Preview") { viewModel.beginRefresh(runID: runID) }
-                .disabled(viewModel.inFlightGenerationID != nil)
-                .focused($diagnosticsFocus, equals: .refresh)
-                .accessibilityIdentifier("temp-artifact-refresh-preview")
+            Button("Copy Redacted Row") { copySelectedRow() }.disabled(!canCopySelectedRow).focused($diagnosticsFocus, equals: .copy).accessibilityIdentifier("temp-artifact-copy-redacted-row")
+            Button("Refresh Preview") { viewModel.beginRefresh(runID: runID) }.disabled(viewModel.inFlightGenerationID != nil).focused($diagnosticsFocus, equals: .refresh).accessibilityIdentifier("temp-artifact-refresh-preview")
         }
     }
 
@@ -275,39 +261,24 @@ struct TempArtifactInventoryView: View {
             }
         )) {
             TableColumn("Status") { row in
-                if stale {
-                    Label("Stale", systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange)
-                } else {
-                    Label(row.statusToken, systemImage: "checkmark.circle").foregroundStyle(ForgeColor.Text.secondary)
-                }
+                if stale { Label("Stale", systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange) }
+                else { Label(row.statusToken, systemImage: "checkmark.circle").foregroundStyle(ForgeColor.Text.secondary) }
             }.width(min: 72, ideal: 90)
-            TableColumn("Path") { row in
-                Text(row.pathDisplay).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-            }
-            TableColumn("Classification") { row in Text(row.lifecycleClassification).font(.caption) }
-            TableColumn("Dry Run") { row in
-                Text(row.dryRunRecommendation ?? "—").font(.caption).foregroundStyle(ForgeColor.Text.secondary)
-            }
-            TableColumn("Size") { row in
-                Text(row.estimatedSizeBytes + " B").font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .trailing)
-            }.width(80)
-            TableColumn("Last Touched") { row in
-                Text(row.lastTouchedAt ?? "—").font(.caption.monospaced()).foregroundStyle(ForgeColor.Text.secondary)
-            }
+            TableColumn("Path") { Text($0.pathDisplay).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle) }
+            TableColumn("Classification") { Text($0.lifecycleClassification).font(.caption) }
+            TableColumn("Dry Run") { Text($0.dryRunRecommendation ?? "—").font(.caption).foregroundStyle(ForgeColor.Text.secondary) }
+            TableColumn("Size") { Text($0.estimatedSizeBytes + " B").font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .trailing) }.width(80)
+            TableColumn("Last Touched") { Text($0.lastTouchedAt ?? "—").font(.caption.monospaced()).foregroundStyle(ForgeColor.Text.secondary) }
         }
         .contextMenu(forSelectionType: String.self) { ids in
             let targetID = TempArtifactContextMenuTargeting.targetID(contextSelection: ids, keyboardSelection: selectedRowID)
             if let targetID, let row = rows.first(where: { $0.id == targetID }) {
                 Button("Copy Redacted Row") {
-                    contextMenuTargetRowID = targetID
-                    copyRow(row, stale: stale)
-                    contextMenuTargetRowID = nil
+                    contextMenuTargetRowID = targetID; copyRow(row, stale: stale); contextMenuTargetRowID = nil
                 }
             }
         } primaryAction: { _ in }
-        .frame(minHeight: 200)
-        .focused($diagnosticsFocus, equals: .table)
-        .accessibilityIdentifier("temp-artifact-table")
+        .frame(minHeight: 200).focused($diagnosticsFocus, equals: .table).accessibilityIdentifier("temp-artifact-table")
     }
 
     private func selectedRowInspector(_ row: TempArtifactInventoryResponse.Row) -> some View {

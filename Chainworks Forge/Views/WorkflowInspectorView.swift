@@ -60,19 +60,21 @@ struct WorkflowInspectorView: View {
         case .loaded(let workflow, let issues):
             fullWorkflowContent(workflow, issues: issues)
         case .fileNotFound(let path):
-            fileNotFoundView(path: path) { openYAMLFilePicker { overrideWorkflowURL = $0; loadFull() } }
+            fileNotFoundView(path: path) { presentYAMLFilePicker(kind: .workflowSource) { overrideWorkflowURL = $0; loadFull() } }
         case .decodeError(let path, let error):
             decodeErrorView(path: path, error: error) { loadFull() }
         }
     }
 
     private func fullWorkflowContent(_ workflow: WorkflowDefinition, issues: [ValidationIssue]) -> some View {
-        let errorCount = issues.filter { $0.severity == .error }.count
-        let warnCount = issues.filter { $0.severity == .warning }.count
         let sorted = sortedStates
-
+        let gateCount = workflow.states.values.filter { $0.approval == "required" }.count
+        let loopCount = workflow.states.values.filter { $0.loop != nil }.count
         return VStack(spacing: 0) {
-            fullSummaryStrip(workflow: workflow, errorCount: errorCount, warnCount: warnCount)
+            YAMLValidationSummaryStrip(
+                summaryText: "\(workflow.states.count) states \u{00B7} \(gateCount) gates \u{00B7} \(loopCount) loops",
+                summaryID: "workflow-state-count", issues: issues
+            )
             Picker("Sort Mode", selection: $sortMode) {
                 ForEach(SortMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
@@ -90,11 +92,7 @@ struct WorkflowInspectorView: View {
                 }
                 .accessibilityIdentifier("workflow-state-list")
             } detail: {
-                if !issues.isEmpty {
-                    issuesView(issues)
-                } else {
-                    Text("Select a state").foregroundStyle(.secondary)
-                }
+                if !issues.isEmpty { issuesView(issues) } else { Text("Select a state").foregroundStyle(.secondary) }
             }
         }
     }
@@ -147,24 +145,6 @@ struct WorkflowInspectorView: View {
             return SortedStates(primaryPath: primary + branches + unvisited, branches: [], unreachable: [])
         }
         return SortedStates(primaryPath: primary, branches: branches, unreachable: unvisited)
-    }
-
-    private func fullSummaryStrip(workflow: WorkflowDefinition, errorCount: Int, warnCount: Int) -> some View {
-        let gateCount = workflow.states.values.filter { $0.approval == "required" }.count
-        let loopCount = workflow.states.values.filter { $0.loop != nil }.count
-        let color: Color = errorCount > 0 ? .red : (warnCount > 0 ? .yellow : .green)
-
-        return HStack {
-            Image(systemName: errorCount > 0 ? "xmark.circle.fill" : "checkmark.circle.fill").foregroundStyle(color)
-            Text("\(workflow.states.count) states \u{00B7} \(gateCount) gates \u{00B7} \(loopCount) loops")
-                .accessibilityIdentifier("workflow-state-count")
-            Spacer()
-            if errorCount > 0 || warnCount > 0 {
-                Text("\(errorCount) errors, \(warnCount) warnings").foregroundStyle(color)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .font(.caption).padding(.horizontal).padding(.vertical, 6).background(color.opacity(0.1))
     }
 
     private func stateRow(stateID: String, state: WorkflowState) -> some View {
@@ -240,7 +220,7 @@ struct WorkflowInspectorView: View {
         case .loaded(let compact, let issues):
             compactContent(compact, issues: issues)
         case .fileNotFound(let path):
-            fileNotFoundView(path: path) { openYAMLFilePicker { overrideCompactURL = $0; loadCompact() } }
+            fileNotFoundView(path: path) { presentYAMLFilePicker(kind: .workflowSource) { overrideCompactURL = $0; loadCompact() } }
         case .decodeError(let path, let error):
             decodeErrorView(path: path, error: error) { loadCompact() }
         }
@@ -301,43 +281,16 @@ struct WorkflowInspectorView: View {
     }
 
     private func issuesView(_ issues: [ValidationIssue]) -> some View {
-        List(issues) { issue in
-            HStack(alignment: .top) {
-                Image(systemName: issue.severity == .error ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(issue.severity == .error ? .red : .yellow)
-                VStack(alignment: .leading) {
-                    Text(issue.message).font(.caption)
-                    if let loc = issue.location { Text(loc).font(.caption2).foregroundStyle(.tertiary) }
-                }
-            }
-        }
+        List(issues) { ValidationIssueRow(issue: $0) }
     }
-
-    // MARK: - Loading & File Pickers
 
     private func loadAll() {
         if let url = catalogURL { catalogForValidation = try? YAMLParser.loadAgentCatalog(from: url) }
-        loadFull()
-        loadCompact()
-    }
-
-    private func loadYAML<T>(url: URL?, missingMessage: String, load: (URL) throws -> (T, [ValidationIssue])) -> LoadState<T> {
-        guard let url else { return .fileNotFound(missingMessage) }
-        do {
-            let (value, issues) = try load(url)
-            return .loaded(value, issues)
-        } catch let error as YAMLParserError {
-            switch error {
-            case .fileNotFound(let path): return .fileNotFound(path)
-            case .fileReadFailed(let path, let inner), .decodingFailed(let path, let inner): return .decodeError(path, inner)
-            }
-        } catch {
-            return .decodeError(url.path, error)
-        }
+        loadFull(); loadCompact()
     }
 
     private func loadFull() {
-        fullState = loadYAML(url: effectiveWorkflowURL, missingMessage: "No workflow URL configured") { url in
+        fullState = loadYAMLState(url: effectiveWorkflowURL, missingMessage: "No workflow URL configured") { url in
             let workflow = try YAMLParser.loadWorkflow(from: url)
             let issues = catalogForValidation.map { YAMLValidator.validateAll(workflow: workflow, catalog: $0) }
                 ?? (YAMLValidator.validateStateGraph(workflow) + YAMLValidator.validateRunBlockSemantics(workflow))
@@ -346,21 +299,9 @@ struct WorkflowInspectorView: View {
     }
 
     private func loadCompact() {
-        compactState = loadYAML(url: effectiveCompactURL, missingMessage: "No compact workflow URL configured") { url in
+        compactState = loadYAMLState(url: effectiveCompactURL, missingMessage: "No compact workflow URL configured") { url in
             let compact = try YAMLParser.loadCompactWorkflow(from: url)
             return (compact, CompactWorkflowValidator.validate(compact))
         }
-    }
-
-    private func openYAMLFilePicker(onSelect: (URL) -> Void) {
-        #if os(macOS)
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            SecurityScopedAccess.remember(url: url, kind: .workflowSource)
-            onSelect(url)
-        }
-        #endif
     }
 }

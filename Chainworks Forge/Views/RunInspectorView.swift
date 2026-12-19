@@ -199,45 +199,37 @@ struct RunInspectorView: View {
         inspectorKeyValueRow(label: label, value: value, valueColor: ForgeColor.Text.secondary, selectableCopy: true)
     }
 
-    private func inspectorKeyValueRow(
-        label: String,
-        value: String,
-        valueColor: Color,
-        multilineTrailing: Bool = false,
-        selectableCopy: Bool = false
-    ) -> some View {
+    private func inspectorKeyValueRow(label: String, value: String, valueColor: Color, multilineTrailing: Bool = false, selectableCopy: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: ForgeSpacing.small) {
             Text(label.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(ForgeColor.Text.tertiary)
             Spacer(minLength: ForgeSpacing.small)
+            let text = Text(value).font(.caption.monospaced()).foregroundStyle(valueColor).lineLimit(1).truncationMode(.middle)
             if selectableCopy {
-                Text(value).font(.caption.monospaced()).foregroundStyle(valueColor).lineLimit(1).truncationMode(.middle)
-                    .textSelection(.enabled)
-                    .contextMenu { Button("Copy Path") { ArtifactPathClipboard.copy(path: value) } }
+                text.textSelection(.enabled).contextMenu { Button("Copy Path") { ArtifactPathClipboard.copy(path: value) } }
             } else {
-                Text(value).font(.caption.monospaced()).foregroundStyle(valueColor)
-                    .multilineTextAlignment(multilineTrailing ? .trailing : .leading).lineLimit(1).truncationMode(.middle)
+                text.multilineTextAlignment(multilineTrailing ? .trailing : .leading)
             }
         }
     }
 
     private func outputContractRepairColor(for category: PresentationCategory) -> Color {
         switch category {
-        case .informational: ForgeColor.Brand.accent
-        case .recovered: ForgeColor.Status.success
-        case .blocked, .failed: ForgeColor.Status.error
-        case .skipped, .cancelled, .unknownDiagnostic: ForgeColor.Text.tertiary
+        case .informational: return ForgeColor.Brand.accent
+        case .recovered: return ForgeColor.Status.success
+        case .blocked, .failed: return ForgeColor.Status.error
+        case .skipped, .cancelled, .unknownDiagnostic: return ForgeColor.Text.tertiary
         }
     }
 
     private func outputContractRepairStatus(for presentation: OutputContractRepairPresentation) -> OutputContractRepairStatus {
         switch presentation.category {
-        case .informational: presentation.showProgressChip ? .inProgress : .notAttempted
-        case .recovered: .recovered
-        case .blocked: .blocked
-        case .skipped: .skipped
-        case .failed: .failed
-        case .cancelled: .cancelled
-        case .unknownDiagnostic(let raw): .unknownDiagnostic(raw)
+        case .informational: return presentation.showProgressChip ? .inProgress : .notAttempted
+        case .recovered: return .recovered
+        case .blocked: return .blocked
+        case .skipped: return .skipped
+        case .failed: return .failed
+        case .cancelled: return .cancelled
+        case .unknownDiagnostic(let raw): return .unknownDiagnostic(raw)
         }
     }
 

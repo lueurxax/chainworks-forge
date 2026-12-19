@@ -8,31 +8,23 @@ enum EscalationPresentationStyle {
     nonisolated static let statusLabelLimit = 24
     nonisolated static let commandTitleLimit = 48
 
-    nonisolated static func stateLabel(for snapshot: EscalationSnapshot) -> String {
-        if snapshot.isKillSwitchEngaged { return "Kill switch" }
-        if snapshot.isPolicyDrift { return "Policy drift" }
-        if snapshot.pausedChainCount > 0 { return "Paused" }
-        if snapshot.hasActiveEscalation { return "Escalating" }
-        return "Standard"
+    nonisolated private static func stateSummary(for snapshot: EscalationSnapshot) -> (label: String, symbol: String) {
+        if snapshot.isKillSwitchEngaged { return ("Kill switch", "pause.circle.fill") }
+        if snapshot.isPolicyDrift { return ("Policy drift", "exclamationmark.triangle.fill") }
+        if snapshot.pausedChainCount > 0 { return ("Paused", "clock.badge.exclamationmark") }
+        return snapshot.hasActiveEscalation ? ("Escalating", "arrow.triangle.2.circlepath") : ("Standard", "circle")
     }
 
-    nonisolated static func stateSymbol(for snapshot: EscalationSnapshot) -> String {
-        if snapshot.isKillSwitchEngaged { return "pause.circle.fill" }
-        if snapshot.isPolicyDrift { return "exclamationmark.triangle.fill" }
-        if snapshot.pausedChainCount > 0 { return "clock.badge.exclamationmark" }
-        if snapshot.hasActiveEscalation { return "arrow.triangle.2.circlepath" }
-        return "circle"
-    }
+    nonisolated static func stateLabel(for snapshot: EscalationSnapshot) -> String { stateSummary(for: snapshot).label }
+    nonisolated static func stateSymbol(for snapshot: EscalationSnapshot) -> String { stateSummary(for: snapshot).symbol }
 
     static func accentColor(for snapshot: EscalationSnapshot) -> Color {
-        if let first = snapshot.activeChains.first,
-           first.currentTierKindRaw == EscalationTierKindCode.sameBackendRetry.rawValue {
+        if let first = snapshot.activeChains.first, first.currentTierKindRaw == EscalationTierKindCode.sameBackendRetry.rawValue {
             if first.statusRaw == "paused" || first.statusRaw == "exhausted" { return .orange }
             if first.statusRaw == "active" || first.triggerRaw != nil { return .accentColor }
         }
         if snapshot.isKillSwitchEngaged || snapshot.isPolicyDrift { return .orange }
-        if snapshot.pausedChainCount > 0 { return .yellow }
-        return snapshot.hasActiveEscalation ? .accentColor : .secondary
+        return snapshot.pausedChainCount > 0 ? .yellow : (snapshot.hasActiveEscalation ? .accentColor : .secondary)
     }
 
     nonisolated static func tierLabel(for chain: EscalationChainStateDTO) -> String { chain.currentTierId ?? "Tier 0" }
@@ -40,10 +32,8 @@ enum EscalationPresentationStyle {
 
     nonisolated static func middleTruncated(_ value: String, limit: Int) -> String {
         guard limit > 3, value.count > limit else { return value }
-        let available = limit - 1
-        let prefixCount = max(1, available / 2)
-        let suffixCount = max(1, available - prefixCount)
-        return "\(value.prefix(prefixCount))...\(value.suffix(suffixCount))"
+        let available = limit - 1, prefixCount = max(1, available / 2)
+        return "\(value.prefix(prefixCount))...\(value.suffix(max(1, available - prefixCount)))"
     }
 
     nonisolated static func countdownLabel(until rawDate: String?, now: Date = Date()) -> String? {
@@ -59,9 +49,7 @@ enum EscalationPresentationStyle {
     nonisolated static func durationLabel(createdAt: String, updatedAt: String) -> String? {
         guard let created = parseDate(createdAt), let updated = parseDate(updatedAt) else { return nil }
         let s = max(0, Int(updated.timeIntervalSince(created).rounded()))
-        if s < 60 { return "\(s)s" }
-        if s < 3_600 { return "\(s / 60)m \(s % 60)s" }
-        return "\(s / 3_600)h \((s % 3_600) / 60)m"
+        return s < 60 ? "\(s)s" : s < 3_600 ? "\(s / 60)m \(s % 60)s" : "\(s / 3_600)h \((s % 3_600) / 60)m"
     }
 
     nonisolated private static func parseDate(_ raw: String) -> Date? {
@@ -79,14 +67,14 @@ enum EscalationPresentationStyle {
 
     nonisolated static func pauseTitle(for reason: String?) -> String {
         switch reason {
-        case EscalationPauseReasonCode.escalationKillSwitchEngaged.rawValue: return "Escalation kill switch engaged"
-        case EscalationPauseReasonCode.escalationPolicyDrift.rawValue: return "Escalation policy drift"
-        case EscalationPauseReasonCode.capacityProbeFailed.rawValue: return "Capacity probe failed"
-        case EscalationPauseReasonCode.providerSessionForceDetached.rawValue: return "Provider session force detached"
-        case EscalationPauseReasonCode.escalationRecoveryInconsistent.rawValue: return "Escalation recovery inconsistent"
-        case EscalationPauseReasonCode.escalationChainExhausted.rawValue: return "Escalation chain exhausted"
-        case .some(let value): return value.replacingOccurrences(of: "_", with: " ")
-        case .none: return "Escalation paused"
+        case EscalationPauseReasonCode.escalationKillSwitchEngaged.rawValue: "Escalation kill switch engaged"
+        case EscalationPauseReasonCode.escalationPolicyDrift.rawValue: "Escalation policy drift"
+        case EscalationPauseReasonCode.capacityProbeFailed.rawValue: "Capacity probe failed"
+        case EscalationPauseReasonCode.providerSessionForceDetached.rawValue: "Provider session force detached"
+        case EscalationPauseReasonCode.escalationRecoveryInconsistent.rawValue: "Escalation recovery inconsistent"
+        case EscalationPauseReasonCode.escalationChainExhausted.rawValue: "Escalation chain exhausted"
+        case .some(let value): value.replacingOccurrences(of: "_", with: " ")
+        case .none: "Escalation paused"
         }
     }
 
@@ -140,22 +128,12 @@ struct EscalationStatusCapsule: View {
             Label(p.stateLabel, systemImage: EscalationPresentationStyle.stateSymbol(for: snapshot))
                 .padding(.horizontal, 7).padding(.vertical, 3)
                 .background(accent.opacity(0.14), in: Capsule())
-            if let tierLabel = p.tierLabel {
-                Text("•").foregroundStyle(.secondary)
-                Text(tierLabel).lineLimit(1)
-            }
-            if let triggerLabel = p.triggerLabel {
-                Text("•").foregroundStyle(.secondary)
-                Text(triggerLabel).lineLimit(1)
-            }
+            if let tierLabel = p.tierLabel { Text("•").foregroundStyle(.secondary); Text(tierLabel).lineLimit(1) }
+            if let triggerLabel = p.triggerLabel { Text("•").foregroundStyle(.secondary); Text(triggerLabel).lineLimit(1) }
         }
-        .font(.caption.weight(.semibold))
-        .lineLimit(1)
-        .padding(.horizontal, density == .compact ? 0 : 2)
-        .padding(.vertical, 2)
-        .foregroundStyle(accent)
-        .help(p.helpText)
-        .accessibilityLabel(p.accessibilityLabel)
+        .font(.caption.weight(.semibold)).lineLimit(1)
+        .padding(.horizontal, density == .compact ? 0 : 2).padding(.vertical, 2)
+        .foregroundStyle(accent).help(p.helpText).accessibilityLabel(p.accessibilityLabel)
         .accessibilityIdentifier("p058-escalation-status-capsule-\(density.rawValue)")
     }
 }
@@ -177,14 +155,9 @@ struct EscalationBannerStack: View {
                         Text(banner.subtitle).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if let actionTitle = banner.actionTitle {
-                        Button(actionTitle) { banner.action() }.buttonStyle(.bordered)
-                    }
+                    if let actionTitle = banner.actionTitle { Button(actionTitle) { banner.action() }.buttonStyle(.bordered) }
                     if p.suppressedCount > 0, banner.id == p.visibleBanners.last?.id {
-                        Text("+\(p.suppressedCount)")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6).padding(.vertical, 3)
-                            .background(.secondary.opacity(0.14), in: Capsule())
+                        escalationCapsuleBadge("+\(p.suppressedCount)", opacity: 0.14, hPad: 6, vPad: 3)
                             .help(p.suppressedTooltip)
                             .accessibilityLabel("\(p.suppressedCount) additional escalation banners: \(p.suppressedTooltip)")
                     }
@@ -207,23 +180,13 @@ struct EscalationBannerStackPresentation {
     ) -> EscalationBannerStackPresentation {
         var all: [EscalationBanner] = []
         if snapshot.isKillSwitchEngaged {
-            all.append(EscalationBanner(
-                id: "kill_switch", symbol: "pause.circle.fill", color: .orange,
-                title: "Escalation disabled by kill switch",
-                subtitle: "Existing ledger readback remains visible; scheduling stays on primary.",
-                actionTitle: nil, action: {}
-            ))
+            all.append(.init(id: "kill_switch", symbol: "pause.circle.fill", color: .orange, title: "Escalation disabled by kill switch", subtitle: "Existing ledger readback remains visible; scheduling stays on primary.", actionTitle: nil, action: {}))
         }
         if snapshot.isPolicyDrift {
-            all.append(EscalationBanner(
-                id: "policy_drift", symbol: "exclamationmark.triangle.fill", color: .orange,
-                title: "Escalation policy drift",
-                subtitle: "Review frozen and current policy hashes through the external operator workflow.",
-                actionTitle: "Review drift", action: { onReviewDrift?() }
-            ))
+            all.append(.init(id: "policy_drift", symbol: "exclamationmark.triangle.fill", color: .orange, title: "Escalation policy drift", subtitle: "Review frozen and current policy hashes through the external operator workflow.", actionTitle: "Review drift", action: { onReviewDrift?() }))
         }
         if let chain = snapshot.activeChains.first(where: { $0.statusRaw == "paused" || $0.statusRaw == "exhausted" }) {
-            all.append(EscalationBanner(
+            all.append(.init(
                 id: "pause_\(chain.id)", symbol: "clock.badge.exclamationmark", color: .yellow,
                 title: EscalationPresentationStyle.pauseTitle(for: chain.pauseReasonRaw),
                 subtitle: chain.operatorActionHint ?? "Open the runbook before resuming or cancelling.",
@@ -233,10 +196,7 @@ struct EscalationBannerStackPresentation {
         }
         let visible = density == .compact ? Array(all.prefix(1)) : all
         let suppressed = density == .compact ? Array(all.dropFirst()) : []
-        return EscalationBannerStackPresentation(
-            visibleBanners: visible, suppressedCount: suppressed.count,
-            suppressedTooltip: suppressed.map(\.title).joined(separator: ", ")
-        )
+        return .init(visibleBanners: visible, suppressedCount: suppressed.count, suppressedTooltip: suppressed.map(\.title).joined(separator: ", "))
     }
 }
 
@@ -299,13 +259,18 @@ struct EscalationLineageDisplayRow: Equatable, Identifiable {
 
     private static func symbol(for chain: EscalationChainStateDTO) -> String {
         switch chain.currentTierKindRaw {
-        case EscalationTierKindCode.sameBackendRetry.rawValue: return "arrow.triangle.2.circlepath"
-        case EscalationTierKindCode.backendProfile.rawValue: return "switch.2"
-        case EscalationTierKindCode.leadMediation.rawValue: return "person.2.badge.gearshape"
-        case EscalationTierKindCode.pause.rawValue: return "pause.circle"
-        default: return "circle"
+        case EscalationTierKindCode.sameBackendRetry.rawValue: "arrow.triangle.2.circlepath"
+        case EscalationTierKindCode.backendProfile.rawValue: "switch.2"
+        case EscalationTierKindCode.leadMediation.rawValue: "person.2.badge.gearshape"
+        case EscalationTierKindCode.pause.rawValue: "pause.circle"
+        default: "circle"
         }
     }
+}
+
+private func escalationCapsuleBadge(_ text: String, color: Color = .secondary, opacity: Double = 0.12, hPad: CGFloat = 5, vPad: CGFloat = 2, font: Font = .caption2.weight(.semibold)) -> some View {
+    Text(text).font(font).padding(.horizontal, hPad).padding(.vertical, vPad)
+        .background(color.opacity(opacity), in: Capsule())
 }
 
 struct EscalationLineageView: View {
@@ -468,19 +433,17 @@ struct EscalationPauseCard: View {
             }
             Label(p.layout(forWidth: 279).summary, systemImage: "pause.circle.fill").font(.caption.weight(.semibold)).lineLimit(1)
         }
-        .padding(12)
-        .frame(minWidth: 240, idealWidth: 480, minHeight: 44, alignment: .leading)
+        .padding(12).frame(minWidth: 240, idealWidth: 480, minHeight: 44, alignment: .leading)
         .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(p.accessibilityLabel)
+        .accessibilityElement(children: .combine).accessibilityLabel(p.accessibilityLabel)
         .accessibilityIdentifier("p058-escalation-pause-card")
     }
 
     private var diagnosticBundle: String {
         [
-            "ledger_id": chain.id, "run_id": chain.runId, "stage_id": chain.stageId,
-            "agent_id": chain.agentId, "policy_id": chain.policyId, "pause_reason": chain.pauseReasonRaw ?? "",
-        ].map { "\($0.key)=\($0.value)" }.joined(separator: "\n")
+            "ledger_id=\(chain.id)", "run_id=\(chain.runId)", "stage_id=\(chain.stageId)",
+            "agent_id=\(chain.agentId)", "policy_id=\(chain.policyId)", "pause_reason=\(chain.pauseReasonRaw ?? "")",
+        ].joined(separator: "\n")
     }
 }
 
@@ -513,10 +476,7 @@ struct EscalationCommandMirrorRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(p.title).font(.subheadline.weight(.semibold)).help(p.fullTitle)
-                    if let badge = p.stateBadge {
-                        Text(badge).font(.caption2.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(.secondary.opacity(0.12), in: Capsule())
-                    }
+                    if let badge = p.stateBadge { escalationCapsuleBadge(badge) }
                 }
                 Text(p.subtitle).font(.caption).foregroundStyle(disabledReason == nil ? Color.secondary : Color.orange).lineLimit(2)
             }
@@ -525,12 +485,9 @@ struct EscalationCommandMirrorRow: View {
                 .buttonStyle(.bordered).disabled(disabledReason != nil)
                 .accessibilityLabel("Copy escalation command for \(p.fullTitle)")
         }
-        .padding(10)
-        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        .help(p.helpText)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(p.accessibilityLabel)
-        .accessibilityHint(p.accessibilityHint)
+        .padding(10).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .help(p.helpText).accessibilityElement(children: .combine)
+        .accessibilityLabel(p.accessibilityLabel).accessibilityHint(p.accessibilityHint)
         .accessibilityIdentifier("p058-escalation-command-row")
     }
 }
@@ -572,15 +529,16 @@ enum EscalationScreenState: String, CaseIterable, Sendable {
 
 enum EscalationScreenStateMatrix {
     static func states(for snapshot: EscalationSnapshot) -> [EscalationScreenState] {
-        var states: [EscalationScreenState] = []
+        let base: EscalationScreenState
         switch snapshot.readPipelineState {
-        case .unavailable: states.append(.unavailable)
-        case .subscribing: states.append(.subscribing)
-        case .ready: states.append(.ready)
-        case .stale: states.append(.stale)
-        case .transportDisconnected: states.append(.disconnected)
-        case .decodeFailed: states.append(.decodeFailed)
+        case .unavailable: base = .unavailable
+        case .subscribing: base = .subscribing
+        case .ready: base = .ready
+        case .stale: base = .stale
+        case .transportDisconnected: base = .disconnected
+        case .decodeFailed: base = .decodeFailed
         }
+        var states = [base]
         if snapshot.pausedChainCount > 0 { states.append(.paused) }
         if snapshot.isPolicyDrift { states.append(.drift) }
         if snapshot.isKillSwitchEngaged { states.append(.killSwitch) }
@@ -621,9 +579,7 @@ struct EscalationMenuBarList: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(row.runLabel).font(.caption.weight(.semibold)).lineLimit(1)
-                                    Text(row.stateLabel).font(.caption2.weight(.semibold)).foregroundStyle(row.accentColor)
-                                        .padding(.horizontal, 5).padding(.vertical, 2)
-                                        .background(row.accentColor.opacity(0.12), in: Capsule())
+                                    escalationCapsuleBadge(row.stateLabel, color: row.accentColor).foregroundStyle(row.accentColor)
                                 }
                                 Text(row.detailLabel).font(.caption.weight(.semibold)).lineLimit(1)
                                 Text(row.secondaryLabel).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -819,8 +775,7 @@ struct DriftReviewSheet: View {
                             Text(row.label)
                             Text(row.frozen).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                             Text(row.current).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                            Text(row.badge).font(.caption.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 2)
-                                .background(.secondary.opacity(0.12), in: Capsule())
+                            escalationCapsuleBadge(row.badge, font: .caption.weight(.semibold))
                         }
                     }
                 }

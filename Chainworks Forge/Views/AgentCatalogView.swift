@@ -1,10 +1,62 @@
 import SwiftUI
 
 enum LoadState<T: Sendable>: Sendable {
-    case loading
-    case loaded(T, [ValidationIssue])
-    case fileNotFound(String)
-    case decodeError(String, Error)
+    case loading, loaded(T, [ValidationIssue]), fileNotFound(String), decodeError(String, Error)
+}
+
+func loadYAMLState<T: Sendable>(url: URL?, missingMessage: String, load: (URL) throws -> (T, [ValidationIssue])) -> LoadState<T> {
+    guard let url else { return .fileNotFound(missingMessage) }
+    do {
+        let (value, issues) = try load(url)
+        return .loaded(value, issues)
+    } catch let error as YAMLParserError {
+        switch error {
+        case .fileNotFound(let path): return .fileNotFound(path)
+        case .fileReadFailed(let path, let inner), .decodingFailed(let path, let inner): return .decodeError(path, inner)
+        }
+    } catch {
+        return .decodeError(url.path, error)
+    }
+}
+
+struct ValidationIssueRow: View {
+    let issue: ValidationIssue
+    var body: some View {
+        HStack(alignment: .top) {
+            Image(systemName: issue.severity == .error ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(issue.severity == .error ? .red : .yellow)
+            VStack(alignment: .leading) {
+                Text(issue.message).font(.caption)
+                if let loc = issue.location { Text(loc).font(.caption2).foregroundStyle(.tertiary) }
+            }
+        }
+    }
+}
+
+struct YAMLValidationSummaryStrip: View {
+    let summaryText: String, summaryID: String, issues: [ValidationIssue]
+    var body: some View {
+        let errorCount = issues.filter { $0.severity == .error }.count
+        let warnCount = issues.filter { $0.severity == .warning }.count
+        let color: Color = errorCount > 0 ? .red : (warnCount > 0 ? .yellow : .green)
+        HStack {
+            Image(systemName: errorCount > 0 ? "xmark.circle.fill" : "checkmark.circle.fill").foregroundStyle(color)
+            Text(summaryText).accessibilityIdentifier(summaryID)
+            Spacer()
+            if errorCount > 0 || warnCount > 0 { Text("\(errorCount) errors, \(warnCount) warnings").foregroundStyle(color) }
+        }
+        .accessibilityElement(children: .contain)
+        .font(.caption).padding(.horizontal).padding(.vertical, 6).background(color.opacity(0.1))
+    }
+}
+
+@MainActor
+func presentYAMLFilePicker(kind: SecurityScopedBookmarkKind, onSelect: (URL) -> Void) {
+    #if os(macOS)
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
+    if panel.runModal() == .OK, let url = panel.url { SecurityScopedAccess.remember(url: url, kind: kind); onSelect(url) }
+    #endif
 }
 
 struct AgentCatalogView: View {
@@ -44,7 +96,10 @@ struct AgentCatalogView: View {
                         Color.clear.frame(width: 1, height: 1)
                             .accessibilityIdentifier("agent-catalog-selected-\(selectedAgent.id)")
                     }
-                    summaryStrip(catalog: catalog, issues: issues)
+                    YAMLValidationSummaryStrip(
+                        summaryText: "\(catalog.agents.count) agents \u{00B7} \(catalog.backendProfiles.count) backends \u{00B7} \(catalog.permissionProfiles.count) permissions",
+                        summaryID: "agent-catalog-count", issues: issues
+                    )
                     List(selection: $selectedAgentID) {
                         ForEach(groupedAgents, id: \.0) { group, agents in
                             Section(group) {
@@ -55,33 +110,22 @@ struct AgentCatalogView: View {
                                         HStack(spacing: 8) {
                                             Label(agent.backendProfile, systemImage: "server.rack")
                                             Label(agent.permissionProfile, systemImage: "lock.shield")
-                                        }
-                                        .font(.caption2).foregroundStyle(.tertiary)
+                                        }.font(.caption2).foregroundStyle(.tertiary)
                                     }
-                                    .accessibilityIdentifier("agent-catalog-agent-\(agent.id)")
-                                    .tag(Optional(agent.id))
+                                    .accessibilityIdentifier("agent-catalog-agent-\(agent.id)").tag(Optional(agent.id))
                                 }
                             }
                         }
                         if !issues.isEmpty {
-                            Section("Validation Issues (\(issues.count))") {
-                                ForEach(issues) { issue in
-                                    HStack(alignment: .top) {
-                                        Image(systemName: issue.severity == .error ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
-                                            .foregroundStyle(issue.severity == .error ? .red : .yellow)
-                                        VStack(alignment: .leading) {
-                                            Text(issue.message).font(.caption)
-                                            if let loc = issue.location { Text(loc).font(.caption2).foregroundStyle(.tertiary) }
-                                        }
-                                    }
-                                }
-                            }
+                            Section("Validation Issues (\(issues.count))") { ForEach(issues) { ValidationIssueRow(issue: $0) } }
                         }
                     }
                 }
 
             case .fileNotFound(let path):
-                ForgeEmptyState(title: "File Not Found", systemImage: "doc.questionmark", description: path, actionTitle: "Open File\u{2026}", action: openFilePicker)
+                ForgeEmptyState(title: "File Not Found", systemImage: "doc.questionmark", description: path, actionTitle: "Open File\u{2026}") {
+                    presentYAMLFilePicker(kind: .catalogSource) { overrideURL = $0; loadCatalog() }
+                }
             case .decodeError(let path, let error):
                 ForgeEmptyState(title: "Decode Error", systemImage: "exclamationmark.triangle", description: "\(path)\n\n\(error.localizedDescription)", actionTitle: "Retry", action: loadCatalog)
             }
@@ -106,24 +150,6 @@ struct AgentCatalogView: View {
     private var groupedAgents: [(String, [AgentDefinition])] {
         guard case .loaded(let catalog, _) = state else { return [] }
         return catalog.groupedAgents().map { ($0.label, $0.agents) }
-    }
-
-    private func summaryStrip(catalog: AgentCatalog, issues: [ValidationIssue]) -> some View {
-        let errorCount = issues.filter { $0.severity == .error }.count
-        let warnCount = issues.filter { $0.severity == .warning }.count
-        let color: Color = errorCount > 0 ? .red : (warnCount > 0 ? .yellow : .green)
-
-        return HStack {
-            Image(systemName: errorCount > 0 ? "xmark.circle.fill" : "checkmark.circle.fill").foregroundStyle(color)
-            Text("\(catalog.agents.count) agents \u{00B7} \(catalog.backendProfiles.count) backends \u{00B7} \(catalog.permissionProfiles.count) permissions")
-                .accessibilityIdentifier("agent-catalog-count")
-            Spacer()
-            if errorCount > 0 || warnCount > 0 {
-                Text("\(errorCount) errors, \(warnCount) warnings").foregroundStyle(color)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .font(.caption).padding(.horizontal).padding(.vertical, 6).background(color.opacity(0.1))
     }
 
     private func agentDetail(_ agent: AgentDefinition, catalog: AgentCatalog) -> some View {
@@ -211,8 +237,7 @@ struct AgentCatalogView: View {
     }
 
     private func loadCatalog() {
-        guard let url = effectiveURL else { state = .fileNotFound("No catalog URL configured"); return }
-        do {
+        state = loadYAMLState(url: effectiveURL, missingMessage: "No catalog URL configured") { url in
             let catalog = try YAMLParser.loadAgentCatalog(from: url)
             let issues = YAMLValidator.validateBackendProfileRefs(catalog)
                 + YAMLValidator.validatePermissionProfileRefs(catalog)
@@ -220,30 +245,12 @@ struct AgentCatalogView: View {
                 + YAMLValidator.validateOutputContractRefs(catalog)
                 + YAMLValidator.validateArtifactRefs(catalog)
                 + YAMLValidator.validateEnvPlaceholders(catalog)
-            state = .loaded(catalog, issues)
+            return (catalog, issues)
+        }
+        if case .loaded(let catalog, _) = state {
             selectedAgentID = resolvedInitialSelection(in: catalog)
             selectionState?.wrappedValue = selectedAgentID
-        } catch let error as YAMLParserError {
-            switch error {
-            case .fileNotFound(let path): state = .fileNotFound(path)
-            case .fileReadFailed(let path, let inner), .decodingFailed(let path, let inner): state = .decodeError(path, inner)
-            }
-        } catch {
-            state = .decodeError(url.path, error)
         }
-    }
-
-    private func openFilePicker() {
-        #if os(macOS)
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            SecurityScopedAccess.remember(url: url, kind: .catalogSource)
-            overrideURL = url
-            loadCatalog()
-        }
-        #endif
     }
 
     private func resolvedInitialSelection(in catalog: AgentCatalog) -> String? {
