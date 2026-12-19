@@ -5,11 +5,7 @@ enum SecurityScopedBookmarkKind: String, Codable, CaseIterable {
     case workspaceRoot, workflowSource, catalogSource, supportBundleRoot, settingsFile, artifactRoot
 }
 
-private struct SecurityScopedBookmarkRecord: Codable {
-    let path: String
-    let kind: SecurityScopedBookmarkKind
-    let bookmarkData: Data
-}
+private struct SecurityScopedBookmarkRecord: Codable { let path: String, kind: SecurityScopedBookmarkKind, bookmarkData: Data }
 
 enum SecurityScopedAccess {
     private nonisolated static let defaultsKey = "securityScopedBookmarks.v1"
@@ -28,15 +24,11 @@ enum SecurityScopedAccess {
     nonisolated static func remember(url: URL, kind: SecurityScopedBookmarkKind) -> Bool {
         let standardized = url.standardizedFileURL
         guard standardized.isFileURL, !standardized.path.isEmpty else { return false }
-
         let bookmarkData: Data
         do {
             #if DEBUG
-            if let provider = bookmarkDataProviderForTesting {
-                bookmarkData = try provider(standardized)
-            } else {
-                bookmarkData = try standardized.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
-            }
+            if let provider = bookmarkDataProviderForTesting { bookmarkData = try provider(standardized) }
+            else { bookmarkData = try standardized.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) }
             #else
             bookmarkData = try standardized.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
             #endif
@@ -44,7 +36,6 @@ enum SecurityScopedAccess {
             logError("Failed to create security-scoped bookmark for \(standardized.path): \(error.localizedDescription)")
             return false
         }
-
         var records = loadRecords()
         records.removeAll { $0.path == standardized.path }
         records.append(.init(path: standardized.path, kind: kind, bookmarkData: bookmarkData))
@@ -65,9 +56,8 @@ enum SecurityScopedAccess {
     }
 
     nonisolated static func loadData(from url: URL) throws -> Data {
-        do {
-            return try withAccess(to: url) { try Data(contentsOf: $0) }
-        } catch {
+        do { return try withAccess(to: url) { try Data(contentsOf: $0) } }
+        catch {
             let originalURL = url.standardizedFileURL
             if FileManager.default.isReadableFile(atPath: originalURL.path) { return try Data(contentsOf: originalURL) }
             throw error
@@ -75,15 +65,12 @@ enum SecurityScopedAccess {
     }
 
     nonisolated static func loadString(from url: URL, encoding: String.Encoding = .utf8) throws -> String {
-        guard let string = String(data: try loadData(from: url), encoding: encoding) else {
-            throw CocoaError(.fileReadInapplicableStringEncoding)
-        }
+        guard let string = String(data: try loadData(from: url), encoding: encoding) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
         return string
     }
 
     nonisolated static func fileExists(at url: URL) -> Bool {
-        withAccess(to: url) { FileManager.default.fileExists(atPath: $0.path) }
-            || FileManager.default.fileExists(atPath: url.standardizedFileURL.path)
+        withAccess(to: url) { FileManager.default.fileExists(atPath: $0.path) } || FileManager.default.fileExists(atPath: url.standardizedFileURL.path)
     }
 
     nonisolated static func itemStatus(atPath path: String) -> (exists: Bool, isDirectory: Bool) {
@@ -96,8 +83,7 @@ enum SecurityScopedAccess {
     nonisolated static func hasBookmark(for url: URL) -> Bool { nearestRecord(for: url) != nil }
 
     nonisolated static func authorizedRepositoryRoots() -> [URL] {
-        var seen: Set<String> = []
-        var roots: [URL] = []
+        var seen: Set<String> = [], roots: [URL] = []
         for record in loadRecords() {
             let isDir = isDirectoryBookmarkKind(record.kind)
             let url = URL(fileURLWithPath: record.path, isDirectory: isDir)
@@ -109,23 +95,12 @@ enum SecurityScopedAccess {
 
     private nonisolated static func resolvedURL(for requestedURL: URL) -> URL? {
         let requestedPath = requestedURL.standardizedFileURL.path
-        if isTemporaryExampleFixturePath(requestedPath) {
-            removeRecordsMatching(path: requestedPath)
-            return nil
-        }
+        if isTemporaryExampleFixturePath(requestedPath) { removeRecordsMatching(path: requestedPath); return nil }
         guard let record = nearestRecord(for: requestedURL) else { return nil }
         var isStale = false
-        guard let resolved = try? URL(
-            resolvingBookmarkData: record.bookmarkData,
-            options: [.withSecurityScope, .withoutUI],
-            relativeTo: nil,
-            bookmarkDataIsStale: &isStale
-        ) else {
-            if isTemporaryExampleFixturePath(requestedPath) {
-                removeRecordsMatching(path: record.path)
-            } else {
-                logError("Failed to resolve security-scoped bookmark for \(requestedPath)")
-            }
+        guard let resolved = try? URL(resolvingBookmarkData: record.bookmarkData, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &isStale) else {
+            if isTemporaryExampleFixturePath(requestedPath) { removeRecordsMatching(path: record.path) }
+            else { logError("Failed to resolve security-scoped bookmark for \(requestedPath)") }
             return nil
         }
         if isStale { remember(url: resolved, kind: record.kind) }
@@ -134,9 +109,7 @@ enum SecurityScopedAccess {
 
     private nonisolated static func nearestRecord(for requestedURL: URL) -> SecurityScopedBookmarkRecord? {
         let requestedPath = requestedURL.standardizedFileURL.path
-        return loadRecords()
-            .filter { requestedPath == $0.path || requestedPath.hasPrefix($0.path + "/") }
-            .max { $0.path.count < $1.path.count }
+        return loadRecords().filter { requestedPath == $0.path || requestedPath.hasPrefix($0.path + "/") }.max { $0.path.count < $1.path.count }
     }
 
     private nonisolated static func isDirectoryBookmarkKind(_ kind: SecurityScopedBookmarkKind) -> Bool {
@@ -153,8 +126,7 @@ enum SecurityScopedAccess {
 
     private nonisolated static func removeRecordsMatching(path: String) {
         let standardizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
-        let records = loadRecords()
-        let filtered = records.filter { $0.path != standardizedPath }
+        let records = loadRecords(), filtered = records.filter { $0.path != standardizedPath }
         if filtered.count != records.count { _ = saveRecords(filtered) }
     }
 
@@ -169,10 +141,7 @@ enum SecurityScopedAccess {
 
     @discardableResult
     private nonisolated static func saveRecords(_ records: [SecurityScopedBookmarkRecord]) -> Bool {
-        guard let data = try? JSONEncoder().encode(records) else {
-            logError("Security-scoped bookmark store could not be encoded")
-            return false
-        }
+        guard let data = try? JSONEncoder().encode(records) else { logError("Security-scoped bookmark store could not be encoded"); return false }
         UserDefaults.standard.set(data, forKey: defaultsKey)
         return true
     }
@@ -180,10 +149,7 @@ enum SecurityScopedAccess {
     private nonisolated static func logError(_ message: String) { logger.error("\(message, privacy: .public)") }
 
     #if DEBUG
-    nonisolated static func resetForTesting() {
-        UserDefaults.standard.removeObject(forKey: defaultsKey)
-        bookmarkDataProviderForTesting = nil
-    }
+    nonisolated static func resetForTesting() { UserDefaults.standard.removeObject(forKey: defaultsKey); bookmarkDataProviderForTesting = nil }
     nonisolated static func bookmarkedPathsForTesting() -> [String] { loadRecords().map(\.path).sorted() }
     nonisolated static func setRawBookmarkStoreDataForTesting(_ data: Data?) { UserDefaults.standard.set(data, forKey: defaultsKey) }
     nonisolated static func installBookmarkDataProviderForTesting(_ provider: ((URL) throws -> Data)?) { bookmarkDataProviderForTesting = provider }

@@ -9,46 +9,28 @@ nonisolated enum DaemonLifecycleState: String, Codable, Sendable, CaseIterable {
     case notStarted = "not_started"
     case starting, ready, degraded, restarting, failed, shutdown
 
-    var isLive: Bool {
-        switch self {
-        case .starting, .ready, .degraded: return true
-        default: return false
-        }
-    }
-
+    var isLive: Bool { self == .starting || self == .ready || self == .degraded }
     var isTerminal: Bool { self == .failed || self == .shutdown }
 }
 
 nonisolated enum DegradedKind: String, Codable, Sendable {
-    case backgroundExecutorStalled = "background_executor_stalled"
-    case acpRuntimeUnavailable = "acp_runtime_unavailable"
-    case staleProjection = "stale_projection"
-    case authPrincipalTableUnreadable = "auth_principal_table_unreadable"
+    case backgroundExecutorStalled = "background_executor_stalled", acpRuntimeUnavailable = "acp_runtime_unavailable"
+    case staleProjection = "stale_projection", authPrincipalTableUnreadable = "auth_principal_table_unreadable"
     case diskSpaceLow = "disk_space_low"
 }
 
 nonisolated enum FailureKind: String, Codable, Sendable {
-    case migrationFailed = "migration_failed"
-    case schemaNewerThanBinary = "schema_newer_than_binary"
-    case backupFailed = "backup_failed"
-    case crashLoopBudgetExhausted = "crash_loop_budget_exhausted"
+    case migrationFailed = "migration_failed", schemaNewerThanBinary = "schema_newer_than_binary"
+    case backupFailed = "backup_failed", crashLoopBudgetExhausted = "crash_loop_budget_exhausted"
 }
 
 nonisolated struct DegradedReason: Codable, Sendable, Equatable {
-    let kind: DegradedKind
-    let detail: String
-    let since: Date
+    let kind: DegradedKind, detail: String, since: Date
 }
 
 nonisolated struct FailureReason: Codable, Sendable, Equatable {
-    let kind: FailureKind
-    let detail: String
-    let since: Date
-    let backupPath: String?
-
-    enum CodingKeys: String, CodingKey {
-        case kind, detail, since, backupPath = "backup_path"
-    }
+    let kind: FailureKind, detail: String, since: Date, backupPath: String?
+    enum CodingKeys: String, CodingKey { case kind, detail, since, backupPath = "backup_path" }
 }
 
 nonisolated enum XcodeBrokerHealthState: String, Codable, Sendable {
@@ -56,24 +38,11 @@ nonisolated enum XcodeBrokerHealthState: String, Codable, Sendable {
 }
 
 nonisolated struct XcodeBrokerHealthSnapshot: Codable, Sendable, Equatable {
-    let state: XcodeBrokerHealthState
-    let reasonCode: String
-    let canAcquireNewXcodeLeases: Bool
-    let activeLeaseCount: Int
-    let initializeQueueDepth: Int
-    let lastTransitionAt: String
-    let operatorMessage: String
-    let poolID: String
-    let activeLeases: Int
-    let queuedLeases: Int
-    let maxActiveLeases: Int
-    let maxQueuedLeases: Int
-    let brokerDisabled: Bool
-    let backendAvailable: Bool
-    let observationPersistenceFailures: Int
-    let staleLeaseCount: Int
-    let backendSessionCount: Int
-    let helperCleanupReapedLeasesTotal: Int
+    let state: XcodeBrokerHealthState, reasonCode: String, canAcquireNewXcodeLeases: Bool
+    let activeLeaseCount: Int, initializeQueueDepth: Int, lastTransitionAt: String, operatorMessage: String
+    let poolID: String, activeLeases: Int, queuedLeases: Int, maxActiveLeases: Int, maxQueuedLeases: Int
+    let brokerDisabled: Bool, backendAvailable: Bool, observationPersistenceFailures: Int
+    let staleLeaseCount: Int, backendSessionCount: Int, helperCleanupReapedLeasesTotal: Int
 
     enum CodingKeys: String, CodingKey {
         case state
@@ -112,19 +81,10 @@ nonisolated struct XcodeBrokerHealthSnapshot: Codable, Sendable, Equatable {
 }
 
 nonisolated struct DaemonStatus: Codable, Sendable, Equatable {
-    let state: DaemonLifecycleState
-    let schemaVersion: Int
-    let binarySchemaVersion: Int
-    let buildSha: String
-    let startedAt: Date?
-    let lastStateChangeAt: Date
-    let degraded: [DegradedReason]
-    let startupPhase: String?
-    let startupPhaseStartedAt: Date?
-    let failure: FailureReason?
-    let restartCountSinceBoot: Int
-    let pid: Int
-    let xcodeBrokerHealth: XcodeBrokerHealthSnapshot?
+    let state: DaemonLifecycleState, schemaVersion: Int, binarySchemaVersion: Int, buildSha: String
+    let startedAt: Date?, lastStateChangeAt: Date, degraded: [DegradedReason]
+    let startupPhase: String?, startupPhaseStartedAt: Date?, failure: FailureReason?
+    let restartCountSinceBoot: Int, pid: Int, xcodeBrokerHealth: XcodeBrokerHealthSnapshot?
 
     var mode: String { state.rawValue }
     var uptimeSeconds: Int { startedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0 }
@@ -174,10 +134,10 @@ func daemonJSONDecoder() -> JSONDecoder {
         let container = try d.singleValueContainer()
         let string = try container.decode(String.self)
         let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = f.date(from: string) { return date }
-        f.formatOptions = [.withInternetDateTime]
-        if let date = f.date(from: string) { return date }
+        for opts: ISO8601DateFormatter.Options in [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime]] {
+            f.formatOptions = opts
+            if let date = f.date(from: string) { return date }
+        }
         throw DecodingError.dataCorruptedError(in: container, debugDescription: "expected ISO-8601 date; got \(string)")
     }
     return decoder
@@ -187,54 +147,37 @@ func daemonJSONDecoder() -> JSONDecoder {
 
 private enum ChainworksUserHome {
     nonisolated static func url() -> URL {
-        if let entry = getpwuid(getuid()) {
-            return URL(fileURLWithPath: String(cString: entry.pointee.pw_dir), isDirectory: true)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser
+        getpwuid(getuid()).map { URL(fileURLWithPath: String(cString: $0.pointee.pw_dir), isDirectory: true) }
+            ?? FileManager.default.homeDirectoryForCurrentUser
     }
 }
 
 nonisolated enum DaemonPortFileError: Error, Equatable, CustomStringConvertible {
-    case empty(url: URL)
-    case nonUtf8(url: URL)
-    case invalid(url: URL, text: String)
+    case empty(url: URL), nonUtf8(url: URL), invalid(url: URL, text: String)
 
     var description: String {
         switch self {
-        case .empty(let url): return "daemon.port is empty at \(url.path)"
-        case .nonUtf8(let url): return "daemon.port is not valid UTF-8 at \(url.path)"
-        case .invalid(let url, let text): return "daemon.port contents are not a valid port number (\(text)) at \(url.path)"
+        case .empty(let url): "daemon.port is empty at \(url.path)"
+        case .nonUtf8(let url): "daemon.port is not valid UTF-8 at \(url.path)"
+        case .invalid(let url, let text): "daemon.port contents are not a valid port number (\(text)) at \(url.path)"
         }
     }
 }
 
 nonisolated struct DaemonPortFile {
     static let defaultPort: Int = 4000
-
     static func defaultURL() -> URL { appSupportDirectory().appendingPathComponent("daemon.port", isDirectory: false) }
-
-    static func appSupportDirectory() -> URL {
-        ChainworksUserHome.url()
-            .appendingPathComponent("Library", isDirectory: true)
-            .appendingPathComponent("Application Support", isDirectory: true)
-            .appendingPathComponent("Chainworks Forge", isDirectory: true)
-    }
+    static func appSupportDirectory() -> URL { ChainworksUserHome.url().appendingPathComponent("Library/Application Support/Chainworks Forge", isDirectory: true) }
 
     static func read(at url: URL = defaultURL()) throws -> Int {
         guard let data = try? Data(contentsOf: url) else { return defaultPort }
-        guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) else {
-            throw DaemonPortFileError.nonUtf8(url: url)
-        }
+        guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) else { throw DaemonPortFileError.nonUtf8(url: url) }
         guard !text.isEmpty else { throw DaemonPortFileError.empty(url: url) }
-        guard let port = Int(text), (1...65_535).contains(port) else {
-            throw DaemonPortFileError.invalid(url: url, text: text)
-        }
+        guard let port = Int(text), (1...65_535).contains(port) else { throw DaemonPortFileError.invalid(url: url, text: text) }
         return port
     }
 
-    static func baseURL(at url: URL = defaultURL()) throws -> URL {
-        URL(string: "http://127.0.0.1:\(try read(at: url))")!
-    }
+    static func baseURL(at url: URL = defaultURL()) throws -> URL { URL(string: "http://127.0.0.1:\(try read(at: url))")! }
 
     static func write(_ port: Int, at url: URL = defaultURL()) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -242,15 +185,10 @@ nonisolated struct DaemonPortFile {
     }
 }
 
-nonisolated struct DaemonEndpointRecord: Decodable, Sendable {
-    let pid: Int32
-    let port: Int
-}
+nonisolated struct DaemonEndpointRecord: Decodable, Sendable { let pid: Int32, port: Int }
 
 nonisolated enum DaemonEndpointFile {
-    static func defaultURL() -> URL {
-        DaemonPortFile.appSupportDirectory().appendingPathComponent("daemon-endpoint.json", isDirectory: false)
-    }
+    static func defaultURL() -> URL { DaemonPortFile.appSupportDirectory().appendingPathComponent("daemon-endpoint.json", isDirectory: false) }
 
     static func baseURL(at url: URL = defaultURL(), isLiveDaemonPID: (Int32) -> Bool = defaultIsLiveDaemonPID) throws -> URL? {
         try readLivePort(at: url, isLiveDaemonPID: isLiveDaemonPID).map { URL(string: "http://127.0.0.1:\($0)")! }
@@ -259,8 +197,7 @@ nonisolated enum DaemonEndpointFile {
     static func readLivePort(at url: URL = defaultURL(), isLiveDaemonPID: (Int32) -> Bool = defaultIsLiveDaemonPID) throws -> Int? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         let record = try JSONDecoder().decode(DaemonEndpointRecord.self, from: data)
-        guard (1...65_535).contains(record.port), isLiveDaemonPID(record.pid) else { return nil }
-        return record.port
+        return (1...65_535).contains(record.port) && isLiveDaemonPID(record.pid) ? record.port : nil
     }
 
     static func defaultIsLiveDaemonPID(_ pid: Int32) -> Bool {
@@ -276,29 +213,23 @@ nonisolated enum DaemonEndpointFile {
 // MARK: - HTTP & WebSocket client
 
 enum DaemonClientError: Error, CustomStringConvertible {
-    case httpFailure(status: Int, body: String)
-    case graphqlErrors([String])
-    case decoding(Error)
-    case malformedURL(String)
-    case transport(Error)
+    case httpFailure(status: Int, body: String), graphqlErrors([String]), decoding(Error), malformedURL(String), transport(Error)
 
     var description: String {
         switch self {
-        case .httpFailure(let status, let body): return "daemon HTTP \(status): \(body)"
-        case .graphqlErrors(let errors): return "daemon GraphQL errors: \(errors.joined(separator: "; "))"
-        case .decoding(let error): return "daemon response decode: \(error)"
-        case .malformedURL(let s): return "malformed daemon URL: \(s)"
-        case .transport(let error): return "daemon transport: \(error)"
+        case .httpFailure(let status, let body): "daemon HTTP \(status): \(body)"
+        case .graphqlErrors(let errors): "daemon GraphQL errors: \(errors.joined(separator: "; "))"
+        case .decoding(let error): "daemon response decode: \(error)"
+        case .malformedURL(let s): "malformed daemon URL: \(s)"
+        case .transport(let error): "daemon transport: \(error)"
         }
     }
 }
 
 struct DaemonClientEndpoint: Sendable, Equatable {
-    var baseURL: URL
-    var bearerToken: String
+    var baseURL: URL, bearerToken: String
 
     nonisolated var graphqlURL: URL { baseURL.appendingPathComponent("graphql", isDirectory: false) }
-
     nonisolated var graphqlWSURL: URL {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
         components.scheme = baseURL.scheme == "https" ? "wss" : "ws"
@@ -327,24 +258,17 @@ struct DaemonClientEndpoint: Sendable, Equatable {
     #if DEBUG
     static var uiTestFixturePath: String? {
         let env = ProcessInfo.processInfo.environment
-        guard env["CHAINWORKS_UI_TEST_SESSION_ID"]?.isEmpty == false else { return nil }
-        return env["CHAINWORKS_UI_TEST_DAEMON_FIXTURE_PATH"]
+        return env["CHAINWORKS_UI_TEST_SESSION_ID"]?.isEmpty == false ? env["CHAINWORKS_UI_TEST_DAEMON_FIXTURE_PATH"] : nil
     }
-
-    private struct UITestDaemonFixture: Decodable {
-        let port: Int
-        let operatorToken: String
-    }
+    private struct UITestDaemonFixture: Decodable { let port: Int, operatorToken: String }
     #endif
 }
 
 struct DaemonLifecycleClient {
-    var endpoint: DaemonClientEndpoint
-    var urlSession: URLSession
+    var endpoint: DaemonClientEndpoint, urlSession: URLSession
 
     init(endpoint: DaemonClientEndpoint, urlSession: URLSession = .shared) {
-        self.endpoint = endpoint
-        self.urlSession = urlSession
+        self.endpoint = endpoint; self.urlSession = urlSession
     }
 
     private func postGraphQL(query: String) async throws -> Data {
@@ -355,14 +279,8 @@ struct DaemonLifecycleClient {
         request.setValue("Bearer \(endpoint.bearerToken)", forHTTPHeaderField: "Authorization")
 
         let (respData, response): (Data, URLResponse)
-        do {
-            (respData, response) = try await urlSession.data(for: request)
-        } catch {
-            throw DaemonClientError.transport(error)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw DaemonClientError.httpFailure(status: -1, body: "no HTTP response")
-        }
+        do { (respData, response) = try await urlSession.data(for: request) } catch { throw DaemonClientError.transport(error) }
+        guard let http = response as? HTTPURLResponse else { throw DaemonClientError.httpFailure(status: -1, body: "no HTTP response") }
         guard (200..<300).contains(http.statusCode) else {
             throw DaemonClientError.httpFailure(status: http.statusCode, body: String(data: respData, encoding: .utf8) ?? "<binary>")
         }
@@ -377,11 +295,16 @@ struct DaemonLifecycleClient {
         .decoding(NSError(domain: "DaemonClient", code: -1, userInfo: [NSLocalizedDescriptionKey: message]))
     }
 
-    static func decodeSnapshot(_ data: Data) throws -> DaemonStatus {
-        let envelope: SnapshotEnvelope
-        do { envelope = try JSONDecoder().decode(SnapshotEnvelope.self, from: data) } catch { throw DaemonClientError.decoding(error) }
+    private static func decodeEnvelope<T: Decodable>(_ type: T.Type, from data: Data, missingMessage: String) throws -> T {
+        let envelope: GraphQLEnvelope<T>
+        do { envelope = try JSONDecoder().decode(GraphQLEnvelope<T>.self, from: data) } catch { throw DaemonClientError.decoding(error) }
         if let errors = envelope.errors, !errors.isEmpty { throw DaemonClientError.graphqlErrors(errors.map(\.message)) }
-        guard let snapshot = envelope.data?.daemonStatus else { throw decodingError("data.daemonStatus missing") }
+        guard let payload = envelope.data else { throw decodingError(missingMessage) }
+        return payload
+    }
+
+    static func decodeSnapshot(_ data: Data) throws -> DaemonStatus {
+        let snapshot = try decodeEnvelope(SnapshotData.self, from: data, missingMessage: "data.daemonStatus missing").daemonStatus
         guard let jsonData = snapshot.json.data(using: .utf8) else { throw decodingError("snapshot.json not UTF-8") }
         do { return try daemonJSONDecoder().decode(DaemonStatus.self, from: jsonData) } catch { throw DaemonClientError.decoding(error) }
     }
@@ -394,7 +317,6 @@ struct DaemonLifecycleClient {
         guard let dataObject = object?["data"] as? [String: Any],
               let storageHealth = dataObject["storageHealth"] as? [String: Any]
         else { throw decodingError("data.storageHealth missing") }
-
         let storageData = try JSONSerialization.data(withJSONObject: storageHealth, options: [.prettyPrinted, .sortedKeys])
         let evidenceData = try (storageHealth["evidenceSpool"] as? [String: Any]).map {
             try JSONSerialization.data(withJSONObject: $0, options: [.prettyPrinted, .sortedKeys])
@@ -456,14 +378,11 @@ struct DaemonLifecycleClient {
     """
 
     static func decodeSchedulerReadback(_ data: Data) throws -> SchedulerHealthReadback {
-        let envelope: SchedulerReadbackEnvelope
-        do { envelope = try JSONDecoder().decode(SchedulerReadbackEnvelope.self, from: data) } catch { throw DaemonClientError.decoding(error) }
-        if let errors = envelope.errors, !errors.isEmpty { throw DaemonClientError.graphqlErrors(errors.map(\.message)) }
-        guard let data = envelope.data else { throw decodingError("scheduler readback data missing") }
+        let payload = try decodeEnvelope(SchedulerReadbackData.self, from: data, missingMessage: "scheduler readback data missing")
         return SchedulerHealthReadback(
-            health: data.schedulerHealthSummary,
-            activeProviders: data.activeExecutionCountsByProvider,
-            queueSummaries: data.queuedBackpressuredCountsByProviderAndReason
+            health: payload.schedulerHealthSummary,
+            activeProviders: payload.activeExecutionCountsByProvider,
+            queueSummaries: payload.queuedBackpressuredCountsByProviderAndReason
         )
     }
 
@@ -478,14 +397,10 @@ struct DaemonLifecycleClient {
     }
 }
 
-struct DaemonStorageDiagnosticsSnapshots: Sendable, Equatable {
-    let storageHealthData: Data
-    let evidenceSpoolSummaryData: Data?
-}
+struct DaemonStorageDiagnosticsSnapshots: Sendable, Equatable { let storageHealthData: Data, evidenceSpoolSummaryData: Data? }
 
 final class DaemonSubscription {
     let stream: AsyncStream<Result<DaemonStatus, DaemonClientError>>
-
     private let socket: URLSessionWebSocketTask
     private let continuation: AsyncStream<Result<DaemonStatus, DaemonClientError>>.Continuation
     private let readerTask: Task<Void, Never>
@@ -498,56 +413,39 @@ final class DaemonSubscription {
         self.readerTask = Task { await Self.drive(socket: socket, bearerToken: bearerToken, continuation: cont) }
     }
 
-    deinit {
-        readerTask.cancel()
-        socket.cancel(with: .goingAway, reason: nil)
-    }
+    deinit { readerTask.cancel(); socket.cancel(with: .goingAway, reason: nil) }
 
     private static func drive(
-        socket: URLSessionWebSocketTask,
-        bearerToken: String,
+        socket: URLSessionWebSocketTask, bearerToken: String,
         continuation: AsyncStream<Result<DaemonStatus, DaemonClientError>>.Continuation
     ) async {
-        func failTransport(_ error: Error) {
-            continuation.yield(.failure(.transport(error)))
-            continuation.finish()
-        }
+        func failTransport(_ error: Error) { continuation.yield(.failure(.transport(error))); continuation.finish() }
         socket.resume()
-        do {
-            try await socket.send(.string(encodeJSON(["type": "connection_init", "payload": ["Authorization": "Bearer \(bearerToken)"]])))
-        } catch { failTransport(error); return }
+        do { try await socket.send(.string(encodeJSON(["type": "connection_init", "payload": ["Authorization": "Bearer \(bearerToken)"]]))) }
+        catch { failTransport(error); return }
 
         while !Task.isCancelled {
             let msg: URLSessionWebSocketTask.Message
             do { msg = try await socket.receive() } catch { failTransport(error); return }
-            guard case .string(let text) = msg,
-                  let data = text.data(using: .utf8),
+            guard case .string(let text) = msg, let data = text.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let type = obj["type"] as? String
-            else { continue }
+                  let type = obj["type"] as? String else { continue }
 
             switch type {
             case "connection_ack":
-                let subscribe: [String: Any] = [
-                    "id": "daemon-status-1", "type": "subscribe",
-                    "payload": ["query": "subscription { daemonStatusChanged { json } }"],
-                ]
+                let subscribe: [String: Any] = ["id": "daemon-status-1", "type": "subscribe", "payload": ["query": "subscription { daemonStatusChanged { json } }"]]
                 do { try await socket.send(.string(encodeJSON(subscribe))) } catch { failTransport(error); return }
             case "next":
-                guard let payload = obj["payload"] as? [String: Any],
-                      let data = payload["data"] as? [String: Any],
-                      let status = data["daemonStatusChanged"] as? [String: Any],
-                      let json = status["json"] as? String,
-                      let jsonData = json.data(using: .utf8)
-                else { continue }
+                guard let payload = obj["payload"] as? [String: Any], let data = payload["data"] as? [String: Any],
+                      let status = data["daemonStatusChanged"] as? [String: Any], let json = status["json"] as? String,
+                      let jsonData = json.data(using: .utf8) else { continue }
                 do { continuation.yield(.success(try daemonJSONDecoder().decode(DaemonStatus.self, from: jsonData))) }
                 catch { continuation.yield(.failure(.decoding(error))) }
             case "complete":
                 continuation.finish(); return
             case "error":
                 let messages = (obj["payload"] as? [[String: Any]])?.compactMap { $0["message"] as? String } ?? []
-                continuation.yield(.failure(.graphqlErrors(messages)))
-                continuation.finish(); return
+                continuation.yield(.failure(.graphqlErrors(messages))); continuation.finish(); return
             case "ping":
                 _ = try? await socket.send(.string(encodeJSON(["type": "pong"])))
             default: continue
@@ -556,20 +454,17 @@ final class DaemonSubscription {
     }
 
     private static func encodeJSON(_ value: [String: Any]) -> String {
-        let data = (try? JSONSerialization.data(withJSONObject: value)) ?? Data()
-        return String(data: data, encoding: .utf8) ?? "{}"
+        String(data: (try? JSONSerialization.data(withJSONObject: value)) ?? Data(), encoding: .utf8) ?? "{}"
     }
 }
 
-private struct SnapshotEnvelope: Decodable { let data: SnapshotData?; let errors: [GraphQLError]? }
+private struct GraphQLEnvelope<T: Decodable>: Decodable { let data: T?, errors: [GraphQLError]? }
 private struct SnapshotData: Decodable { let daemonStatus: SnapshotPayload }
 private struct SnapshotPayload: Decodable { let json: String }
 private struct GraphQLError: Decodable { let message: String }
 
 struct SchedulerHealthReadback: Sendable, Equatable {
-    let health: SchedulerHealthSummaryPayload?
-    let activeProviders: [SchedulerProviderActiveCountPayload]
-    let queueSummaries: [SchedulerQueueSummaryPayload]
+    let health: SchedulerHealthSummaryPayload?, activeProviders: [SchedulerProviderActiveCountPayload], queueSummaries: [SchedulerQueueSummaryPayload]
 }
 
 struct SchedulerHealthSummaryPayload: Decodable, Sendable, Equatable {
@@ -580,8 +475,7 @@ struct SchedulerHealthSummaryPayload: Decodable, Sendable, Equatable {
 
 struct SchedulerProviderActiveCountPayload: Decodable, Sendable, Equatable, Identifiable {
     var id: String { providerFamily }
-    let providerFamily: String
-    let activeCount: Int
+    let providerFamily: String, activeCount: Int
 }
 
 struct SchedulerQueueSummaryPayload: Decodable, Sendable, Equatable, Identifiable {
@@ -596,7 +490,6 @@ struct SchedulerHealthBannerIssue: Sendable, Equatable {
     let kind: Kind, title: String, detail: String, systemImage: String
 }
 
-private struct SchedulerReadbackEnvelope: Decodable { let data: SchedulerReadbackData?; let errors: [GraphQLError]? }
 private struct SchedulerReadbackData: Decodable {
     let schedulerHealthSummary: SchedulerHealthSummaryPayload?
     let activeExecutionCountsByProvider: [SchedulerProviderActiveCountPayload]
@@ -612,20 +505,12 @@ final class SchedulerHealthViewModel: ObservableObject {
     init(client: DaemonLifecycleClient) { self.client = client }
 
     func refresh() async {
-        do {
-            readback = try await client.schedulerReadback()
-            lastError = nil
-        } catch let error as DaemonClientError {
-            lastError = error
-        } catch {
-            lastError = .transport(error)
-        }
+        do { readback = try await client.schedulerReadback(); lastError = nil }
+        catch let error as DaemonClientError { lastError = error }
+        catch { lastError = .transport(error) }
     }
 
-    static func bootstrap() -> SchedulerHealthViewModel {
-        SchedulerHealthViewModel(client: DaemonLifecycleClient(endpoint: .operatorDefault()))
-    }
-
+    static func bootstrap() -> SchedulerHealthViewModel { SchedulerHealthViewModel(client: DaemonLifecycleClient(endpoint: .operatorDefault())) }
     var bannerIssue: SchedulerHealthBannerIssue? { SchedulerHealthPresentation.bannerIssue(for: readback) }
 }
 
@@ -664,47 +549,42 @@ enum SchedulerHealthPresentation {
 
     static func reasonLabel(_ reason: String) -> String {
         switch reason {
-        case "run_capacity": return "Run at agent limit"
-        case "xcode_mcp_capacity": return "Waiting for Xcode MCP slot"
-        case "provider_capacity": return "Waiting for provider slot"
-        case "global_capacity": return "System agent limit reached"
-        case "startup_recovery_backpressure": return "Recovering queued work"
-        case "db_writer_capacity": return "Database writer busy"
-        default: return reason.replacingOccurrences(of: "_", with: " ").capitalized
+        case "run_capacity": "Run at agent limit"
+        case "xcode_mcp_capacity": "Waiting for Xcode MCP slot"
+        case "provider_capacity": "Waiting for provider slot"
+        case "global_capacity": "System agent limit reached"
+        case "startup_recovery_backpressure": "Recovering queued work"
+        case "db_writer_capacity": "Database writer busy"
+        default: reason.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }
 
     static func hostInterruptionLabel(_ kind: String) -> String {
         switch kind {
-        case "system_sleep", "wall_clock_gap": return "Recovering from system sleep"
-        case "network_migration": return "Resuming after network change"
-        default: return "Recovering interrupted work"
+        case "system_sleep", "wall_clock_gap": "Recovering from system sleep"
+        case "network_migration": "Resuming after network change"
+        default: "Recovering interrupted work"
         }
     }
 
     static func hostInterruptionSymbol(_ kind: String) -> String {
         switch kind {
-        case "system_sleep", "wall_clock_gap": return "moon.zzz"
-        case "network_migration": return "wifi.exclamationmark"
-        default: return "arrow.clockwise.circle"
+        case "system_sleep", "wall_clock_gap": "moon.zzz"
+        case "network_migration": "wifi.exclamationmark"
+        default: "arrow.clockwise.circle"
         }
     }
 }
 
 enum DaemonOperatorTokenStore {
     static func resolveOperatorToken() -> String? {
-        if let token = ProcessInfo.processInfo.environment["CHAINWORKS_OPERATOR_BEARER_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !token.isEmpty {
+        if let token = ProcessInfo.processInfo.environment["CHAINWORKS_OPERATOR_BEARER_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
             return token
         }
-        let path = ChainworksUserHome.url()
-            .appendingPathComponent(".chainworks", isDirectory: true)
-            .appendingPathComponent("auth", isDirectory: true)
-            .appendingPathComponent("principals.json", isDirectory: false)
+        let path = ChainworksUserHome.url().appendingPathComponent(".chainworks/auth/principals.json", isDirectory: false)
         guard let data = try? Data(contentsOf: path),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let list = root["principals"] as? [[String: Any]]
-        else { return nil }
+              let list = root["principals"] as? [[String: Any]] else { return nil }
         return list.first { ($0["class"] as? String) == "operator" && (($0["token"] as? String)?.isEmpty == false) }?["token"] as? String
     }
 }
@@ -715,9 +595,7 @@ enum DaemonOperatorTokenStore {
 final class DaemonStatusViewModel: ObservableObject {
     @Published private(set) var status: DaemonStatus?
     @Published private(set) var lastError: DaemonClientError?
-
-    private static let defaultStartupRetryDelays =
-        Array(repeating: Duration.milliseconds(250), count: 8) + Array(repeating: Duration.seconds(1), count: 28)
+    private static let defaultStartupRetryDelays = Array(repeating: Duration.milliseconds(250), count: 8) + Array(repeating: Duration.seconds(1), count: 28)
 
     var isUnavailable: Bool { status == nil }
     var shouldDisplayBanner: Bool { status.map { $0.state != .ready } ?? true }
@@ -729,14 +607,9 @@ final class DaemonStatusViewModel: ObservableObject {
     deinit { subscriptionTask?.cancel() }
 
     func refresh() async {
-        do {
-            status = try await client.snapshot()
-            lastError = nil
-        } catch let error as DaemonClientError {
-            status = nil; lastError = error
-        } catch {
-            status = nil; lastError = .transport(error)
-        }
+        do { status = try await client.snapshot(); lastError = nil }
+        catch let error as DaemonClientError { status = nil; lastError = error }
+        catch { status = nil; lastError = .transport(error) }
     }
 
     func startSnapshotPlusSubscribe(startupRetryDelays: [Duration]? = nil) async {
@@ -748,18 +621,13 @@ final class DaemonStatusViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             await refresh()
         }
-
         let subscription = client.subscribe()
         subscriptionTask = Task { [weak self] in
             for await frame in subscription.stream {
                 guard !Task.isCancelled, let self else { break }
                 switch frame {
-                case .success(let status):
-                    await MainActor.run { self.apply(frame: status) }
-                case .failure(let error):
-                    await MainActor.run { self.lastError = error }
-                    await self.refresh()
-                    return
+                case .success(let status): await MainActor.run { self.apply(frame: status) }
+                case .failure(let error): await MainActor.run { self.lastError = error }; await self.refresh(); return
                 }
             }
         }
@@ -767,16 +635,12 @@ final class DaemonStatusViewModel: ObservableObject {
 
     private static func isTransientStartupError(_ error: DaemonClientError?) -> Bool {
         switch error {
-        case .transport: return true
-        case .httpFailure(let status, _): return status == -1 || status == 404 || (502...504).contains(status)
-        case .graphqlErrors, .decoding, .malformedURL, .none: return false
+        case .transport: true
+        case .httpFailure(let status, _): status == -1 || status == 404 || (502...504).contains(status)
+        case .graphqlErrors, .decoding, .malformedURL, .none: false
         }
     }
 
     func apply(frame: DaemonStatus) { status = frame; lastError = nil }
-
-    @MainActor
-    static func bootstrap() -> DaemonStatusViewModel {
-        DaemonStatusViewModel(client: DaemonLifecycleClient(endpoint: .operatorDefault()))
-    }
+    @MainActor static func bootstrap() -> DaemonStatusViewModel { DaemonStatusViewModel(client: DaemonLifecycleClient(endpoint: .operatorDefault())) }
 }

@@ -41,10 +41,8 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
     func populate(from runsHome: P031RunsHomePresentation) {
         let grouped = Dictionary(grouping: runsHome.rows, by: \.lane)
         let specs: [(P036RunLane, String, String)] = [
-            (.waiting, "waiting", "Waiting approval"),
-            (.blocked, "blocked", "Blocked or failed"),
-            (.running, "running", "Running"),
-            (.completed, "completed", "Recently completed"),
+            (.waiting, "waiting", "Waiting approval"), (.blocked, "blocked", "Blocked or failed"),
+            (.running, "running", "Running"), (.completed, "completed", "Recently completed"),
             (.deferred, "deferred", "Status Unknown"),
         ]
         sidebarLanes = specs.compactMap { lane, id, title in
@@ -55,9 +53,8 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
 
     func populate(from detail: P031RunDetailPresentation) {
         summaryHeader = SummaryHeader(
-            title: detail.title, runID: detail.runID, status: detail.statusLabel,
-            workflowLabel: detail.workflowLabel, progressLabel: detail.progressLabel,
-            pendingApprovalsLabel: detail.pendingApprovalsLabel,
+            title: detail.title, runID: detail.runID, status: detail.statusLabel, workflowLabel: detail.workflowLabel,
+            progressLabel: detail.progressLabel, pendingApprovalsLabel: detail.pendingApprovalsLabel,
             rolloutDecisionSummary: detail.rolloutDecisionSummary.map { "Rollout \($0.backendDecision)" },
             refreshFeedbackText: detail.refreshFeedbackText, errorDescription: detail.errorDescription,
             freshness: detail.freshness.state.rawValue
@@ -71,17 +68,14 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
                 startedLabel: stage.startedLabel, completedLabel: stage.completedLabel, durationLabel: stage.durationLabel,
                 evidenceLabels: Self.stageTopologyEvidenceLabels(for: stage),
                 artifactCount: stage.artifactCount, communicationCount: stage.communicationCount, approvalRequired: stage.approvalRequired,
-                occurrences: stage.occurrences.map { occ in
+                occurrences: stage.occurrences.map {
                     StageOccurrence(
-                        id: "\(stage.stageID)-\(occ.agentID)-\(occ.taskName)", agentTitle: occ.agentTitle, taskName: occ.taskName,
-                        statusText: occ.statusText, providerLabel: occ.providerLabel,
-                        plannedAssignment: occ.plannedAssignment, executionCountLabel: occ.executionCountLabel
+                        id: "\(stage.stageID)-\($0.agentID)-\($0.taskName)", agentTitle: $0.agentTitle, taskName: $0.taskName,
+                        statusText: $0.statusText, providerLabel: $0.providerLabel, plannedAssignment: $0.plannedAssignment, executionCountLabel: $0.executionCountLabel
                     )
                 },
                 hiddenOccurrenceCount: 0,
-                transitions: stage.transitions.map {
-                    StageTransition(id: "\(stage.stageID)-\($0.toStageID)", toLabel: $0.toLabel, detail: $0.detail)
-                }
+                transitions: stage.transitions.map { StageTransition(id: "\(stage.stageID)-\($0.toStageID)", toLabel: $0.toLabel, detail: $0.detail) }
             )
         })
 
@@ -95,46 +89,37 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
                 }
             }()
             func isActionable(_ a: P085ApprovalActionAvailability) -> Bool {
-                guard deferred == nil else { return false }
-                if case .actionable = a { return true }
-                return false
+                guard deferred == nil, case .actionable = a else { return false }; return true
             }
             func disabledHelp(_ a: P085ApprovalActionAvailability) -> String? {
-                if case .disabled(_, let helpText) = a { return helpText }
-                return nil
+                if case .disabled(_, let helpText) = a { return helpText }; return nil
             }
-            let isRedacted = deferred == .redacted
-            let redactedMessage = "Redacted — details unavailable"
+            let isRedacted = deferred == .redacted, redactedMessage = "Redacted — details unavailable"
             let trimmedBody = row.body.trimmingCharacters(in: .whitespacesAndNewlines)
             return ApprovalRow(
-                id: row.approvalID, title: row.title,
-                body: isRedacted || trimmedBody.isEmpty ? nil : trimmedBody,
+                id: row.approvalID, title: row.title, body: isRedacted || trimmedBody.isEmpty ? nil : trimmedBody,
                 canApprove: isActionable(aff.approveAvailability), canReject: isActionable(aff.rejectAvailability),
                 approveDisabledReason: isRedacted ? redactedMessage : disabledHelp(aff.approveAvailability),
                 rejectDisabledReason: isRedacted ? redactedMessage : disabledHelp(aff.rejectAvailability),
-                deferredState: deferred,
-                accessibilityLabel: isRedacted ? "Approval pending review — details restricted" : row.accessibilityLabel,
-                followUpID: isRedacted ? nil : row.followUpID,
-                copyItems: isRedacted ? [] : row.copyItems
+                deferredState: deferred, accessibilityLabel: isRedacted ? "Approval pending review — details restricted" : row.accessibilityLabel,
+                followUpID: isRedacted ? nil : row.followUpID, copyItems: isRedacted ? [] : row.copyItems
             )
         }
         inlineApprovals = mappedApprovals
         if !mappedApprovals.isEmpty {
             P036UICounters.shared.recordInlineApprovalRender(
-                count: mappedApprovals.count,
-                freshnessState: detail.freshness.state.rawValue,
+                count: mappedApprovals.count, freshnessState: detail.freshness.state.rawValue,
                 actionabilityState: mappedApprovals.first?.canApprove == true ? "actionable" : "disabled"
             )
         }
 
         artifactsAndReports = detail.artifactViewerRows.map { row in
-            let availability: ArtifactPayloadAvailability
-            switch row.payloadState {
-            case .available: availability = .available
-            case .metadataOnly: availability = .metadataOnly
-            case .payloadDeferred: availability = .deferred
-            case .generating: availability = .generating
-            case .unavailable: availability = .unavailable
+            let availability: ArtifactPayloadAvailability = switch row.payloadState {
+            case .available: .available
+            case .metadataOnly: .metadataOnly
+            case .payloadDeferred: .deferred
+            case .generating: .generating
+            case .unavailable: .unavailable
             }
             return ArtifactReportRow(id: row.artifactID, title: row.title, payloadAvailability: availability, presentation: row)
         }
@@ -143,25 +128,17 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         }
 
         reportRows = detail.reportRows
-        recoveryEvidence = (detail.closeoutReadiness?.diagnosticRows ?? []).enumerated().map {
-            RecoveryEvidenceRow(id: "recovery-\($0.offset)", title: $0.element)
-        }
+        recoveryEvidence = (detail.closeoutReadiness?.diagnosticRows ?? []).enumerated().map { RecoveryEvidenceRow(id: "recovery-\($0.offset)", title: $0.element) }
         freshnessAndHealth = FreshnessHealth(
-            freshness: detail.freshness.state.rawValue,
-            daemonHealth: freshnessAndHealth?.daemonHealth ?? "Unknown",
-            schedulerHealth: freshnessAndHealth?.schedulerHealth,
-            mcpHubStatus: freshnessAndHealth?.mcpHubStatus ?? "Unknown",
+            freshness: detail.freshness.state.rawValue, daemonHealth: freshnessAndHealth?.daemonHealth ?? "Unknown",
+            schedulerHealth: freshnessAndHealth?.schedulerHealth, mcpHubStatus: freshnessAndHealth?.mcpHubStatus ?? "Unknown",
             capabilitiesStatus: freshnessAndHealth?.capabilitiesStatus ?? "Pending",
-            isSystemReady: freshnessAndHealth?.isSystemReady ?? false,
-            isReadinessDeferred: freshnessAndHealth?.isReadinessDeferred ?? true
+            isSystemReady: freshnessAndHealth?.isSystemReady ?? false, isReadinessDeferred: freshnessAndHealth?.isReadinessDeferred ?? true
         )
 
-        ideaContext = detail.ideaContext
-        catalogContext = detail.catalogContext
-        closeoutReadiness = detail.closeoutReadiness
-        implementationCompletion = detail.implementationCompletion
-        sideEffectReadback = detail.sideEffectReadback
-        outputContractRepair = detail.outputContractRepair
+        ideaContext = detail.ideaContext; catalogContext = detail.catalogContext
+        closeoutReadiness = detail.closeoutReadiness; implementationCompletion = detail.implementationCompletion
+        sideEffectReadback = detail.sideEffectReadback; outputContractRepair = detail.outputContractRepair
         let existingAgents = activeTimelineAgents
         activeTimelineAgents = detail.activeAgentTimelineEntries.map { entry in
             let existing = existingAgents.first {
@@ -203,8 +180,7 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
             schedulerHealth: scheduler?.health.map { "Queued: \($0.queuedCount) / Active: \($0.activeAgentExecutions)" },
             mcpHubStatus: scheduler?.health.map { $0.isStale ? "Disconnected" : "Connected" } ?? "Unknown",
             capabilitiesStatus: scheduler.map { $0.activeProviders.isEmpty ? "Unavailable" : "Validated" } ?? "Pending",
-            isSystemReady: isReady,
-            isReadinessDeferred: daemon == nil
+            isSystemReady: isReady, isReadinessDeferred: daemon == nil
         )
     }
 
@@ -227,9 +203,7 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
 
     // MARK: - Supporting Types
 
-    struct SidebarLane: Identifiable, Equatable {
-        let id: String, title: String, runs: [P031RunsHomeRowPresentation]
-    }
+    struct SidebarLane: Identifiable, Equatable { let id: String, title: String, runs: [P031RunsHomeRowPresentation] }
 
     struct SummaryHeader: Equatable {
         let title: String, runID: String?, status: String, workflowLabel: String?, progressLabel: String?
@@ -238,39 +212,24 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
     }
 
     struct StageMap: Equatable {
-        let stages: [StageCard]
-        let layoutColumns: [StageTopologyColumn]
-        let connectorColumns: [StageTopologyConnectorColumn]
+        let stages: [StageCard], layoutColumns: [StageTopologyColumn], connectorColumns: [StageTopologyConnectorColumn]
 
         init(stages: [StageCard]) {
             self.stages = stages
             let layout = StageTopologyLayoutBuilder.layout(for: stages)
-            self.layoutColumns = layout.columns
-            self.connectorColumns = layout.connectors
+            self.layoutColumns = layout.columns; self.connectorColumns = layout.connectors
         }
     }
 
     struct StageCard: Identifiable, Equatable {
-        let id: String, ordinal: Int, title: String, ownerAgentTitle: String
-        let status: String, statusText: String, isCurrent: Bool
-        private(set) var iterationText: String?
-        private(set) var attemptText: String?
-        private(set) var attemptNumber: Int?
-        private(set) var startedLabel: String?
-        private(set) var completedLabel: String?
-        private(set) var durationLabel: String?
-        private(set) var evidenceLabels: [String] = []
-        private(set) var artifactCount: Int = 0
-        private(set) var communicationCount: Int = 0
-        private(set) var approvalRequired: Bool = false
-        private(set) var occurrences: [StageOccurrence] = []
-        private(set) var hiddenOccurrenceCount: Int = 0
-        private(set) var transitions: [StageTransition] = []
+        let id: String, ordinal: Int, title: String, ownerAgentTitle: String, status: String, statusText: String, isCurrent: Bool
+        private(set) var iterationText: String?, attemptText: String?, attemptNumber: Int?
+        private(set) var startedLabel: String?, completedLabel: String?, durationLabel: String?
+        private(set) var evidenceLabels: [String] = [], artifactCount: Int = 0, communicationCount: Int = 0, approvalRequired: Bool = false
+        private(set) var occurrences: [StageOccurrence] = [], hiddenOccurrenceCount: Int = 0, transitions: [StageTransition] = []
     }
 
-    struct StageTopologyColumn: Identifiable, Equatable {
-        let id: String, title: String, slots: [StageTopologySlot]
-    }
+    struct StageTopologyColumn: Identifiable, Equatable { let id: String, title: String, slots: [StageTopologySlot] }
 
     struct StageTopologySlot: Identifiable, Equatable {
         enum Kind: Equatable { case stage, bridge }
@@ -279,15 +238,12 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         static func stage(_ stage: StageCard, heightUnits: Int = 1) -> StageTopologySlot {
             StageTopologySlot(id: "slot-\(stage.id)", kind: .stage, stage: stage, bridgeLabel: nil, heightUnits: max(1, heightUnits))
         }
-
         static func bridge(id: String, label: String, heightUnits: Int = 1) -> StageTopologySlot {
             StageTopologySlot(id: id, kind: .bridge, stage: nil, bridgeLabel: label, heightUnits: max(1, heightUnits))
         }
     }
 
-    struct StageTopologyConnectorColumn: Identifiable, Equatable {
-        let id: String, connectors: [StageTopologyConnector]
-    }
+    struct StageTopologyConnectorColumn: Identifiable, Equatable { let id: String, connectors: [StageTopologyConnector] }
 
     struct StageTopologyConnector: Identifiable, Equatable {
         enum Style: Equatable { case primary, retry, manual, hidden }
@@ -299,12 +255,10 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         let plannedAssignment: CodexPlannedAssignmentPresentation, executionCountLabel: String?
     }
 
-    struct StageTransition: Identifiable, Equatable {
-        let id: String, toLabel: String, detail: String?
-    }
+    struct StageTransition: Identifiable, Equatable { let id: String, toLabel: String, detail: String? }
 
     private struct StageTopologyLayoutBuilder {
-        struct Layout { let columns: [StageTopologyColumn]; let connectors: [StageTopologyConnectorColumn] }
+        struct Layout { let columns: [StageTopologyColumn], connectors: [StageTopologyConnectorColumn] }
 
         private static let fullMVPOrder = [
             "state_1_idea_received", "state_2_proposal_drafted", "state_3_initial_proposal_approval",
@@ -320,17 +274,13 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
 
         private static func fullMVPLayout(byID: [String: StageCard]) -> Layout {
             func stage(_ id: String, heightUnits: Int? = nil) -> StageTopologySlot {
-                let s = byID[id]!
-                return .stage(s, heightUnits: heightUnits ?? defaultHeightUnits(for: s))
+                let s = byID[id]!; return .stage(s, heightUnits: heightUnits ?? defaultHeightUnits(for: s))
             }
             func col(_ id: String, _ title: String, _ slots: [StageTopologySlot]) -> StageTopologyColumn {
                 StageTopologyColumn(id: "column-\(id)", title: title, slots: slots)
             }
             func conn(_ id: String, _ styles: [StageTopologyConnector.Style]) -> StageTopologyConnectorColumn {
-                StageTopologyConnectorColumn(
-                    id: "connector-\(id)",
-                    connectors: styles.enumerated().map { StageTopologyConnector(id: "connector-\(id)-\($0.offset)", style: $0.element) }
-                )
+                StageTopologyConnectorColumn(id: "connector-\(id)", connectors: styles.enumerated().map { StageTopologyConnector(id: "connector-\(id)-\($0.offset)", style: $0.element) })
             }
             return Layout(
                 columns: [
@@ -356,21 +306,13 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
 
         private static func sequentialLayout(for stages: [StageCard]) -> Layout {
             Layout(
-                columns: stages.map {
-                    StageTopologyColumn(id: "column-\($0.id)", title: "Stage \($0.ordinal)", slots: [.stage($0, heightUnits: defaultHeightUnits(for: $0))])
-                },
-                connectors: stages.dropLast().map {
-                    StageTopologyConnectorColumn(id: "connector-\($0.id)", connectors: [StageTopologyConnector(id: "connector-\($0.id)-primary", style: .primary)])
-                }
+                columns: stages.map { StageTopologyColumn(id: "column-\($0.id)", title: "Stage \($0.ordinal)", slots: [.stage($0, heightUnits: defaultHeightUnits(for: $0))]) },
+                connectors: stages.dropLast().map { StageTopologyConnectorColumn(id: "connector-\($0.id)", connectors: [StageTopologyConnector(id: "connector-\($0.id)-primary", style: .primary)]) }
             )
         }
 
         private static func defaultHeightUnits(for stage: StageCard) -> Int {
-            switch stage.occurrences.count {
-            case 0...2: return 1
-            case 3...5: return 2
-            default: return 3
-            }
+            stage.occurrences.count <= 2 ? 1 : (stage.occurrences.count <= 5 ? 2 : 3)
         }
     }
 
@@ -399,7 +341,7 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         }
     }
 
-    struct RecoveryEvidenceRow: Identifiable, Equatable { let id: String; let title: String }
+    struct RecoveryEvidenceRow: Identifiable, Equatable { let id: String, title: String }
 
     struct FreshnessHealth: Equatable {
         let freshness: String, daemonHealth: String, schedulerHealth: String?
@@ -408,14 +350,10 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
 
     struct ActiveTimelineAgent: Identifiable, Equatable, Sendable {
         let id: String, title: String, providerID: String?
-        private(set) var modelID: String?
-        private(set) var plannedAssignment: CodexPlannedAssignmentPresentation = .unavailable
+        private(set) var modelID: String?, plannedAssignment: CodexPlannedAssignmentPresentation = .unavailable
         let stageID: String?, stageLabel: String?, taskLabel: String?, status: String, sessionID: String?
         let latestAt: Date, eventCount: Int, selectionOrder: Int?, selectionUnavailableReason: String?
-        private(set) var agentExecutionID: String?
-        private(set) var stageExecutionID: String?
-        private(set) var attemptIndex: Int?
-        private(set) var clientObservedAt: Date = Date()
+        private(set) var agentExecutionID: String?, stageExecutionID: String?, attemptIndex: Int?, clientObservedAt: Date = Date()
     }
 
     nonisolated static func activeAgents(_ agents: [ActiveTimelineAgent], forCurrentStageID stageID: String?) -> [ActiveTimelineAgent] {
@@ -432,25 +370,12 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
     struct TimelineEntry: Identifiable, Equatable {
         let id: String, kind: TimelineEntryKind, title: String, detail: String, timestamp: Date
         let displayTime: String?, stageID: String?, surfaceLabel: String, agentID: String?, sessionID: String?, isCollapsed: Bool
-        private(set) var rawDetail: String?
-        private(set) var rawDetailBytes: Int?
-        private(set) var rawDetailTruncated: Bool = false
-        private(set) var rawDetailHandle: String?
-        private(set) var rawDetailDigest: String?
-        private(set) var fullRawAvailable: Bool = true
-        private(set) var detailDigest: String?
-        private(set) var detailCharCount: Int?
-        private(set) var chunkCount: Int?
-        private(set) var isStreaming: Bool = false
-        private(set) var isTerminal: Bool = false
-        private(set) var stateLabel: String?
-        private(set) var providerID: String?
-        private(set) var attemptIndex: Int?
-        private(set) var agentExecutionID: String?
-        private(set) var stageExecutionID: String?
-        private(set) var receivedAt: Date = Date()
-        private(set) var terminalOutcome: String?
-        private(set) var eventKind: String?
+        private(set) var rawDetail: String?, rawDetailBytes: Int?, rawDetailTruncated: Bool = false
+        private(set) var rawDetailHandle: String?, rawDetailDigest: String?, fullRawAvailable: Bool = true
+        private(set) var detailDigest: String?, detailCharCount: Int?, chunkCount: Int?
+        private(set) var isStreaming: Bool = false, isTerminal: Bool = false, stateLabel: String?, providerID: String?
+        private(set) var attemptIndex: Int?, agentExecutionID: String?, stageExecutionID: String?
+        private(set) var receivedAt: Date = Date(), terminalOutcome: String?, eventKind: String?
     }
 
     enum TimelineEntryKind: String, Codable, CaseIterable {
@@ -458,5 +383,5 @@ final class RunsWorkbenchPresentationModel: ObservableObject {
         case policyWarning = "policy_warning", implementationCompletion = "implementation_completion", persisted
     }
 
-    struct DeferredStateRow: Identifiable, Equatable { let id: String; let summary: String; let state: P036DeferredState }
+    struct DeferredStateRow: Identifiable, Equatable { let id: String, summary: String, state: P036DeferredState }
 }

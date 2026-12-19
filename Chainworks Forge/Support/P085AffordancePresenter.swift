@@ -1,17 +1,14 @@
 import Foundation
 
 enum P085MutationConflictResultCode: Equatable, Sendable {
-  case alreadyResolved
-  case unknown(rawValue: String)
-
+  case alreadyResolved, unknown(rawValue: String)
   nonisolated static func fromRaw(_ rawValue: String) -> P085MutationConflictResultCode {
     rawValue == "already_resolved" ? .alreadyResolved : .unknown(rawValue: rawValue)
   }
 }
 
 enum P085FreshnessState: Equatable, Sendable {
-  case live, refreshing, projectionLag, stale, unavailable, unauthorized
-  case unknown(rawValue: String)
+  case live, refreshing, projectionLag, stale, unavailable, unauthorized, unknown(rawValue: String)
 
   nonisolated static func == (lhs: P085FreshnessState, rhs: P085FreshnessState) -> Bool {
     switch (lhs, rhs) {
@@ -47,55 +44,37 @@ enum P085FreshnessState: Equatable, Sendable {
 }
 
 struct P085DiagnosticAffordanceState: Equatable, Sendable {
-  let diagnosticID, serverDebugDetail: String?
-  let isAvailable: Bool
-
+  let diagnosticID: String?, serverDebugDetail: String?, isAvailable: Bool
   nonisolated var copyLabel: String { isAvailable ? "Copy Diagnostic ID" : "No Diagnostic Available" }
 }
 
 enum P085SupportedInteraction: String, Equatable, Sendable, CaseIterable {
-  case listRow = "list_row"
-  case detailPane = "detail_pane"
-  case contextMenu = "context_menu"
-  case keyboardDefaultOpen = "keyboard_default_open"
-  case quickLookWhenDetailAuthorized = "quick_look_when_detail_authorized"
+  case listRow = "list_row", detailPane = "detail_pane", contextMenu = "context_menu"
+  case keyboardDefaultOpen = "keyboard_default_open", quickLookWhenDetailAuthorized = "quick_look_when_detail_authorized"
 }
 
 struct P085ArtifactAffordanceState: Equatable, Sendable {
   enum PayloadPresentation: Equatable, Sendable {
-    case available(payloadText: String?)
-    case metadataOnly, deferred, generating
-    case unavailable(reasonCode: P031PayloadUnavailableReasonCode?)
-    case unknown(rawState: String)
+    case available(payloadText: String?), metadataOnly, deferred, generating
+    case unavailable(reasonCode: P031PayloadUnavailableReasonCode?), unknown(rawState: String)
   }
 
-  let artifactID, name: String
-  let payloadPresentation: PayloadPresentation
-  let freshnessState: P085FreshnessState
-  let supportedInteractions: [P085SupportedInteraction]
-  let diagnostic: P085DiagnosticAffordanceState
-  let label: String
-  let helpText: String?
+  let artifactID: String, name: String, payloadPresentation: PayloadPresentation, freshnessState: P085FreshnessState
+  let supportedInteractions: [P085SupportedInteraction], diagnostic: P085DiagnosticAffordanceState
+  let label: String, helpText: String?
 }
 
 enum P085ApprovalActionAvailability: Equatable, Sendable {
-  case actionable
-  case disabled(reasonCode: P031DisabledReasonCode?, helpText: String)
-  case hidden
+  case actionable, disabled(reasonCode: P031DisabledReasonCode?, helpText: String), hidden
 }
 
 struct P085ApprovalAffordanceState: Equatable, Sendable {
-  let approvalID: String
-  let approveAvailability, rejectAvailability: P085ApprovalActionAvailability
-  let freshnessState: P085FreshnessState
-  let diagnostic: P085DiagnosticAffordanceState
-  let projectionLagIsOnlyConstraint: Bool
+  let approvalID: String, approveAvailability: P085ApprovalActionAvailability, rejectAvailability: P085ApprovalActionAvailability
+  let freshnessState: P085FreshnessState, diagnostic: P085DiagnosticAffordanceState, projectionLagIsOnlyConstraint: Bool
 }
 
 struct P085FreshnessAffordanceState: Equatable, Sendable {
-  let state: P085FreshnessState
-  let label: String
-  let canDrivePayloadAvailability, canDriveApprovalActionability: Bool
+  let state: P085FreshnessState, label: String, canDrivePayloadAvailability: Bool, canDriveApprovalActionability: Bool
 }
 
 enum P085AffordancePresenter {
@@ -108,9 +87,7 @@ enum P085AffordancePresenter {
   }
 
   nonisolated static func mergedAffordance(
-    list: P085ArtifactAffordanceState,
-    detail: P085ArtifactAffordanceState?,
-    selectedArtifactID: String?
+    list: P085ArtifactAffordanceState, detail: P085ArtifactAffordanceState?, selectedArtifactID: String?
   ) -> P085ArtifactAffordanceState {
     guard let detail, let selectedID = selectedArtifactID, selectedID == list.artifactID, selectedID == detail.artifactID else { return list }
     return detail
@@ -133,11 +110,7 @@ enum P085AffordancePresenter {
     return P085FreshnessAffordanceState(state: state, label: freshnessLabel(for: state), canDrivePayloadAvailability: false, canDriveApprovalActionability: false)
   }
 
-  nonisolated static func diagnosticAffordance(
-    diagnosticID: String?,
-    serverDebugDetail: String?,
-    freshnessState: P085FreshnessState
-  ) -> P085DiagnosticAffordanceState {
+  nonisolated static func diagnosticAffordance(diagnosticID: String?, serverDebugDetail: String?, freshnessState: P085FreshnessState) -> P085DiagnosticAffordanceState {
     let isAvailable = diagnosticID != nil && freshnessState != .unauthorized
     return P085DiagnosticAffordanceState(diagnosticID: isAvailable ? diagnosticID : nil, serverDebugDetail: isAvailable ? serverDebugDetail : nil, isAvailable: isAvailable)
   }
@@ -157,21 +130,16 @@ enum P085AffordancePresenter {
     let presentation = payloadPresentation(for: artifact.payloadAvailabilityState, reasonCode: artifact.payloadUnavailableReasonCode, payloadText: artifact.payloadText)
     let freshness = P085FreshnessState(artifact.freshnessState)
     return P085ArtifactAffordanceState(
-      artifactID: artifact.id,
-      name: artifact.name,
-      payloadPresentation: presentation,
-      freshnessState: freshness,
+      artifactID: artifact.id, name: artifact.name, payloadPresentation: presentation, freshnessState: freshness,
       supportedInteractions: isDetail ? detailInteractions(for: presentation) : listInteractions(for: presentation),
       diagnostic: diagnosticAffordance(diagnosticID: artifact.diagnosticID, serverDebugDetail: artifact.serverDebugDetail, freshnessState: freshness),
-      label: isDetail ? detailLabel(for: presentation, name: artifact.name) : listLabel(for: presentation, name: artifact.name),
+      label: artifactLabel(for: presentation, name: artifact.name, isDetail: isDetail),
       helpText: isDetail ? detailHelpText(for: presentation) : nil
     )
   }
 
   private nonisolated static func payloadPresentation(
-    for state: P031PayloadAvailabilityState,
-    reasonCode: P031PayloadUnavailableReasonCode?,
-    payloadText: String?
+    for state: P031PayloadAvailabilityState, reasonCode: P031PayloadUnavailableReasonCode?, payloadText: String?
   ) -> P085ArtifactAffordanceState.PayloadPresentation {
     switch state {
     case .available: .available(payloadText: payloadText)
@@ -195,24 +163,13 @@ enum P085AffordancePresenter {
     return [.detailPane, .contextMenu]
   }
 
-  private nonisolated static func listLabel(for presentation: P085ArtifactAffordanceState.PayloadPresentation, name: String) -> String {
+  private nonisolated static func artifactLabel(for presentation: P085ArtifactAffordanceState.PayloadPresentation, name: String, isDetail: Bool) -> String {
     switch presentation {
     case .available: name
-    case .metadataOnly: "\(name) — metadata only"
-    case .deferred: "\(name) — Open to preview"
-    case .generating: "\(name) — Generating\u{2026}"
-    case .unavailable: "\(name) — Unavailable"
-    case .unknown: "\(name) — Status Unknown"
-    }
-  }
-
-  private nonisolated static func detailLabel(for presentation: P085ArtifactAffordanceState.PayloadPresentation, name: String) -> String {
-    switch presentation {
-    case .available: name
-    case .metadataOnly: "\(name) — Metadata Only"
-    case .deferred: "\(name) — Preview Deferred"
-    case .generating: "\(name) — Generating"
-    case .unavailable: "\(name) — Preview Unavailable"
+    case .metadataOnly: "\(name) — \(isDetail ? "Metadata Only" : "metadata only")"
+    case .deferred: "\(name) — \(isDetail ? "Preview Deferred" : "Open to preview")"
+    case .generating: "\(name) — \(isDetail ? "Generating" : "Generating\u{2026}")"
+    case .unavailable: "\(name) — \(isDetail ? "Preview Unavailable" : "Unavailable")"
     case .unknown: "\(name) — Status Unknown"
     }
   }

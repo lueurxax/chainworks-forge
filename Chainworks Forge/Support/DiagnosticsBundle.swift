@@ -2,18 +2,9 @@
 import Foundation
 
 nonisolated struct DiagnosticsExportResult: Equatable, Sendable {
-    var bundleURL: URL
-    var sizeBytes: Int64
-    var hasStatusSnapshot: Bool
-    var hasBuildSha: Bool
-    var hasDaemonLog: Bool
-    var hasPortFile: Bool
-    var hasCrashBudget: Bool
-    var hasPrincipalsRedacted: Bool
-    var hasStorageHealth: Bool
-    var hasEvidenceSpoolSummary: Bool
-    var hasSystemInfo: Bool
-    var buildShaReported: String
+    var bundleURL: URL, sizeBytes: Int64, hasStatusSnapshot: Bool, hasBuildSha: Bool, hasDaemonLog: Bool
+    var hasPortFile: Bool, hasCrashBudget: Bool, hasPrincipalsRedacted: Bool
+    var hasStorageHealth: Bool, hasEvidenceSpoolSummary: Bool, hasSystemInfo: Bool, buildShaReported: String
 
     fileprivate var hasAnyComponent: Bool {
         hasStatusSnapshot || hasBuildSha || hasDaemonLog || hasPortFile || hasCrashBudget
@@ -22,41 +13,30 @@ nonisolated struct DiagnosticsExportResult: Equatable, Sendable {
 }
 
 nonisolated enum DiagnosticsBundleError: Error, CustomStringConvertible {
-    case stagingFailed(Error)
-    case zipFailed(status: Int32, stderr: String)
-    case noComponentsFound
+    case stagingFailed(Error), zipFailed(status: Int32, stderr: String), noComponentsFound
 
     var description: String {
         switch self {
-        case .stagingFailed(let e): return "diagnostics staging failed: \(e)"
-        case .zipFailed(let status, let stderr): return "zip exited \(status): \(stderr)"
-        case .noComponentsFound: return "diagnostics bundle has no components — daemon paths and status snapshot were all missing"
+        case .stagingFailed(let e): "diagnostics staging failed: \(e)"
+        case .zipFailed(let status, let stderr): "zip exited \(status): \(stderr)"
+        case .noComponentsFound: "diagnostics bundle has no components — daemon paths and status snapshot were all missing"
         }
     }
 }
 
 nonisolated struct DiagnosticsBundleInputs {
     var status: DaemonStatus?
-    var appSupportDirectory: URL
-    var logsDirectory: URL
-    var principalsPath: URL
-    var storageHealthSnapshotData: Data?
-    var evidenceSpoolSummaryData: Data?
+    var appSupportDirectory: URL, logsDirectory: URL, principalsPath: URL
+    var storageHealthSnapshotData: Data?, evidenceSpoolSummaryData: Data?
     var systemInfoProducer: () -> String
 
     nonisolated static func defaults(status: DaemonStatus?) -> DiagnosticsBundleInputs {
         let home = FileManager.default.homeDirectoryForCurrentUser
         return DiagnosticsBundleInputs(
-            status: status,
-            appSupportDirectory: DaemonPortFile.appSupportDirectory(),
-            logsDirectory: home.appendingPathComponent("Library", isDirectory: true)
-                .appendingPathComponent("Logs", isDirectory: true)
-                .appendingPathComponent("Chainworks Forge", isDirectory: true),
-            principalsPath: home.appendingPathComponent(".chainworks", isDirectory: true)
-                .appendingPathComponent("auth", isDirectory: true)
-                .appendingPathComponent("principals.json", isDirectory: false),
-            storageHealthSnapshotData: nil,
-            evidenceSpoolSummaryData: nil,
+            status: status, appSupportDirectory: DaemonPortFile.appSupportDirectory(),
+            logsDirectory: home.appendingPathComponent("Library/Logs/Chainworks Forge", isDirectory: true),
+            principalsPath: home.appendingPathComponent(".chainworks/auth/principals.json", isDirectory: false),
+            storageHealthSnapshotData: nil, evidenceSpoolSummaryData: nil,
             systemInfoProducer: DiagnosticsBundleBuilder.defaultSystemInfo
         )
     }
@@ -76,10 +56,20 @@ nonisolated struct DiagnosticsBundleBuilder {
             hasStorageHealth: false, hasEvidenceSpoolSummary: false, hasSystemInfo: false, buildShaReported: "unknown"
         )
 
+        func copyIfPresent(_ name: String) throws -> Bool {
+            let src = inputs.appSupportDirectory.appendingPathComponent(name)
+            guard fm.fileExists(atPath: src.path) else { return false }
+            try fm.copyItem(at: src, to: staging.appendingPathComponent(name))
+            return true
+        }
+        func writeNonEmpty(_ data: Data?, to name: String) throws -> Bool {
+            guard let data, !data.isEmpty else { return false }
+            try data.write(to: staging.appendingPathComponent(name))
+            return true
+        }
+
         if let status = inputs.status {
-            let enc = JSONEncoder()
-            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            enc.dateEncodingStrategy = .iso8601
+            let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; enc.dateEncodingStrategy = .iso8601
             try enc.encode(status).write(to: staging.appendingPathComponent("status.json"))
             result.hasStatusSnapshot = true
         }
@@ -89,47 +79,24 @@ nonisolated struct DiagnosticsBundleBuilder {
             let sha = (try? String(contentsOf: buildShaURL, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
             let canonical = sha?.isEmpty == false ? sha! : "unknown"
             try Data(canonical.utf8).write(to: staging.appendingPathComponent("build_sha.txt"))
-            result.hasBuildSha = true
-            result.buildShaReported = canonical
+            result.hasBuildSha = true; result.buildShaReported = canonical
         } else {
             try Data("unknown".utf8).write(to: staging.appendingPathComponent("build_sha.txt"))
         }
 
-        let portURL = inputs.appSupportDirectory.appendingPathComponent("daemon.port")
-        if fm.fileExists(atPath: portURL.path) {
-            try fm.copyItem(at: portURL, to: staging.appendingPathComponent("daemon.port"))
-            result.hasPortFile = true
-        }
-        let crashURL = inputs.appSupportDirectory.appendingPathComponent("crash-budget.json")
-        if fm.fileExists(atPath: crashURL.path) {
-            try fm.copyItem(at: crashURL, to: staging.appendingPathComponent("crash-budget.json"))
-            result.hasCrashBudget = true
-        }
-
+        result.hasPortFile = try copyIfPresent("daemon.port")
+        result.hasCrashBudget = try copyIfPresent("crash-budget.json")
         if let log = mostRecentLog(in: inputs.logsDirectory) {
             try gzipFile(from: log, to: staging.appendingPathComponent("daemon.log.gz", isDirectory: false))
             result.hasDaemonLog = true
         }
-
         if fm.fileExists(atPath: inputs.principalsPath.path), let data = try? Data(contentsOf: inputs.principalsPath) {
             try redactPrincipals(from: data).write(to: staging.appendingPathComponent("principals.redacted.json"))
             result.hasPrincipalsRedacted = true
         }
-
-        let systemInfo = inputs.systemInfoProducer()
-        if !systemInfo.isEmpty, let data = systemInfo.data(using: .utf8) {
-            try data.write(to: staging.appendingPathComponent("system_info.txt"))
-            result.hasSystemInfo = true
-        }
-
-        if let data = inputs.storageHealthSnapshotData, !data.isEmpty {
-            try data.write(to: staging.appendingPathComponent("storage_health.json"))
-            result.hasStorageHealth = true
-        }
-        if let data = inputs.evidenceSpoolSummaryData, !data.isEmpty {
-            try data.write(to: staging.appendingPathComponent("evidence_spool_summary.json"))
-            result.hasEvidenceSpoolSummary = true
-        }
+        result.hasSystemInfo = try writeNonEmpty(inputs.systemInfoProducer().data(using: .utf8), to: "system_info.txt")
+        result.hasStorageHealth = try writeNonEmpty(inputs.storageHealthSnapshotData, to: "storage_health.json")
+        result.hasEvidenceSpoolSummary = try writeNonEmpty(inputs.evidenceSpoolSummaryData, to: "evidence_spool_summary.json")
 
         let manifest: [String: Any] = [
             "exported_at": ISO8601DateFormatter().string(from: exportedAt),
@@ -170,9 +137,7 @@ nonisolated struct DiagnosticsBundleBuilder {
         else {
             return (try? JSONSerialization.data(withJSONObject: ["error": "principals file unparseable; not included raw"], options: [.prettyPrinted, .sortedKeys])) ?? Data()
         }
-        for i in principals.indices where principals[i]["token"] != nil {
-            principals[i]["token"] = "[REDACTED]"
-        }
+        for i in principals.indices where principals[i]["token"] != nil { principals[i]["token"] = "[REDACTED]" }
         root["principals"] = principals
         return (try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])) ?? Data()
     }
@@ -199,12 +164,9 @@ nonisolated struct DiagnosticsBundleBuilder {
         executable: String, arguments: [String], currentDirectory: URL?, stderrPrefix: String,
         launchError: (Error) -> DiagnosticsBundleError
     ) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.currentDirectoryURL = currentDirectory
-        let stderr = Pipe()
-        process.standardError = stderr
+        let process = Process(), stderr = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
+        process.currentDirectoryURL = currentDirectory; process.standardError = stderr
         do { try process.run() } catch { throw launchError(error) }
         process.waitUntilExit()
         if process.terminationStatus != 0 {

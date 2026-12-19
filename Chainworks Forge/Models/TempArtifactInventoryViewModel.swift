@@ -8,9 +8,7 @@ protocol TempArtifactInventoryFetching: Sendable {
 }
 
 extension TempArtifactInventoryFetching {
-    func fetchInventoryCapability(runID: String) async -> Result<TempArtifactInventoryResponse, Error> {
-        await fetchInventory(runID: runID)
-    }
+    func fetchInventoryCapability(runID: String) async -> Result<TempArtifactInventoryResponse, Error> { await fetchInventory(runID: runID) }
 }
 
 protocol TempArtifactAccessibilityAnnouncing: Sendable {
@@ -71,9 +69,8 @@ final class TempArtifactInventoryViewModel {
     }
 
     var isDisplayingStaleRows: Bool {
-        guard staleSnapshot != nil else { return false }
-        return inFlightGenerationID != nil || lastRefreshFailed || lastRefreshCancelled
-            || lastAcceptedPayload?.status == "resource_exhausted" || lastAcceptedPayload?.status == "error"
+        staleSnapshot != nil && (inFlightGenerationID != nil || lastRefreshFailed || lastRefreshCancelled
+            || lastAcceptedPayload?.status == "resource_exhausted" || lastAcceptedPayload?.status == "error")
     }
 
     var selectedRow: TempArtifactInventoryResponse.Row? {
@@ -81,9 +78,7 @@ final class TempArtifactInventoryViewModel {
     }
 
     var topLevelErrors: [TempArtifactInventoryResponse.ErrorEntry] {
-        lastRefreshCancelled
-            ? [.init(code: "cancelled", message: "<redacted>", rootKind: nil)]
-            : (lastAcceptedPayload?.errors ?? [])
+        lastRefreshCancelled ? [.init(code: "cancelled", message: "<redacted>", rootKind: nil)] : (lastAcceptedPayload?.errors ?? [])
     }
 
     var isBackendAuthorizedForVisibleSurface: Bool { backendVisibilityMode == "operator_visible" }
@@ -92,8 +87,7 @@ final class TempArtifactInventoryViewModel {
         fetcher: any TempArtifactInventoryFetching = TempArtifactInventoryGraphQLFetcher(),
         announcer: any TempArtifactAccessibilityAnnouncing = TempArtifactAccessibilityAnnouncer()
     ) {
-        self.fetcher = fetcher
-        self.announcer = announcer
+        self.fetcher = fetcher; self.announcer = announcer
     }
 
     func resolveBackendVisibility(runID: String) {
@@ -108,11 +102,8 @@ final class TempArtifactInventoryViewModel {
     func beginRefresh(runID: String) {
         let generationID = UUID().uuidString
         if let current = lastAcceptedPayload { staleSnapshot = current }
-        lastRefreshFailed = false
-        lastRefreshCancelled = false
-        explicitCancellationGenerationID = nil
+        lastRefreshFailed = false; lastRefreshCancelled = false; explicitCancellationGenerationID = nil
         inFlightGenerationID = generationID
-
         refreshTaskHandle?.cancel()
         refreshTaskHandle = Task { [weak self, fetcher] in
             let result = await fetcher.fetchInventory(runID: runID)
@@ -130,9 +121,7 @@ final class TempArtifactInventoryViewModel {
 
     func cancelRefresh() {
         guard let generationID = inFlightGenerationID else { return }
-        explicitCancellationGenerationID = generationID
-        refreshTaskHandle?.cancel()
-        lastRefreshFailed = false
+        explicitCancellationGenerationID = generationID; refreshTaskHandle?.cancel(); lastRefreshFailed = false
     }
 
     func selectRow(_ row: TempArtifactInventoryResponse.Row?) {
@@ -141,8 +130,7 @@ final class TempArtifactInventoryViewModel {
     }
 
     func onSceneClose() {
-        sceneCanAnnounce = false
-        visibilityTaskHandle?.cancel(); visibilityTaskHandle = nil
+        sceneCanAnnounce = false; visibilityTaskHandle?.cancel(); visibilityTaskHandle = nil
         cancelRefresh()
         inFlightGenerationID = nil; explicitCancellationGenerationID = nil
         staleSnapshot = nil; selectedRowIdentity = nil
@@ -150,8 +138,7 @@ final class TempArtifactInventoryViewModel {
     }
 
     func onFocusTransfer() {
-        sceneCanAnnounce = false
-        focusedCopyCommandEnabled = false
+        sceneCanAnnounce = false; focusedCopyCommandEnabled = false
         refreshTaskHandle?.cancel(); refreshTaskHandle = nil
         inFlightGenerationID = nil; explicitCancellationGenerationID = nil
     }
@@ -162,45 +149,34 @@ final class TempArtifactInventoryViewModel {
     }
 
     private func acceptResult(generationID: String, result: Result<TempArtifactInventoryResponse, Error>) {
-        inFlightGenerationID = nil
-        explicitCancellationGenerationID = nil
-        lastRefreshCancelled = false
+        inFlightGenerationID = nil; explicitCancellationGenerationID = nil; lastRefreshCancelled = false
         switch result {
         case .success(let payload):
             backendVisibilityMode = payload.mode
-            let preserveStale = payload.rows.isEmpty
-                && (payload.status == "resource_exhausted" || payload.status == "error")
-                && staleSnapshot != nil
+            let preserveStale = payload.rows.isEmpty && (payload.status == "resource_exhausted" || payload.status == "error") && staleSnapshot != nil
             if !preserveStale { staleSnapshot = nil }
-            lastRefreshFailed = false
-            lastAcceptedPayload = payload
-            acceptedGenerationID = generationID
+            lastRefreshFailed = false; lastAcceptedPayload = payload; acceptedGenerationID = generationID
             updateCopyEnablement()
             if acceptedGenerationID == generationID { announceOnce(generationID: generationID, message: terminalAnnouncementMessage()) }
         case .failure:
             if staleSnapshot == nil { staleSnapshot = lastAcceptedPayload }
-            lastRefreshFailed = true
-            updateCopyEnablement()
+            lastRefreshFailed = true; updateCopyEnablement()
             announceOnce(generationID: generationID, message: "Temporary artifact inventory failed to load.")
         }
     }
 
     private func acceptCancellationAcknowledgement(generationID: String) {
         inFlightGenerationID = nil; explicitCancellationGenerationID = nil; refreshTaskHandle = nil
-        lastRefreshFailed = false; lastRefreshCancelled = true
-        acceptedGenerationID = generationID
+        lastRefreshFailed = false; lastRefreshCancelled = true; acceptedGenerationID = generationID
         updateCopyEnablement()
         announceOnce(generationID: generationID, message: "Temporary artifact inventory was cancelled.")
     }
 
-    private func updateCopyEnablement() {
-        focusedCopyCommandEnabled = selectedRowIdentity != nil && selectedRow != nil
-    }
+    private func updateCopyEnablement() { focusedCopyCommandEnabled = selectedRowIdentity != nil && selectedRow != nil }
 
     private func announceOnce(generationID: String, message: String) {
         guard sceneCanAnnounce, lastTerminalAnnouncementGenerationID != generationID else { return }
-        lastTerminalAnnouncementGenerationID = generationID
-        announcer.announce(message)
+        lastTerminalAnnouncementGenerationID = generationID; announcer.announce(message)
     }
 
     private func terminalAnnouncementMessage() -> String {
@@ -232,15 +208,11 @@ struct TempArtifactInventoryGraphQLFetcher: TempArtifactInventoryFetching {
     private func fetchInventory(runID: String, limit: Int) async -> Result<TempArtifactInventoryResponse, Error> {
         do {
             let payload = try await client.execute(
-                GraphQLPayload.self,
-                operationName: "TempArtifactInventoryPreview",
-                document: Self.document,
-                variables: ["runId": .string(runID), "limit": .int(limit)]
+                GraphQLPayload.self, operationName: "TempArtifactInventoryPreview",
+                document: Self.document, variables: ["runId": .string(runID), "limit": .int(limit)]
             )
             return .success(payload.inventory)
-        } catch {
-            return .failure(error)
-        }
+        } catch { return .failure(error) }
     }
 
     private struct GraphQLPayload: Decodable {
@@ -250,79 +222,34 @@ struct TempArtifactInventoryGraphQLFetcher: TempArtifactInventoryFetching {
 
     static let document = """
         query TempArtifactInventoryPreview($runId: ID!, $limit: Int!) {
-          temp_artifact_inventory: tempArtifactInventory(
-            input: {
-              runId: $runId
-              limit: $limit
-              timeoutMs: 5000
-              includeDryRun: true
-            }
-          ) {
-            schema_version: schemaVersion
-            status
-            enabled_state: enabledState
-            mode
-            disabled_reason_code: disabledReasonCode
-            generated_at: generatedAt
-            limits_applied: limitsApplied {
-              limit
-              timeout_ms: timeoutMs
-              scan_deadline_at: scanDeadlineAt
-              queue_wait_ms: queueWaitMs
-            }
+          temp_artifact_inventory: tempArtifactInventory(input: { runId: $runId, limit: $limit, timeoutMs: 5000, includeDryRun: true }) {
+            schema_version: schemaVersion status enabled_state: enabledState mode
+            disabled_reason_code: disabledReasonCode generated_at: generatedAt
+            limits_applied: limitsApplied { limit timeout_ms: timeoutMs scan_deadline_at: scanDeadlineAt queue_wait_ms: queueWaitMs }
             summary {
-              artifact_tree_count: artifactTreeCount
-              estimated_bytes: estimatedBytes
-              active_or_recent_count: activeOrRecentCount
-              terminal_candidate_count: terminalCandidateCount
-              orphan_candidate_count: orphanCandidateCount
-              legacy_unmanaged_count: legacyUnmanagedCount
-              scan_error_count: scanErrorCount
-              dry_run_candidate_count: dryRunCandidateCount
-              truncated
-              queue_wait_ms: queueWaitMs
+              artifact_tree_count: artifactTreeCount estimated_bytes: estimatedBytes
+              active_or_recent_count: activeOrRecentCount terminal_candidate_count: terminalCandidateCount
+              orphan_candidate_count: orphanCandidateCount legacy_unmanaged_count: legacyUnmanagedCount
+              scan_error_count: scanErrorCount dry_run_candidate_count: dryRunCandidateCount
+              truncated queue_wait_ms: queueWaitMs
             }
             rows {
-              path_display: pathDisplay
-              path_hash: pathHash
-              path_hash_short: pathHashShort
-              correlation_key: correlationKey
-              root_kind: rootKind
-              artifact_kind: artifactKind
-              manifest_state: manifestState
-              lifecycle_classification: lifecycleClassification
-              dry_run_recommendation: dryRunRecommendation
-              estimated_size_bytes: estimatedSizeBytes
-              last_touched_at: lastTouchedAt
-              active_process_evidence: activeProcessEvidence
-              owner
-              owner_inference: ownerInference
-              status_token: statusToken
-              generated_at: generatedAt
-              partial_errors: partialErrors
+              path_display: pathDisplay path_hash: pathHash path_hash_short: pathHashShort
+              correlation_key: correlationKey root_kind: rootKind artifact_kind: artifactKind
+              manifest_state: manifestState lifecycle_classification: lifecycleClassification
+              dry_run_recommendation: dryRunRecommendation estimated_size_bytes: estimatedSizeBytes
+              last_touched_at: lastTouchedAt active_process_evidence: activeProcessEvidence
+              owner owner_inference: ownerInference status_token: statusToken
+              generated_at: generatedAt partial_errors: partialErrors
             }
-            errors {
-              code
-              message
-              root_kind: rootKind
-              phase
-            }
+            errors { code message root_kind: rootKind phase }
             dry_run: dryRun {
-              generated_at: generatedAt
-              recommendation_counts: recommendationCounts
-              mutation_guard: mutationGuard {
-                status
-                checked_at: checkedAt
-              }
+              generated_at: generatedAt recommendation_counts: recommendationCounts
+              mutation_guard: mutationGuard { status checked_at: checkedAt }
             }
             mutation_guard: mutationGuard {
-              status
-              checked_at: checkedAt
-              no_delete: noDelete
-              no_prune: noPrune
-              no_chmod: noChmod
-              no_persist: noPersist
-              no_retry: noRetry
+              status checked_at: checkedAt no_delete: noDelete no_prune: noPrune
+              no_chmod: noChmod no_persist: noPersist no_retry: noRetry
             }
           }
         }
@@ -340,8 +267,7 @@ struct TempArtifactAccessibilityAnnouncer: TempArtifactAccessibilityAnnouncing {
     @MainActor
     func announce(_ message: String) {
         NSAccessibility.post(
-            element: NSApp as AnyObject,
-            notification: .announcementRequested,
+            element: NSApp as AnyObject, notification: .announcementRequested,
             userInfo: [NSAccessibility.NotificationUserInfoKey.announcement: message as NSString]
         )
     }

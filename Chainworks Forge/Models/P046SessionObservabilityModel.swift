@@ -2,46 +2,28 @@ import Combine
 import Foundation
 
 struct P046SessionLineageReadModel: Decodable, Identifiable, Sendable {
-    let id, agentId: String
-    let lineageKey, sessionReuseScope, activeGenerationId: String?
-    let generationCount: Int?
-    let latestEventAt, healthState, createdAt: String?
+    let id: String, agentId: String, lineageKey: String?, sessionReuseScope: String?, activeGenerationId: String?
+    let generationCount: Int?, latestEventAt: String?, healthState: String?, createdAt: String?
 }
 
 struct P046SessionLineageConnectionReadModel: Decodable, Sendable {
-    struct PageInfo: Decodable, Sendable {
-        let hasNextPage: Bool
-        let endCursor: String?
-    }
-    let nodes: [P046SessionLineageReadModel]
-    let pageInfo: PageInfo
+    struct PageInfo: Decodable, Sendable { let hasNextPage: Bool, endCursor: String? }
+    let nodes: [P046SessionLineageReadModel], pageInfo: PageInfo
 }
 
 struct P046SessionKpiSummaryReadModel: Decodable, Sendable {
-    let runId: String
-    let lineageCount, generationCount, activeGenerationCount: Int
-    let closedGenerationCount, totalTurnCount, totalCostCents: Int?
-    let latestActivityAt: String?
+    let runId: String, lineageCount: Int, generationCount: Int, activeGenerationCount: Int
+    let closedGenerationCount: Int?, totalTurnCount: Int?, totalCostCents: Int?, latestActivityAt: String?
 }
 
-struct P046SessionHealthWarningReadModel: Decodable, Sendable {
-    let reasonCode, severity: String
-    let message: String?
-}
+struct P046SessionHealthWarningReadModel: Decodable, Sendable { let reasonCode: String, severity: String, message: String? }
 
 struct P046SessionHealthReadModel: Decodable, Sendable {
-    let runId, state: String
-    let thresholdsVersion: String?
-    let warnings: [P046SessionHealthWarningReadModel]
-    let checkedAt: String?
+    let runId: String, state: String, thresholdsVersion: String?, warnings: [P046SessionHealthWarningReadModel], checkedAt: String?
 }
 
 struct P046SessionStatusChangedReadModel: Decodable, Sendable {
-    let runId: String
-    let lineageId, generationId, eventId: String?
-    let status: String
-    let recordedAt: String?
-    let resyncRequired: Bool
+    let runId: String, lineageId: String?, generationId: String?, eventId: String?, status: String, recordedAt: String?, resyncRequired: Bool
 }
 
 protocol P046SessionStore: Sendable {
@@ -53,30 +35,13 @@ protocol P046SessionStore: Sendable {
 }
 
 nonisolated enum P046GraphQLDocuments {
-    static let capabilityCheck = """
-        query P046CapabilityCheck {
-          sessionObservabilityAvailable
-        }
-        """
+    static let capabilityCheck = "query P046CapabilityCheck { sessionObservabilityAvailable }"
 
     static let sessionLineages = """
         query P046SessionLineages($runId: ID!, $first: Int) {
           sessionLineages(runId: $runId, first: $first) {
-            nodes {
-              id
-              agentId
-              lineageKey
-              sessionReuseScope
-              activeGenerationId
-              generationCount
-              latestEventAt
-              healthState
-              createdAt
-            }
-            pageInfo {
-              hasNextPage
-              endCursor
-            }
+            nodes { id agentId lineageKey sessionReuseScope activeGenerationId generationCount latestEventAt healthState createdAt }
+            pageInfo { hasNextPage endCursor }
           }
         }
         """
@@ -84,14 +49,7 @@ nonisolated enum P046GraphQLDocuments {
     static let sessionKpiSummary = """
         query P046SessionKpiSummary($runId: ID!) {
           sessionKpiSummary(runId: $runId) {
-            runId
-            lineageCount
-            generationCount
-            activeGenerationCount
-            closedGenerationCount
-            totalTurnCount
-            totalCostCents
-            latestActivityAt
+            runId lineageCount generationCount activeGenerationCount closedGenerationCount totalTurnCount totalCostCents latestActivityAt
           }
         }
         """
@@ -99,15 +57,7 @@ nonisolated enum P046GraphQLDocuments {
     static let sessionHealth = """
         query P046SessionHealth($runId: ID!) {
           sessionHealth(runId: $runId) {
-            runId
-            state
-            thresholdsVersion
-            warnings {
-              reasonCode
-              severity
-              message
-            }
-            checkedAt
+            runId state thresholdsVersion warnings { reasonCode severity message } checkedAt
           }
         }
         """
@@ -115,13 +65,7 @@ nonisolated enum P046GraphQLDocuments {
     static let sessionStatusChanged = """
         subscription P046SessionStatusChanged($runId: ID!) {
           sessionStatusChanged(runId: $runId) {
-            runId
-            lineageId
-            generationId
-            eventId
-            status
-            recordedAt
-            resyncRequired
+            runId lineageId generationId eventId status recordedAt resyncRequired
           }
         }
         """
@@ -156,11 +100,8 @@ final class P046SessionObservabilityModel: ObservableObject {
         fetchHealth: @escaping @Sendable (String) async throws -> P046SessionHealthReadModel,
         subscribeStatus: @escaping @Sendable (String) throws -> AsyncThrowingStream<P046SessionStatusChangedReadModel, Error>
     ) {
-        self.checkCapability = checkCapability
-        self.fetchLineages = fetchLineages
-        self.fetchKpi = fetchKpi
-        self.fetchHealth = fetchHealth
-        self.subscribeStatus = subscribeStatus
+        self.checkCapability = checkCapability; self.fetchLineages = fetchLineages
+        self.fetchKpi = fetchKpi; self.fetchHealth = fetchHealth; self.subscribeStatus = subscribeStatus
     }
 
     static func make<Store: P046SessionStore>(store: Store) -> P046SessionObservabilityModel {
@@ -187,30 +128,22 @@ final class P046SessionObservabilityModel: ObservableObject {
 
     func updateSelectedRun(_ runID: String?) {
         guard observedRunID != runID else { return }
-        observationTask?.cancel()
-        observationTask = nil
-        observedRunID = runID
+        observationTask?.cancel(); observationTask = nil; observedRunID = runID
         seenSubscriptionEventKeys.removeAll()
         lineages = []; kpiSummary = nil; health = nil; isStale = false; loadError = nil
-
         guard let runID else { availability = .unknown; isLoading = false; return }
         observationTask = Task { [weak self] in await self?.runObservation(runID: runID) }
     }
 
     private func runObservation(runID: String) async {
-        isLoading = true
-        loadError = nil
-
+        isLoading = true; loadError = nil
         do {
             try Task.checkCancellation()
             guard try await checkCapability() else { availability = .unavailable; isLoading = false; return }
             try await applySnapshot(runID: runID)
-            availability = .available
-            isLoading = false
-            isStale = false
+            availability = .available; isLoading = false; isStale = false
         } catch is CancellationError {
-            isLoading = false
-            return
+            isLoading = false; return
         } catch {
             isLoading = false
             if isP046DisabledSchemaError(error) { availability = .unavailable } else { loadError = Self.describeError(error) }
@@ -224,11 +157,8 @@ final class P046SessionObservabilityModel: ObservableObject {
                 if event.resyncRequired { await markStaleAndRequery(runID: runID) } else { _ = await requery(runID: runID) }
             }
             await markStaleAndRequery(runID: runID)
-        } catch is CancellationError {
-            return
-        } catch {
-            await markStaleAndRequery(runID: runID)
-        }
+        } catch is CancellationError { return }
+        catch { await markStaleAndRequery(runID: runID) }
     }
 
     private func markStaleAndRequery(runID: String) async {
@@ -243,31 +173,19 @@ final class P046SessionObservabilityModel: ObservableObject {
         async let hlth = fetchHealth(runID)
         let (lineagesConn, summary, healthSnapshot) = try await (conn, kpi, hlth)
         try Task.checkCancellation()
-        lineages = lineagesConn.nodes
-        kpiSummary = summary
-        health = healthSnapshot
+        lineages = lineagesConn.nodes; kpiSummary = summary; health = healthSnapshot
     }
 
     private func requery(runID: String) async -> Bool {
-        do {
-            try await applySnapshot(runID: runID)
-            loadError = nil
-            return true
-        } catch is CancellationError {
-            return false
-        } catch {
-            loadError = Self.describeError(error)
-            return false
-        }
+        do { try await applySnapshot(runID: runID); loadError = nil; return true }
+        catch is CancellationError { return false }
+        catch { loadError = Self.describeError(error); return false }
     }
 
     private func markSubscriptionEventIfNew(_ event: P046SessionStatusChangedReadModel) -> Bool {
-        let key: String
-        if let eventId = event.eventId, !eventId.isEmpty {
-            key = "event:\(eventId)"
-        } else {
-            key = ["fallback", event.lineageId ?? "_", event.generationId ?? "_", event.recordedAt ?? "_", event.status, event.resyncRequired ? "resync" : "status"].joined(separator: "\u{1f}")
-        }
+        let key = (event.eventId?.isEmpty == false)
+            ? "event:\(event.eventId!)"
+            : ["fallback", event.lineageId ?? "_", event.generationId ?? "_", event.recordedAt ?? "_", event.status, event.resyncRequired ? "resync" : "status"].joined(separator: "\u{1f}")
         return seenSubscriptionEventKeys.insert(key).inserted
     }
 
@@ -282,9 +200,7 @@ final class P046SessionObservabilityModel: ObservableObject {
     }
 
     private static func describeError(_ error: Error) -> String {
-        if case P031GraphQLReadBoundaryError.graphqlErrors(let msgs) = error {
-            return msgs.first ?? "session observability query failed"
-        }
+        if case P031GraphQLReadBoundaryError.graphqlErrors(let msgs) = error { return msgs.first ?? "session observability query failed" }
         return error.localizedDescription
     }
 }
