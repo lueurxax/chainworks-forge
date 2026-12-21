@@ -41,22 +41,27 @@ fn base_resolve_conflict_cmd(
     }
 }
 
-#[tokio::test]
-async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
-    let pool = test_pool().await;
-
+async fn seed_exhausted_impl_loop_conflict(
+    pool: &sqlx::PgPool,
+    stage_label: Option<&str>,
+) -> (
+    RunId,
+    StageExecutionId,
+    WorkflowConflictRecord,
+    &'static str,
+    &'static str,
+) {
     let (idea_id, run_id, completed_stage_id) = new_stage_ids();
     let current_state_id = "state_8_implementation_continued";
     let transition_id = "state_8_implementation_continued__to__state_8_implementation_continued__0";
-
-    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
-
+    seed_run_at(pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
     let mut completed_stage = make_stage(completed_stage_id, run_id, StageStatus::Completed);
     completed_stage.stage_id = current_state_id.into();
-    completed_stage.label = "Implementation Continued".into();
+    if let Some(label) = stage_label {
+        completed_stage.label = label.into();
+    }
     completed_stage.iteration = 50;
-    stages::insert(&pool, &completed_stage).await.unwrap();
-
+    stages::insert(pool, &completed_stage).await.unwrap();
     let candidate = CandidateTransitionEvaluation {
         transition_id: transition_id.into(),
         from_state_id: current_state_id.into(),
@@ -76,11 +81,25 @@ async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
         candidate,
         WorkflowConflictStatus::OperatorConfirmationRequired,
     );
-    let conflict_id = conflict.conflict_id.clone();
-    let candidate_hash = conflict.candidate_transition_hash.clone();
-    workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
+    workflow_conflicts::upsert_conflict_by_fingerprint(pool, &conflict)
         .await
         .unwrap();
+    (
+        run_id,
+        completed_stage_id,
+        conflict,
+        current_state_id,
+        transition_id,
+    )
+}
+
+#[tokio::test]
+async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
+    let pool = test_pool().await;
+    let (run_id, _completed_stage_id, conflict, current_state_id, transition_id) =
+        seed_exhausted_impl_loop_conflict(&pool, Some("Implementation Continued")).await;
+    let conflict_id = conflict.conflict_id.clone();
+    let candidate_hash = conflict.candidate_transition_hash.clone();
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
@@ -165,42 +184,9 @@ async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
 #[tokio::test]
 async fn proposal_017_operator_conflict_resolution_instruction_creates_retry_binding() {
     let pool = test_pool().await;
-
-    let (idea_id, run_id, completed_stage_id) = new_stage_ids();
-    let current_state_id = "state_8_implementation_continued";
-    let transition_id = "state_8_implementation_continued__to__state_8_implementation_continued__0";
-
-    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
-
-    let mut completed_stage = make_stage(completed_stage_id, run_id, StageStatus::Completed);
-    completed_stage.stage_id = current_state_id.into();
-    completed_stage.label = "Implementation Continued".into();
-    completed_stage.iteration = 50;
-    stages::insert(&pool, &completed_stage).await.unwrap();
-
-    let candidate = CandidateTransitionEvaluation {
-        transition_id: transition_id.into(),
-        from_state_id: current_state_id.into(),
-        to_state_id: current_state_id.into(),
-        required_artifacts: vec!["implementation_self_assessment_v2".into()],
-        missing_artifacts: Vec::new(),
-        missing_fields: Vec::new(),
-        source_artifact_ids: vec!["implementation_self_assessment_v2".into()],
-        sanitized_diagnostic: Some(
-            "Loop budget exhausted for implementation_progress_count: 50/50 iterations".into(),
-        ),
-        ..crate::test_records::test_transition_evaluation()
-    };
-    let conflict = make_workflow_conflict(
-        run_id,
-        current_state_id,
-        candidate,
-        WorkflowConflictStatus::OperatorConfirmationRequired,
-    );
+    let (run_id, completed_stage_id, conflict, current_state_id, transition_id) =
+        seed_exhausted_impl_loop_conflict(&pool, Some("Implementation Continued")).await;
     let conflict_id = conflict.conflict_id.clone();
-    workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-        .await
-        .unwrap();
 
     let handler = make_command_handler(pool.clone());
     let commanded = handler
@@ -265,40 +251,8 @@ async fn proposal_017_operator_conflict_resolution_instruction_creates_retry_bin
 #[tokio::test]
 async fn proposal_017_conflict_instruction_validation_rejects_before_state_mutation() {
     let pool = test_pool().await;
-
-    let (idea_id, run_id, completed_stage_id) = new_stage_ids();
-    let current_state_id = "state_8_implementation_continued";
-    let transition_id = "state_8_implementation_continued__to__state_8_implementation_continued__0";
-
-    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
-
-    let mut completed_stage = make_stage(completed_stage_id, run_id, StageStatus::Completed);
-    completed_stage.stage_id = current_state_id.into();
-    completed_stage.iteration = 50;
-    stages::insert(&pool, &completed_stage).await.unwrap();
-
-    let candidate = CandidateTransitionEvaluation {
-        transition_id: transition_id.into(),
-        from_state_id: current_state_id.into(),
-        to_state_id: current_state_id.into(),
-        required_artifacts: vec!["implementation_self_assessment_v2".into()],
-        missing_artifacts: Vec::new(),
-        missing_fields: Vec::new(),
-        source_artifact_ids: vec!["implementation_self_assessment_v2".into()],
-        sanitized_diagnostic: Some(
-            "Loop budget exhausted for implementation_progress_count: 50/50 iterations".into(),
-        ),
-        ..crate::test_records::test_transition_evaluation()
-    };
-    let conflict = make_workflow_conflict(
-        run_id,
-        current_state_id,
-        candidate,
-        WorkflowConflictStatus::OperatorConfirmationRequired,
-    );
-    workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-        .await
-        .unwrap();
+    let (run_id, _completed_stage_id, conflict, _current_state_id, transition_id) =
+        seed_exhausted_impl_loop_conflict(&pool, None).await;
 
     let handler = make_command_handler(pool.clone());
     let result = handler

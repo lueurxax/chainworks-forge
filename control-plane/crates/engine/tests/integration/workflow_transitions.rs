@@ -1,3 +1,41 @@
+fn write_transition_yaml_pair(
+    dir: &std::path::Path,
+    workflow_yaml: &str,
+    catalog_yaml: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let workflow_path = dir.join("workflow.yaml");
+    let catalog_path = dir.join("catalog.yaml");
+    std::fs::write(&workflow_path, workflow_yaml).unwrap();
+    std::fs::write(&catalog_path, catalog_yaml).unwrap();
+    (workflow_path, catalog_path)
+}
+
+async fn seed_chainworks_transition_run(
+    pool: &sqlx::PgPool,
+    tmp: &tempfile::TempDir,
+    current_state: &str,
+    review_transitions: Option<(&str, &str)>,
+) -> (RunId, std::path::PathBuf) {
+    let workspace_root = tmp.path().to_string_lossy().into_owned();
+    let artifact_root = tmp.path().join(".chainworks");
+    std::fs::create_dir_all(artifact_root.join("implementation")).unwrap();
+    let idea_id = IdeaId::new();
+    let run_id = RunId::new();
+    ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+    let mut run = make_run(run_id, idea_id, RunStatus::Running);
+    run.workspace_root = workspace_root;
+    run.artifact_root = artifact_root.to_string_lossy().into_owned();
+    run.current_state = Some(current_state.into());
+    if let Some((pass_when, fail_when)) = review_transitions {
+        freeze_review_transitions(&mut run, pass_when, fail_when);
+    } else {
+        run.workflow_yaml_path = Some(test_workflow_yaml_path());
+        run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
+    }
+    runs::insert(pool, &run).await.unwrap();
+    (run_id, artifact_root)
+}
+
 async fn prepare_compute_retry_run(
     pool: &sqlx::PgPool,
     idea_id: IdeaId,
@@ -7,10 +45,11 @@ async fn prepare_compute_retry_run(
     ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
 
     let temp = tempfile::tempdir().unwrap();
-    let workflow_path = temp.path().join("workflow.yaml");
-    let catalog_path = temp.path().join("catalog.yaml");
-    std::fs::write(&workflow_path, workflow_fixtures::COMPUTE_RETRY_WORKFLOW).unwrap();
-    std::fs::write(&catalog_path, workflow_fixtures::COMPUTE_RETRY_CATALOG).unwrap();
+    let (workflow_path, catalog_path) = write_transition_yaml_pair(
+        temp.path(),
+        workflow_fixtures::COMPUTE_RETRY_WORKFLOW,
+        workflow_fixtures::COMPUTE_RETRY_CATALOG,
+    );
 
     let mut run = make_run(run_id, idea_id, status);
     run.current_state = Some("build".into());
@@ -141,10 +180,8 @@ async fn test_self_loop_transition_creates_next_iteration_before_reentering() {
     )
     .unwrap();
 
-    let workflow_path = temp.path().join("workflow.yaml");
-    let catalog_path = temp.path().join("catalog.yaml");
-    std::fs::write(
-        &workflow_path,
+    let (workflow_path, catalog_path) = write_transition_yaml_pair(
+        temp.path(),
         r#"
 workflow:
   id: self-loop
@@ -174,10 +211,6 @@ states:
     type: end
     owner: worker
 "#,
-    )
-    .unwrap();
-    std::fs::write(
-        &catalog_path,
         r#"
 artifacts:
   approved_proposal: ${CHAINWORKS_META_ROOT:-.chainworks}/proposals/approved/proposal.md
@@ -202,8 +235,7 @@ agents:
     permission_profile: ORCH
     lead_resolution_contract: LeadResolutionContract
 "#,
-    )
-    .unwrap();
+    );
 
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.current_state = Some("loop".into());
@@ -301,10 +333,8 @@ async fn test_end_state_self_transition_completes_run_without_reentering() {
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
     let temp = tempfile::tempdir().unwrap();
-    let workflow_path = temp.path().join("workflow.yaml");
-    let catalog_path = temp.path().join("catalog.yaml");
-    std::fs::write(
-        &workflow_path,
+    let (workflow_path, catalog_path) = write_transition_yaml_pair(
+        temp.path(),
         r#"
 workflow:
   id: end-self-loop
@@ -324,9 +354,8 @@ states:
       - to: done
         when: "true"
 "#,
-    )
-    .unwrap();
-    std::fs::write(&catalog_path, workflow_fixtures::TERMINAL_WORKER_CATALOG).unwrap();
+        workflow_fixtures::TERMINAL_WORKER_CATALOG,
+    );
 
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.current_state = Some("done".into());
@@ -388,10 +417,8 @@ async fn test_end_state_failed_retry_after_completed_attempt_keeps_run_completed
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
     let temp = tempfile::tempdir().unwrap();
-    let workflow_path = temp.path().join("workflow.yaml");
-    let catalog_path = temp.path().join("catalog.yaml");
-    std::fs::write(
-        &workflow_path,
+    let (workflow_path, catalog_path) = write_transition_yaml_pair(
+        temp.path(),
         r#"
 workflow:
   id: end-retry-idempotent
@@ -408,9 +435,8 @@ states:
           outputs:
             - run_report
 "#,
-    )
-    .unwrap();
-    std::fs::write(&catalog_path, workflow_fixtures::TERMINAL_WORKER_CATALOG).unwrap();
+        workflow_fixtures::TERMINAL_WORKER_CATALOG,
+    );
 
     let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
     run.current_state = Some("done".into());
@@ -1097,20 +1123,8 @@ async fn implementation_status_transitions_use_active_contract_summary() {
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
-    let artifact_root = tmp.path().join(".chainworks");
-    std::fs::create_dir_all(artifact_root.join("implementation")).unwrap();
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = workspace_root;
-    run.artifact_root = artifact_root.to_string_lossy().into_owned();
-    run.current_state = Some("state_7_implementation_started".into());
-    run.workflow_yaml_path = Some(test_workflow_yaml_path());
-    run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
-    runs::insert(&pool, &run).await.unwrap();
+    let (run_id, artifact_root) =
+        seed_chainworks_transition_run(&pool, &tmp, "state_7_implementation_started", None).await;
 
     let mut completed_stage = make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
     completed_stage.stage_id = "state_7_implementation_started".into();
@@ -1181,26 +1195,19 @@ async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
-    let artifact_root = tmp.path().join(".chainworks");
+    let (run_id, artifact_root) = seed_chainworks_transition_run(
+        &pool,
+        &tmp,
+        "state_9_implementation_reviewed",
+        Some((
+            "implementation_self_assessment_v2.blocking_remaining_code_tasks == 0",
+            "implementation_self_assessment_v2.blocking_remaining_code_tasks > 0",
+        )),
+    )
+    .await;
     let implementation_dir = artifact_root.join("implementation");
     let review_dir = artifact_root.join("review");
-    std::fs::create_dir_all(&implementation_dir).unwrap();
     std::fs::create_dir_all(&review_dir).unwrap();
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = workspace_root;
-    run.artifact_root = artifact_root.to_string_lossy().into_owned();
-    run.current_state = Some("state_9_implementation_reviewed".into());
-    freeze_review_transitions(
-        &mut run,
-        "implementation_self_assessment_v2.blocking_remaining_code_tasks == 0",
-        "implementation_self_assessment_v2.blocking_remaining_code_tasks > 0",
-    );
-    runs::insert(&pool, &run).await.unwrap();
 
     let mut completed_review_stage =
         make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
@@ -1302,20 +1309,8 @@ async fn implementation_loop_budget_exhaustion_still_allows_complete_exit() {
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
-    let artifact_root = tmp.path().join(".chainworks");
-    std::fs::create_dir_all(artifact_root.join("implementation")).unwrap();
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = workspace_root;
-    run.artifact_root = artifact_root.to_string_lossy().into_owned();
-    run.current_state = Some("state_8_implementation_continued".into());
-    run.workflow_yaml_path = Some(test_workflow_yaml_path());
-    run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
-    runs::insert(&pool, &run).await.unwrap();
+    let (run_id, artifact_root) =
+        seed_chainworks_transition_run(&pool, &tmp, "state_8_implementation_continued", None).await;
 
     let started_at = Utc::now();
     for iteration in 1..=10 {
