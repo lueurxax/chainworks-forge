@@ -4386,15 +4386,7 @@ impl CommandHandler {
                                 &summary,
                                 &journal.id,
                             );
-                            command_journal::fail_entry_tx(
-                                &mut retry_tx,
-                                &journal.id,
-                                Utc::now(),
-                                &envelope,
-                            )
-                            .await?;
-                            retry_tx.commit().await?;
-                            db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
+                            fail_journal_and_commit_tx(retry_tx, &journal.id, &envelope, "command.RetryStage", retry_tx_started).await?;
                             anyhow::bail!(
                             "wrong_identifier_kind: RetryStage stage_id field received stage_execution_uuid {}; use workflow stage_id '{}'",
                             c.stage_id,
@@ -4456,23 +4448,7 @@ impl CommandHandler {
                     old_stage
                 } else {
                     let error = anyhow!("Stage {} not found", c.stage_id);
-                    command_journal::fail_entry_tx(
-                        &mut retry_tx,
-                        &journal.id,
-                        Utc::now(),
-                        &error.to_string(),
-                    )
-                    .await?;
-                    command_idempotency::fail_operator_tx(
-                        &mut retry_tx,
-                        &caller.principal_id,
-                        retry_req_id_str,
-                        p083_retry_active_gen.context("missing retry lease generation")?,
-                        "stage_not_found",
-                    )
-                    .await?;
-                    retry_tx.commit().await?;
-                    db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
+                    fail_journal_and_operator_tx(retry_tx, &journal.id, &error.to_string(), &caller.principal_id, retry_req_id_str, p083_retry_active_gen.context("missing retry lease generation")?, "stage_not_found", "command.RetryStage", retry_tx_started).await?;
                     return Err(error);
                 };
                 let run = runs::find_by_id_tx(&mut retry_tx, c.run_id)
@@ -4480,23 +4456,7 @@ impl CommandHandler {
                     .ok_or_else(|| anyhow!("Run {} not found", c.run_id))?;
                 if run_forbids_retry(&run) {
                     let error = anyhow!("Run {} is {} and cannot be retried", c.run_id, run.status);
-                    command_journal::fail_entry_tx(
-                        &mut retry_tx,
-                        &journal.id,
-                        Utc::now(),
-                        &error.to_string(),
-                    )
-                    .await?;
-                    command_idempotency::fail_operator_tx(
-                        &mut retry_tx,
-                        &caller.principal_id,
-                        retry_req_id_str,
-                        p083_retry_active_gen.context("missing retry lease generation")?,
-                        "run_not_retryable",
-                    )
-                    .await?;
-                    retry_tx.commit().await?;
-                    db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
+                    fail_journal_and_operator_tx(retry_tx, &journal.id, &error.to_string(), &caller.principal_id, retry_req_id_str, p083_retry_active_gen.context("missing retry lease generation")?, "run_not_retryable", "command.RetryStage", retry_tx_started).await?;
                     return Err(error);
                 }
                 ensure_run_meta_root_exists(&run)?;
@@ -4517,23 +4477,7 @@ impl CommandHandler {
                         c.stage_id,
                         old_stage.status
                     );
-                    command_journal::fail_entry_tx(
-                        &mut retry_tx,
-                        &journal.id,
-                        Utc::now(),
-                        &error.to_string(),
-                    )
-                    .await?;
-                    command_idempotency::fail_operator_tx(
-                        &mut retry_tx,
-                        &caller.principal_id,
-                        retry_req_id_str,
-                        p083_retry_active_gen.context("missing retry lease generation")?,
-                        "stage_not_retryable",
-                    )
-                    .await?;
-                    retry_tx.commit().await?;
-                    db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
+                    fail_journal_and_operator_tx(retry_tx, &journal.id, &error.to_string(), &caller.principal_id, retry_req_id_str, p083_retry_active_gen.context("missing retry lease generation")?, "stage_not_retryable", "command.RetryStage", retry_tx_started).await?;
                     return Err(error);
                 }
 
@@ -4565,23 +4509,7 @@ impl CommandHandler {
                 if let Err(ledger_err) =
                     retry_preflight_within_tx(&mut retry_tx, &c.run_id, &old_stage.id, None).await
                 {
-                    command_journal::fail_entry_tx(
-                        &mut retry_tx,
-                        &journal.id,
-                        Utc::now(),
-                        &ledger_err.to_string(),
-                    )
-                    .await?;
-                    command_idempotency::fail_operator_tx(
-                        &mut retry_tx,
-                        &caller.principal_id,
-                        retry_req_id_str,
-                        p083_retry_active_gen.context("missing retry lease generation")?,
-                        "side_effect_preflight",
-                    )
-                    .await?;
-                    retry_tx.commit().await?;
-                    db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
+                    fail_journal_and_operator_tx(retry_tx, &journal.id, &ledger_err.to_string(), &caller.principal_id, retry_req_id_str, p083_retry_active_gen.context("missing retry lease generation")?, "side_effect_preflight", "command.RetryStage", retry_tx_started).await?;
                     return Err(ledger_err);
                 }
 
@@ -4592,23 +4520,7 @@ impl CommandHandler {
                     has_release_post_approval_tasks,
                 ) {
                     let error = requires_effect_reconciliation_error(old_stage);
-                    command_journal::fail_entry_tx(
-                        &mut retry_tx,
-                        &journal.id,
-                        Utc::now(),
-                        &error.to_string(),
-                    )
-                    .await?;
-                    command_idempotency::fail_operator_tx(
-                        &mut retry_tx,
-                        &caller.principal_id,
-                        retry_req_id_str,
-                        p083_retry_active_gen.context("missing retry lease generation")?,
-                        "requires_effect_reconciliation",
-                    )
-                    .await?;
-                    retry_tx.commit().await?;
-                    db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
+                    fail_journal_and_operator_tx(retry_tx, &journal.id, &error.to_string(), &caller.principal_id, retry_req_id_str, p083_retry_active_gen.context("missing retry lease generation")?, "requires_effect_reconciliation", "command.RetryStage", retry_tx_started).await?;
                     return Err(error);
                 }
 
@@ -10706,6 +10618,27 @@ fn idempotency_outcome_i64(
         })
 }
 
+
+
+#[allow(clippy::too_many_arguments)]
+async fn fail_journal_and_operator_tx(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    journal_id: &str,
+    error: &str,
+    principal_id: &str,
+    request_id: &str,
+    generation: i64,
+    failure_code: &str,
+    tx_label: &str,
+    tx_started: Instant,
+) -> Result<()> {
+    command_journal::fail_entry_tx(&mut tx, journal_id, Utc::now(), error).await?;
+    command_idempotency::fail_operator_tx(&mut tx, principal_id, request_id, generation, failure_code)
+        .await?;
+    tx.commit().await?;
+    db::pool::log_write_transaction(tx_label, tx_started);
+    Ok(())
+}
 
 async fn fail_journal_and_commit_tx(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
