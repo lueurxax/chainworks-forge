@@ -204,6 +204,31 @@ impl Fixture {
         Ok(())
     }
 
+    async fn generation(&self, id: &str) -> Result<domain::session::SessionGeneration> {
+        Ok(sessions::find_generation_by_id(&self.pool, id)
+            .await?
+            .unwrap())
+    }
+
+    async fn assert_ambiguous_hold(&self) -> Result<()> {
+        let holds = providers::find_identity_ambiguous_for_run(&self.pool, &self.run).await?;
+        assert_eq!(holds.len(), 1);
+        assert_eq!(holds[0].cancellation_epoch, Some(EPOCH));
+        assert_eq!(holds[0].held_reason.as_deref(), Some("operator_cancel"));
+        Ok(())
+    }
+
+    async fn mark_absent_tx(&self, epoch: i64, commit: bool) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let changed = providers::mark_process_absent_verified_tx(&mut tx, "provider", epoch).await?;
+        if commit {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        Ok(changed)
+    }
+
     async fn finish(self) -> Result<()> {
         let (id, digest) = self.binding().await?;
         self.pool.close().await;
@@ -286,10 +311,7 @@ async fn owner_reads_and_cancel_survive_local_pool_starvation_but_not_owner_loss
             providers::find_cancellation_intents(&f.pool, "provider").await?[0].intent_state,
             "held"
         );
-        let holds = providers::find_identity_ambiguous_for_run(&f.pool, &f.run).await?;
-        assert_eq!(holds.len(), 1);
-        assert_eq!(holds[0].cancellation_epoch, Some(EPOCH));
-        assert_eq!(holds[0].held_reason.as_deref(), Some("operator_cancel"));
+        f.assert_ambiguous_hold().await?;
         assert_eq!(
             sessions::find_lineage_by_run_and_key(&f.pool, &f.run, "review-loop")
                 .await?
@@ -317,9 +339,7 @@ async fn owner_reads_and_cancel_survive_local_pool_starvation_but_not_owner_loss
                 .id,
             "gen"
         );
-        let generation = sessions::find_generation_by_id(&f.pool, "gen")
-            .await?
-            .unwrap();
+        let generation = f.generation("gen").await?;
         assert_eq!(generation.cumulative_prompt_tokens, TOKENS);
         assert_eq!(generation.working_directory, "/workspace/обзор");
         assert_eq!(
@@ -439,9 +459,7 @@ async fn identical_seed_rows_keep_distinct_sessions_and_provider_authority() -> 
             .await
             .is_err()
     );
-    let generation = sessions::find_generation_by_id(&f.pool, "gen")
-        .await?
-        .unwrap();
+    let generation = f.generation("gen").await?;
     assert_eq!(
         generation.last_activity_at,
         Some(AT.parse::<DateTime<Utc>>()?)
@@ -614,9 +632,7 @@ async fn concurrent_reports_for_one_turn_charge_once_and_only_one_close_wins() -
         vec![(4, TOKENS + 17, 18, reason.into(), winner.into(), None)]
     );
     f.restart().await?;
-    let generation = sessions::find_generation_by_id(&f.pool, "gen")
-        .await?
-        .unwrap();
+    let generation = f.generation("gen").await?;
     assert_eq!(generation.latest_cached_input_tokens, Some(100));
     assert_eq!(generation.latest_output_tokens, Some(20));
     assert_eq!(generation.status, SessionGenerationStatus::Closed);
@@ -641,21 +657,14 @@ async fn identity_hold_survives_restart_and_requires_a_committed_matching_releas
     .await
     .is_err());
     f.restart().await?;
-    let holds = providers::find_identity_ambiguous_for_run(&f.pool, &f.run).await?;
-    assert_eq!(holds.len(), 1);
-    assert_eq!(holds[0].cancellation_epoch, Some(EPOCH));
-    assert_eq!(holds[0].held_reason.as_deref(), Some("operator_cancel"));
+    f.assert_ambiguous_hold().await?;
     assert!(
         providers::find_active_cancellation_intent(&f.pool, "provider")
             .await?
             .is_none()
     );
-    let mut tx = f.pool.begin().await?;
-    assert!(!providers::mark_process_absent_verified_tx(&mut tx, "provider", EPOCH + 1).await?);
-    tx.commit().await?;
-    let mut tx = f.pool.begin().await?;
-    assert!(providers::mark_process_absent_verified_tx(&mut tx, "provider", EPOCH).await?);
-    tx.rollback().await?;
+    assert!(!f.mark_absent_tx(EPOCH + 1, true).await?);
+    assert!(f.mark_absent_tx(EPOCH, false).await?);
     session_store::flush(&f.pool).await?;
     let states = "SELECT p.process_fate,i.intent_state,i.shutdown_epoch
                   FROM public.provider_sessions p JOIN public.provider_cancellation_intents i USING(store_id,provider_session_id)
@@ -667,9 +676,7 @@ async fn identity_hold_survives_restart_and_requires_a_committed_matching_releas
         .fetch_one(&f.pg)
         .await?;
     assert_eq!(held, ("identity_ambiguous".into(), "held".into(), None));
-    let mut tx = f.pool.begin().await?;
-    assert!(providers::mark_process_absent_verified_tx(&mut tx, "provider", EPOCH).await?);
-    tx.commit().await?;
+    assert!(f.mark_absent_tx(EPOCH, true).await?);
     session_store::flush(&f.pool).await?;
     let released: (String, String, Option<i64>) = sqlx::query_as(states)
         .bind(&id)
@@ -718,13 +725,7 @@ async fn mixed_reset_cannot_commit_over_a_concurrent_generation_close() -> Resul
     f.restart().await?;
     f.check_owner().await?;
     assert_ne!(read_event(&f).await?.0, "stale-reset");
-    assert_eq!(
-        sessions::find_generation_by_id(&f.pool, "gen")
-            .await?
-            .unwrap()
-            .status,
-        SessionGenerationStatus::Closed
-    );
+    assert_eq!(f.generation("gen").await?.status, SessionGenerationStatus::Closed);
     f.finish().await
 }
 
@@ -732,9 +733,7 @@ async fn mixed_reset_cannot_commit_over_a_concurrent_generation_close() -> Resul
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn generation_activation_and_turn_commit_are_atomic() -> Result<()> {
     let mut f = Fixture::migrated().await?;
-    let mut generation = sessions::find_generation_by_id(&f.pool, "gen")
-        .await?
-        .unwrap();
+    let mut generation = f.generation("gen").await?;
     generation.id = "second".into();
     generation.generation += 1;
     generation.provider_session_id = None;
