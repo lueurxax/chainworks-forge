@@ -437,6 +437,14 @@ class PostTimingBackupEvidence(unittest.TestCase):
 
 
 class NativeFixtureEvidence(unittest.TestCase):
+    def test_isolated_catalog_uses_only_registered_confinement_providers(self):
+        catalog = json.loads(LOAD.generic_catalog({"review": ".json"}))
+        backends = catalog["backend_profiles"]
+        self.assertEqual({profile["provider"] for profile in backends.values()},
+                         {"codex_acp", "claude", "antigravity"})
+        self.assertEqual([backends[role["backend_profile"]]["provider"] for role in catalog["agents"]],
+                         ["codex_acp", "claude"])
+
     def test_saturation_requires_each_registered_run_and_observed_role_provider(self):
         self.assertTrue(hasattr(LOAD,"saturation_evidence"),"observed native saturation proof missing")
         for tier,counts in [(1,{"codex":1,"claude":1}),(10,{"codex":10,"claude":8,"antigravity":2})]:
