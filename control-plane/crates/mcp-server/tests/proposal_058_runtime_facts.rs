@@ -42,14 +42,6 @@ async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, StageExecutionId, AgentE
     (run, stage, agent)
 }
 
-async fn setup_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
-
 fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
     CommandHandler::new(pool.clone(), event_bus::new_bus(32), WorkQueue::new(pool))
 }
@@ -101,6 +93,20 @@ async fn assert_reports_get_denied(
         err.to_string().contains("requires Operator"),
         "denial message must identify Operator requirement; got: {err}"
     );
+}
+
+async fn assert_non_operator_reports_get_denied(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    observer_id: &str,
+    agent_id: &str,
+) {
+    for (principal_id, class) in [
+        (observer_id, PrincipalClass::Observer),
+        (agent_id, PrincipalClass::Agent),
+    ] {
+        assert_reports_get_denied(pool, run_id, principal_id, class).await;
+    }
 }
 
 async fn read_resource_raw(
@@ -321,7 +327,7 @@ async fn p058_sec004_non_operator_summary_excludes_dominant_pause_reason() {
     use domain::escalation::EscalationLedger;
     use mcp_server::tools::runs::build_escalation_readback_summary_json;
 
-    let pool = setup_pool().await;
+    let pool = test_pool().await;
     let run_id = RunId::new();
     let idea_id = insert_idea(&pool, "sec004 test", "authz").await;
     runs::insert(
@@ -372,7 +378,7 @@ async fn p058_sec004_non_operator_summary_excludes_dominant_pause_reason() {
 /// SEC HIGH-001: Agent/Observer must not recover operator-only snapshot fields via run://.
 #[tokio::test]
 async fn p058_sec001_run_resource_agent_cannot_see_snapshot_fields() {
-    let pool = setup_pool().await;
+    let pool = test_pool().await;
     let idea_id = insert_idea(
         &pool,
         "sec001 run-resource test",
@@ -540,18 +546,14 @@ async fn p079_sec_mcp001_runtime_receipt_sanitized_for_non_operator() {
     );
     assert_eq!(op_receipt["provider_session_id"], "prov-session-secret");
 
-    for (principal_id, class) in [
-        ("observer", PrincipalClass::Observer),
-        ("agent-sec-p079-mcp001", PrincipalClass::Agent),
-    ] {
-        assert_reports_get_denied(&pool, run_id, principal_id, class).await;
-    }
+    assert_non_operator_reports_get_denied(&pool, run_id, "observer", "agent-sec-p079-mcp001")
+        .await;
 }
 
 /// SEC-P079-MCP-001 regression: non-operator reports.get denied; Operator sees invocation_owner_key.
 #[tokio::test]
 async fn p079_sec_mcp_001_non_operator_reports_get_hides_invocation_owner_key() {
-    let pool = setup_pool().await;
+    let pool = test_pool().await;
     let (run_id, _stage_execution_id, agent_execution_id) = seed_execution(&pool).await;
     let now = Utc::now();
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
@@ -561,12 +563,8 @@ async fn p079_sec_mcp_001_non_operator_reports_get_hides_invocation_owner_key() 
         .await
         .unwrap();
 
-    for (principal_id, class) in [
-        ("observer-sec-p079", PrincipalClass::Observer),
-        ("agent-sec-p079", PrincipalClass::Agent),
-    ] {
-        assert_reports_get_denied(&pool, run_id, principal_id, class).await;
-    }
+    assert_non_operator_reports_get_denied(&pool, run_id, "observer-sec-p079", "agent-sec-p079")
+        .await;
 
     let operator_payload =
         exec_reports_get(&pool, run_id, "operator-sec-p079", PrincipalClass::Operator)

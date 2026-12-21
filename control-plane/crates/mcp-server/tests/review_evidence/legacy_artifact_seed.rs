@@ -4,16 +4,45 @@ use engine::release::{
     coordinator::ReleaseResult, git::ReleaseManifest, receipt::DeliveryReceiptBuilder,
 };
 
-#[tokio::test]
-async fn p113_legacy_artifact_seed_guards_physical_receipts_and_manifest() -> Result<()> {
+async fn shared_idea_fixtures() -> Result<(Fixture, Fixture)> {
     let origin = Fixture::new().await?;
     let f = Fixture::on(origin.pool.clone()).await?;
-    let title = "Private legacy release Nimbus";
     sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
         .bind(origin.run.to_string())
         .bind(f.run.to_string())
         .execute(&f.pool)
         .await?;
+    Ok((origin, f))
+}
+
+async fn deny_origin_source(
+    origin: &Fixture,
+    pool: &sqlx::PgPool,
+    principal_id: &str,
+    source_name: &str,
+) -> Result<()> {
+    super::upgrade_quarantine::freeze_v1_workflow(origin).await?;
+    configure(
+        pool,
+        origin.run,
+        0,
+        &[PolicyRule {
+            recipient: Recipient::Principal {
+                run_id: origin.run,
+                principal_id: principal_id.into(),
+            },
+            source_name: source_name.into(),
+            allowed: false,
+        }],
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn p113_legacy_artifact_seed_guards_physical_receipts_and_manifest() -> Result<()> {
+    let (origin, f) = shared_idea_fixtures().await?;
+    let title = "Private legacy release Nimbus";
     let mut run = db::repos::runs::find_by_id(&f.pool, f.run).await?.unwrap();
     sqlx::query("UPDATE ideas SET title=$1 WHERE id=$2")
         .bind(title)
@@ -105,21 +134,7 @@ async fn p113_legacy_artifact_seed_guards_physical_receipts_and_manifest() -> Re
     let independent = f.publish(0, "independent", "independent original").await?;
     for protected in [false, true] {
         if protected {
-            super::upgrade_quarantine::freeze_v1_workflow(&origin).await?;
-            configure(
-                &f.pool,
-                origin.run,
-                0,
-                &[PolicyRule {
-                    recipient: Recipient::Principal {
-                        run_id: origin.run,
-                        principal_id: denied.id.clone(),
-                    },
-                    source_name: "input.idea".into(),
-                    allowed: false,
-                }],
-            )
-            .await?;
+            deny_origin_source(&origin, &f.pool, &denied.id, "input.idea").await?;
         }
         for reader in [&allowed, &denied, &scoped] {
             let visible = !protected || reader.id == allowed.id;
@@ -195,13 +210,7 @@ async fn p113_legacy_artifact_seed_guards_physical_receipts_and_manifest() -> Re
 
 #[tokio::test]
 async fn p113_legacy_artifact_verified_generic_preview_uses_generation() -> Result<()> {
-    let origin = Fixture::new().await?;
-    let f = Fixture::on(origin.pool.clone()).await?;
-    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
-        .bind(origin.run.to_string())
-        .bind(f.run.to_string())
-        .execute(&f.pool)
-        .await?;
+    let (origin, f) = shared_idea_fixtures().await?;
     let independent = "verified-only-".repeat(165000);
     let digest = db::evidence_spool::sha256_hex(independent.as_bytes());
     f.publish(0, "independent", &independent).await?;
@@ -233,21 +242,7 @@ async fn p113_legacy_artifact_verified_generic_preview_uses_generation() -> Resu
         if state == 1 {
             std::fs::write(&projection, private_copy)?;
         } else if state == 2 {
-            super::upgrade_quarantine::freeze_v1_workflow(&origin).await?;
-            configure(
-                &f.pool,
-                origin.run,
-                0,
-                &[PolicyRule {
-                    recipient: Recipient::Principal {
-                        run_id: origin.run,
-                        principal_id: reader.id.clone(),
-                    },
-                    source_name: "idea".into(),
-                    allowed: false,
-                }],
-            )
-            .await?;
+            deny_origin_source(&origin, &f.pool, &reader.id, "idea").await?;
         } else if state == 3 {
             // The same exact generation also serves a policy-configured target run.
             configure(&f.pool, f.run, 0, &[]).await?;
