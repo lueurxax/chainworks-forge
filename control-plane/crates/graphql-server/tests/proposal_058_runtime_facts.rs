@@ -16,24 +16,9 @@ use domain::artifact::Artifact;
 use domain::artifact_contracts::ActiveArtifactGenerationInput;
 use domain::discovery::AgentExecutionDiscoveryDiagnostics;
 use domain::escalation::{EscalationEvent, EscalationExecutionMetadata, EscalationLedger};
-use domain::idea::{Idea, IdeaStatus};
-use domain::ids::{AgentExecutionId, ArtifactId, IdeaId, RunId, StageExecutionId};
-use domain::run::{Run, RunStatus};
-use domain::session::{SessionGeneration, SessionGenerationStatus, SessionLineage};
-use domain::stage::{StageExecution, StageStatus};
-use engine::command_handler::CommandHandler;
-use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
-use engine::work_queue::WorkQueue;
-use graphql_server::schema::build_schema;
-
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+use domain::ids::{AgentExecutionId, ArtifactId, RunId, StageExecutionId};
 
 #[path = "../../../test-support/northbound/runtime_facts.rs"]
 mod fixtures;
@@ -281,9 +266,4 @@ async fn proposal_058_artifact_projection_populates_source_generation_fields() {
     assert_eq!(a["supersedesArtifactGenerationId"], "generation-0");
     assert_eq!(a["outputSettlement"], "VALID_OUTPUTS_FROM_COMPLETED_EXECUTION");
     assert_eq!(a["sourceGenerationVerified"], false);
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

@@ -23,19 +23,6 @@ use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::run::Run;
 use domain::session::{SessionGeneration, SessionLineage};
 use domain::stage::{StageExecution, StageStatus};
-use engine::command_handler::CommandHandler;
-use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
-use engine::work_queue::WorkQueue;
-use graphql_server::schema::build_schema;
-
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
@@ -205,9 +192,4 @@ async fn p086_graphql_attach_receipt_wrong_run_rejects_non_operator_projections(
         assert!(!response.errors.is_empty(), "non-Operator wrong-run attach receipt access must be rejected");
         assert!(response.errors[0].message.contains("auth_failure"), "wrong-run denial should use auth_failure: {}", response.errors[0].message);
     }
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
