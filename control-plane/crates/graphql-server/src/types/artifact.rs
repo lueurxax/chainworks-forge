@@ -121,108 +121,53 @@ pub struct GqlRecoveryRecommendation {
 
 impl From<Artifact> for GqlArtifact {
     fn from(a: Artifact) -> Self {
-        let artifact_id = a.id.to_string();
-        let is_report = is_report_metadata(&a.format.to_string(), a.report_kind.as_deref());
-        let checksum_sha256 = a.checksum_sha256;
-        let size_bytes = a.size_bytes;
-        GqlArtifact {
-            id: ID(artifact_id.clone()),
-            run_id: ID(a.run_id.to_string()),
-            stage_id: a.stage_id,
-            agent_id: a.agent_id,
-            name: a.name,
-            contract_id: a.contract_id,
-            format: a.format.to_string(),
-            artifact_metadata_pointer: Json(artifact_metadata_pointer(
-                &artifact_id,
-                checksum_sha256.as_deref(),
-                size_bytes,
-            )),
-            checksum_sha256,
-            size_bytes,
-            provider: a.provider,
-            model: a.model,
-            created_at: a.created_at.to_rfc3339(),
-            is_pinned: a.is_pinned,
-            report_kind: a.report_kind,
-            report_version: a.report_version,
-            artifact_generation_id: None,
-            source_agent_execution_id: None,
-            source_stage_execution_id: None,
-            source_session_generation_id: None,
-            source_work_item_id: None,
-            supersedes_artifact_generation_id: None,
-            output_settlement: None,
-            source_generation_verified: None,
-            freshness_state: GqlFreshnessState::Live,
-            payload_availability_state: if is_report {
-                GqlPayloadAvailabilityState::MetadataOnly
-            } else {
-                GqlPayloadAvailabilityState::Available
-            },
-            payload_unavailable_reason_code: if is_report {
-                Some(GqlPayloadUnavailableReasonCode::PayloadDeferredByP031)
-            } else {
-                None
-            },
-            payload_text: None,
-            diagnostic_id: is_report.then_some(artifact_id),
-            server_debug_detail: is_report.then(report_metadata_debug_detail),
-        }
+        Self::from_common(
+            a.id.to_string(), a.run_id.to_string(), a.stage_id, a.agent_id, a.name, a.contract_id,
+            a.format.to_string(), a.checksum_sha256, a.size_bytes, a.provider, a.model,
+            a.created_at.to_rfc3339(), a.is_pinned, a.report_kind, a.report_version,
+            None, None, None, None, None, None, None, None,
+        )
     }
 }
 
 impl From<ArtifactIndexRow> for GqlArtifact {
     fn from(r: ArtifactIndexRow) -> Self {
-        let output_settlement = r
-            .output_settlement
-            .as_deref()
-            .and_then(output_settlement_from_db);
-        let is_report = is_report_metadata(&r.format, r.report_kind.as_deref());
-        let checksum_sha256 = r.checksum_sha256;
-        let size_bytes = r.size_bytes;
-        GqlArtifact {
-            id: ID(r.id.clone()),
-            run_id: ID(r.run_id),
-            stage_id: r.stage_id,
-            agent_id: r.agent_id,
-            name: r.name,
-            contract_id: r.contract_id,
-            format: r.format,
-            artifact_metadata_pointer: Json(artifact_metadata_pointer(
-                &r.id,
-                checksum_sha256.as_deref(),
-                size_bytes,
-            )),
-            checksum_sha256,
-            size_bytes,
-            provider: r.provider,
-            model: r.model,
-            created_at: r.created_at,
-            is_pinned: r.is_pinned,
-            report_kind: r.report_kind,
-            report_version: r.report_version,
-            artifact_generation_id: r.artifact_generation_id,
-            source_agent_execution_id: r.source_agent_execution_id,
-            source_stage_execution_id: r.source_stage_execution_id,
-            source_session_generation_id: r.source_session_generation_id,
-            source_work_item_id: r.source_work_item_id,
-            supersedes_artifact_generation_id: r.supersedes_artifact_generation_id,
-            output_settlement,
-            source_generation_verified: r.source_generation_verified,
-            freshness_state: GqlFreshnessState::Live,
-            payload_availability_state: if is_report {
-                GqlPayloadAvailabilityState::MetadataOnly
-            } else {
-                GqlPayloadAvailabilityState::Available
-            },
-            payload_unavailable_reason_code: if is_report {
-                Some(GqlPayloadUnavailableReasonCode::PayloadDeferredByP031)
-            } else {
-                None
-            },
-            payload_text: None,
-            diagnostic_id: is_report.then_some(r.id),
+        let output_settlement = r.output_settlement.as_deref().and_then(output_settlement_from_db);
+        Self::from_common(
+            r.id, r.run_id, r.stage_id, r.agent_id, r.name, r.contract_id, r.format,
+            r.checksum_sha256, r.size_bytes, r.provider, r.model, r.created_at,
+            r.is_pinned, r.report_kind, r.report_version,
+            r.artifact_generation_id, r.source_agent_execution_id, r.source_stage_execution_id,
+            r.source_session_generation_id, r.source_work_item_id,
+            r.supersedes_artifact_generation_id, output_settlement, r.source_generation_verified,
+        )
+    }
+}
+
+impl GqlArtifact {
+    #[allow(clippy::too_many_arguments)]
+    fn from_common(
+        artifact_id: String, run_id: String, stage_id: String, agent_id: String, name: String,
+        contract_id: String, format: String, checksum_sha256: Option<String>, size_bytes: Option<i64>,
+        provider: String, model: Option<String>, created_at: String, is_pinned: bool,
+        report_kind: Option<String>, report_version: Option<i64>,
+        artifact_generation_id: Option<String>, source_agent_execution_id: Option<String>,
+        source_stage_execution_id: Option<String>, source_session_generation_id: Option<String>,
+        source_work_item_id: Option<String>, supersedes_artifact_generation_id: Option<String>,
+        output_settlement: Option<AgentOutputSettlement>, source_generation_verified: Option<bool>,
+    ) -> Self {
+        let is_report = is_report_metadata(&format, report_kind.as_deref());
+        let pointer = Json(artifact_metadata_pointer(&artifact_id, checksum_sha256.as_deref(), size_bytes));
+        Self {
+            id: ID(artifact_id.clone()), run_id: ID(run_id), stage_id, agent_id, name, contract_id,
+            format, artifact_metadata_pointer: pointer, checksum_sha256, size_bytes, provider, model,
+            created_at, is_pinned, report_kind, report_version, artifact_generation_id,
+            source_agent_execution_id, source_stage_execution_id, source_session_generation_id,
+            source_work_item_id, supersedes_artifact_generation_id, output_settlement,
+            source_generation_verified, freshness_state: GqlFreshnessState::Live,
+            payload_availability_state: if is_report { GqlPayloadAvailabilityState::MetadataOnly } else { GqlPayloadAvailabilityState::Available },
+            payload_unavailable_reason_code: is_report.then_some(GqlPayloadUnavailableReasonCode::PayloadDeferredByP031),
+            payload_text: None, diagnostic_id: is_report.then_some(artifact_id),
             server_debug_detail: is_report.then(report_metadata_debug_detail),
         }
     }

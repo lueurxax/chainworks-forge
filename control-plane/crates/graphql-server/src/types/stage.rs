@@ -312,37 +312,17 @@ pub(crate) fn toolchain_mapping_legacy_sentinel() -> GqlToolchainMappingDiagnost
 /// P066: Parse a stored diagnostics JSON document or synthesize a sentinel.
 /// Absolute paths are never exposed — only the structured fields are returned.
 pub(crate) fn toolchain_mapping_from_json(json: Option<&str>) -> GqlToolchainMappingDiagnostics {
-    let Some(json) = json else {
+    let Some(val) = json.and_then(|j| serde_json::from_str::<JsonValue>(j).ok()) else {
         return toolchain_mapping_legacy_sentinel();
     };
-    let Ok(val) = serde_json::from_str::<JsonValue>(json) else {
-        return toolchain_mapping_legacy_sentinel();
-    };
+    let s = |k: &str, d: &str| val.get(k).and_then(|v| v.as_str()).unwrap_or(d).to_string();
     GqlToolchainMappingDiagnostics {
-        mapping_state: val
-            .get("mapping_state")
-            .and_then(|v| v.as_str())
-            .unwrap_or("legacy_row_unavailable")
-            .to_string(),
-        mapping_enabled: val
-            .get("mapping_enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-        inactive_reason: val
-            .get("inactive_reason")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string()),
-        policy_source: val
-            .get("policy_source")
-            .and_then(|v| v.as_str())
-            .unwrap_or("synthesized_legacy")
-            .to_string(),
+        mapping_state: s("mapping_state", "legacy_row_unavailable"),
+        mapping_enabled: val.get("mapping_enabled").and_then(|v| v.as_bool()).unwrap_or(false),
+        inactive_reason: val.get("inactive_reason").and_then(|v| v.as_str()).map(String::from),
+        policy_source: s("policy_source", "synthesized_legacy"),
         policy_version: val.get("policy_version").and_then(|v| v.as_i64()),
-        provider_family: val
-            .get("provider_family")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string(),
+        provider_family: s("provider_family", "unknown"),
         version: val.get("version").and_then(|v| v.as_i64()).unwrap_or(1),
     }
 }
@@ -357,39 +337,21 @@ pub struct GqlXcodeRuntimeObservation {
 }
 
 impl From<XcodeRuntimeObservation> for GqlXcodeRuntimeObservation {
-    fn from(observation: XcodeRuntimeObservation) -> Self {
+    fn from(o: XcodeRuntimeObservation) -> Self {
+        let st = o.storage;
         Self {
-            version: observation.version as i64,
-            mcp_broker_observations: observation
-                .mcp_broker_observations
-                .into_iter()
-                .map(GqlMcpBrokerObservation::from)
-                .collect(),
-            xcode_shim_events: observation
-                .xcode_shim_events
-                .into_iter()
-                .map(GqlXcodeShimEvent::from)
-                .collect(),
-            xcode_host_executor_events: observation
-                .xcode_host_executor_events
-                .into_iter()
-                .map(GqlXcodeHostExecutorEvent::from)
-                .collect(),
+            version: o.version as i64,
+            mcp_broker_observations: o.mcp_broker_observations.into_iter().map(Into::into).collect(),
+            xcode_shim_events: o.xcode_shim_events.into_iter().map(Into::into).collect(),
+            xcode_host_executor_events: o.xcode_host_executor_events.into_iter().map(Into::into).collect(),
             storage: GqlXcodeRuntimeObservationStorageStatus {
-                max_events: observation.storage.max_events as i64,
-                max_bytes: observation.storage.max_bytes as i64,
-                truncated: observation.storage.truncated,
-                total_events_dropped: observation.storage.total_events_dropped as i64,
-                mcp_broker_observations_dropped: observation.storage.mcp_broker_observations_dropped
-                    as i64,
-                xcode_shim_events_dropped: observation.storage.xcode_shim_events_dropped as i64,
-                xcode_host_executor_events_dropped: observation
-                    .storage
-                    .xcode_host_executor_events_dropped
-                    as i64,
-                corrupt_json_recovery_count: observation.storage.corrupt_json_recovery_count as i64,
-                corrupt_json_quarantined_bytes: observation.storage.corrupt_json_quarantined_bytes
-                    as i64,
+                max_events: st.max_events as i64, max_bytes: st.max_bytes as i64, truncated: st.truncated,
+                total_events_dropped: st.total_events_dropped as i64,
+                mcp_broker_observations_dropped: st.mcp_broker_observations_dropped as i64,
+                xcode_shim_events_dropped: st.xcode_shim_events_dropped as i64,
+                xcode_host_executor_events_dropped: st.xcode_host_executor_events_dropped as i64,
+                corrupt_json_recovery_count: st.corrupt_json_recovery_count as i64,
+                corrupt_json_quarantined_bytes: st.corrupt_json_quarantined_bytes as i64,
             },
         }
     }
@@ -601,253 +563,54 @@ impl From<XcodeHostExecutorEvent> for GqlXcodeHostExecutorEvent {
 // Replaces the previous untyped Json<serde_json::Value> blob.
 // =============================================================================
 
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "ProviderFamily", rename_items = "SCREAMING_SNAKE_CASE")]
-pub enum GqlProviderFamily {
-    Claude,
-    Codex,
-    Auggie,
-    Junie,
-    Antigravity,
-    Fixture,
-    Unknown,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "AdapterFamily", rename_items = "SCREAMING_SNAKE_CASE")]
-pub enum GqlAdapterFamily {
-    Claude,
-    Codex,
-    Auggie,
-    Junie,
-    Antigravity,
-    Fixture,
-    Unknown,
+macro_rules! p079_enum {
+    ($gql_name:literal => $name:ident { $($variant:ident),+ $(,)? }) => {
+        #[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
+        #[graphql(name = $gql_name, rename_items = "SCREAMING_SNAKE_CASE")]
+        pub enum $name { $($variant,)+ }
+    };
 }
 
 macro_rules! str_enum_fn {
     ($fn_name:ident -> $ty:ident { $($s:literal => $var:ident),+ , _ => $default:ident $(,)? }) => {
-        fn $fn_name(s: &str) -> $ty {
-            match s {
-                $($s => $ty::$var,)+
-                _ => $ty::$default,
-            }
-        }
+        fn $fn_name(s: &str) -> $ty { match s { $($s => $ty::$var,)+ _ => $ty::$default } }
     };
 }
 
-str_enum_fn!(gql_provider_family -> GqlProviderFamily {
-    "claude" => Claude, "codex" => Codex, "auggie" => Auggie,
-    "junie" => Junie, "antigravity" => Antigravity, "fixture" => Fixture,
-    _ => Unknown
+p079_enum!("ProviderFamily" => GqlProviderFamily { Claude, Codex, Auggie, Junie, Antigravity, Fixture, Unknown });
+p079_enum!("AdapterFamily" => GqlAdapterFamily { Claude, Codex, Auggie, Junie, Antigravity, Fixture, Unknown });
+str_enum_fn!(gql_provider_family -> GqlProviderFamily { "claude" => Claude, "codex" => Codex, "auggie" => Auggie, "junie" => Junie, "antigravity" => Antigravity, "fixture" => Fixture, _ => Unknown });
+str_enum_fn!(gql_adapter_family -> GqlAdapterFamily { "claude" => Claude, "codex" => Codex, "auggie" => Auggie, "junie" => Junie, "antigravity" => Antigravity, "fixture" => Fixture, _ => Unknown });
+p079_enum!("OutputContractRepairStatus" => GqlOutputContractRepairStatus { NotAttempted, InProgress, Recovered, Blocked, Skipped, Cancelled, Failed });
+p079_enum!("PresentationCategory" => GqlPresentationCategory { Informational, Recovered, Blocked, Skipped, Failed, Cancelled });
+p079_enum!("InitialFailureClass" => GqlInitialFailureClass { NoOutputProduced, EmptyOutput, MissingRequiredOutputs, InvalidRequiredOutputs, OutputContractMismatch, ProviderModeMismatch, Unknown });
+p079_enum!("SameSessionRepairResult" => GqlSameSessionRepairResult { NotNeeded, Accepted, RejectedInvalid, Unavailable, SkippedIneligible, FailedTransport, BudgetExhausted, DeadlineExceeded, Cancelled, SupersededIgnored });
+p079_enum!("TranscriptRecoveryResult" => GqlTranscriptRecoveryResult { NotNeeded, Accepted, RejectedInvalid, SkippedIneligible, FailedTransport, Cancelled, Unavailable });
+p079_enum!("TranscriptRecoverySource" => GqlRecoverySource { Transcript, ProviderEnvelope });
+p079_enum!("ProviderFallbackResult" => GqlProviderFallbackResult { NotNeeded, Scheduled, Accepted, RejectedInvalid, Unavailable, SkippedIneligible, FailedTransport, DeadlineExceeded, Cancelled, BudgetExhausted, LeaseContended, SupersededIgnored });
+p079_enum!("OutputContractRepairLeaseState" => GqlLeaseState { Reserved, PromptSent, Settled });
+p079_enum!("OutputContractRepairLeaseKind" => GqlLeaseKind { Repair, Fallback });
+p079_enum!("RequiredOutputMode" => GqlRequiredOutputMode { StrictStructured, ChainworksOutput, FileArtifact, StatusArtifact });
+p079_enum!("InitialFailureSubtype" => GqlInitialFailureSubtype {
+    PlanEventInsteadOfOutput, EmptySubmitAfterPlan, FilePlanWrittenInsteadOfPayload, RepairRepeatedPlanBehavior,
+    MalformedEnvelope, WrongOutputKey, WrongChannel, WrongCanonicalPath, UnknownEnumValue,
+    MissingRequiredField, UnsafeContinuation, OversizedPayload, UnattributableEnvelope,
+    OversizedFallbackPacket, PrincipalRevoked, TranscriptRecoveryFlagMissing,
 });
-
-str_enum_fn!(gql_adapter_family -> GqlAdapterFamily {
-    "claude" => Claude, "codex" => Codex, "auggie" => Auggie,
-    "junie" => Junie, "antigravity" => Antigravity, "fixture" => Fixture,
-    _ => Unknown
+p079_enum!("FinalOutputSettlement" => GqlFinalOutputSettlement {
+    ValidOutputsFromCompletedExecution, ValidOutputsFromRepair, ValidOutputsFromTranscriptRecovery,
+    ValidOutputsFromProviderEnvelope, ValidOutputsFromFallback, BlockedMissingRequiredOutputs,
+    BlockedInvalidRequiredOutputs, BlockedProviderModeMismatch, IgnoredLateOutputs, Cancelled,
+    FailedTransport, DeadlineExceeded,
 });
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(
-    name = "OutputContractRepairStatus",
-    rename_items = "SCREAMING_SNAKE_CASE"
-)]
-pub enum GqlOutputContractRepairStatus {
-    NotAttempted,
-    InProgress,
-    Recovered,
-    Blocked,
-    Skipped,
-    Cancelled,
-    Failed,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "PresentationCategory", rename_items = "SCREAMING_SNAKE_CASE")]
-pub enum GqlPresentationCategory {
-    Informational,
-    Recovered,
-    Blocked,
-    Skipped,
-    Failed,
-    Cancelled,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "InitialFailureClass", rename_items = "SCREAMING_SNAKE_CASE")]
-pub enum GqlInitialFailureClass {
-    NoOutputProduced,
-    EmptyOutput,
-    MissingRequiredOutputs,
-    InvalidRequiredOutputs,
-    OutputContractMismatch,
-    ProviderModeMismatch,
-    Unknown,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(
-    name = "SameSessionRepairResult",
-    rename_items = "SCREAMING_SNAKE_CASE"
-)]
-pub enum GqlSameSessionRepairResult {
-    NotNeeded,
-    Accepted,
-    RejectedInvalid,
-    Unavailable,
-    SkippedIneligible,
-    FailedTransport,
-    BudgetExhausted,
-    DeadlineExceeded,
-    Cancelled,
-    SupersededIgnored,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(
-    name = "TranscriptRecoveryResult",
-    rename_items = "SCREAMING_SNAKE_CASE"
-)]
-pub enum GqlTranscriptRecoveryResult {
-    NotNeeded,
-    Accepted,
-    RejectedInvalid,
-    SkippedIneligible,
-    FailedTransport,
-    Cancelled,
-    Unavailable,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(
-    name = "TranscriptRecoverySource",
-    rename_items = "SCREAMING_SNAKE_CASE"
-)]
-pub enum GqlRecoverySource {
-    Transcript,
-    ProviderEnvelope,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "ProviderFallbackResult", rename_items = "SCREAMING_SNAKE_CASE")]
-pub enum GqlProviderFallbackResult {
-    NotNeeded,
-    Scheduled,
-    Accepted,
-    RejectedInvalid,
-    Unavailable,
-    SkippedIneligible,
-    FailedTransport,
-    DeadlineExceeded,
-    Cancelled,
-    BudgetExhausted,
-    LeaseContended,
-    SupersededIgnored,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(
-    name = "OutputContractRepairLeaseState",
-    rename_items = "SCREAMING_SNAKE_CASE"
-)]
-pub enum GqlLeaseState {
-    Reserved,
-    PromptSent,
-    Settled,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(
-    name = "OutputContractRepairLeaseKind",
-    rename_items = "SCREAMING_SNAKE_CASE"
-)]
-pub enum GqlLeaseKind {
-    Repair,
-    Fallback,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "RequiredOutputMode", rename_items = "SCREAMING_SNAKE_CASE")]
-pub enum GqlRequiredOutputMode {
-    StrictStructured,
-    ChainworksOutput,
-    FileArtifact,
-    StatusArtifact,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "InitialFailureSubtype", rename_items = "SCREAMING_SNAKE_CASE")]
-pub enum GqlInitialFailureSubtype {
-    PlanEventInsteadOfOutput,
-    EmptySubmitAfterPlan,
-    FilePlanWrittenInsteadOfPayload,
-    RepairRepeatedPlanBehavior,
-    MalformedEnvelope,
-    WrongOutputKey,
-    WrongChannel,
-    WrongCanonicalPath,
-    UnknownEnumValue,
-    MissingRequiredField,
-    UnsafeContinuation,
-    OversizedPayload,
-    UnattributableEnvelope,
-    OversizedFallbackPacket,
-    PrincipalRevoked,
-    TranscriptRecoveryFlagMissing,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "FinalOutputSettlement", rename_items = "SCREAMING_SNAKE_CASE")]
-pub enum GqlFinalOutputSettlement {
-    ValidOutputsFromCompletedExecution,
-    ValidOutputsFromRepair,
-    ValidOutputsFromTranscriptRecovery,
-    ValidOutputsFromProviderEnvelope,
-    ValidOutputsFromFallback,
-    BlockedMissingRequiredOutputs,
-    BlockedInvalidRequiredOutputs,
-    BlockedProviderModeMismatch,
-    IgnoredLateOutputs,
-    Cancelled,
-    FailedTransport,
-    DeadlineExceeded,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "RecommendedNextAction", rename_items = "SCREAMING_SNAKE_CASE")]
-pub enum GqlRecommendedNextAction {
-    Continue,
-    InspectRepairEvidence,
-    ConfigureFallbackPolicy,
-    OperatorResolveApproval,
-    OperatorResolveWorkflowConflict,
-    RetryAfterTransportRestored,
-    CancelAcknowledged,
-    ManualInvestigation,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(
-    name = "PermissionDecisionValue",
-    rename_items = "SCREAMING_SNAKE_CASE"
-)]
-pub enum GqlPermissionDecisionValue {
-    Allowed,
-    Denied,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "PermissionResourceKind", rename_items = "SCREAMING_SNAKE_CASE")]
-pub enum GqlPermissionResourceKind {
-    FsWriteCanonicalOutputPath,
-    FsWriteOther,
-    FsRead,
-    Shell,
-    Network,
-    ToolCustom,
-    ToolMcp,
-}
+p079_enum!("RecommendedNextAction" => GqlRecommendedNextAction {
+    Continue, InspectRepairEvidence, ConfigureFallbackPolicy, OperatorResolveApproval,
+    OperatorResolveWorkflowConflict, RetryAfterTransportRestored, CancelAcknowledged, ManualInvestigation,
+});
+p079_enum!("PermissionDecisionValue" => GqlPermissionDecisionValue { Allowed, Denied });
+p079_enum!("PermissionResourceKind" => GqlPermissionResourceKind {
+    FsWriteCanonicalOutputPath, FsWriteOther, FsRead, Shell, Network, ToolCustom, ToolMcp,
+});
 
 #[derive(SimpleObject, Clone, Debug)]
 #[graphql(name = "OutputContractRepairAttempt", rename_fields = "camelCase")]
@@ -1348,160 +1111,57 @@ impl GqlAgentExecution {
     /// SEC-MED-002: canonical_path and owner_principal_id are gated by operator-debug access,
     /// matching the redaction policy applied by MCP reports.
     #[graphql(name = "outputContractRepair")]
-    async fn output_contract_repair_evidence(
-        &self,
-        ctx: &Context<'_>,
-    ) -> Result<Option<GqlOutputContractRepairEvidence>> {
-        // SEC-MED-002: gate sensitive fields (canonical_path, owner_principal_id) on operator class,
-        // matching the include_operator_debug policy used in MCP reports.
-        let include_operator_debug = ctx
-            .data_opt::<auth::Principal>()
+    async fn output_contract_repair_evidence(&self, ctx: &Context<'_>) -> Result<Option<GqlOutputContractRepairEvidence>> {
+        let include_operator_debug = ctx.data_opt::<auth::Principal>()
             .is_some_and(|p| p.class == auth::PrincipalClass::Operator);
         let pool = ctx.data::<sqlx::PgPool>()?;
-        let Some(row) =
-            output_contract_repair::get_repair_event_by_agent_execution_id(pool, self.id.as_str())
-                .await?
-        else {
+        let Some(row) = output_contract_repair::get_repair_event_by_agent_execution_id(pool, self.id.as_str()).await? else {
             return Ok(None);
         };
-
         let lease = if let Some(ref lease_key) = row.lease_id {
-            match output_contract_repair::get_lease_by_key(pool, lease_key).await {
-                Ok(Some(lease)) => Some(GqlOutputContractRepairLease {
-                    key: lease.lease_key,
-                    kind: gql_lease_kind(&lease.lease_kind.to_string()),
+            output_contract_repair::get_lease_by_key(pool, lease_key).await.ok().flatten().map(|lease| {
+                GqlOutputContractRepairLease {
+                    key: lease.lease_key, kind: gql_lease_kind(&lease.lease_kind.to_string()),
                     state: gql_lease_state(&lease.lease_state.to_string()),
-                    settled_result: lease.settled_result,
-                    reclamation_reason: lease.reclamation_reason,
-                    // SEC-MED-002: redact principal ID for non-operator callers to prevent
-                    // leaking internal principal identifiers via the GraphQL readback surface.
-                    owner_principal_id: if include_operator_debug {
-                        lease.lease_owner_principal_id
-                    } else {
-                        "redacted".to_string()
-                    },
-                    acquired_at: lease.lease_acquired_at,
-                    expires_at: lease.lease_expires_at,
-                    lease_seconds: lease.lease_seconds,
-                }),
-                _ => None,
-            }
-        } else {
-            None
-        };
-
-        // SEC-MED-002: redact canonical_path values in required_outputs for non-operator callers.
-        // Non-operators see only the output name, preventing local filesystem layout disclosure.
-        let required_outputs = p079_gql_required_outputs_with_redaction(
-            &row.required_outputs_json,
-            include_operator_debug,
-        );
-
+                    settled_result: lease.settled_result, reclamation_reason: lease.reclamation_reason,
+                    owner_principal_id: if include_operator_debug { lease.lease_owner_principal_id } else { "redacted".into() },
+                    acquired_at: lease.lease_acquired_at, expires_at: lease.lease_expires_at, lease_seconds: lease.lease_seconds,
+                }
+            })
+        } else { None };
+        let required_outputs = p079_gql_required_outputs_with_redaction(&row.required_outputs_json, include_operator_debug);
         Ok(Some(GqlOutputContractRepairEvidence {
-            schema_version: row.schema_version,
-            repair_attempt_id: ID(row.repair_attempt_id),
-            run_id: ID(row.run_id),
-            stage_execution_id: ID(row.stage_execution_id),
-            agent_execution_id: ID(row.agent_execution_id),
-            session_generation_id: row.session_generation_id,
+            schema_version: row.schema_version, repair_attempt_id: ID(row.repair_attempt_id),
+            run_id: ID(row.run_id), stage_execution_id: ID(row.stage_execution_id),
+            agent_execution_id: ID(row.agent_execution_id), session_generation_id: row.session_generation_id,
             role: row.role,
-            provider_family: gql_provider_family(&row.provider_family),
-            provider_family_raw: row.provider_family,
-            adapter_family: gql_adapter_family(&row.adapter_family),
-            adapter_family_raw: row.adapter_family,
+            provider_family: gql_provider_family(&row.provider_family), provider_family_raw: row.provider_family,
+            adapter_family: gql_adapter_family(&row.adapter_family), adapter_family_raw: row.adapter_family,
             required_output_mode: gql_required_output_mode(&row.required_output_mode),
             initial_failure_class: gql_initial_failure_class(&row.initial_failure_class),
-            initial_failure_subtype: row
-                .initial_failure_subtype
-                .as_deref()
-                .map(gql_initial_failure_subtype),
+            initial_failure_subtype: row.initial_failure_subtype.as_deref().map(gql_initial_failure_subtype),
             status: gql_output_contract_repair_status(&row.status),
             presentation_category: gql_presentation_category(&row.presentation_category),
             recommended_next_action: gql_recommended_next_action(&row.recommended_next_action),
-            final_output_settlement: row
-                .final_output_settlement
-                .as_deref()
-                .map(gql_final_output_settlement),
-            same_session_repair: p079_gql_same_session_repair(
-                row.same_session_repair_json.as_deref(),
-            )
-            .unwrap_or_else(|| GqlSameSessionRepair {
-                result: GqlSameSessionRepairResult::NotNeeded,
-                turn_count: 0,
-                deadline_seconds: Some(0),
-                reason: None,
-                repair_attempt_id: None,
-            }),
-            transcript_recovery: p079_gql_transcript_recovery(
-                row.transcript_recovery_json.as_deref(),
-            )
-            .unwrap_or_else(|| GqlTranscriptRecovery {
-                result: GqlTranscriptRecoveryResult::NotNeeded,
-                result_subtype: None,
-                recovery_source: None,
-                bytes_examined: None,
-                max_recovery_payload_bytes: 262144,
-                max_json_depth: 32,
-                max_chunks_examined: 64,
-                recovery_parser_version: "p079_recovery_v1".to_string(),
-            }),
-            provider_fallback: p079_gql_provider_fallback(
-                row.provider_fallback_json.as_deref(),
-                include_operator_debug,
-            )
-            .unwrap_or_else(|| GqlProviderFallback {
-                result: GqlProviderFallbackResult::NotNeeded,
-                fallback_profile: None,
-                fallback_agent_execution_id: None,
-                parent_failed_agent_execution_id: None,
-                fallback_packet_hash: None,
-                fallback_principal_id: None,
-                fallback_principal_capability_hash: None,
-                deadline_seconds: Some(0),
-            }),
-            provider_plan_evidence: p079_gql_provider_plan_evidence(
-                row.provider_plan_evidence_json.as_deref(),
-            )
-            .unwrap_or_else(|| GqlProviderPlanEvidence {
-                paths: vec![],
-                redactions_applied: vec![],
-                truncated_at_cap: false,
-                accepted_as_output: false,
-            }),
+            final_output_settlement: row.final_output_settlement.as_deref().map(gql_final_output_settlement),
+            same_session_repair: p079_gql_same_session_repair(row.same_session_repair_json.as_deref())
+                .unwrap_or(GqlSameSessionRepair { result: GqlSameSessionRepairResult::NotNeeded, turn_count: 0, deadline_seconds: Some(0), reason: None, repair_attempt_id: None }),
+            transcript_recovery: p079_gql_transcript_recovery(row.transcript_recovery_json.as_deref())
+                .unwrap_or_else(|| GqlTranscriptRecovery { result: GqlTranscriptRecoveryResult::NotNeeded, result_subtype: None, recovery_source: None, bytes_examined: None, max_recovery_payload_bytes: 262144, max_json_depth: 32, max_chunks_examined: 64, recovery_parser_version: "p079_recovery_v1".into() }),
+            provider_fallback: p079_gql_provider_fallback(row.provider_fallback_json.as_deref(), include_operator_debug)
+                .unwrap_or(GqlProviderFallback { result: GqlProviderFallbackResult::NotNeeded, fallback_profile: None, fallback_agent_execution_id: None, parent_failed_agent_execution_id: None, fallback_packet_hash: None, fallback_principal_id: None, fallback_principal_capability_hash: None, deadline_seconds: Some(0) }),
+            provider_plan_evidence: p079_gql_provider_plan_evidence(row.provider_plan_evidence_json.as_deref())
+                .unwrap_or(GqlProviderPlanEvidence { paths: vec![], redactions_applied: vec![], truncated_at_cap: false, accepted_as_output: false }),
             required_outputs,
-            permission_decisions: p079_gql_permission_decisions(
-                &row.permission_decisions_json,
-                include_operator_debug,
-            ),
-            budget: GqlOutputContractRepairBudget {
-                repair_consumed: row.repair_budget_consumed,
-                fallback_consumed: row.fallback_budget_consumed,
-                repair_max_per_invocation: 1,
-                fallback_max_per_invocation: 1,
-            },
-            repair_prompt_template_version: row
-                .repair_prompt_template_version
-                .unwrap_or_else(|| "p079_repair_v1".to_string()),
-            recovery_parser_version: row
-                .recovery_parser_version
-                .unwrap_or_else(|| "p079_recovery_v1".to_string()),
+            permission_decisions: p079_gql_permission_decisions(&row.permission_decisions_json, include_operator_debug),
+            budget: GqlOutputContractRepairBudget { repair_consumed: row.repair_budget_consumed, fallback_consumed: row.fallback_budget_consumed, repair_max_per_invocation: 1, fallback_max_per_invocation: 1 },
+            repair_prompt_template_version: row.repair_prompt_template_version.unwrap_or_else(|| "p079_repair_v1".into()),
+            recovery_parser_version: row.recovery_parser_version.unwrap_or_else(|| "p079_recovery_v1".into()),
             policy_feature_flags: p079_gql_policy_feature_flags(&row.policy_feature_flags_json),
-            // SEC-003: Gate evidence_artifact_path behind include_operator_debug to match
-            // MCP redaction policy; prevents non-operator callers from learning run-meta
-            // path layout via the GraphQL surface.
-            evidence_artifact_path: if include_operator_debug {
-                safe_evidence_relative_path(row.evidence_artifact_path.as_deref())
-                    .map(ToOwned::to_owned)
-            } else {
-                None
-            },
-            lease,
-            evidence_version: row.evidence_version,
-            projection_integrity: row.projection_integrity,
-            projection_stale_since: row.projection_stale_since,
-            recorded_at: row.recorded_at,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
+            evidence_artifact_path: include_operator_debug.then(|| safe_evidence_relative_path(row.evidence_artifact_path.as_deref()).map(ToOwned::to_owned)).flatten(),
+            lease, evidence_version: row.evidence_version, projection_integrity: row.projection_integrity,
+            projection_stale_since: row.projection_stale_since, recorded_at: row.recorded_at,
+            created_at: row.created_at, updated_at: row.updated_at,
         }))
     }
 }

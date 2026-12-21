@@ -134,172 +134,71 @@ pub async fn run_escalation_readback(
     pool: &sqlx::PgPool,
     run_id: RunId,
 ) -> async_graphql::Result<GqlEscalationRunReadback> {
-    // Fetch the capped page of ledgers plus aggregate totals from separate COUNT queries
-    // so that chains_total / paused_chain_count are accurate even when >ESCALATION_MAX_LEDGERS
-    // rows exist (SEC-P058-004, SEC-P058-005).
-    let all_ledgers = escalation_repo::find_ledgers_by_run(pool, run_id)
-        .await
-        .map_err(|e| async_graphql::Error::new(format!("escalation readback failed: {e}")))?;
-
-    let chains_total = escalation_repo::count_ledgers_by_run(pool, run_id)
-        .await
-        .map_err(|e| async_graphql::Error::new(format!("escalation chain count failed: {e}")))?;
-
-    let paused_chain_count = escalation_repo::count_paused_ledgers_by_run(pool, run_id)
-        .await
-        .map_err(|e| {
-            async_graphql::Error::new(format!("escalation paused chain count failed: {e}"))
-        })?;
-
-    // BLOCK-2: has_active_escalation must reflect actual escalation activity, not just whether
-    // a policy was configured. A ledger inserted at claim time (trigger_raw NULL, status 'active')
-    // does not indicate active escalation — it means the first attempt has started with a policy
-    // configured. has_active_escalation is true only when a failure trigger has fired (trigger_raw
-    // IS NOT NULL) or the chain has advanced beyond its initial state (status != 'active').
-    let triggered_chain_count = escalation_repo::count_triggered_ledgers_by_run(pool, run_id)
-        .await
-        .map_err(|e| {
-            async_graphql::Error::new(format!("escalation triggered chain count failed: {e}"))
-        })?;
-
-    let dominant_pause_reason = escalation_repo::dominant_pause_reason_for_run(pool, run_id)
-        .await
-        .map_err(|e| {
-            async_graphql::Error::new(format!("escalation dominant pause reason failed: {e}"))
-        })?;
+    let err = |ctx: &str, e: anyhow::Error| async_graphql::Error::new(format!("{ctx}: {e}"));
+    let all_ledgers = escalation_repo::find_ledgers_by_run(pool, run_id).await.map_err(|e| err("escalation readback failed", e))?;
+    let chains_total = escalation_repo::count_ledgers_by_run(pool, run_id).await.map_err(|e| err("escalation chain count failed", e))?;
+    let paused_chain_count = escalation_repo::count_paused_ledgers_by_run(pool, run_id).await.map_err(|e| err("escalation paused chain count failed", e))?;
+    // BLOCK-2: has_active_escalation is true only when a failure trigger has fired or status != 'active'.
+    let triggered_chain_count = escalation_repo::count_triggered_ledgers_by_run(pool, run_id).await.map_err(|e| err("escalation triggered chain count failed", e))?;
+    let dominant_pause_reason = escalation_repo::dominant_pause_reason_for_run(pool, run_id).await.map_err(|e| err("escalation dominant pause reason failed", e))?;
 
     let ledger_page_len = all_ledgers.len();
-    let chains_truncated =
-        ledger_page_len >= ESCALATION_MAX_LEDGERS && chains_total > ESCALATION_MAX_LEDGERS as i64;
+    let chains_truncated = ledger_page_len >= ESCALATION_MAX_LEDGERS && chains_total > ESCALATION_MAX_LEDGERS as i64;
     let ledgers = &all_ledgers[..ledger_page_len.min(ESCALATION_MAX_LEDGERS)];
     let has_active = triggered_chain_count > 0;
-
-    let mut chains: Vec<GqlEscalationChainState> = Vec::with_capacity(ledgers.len());
+    let mut chains = Vec::with_capacity(ledgers.len());
 
     for l in ledgers {
-        let all_events = escalation_repo::find_events_by_ledger(pool, &l.id)
-            .await
-            .map_err(|e| {
-                async_graphql::Error::new(format!(
-                    "escalation events readback failed for ledger {}: {e}",
-                    l.id
-                ))
-            })?;
-        let all_exec_metas = escalation_repo::find_execution_metadata_by_ledger(pool, &l.id)
-            .await
-            .map_err(|e| {
-                async_graphql::Error::new(format!(
-                    "escalation execution metadata readback failed for ledger {}: {e}",
-                    l.id
-                ))
-            })?;
-
+        let lerr = |ctx: &str, e: anyhow::Error| async_graphql::Error::new(format!("{ctx} for ledger {}: {e}", l.id));
+        let all_events = escalation_repo::find_events_by_ledger(pool, &l.id).await.map_err(|e| lerr("escalation events readback failed", e))?;
+        let all_exec_metas = escalation_repo::find_execution_metadata_by_ledger(pool, &l.id).await.map_err(|e| lerr("escalation execution metadata readback failed", e))?;
         // Use separate COUNT queries so totals are accurate even when fetch is capped.
-        let event_total = escalation_repo::count_events_by_ledger(pool, &l.id)
-            .await
-            .map_err(|e| {
-                async_graphql::Error::new(format!(
-                    "escalation event count failed for ledger {}: {e}",
-                    l.id
-                ))
-            })?;
-        let meta_total = escalation_repo::count_metas_by_ledger(pool, &l.id)
-            .await
-            .map_err(|e| {
-                async_graphql::Error::new(format!(
-                    "escalation meta count failed for ledger {}: {e}",
-                    l.id
-                ))
-            })?;
-        let events_truncated = all_events.len() >= ESCALATION_MAX_EVENTS_PER_LEDGER
-            && event_total > ESCALATION_MAX_EVENTS_PER_LEDGER as i64;
-        let metas_truncated = all_exec_metas.len() >= ESCALATION_MAX_EXEC_METAS_PER_LEDGER
-            && meta_total > ESCALATION_MAX_EXEC_METAS_PER_LEDGER as i64;
-        let runtime_readback =
-            escalation_repo::runtime_readback_from_events(l, &all_events, events_truncated);
+        let event_total = escalation_repo::count_events_by_ledger(pool, &l.id).await.map_err(|e| lerr("escalation event count failed", e))?;
+        let meta_total = escalation_repo::count_metas_by_ledger(pool, &l.id).await.map_err(|e| lerr("escalation meta count failed", e))?;
+        let events_truncated = all_events.len() >= ESCALATION_MAX_EVENTS_PER_LEDGER && event_total > ESCALATION_MAX_EVENTS_PER_LEDGER as i64;
+        let metas_truncated = all_exec_metas.len() >= ESCALATION_MAX_EXEC_METAS_PER_LEDGER && meta_total > ESCALATION_MAX_EXEC_METAS_PER_LEDGER as i64;
+        let rb = escalation_repo::runtime_readback_from_events(l, &all_events, events_truncated);
 
-        let gql_events: Vec<GqlEscalationEventEntry> = all_events
-            .iter()
-            .take(ESCALATION_MAX_EVENTS_PER_LEDGER)
-            .map(|ev| GqlEscalationEventEntry {
-                id: ID(ev.id.clone()),
-                escalation_ledger_id: ID(ev.escalation_ledger_id.clone()),
-                event_kind_raw: ev.event_kind_raw.clone(),
-                tier_id: ev.tier_id.clone(),
-                tier_kind_raw: ev.tier_kind_raw.clone(),
-                trigger_raw: ev.trigger_raw.clone(),
-                pause_reason_raw: ev.pause_reason_raw.clone(),
-                payload_json: ev.payload_json.clone(),
-                redaction_version: ev.redaction_version.clone(),
-                created_at: ev.created_at.to_rfc3339(),
-            })
-            .collect();
-
-        let gql_metas: Vec<GqlEscalationExecutionMeta> = all_exec_metas
-            .iter()
-            .take(ESCALATION_MAX_EXEC_METAS_PER_LEDGER)
-            .map(|m| GqlEscalationExecutionMeta {
-                agent_execution_id: ID(m.agent_execution_id.to_string()),
-                escalation_ledger_id: ID(m.escalation_ledger_id.clone()),
-                tier_id: m.tier_id.clone(),
-                tier_kind_raw: m.tier_kind_raw.clone(),
-                tier_attempt_index: m.tier_attempt_index,
-                trigger_raw: m.trigger_raw.clone(),
-                digest_version: m.digest_version.clone(),
-                capacity_probe_counter: m.capacity_probe_counter,
-                created_at: m.created_at.to_rfc3339(),
-                updated_at: m.updated_at.to_rfc3339(),
-                // Phase 1b+: shadow columns read from agent_execution_runtime_facts via LEFT JOIN.
-                would_select_tier_id: m.would_select_tier_id.clone(),
-                would_select_trigger_raw: m.would_select_trigger_raw.clone(),
-                would_select_decision_json: m.would_select_decision_json.clone(),
-                digest_inputs: escalation_repo::digest_inputs_for_meta_from_events(
-                    &all_events,
-                    &m.tier_id,
-                    m.trigger_raw.as_deref(),
-                ),
-            })
-            .collect();
+        let events = all_events.iter().take(ESCALATION_MAX_EVENTS_PER_LEDGER).map(|ev| GqlEscalationEventEntry {
+            id: ID(ev.id.clone()), escalation_ledger_id: ID(ev.escalation_ledger_id.clone()),
+            event_kind_raw: ev.event_kind_raw.clone(), tier_id: ev.tier_id.clone(),
+            tier_kind_raw: ev.tier_kind_raw.clone(), trigger_raw: ev.trigger_raw.clone(),
+            pause_reason_raw: ev.pause_reason_raw.clone(), payload_json: ev.payload_json.clone(),
+            redaction_version: ev.redaction_version.clone(), created_at: ev.created_at.to_rfc3339(),
+        }).collect();
+        let execution_metas = all_exec_metas.iter().take(ESCALATION_MAX_EXEC_METAS_PER_LEDGER).map(|m| GqlEscalationExecutionMeta {
+            agent_execution_id: ID(m.agent_execution_id.to_string()), escalation_ledger_id: ID(m.escalation_ledger_id.clone()),
+            tier_id: m.tier_id.clone(), tier_kind_raw: m.tier_kind_raw.clone(),
+            tier_attempt_index: m.tier_attempt_index, trigger_raw: m.trigger_raw.clone(),
+            digest_version: m.digest_version.clone(), capacity_probe_counter: m.capacity_probe_counter,
+            created_at: m.created_at.to_rfc3339(), updated_at: m.updated_at.to_rfc3339(),
+            would_select_tier_id: m.would_select_tier_id.clone(),
+            would_select_trigger_raw: m.would_select_trigger_raw.clone(),
+            would_select_decision_json: m.would_select_decision_json.clone(),
+            digest_inputs: escalation_repo::digest_inputs_for_meta_from_events(&all_events, &m.tier_id, m.trigger_raw.as_deref()),
+        }).collect();
 
         chains.push(GqlEscalationChainState {
-            id: ID(l.id.clone()),
-            run_id: ID(l.run_id.to_string()),
-            stage_id: l.stage_id.clone(),
-            agent_id: l.agent_id.clone(),
-            policy_id: l.policy_id.clone(),
-            policy_hash: l.policy_hash.clone(),
-            status_raw: l.status_raw.clone(),
-            current_tier_id: l.current_tier_id.clone(),
-            current_tier_kind_raw: l.current_tier_kind_raw.clone(),
-            chain_attempt_index: l.chain_attempt_index,
-            trigger_raw: l.trigger_raw.clone(),
-            pause_reason_raw: l.pause_reason_raw.clone(),
-            operator_action_hint: l.operator_action_hint.clone(),
-            runbook_anchor: l.runbook_anchor.clone(),
-            created_at: l.created_at.to_rfc3339(),
-            updated_at: l.updated_at.to_rfc3339(),
-            waiting_retry_after_until: runtime_readback.waiting_retry_after_until,
-            trace_unavailable_reason_raw: runtime_readback.trace_unavailable_reason_raw,
-            escalation_trace_json_redacted: runtime_readback.escalation_trace_json_redacted,
-            policy_drift_state: runtime_readback.policy_drift_state,
-            external_acknowledgement_ref: runtime_readback.external_acknowledgement_ref,
-            feature_flag_state: runtime_readback.feature_flag_state,
-            events: gql_events,
-            events_truncated,
-            events_total: event_total,
-            execution_metas: gql_metas,
-            execution_metas_truncated: metas_truncated,
-            execution_metas_total: meta_total,
+            id: ID(l.id.clone()), run_id: ID(l.run_id.to_string()), stage_id: l.stage_id.clone(),
+            agent_id: l.agent_id.clone(), policy_id: l.policy_id.clone(), policy_hash: l.policy_hash.clone(),
+            status_raw: l.status_raw.clone(), current_tier_id: l.current_tier_id.clone(),
+            current_tier_kind_raw: l.current_tier_kind_raw.clone(), chain_attempt_index: l.chain_attempt_index,
+            trigger_raw: l.trigger_raw.clone(), pause_reason_raw: l.pause_reason_raw.clone(),
+            operator_action_hint: l.operator_action_hint.clone(), runbook_anchor: l.runbook_anchor.clone(),
+            created_at: l.created_at.to_rfc3339(), updated_at: l.updated_at.to_rfc3339(),
+            waiting_retry_after_until: rb.waiting_retry_after_until,
+            trace_unavailable_reason_raw: rb.trace_unavailable_reason_raw,
+            escalation_trace_json_redacted: rb.escalation_trace_json_redacted,
+            policy_drift_state: rb.policy_drift_state,
+            external_acknowledgement_ref: rb.external_acknowledgement_ref,
+            feature_flag_state: rb.feature_flag_state,
+            events, events_truncated, events_total: event_total,
+            execution_metas, execution_metas_truncated: metas_truncated, execution_metas_total: meta_total,
         });
     }
 
     Ok(GqlEscalationRunReadback {
-        run_id: ID(run_id.to_string()),
-        chains,
-        chains_truncated,
-        chains_total,
-        has_active_escalation: has_active,
-        paused_chain_count,
-        dominant_pause_reason_raw: dominant_pause_reason,
+        run_id: ID(run_id.to_string()), chains, chains_truncated, chains_total,
+        has_active_escalation: has_active, paused_chain_count, dominant_pause_reason_raw: dominant_pause_reason,
     })
 }

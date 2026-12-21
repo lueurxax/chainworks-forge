@@ -297,54 +297,39 @@ impl From<domain::continuation::ContinuationCandidate> for GqlContinuationCandid
 impl From<db::repos::agent_work_continuations::P086ContinuationMetricsSummary>
     for GqlContinuationMetricsSummary
 {
-    fn from(summary: db::repos::agent_work_continuations::P086ContinuationMetricsSummary) -> Self {
+    fn from(s: db::repos::agent_work_continuations::P086ContinuationMetricsSummary) -> Self {
         GqlContinuationMetricsSummary {
-            run_id: summary.run_id.into(),
-            admission_total: summary.admission_total,
-            accepted_total: summary.accepted_total,
-            rejected_total: summary.rejected_total,
-            replay_total: summary.replay_total,
-            success_total: summary.success_total,
-            no_progress_total: summary.no_progress_total,
-            failed_total: summary.failed_total,
-            cancelled_total: summary.cancelled_total,
-            fresh_session_avoided_total: summary.fresh_session_avoided_total,
-            lead_auto_total: summary.lead_auto_total,
-            operator_mcp_total: summary.operator_mcp_total,
-            changed_files_total: summary.changed_files_total,
-            tests_or_gates_total: summary.tests_or_gates_total,
-            terminal_total: summary.terminal_total,
-            useful_progress_total: summary.useful_progress_total,
-            useful_progress_rate: summary.useful_progress_rate,
-            no_progress_rate: summary.no_progress_rate,
-            tests_passed_after_continuation_total: summary.tests_passed_after_continuation_total,
-            followup_validation_total: summary.followup_validation_total,
-            followup_validation_success_total: summary.followup_validation_success_total,
-            followup_validation_success_rate: summary.followup_validation_success_rate,
-            lead_auto_success_total: summary.lead_auto_success_total,
-            lead_auto_success_rate: summary.lead_auto_success_rate,
-            operator_mcp_success_total: summary.operator_mcp_success_total,
-            operator_mcp_success_rate: summary.operator_mcp_success_rate,
-            time_saved_seconds_total: summary.time_saved_seconds_total,
-            time_saved_sample_count: summary.time_saved_sample_count,
-            average_time_saved_seconds: summary.average_time_saved_seconds,
-            provider_session_budget_input_tokens_total: summary
-                .provider_session_budget_input_tokens_total,
-            provider_session_budget_output_tokens_total: summary
-                .provider_session_budget_output_tokens_total,
-            provider_session_budget_cached_input_tokens_total: summary
-                .provider_session_budget_cached_input_tokens_total,
-            provider_session_budget_cost_cents_total: summary
-                .provider_session_budget_cost_cents_total,
-            provider_session_resurrection_attach_success_total: summary
-                .provider_session_resurrection_attach_success_total,
-            provider_session_resurrection_attach_failure_total: summary
-                .provider_session_resurrection_attach_failure_total,
-            provider_session_resurrection_prompt_sent_total: summary
-                .provider_session_resurrection_prompt_sent_total,
-            orphan_reap_attempted_total: summary.orphan_reap_attempted_total,
-            orphan_reap_verified_total: summary.orphan_reap_verified_total,
-            resurrection_unsupported_total: summary.resurrection_unsupported_total,
+            run_id: s.run_id.into(),
+            admission_total: s.admission_total, accepted_total: s.accepted_total,
+            rejected_total: s.rejected_total, replay_total: s.replay_total,
+            success_total: s.success_total, no_progress_total: s.no_progress_total,
+            failed_total: s.failed_total, cancelled_total: s.cancelled_total,
+            fresh_session_avoided_total: s.fresh_session_avoided_total,
+            lead_auto_total: s.lead_auto_total, operator_mcp_total: s.operator_mcp_total,
+            changed_files_total: s.changed_files_total, tests_or_gates_total: s.tests_or_gates_total,
+            terminal_total: s.terminal_total, useful_progress_total: s.useful_progress_total,
+            useful_progress_rate: s.useful_progress_rate, no_progress_rate: s.no_progress_rate,
+            tests_passed_after_continuation_total: s.tests_passed_after_continuation_total,
+            followup_validation_total: s.followup_validation_total,
+            followup_validation_success_total: s.followup_validation_success_total,
+            followup_validation_success_rate: s.followup_validation_success_rate,
+            lead_auto_success_total: s.lead_auto_success_total,
+            lead_auto_success_rate: s.lead_auto_success_rate,
+            operator_mcp_success_total: s.operator_mcp_success_total,
+            operator_mcp_success_rate: s.operator_mcp_success_rate,
+            time_saved_seconds_total: s.time_saved_seconds_total,
+            time_saved_sample_count: s.time_saved_sample_count,
+            average_time_saved_seconds: s.average_time_saved_seconds,
+            provider_session_budget_input_tokens_total: s.provider_session_budget_input_tokens_total,
+            provider_session_budget_output_tokens_total: s.provider_session_budget_output_tokens_total,
+            provider_session_budget_cached_input_tokens_total: s.provider_session_budget_cached_input_tokens_total,
+            provider_session_budget_cost_cents_total: s.provider_session_budget_cost_cents_total,
+            provider_session_resurrection_attach_success_total: s.provider_session_resurrection_attach_success_total,
+            provider_session_resurrection_attach_failure_total: s.provider_session_resurrection_attach_failure_total,
+            provider_session_resurrection_prompt_sent_total: s.provider_session_resurrection_prompt_sent_total,
+            orphan_reap_attempted_total: s.orphan_reap_attempted_total,
+            orphan_reap_verified_total: s.orphan_reap_verified_total,
+            resurrection_unsupported_total: s.resurrection_unsupported_total,
         }
     }
 }

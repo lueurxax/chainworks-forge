@@ -138,19 +138,31 @@ pub fn p046_visible(ctx: &Context<'_>) -> bool {
         .unwrap_or(false)
 }
 
+macro_rules! p046_enum {
+    ($gql_name:literal => $ty:ident { $($(#[graphql($($attr:tt)*)])? $var:ident),+ $(,)? }) => {
+        #[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
+        #[graphql(name = $gql_name)]
+        pub enum $ty { $($(#[graphql($($attr)*)])? $var,)+ }
+    };
+}
+
+macro_rules! p046_connection {
+    ($edge_gql:literal => $edge:ident, $conn_gql:literal => $conn:ident, $node:ty) => {
+        #[derive(SimpleObject, Clone, Debug)]
+        #[graphql(name = $edge_gql)]
+        pub struct $edge { pub cursor: String, pub node: $node }
+
+        #[derive(SimpleObject, Clone, Debug)]
+        #[graphql(name = $conn_gql)]
+        pub struct $conn { pub edges: Vec<$edge>, pub nodes: Vec<$node>, pub page_info: GqlPageInfo }
+    };
+}
+
 // ── Enums ─────────────────────────────────────────────────────────────────────
 
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "SessionGenerationStatus")]
-pub enum GqlSessionGenerationStatus {
-    Active,
-    Closed,
-    Invalidated,
-    Reset,
-    Failed,
-    #[graphql(name = "UNKNOWN")]
-    Unknown,
-}
+p046_enum!("SessionGenerationStatus" => GqlSessionGenerationStatus {
+    Active, Closed, Invalidated, Reset, Failed, #[graphql(name = "UNKNOWN")] Unknown,
+});
 
 impl From<&SessionGenerationStatus> for GqlSessionGenerationStatus {
     fn from(s: &SessionGenerationStatus) -> Self {
@@ -163,22 +175,11 @@ impl From<&SessionGenerationStatus> for GqlSessionGenerationStatus {
     }
 }
 
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "SessionEventType")]
-pub enum GqlSessionEventType {
-    LineageCreated,
-    GenerationStarted,
-    SessionReused,
-    GenerationClosed,
-    GenerationInvalidated,
-    OperatorResetRecorded,
-    CheckpointRehydrated,
-    RepairAttempted,
-    RepairFailed,
-    ContextWindowObserved,
-    #[graphql(name = "UNKNOWN_EVENT_SHAPE")]
-    UnknownEventShape,
-}
+p046_enum!("SessionEventType" => GqlSessionEventType {
+    LineageCreated, GenerationStarted, SessionReused, GenerationClosed, GenerationInvalidated,
+    OperatorResetRecorded, CheckpointRehydrated, RepairAttempted, RepairFailed, ContextWindowObserved,
+    #[graphql(name = "UNKNOWN_EVENT_SHAPE")] UnknownEventShape,
+});
 
 impl From<&SessionEventType> for GqlSessionEventType {
     fn from(t: &SessionEventType) -> Self {
@@ -188,87 +189,36 @@ impl From<&SessionEventType> for GqlSessionEventType {
             SessionEventType::Invalidated => Self::GenerationInvalidated,
             SessionEventType::Closed => Self::GenerationClosed,
             SessionEventType::OperatorReset => Self::OperatorResetRecorded,
-            SessionEventType::OutputContractRepairStarted => Self::RepairAttempted,
+            SessionEventType::OutputContractRepairStarted
+            | SessionEventType::OutputContractRepairSucceeded
+            | SessionEventType::OutputContractRepairSkipped => Self::RepairAttempted,
             SessionEventType::OutputContractRepairFailed => Self::RepairFailed,
-            SessionEventType::OutputContractRepairSucceeded => Self::RepairAttempted,
-            SessionEventType::OutputContractRepairSkipped => Self::RepairAttempted,
             SessionEventType::BudgetExceeded => Self::ContextWindowObserved,
-            SessionEventType::Compacted => Self::UnknownEventShape,
-            SessionEventType::CodeWriterCompletionStarted => Self::UnknownEventShape,
-            SessionEventType::CodeWriterCompletionSucceeded => Self::UnknownEventShape,
-            SessionEventType::CodeWriterCompletionFailed => Self::UnknownEventShape,
+            SessionEventType::Compacted
+            | SessionEventType::CodeWriterCompletionStarted
+            | SessionEventType::CodeWriterCompletionSucceeded
+            | SessionEventType::CodeWriterCompletionFailed => Self::UnknownEventShape,
         }
     }
 }
 
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "SessionHealthState")]
-pub enum GqlSessionHealthState {
-    Healthy,
-    Warning,
-    Critical,
-    #[graphql(name = "UNKNOWN")]
-    Unknown,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "SessionHealthSeverity")]
-pub enum GqlSessionHealthSeverity {
-    Info,
-    Warning,
-    Critical,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "SessionStatusChangedStatus")]
-pub enum GqlSessionStatusChangedStatus {
-    Active,
-    Closed,
-    Invalidated,
-    Reset,
-    Failed,
-    #[graphql(name = "UNKNOWN")]
-    Unknown,
-    ResyncRequired,
-}
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "SessionInvocationOwnerKind")]
-pub enum GqlSessionInvocationOwnerKind {
-    Stage,
-    Agent,
-    System,
-    #[graphql(name = "UNKNOWN")]
-    Unknown,
-}
-
-// ── SessionEndReason ──────────────────────────────────────────────────────────
-
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "SessionEndReason")]
-pub enum GqlSessionEndReason {
-    Completed,
-    Failed,
-    OperatorReset,
-    Invalidated,
-    ContextPressure,
-    TransportError,
-    Timeout,
-    #[graphql(name = "UNKNOWN")]
-    Unknown,
-}
+p046_enum!("SessionHealthState" => GqlSessionHealthState { Healthy, Warning, Critical, #[graphql(name = "UNKNOWN")] Unknown });
+p046_enum!("SessionHealthSeverity" => GqlSessionHealthSeverity { Info, Warning, Critical });
+p046_enum!("SessionStatusChangedStatus" => GqlSessionStatusChangedStatus {
+    Active, Closed, Invalidated, Reset, Failed, #[graphql(name = "UNKNOWN")] Unknown, ResyncRequired,
+});
+p046_enum!("SessionInvocationOwnerKind" => GqlSessionInvocationOwnerKind { Stage, Agent, System, #[graphql(name = "UNKNOWN")] Unknown });
+p046_enum!("SessionEndReason" => GqlSessionEndReason {
+    Completed, Failed, OperatorReset, Invalidated, ContextPressure, TransportError, Timeout, #[graphql(name = "UNKNOWN")] Unknown,
+});
 
 impl GqlSessionEndReason {
     pub fn from_str(s: &str) -> Self {
         match s.to_ascii_lowercase().as_str() {
-            "completed" => Self::Completed,
-            "failed" => Self::Failed,
-            "operator_reset" => Self::OperatorReset,
-            "invalidated" => Self::Invalidated,
-            "context_pressure" => Self::ContextPressure,
-            "transport_error" => Self::TransportError,
-            "timeout" => Self::Timeout,
-            _ => Self::Unknown,
+            "completed" => Self::Completed, "failed" => Self::Failed,
+            "operator_reset" => Self::OperatorReset, "invalidated" => Self::Invalidated,
+            "context_pressure" => Self::ContextPressure, "transport_error" => Self::TransportError,
+            "timeout" => Self::Timeout, _ => Self::Unknown,
         }
     }
 }
@@ -376,58 +326,20 @@ impl From<SessionLineage> for GqlSessionLineage {
     }
 }
 
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "SessionLineageEdge")]
-pub struct GqlSessionLineageEdge {
-    pub cursor: String,
-    pub node: GqlSessionLineage,
-}
-
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "SessionLineageConnection")]
-pub struct GqlSessionLineageConnection {
-    pub edges: Vec<GqlSessionLineageEdge>,
-    pub nodes: Vec<GqlSessionLineage>,
-    pub page_info: GqlPageInfo,
-}
+p046_connection!("SessionLineageEdge" => GqlSessionLineageEdge, "SessionLineageConnection" => GqlSessionLineageConnection, GqlSessionLineage);
 
 impl GqlSessionLineageConnection {
-    pub fn from_page(page: SessionLineagePage) -> Self {
-        Self::from_page_with_stats(page, None)
-    }
-
-    pub fn from_page_with_stats(
-        page: SessionLineagePage,
-        stats: Option<&std::collections::HashMap<String, db::repos::sessions::LineageStats>>,
-    ) -> Self {
-        let edges: Vec<GqlSessionLineageEdge> = page
-            .items
-            .iter()
-            .map(|l| GqlSessionLineageEdge {
-                cursor: db::repos::sessions::encode_session_lineage_cursor(l),
-                node: GqlSessionLineage::from_lineage_with_stats(
-                    l.clone(),
-                    stats.and_then(|m| m.get(&l.id)),
-                ),
-            })
-            .collect();
-        let nodes: Vec<GqlSessionLineage> = page
-            .items
-            .into_iter()
-            .map(|l| {
-                let s = stats.and_then(|m| m.get(&l.id));
-                GqlSessionLineage::from_lineage_with_stats(l, s)
-            })
-            .collect();
-        Self {
-            edges,
-            nodes,
-            page_info: GqlPageInfo {
-                has_next_page: page.has_next_page,
-                start_cursor: page.start_cursor,
-                end_cursor: page.end_cursor,
-            },
-        }
+    pub fn from_page(page: SessionLineagePage) -> Self { Self::from_page_with_stats(page, None) }
+    pub fn from_page_with_stats(page: SessionLineagePage, stats: Option<&std::collections::HashMap<String, db::repos::sessions::LineageStats>>) -> Self {
+        let edges = page.items.iter().map(|l| GqlSessionLineageEdge {
+            cursor: db::repos::sessions::encode_session_lineage_cursor(l),
+            node: GqlSessionLineage::from_lineage_with_stats(l.clone(), stats.and_then(|m| m.get(&l.id))),
+        }).collect();
+        let nodes = page.items.into_iter().map(|l| {
+            let s = stats.and_then(|m| m.get(&l.id));
+            GqlSessionLineage::from_lineage_with_stats(l, s)
+        }).collect();
+        Self { edges, nodes, page_info: GqlPageInfo { has_next_page: page.has_next_page, start_cursor: page.start_cursor, end_cursor: page.end_cursor } }
     }
 }
 
@@ -555,45 +467,16 @@ impl GqlSessionGeneration {
     }
 }
 
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "SessionGenerationEdge")]
-pub struct GqlSessionGenerationEdge {
-    pub cursor: String,
-    pub node: GqlSessionGeneration,
-}
-
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "SessionGenerationConnection")]
-pub struct GqlSessionGenerationConnection {
-    pub edges: Vec<GqlSessionGenerationEdge>,
-    pub nodes: Vec<GqlSessionGeneration>,
-    pub page_info: GqlPageInfo,
-}
+p046_connection!("SessionGenerationEdge" => GqlSessionGenerationEdge, "SessionGenerationConnection" => GqlSessionGenerationConnection, GqlSessionGeneration);
 
 impl GqlSessionGenerationConnection {
     pub fn from_page(page: SessionGenerationPage, run_id: &str) -> Self {
-        let edges: Vec<GqlSessionGenerationEdge> = page
-            .items
-            .iter()
-            .map(|g| GqlSessionGenerationEdge {
-                cursor: db::repos::sessions::encode_session_generation_cursor(g),
-                node: GqlSessionGeneration::from_domain(g.clone(), run_id),
-            })
-            .collect();
-        let nodes: Vec<GqlSessionGeneration> = page
-            .items
-            .into_iter()
-            .map(|g| GqlSessionGeneration::from_domain(g, run_id))
-            .collect();
-        Self {
-            edges,
-            nodes,
-            page_info: GqlPageInfo {
-                has_next_page: page.has_next_page,
-                start_cursor: page.start_cursor,
-                end_cursor: page.end_cursor,
-            },
-        }
+        let edges = page.items.iter().map(|g| GqlSessionGenerationEdge {
+            cursor: db::repos::sessions::encode_session_generation_cursor(g),
+            node: GqlSessionGeneration::from_domain(g.clone(), run_id),
+        }).collect();
+        let nodes = page.items.into_iter().map(|g| GqlSessionGeneration::from_domain(g, run_id)).collect();
+        Self { edges, nodes, page_info: GqlPageInfo { has_next_page: page.has_next_page, start_cursor: page.start_cursor, end_cursor: page.end_cursor } }
     }
 }
 
@@ -620,106 +503,50 @@ const P046_REDACTION_VALUE_MAX_BYTES: usize = 256;
 // Rejects paths (slashes), prompts (spaces/newlines), credentials (colons/quotes), etc.
 const P046_SAFE_STRING_CONTENT_MAX_BYTES: usize = 128;
 
-/// Typed redacted event details. All fields are optional; absent means the source
-/// JSON did not contain that key. Nested objects or arrays in source JSON always
-/// fail closed (detailsJsonRedacted = null with a bounded warning).
-#[derive(SimpleObject, Clone, Debug, Default)]
-#[graphql(name = "SessionEventDetailsRedacted")]
-pub struct GqlSessionEventDetailsRedacted {
-    pub schema_version: Option<String>,
-    pub summary_code: Option<String>,
-    pub provider_kind: Option<String>,
-    pub model_family: Option<String>,
-    pub reuse_disposition: Option<String>,
-    pub reset_reason: Option<String>,
-    pub end_reason: Option<String>,
-    pub token_estimate_bucket: Option<String>,
-    pub context_window_pressure_bucket: Option<String>,
-    pub checkpoint_present: Option<bool>,
-    pub repair_attempt_count: Option<i64>,
-    pub safe_diagnostic_code: Option<String>,
+macro_rules! session_event_details_struct {
+    ($gql_name:literal => $ty:ident) => {
+        #[derive(SimpleObject, Clone, Debug, Default)]
+        #[graphql(name = $gql_name)]
+        pub struct $ty {
+            pub schema_version: Option<String>,
+            pub summary_code: Option<String>,
+            pub provider_kind: Option<String>,
+            pub model_family: Option<String>,
+            pub reuse_disposition: Option<String>,
+            pub reset_reason: Option<String>,
+            pub end_reason: Option<String>,
+            pub token_estimate_bucket: Option<String>,
+            pub context_window_pressure_bucket: Option<String>,
+            pub checkpoint_present: Option<bool>,
+            pub repair_attempt_count: Option<i64>,
+            pub safe_diagnostic_code: Option<String>,
+        }
+    };
 }
+
+session_event_details_struct!("SessionEventDetailsRedacted" => GqlSessionEventDetailsRedacted);
 
 // Known bearer-like token prefixes blocked from safe session event detail strings.
 const CREDENTIAL_DENY_PREFIXES: &[&str] = &[
     "ghp_", "ghs_", "gho_", "github_pat_", "sk-", "xoxb-", "xoxp-", "xoxa-", "xoxr-", "ya29.",
     "eyJ", "AKIA", "ASIA", "ABIA", "ACCA", "AIza",
 ];
-
 // Closed vocabularies for session detail string fields (blocks arbitrary high-entropy strings).
-const SUMMARY_CODE_VOCAB: &[&str] = &[
-    "created",
-    "active",
-    "reused",
-    "closed",
-    "reset",
-    "invalidated",
-    "failed",
-    "completed",
-    "context_pressure",
-    "checkpoint",
-    "repair",
-    "operator_reset",
-    "transport_error",
-    "timeout",
-    "unknown",
-];
-const MODEL_FAMILY_VOCAB: &[&str] = &[
-    "claude", "gpt", "gemini", "codex", "llama", "mistral", "palm", "unknown",
-];
-const PROVIDER_KIND_VOCAB: &[&str] = &[
-    "claude", "codex", "gemini", "antigravity", "auggie", "junie", "goose", "unknown",
-];
+const SUMMARY_CODE_VOCAB: &[&str] = &["created", "active", "reused", "closed", "reset", "invalidated", "failed", "completed", "context_pressure", "checkpoint", "repair", "operator_reset", "transport_error", "timeout", "unknown"];
+const MODEL_FAMILY_VOCAB: &[&str] = &["claude", "gpt", "gemini", "codex", "llama", "mistral", "palm", "unknown"];
+const PROVIDER_KIND_VOCAB: &[&str] = &["claude", "codex", "gemini", "antigravity", "auggie", "junie", "goose", "unknown"];
 const REUSE_DISPOSITION_VOCAB: &[&str] = &["new", "reused", "reset", "invalidated", "unknown"];
-const RESET_REASON_VOCAB: &[&str] = &[
-    "operator_reset",
-    "context_pressure",
-    "transport_error",
-    "timeout",
-    "invalidated",
-    "output_contract_repair",
-    "unknown",
-];
-const END_REASON_VOCAB: &[&str] = &[
-    "completed",
-    "failed",
-    "operator_reset",
-    "invalidated",
-    "context_pressure",
-    "transport_error",
-    "timeout",
-    "unknown",
-];
-const TOKEN_ESTIMATE_BUCKET_VOCAB: &[&str] = &[
-    "none",
-    "tiny",
-    "small",
-    "medium",
-    "large",
-    "very_large",
-    "unknown",
-];
-const CONTEXT_WINDOW_PRESSURE_BUCKET_VOCAB: &[&str] =
-    &["none", "low", "medium", "high", "critical", "unknown"];
+const RESET_REASON_VOCAB: &[&str] = &["operator_reset", "context_pressure", "transport_error", "timeout", "invalidated", "output_contract_repair", "unknown"];
+const END_REASON_VOCAB: &[&str] = &["completed", "failed", "operator_reset", "invalidated", "context_pressure", "transport_error", "timeout", "unknown"];
+const TOKEN_ESTIMATE_BUCKET_VOCAB: &[&str] = &["none", "tiny", "small", "medium", "large", "very_large", "unknown"];
+const CONTEXT_WINDOW_PRESSURE_BUCKET_VOCAB: &[&str] = &["none", "low", "medium", "high", "critical", "unknown"];
 const SAFE_DIAGNOSTIC_CODE_VOCAB: &[&str] = &[
-    "stale_active_generation",
-    "active_generation_missing",
-    "generation_without_lineage",
-    "repeated_operator_reset",
-    "invalidated_active_generation",
-    "context_window_pressure",
-    "repair_failure_recent",
-    "no_session_data",
-    "transient_db_unavailable",
-    "redaction_unknown_event_type",
-    "redaction_unknown_schema_version",
-    "redaction_unknown_details_shape",
-    "redaction_size_limit_exceeded",
-    "subscription_resync_required",
-    "slow_consumer_disconnected",
-    "authorization_recheck_failed",
-    "sqlite_retry_exhausted",
-    "unknown",
+    "stale_active_generation", "active_generation_missing", "generation_without_lineage",
+    "repeated_operator_reset", "invalidated_active_generation", "context_window_pressure",
+    "repair_failure_recent", "no_session_data", "transient_db_unavailable",
+    "redaction_unknown_event_type", "redaction_unknown_schema_version", "redaction_unknown_details_shape",
+    "redaction_size_limit_exceeded", "subscription_resync_required", "slow_consumer_disconnected",
+    "authorization_recheck_failed", "sqlite_retry_exhausted", "unknown",
 ];
 
 fn vocab_for_detail_key(key: &str) -> Option<&'static [&'static str]> {
@@ -916,27 +743,7 @@ pub fn redact_event_details(
     (Some(redacted), vec![])
 }
 
-/// Per-event safe typed fields extracted from details_json.
-/// Each field is populated only when its value passes the operator-safe charset, length,
-/// and credential-prefix checks. Unknown keys in the source JSON are silently ignored,
-/// so typedDetails may be returned even when detailsJsonRedacted is null (partial-safe).
-/// detailsJsonRedacted is returned only when the ENTIRE object conforms to the allowlist.
-#[derive(SimpleObject, Clone, Debug, Default)]
-#[graphql(name = "SessionEventTypedDetails")]
-pub struct GqlSessionEventTypedDetails {
-    pub schema_version: Option<String>,
-    pub summary_code: Option<String>,
-    pub provider_kind: Option<String>,
-    pub model_family: Option<String>,
-    pub reuse_disposition: Option<String>,
-    pub reset_reason: Option<String>,
-    pub end_reason: Option<String>,
-    pub token_estimate_bucket: Option<String>,
-    pub context_window_pressure_bucket: Option<String>,
-    pub checkpoint_present: Option<bool>,
-    pub repair_attempt_count: Option<i64>,
-    pub safe_diagnostic_code: Option<String>,
-}
+session_event_details_struct!("SessionEventTypedDetails" => GqlSessionEventTypedDetails);
 
 /// Extract typed safe fields from event details JSON, ignoring unknown keys.
 /// Applies the same per-value safety checks as redact_event_details.
@@ -1077,47 +884,17 @@ impl From<SessionEvent> for GqlSessionEvent {
     }
 }
 
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "SessionEventEdge")]
-pub struct GqlSessionEventEdge {
-    pub cursor: String,
-    pub node: GqlSessionEvent,
-}
-
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "SessionEventConnection")]
-pub struct GqlSessionEventConnection {
-    pub edges: Vec<GqlSessionEventEdge>,
-    pub nodes: Vec<GqlSessionEvent>,
-    pub page_info: GqlPageInfo,
-}
+p046_connection!("SessionEventEdge" => GqlSessionEventEdge, "SessionEventConnection" => GqlSessionEventConnection, GqlSessionEvent);
 
 impl GqlSessionEventConnection {
     pub fn from_page(page: SessionEventPage) -> Self {
         let gen_id_filter = page.gen_id_filter.clone();
-        let edges: Vec<GqlSessionEventEdge> = page
-            .items
-            .iter()
-            .map(|e| GqlSessionEventEdge {
-                cursor: db::repos::sessions::encode_session_cursor(
-                    &e.lineage_id,
-                    &gen_id_filter,
-                    &e.recorded_at.to_rfc3339(),
-                    &e.id,
-                ),
-                node: GqlSessionEvent::from(e.clone()),
-            })
-            .collect();
-        let nodes: Vec<GqlSessionEvent> = page.items.into_iter().map(Into::into).collect();
-        Self {
-            edges,
-            nodes,
-            page_info: GqlPageInfo {
-                has_next_page: page.has_next_page,
-                start_cursor: page.start_cursor,
-                end_cursor: page.end_cursor,
-            },
-        }
+        let edges = page.items.iter().map(|e| GqlSessionEventEdge {
+            cursor: db::repos::sessions::encode_session_cursor(&e.lineage_id, &gen_id_filter, &e.recorded_at.to_rfc3339(), &e.id),
+            node: GqlSessionEvent::from(e.clone()),
+        }).collect();
+        let nodes = page.items.into_iter().map(Into::into).collect();
+        Self { edges, nodes, page_info: GqlPageInfo { has_next_page: page.has_next_page, start_cursor: page.start_cursor, end_cursor: page.end_cursor } }
     }
 }
 
