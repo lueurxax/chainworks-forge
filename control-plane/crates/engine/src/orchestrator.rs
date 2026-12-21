@@ -557,6 +557,48 @@ impl Orchestrator {
         Ok(())
     }
 
+    async fn complete_run_and_emit(
+        &self,
+        run: &domain::run::Run,
+    ) -> Result<AdvanceProgress> {
+        // boundary-no-op: internal orchestrator status/completion helpers; no wire/auth boundary change.
+        let now = Utc::now();
+        self.mark_run_completed_and_refresh(run.id, now).await?;
+        self.enqueue_steward_analysis(Some(run.id)).await?;
+        let _ = self.events.send(DomainEvent::RunStatusChanged {
+            run_id: run.id,
+            status: RunStatus::Completed,
+        });
+        Ok(AdvanceProgress::completed(run, now))
+    }
+
+    async fn set_run_status_and_emit(&self, run_id: RunId, status: RunStatus) -> Result<()> {
+        runs::update_status(&self.pool, run_id, status).await?;
+        let _ = self.events.send(DomainEvent::RunStatusChanged { run_id, status });
+        Ok(())
+    }
+
+    fn new_pending_invoke_item(
+        id: domain::ids::WorkItemId,
+        payload_json: String,
+        run_id: RunId,
+        stage_id: &str,
+        now: chrono::DateTime<Utc>,
+    ) -> WorkItem {
+        WorkItem {
+            id,
+            kind: WorkItemKind::InvokeAgent,
+            payload_json,
+            status: WorkItemStatus::Pending,
+            run_id: Some(run_id),
+            stage_id: Some(stage_id.to_string()),
+            created_at: now,
+            scheduled_at: now,
+            attempt_count: 0,
+            last_error: None,
+        }
+    }
+
     async fn stage_activity(
         &self,
         run: RunId,
@@ -1342,11 +1384,7 @@ impl Orchestrator {
                         }
                         // Stage failed — update run status
                         if run.status != RunStatus::Blocked {
-                            runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                run_id,
-                                status: RunStatus::Blocked,
-                            });
+                            self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
                         }
                         return Ok(AdvanceProgress::Required);
                     }
@@ -1641,11 +1679,7 @@ impl Orchestrator {
                         error = %e,
                         "Worktree provisioning failed — blocking run"
                     );
-                    runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id,
-                        status: RunStatus::Blocked,
-                    });
+                    self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
                     return Ok(AdvanceProgress::Required);
                 }
             }
@@ -1715,11 +1749,7 @@ impl Orchestrator {
                     error = %e,
                     "RepoSafetyGuard failed — blocking run"
                 );
-                runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Blocked,
-                });
+                self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
                 return Ok(AdvanceProgress::Required);
             }
         }
@@ -3858,18 +3888,13 @@ impl Orchestrator {
                 .await?;
             work_items::enqueue_tx(
                 &mut tx,
-                &WorkItem {
-                    id: retry_work_item_id,
-                    kind: WorkItemKind::InvokeAgent,
-                    payload_json: serde_json::to_string(&retry_payload)?,
-                    status: WorkItemStatus::Pending,
-                    run_id: Some(run_id),
-                    stage_id: Some(stage.stage_id.clone()),
-                    created_at: now,
-                    scheduled_at: now,
-                    attempt_count: 0,
-                    last_error: None,
-                },
+                &Self::new_pending_invoke_item(
+                    retry_work_item_id,
+                    serde_json::to_string(&retry_payload)?,
+                    run_id,
+                    &stage.stage_id,
+                    now,
+                ),
             )
             .await?;
             tx.commit().await?;
@@ -3983,9 +4008,8 @@ impl Orchestrator {
                     run_id,
                     stage,
                     ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                    policy,
+                    current_tier,
                     "escalation_kill_switch_engaged",
                     "CHAINWORKS_ESCALATION_FORCE_PRIMARY is enabled; escalation retry suppressed.",
                     "escalation/kill-switch-engaged",
@@ -4002,9 +4026,8 @@ impl Orchestrator {
                     run_id,
                     stage,
                     ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                    policy,
+                    current_tier,
                     ledger
                         .pause_reason_raw
                         .as_deref()
@@ -4053,9 +4076,8 @@ impl Orchestrator {
                         run_id,
                         stage,
                         ledger.clone(),
-                        Some(policy.policy_id.as_str()),
-                        Some(current_tier.tier_id.as_str()),
-                        Some(current_tier.kind.as_str()),
+                        policy,
+                        current_tier,
                         "escalation_deadline_elapsed",
                         "Escalation chain wall-clock deadline has elapsed.",
                         "escalation/deadline-elapsed",
@@ -4086,9 +4108,8 @@ impl Orchestrator {
                     run_id,
                     stage,
                     ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                    policy,
+                    current_tier,
                     "escalation_recovery_inconsistent",
                     "Escalation launch recycled three times within five minutes; retry chain paused for operator recovery.",
                     "escalation/recovery-inconsistent",
@@ -4111,9 +4132,8 @@ impl Orchestrator {
                     run_id,
                     stage,
                     ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                    policy,
+                    current_tier,
                     "capacity_probe_failed",
                     "Escalation capacity probe failed three consecutive times.",
                     "escalation/capacity-probe-failed",
@@ -4138,9 +4158,8 @@ impl Orchestrator {
                     run_id,
                     stage,
                     ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                    policy,
+                    current_tier,
                     "provider_session_force_detached",
                     "Provider subprocess boundary is detached or unrecoverable; retry chain paused until operator recovery.",
                     "escalation/provider-session-force-detached",
@@ -4427,18 +4446,13 @@ impl Orchestrator {
             .await?;
             work_items::enqueue_tx(
                 &mut tx,
-                &WorkItem {
-                    id: retry_work_item_id,
-                    kind: WorkItemKind::InvokeAgent,
-                    payload_json: serde_json::to_string(&retry_payload)?,
-                    status: WorkItemStatus::Pending,
-                    run_id: Some(run_id),
-                    stage_id: Some(stage.stage_id.clone()),
-                    created_at: now,
-                    scheduled_at: now,
-                    attempt_count: 0,
-                    last_error: None,
-                },
+                &Self::new_pending_invoke_item(
+                    retry_work_item_id,
+                    serde_json::to_string(&retry_payload)?,
+                    run_id,
+                    &stage.stage_id,
+                    now,
+                ),
             )
             .await?;
             sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
@@ -4489,15 +4503,17 @@ impl Orchestrator {
         run_id: RunId,
         stage: &StageExecution,
         mut ledger: domain::escalation::EscalationLedger,
-        policy_id: Option<&str>,
-        tier_id: Option<&str>,
-        tier_kind: Option<&str>,
+        policy: &workflow::plan::EscalationPolicySnapshot,
+        current_tier: &workflow::plan::EscalationTierSnapshot,
         pause_reason: &str,
         operator_action_hint: &str,
         runbook_anchor: &str,
         operation_name: &'static str,
         event_kind_raw: &'static str,
     ) -> Result<()> {
+        let policy_id = Some(policy.policy_id.as_str());
+        let tier_id = Some(current_tier.tier_id.as_str());
+        let tier_kind = Some(current_tier.kind.as_str());
         let now = Utc::now();
         ledger.status_raw = "paused".to_string();
         ledger.pause_reason_raw = Some(pause_reason.to_string());
@@ -5086,11 +5102,7 @@ impl Orchestrator {
                     stage_execution_id: stage.id,
                     status: StageStatus::Failed,
                 });
-                runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Blocked,
-                });
+                self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
 
                 Ok(true)
             }
@@ -6142,18 +6154,13 @@ impl Orchestrator {
                 payload["p060_input_generation"] = generation.into();
                 payload["p060_input_record"] = dynamic_parallel.selector_artifact.clone().into();
             }
-            let item = WorkItem {
-                id: work_item_id,
-                kind: WorkItemKind::InvokeAgent,
-                payload_json: serde_json::to_string(&payload)?,
-                status: WorkItemStatus::Pending,
-                run_id: Some(run_id),
-                stage_id: Some(stage.stage_id.clone()),
-                created_at: now,
-                scheduled_at: now,
-                attempt_count: 0,
-                last_error: None,
-            };
+            let item = Self::new_pending_invoke_item(
+                work_item_id,
+                serde_json::to_string(&payload)?,
+                run_id,
+                &stage.stage_id,
+                now,
+            );
             prepared.push((
                 mat_record,
                 item,
@@ -6627,14 +6634,7 @@ impl Orchestrator {
             .ok_or_else(|| anyhow::anyhow!("Run not found: {}", run_id))?;
 
         if state.is_end {
-            let now = Utc::now();
-            self.mark_run_completed_and_refresh(run_id, now).await?;
-            self.enqueue_steward_analysis(Some(run_id)).await?;
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Completed,
-            });
-            return Ok(AdvanceProgress::completed(&run, now));
+            return self.complete_run_and_emit(&run).await;
         }
 
         let basis = if state.transitions.iter().any(|t| t.to != current_state_id) {
@@ -6899,14 +6899,7 @@ impl Orchestrator {
 
         // No transition matched — check if run should complete or block.
         if state.transitions.is_empty() || state.is_end {
-            let now = Utc::now();
-            self.mark_run_completed_and_refresh(run_id, now).await?;
-            self.enqueue_steward_analysis(Some(run_id)).await?;
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Completed,
-            });
-            return Ok(AdvanceProgress::completed(&run, now));
+            return self.complete_run_and_emit(&run).await;
         } else {
             info!(
                 run_id = %run_id,
@@ -7115,11 +7108,7 @@ impl Orchestrator {
 
         if let Ok(Some(run)) = runs::find_by_id(&self.pool, run_id).await {
             if run.status != RunStatus::Blocked {
-                runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Blocked,
-                });
+                self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
             }
         }
         // P017 Phase B: attempt mediation initiation for eligible conflicts.
@@ -8509,33 +8498,18 @@ impl Orchestrator {
 
             RunEvaluation::Complete => {
                 info!(run_id = %run_id, "Run complete, marking completed");
-                let now = Utc::now();
-                self.mark_run_completed_and_refresh(run_id, now).await?;
-                self.enqueue_steward_analysis(Some(run_id)).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Completed,
-                });
-                return Ok(AdvanceProgress::completed(run, now));
+                return self.complete_run_and_emit(run).await;
             }
 
             RunEvaluation::Failed => {
                 info!(run_id = %run_id, "All stages terminal, none succeeded — marking failed");
-                runs::update_status(&self.pool, run_id, RunStatus::Failed).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Failed,
-                });
+                self.set_run_status_and_emit(run_id, RunStatus::Failed).await?;
             }
 
             RunEvaluation::WaitingApproval { stage_id } => {
                 info!(run_id = %run_id, stage_id = %stage_id, "Run waiting for approval");
                 if run.status != RunStatus::WaitingApproval {
-                    runs::update_status(&self.pool, run_id, RunStatus::WaitingApproval).await?;
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id,
-                        status: RunStatus::WaitingApproval,
-                    });
+                    self.set_run_status_and_emit(run_id, RunStatus::WaitingApproval).await?;
                 }
             }
 
@@ -8549,11 +8523,7 @@ impl Orchestrator {
                         status: RunStatus::Cancelled,
                     });
                 } else if run.status != RunStatus::Blocked {
-                    runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id,
-                        status: RunStatus::Blocked,
-                    });
+                    self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
                 }
             }
 
