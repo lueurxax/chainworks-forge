@@ -612,14 +612,13 @@ mod validation_tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn review_storage_sqlite_cold_restart_prefetch_makes_bounded_fair_progress() -> Result<()>
-    {
-        let dir = tempfile::tempdir()?;
-        let original = dir.path().join("original.db");
-        let cold_path = dir.path().join("cold.db");
-        let pool =
-            crate::pg_fixture::open(&format!("{}", original.display())).await?;
+    async fn seed_validation_run(
+        dir: &tempfile::TempDir,
+        db_name: &str,
+        key: &str,
+        values: &BTreeMap<String, String>,
+    ) -> Result<(PgPool, RunId, String)> {
+        let pool = crate::pg_fixture::open(&format!("{}", dir.path().join(db_name).display())).await?;
         register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
         let (run, idea, stage) = (
             RunId::new(),
@@ -632,6 +631,27 @@ mod validation_tests {
             .await?;
         sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','test','test','unused','unused','now')").bind(run.to_string()).bind(&idea).execute(&pool).await?;
         sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+        workflow_outputs::commit(
+            &pool,
+            &workflow_outputs::CommitOutputs {
+                run_id: run,
+                stage_execution_id: &stage,
+                agent_execution_id: None,
+                expected_generation: 0,
+                idempotency_key: key,
+                inputs: &[],
+                outputs: values,
+            },
+        )
+        .await?;
+        Ok((pool, run, idea))
+    }
+
+    #[tokio::test]
+    async fn review_storage_sqlite_cold_restart_prefetch_makes_bounded_fair_progress() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let cold_path = dir.path().join("cold.db");
         let good = "healthy non-review evidence ".repeat(4096);
         let mut values = BTreeMap::new();
         for i in 0..32 {
@@ -641,19 +661,7 @@ mod validation_tests {
             );
         }
         values.insert("zz_healthy".into(), good.clone());
-        workflow_outputs::commit(
-            &pool,
-            &workflow_outputs::CommitOutputs {
-                run_id: run,
-                stage_execution_id: &stage,
-                agent_execution_id: None,
-                expected_generation: 0,
-                idempotency_key: "seed",
-                inputs: &[],
-                outputs: &values,
-            },
-        )
-        .await?;
+        let (pool, run, _idea) = seed_validation_run(&dir, "original.db", "seed", &values).await?;
         let (cold, cleanup) = crate::pg_fixture::cold_unprimed(&pool, cold_path).await?;
         let cold_root = object_root(&mut *cold.acquire().await?).await?.unwrap();
         // Inject loss only into the verified, isolated restore. The healthy
@@ -708,38 +716,9 @@ mod validation_tests {
     async fn review_storage_local_validation_never_waits_for_paused_filesystem_under_writer(
     ) -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let pool = crate::pg_fixture::open(&format!(
-            "{}",
-            dir.path().join("local.db").display()
-        ))
-        .await?;
-        register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
-        let (run, idea, stage) = (
-            RunId::new(),
-            IdeaId::new().to_string(),
-            StageExecutionId::new().to_string(),
-        );
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'test','test','now')")
-            .bind(&idea)
-            .execute(&pool)
-            .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','test','test','unused','unused','now')").bind(run.to_string()).bind(&idea).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
         let value = "large non-review P117 source ".repeat(4096);
         let values = BTreeMap::from([("native_source".into(), value.clone())]);
-        workflow_outputs::commit(
-            &pool,
-            &workflow_outputs::CommitOutputs {
-                run_id: run,
-                stage_execution_id: &stage,
-                agent_execution_id: None,
-                expected_generation: 0,
-                idempotency_key: "large",
-                inputs: &[],
-                outputs: &values,
-            },
-        )
-        .await?;
+        let (pool, run, idea) = seed_validation_run(&dir, "local.db", "large", &values).await?;
         // A fresh exact read verifies the real file before validation starts.
         assert_eq!(
             workflow_outputs::read_at(&pool, run, "native_source", 1)

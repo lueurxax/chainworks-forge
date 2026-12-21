@@ -471,6 +471,15 @@ pub async fn import_submission_with_budget(
     import(pool, basis, Some(i64::from(frozen_overall_limit))).await
 }
 
+async fn begin_draft_tx(
+    pool: &PgPool,
+    op_name: &'static str,
+    key: &str,
+) -> Result<crate::writer::QueuedTransaction> {
+    let op = class_a_operation(op_name, WriteLane::OperatorCommand, key);
+    begin_registered_immediate_transaction(pool, op, op_name).await
+}
+
 async fn import(
     pool: &PgPool,
     basis: &DraftBasis,
@@ -505,13 +514,12 @@ async fn import(
         outputs
     };
     verify_review_pass(pool, basis).await?;
-    let op = class_a_operation(
+    let mut tx = begin_draft_tx(
+        pool,
         "workflow_outputs.draft_import",
-        WriteLane::OperatorCommand,
         &basis.source_agent_execution_id,
-    );
-    let mut tx =
-        begin_registered_immediate_transaction(pool, op, "workflow_outputs.draft_import").await?;
+    )
+    .await?;
     let (input_versions, hashes) = source_metadata(&mut tx, basis).await?;
     if snapshot != (input_versions.clone(), hashes.clone()) {
         return Err(OutputError::GenerationConflict.into());
@@ -674,13 +682,12 @@ async fn issue(pool: &PgPool, req: &IssueGrant, advance: bool) -> Result<Amendme
     let bodies = load_outputs(&mut conn, &prefetched.output_hashes).await?;
     drop(conn);
     let old_hash = super::patch::validate_grant_scope(&req.scope, &bodies, &req.output_name);
-    let op = class_a_operation(
+    let mut tx = begin_draft_tx(
+        pool,
         "workflow_outputs.draft_grant",
-        WriteLane::OperatorCommand,
         &req.parent_revision_id,
-    );
-    let mut tx =
-        begin_registered_immediate_transaction(pool, op, "workflow_outputs.draft_grant").await?;
+    )
+    .await?;
     verify_current(
         &mut tx,
         &req.basis,
@@ -829,13 +836,7 @@ async fn apply_amendment(
         },
         Err(rejection) => Err(*rejection),
     };
-    let op = class_a_operation(
-        "workflow_outputs.draft_amend",
-        WriteLane::OperatorCommand,
-        &req.idempotency_key,
-    );
-    let mut tx =
-        begin_registered_immediate_transaction(pool, op, "workflow_outputs.draft_amend").await?;
+    let mut tx = begin_draft_tx(pool, "workflow_outputs.draft_amend", &req.idempotency_key).await?;
     if let Some(receipt) = replay(&mut tx, req, &hash).await? {
         tx.commit().await?;
         return Ok(AmendmentOutcome::Applied(receipt));
@@ -957,13 +958,8 @@ async fn load_grant(conn: &mut PgConnection, req: &AmendDraft) -> Result<Amendme
 }
 pub async fn record_checks(pool: &PgPool, req: &RecordChecks) -> Result<()> {
     let hash = digest(&req.checks)?;
-    let op = class_a_operation(
-        "workflow_outputs.draft_checks",
-        WriteLane::OperatorCommand,
-        &req.draft_revision_id,
-    );
     let mut tx =
-        begin_registered_immediate_transaction(pool, op, "workflow_outputs.draft_checks").await?;
+        begin_draft_tx(pool, "workflow_outputs.draft_checks", &req.draft_revision_id).await?;
     let revision = revision_metadata(&mut tx, req.basis.run_id, &req.draft_revision_id)
         .await?
         .ok_or(OutputError::NotFound)?;
