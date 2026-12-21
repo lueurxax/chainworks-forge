@@ -4,6 +4,29 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Row, PgPool};
 use uuid::Uuid;
 
+macro_rules! impl_str_enum {
+    ($ty:ident, $label:literal, { $($variant:ident => $text:literal),+ $(,)? }) => {
+        impl std::fmt::Display for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let s = match self {
+                    $(Self::$variant => $text,)+
+                };
+                write!(f, "{s}")
+            }
+        }
+
+        impl std::str::FromStr for $ty {
+            type Err = String;
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                match s {
+                    $($text => Ok(Self::$variant),)+
+                    other => Err(format!("unknown {}: {other:?}", $label)),
+                }
+            }
+        }
+    };
+}
+
 /// Status of a rollout contract check.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,40 +42,17 @@ pub enum RolloutContractStatus {
     Stale,
 }
 
-impl std::fmt::Display for RolloutContractStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::Pass => "pass",
-            Self::Fail => "fail",
-            Self::Waived => "waived",
-            Self::NotApplicable => "not_applicable",
-            Self::Timeout => "timeout",
-            Self::Cancelled => "cancelled",
-            Self::MissingContract => "missing_contract",
-            Self::TamperDetected => "tamper_detected",
-            Self::Stale => "stale",
-        };
-        write!(f, "{s}")
-    }
-}
-
-impl std::str::FromStr for RolloutContractStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "pass" => Ok(Self::Pass),
-            "fail" => Ok(Self::Fail),
-            "waived" => Ok(Self::Waived),
-            "not_applicable" => Ok(Self::NotApplicable),
-            "timeout" => Ok(Self::Timeout),
-            "cancelled" => Ok(Self::Cancelled),
-            "missing_contract" => Ok(Self::MissingContract),
-            "tamper_detected" => Ok(Self::TamperDetected),
-            "stale" => Ok(Self::Stale),
-            other => Err(format!("unknown rollout contract status: {other:?}")),
-        }
-    }
-}
+impl_str_enum!(RolloutContractStatus, "rollout contract status", {
+    Pass => "pass",
+    Fail => "fail",
+    Waived => "waived",
+    NotApplicable => "not_applicable",
+    Timeout => "timeout",
+    Cancelled => "cancelled",
+    MissingContract => "missing_contract",
+    TamperDetected => "tamper_detected",
+    Stale => "stale",
+});
 
 /// Scheduling decision derived from a rollout contract check.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,30 +64,12 @@ pub enum RolloutContractDecision {
     NotApplicable,
 }
 
-impl std::fmt::Display for RolloutContractDecision {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::Release => "release",
-            Self::Hold => "hold",
-            Self::Waive => "waive",
-            Self::NotApplicable => "not_applicable",
-        };
-        write!(f, "{s}")
-    }
-}
-
-impl std::str::FromStr for RolloutContractDecision {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "release" => Ok(Self::Release),
-            "hold" => Ok(Self::Hold),
-            "waive" => Ok(Self::Waive),
-            "not_applicable" => Ok(Self::NotApplicable),
-            other => Err(format!("unknown rollout contract decision: {other:?}")),
-        }
-    }
-}
+impl_str_enum!(RolloutContractDecision, "rollout contract decision", {
+    Release => "release",
+    Hold => "hold",
+    Waive => "waive",
+    NotApplicable => "not_applicable",
+});
 
 /// Lifecycle state of a rollout contract check record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,30 +80,11 @@ pub enum RolloutContractLifecycleState {
     Partial,
 }
 
-impl std::fmt::Display for RolloutContractLifecycleState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::Running => "running",
-            Self::Terminal => "terminal",
-            Self::Partial => "partial",
-        };
-        write!(f, "{s}")
-    }
-}
-
-impl std::str::FromStr for RolloutContractLifecycleState {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "running" => Ok(Self::Running),
-            "terminal" => Ok(Self::Terminal),
-            "partial" => Ok(Self::Partial),
-            other => Err(format!(
-                "unknown rollout contract lifecycle state: {other:?}"
-            )),
-        }
-    }
-}
+impl_str_enum!(RolloutContractLifecycleState, "rollout contract lifecycle state", {
+    Running => "running",
+    Terminal => "terminal",
+    Partial => "partial",
+});
 
 /// Enforcement mode for the rollout contract preflight.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,30 +95,11 @@ pub enum RolloutContractEnforcementMode {
     Disabled,
 }
 
-impl std::fmt::Display for RolloutContractEnforcementMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::Enforce => "enforce",
-            Self::Permissive => "permissive",
-            Self::Disabled => "disabled",
-        };
-        write!(f, "{s}")
-    }
-}
-
-impl std::str::FromStr for RolloutContractEnforcementMode {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "enforce" => Ok(Self::Enforce),
-            "permissive" => Ok(Self::Permissive),
-            "disabled" => Ok(Self::Disabled),
-            other => Err(format!(
-                "unknown rollout contract enforcement mode: {other:?}"
-            )),
-        }
-    }
-}
+impl_str_enum!(RolloutContractEnforcementMode, "rollout contract enforcement mode", {
+    Enforce => "enforce",
+    Permissive => "permissive",
+    Disabled => "disabled",
+});
 
 /// Projection integrity classification.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,28 +110,11 @@ pub enum ProjectionIntegrity {
     Stale,
 }
 
-impl std::fmt::Display for ProjectionIntegrity {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::Valid => "valid",
-            Self::TamperDetected => "tamper_detected",
-            Self::Stale => "stale",
-        };
-        write!(f, "{s}")
-    }
-}
-
-impl std::str::FromStr for ProjectionIntegrity {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "valid" => Ok(Self::Valid),
-            "tamper_detected" => Ok(Self::TamperDetected),
-            "stale" => Ok(Self::Stale),
-            other => Err(format!("unknown projection integrity: {other:?}")),
-        }
-    }
-}
+impl_str_enum!(ProjectionIntegrity, "projection integrity", {
+    Valid => "valid",
+    TamperDetected => "tamper_detected",
+    Stale => "stale",
+});
 
 fn validate_redaction_state(redaction_state: &str) -> Result<&str> {
     match redaction_state {
