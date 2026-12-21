@@ -1162,18 +1162,7 @@ impl Orchestrator {
                                 "All tasks finished — settling stage"
                             );
                             if kind == domain::stage::StageSettlementKind::Failed {
-                                if self
-                                    .schedule_p058_escalation_retry_for_stage(run_id, run, stage)
-                                    .await?
-                                {
-                                    return Ok(AdvanceProgress::Required);
-                                }
-                                if self
-                                    .schedule_auto_contract_output_retry_for_stage(
-                                        run_id, run, stage,
-                                    )
-                                    .await?
-                                {
+                                if self.schedule_failed_stage_retry(run_id, run, stage).await? {
                                     return Ok(AdvanceProgress::Required);
                                 }
                                 crate::recovery::persist_failed_stage_recovery_snapshot(
@@ -3589,13 +3578,20 @@ impl Orchestrator {
         }
     }
 
+    // A historical escalation trigger cannot turn a failed admission or
+    // an engine projection failure into a new provider execution.
+    fn veto_provider_retry(facts: &domain::agent::AgentExecutionRuntimeFacts) -> bool {
+        facts.supervision_classification.as_deref() == Some("input_context_preflight_failed")
+            || crate::shadow_escalation::is_headless_prelaunch_failure(facts)
+            || crate::executor::is_control_plane_run_state_failure(facts)
+    }
+
     async fn schedule_auto_contract_output_retry_for_stage(
         &self,
         run_id: RunId,
         run: &domain::run::Run,
         stage: &StageExecution,
     ) -> Result<bool> {
-        let frozen_plan = crate::command_handler::compile_run_plan_from_snapshot(run)?;
         let executions = agent_executions::find_by_stage(&self.pool, stage.id).await?;
         let runtime_facts = agent_execution_runtime_facts::list_by_run(&self.pool, run_id).await?;
         let facts_by_execution: std::collections::HashMap<_, _> = runtime_facts
@@ -3604,13 +3600,11 @@ impl Orchestrator {
             .collect();
         if executions.iter().any(|execution| {
             execution.status == AgentStatus::Failed
-                && facts_by_execution.get(&execution.id).is_some_and(|facts| {
-                    facts.supervision_classification.as_deref()
-                        == Some("input_context_preflight_failed")
-                })
+                && facts_by_execution.get(&execution.id).copied().is_some_and(Self::veto_provider_retry)
         }) {
             return Ok(false);
         }
+        let frozen_plan = crate::command_handler::compile_run_plan_from_snapshot(run)?;
         let work_items_for_run = work_items::list_by_run(&self.pool, run_id).await?;
         let matching_stages = stages::list_by_run(&self.pool, run_id).await?;
 
@@ -3951,6 +3945,20 @@ impl Orchestrator {
         run: &domain::run::Run,
         stage: &StageExecution,
     ) -> Result<bool> {
+        let executions = agent_executions::find_by_stage(&self.pool, stage.id).await?;
+        for execution in executions
+            .iter()
+            .filter(|execution| execution.status == AgentStatus::Failed)
+        {
+            if agent_execution_runtime_facts::find_by_execution_id(&self.pool, execution.id)
+                .await?
+                .as_ref()
+                .is_some_and(Self::veto_provider_retry)
+            {
+                return Ok(false);
+            }
+        }
+
         let Some(plan) = crate::command_handler::compile_run_plan_from_snapshot(run)? else {
             return Ok(false);
         };
@@ -3958,26 +3966,8 @@ impl Orchestrator {
             return Ok(false);
         }
 
-        let executions = agent_executions::find_by_stage(&self.pool, stage.id).await?;
         let work_items_for_run = work_items::list_by_run(&self.pool, run_id).await?;
         let matching_stages = stages::list_by_run(&self.pool, run_id).await?;
-
-        // A historical ledger trigger is not authority to retry an input
-        // admission failure. Veto the whole stage before considering any tier.
-        for execution in executions
-            .iter()
-            .filter(|execution| execution.status == AgentStatus::Failed)
-        {
-            if agent_execution_runtime_facts::find_by_execution_id(&self.pool, execution.id)
-                .await?
-                .is_some_and(|facts| {
-                    facts.supervision_classification.as_deref()
-                        == Some("input_context_preflight_failed")
-                })
-            {
-                return Ok(false);
-            }
-        }
 
         for execution in executions
             .iter()

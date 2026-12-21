@@ -324,6 +324,9 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
         "startup catchup AdvanceRun should be queued before the P087 runtime projection rebuild"
     );
 
+    // Startup exposes operator availability before rebuilding derived summaries.
+    // Wait for that same work without scheduling another rebuild.
+    recovery.drain_startup_read_projections().await.unwrap();
     let artifact_noise = sqlx::query(
         r#"SELECT artifact_count, superseded_count, duplicate_candidate_count,
                   archive_eligible_count, updated_at_ms
