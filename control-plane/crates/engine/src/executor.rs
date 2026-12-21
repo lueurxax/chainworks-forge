@@ -9471,7 +9471,8 @@ impl BackgroundExecutor {
             "needs_continuation_reconciliation",
             Some("duplicate_prompt_prevented"),
         )
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn refresh_continuation_heartbeat(

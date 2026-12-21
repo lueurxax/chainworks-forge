@@ -573,7 +573,7 @@ impl Orchestrator {
     }
 
     async fn set_run_status_and_emit(&self, run_id: RunId, status: RunStatus) -> Result<()> {
-        runs::update_status(&self.pool, run_id, status).await?;
+        runs::update_status(&self.pool, run_id, status.clone()).await?;
         let _ = self.events.send(DomainEvent::RunStatusChanged { run_id, status });
         Ok(())
     }

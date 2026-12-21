@@ -87,7 +87,8 @@ async fn deny_source(
             allowed: false,
         }],
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 impl Fixture {
