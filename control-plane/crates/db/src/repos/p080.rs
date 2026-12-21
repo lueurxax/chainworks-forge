@@ -171,18 +171,6 @@ pub struct ClassifierCounts {
     pub total: usize,
 }
 
-/// Classify all `running` agent_executions and upsert into
-/// `p080_readback_heartbeats_v1`. Returns per-class breakdown for metric emission.
-///
-/// Phase 1 rules (diagnose-only, no repair):
-/// - elapsed < 60 s AND session still active    → `warmup_pending`
-/// - session_generation.status = 'ended'        → `acp_startup_stale` (ownership lost)
-/// - elapsed ≥ 300 s                            → `acp_startup_stale`
-/// - P037 prompt supervision marks prompt stale → `acp_prompt_stale`
-/// - unresolved side-effect ledger row exists   → `release_side_effect_drift`
-/// - active helper lease is expired             → `helper_orphan_drift`
-/// - work_item absent or not 'running'          → `scheduler_ownership_drift`
-/// - else                                       → `useful`
 const UPSERT_READBACK_HEARTBEAT_SQL: &str = r#"WITH proposed AS MATERIALIZED (
     SELECT ($1)::text AS run_id, ($2)::text AS stage_id, ($3)::text AS work_item_id, ($4)::text AS stale_class, (1)::bigint AS projection_generation, ($5)::text AS projection_updated_at, ('valid')::text AS projection_integrity, ($6)::text AS readback_json, ($7)::text AS updated_at
 ), changed AS (
@@ -246,6 +234,18 @@ macro_rules! readback_heartbeat_select {
     };
 }
 
+/// Classify all `running` agent_executions and upsert into
+/// `p080_readback_heartbeats_v1`. Returns per-class breakdown for metric emission.
+///
+/// Phase 1 rules (diagnose-only, no repair):
+/// - elapsed < 60 s AND session still active    → `warmup_pending`
+/// - session_generation.status = 'ended'        → `acp_startup_stale` (ownership lost)
+/// - elapsed ≥ 300 s                            → `acp_startup_stale`
+/// - P037 prompt supervision marks prompt stale → `acp_prompt_stale`
+/// - unresolved side-effect ledger row exists   → `release_side_effect_drift`
+/// - active helper lease is expired             → `helper_orphan_drift`
+/// - work_item absent or not 'running'          → `scheduler_ownership_drift`
+/// - else                                       → `useful`
 pub async fn classify_and_upsert_running_executions(pool: &PgPool) -> Result<ClassifierCounts> {
     let now = Utc::now();
     let now_str = now.to_rfc3339();
@@ -480,7 +480,7 @@ pub async fn classify_and_upsert_running_executions(pool: &PgPool) -> Result<Cla
             &work_item_id,
             stale_class,
             &now_str,
-            readback_json_str,
+            &readback_json_str,
         )
         .await
         .with_context(|| format!("p080 upsert readback work_item_id={work_item_id}"))?;
@@ -3309,7 +3309,8 @@ mod tests {
     }
 
     async fn setup_seeded_db() -> PgPool {
-        let pool = setup_seeded_db().await;
+        let pool = setup_db().await;
+        seed_rollout_control_if_absent(&pool).await.unwrap();
         pool
     }
 
