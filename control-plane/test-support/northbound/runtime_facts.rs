@@ -36,7 +36,7 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
 }
 
 pub(crate) async fn seed_execution(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     session_reuse_disposition: &str,
     session_reset_reason: Option<&str>,
     issue_artifact_id: bool,

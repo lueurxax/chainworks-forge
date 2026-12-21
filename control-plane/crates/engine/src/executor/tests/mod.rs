@@ -72,27 +72,27 @@ fn no_output_produced() -> TaskValidationSummary {
     validation_summary(vec![], false, Some((ValidationFailureClass::NoOutputProduced, "required output was not produced")))
 }
 
-async fn seed_idea_and_run_sql(pool: &sqlx::SqlitePool, idea_id: &str, run_id: &str, now: &str) {
-    sqlite_fixture::execute!(
+async fn seed_idea_and_run_sql(pool: &sqlx::PgPool, idea_id: &str, run_id: &str, now: &str) {
+    pg_test_support::execute!(
         pool,
-        "INSERT INTO ideas (id,title,body,status,created_at) VALUES (?,'idea','body','active',?)",
+        "INSERT INTO ideas (id,title,body,status,created_at) VALUES ($1,'idea','body','active',$2)",
         idea_id, now,
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         pool,
-        "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root) VALUES (?,?,'running','wf','Workflow','/tmp/ws','/tmp/art',?,'/tmp/cw-run')",
+        "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root) VALUES ($1,$2,'running','wf','Workflow','/tmp/ws','/tmp/art',$3,'/tmp/cw-run')",
         run_id, idea_id, now,
     );
 }
 
-async fn shared_writer_pool() -> (sqlx::SqlitePool, Arc<DbWriter>) {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+async fn shared_writer_pool() -> (sqlx::PgPool, Arc<DbWriter>) {
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool.clone()));
     db::writer::register_shared_writer(&pool, writer.clone()).await.unwrap();
     (pool, writer)
 }
 
-fn test_executor(pool: &sqlx::SqlitePool) -> BackgroundExecutor {
+fn test_executor(pool: &sqlx::PgPool) -> BackgroundExecutor {
     let events = crate::event_bus::new_bus(8);
     let queue = WorkQueue::new(pool.clone());
     let orchestrator = Arc::new(Orchestrator::new(pool.clone(), events.clone(), queue.clone()));
@@ -158,7 +158,7 @@ fn test_capture(source: acp::AcpCompletionCaptureSource, text: &str) -> acp::Acp
 
 #[tokio::test]
 async fn proposal_065_operator_retry_instruction_reaches_prompt_and_delivery_readback() {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let run_id = RunId::new();
     let source_stage_execution_id = domain::ids::StageExecutionId::new();
     let retry_stage_execution_id = domain::ids::StageExecutionId::new();
@@ -166,9 +166,9 @@ async fn proposal_065_operator_retry_instruction_reaches_prompt_and_delivery_rea
     let now = chrono::Utc::now();
     seed_idea_and_run_sql(&pool, "idea-p065-executor", &run_id.to_string(), &now.to_rfc3339()).await;
     for (id, status, attempt) in [(source_stage_execution_id, "failed", 1_i64), (retry_stage_execution_id, "running", 2_i64)] {
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
-            "INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,'proposal_refined','Proposal refined',?,1,?,?)",
+            "INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES ($1,$2,'proposal_refined','Proposal refined',$3,1,$4,$5)",
             id.to_string(), run_id.to_string(), status, attempt, now.to_rfc3339(),
         );
     }
@@ -232,7 +232,7 @@ async fn p017_only_stale_mediation_outputs_settle_as_ignored() {
         seed_retry_ledger_run(&pool, run_id, now).await;
         if let Some(status) = status {
             let timestamp = if med_id == "unreadable" { "invalid".to_owned() } else { now.to_rfc3339() };
-            sqlx::query("INSERT INTO lead_conflict_mediations (id,run_id,conflict_id,conflict_fingerprint,lead_agent_id,status,created_at,updated_at) VALUES (?1,?2,'conflict','fingerprint','lead',?3,?4,?4)")
+            sqlx::query("INSERT INTO lead_conflict_mediations (id,run_id,conflict_id,conflict_fingerprint,lead_agent_id,status,created_at,updated_at) VALUES ($1,$2,'conflict','fingerprint','lead',$3,$4,$4)")
                 .bind(med_id).bind(run_id.to_string()).bind(status).bind(timestamp).execute(&pool).await.unwrap();
         }
         let execution = domain::agent::AgentExecution {
@@ -246,7 +246,7 @@ async fn p017_only_stale_mediation_outputs_settle_as_ignored() {
         let after = agent_executions::find_by_id(&pool, execution.id).await.unwrap().unwrap();
         let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, execution.id).await.unwrap();
         let metrics = db::repos::workflow_conflicts::list_metric_events_for_run(&pool, run_id).await.unwrap();
-        let rebuilt: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_summaries WHERE run_id = ?)").bind(run_id.to_string()).fetch_one(&pool).await.unwrap();
+        let rebuilt: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_summaries WHERE run_id = $1)").bind(run_id.to_string()).fetch_one(&pool).await.unwrap();
         assert_eq!(rebuilt, ignored, "{med_id}");
         if ignored {
             assert_eq!(after.status, AgentStatus::Failed);
@@ -267,13 +267,13 @@ async fn p017_only_stale_mediation_outputs_settle_as_ignored() {
     writer.shutdown().await;
 }
 
-async fn seed_retry_ledger_run(pool: &sqlx::SqlitePool, run_id: RunId, now: chrono::DateTime<chrono::Utc>) {
+async fn seed_retry_ledger_run(pool: &sqlx::PgPool, run_id: RunId, now: chrono::DateTime<chrono::Utc>) {
     seed_idea_and_run_sql(pool, &domain::ids::IdeaId::new().to_string(), &run_id.to_string(), &now.to_rfc3339()).await;
 }
 
 #[tokio::test]
 async fn targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger() {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let (run_id, now) = (RunId::new(), chrono::Utc::now());
     seed_retry_ledger_run(&pool, run_id, now).await;
 
@@ -306,7 +306,7 @@ async fn targeted_p058_retry_refreshes_stale_tier_from_the_durable_ledger() {
 
 #[tokio::test]
 async fn operator_targeted_retry_starts_fresh_chain_after_terminal_p058_pause() {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let (run_id, now) = (RunId::new(), chrono::Utc::now());
     seed_retry_ledger_run(&pool, run_id, now).await;
 
@@ -385,8 +385,8 @@ async fn prompt_sent_persists_provider_session_before_terminal_result() {
     let (pool, _writer) = shared_writer_pool().await;
     let (now, run_id, agent_execution_id) = ("2026-07-25T00:00:00Z", RunId::new(), domain::ids::AgentExecutionId::new());
     seed_idea_and_run_sql(&pool, "idea-1", &run_id.to_string(), now).await;
-    sqlite_fixture::execute!(&pool, "INSERT INTO session_lineages (id,run_id,agent_id,lineage_id,session_reuse_scope,created_at) VALUES ('lineage-1',?,'security_checker','lineage-key','stage',?)", run_id.to_string(), now);
-    sqlite_fixture::execute!(&pool, "INSERT INTO session_generations (id,lineage_id,generation,invocation_owner_key,binding_fingerprint,working_directory,workspace_mode,runtime_provider,runtime_model,status,turn_count,created_at) VALUES ('generation-1','lineage-1',1,'owner-1','binding-1','/tmp/ws','shared','codex','gpt-5.5','active',3,?)", now);
+    pg_test_support::execute!(&pool, "INSERT INTO session_lineages (id,run_id,agent_id,lineage_id,session_reuse_scope,created_at) VALUES ('lineage-1',$1,'security_checker','lineage-key','stage',$2)", run_id.to_string(), now);
+    pg_test_support::execute!(&pool, "INSERT INTO session_generations (id,lineage_id,generation,invocation_owner_key,binding_fingerprint,working_directory,workspace_mode,runtime_provider,runtime_model,status,turn_count,created_at) VALUES ('generation-1','lineage-1',1,'owner-1','binding-1','/tmp/ws','shared','codex','gpt-5.5','active',3,$1)", now);
 
     let update = acp::AcpPromptProgressUpdate {
         run_id, agent_execution_id: Some(agent_execution_id.clone()), stage_execution_id: Some("stage-exec-1".into()),
@@ -568,8 +568,8 @@ async fn p086_resurrection_launch_observer_persists_process_before_attaching() {
     let (pool, _writer) = shared_writer_pool().await;
     let now = "2026-06-20T00:00:00Z";
     seed_idea_and_run_sql(&pool, "idea-1", "run-1", now).await;
-    sqlite_fixture::execute!(&pool, "INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at) VALUES ('stage-exec-1','run-1','state_1','Stage','completed',?)", now);
-    sqlite_fixture::execute!(&pool, "INSERT INTO agent_executions (id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id) VALUES ('agent-exec-1','stage-exec-1','code_writer','claude','completed',?,?,'stage_execution','stage-exec-1')", now, now);
+    pg_test_support::execute!(&pool, "INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at) VALUES ('stage-exec-1','run-1','state_1','Stage','completed',$1)", now);
+    pg_test_support::execute!(&pool, "INSERT INTO agent_executions (id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id) VALUES ('agent-exec-1','stage-exec-1','code_writer','claude','completed',$1,$2,'stage_execution','stage-exec-1')", now, now);
     let admission = db::repos::agent_work_continuations::ContinuationAdmission {
         continuation_id: "cont-launch".into(), command_journal_id: "cmd-cont-launch".into(), run_id: "run-1".into(),
         stage_execution_id: "stage-exec-1".into(), agent_execution_id: "agent-exec-1".into(), mode: "provider_session_resurrection".into(),
@@ -1344,11 +1344,11 @@ fn provider_quota_prompt_error_skips_output_contract_repair() {
 
 #[tokio::test]
 async fn p049_input_context_continuation_recovers_only_exact_durable_source() {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let (run_id, stage_id, agent_id) = (RunId::new(), domain::ids::StageExecutionId::new().to_string(), domain::ids::AgentExecutionId::new().to_string());
     let manifest = serde_json::json!({ "run_id": run_id, "artifacts": [{"name": "proposal", "path": "/frozen/proposal", "size_bytes": 7, "sha256": "a".repeat(64)}] });
     let payload = serde_json::json!({ "stage_execution_id": stage_id, "p058_claimed": {"agent_execution_id": agent_id}, "prompt": format!("CHAINWORKS_INPUT_MANIFEST_V1 {manifest}\nOriginal task") });
-    sqlx::query("INSERT INTO work_items (id, kind, payload_json, status, run_id, created_at, scheduled_at) VALUES ('source', 'invoke_agent', ?1, 'completed', ?2, ?3, ?3)")
+    sqlx::query("INSERT INTO work_items (id, kind, payload_json, status, run_id, created_at, scheduled_at) VALUES ('source', 'invoke_agent', $1, 'completed', $2, $3, $3)")
         .bind(payload.to_string()).bind(run_id.to_string()).bind(chrono::Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
 
     let recovered = input_manifest_for_continuation(&pool, run_id, &stage_id, &agent_id).await.unwrap().expect("continuation must retain source manifest");
@@ -1364,11 +1364,11 @@ async fn p049_input_context_continuation_recovers_only_exact_durable_source() {
 
 #[tokio::test]
 async fn p049_input_context_continuation_rejects_unreadable_binding_not_legacy_prompt() {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let run_id = RunId::new();
     for (prompt, expected_error) in [(None, true), (Some("CHAINWORKS_INPUT_MANIFEST_V1 {invalid}"), true), (Some("Legacy task with no bound artifact snapshots"), false)] {
         let payload = serde_json::json!({ "stage_execution_id": "stage", "p058_claimed": {"agent_execution_id": "agent"}, "prompt": prompt });
-        sqlx::query("INSERT OR REPLACE INTO work_items (id, kind, payload_json, status, run_id, created_at, scheduled_at) VALUES ('source', 'invoke_agent', ?1, 'completed', ?2, ?3, ?3)")
+        sqlx::query("INSERT OR REPLACE INTO work_items (id, kind, payload_json, status, run_id, created_at, scheduled_at) VALUES ('source', 'invoke_agent', $1, 'completed', $2, $3, $3)")
             .bind(payload.to_string()).bind(run_id.to_string()).bind(chrono::Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
         let result = input_manifest_for_continuation(&pool, run_id, "stage", "agent").await;
         if expected_error { assert!(result.unwrap_err().to_string().contains("input_context_continuation_")); } else { assert_eq!(result.unwrap(), None); }

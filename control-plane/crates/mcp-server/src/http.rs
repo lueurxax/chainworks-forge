@@ -1,6 +1,6 @@
 //! MCP Streamable HTTP transport (MCP spec 2025-03-26).
 //!
-//! Single `/mcp` endpoint:
+//! JSON-RPC endpoint and separate, bounded binary proof streams:
 //! - POST: client sends JSON-RPC request, server responds with JSON or 202.
 //! - Session tracked via `Mcp-Session-Id` header.
 //!
@@ -34,6 +34,10 @@ pub fn routes(mcp: Arc<McpServer>) -> Router {
     Router::new()
         .route("/mcp", post(handle_mcp_post))
         .layer(DefaultBodyLimit::max(MCP_HTTP_BODY_LIMIT_BYTES))
+        .route("/mcp/runs/{run}/workflow-proofs/{stage}/{execution}/{base}/{name}/{digest}",
+            axum::routing::put(crate::server::workflow_proofs::upload))
+        .route("/mcp/runs/{run}/workflow-outputs/{generation}/{name}/proofs/{digest}",
+            axum::routing::get(crate::server::workflow_proofs::download))
         .with_state(mcp)
 }
 
@@ -53,6 +57,8 @@ async fn handle_mcp_post(
     body: String,
 ) -> Response {
     let native_received_at_ms = chrono::Utc::now().timestamp_millis();
+    use db::writer::owner::trace_mono_us;
+    let handler_us = trace_mono_us();
     let inbound_request_id = request_id.map(|Extension(r)| r.0);
 
     let trimmed = body.trim();
@@ -135,6 +141,7 @@ async fn handle_mcp_post(
     // ── Resolve principal from Authorization header ──────────────────────
     // SEC-P081-M002: derive token_id here before losing the raw token; only the
     // derived id (sha256 hex) is propagated downstream — the raw token never leaves.
+    let auth_start_us = trace_mono_us();
     let (principal, resolved_token_id) = {
         let auth_header = headers.get("authorization").and_then(|v| v.to_str().ok());
         match auth_header {
@@ -165,6 +172,7 @@ async fn handle_mcp_post(
         }
     };
 
+    let auth_end_us = trace_mono_us();
     // Parse JSON-RPC request
     let request: JsonRpcRequest = match serde_json::from_str(trimmed) {
         Ok(r) => r,
@@ -204,6 +212,25 @@ async fn handle_mcp_post(
         tracing::info!(agent_execution_id=%execution,native_received_at_ms,
             "review_storage_native_arrival");
     }
+    let list_rpc = request.params.as_ref().and_then(|params| {
+        if request.method == "tools/call"
+            && crate::tools::canonical_tool_name(params.get("name")?.as_str()?) == "runs.list"
+        {
+            request.id.as_ref()?.as_u64()
+        } else {
+            None
+        }
+    });
+    let operator_tag = request.params.as_ref().and_then(|params| {
+        if request.method != "tools/call" || !matches!(
+            crate::tools::canonical_tool_name(params.get("name")?.as_str()?),
+            "stages.retry" | "approvals.resolve"
+        ) {
+            return None;
+        }
+        Some(db::writer::owner::trace_item_id(params.pointer("/arguments/caller_request_id")?.as_str()?))
+    });
+    let dispatch_us = trace_mono_us();
     let rid_for_errors = inbound_request_id.clone();
     let response = request_context::scope_request_id(
         inbound_request_id,
@@ -228,7 +255,17 @@ async fn handle_mcp_post(
         info!("MCP HTTP: new session initialized");
     }
 
-    json_response(StatusCode::OK, &response, session_id.as_deref())
+    let reply = json_response(StatusCode::OK, &response, session_id.as_deref());
+    if let (Some(list_rpc), Some(ingress_us)) = (list_rpc, graphql_server::request_id::ingress_us()) {
+        tracing::debug!(target:"db::pool", list_rpc, ingress_us, handler_us, auth_start_us, auth_end_us,
+            dispatch_us, reply_ready_us=trace_mono_us(), "run list HTTP intervals");
+    }
+    if let (Some(tag), Some(ingress_us)) = (operator_tag, graphql_server::request_id::ingress_us()) {
+        tracing::debug!(target:"db::pool", operator_request_hash=%tag,
+            ingress_us, handler_us, auth_start_us, auth_end_us, dispatch_us,
+            reply_ready_us=trace_mono_us(), "operator HTTP intervals");
+    }
+    reply
 }
 
 /// SEC-P080-HIGH-001: retained for unit tests; the gate was removed (all requests
@@ -613,7 +650,6 @@ fn json_response(
 mod tests {
     use super::*;
 
-    use db::pool::create_pool;
     use engine::command_handler::CommandHandler;
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
@@ -952,7 +988,7 @@ mod tests {
     }
 
     async fn test_server() -> Arc<McpServer> {
-        let pool = create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
         db::writer::register_shared_writer(&pool, writer)
             .await
@@ -968,7 +1004,7 @@ mod tests {
     }
 
     async fn test_server_with_boundary_policy() -> Arc<McpServer> {
-        let pool = create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
         db::writer::register_shared_writer(&pool, writer)
             .await
@@ -1073,7 +1109,7 @@ mod tests {
         let server = Arc::new(
             McpServer::new(
                 {
-                    let pool = create_pool("sqlite::memory:").await.unwrap();
+                    let pool = crate::pg_fixture::open("").await.unwrap();
                     let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
                     db::writer::register_shared_writer(&pool, writer)
                         .await
@@ -1081,9 +1117,9 @@ mod tests {
                     pool
                 },
                 Arc::new(CommandHandler::new(
-                    create_pool("sqlite::memory:").await.unwrap(),
+                    crate::pg_fixture::open("").await.unwrap(),
                     event_bus::new_bus(64),
-                    WorkQueue::new(create_pool("sqlite::memory:").await.unwrap()),
+                    WorkQueue::new(crate::pg_fixture::open("").await.unwrap()),
                 )),
                 auth::PrincipalTable::test_fixture(),
             )

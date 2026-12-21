@@ -2,7 +2,7 @@
 //! Boundary authorization must be rechecked before every lookup, including replay.
 use anyhow::{ensure, Result};
 use domain::run_carry_forward_api::RunContinuationCommandResultV1;
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
 #[derive(Debug, thiserror::Error)]
 #[error("continuation command commit outcome unknown")]
@@ -39,28 +39,28 @@ fn decode(
 }
 
 pub async fn find(
-    pool: &SqlitePool,
+    pool: &PgPool,
     caller: &str,
     request: &str,
     command: &str,
     intent: &str,
 ) -> Result<Option<RunContinuationCommandResultV1>> {
-    let row=sqlx::query_as("SELECT command,intent_sha256,result_json FROM run_continuation_commands WHERE caller_fingerprint=? AND caller_request_id=?")
+    let row=sqlx::query_as("SELECT command,intent_sha256,result_json FROM run_continuation_commands WHERE caller_fingerprint=$1 AND caller_request_id=$2")
         .bind(caller).bind(request).fetch_optional(pool).await?;
     decode(row, command, intent)
 }
 
 pub async fn find_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &CommandIdentity<'_>,
 ) -> Result<Option<RunContinuationCommandResultV1>> {
-    let row=sqlx::query_as("SELECT command,intent_sha256,result_json FROM run_continuation_commands WHERE caller_fingerprint=? AND caller_request_id=?")
+    let row=sqlx::query_as("SELECT command,intent_sha256,result_json FROM run_continuation_commands WHERE caller_fingerprint=$1 AND caller_request_id=$2")
         .bind(id.caller_fingerprint).bind(id.caller_request_id).fetch_optional(&mut **tx).await?;
     decode(row, id.command, id.intent_sha256)
 }
 
 pub async fn record_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &CommandIdentity<'_>,
     source: &str,
     result: &RunContinuationCommandResultV1,
@@ -76,7 +76,7 @@ pub async fn record_tx(
         ensure!(previous == *result, "idempotency_conflict");
         return Ok(());
     }
-    sqlx::query("INSERT INTO run_continuation_commands(caller_fingerprint,caller_request_id,command,intent_sha256,source_run_id,operation_id,result_json,created_at) VALUES (?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO run_continuation_commands(caller_fingerprint,caller_request_id,command,intent_sha256,source_run_id,operation_id,result_json,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind(id.caller_fingerprint).bind(id.caller_request_id).bind(id.command).bind(id.intent_sha256).bind(source)
         .bind(result.operation.as_ref().map(|op|op.operation_id.as_uuid().to_string())).bind(json).bind(chrono::Utc::now().to_rfc3339())
         .execute(&mut **tx).await?;
@@ -96,7 +96,7 @@ pub fn accepted(
 }
 
 pub async fn record_denial(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &CommandIdentity<'_>,
     source: &str,
     operation: Option<&super::run_continuations::Continuation>,

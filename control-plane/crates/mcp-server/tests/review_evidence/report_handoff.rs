@@ -7,7 +7,7 @@ use domain::workflow_conflict::ImplementationHandoffStatus;
 
 pub(super) async fn record_handoff(f: &Fixture, title: &str) -> Result<String> {
     let run = runs::find_by_id(&f.pool, f.run).await?.unwrap();
-    sqlx::query("UPDATE ideas SET title=? WHERE id=?")
+    sqlx::query("UPDATE ideas SET title=$1 WHERE id=$2")
         .bind(title)
         .bind(run.idea_id.to_string())
         .execute(&f.pool)
@@ -77,7 +77,7 @@ pub(super) async fn record_handoff(f: &Fixture, title: &str) -> Result<String> {
     // The full report resource also returns operator-grade ACP permission
     // receipts. Their normalized path is copied by the native transport.
     let agent = domain::ids::AgentExecutionId::new();
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'code_writer','fixture','completed',?)")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,'code_writer','fixture','completed',$3)")
         .bind(agent.to_string()).bind(&f.stage).bind(status.updated_at.to_rfc3339()).execute(&f.pool).await?;
     db::repos::agent_execution_runtime_receipts::upsert(
         &f.pool,
@@ -105,7 +105,7 @@ pub(super) async fn record_handoff(f: &Fixture, title: &str) -> Result<String> {
 async fn p113_complete_reports_admit_shared_idea_for_handoff() -> Result<()> {
     let origin = Fixture::new().await?;
     let target = Fixture::on(origin.pool.clone()).await?;
-    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=?) WHERE id=?")
+    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
         .bind(origin.run.to_string())
         .bind(target.run.to_string())
         .execute(&target.pool)

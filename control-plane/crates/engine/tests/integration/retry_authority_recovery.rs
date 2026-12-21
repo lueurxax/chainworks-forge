@@ -223,7 +223,7 @@ async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
 }
 
 async fn seed_p091_orphan_candidate(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     suffix: &str,
 ) -> (RunId, StageExecutionId) {
     let idea_id = IdeaId::new();
@@ -281,7 +281,7 @@ fn make_p091_side_effect(run_id: RunId, stage_execution_id: StageExecutionId) ->
     }
 }
 
-async fn p091_latest_repair_sample_reasons(pool: &sqlx::SqlitePool) -> Vec<String> {
+async fn p091_latest_repair_sample_reasons(pool: &sqlx::PgPool) -> Vec<String> {
     let rows = sqlx::query("SELECT bounded_samples_json FROM p091_orphan_repair_passes")
         .fetch_all(pool)
         .await
@@ -385,11 +385,11 @@ async fn p091_startup_orphan_repair_preserves_legitimate_waits() {
         .unwrap();
 
     let (_snapshot_run, snapshot_stage) = seed_p091_orphan_candidate(&pool, "snapshot").await;
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         r#"UPDATE stage_executions
-           SET recovery_snapshot_json = ?1
-           WHERE id = ?2"#,
+           SET recovery_snapshot_json = $1
+           WHERE id = $2"#,
         r#"{"recovery_action":"wait_until_retry_after"}"#,
         snapshot_stage.to_string(),
     );
@@ -454,7 +454,7 @@ async fn p091_startup_orphan_repair_terminalizes_stale_active_authority() {
     let stage = stored_stage(&pool, orphan_stage_id).await;
     assert_eq!(stage.status, StageStatus::Skipped);
     let terminal_reason: String =
-        sqlx::query_scalar("SELECT terminal_reason FROM stage_executions WHERE id = ?1")
+        sqlx::query_scalar("SELECT terminal_reason FROM stage_executions WHERE id = $1")
             .bind(orphan_stage_id.to_string())
             .fetch_one(&pool)
             .await
@@ -540,13 +540,13 @@ async fn auto_contract_retry_authority_gap_recovery_completes_valid_legacy_invok
     let mut stage = make_stage(stage_id, run_id, StageStatus::Running);
     stage.retry_reason = Some("auto_contract_output_retry:security_checker".into());
     stages::insert(&pool, &stage).await.unwrap();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         r#"INSERT INTO agent_executions
            (id, stage_execution_id, agent_id, provider, provider_family, model, status,
             started_at, completed_at, owner_kind, owner_id)
-           VALUES (?1, ?2, 'security_checker', 'claude_acp', 'claude', 'sonnet',
-                   'completed', ?3, ?4, 'stage_execution', ?2)"#,
+           VALUES ($1, $2, 'security_checker', 'claude_acp', 'claude', 'sonnet',
+                   'completed', $3, $4, 'stage_execution', $2)"#,
         retry_exec_id.to_string(),
         stage_id.to_string(),
         Utc::now().to_rfc3339(),
@@ -666,13 +666,13 @@ async fn check_stale_authority_recovery(has_source_claim: bool) {
     )
     .await;
 
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         r#"INSERT INTO agent_executions
            (id, stage_execution_id, agent_id, provider, provider_family, model, status,
             started_at, completed_at, owner_kind, owner_id)
-           VALUES (?1, ?2, 'proposal_implementation_auditor', 'codex', 'codex', 'gpt-5.6',
-                   'completed', ?3, ?4, 'stage_execution', ?2)"#,
+           VALUES ($1, $2, 'proposal_implementation_auditor', 'codex', 'codex', 'gpt-5.6',
+                   'completed', $3, $4, 'stage_execution', $2)"#,
         agent_execution_id.to_string(),
         stage_id.to_string(),
         now.to_rfc3339(),
@@ -1052,7 +1052,7 @@ async fn p091_completed_targeted_retry_advances_the_workflow() {
 }
 
 async fn seed_p091_runtime_target_case(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     idea_id: IdeaId,
     target_id: StageExecutionId,
@@ -1071,7 +1071,7 @@ async fn seed_p091_runtime_target_case(
 }
 
 async fn insert_p091_authority_row(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     authority_id: &str,
     run_id: RunId,
     stage_id: &str,
@@ -1081,12 +1081,12 @@ async fn insert_p091_authority_row(
     source_invoke_work_item_id: Option<&str>,
 ) {
     let now = Utc::now().to_rfc3339();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         pool,
         r#"INSERT INTO retry_stage_execution_authorities
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, authority_state, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
         authority_id,
         run_id.to_string(),
         stage_id,
@@ -1317,7 +1317,7 @@ async fn p091_runtime_advance_matrix_returns_typed_target_authority_outcomes() {
 }
 
 async fn seed_valid_output_facts(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     execution_id: AgentExecutionId,
     now: chrono::DateTime<Utc>,
 ) {
@@ -1330,7 +1330,7 @@ async fn seed_valid_output_facts(
 }
 
 async fn seed_completed_retry_output(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     stage_execution_id: StageExecutionId,
     agent_execution_id: AgentExecutionId,
@@ -1371,7 +1371,7 @@ async fn seed_completed_retry_output(
 }
 
 async fn seed_p091_post_invoke_settlement_case(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     entry_kind: &str,
     should_fail: bool,
 ) -> (RunId, StageExecutionId, StageExecutionId, String) {
@@ -1529,7 +1529,7 @@ async fn p091_post_invoke_completion_failure_settle_exact_retry_target_end_to_en
 }
 
 async fn seed_p092_stranded_retry_payload_case(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
 ) -> (RunId, StageExecutionId, StageExecutionId, String) {
     let (idea_id, run_id, target_id) = new_stage_ids();
     let stale_id = StageExecutionId::new();
@@ -1697,7 +1697,7 @@ async fn p082_retry_agent_execution_stale_rejection_writes_valid_r08_readback() 
     let row = sqlx::query(
         r#"SELECT payload_json, error
            FROM command_journal
-           WHERE run_id = ?1 AND command_type = 'RetryStage'
+           WHERE run_id = $1 AND command_type = 'RetryStage'
            ORDER BY created_at DESC
            LIMIT 1"#,
     )
@@ -1865,7 +1865,7 @@ async fn p092_live_helper_emits_source_provenance_reason_for_source_only_repair(
     let mut payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
     payload["target_stage_execution_id"] = serde_json::json!(target_id.to_string());
     invoke.payload_json = serde_json::to_string(&payload).unwrap();
-    sqlx::query("UPDATE work_items SET payload_json = ?1 WHERE id = ?2")
+    sqlx::query("UPDATE work_items SET payload_json = $1 WHERE id = $2")
         .bind(&invoke.payload_json)
         .bind(&invoke_id)
         .execute(&pool)
@@ -1911,7 +1911,7 @@ async fn p092_live_helper_emits_valid_recovery_reason_for_clean_stranded_retry()
         .as_object_mut()
         .unwrap()
         .remove("source_work_item_id");
-    sqlx::query("UPDATE work_items SET payload_json = ?1 WHERE id = ?2")
+    sqlx::query("UPDATE work_items SET payload_json = $1 WHERE id = $2")
         .bind(serde_json::to_string(&payload).unwrap())
         .bind(&invoke_id)
         .execute(&pool)

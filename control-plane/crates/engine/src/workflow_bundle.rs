@@ -22,7 +22,7 @@ use db::{
 };
 use domain::ids::RunId;
 use serde::{Deserialize, Serialize};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, PgPool};
 
 mod native;
 pub use native::*;
@@ -87,7 +87,7 @@ impl PinnedFileBundle {
 /// Export one complete, accepted proposal generation. No candidate paths are
 /// accepted and no SQLite acceptance record is created or changed by export.
 pub async fn export_accepted_bundle(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     generation: i64,
     export_root: &Path,
@@ -143,7 +143,7 @@ pub async fn export_accepted_bundle(
 /// New readers hold while the exported pointer disagrees with the latest
 /// accepted proposal generation. Already pinned readers remain coherent.
 pub async fn pin_file_bundle(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     export_root: &Path,
 ) -> Result<PinnedFileBundle> {
@@ -165,15 +165,15 @@ fn bundle_root(root: &Path, run: RunId) -> PathBuf {
 }
 
 async fn latest_proposal_generation(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run: RunId,
 ) -> Result<Option<i64>> {
     Ok(sqlx::query_scalar(
         "SELECT MAX(generation) FROM (
-           SELECT generation FROM workflow_output_versions WHERE run_id=?1
+           SELECT generation FROM workflow_output_versions WHERE run_id=$1
              AND name IN ('proposal_current','proposal_revision_summary','proposal_feedback_coverage')
            UNION ALL
-           SELECT generation FROM workflow_output_absences WHERE run_id=?1
+           SELECT generation FROM workflow_output_absences WHERE run_id=$1
              AND name IN ('proposal_current','proposal_revision_summary','proposal_feedback_coverage')
          )",
     )
@@ -183,7 +183,7 @@ async fn latest_proposal_generation(
 }
 
 async fn accepted_bundle(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     generation: i64,
 ) -> Result<(Manifest, BTreeMap<String, String>)> {

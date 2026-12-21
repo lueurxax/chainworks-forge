@@ -55,6 +55,11 @@ pub struct AcpCloseOutcome {
 }
 
 impl AcpSession {
+    pub(crate) fn bind_source_gate(&mut self, gate: crate::source_confinement::PromptGate) {
+        self.restricted_evidence = true;
+        self.transport.source_gate = Some(gate);
+    }
+
     /// Start a new transport-backed ACP session from a spawned subprocess.
     pub async fn start(
         child: tokio::process::Child,
@@ -1085,12 +1090,21 @@ fn find_file_named(root: &Path, name: &str) -> Result<Option<PathBuf>> {
 pub struct AcpSessionHandle {
     inner: Arc<Mutex<AcpSession>>,
     close_tx: watch::Sender<bool>,
+    source_confined: bool,
 }
 
 impl AcpSessionHandle {
+    pub(crate) fn same_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub fn new(session: AcpSession) -> Self {
         let (close_tx, _close_rx) = watch::channel(false);
-        Self { inner: Arc::new(Mutex::new(session)), close_tx }
+        Self {
+            source_confined: session.transport.source_gate.is_some(),
+            inner: Arc::new(Mutex::new(session)),
+            close_tx,
+        }
     }
 
     /// Send a prompt through the live session.
@@ -1107,6 +1121,8 @@ impl AcpSessionHandle {
         let mut close_rx = self.close_tx.subscribe();
         self.inner.lock().await.prompt_with_optional_close_signal(req, Some(&mut close_rx), progress_sink).await
     }
+
+    pub(crate) fn is_source_confined(&self)->bool { self.source_confined }
 
     /// Signal an in-flight prompt to stop without waiting for its session lock.
     pub fn request_close(&self) { Self::send_close_signal(&self.close_tx); }

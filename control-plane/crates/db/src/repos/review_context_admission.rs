@@ -9,7 +9,7 @@ use anyhow::Result;
 use domain::{ids::RunId, review_context::SourceReference};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{Row, PgConnection, PgPool};
 
 use crate::evidence_spool::sha256_hex;
 
@@ -93,11 +93,11 @@ pub enum AdmissionError {
     InvalidRequest,
 }
 
-pub async fn readback(pool: &SqlitePool) -> Result<AdmissionState> {
+pub async fn readback(pool: &PgPool) -> Result<AdmissionState> {
     readback_conn(&mut *pool.acquire().await?).await
 }
 
-pub async fn readback_conn(conn: &mut SqliteConnection) -> Result<AdmissionState> {
+pub async fn readback_conn(conn: &mut PgConnection) -> Result<AdmissionState> {
     let row = sqlx::query("SELECT * FROM review_context_admission WHERE singleton=1")
         .fetch_one(conn)
         .await?;
@@ -105,7 +105,7 @@ pub async fn readback_conn(conn: &mut SqliteConnection) -> Result<AdmissionState
     let gate: Option<String> = row.try_get("gate_attestation_json")?;
     Ok(AdmissionState {
         revision: row.try_get("revision")?,
-        enabled: row.try_get("enabled")?,
+        enabled: row.try_get::<i64, _>("enabled")? == 1,
         reason: row.try_get("reason")?,
         latest_shadow_id: row.try_get("latest_shadow_id")?,
         proof_reference: proof.map(|json| serde_json::from_str(&json)).transpose()?,
@@ -115,18 +115,18 @@ pub async fn readback_conn(conn: &mut SqliteConnection) -> Result<AdmissionState
 
 /// Called in the same engine transaction that records the mismatch diagnosis.
 pub async fn disable_admission_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     reason: &str,
 ) -> Result<AdmissionState> {
     if reason.trim().is_empty() {
         return Err(AdmissionError::InvalidRequest.into());
     }
-    sqlx::query("UPDATE review_context_admission SET revision=revision+1,enabled=0,reason=?,proof_json=NULL,gate_attestation_json=NULL WHERE singleton=1 AND (enabled!=0 OR reason!=? OR proof_json IS NOT NULL OR gate_attestation_json IS NOT NULL)")
+    sqlx::query("UPDATE review_context_admission SET revision=revision+1,enabled=0,reason=$1,proof_json=NULL,gate_attestation_json=NULL WHERE singleton=1 AND (enabled!=0 OR reason!=$2 OR proof_json IS NOT NULL OR gate_attestation_json IS NOT NULL)")
         .bind(reason).bind(reason).execute(&mut *conn).await?;
     readback_conn(conn).await
 }
 
-pub async fn disable_admission(pool: &SqlitePool, reason: &str) -> Result<AdmissionState> {
+pub async fn disable_admission(pool: &PgPool, reason: &str) -> Result<AdmissionState> {
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "review_context_admission.disable")
             .await?;
@@ -140,7 +140,7 @@ pub async fn disable_admission(pool: &SqlitePool, reason: &str) -> Result<Admiss
 /// qualified IDs, requirement flags, criteria and source edges. Comparing only
 /// counts is deliberately insufficient. Access is a server-derived result.
 pub async fn record_shadow_result_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     review_pass_id: &str,
     expected: &Value,
@@ -163,7 +163,7 @@ pub async fn record_shadow_result_tx(
 /// Keep that key in the existing unique storage slot; public readback carries
 /// the actual accepted review identity, not a delivery-key string.
 pub async fn record_shadow_observation_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     review_pass_id: &str,
     observation_key: &str,
@@ -181,7 +181,7 @@ pub async fn record_shadow_observation_tx(
         projected,
         access_verified,
     ))?);
-    let prior: Option<(String,String)> = sqlx::query_as("SELECT request_sha256,result_json FROM review_context_shadow_results WHERE run_id=? AND review_pass_id=?")
+    let prior: Option<(String,String)> = sqlx::query_as("SELECT request_sha256,result_json FROM review_context_shadow_results WHERE run_id=$1 AND review_pass_id=$2")
         .bind(run_id.to_string()).bind(observation_key).fetch_optional(&mut *conn).await?;
     if let Some((hash, result)) = prior {
         if hash != request_sha256 {
@@ -224,7 +224,7 @@ pub async fn record_shadow_observation_tx(
     };
     // Excludes its own digest; all other proof fields are bound by this hash.
     result.shadow_sha256 = sha256_hex(&serde_json::to_vec(&result)?);
-    sqlx::query("INSERT INTO review_context_shadow_results VALUES (?,?,?,?,?)")
+    sqlx::query("INSERT INTO review_context_shadow_results VALUES ($1,$2,$3,$4,$5)")
         .bind(&shadow_id)
         .bind(run_id.to_string())
         .bind(observation_key)
@@ -232,8 +232,8 @@ pub async fn record_shadow_observation_tx(
         .bind(serde_json::to_string(&result)?)
         .execute(&mut *conn)
         .await?;
-    sqlx::query("UPDATE review_context_admission SET revision=?,latest_shadow_id=?,enabled=?,reason=?,proof_json=?,gate_attestation_json=? WHERE singleton=1")
-        .bind(result.admission_revision).bind(&shadow_id).bind(passed && state.enabled)
+    sqlx::query("UPDATE review_context_admission SET revision=$1,latest_shadow_id=$2,enabled=$3,reason=$4,proof_json=$5,gate_attestation_json=$6 WHERE singleton=1")
+        .bind(result.admission_revision).bind(&shadow_id).bind(i64::from(passed && state.enabled))
         .bind(if passed {if state.enabled {"enabled"}else{"release_proof_required"}}else{"shadow_parity_mismatch"})
         .bind(if passed {state.proof_reference.map(|p|serde_json::to_string(&p)).transpose()?}else{None})
         .bind(if passed {state.gate_attestation.map(|proof|serde_json::to_string(&proof)).transpose()?}else{None})
@@ -241,16 +241,16 @@ pub async fn record_shadow_observation_tx(
     Ok(result)
 }
 
-pub async fn read_shadow(pool: &SqlitePool, shadow_id: &str) -> Result<Option<ShadowResult>> {
+pub async fn read_shadow(pool: &PgPool, shadow_id: &str) -> Result<Option<ShadowResult>> {
     read_shadow_conn(&mut *pool.acquire().await?, shadow_id).await
 }
 
 async fn read_shadow_conn(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     shadow_id: &str,
 ) -> Result<Option<ShadowResult>> {
     let body: Option<String> = sqlx::query_scalar(
-        "SELECT result_json FROM review_context_shadow_results WHERE shadow_id=?",
+        "SELECT result_json FROM review_context_shadow_results WHERE shadow_id=$1",
     )
     .bind(shadow_id)
     .fetch_optional(conn)

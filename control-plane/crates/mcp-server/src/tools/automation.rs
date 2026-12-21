@@ -386,16 +386,6 @@ fn resolve_meta_root() -> PathBuf {
             return PathBuf::from(root);
         }
     }
-    if let Ok(db_url) = std::env::var("DATABASE_URL") {
-        let path_str = db_url.strip_prefix("sqlite://").unwrap_or(&db_url);
-        let path_str = path_str.split('?').next().unwrap_or(path_str);
-        if !path_str.is_empty() && path_str != ":memory:" && !path_str.starts_with(':') {
-            let db_path = PathBuf::from(path_str);
-            if let Some(parent) = db_path.parent() {
-                return parent.to_path_buf();
-            }
-        }
-    }
     PathBuf::from(".chainworks")
 }
 

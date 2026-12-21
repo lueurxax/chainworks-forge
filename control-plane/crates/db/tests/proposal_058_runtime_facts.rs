@@ -26,9 +26,14 @@ use domain::ids::{AgentExecutionId, ArtifactId, IdeaId, RunId, StageExecutionId}
 use domain::mediation::OwnerKind;
 use domain::run::Run;
 
-#[path = "fixtures/registered_pool.rs"]
-mod pool_fixture;
-use pool_fixture::registered_pool as test_pool;
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .expect("test shared DbWriter registration failed");
+    pool
+}
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
@@ -39,7 +44,7 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
 }
 
 async fn seed_execution(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
 ) -> (RunId, StageExecutionId, AgentExecutionId, String) {
     use db::writer::{register_shared_writer, DbWriter};
     use std::sync::Arc;
@@ -94,7 +99,7 @@ async fn seed_execution(
 }
 
 async fn seed_escalation_launch(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     agent_execution_id: AgentExecutionId,
     now: chrono::DateTime<Utc>,
@@ -455,7 +460,7 @@ async fn proposal_058_unknown_failure_kind_backfills_raw_debug_from_stored_value
     let pool = test_pool().await;
     let (_run_id, _stage_id, agent_execution_id, _work_item_id) = seed_execution(&pool).await;
     let now = Utc::now().to_rfc3339();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         r#"INSERT INTO agent_execution_runtime_facts
            (agent_execution_id, failure_kind, failure_kind_raw_debug, failure_kind_version,
@@ -464,8 +469,8 @@ async fn proposal_058_unknown_failure_kind_backfills_raw_debug_from_stored_value
             supervision_classification, output_settlement, valid_required_outputs,
             late_output_count, ignored_late_output_count, session_reuse_reason,
             quota_ledger_id, created_at, updated_at)
-           VALUES (?1, 'future_provider_shape', NULL, 1, NULL, 1, NULL, NULL,
-                   NULL, NULL, NULL, 'none', 0, 0, 0, NULL, NULL, ?2, ?2)"#,
+           VALUES ($1, 'future_provider_shape', NULL, 1, NULL, 1, NULL, NULL,
+                   NULL, NULL, NULL, 'none', 0, 0, 0, NULL, NULL, $2, $2)"#,
         agent_execution_id.to_string(),
         now,
     );
@@ -487,20 +492,12 @@ async fn proposal_058_runtime_facts_quota_ledger_id_is_schema_foreign_key() {
     let (_run_id, _stage_execution_id, agent_execution_id, _work_item_id) =
         seed_execution(&pool).await;
 
-    let fk_rows = sqlx::query("PRAGMA foreign_key_list(agent_execution_runtime_facts)")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-    let has_quota_ledger_fk = fk_rows.iter().any(|row| {
-        use sqlx::Row;
-        row.get::<String, _>("from") == "quota_ledger_id"
-            && row.get::<String, _>("table") == "agent_retry_budget_ledger"
-            && row.get::<String, _>("to") == "id"
-    });
-    assert!(
-        has_quota_ledger_fk,
-        "agent_execution_runtime_facts.quota_ledger_id must reference agent_retry_budget_ledger(id)"
-    );
+    let catalog:serde_json::Value=serde_json::from_str(include_str!(
+        "../src/session_store/relational/catalog.json")).unwrap();
+    let schema=catalog.as_array().unwrap().iter().find(|r|r["name"]=="agent_execution_runtime_facts").unwrap();
+    assert!(schema["references"].as_array().unwrap().contains(&serde_json::json!({
+        "local":["quota_ledger_id"],"target":"agent_retry_budget_ledger","foreign":["id"],"on_delete":"restrict"
+    })));
 
     let now = Utc::now();
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
@@ -509,8 +506,9 @@ async fn proposal_058_runtime_facts_quota_ledger_id_is_schema_foreign_key() {
         .await
         .expect_err("dangling quota_ledger_id should violate the FK");
     assert!(
-        error.to_string().contains("FOREIGN KEY") || error.to_string().contains("foreign key"),
-        "unexpected FK error: {error}"
+        error.downcast_ref::<sqlx::Error>().and_then(|e|e.as_database_error())
+            .is_some_and(|db|db.code().as_deref()==Some("23503") && db.message().contains("agent_retry_budget_ledger")),
+        "unexpected FK error: {error:#}"
     );
 }
 
@@ -765,7 +763,7 @@ async fn proposal_058_ignored_late_projection_and_runtime_facts_commit_or_rollba
     facts.ignored_late_output_count = 1;
     facts.late_output_count = 1;
 
-    let import_late_output = async |tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, input| {
+    let import_late_output = async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, input| {
         let decision = artifact_contracts::import_generation_with_claim_cas_tx(
             tx,
             &key,
@@ -871,7 +869,7 @@ async fn proposal_058_import_cas_and_runtime_facts_share_transaction_boundary() 
     facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
     facts.valid_required_outputs = true;
 
-    let import_artifact = async |tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, input| {
+    let import_artifact = async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, input| {
         artifacts::insert_tx(tx, &artifact).await.unwrap();
         let decision = artifact_contracts::import_generation_with_claim_cas_tx(
             tx,
@@ -957,4 +955,9 @@ async fn proposal_058_import_cas_and_runtime_facts_share_transaction_boundary() 
         .unwrap()
         .expect("claim should commit closed with accepted import");
     assert_eq!(claim.claim_state, ArtifactSourceClaimState::Closed);
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

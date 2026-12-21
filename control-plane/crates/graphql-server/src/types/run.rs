@@ -203,7 +203,7 @@ impl GqlRun {
             .copied()
             .unwrap_or_default();
         let links =
-            readback::authorized_links(ctx.data::<sqlx::SqlitePool>()?, id, principal, config)
+            readback::authorized_links(ctx.data::<sqlx::PgPool>()?, id, principal, config)
                 .await
                 .map_err(|_| Error::new("carry-forward readback unavailable"))?;
         Ok((links.incoming.is_some() || links.outgoing.is_some()).then_some(links))
@@ -901,7 +901,7 @@ impl From<&LeadConflictMediationRecord> for GqlLeadMediation {
     /// Synchronous projection used as a fallback / initial constructor.
     /// Always returns `execution_attempts: vec![]` and `attempt_number: 1`
     /// for the synthetic status update. Async builders below populate the
-    /// owner-aware fields when a SqlitePool is available.
+    /// owner-aware fields when a PgPool is available.
     fn from(record: &LeadConflictMediationRecord) -> Self {
         GqlLeadMediation {
             id: ID(record.id.clone()),
@@ -945,7 +945,7 @@ impl GqlLeadMediation {
     /// synthetic single status update's `attempt_number` is replaced with
     /// the durable count of mediation-owned executions (was hard-coded `1`).
     pub async fn build_with_attempts(
-        pool: &sqlx::SqlitePool,
+        pool: &sqlx::PgPool,
         record: &LeadConflictMediationRecord,
     ) -> anyhow::Result<Self> {
         let mut projection = GqlLeadMediation::from(record);
@@ -962,7 +962,7 @@ impl GqlLeadMediation {
 }
 
 async fn build_mediation_execution_attempts(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     record: &LeadConflictMediationRecord,
 ) -> anyhow::Result<Vec<GqlMediationExecutionAttempt>> {
     let executions = db::repos::agent_executions::list_by_mediation_id(pool, &record.id).await?;

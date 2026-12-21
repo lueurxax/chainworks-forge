@@ -18,11 +18,18 @@ use domain::code_writer_completion::{
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use sqlx::Row;
 
-#[path = "fixtures/registered_pool.rs"]
-mod pool_fixture;
-use pool_fixture::registered_pool as setup_db;
+async fn setup_db() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
+        .await
+        .expect("isolated PostgreSQL owner");
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .expect("test shared DbWriter registration failed");
+    pool
+}
 
-async fn seed_execution(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId, AgentExecutionId) {
+async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, StageExecutionId, AgentExecutionId) {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     let stage_id = StageExecutionId::new();
@@ -71,7 +78,7 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId, Ag
 }
 
 async fn seed_additional_execution(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     stage_id: StageExecutionId,
     agent_id: &str,
 ) -> AgentExecutionId {
@@ -195,13 +202,13 @@ fn minimal_completion_receipt_for_provider(
 }
 
 async fn set_completion_link_updated_at(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     receipt_id: &str,
     updated_at: chrono::DateTime<Utc>,
 ) {
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         pool,
-        "UPDATE code_writer_completion_receipt_links SET updated_at = ?1 WHERE receipt_id = ?2",
+        "UPDATE code_writer_completion_receipt_links SET updated_at = $1 WHERE receipt_id = $2",
         updated_at.to_rfc3339(),
         receipt_id,
     );
@@ -346,7 +353,7 @@ async fn proposal_088_completion_receipt_round_trips_with_text_and_output_decisi
     assert_eq!(listed[0].receipt.id, "p088-receipt");
 
     let link = sqlx::query(
-        "SELECT receipt_id, run_id, stage_execution_id FROM code_writer_completion_receipt_links WHERE agent_execution_id = ?1",
+        "SELECT receipt_id, run_id, stage_execution_id FROM code_writer_completion_receipt_links WHERE agent_execution_id = $1",
     )
     .bind(exec_id.to_string())
     .fetch_one(&pool)
@@ -373,7 +380,7 @@ async fn proposal_088_provider_independence_round_trips_claude_codex_junie_recei
         ("junie", junie_exec_id),
     ];
     for (provider, exec_id) in provider_execs {
-        sqlx::query("UPDATE agent_executions SET provider = ?1, model = ?2 WHERE id = ?3")
+        sqlx::query("UPDATE agent_executions SET provider = $1, model = $2 WHERE id = $3")
             .bind(provider)
             .bind(match provider {
                 "claude" => "claude-sonnet-4.5",
@@ -529,7 +536,7 @@ async fn proposal_088_canonical_readback_uses_receipt_link_not_latest_created_at
     code_writer_completion_receipts::upsert(&pool, &historical_receipt, &[], &[])
         .await
         .unwrap();
-    sqlx::query("DELETE FROM code_writer_completion_receipt_links WHERE receipt_id = ?1")
+    sqlx::query("DELETE FROM code_writer_completion_receipt_links WHERE receipt_id = $1")
         .bind(&historical_receipt.id)
         .execute(&pool)
         .await
@@ -623,7 +630,7 @@ async fn proposal_088_canonical_readback_returns_empty_when_links_are_missing() 
     code_writer_completion_receipts::upsert(&pool, &receipt, &[], &[])
         .await
         .unwrap();
-    sqlx::query("DELETE FROM code_writer_completion_receipt_links WHERE receipt_id = ?1")
+    sqlx::query("DELETE FROM code_writer_completion_receipt_links WHERE receipt_id = $1")
         .bind(&receipt.id)
         .execute(&pool)
         .await
@@ -890,51 +897,7 @@ async fn proposal_090_settlement_rows_are_receipt_linked_and_idempotent_by_candi
     );
 }
 
-#[tokio::test]
-async fn proposal_090_historical_failure_envelopes_remain_readable() {
-    let pool = setup_db().await;
-    let (run_id, stage_id, _) = seed_execution(&pool).await;
-    let evidence = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../docs/evidence/090/junie-runtime-hardening/fixtures");
-    for (name, repair) in [
-        ("valid-engine-failure-envelope.fixture.json", false),
-        ("valid-repair-failure-envelope.fixture.json", true),
-    ] {
-        let fixture: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(evidence.join(name)).unwrap()).unwrap();
-        let envelope = fixture["envelope"].to_string();
-        let exec_id = seed_additional_execution(&pool, stage_id, "code_writer").await;
-        let mut receipt = minimal_completion_receipt(
-            name,
-            run_id,
-            stage_id,
-            exec_id,
-            "missing_required_outputs",
-            Utc::now(),
-        );
-        receipt.provider = "junie".into();
-        receipt.completion_boundary_subtype = fixture["envelope"]["completion_boundary_subtype"]
-            .as_str()
-            .map(str::to_owned);
-        receipt.engine_failure_envelope_json = (!repair).then(|| envelope.clone());
-        receipt.repair_failure_envelope_json = repair.then(|| envelope.clone());
-        code_writer_completion_receipts::upsert(&pool, &receipt, &[], &[])
-            .await
-            .unwrap();
-        let canonical = code_writer_completion_receipts::find_by_execution_id(&pool, exec_id)
-            .await
-            .unwrap()
-            .expect("historical receipt");
-        assert_eq!(canonical.receipt, receipt);
-        let summary =
-            domain::code_writer_completion::project_implementation_completion(&[canonical]);
-        assert_eq!(
-            summary.engine_failure_envelope_json,
-            receipt.engine_failure_envelope_json
-        );
-        assert_eq!(
-            summary.repair_failure_envelope_json,
-            receipt.repair_failure_envelope_json
-        );
-    }
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

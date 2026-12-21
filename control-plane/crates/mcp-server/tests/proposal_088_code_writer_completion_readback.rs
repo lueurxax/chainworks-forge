@@ -1,7 +1,16 @@
 use std::sync::Arc;
 
-use db::pool::create_pool;
-use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
+use chrono::Utc;
+use db::repos::{code_writer_completion_receipts, ideas, runs, stages};
+use domain::agent::{AgentExecution, AgentStatus};
+use domain::code_writer_completion::{
+    CodeWriterCompletionOutputDecisionRecord, CodeWriterCompletionReceiptRecord,
+    CodeWriterCompletionTextCaptureRecord, CodeWriterOutputSettlementRow,
+};
+use domain::idea::{Idea, IdeaStatus};
+use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
+use domain::run::{Run, RunStatus};
+use domain::stage::{StageExecution, StageStatus};
 use engine::command_handler::CommandHandler;
 use engine::event_bus;
 use engine::work_queue::WorkQueue;
@@ -11,7 +20,7 @@ use mcp_server::tools::{reports, runs as mcp_runs};
 mod fixtures;
 
 async fn seed_receipt(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
 ) -> (RunId, StageExecutionId, AgentExecutionId, String) {
     fixtures::seed_receipt(
         pool,
@@ -22,14 +31,57 @@ async fn seed_receipt(
     .await
 }
 
-fn make_command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL execution store"]
+async fn completion_evidence_survives_an_unavailable_historical_reader() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let pool = crate::pg_fixture::open(&format!(
+        "{}",
+        root.path().join("receipts.sqlite").display()
+    ))
+    .await?;
+    let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer.clone()).await?;
+    let (run, _, _, id) = seed_receipt(&pool).await;
+    let canonical = code_writer_completion_receipts::list_canonical_by_run(&pool, run).await?;
+    let all = code_writer_completion_receipts::list_by_run(&pool, run).await?;
+    assert_eq!(canonical.len(), 1);
+    assert_eq!(canonical[0].receipt.id, id);
+    let pg = crate::pg_fixture::server().await?;
+    db::review_storage::verify_backend(&pg).await?;
+    crate::pg_fixture::require_owner(&pool, pg.clone()).await?;
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await?);
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let key = run.to_string();
+        let other = RunId::new().to_string();
+        let metadata = runs::operator_metadata(&pool, &[&other, &key], true).await?;
+        assert!(!metadata[0].receipts && metadata[1].receipts);
+        assert!(!runs::operator_metadata(&pool, &[&key], false).await?[0].receipts);
+        assert_eq!(code_writer_completion_receipts::list_canonical_by_run(&pool, run).await?, canonical);
+        assert_eq!(code_writer_completion_receipts::list_by_run(&pool, run).await?, all);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    drop(held);
+    db::review_storage::backend_for(&pool).await?.expect("execution owner").close().await;
+    pg.close().await;
+    assert!(code_writer_completion_receipts::list_canonical_by_run(&pool, run).await.is_err());
+    writer.shutdown().await;
+    pool.close().await;
+    Ok(())
+}
+
+fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
     let events = event_bus::new_bus(64);
     CommandHandler::new(pool.clone(), events, WorkQueue::new(pool))
 }
 
 #[tokio::test]
 async fn proposal_088_mcp_report_exposes_code_writer_completion_receipts() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .unwrap();
@@ -183,7 +235,7 @@ async fn proposal_088_mcp_report_exposes_code_writer_completion_receipts() {
 
 #[tokio::test]
 async fn proposal_088_mcp_runs_get_and_list_expose_implementation_completion() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .unwrap();
@@ -246,7 +298,7 @@ async fn proposal_088_mcp_runs_get_and_list_expose_implementation_completion() {
 #[tokio::test]
 async fn proposal_088_mcp_runs_list_uses_projected_implementation_completion_without_receipt_lookup(
 ) {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .unwrap();
@@ -255,7 +307,7 @@ async fn proposal_088_mcp_runs_list_uses_projected_implementation_completion_wit
         .await
         .unwrap();
 
-    sqlx::query("DELETE FROM code_writer_completion_receipts WHERE run_id = ?1")
+    sqlx::query("DELETE FROM code_writer_completion_receipts WHERE run_id = $1")
         .bind(run_id.to_string())
         .execute(&pool)
         .await
@@ -287,4 +339,9 @@ async fn proposal_088_mcp_runs_list_uses_projected_implementation_completion_wit
         listed["implementationCompletion"]["completion_boundary_subtype"]["value"],
         "junie_repair_outputs_partially_materialized"
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

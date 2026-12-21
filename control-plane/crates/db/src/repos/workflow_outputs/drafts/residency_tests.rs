@@ -13,7 +13,7 @@ async fn pending_large_draft_read_does_not_hold_writer_and_closed_claim_fences_g
 {
     let temp = tempfile::tempdir()?;
     let url = format!(
-        "sqlite://{}?mode=rwc",
+        "{}",
         temp.path().join("draft.db").display()
     );
     let body = format!("unique heading\n{}", "proposal".repeat(1024 * 1024));
@@ -54,7 +54,7 @@ async fn pending_large_draft_read_does_not_hold_writer_and_closed_claim_fences_g
     )
     .await;
     if matches!(published, Ok(Ok(_))) {
-        sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=?")
+        sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=$1")
             .bind(&fixture.agent)
             .execute(&fixture.pool)
             .await?;

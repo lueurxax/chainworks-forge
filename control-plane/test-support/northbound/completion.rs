@@ -29,7 +29,7 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
 }
 
 pub(crate) async fn seed_receipt(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     receipt_id: &str,
     ingestion_boundary_failure: &str,
     preexisting_dirty_path_count: i64,

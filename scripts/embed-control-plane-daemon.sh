@@ -114,6 +114,8 @@ echo "embed-control-plane-daemon: bundled daemon sha ${GIT_SHA}"
 
 BUNDLED_SHA_RESOURCE_DIR="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH:-${CONTENTS_FOLDER_PATH:-Contents}/Resources}"
 mkdir -p "${BUNDLED_SHA_RESOURCE_DIR}"
+/bin/bash "${SRCROOT}/scripts/review-storage-embed-postgresql.sh" \
+    "${BUNDLED_SHA_RESOURCE_DIR}/ForgePostgreSQL" "${EXPANDED_CODE_SIGN_IDENTITY:--}"
 printf '%s\n' "${GIT_SHA}" > "${BUNDLED_SHA_RESOURCE_DIR}/bundled-daemon-build-sha.txt"
 
 BUNDLED_AGENT_CATALOG="${SRCROOT}/examples/agents/agents.yaml"

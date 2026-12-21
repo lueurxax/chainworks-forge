@@ -4,7 +4,7 @@
 use anyhow::{ensure, Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
+use sqlx::{FromRow, Postgres, PgPool, Transaction};
 
 #[derive(Clone, Debug)]
 pub struct Reservation {
@@ -46,9 +46,9 @@ pub struct Continuation {
     pub deadline_at: String,
 }
 
-pub async fn find(pool: &SqlitePool, operation_id: &str) -> Result<Option<Continuation>> {
+pub async fn find(pool: &PgPool, operation_id: &str) -> Result<Option<Continuation>> {
     Ok(
-        sqlx::query_as("SELECT * FROM run_continuations WHERE operation_id=?")
+        sqlx::query_as("SELECT * FROM run_continuations WHERE operation_id=$1")
             .bind(operation_id)
             .fetch_optional(pool)
             .await?,
@@ -63,16 +63,16 @@ pub struct ContinuationLinks {
 
 /// Direction, not timestamp, is authority. An aborted outgoing operation remains
 /// addressable by ID but does not hide this run's activated incoming lineage.
-pub async fn links(pool: &SqlitePool, run_id: &str) -> Result<ContinuationLinks> {
+pub async fn links(pool: &PgPool, run_id: &str) -> Result<ContinuationLinks> {
     let mut tx = pool.begin().await?;
     let incoming = sqlx::query_as(
-        "SELECT * FROM run_continuations WHERE successor_run_id=? AND phase='activated'",
+        "SELECT * FROM run_continuations WHERE successor_run_id=$1 AND phase='activated'",
     )
     .bind(run_id)
     .fetch_optional(&mut *tx)
     .await?;
     let outgoing = sqlx::query_as(
-        "SELECT * FROM run_continuations WHERE source_run_id=? AND phase<>'aborted'",
+        "SELECT * FROM run_continuations WHERE source_run_id=$1 AND phase<>'aborted'",
     )
     .bind(run_id)
     .fetch_optional(&mut *tx)
@@ -81,9 +81,9 @@ pub async fn links(pool: &SqlitePool, run_id: &str) -> Result<ContinuationLinks>
     Ok(ContinuationLinks { incoming, outgoing })
 }
 
-pub async fn check_source_guard(pool: &SqlitePool, run_id: &str) -> Result<()> {
+pub async fn check_source_guard(pool: &PgPool, run_id: &str) -> Result<()> {
     let disposition: Option<String> =
-        sqlx::query_scalar("SELECT disposition FROM run_execution_fences WHERE source_run_id=?")
+        sqlx::query_scalar("SELECT disposition FROM run_execution_fences WHERE source_run_id=$1")
             .bind(run_id)
             .fetch_optional(pool)
             .await?;
@@ -103,15 +103,15 @@ fn check_disposition(disposition: Option<&str>) -> Result<()> {
 
 /// Rechecked under the same writer lock as reservation/activation. Session rows
 /// alone do not prove a live process; canonical process fate must be settled.
-pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Sqlite>, source: &str) -> Result<()> {
+pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Postgres>, source: &str) -> Result<()> {
     // Resolve indirect owners and effective resources under the reservation's
     // writer lock. Unknown lifecycle/process ownership is not proof of absence.
     let busy: bool = sqlx::query_scalar(r#"WITH
         resources(resource_key) AS (
-            SELECT resource_key FROM p039_run_resources WHERE run_id=?1 AND resource_key<>''
+            SELECT resource_key FROM p039_run_resources WHERE run_id=$1 AND resource_key<>''
         ),
         owners(run_id) AS (
-            SELECT run_id FROM p039_run_resource_peers WHERE source_run_id=?1
+            SELECT run_id FROM p039_run_resource_peers WHERE source_run_id=$1
         ),
         stages(id) AS (
             SELECT id FROM stage_executions WHERE run_id IN (SELECT run_id FROM owners)
@@ -128,7 +128,7 @@ pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Sqlite>, source: &str)
         ),
         agent_owners(agent_execution_id,run_id) AS (
             SELECT agent_execution_id,run_id FROM p039_agent_run_owners
-            UNION SELECT id,?1 FROM agent_executions WHERE session_generation_id IN (SELECT id FROM generations)
+            UNION SELECT id,$1 FROM agent_executions WHERE session_generation_id IN (SELECT id FROM generations)
               OR lead_mediation_record_id IN (SELECT id FROM mediations)
               OR (owner_kind='lead_conflict_mediation' AND owner_id IN (SELECT id FROM mediations))
         ),
@@ -164,13 +164,13 @@ pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Sqlite>, source: &str)
               OR worktree_resource_key IN (SELECT resource_key FROM resources)
         ),
         queued_owners AS (
-            SELECT run_id,worktree_resource_key,status,kind,json_valid(payload_json) AS valid_payload,
-                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.run_id') END AS payload_run,
-                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.stage_execution_id') END AS payload_stage,
-                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.agent_execution_id') END AS payload_agent,
-                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.mediation_record_id') END AS payload_mediation,
-                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.lead_mediation_record_id') END AS payload_lead_mediation,
-                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.continuation_id') END AS payload_continuation
+            SELECT run_id,worktree_resource_key,status,kind,forge.valid_json(payload_json) AS valid_payload,
+                CASE WHEN forge.valid_json(payload_json) THEN forge.field(payload_json,'$.run_id') END AS payload_run,
+                CASE WHEN forge.valid_json(payload_json) THEN forge.field(payload_json,'$.stage_execution_id') END AS payload_stage,
+                CASE WHEN forge.valid_json(payload_json) THEN forge.field(payload_json,'$.agent_execution_id') END AS payload_agent,
+                CASE WHEN forge.valid_json(payload_json) THEN forge.field(payload_json,'$.mediation_record_id') END AS payload_mediation,
+                CASE WHEN forge.valid_json(payload_json) THEN forge.field(payload_json,'$.lead_mediation_record_id') END AS payload_lead_mediation,
+                CASE WHEN forge.valid_json(payload_json) THEN forge.field(payload_json,'$.continuation_id') END AS payload_continuation
             FROM work_items WHERE status NOT IN ('completed','failed','cancelled')
         )
         SELECT
@@ -249,16 +249,16 @@ pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Sqlite>, source: &str)
             WHERE e.id IN (SELECT id FROM effects) AND
             (a.completed_at IS NULL OR a.exit_status IS NULL OR a.exit_status IN ('unknown','timeout'))) OR
         EXISTS(SELECT 1 FROM xcode_effect_attempts x WHERE x.state IN ('prepared','dispatched','unknown') AND (
-            json_extract(x.intent_json,'$.run_id') IN (SELECT run_id FROM owners) OR
-            NOT EXISTS(SELECT 1 FROM runs WHERE id=json_extract(x.intent_json,'$.run_id')) OR
+            forge.field(x.intent_json,'$.run_id') IN (SELECT run_id FROM owners) OR
+            NOT EXISTS(SELECT 1 FROM runs WHERE id=forge.field(x.intent_json,'$.run_id')) OR
             EXISTS(SELECT 1 FROM resources r WHERE
-                json_extract(x.project_key,'$.canonical_path')=rtrim(r.resource_key,'/') OR
-                substr(json_extract(x.project_key,'$.canonical_path'),1,length(rtrim(r.resource_key,'/'))+1)=rtrim(r.resource_key,'/')||'/') OR
-            EXISTS(SELECT 1 FROM xcode_effect_attempts prior WHERE json_extract(prior.intent_json,'$.run_id')=?1
-                AND json_extract(prior.project_key,'$.uid')=json_extract(x.project_key,'$.uid') AND (
-                    json_extract(prior.project_key,'$.canonical_path')=json_extract(x.project_key,'$.canonical_path') OR (
-                    json_extract(prior.project_key,'$.device')=json_extract(x.project_key,'$.device') AND
-                    json_extract(prior.project_key,'$.inode')=json_extract(x.project_key,'$.inode'))))))
+                forge.field(x.project_key,'$.canonical_path')=rtrim(r.resource_key,'/') OR
+                substr(forge.field(x.project_key,'$.canonical_path'),1,length(rtrim(r.resource_key,'/'))+1)=rtrim(r.resource_key,'/')||'/') OR
+            EXISTS(SELECT 1 FROM xcode_effect_attempts prior WHERE forge.field(prior.intent_json,'$.run_id')=$1
+                AND forge.field(prior.project_key,'$.uid')=forge.field(x.project_key,'$.uid') AND (
+                    forge.field(prior.project_key,'$.canonical_path')=forge.field(x.project_key,'$.canonical_path') OR (
+                    forge.field(prior.project_key,'$.device')=forge.field(x.project_key,'$.device') AND
+                    forge.field(prior.project_key,'$.inode')=forge.field(x.project_key,'$.inode'))))))
         "#).bind(source).fetch_one(&mut **tx).await.context("continuation quiescence")?;
     ensure!(!busy, "source_busy");
     Ok(())
@@ -266,14 +266,14 @@ pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Sqlite>, source: &str)
 
 /// The caller supplies a freshly observed, authorized plan. Reservation is the
 /// durable admission barrier, not permission to activate or to repeat an effect.
-pub async fn reserve(pool: &SqlitePool, request: &Reservation) -> Result<Continuation> {
+pub async fn reserve(pool: &PgPool, request: &Reservation) -> Result<Continuation> {
     reserve_impl(pool, request, None).await
 }
 
 /// Production admission: the engine has already checked filesystem ownership;
 /// this writer transaction compares the preview's canonical database witness.
 pub async fn reserve_checked(
-    pool: &SqlitePool,
+    pool: &PgPool,
     request: &Reservation,
     owned_parent: &std::path::Path,
 ) -> Result<Continuation> {
@@ -285,7 +285,7 @@ pub async fn reserve_checked(
 }
 
 async fn reserve_impl(
-    pool: &SqlitePool,
+    pool: &PgPool,
     request: &Reservation,
     owned_parent: Option<&std::path::Path>,
 ) -> Result<Continuation> {
@@ -296,7 +296,7 @@ async fn reserve_impl(
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "run_continuations.reserve").await?;
     let previous: Option<Continuation> = sqlx::query_as(
-        "SELECT * FROM run_continuations WHERE caller_fingerprint=? AND caller_request_id=?",
+        "SELECT * FROM run_continuations WHERE caller_fingerprint=$1 AND caller_request_id=$2",
     )
     .bind(&request.caller_fingerprint)
     .bind(&request.caller_request_id)
@@ -314,19 +314,19 @@ async fn reserve_impl(
         .fetch_one(&mut **tx).await?;
     ensure!(!unknown_owner, "effect_outcome_unknown");
     let disposition: Option<String> =
-        sqlx::query_scalar("SELECT disposition FROM run_execution_fences WHERE source_run_id=?")
+        sqlx::query_scalar("SELECT disposition FROM run_execution_fences WHERE source_run_id=$1")
             .bind(&request.source_run_id)
             .fetch_optional(&mut **tx)
             .await?;
     check_disposition(disposition.as_deref())?;
     let source: Option<(String, String)> =
-        sqlx::query_as("SELECT idea_id,status FROM runs WHERE id=?")
+        sqlx::query_as("SELECT idea_id,status FROM runs WHERE id=$1")
             .bind(&request.source_run_id)
             .fetch_optional(&mut **tx)
             .await?;
     let (idea_id, status) = source.context("source_not_blocked")?;
     ensure!(status == "blocked", "source_not_blocked");
-    let competing: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs r WHERE idea_id=?1 AND id<>?2 AND status NOT IN ('completed','failed','cancelled') AND NOT EXISTS(SELECT 1 FROM run_execution_fences f WHERE f.source_run_id=r.id)) OR EXISTS(SELECT 1 FROM run_continuations WHERE idea_id=?1 AND phase IN ('preparing','prepared','aborting','needs_reconciliation'))")
+    let competing: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs r WHERE idea_id=$1 AND id<>$2 AND status NOT IN ('completed','failed','cancelled') AND NOT EXISTS(SELECT 1 FROM run_execution_fences f WHERE f.source_run_id=r.id)) OR EXISTS(SELECT 1 FROM run_continuations WHERE idea_id=$1 AND phase IN ('preparing','prepared','aborting','needs_reconciliation'))")
         .bind(&idea_id).bind(&request.source_run_id).fetch_one(&mut **tx).await?;
     ensure!(!competing, "continuation_in_progress");
     ensure_quiescent_tx(&mut tx, &request.source_run_id).await?;
@@ -383,20 +383,20 @@ async fn reserve_impl(
         None,
     )
     .await?;
-    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,?,?,?,'implementation_restart_v1',?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,$5,$6,$7,'implementation_restart_v1',$8,$9,$10,$11,$12,$13,$14,$15)")
         .bind(&operation_id).bind(&request.source_run_id).bind(&idea_id).bind(successor)
         .bind(&request.caller_fingerprint).bind(&request.caller_request_id).bind(&request.intent_sha256)
         .bind(&plan_ref).bind(&request.plan_sha256).bind(&target_ref).bind(&request.source_witness_sha256)
         .bind(&journal_id).bind(&timestamp).bind(&timestamp).bind((now+chrono::Duration::minutes(15)).to_rfc3339())
         .execute(&mut **tx).await?;
-    sqlx::query("INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES (?,?,1,'reserved',?)")
+    sqlx::query("INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES ($1,$2,1,'reserved',$3)")
         .bind(&request.source_run_id).bind(&operation_id).bind(&timestamp).execute(&mut **tx).await?;
-    sqlx::query("INSERT INTO work_items(id,kind,payload_json,run_id,created_at,scheduled_at) VALUES (?,'prepare_run_continuation',?,NULL,?,?)")
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,run_id,created_at,scheduled_at) VALUES ($1,'prepare_run_continuation',$2,NULL,$3,$4)")
         .bind(uuid::Uuid::new_v4().to_string()).bind(serde_json::json!({"operation_id":operation_id,"generation":1}).to_string())
         .bind(&timestamp).bind(&timestamp).execute(&mut **tx).await?;
     super::command_journal::complete_entry_tx(&mut tx, &journal_id, now).await?;
     let result: Continuation =
-        sqlx::query_as("SELECT * FROM run_continuations WHERE operation_id=?")
+        sqlx::query_as("SELECT * FROM run_continuations WHERE operation_id=$1")
             .bind(&operation_id)
             .fetch_one(&mut **tx)
             .await?;
@@ -424,25 +424,25 @@ async fn reserve_impl(
     Ok(result)
 }
 
-async fn get_tx(tx: &mut Transaction<'_, Sqlite>, id: &str) -> Result<Continuation> {
+async fn get_tx(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<Continuation> {
     Ok(
-        sqlx::query_as("SELECT * FROM run_continuations WHERE operation_id=?")
+        sqlx::query_as("SELECT * FROM run_continuations WHERE operation_id=$1")
             .bind(id)
             .fetch_one(&mut **tx)
             .await?,
     )
 }
 
-pub async fn claim_preparation(pool: &SqlitePool) -> Result<Option<Continuation>> {
+pub async fn claim_preparation(pool: &PgPool) -> Result<Option<Continuation>> {
     claim_preparation_matching(pool, None).await
 }
 
-pub async fn claim_preparation_for(pool: &SqlitePool, id: &str) -> Result<Option<Continuation>> {
+pub async fn claim_preparation_for(pool: &PgPool, id: &str) -> Result<Option<Continuation>> {
     claim_preparation_matching(pool, Some(id)).await
 }
 
 async fn claim_preparation_matching(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: Option<&str>,
 ) -> Result<Option<Continuation>> {
     let mut tx =
@@ -454,7 +454,7 @@ async fn claim_preparation_matching(
     if busy {
         return Ok(None);
     }
-    let candidate: Option<Continuation> = sqlx::query_as("SELECT * FROM run_continuations c WHERE phase='preparing' AND worker_claimed=0 AND (?1 IS NULL OR operation_id=?1) AND EXISTS(SELECT 1 FROM work_items w WHERE w.kind='prepare_run_continuation' AND w.status='pending' AND json_extract(w.payload_json,'$.operation_id')=c.operation_id) ORDER BY created_at,operation_id LIMIT 1")
+    let candidate: Option<Continuation> = sqlx::query_as("SELECT * FROM run_continuations c WHERE phase='preparing' AND worker_claimed=0 AND ($1::text IS NULL OR operation_id=$1) AND EXISTS(SELECT 1 FROM work_items w WHERE w.kind='prepare_run_continuation' AND w.status='pending' AND forge.field(w.payload_json,'$.operation_id')=c.operation_id) ORDER BY created_at,operation_id LIMIT 1")
         .bind(id).fetch_optional(&mut **tx).await?;
     let Some(candidate) = candidate else {
         return Ok(None);
@@ -462,16 +462,16 @@ async fn claim_preparation_matching(
     let expired = chrono::DateTime::parse_from_rfc3339(&candidate.deadline_at)? <= Utc::now();
     let now = Utc::now().to_rfc3339();
     if expired {
-        sqlx::query("UPDATE run_continuations SET phase='needs_reconciliation',version=version+1,holds_json='[\"continuation_budget_exceeded\"]',updated_at=? WHERE operation_id=?")
+        sqlx::query("UPDATE run_continuations SET phase='needs_reconciliation',version=version+1,holds_json='[\"continuation_budget_exceeded\"]',updated_at=$1 WHERE operation_id=$2")
             .bind(&now).bind(&candidate.operation_id).execute(&mut **tx).await?;
-        sqlx::query("UPDATE work_items SET status='cancelled',completed_at=? WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=? AND status='pending'")
+        sqlx::query("UPDATE work_items SET status='cancelled',completed_at=$1 WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$2 AND status='pending'")
             .bind(&now).bind(&candidate.operation_id).execute(&mut **tx).await?;
         tx.commit().await?;
         return Ok(None);
     }
-    sqlx::query("UPDATE run_continuations SET worker_claimed=1,version=version+1,updated_at=? WHERE operation_id=?")
+    sqlx::query("UPDATE run_continuations SET worker_claimed=1,version=version+1,updated_at=$1 WHERE operation_id=$2")
         .bind(&now).bind(&candidate.operation_id).execute(&mut **tx).await?;
-    sqlx::query("UPDATE work_items SET status='running',started_at=?,attempt_count=attempt_count+1 WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=? AND status='pending'")
+    sqlx::query("UPDATE work_items SET status='running',started_at=$1,attempt_count=attempt_count+1 WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$2 AND status='pending'")
         .bind(&now).bind(&candidate.operation_id).execute(&mut **tx).await?;
     let claim = get_tx(&mut tx, &candidate.operation_id).await?;
     tx.commit().await?;
@@ -479,7 +479,7 @@ async fn claim_preparation_matching(
 }
 
 pub async fn begin_step(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     generation: i64,
     key: &str,
@@ -497,14 +497,14 @@ pub async fn begin_step(
         chrono::DateTime::parse_from_rfc3339(&op.deadline_at)? > Utc::now(),
         "continuation_budget_exceeded"
     );
-    sqlx::query("INSERT INTO run_continuation_steps(operation_id,step_key,generation,status,intent_json,destination_identity,updated_at) VALUES (?,?,?,'dispatching',?,?,?)")
+    sqlx::query("INSERT INTO run_continuation_steps(operation_id,step_key,generation,status,intent_json,destination_identity,updated_at) VALUES ($1,$2,$3,'dispatching',$4,$5,$6)")
         .bind(id).bind(key).bind(generation).bind(intent_json).bind(destination).bind(Utc::now().to_rfc3339()).execute(&mut **tx).await?;
     tx.commit().await?;
     Ok(())
 }
 
 pub async fn finish_step(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     generation: i64,
     key: &str,
@@ -517,7 +517,7 @@ pub async fn finish_step(
         op.phase == "preparing" && op.generation == generation && op.worker_claimed,
         "continuation_stale_worker"
     );
-    let changed = sqlx::query("UPDATE run_continuation_steps SET status='verified',receipt_sha256=?,updated_at=? WHERE operation_id=? AND step_key=? AND generation=? AND status='dispatching'")
+    let changed = sqlx::query("UPDATE run_continuation_steps SET status='verified',receipt_sha256=$1,updated_at=$2 WHERE operation_id=$3 AND step_key=$4 AND generation=$5 AND status='dispatching'")
         .bind(receipt_sha256).bind(Utc::now().to_rfc3339()).bind(id).bind(key).bind(generation).execute(&mut **tx).await?.rows_affected();
     ensure!(changed == 1, "effect_outcome_unknown");
     tx.commit().await?;
@@ -526,15 +526,15 @@ pub async fn finish_step(
 
 /// Startup cannot establish child settlement. Keep the worker hold and revoke
 /// generation; only explicit reconciliation can admit subsequent work.
-pub async fn recover_preparations(pool: &SqlitePool) -> Result<()> {
+pub async fn recover_preparations(pool: &PgPool) -> Result<()> {
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "run_continuations.recover").await?;
     let now = Utc::now().to_rfc3339();
-    sqlx::query("UPDATE run_continuation_steps SET status='unknown',updated_at=? WHERE status='dispatching' AND operation_id IN (SELECT operation_id FROM run_continuations WHERE phase IN ('preparing','aborting'))")
+    sqlx::query("UPDATE run_continuation_steps SET status='unknown',updated_at=$1 WHERE status='dispatching' AND operation_id IN (SELECT operation_id FROM run_continuations WHERE phase IN ('preparing','aborting'))")
         .bind(&now).execute(&mut **tx).await?;
-    sqlx::query("UPDATE run_continuations SET phase=CASE WHEN phase='aborting' THEN 'aborting' ELSE 'needs_reconciliation' END,version=version+1,generation=generation+1,holds_json='[\"effect_outcome_unknown\"]',updated_at=? WHERE phase IN ('preparing','aborting')")
+    sqlx::query("UPDATE run_continuations SET phase=CASE WHEN phase='aborting' THEN 'aborting' ELSE 'needs_reconciliation' END,version=version+1,generation=generation+1,holds_json='[\"effect_outcome_unknown\"]',updated_at=$1 WHERE phase IN ('preparing','aborting')")
         .bind(&now).execute(&mut **tx).await?;
-    sqlx::query("UPDATE work_items SET status='cancelled',completed_at=? WHERE kind='prepare_run_continuation' AND status IN ('pending','running')")
+    sqlx::query("UPDATE work_items SET status='cancelled',completed_at=$1 WHERE kind='prepare_run_continuation' AND status IN ('pending','running')")
         .bind(&now).execute(&mut **tx).await?;
     tx.commit().await?;
     Ok(())
@@ -543,7 +543,7 @@ pub async fn recover_preparations(pool: &SqlitePool) -> Result<()> {
 /// An uncertain effect cannot establish child settlement. Retain the claim and
 /// fence until explicit reconciliation; do not turn an error into worker release.
 pub async fn hold_preparation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     generation: i64,
     reason: &str,
@@ -566,11 +566,11 @@ pub async fn hold_preparation(
         "continuation_stale_worker"
     );
     let now = Utc::now().to_rfc3339();
-    sqlx::query("UPDATE run_continuation_steps SET status='unknown',updated_at=? WHERE operation_id=? AND status='dispatching'")
+    sqlx::query("UPDATE run_continuation_steps SET status='unknown',updated_at=$1 WHERE operation_id=$2 AND status='dispatching'")
         .bind(&now).bind(id).execute(&mut **tx).await?;
-    sqlx::query("UPDATE run_continuations SET phase='needs_reconciliation',version=version+1,holds_json=?,updated_at=? WHERE operation_id=?")
+    sqlx::query("UPDATE run_continuations SET phase='needs_reconciliation',version=version+1,holds_json=$1,updated_at=$2 WHERE operation_id=$3")
         .bind(serde_json::to_string(&[reason])?).bind(&now).bind(id).execute(&mut **tx).await?;
-    sqlx::query("UPDATE work_items SET status='cancelled',completed_at=? WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=? AND status IN ('pending','running')")
+    sqlx::query("UPDATE work_items SET status='cancelled',completed_at=$1 WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$2 AND status IN ('pending','running')")
         .bind(&now).bind(id).execute(&mut **tx).await?;
     tx.commit().await?;
     Ok(())
@@ -579,7 +579,7 @@ pub async fn hold_preparation(
 /// Persist loss of an in-process queued job without claiming or replaying it.
 /// A claimed, revoked or already settled operation cannot be changed by this path.
 pub async fn hold_queued_preparation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     generation: i64,
     reason: &str,
@@ -597,11 +597,11 @@ pub async fn hold_queued_preparation(
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "run_continuations.recover").await?;
     let now = Utc::now().to_rfc3339();
-    let changed = sqlx::query("UPDATE run_continuations SET phase='needs_reconciliation',version=version+1,holds_json=?,updated_at=? WHERE operation_id=? AND generation=? AND phase='preparing' AND worker_claimed=0")
+    let changed = sqlx::query("UPDATE run_continuations SET phase='needs_reconciliation',version=version+1,holds_json=$1,updated_at=$2 WHERE operation_id=$3 AND generation=$4 AND phase='preparing' AND worker_claimed=0")
         .bind(serde_json::to_string(&[reason])?).bind(&now).bind(id).bind(generation)
         .execute(&mut **tx).await?.rows_affected();
     ensure!(changed == 1, "continuation_stale_worker");
-    sqlx::query("UPDATE work_items SET status='cancelled',completed_at=? WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=? AND status='pending'")
+    sqlx::query("UPDATE work_items SET status='cancelled',completed_at=$1 WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$2 AND status='pending'")
         .bind(&now).bind(id).execute(&mut **tx).await?;
     tx.commit()
         .await
@@ -609,7 +609,7 @@ pub async fn hold_queued_preparation(
     Ok(())
 }
 
-pub async fn begin_abort(pool: &SqlitePool, id: &str, version: i64) -> Result<Continuation> {
+pub async fn begin_abort(pool: &PgPool, id: &str, version: i64) -> Result<Continuation> {
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "run_continuations.abort").await?;
     let result = begin_abort_tx(&mut tx, id, version).await?;
@@ -618,7 +618,7 @@ pub async fn begin_abort(pool: &SqlitePool, id: &str, version: i64) -> Result<Co
 }
 
 async fn begin_abort_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &str,
     version: i64,
 ) -> Result<Continuation> {
@@ -632,15 +632,15 @@ async fn begin_abort_tx(
         "source_continued"
     );
     let now = Utc::now().to_rfc3339();
-    sqlx::query("UPDATE run_continuations SET phase='aborting',version=version+1,generation=generation+1,updated_at=? WHERE operation_id=?")
+    sqlx::query("UPDATE run_continuations SET phase='aborting',version=version+1,generation=generation+1,updated_at=$1 WHERE operation_id=$2")
         .bind(&now).bind(id).execute(&mut **tx).await?;
-    sqlx::query("UPDATE work_items SET status='cancelled',completed_at=? WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=? AND status='pending'")
+    sqlx::query("UPDATE work_items SET status='cancelled',completed_at=$1 WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$2 AND status='pending'")
         .bind(&now).bind(id).execute(&mut **tx).await?;
     get_tx(tx, id).await
 }
 
 pub async fn abort_command(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     version: i64,
     identity: &super::run_continuation_commands::CommandIdentity<'_>,
@@ -659,7 +659,7 @@ pub async fn abort_command(
     if op.phase != "aborting" {
         op = begin_abort_tx(&mut tx, id, version).await?;
     }
-    let unresolved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuation_steps WHERE operation_id=?1 AND status IN ('dispatching','unknown')) OR EXISTS(SELECT 1 FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?1 AND status IN ('pending','running'))")
+    let unresolved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuation_steps WHERE operation_id=$1 AND status IN ('dispatching','unknown')) OR EXISTS(SELECT 1 FROM work_items WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$1 AND status IN ('pending','running'))")
         .bind(id).fetch_one(&mut **tx).await?;
     if !op.worker_claimed && !unresolved {
         op = finish_abort_tx(&mut tx, id, op.version).await?;
@@ -677,7 +677,7 @@ pub async fn abort_command(
 
 /// Called only by the tracked owner after its child handles are settled. It
 /// cannot turn unknown effects into verified effects or release a source fence.
-pub async fn settle_worker(pool: &SqlitePool, id: &str, worker_generation: i64) -> Result<()> {
+pub async fn settle_worker(pool: &PgPool, id: &str, worker_generation: i64) -> Result<()> {
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "run_continuations.settle_worker")
             .await?;
@@ -689,17 +689,17 @@ pub async fn settle_worker(pool: &SqlitePool, id: &str, worker_generation: i64) 
         "continuation_stale_worker"
     );
     let now = Utc::now().to_rfc3339();
-    sqlx::query("UPDATE run_continuation_steps SET status='unknown',updated_at=? WHERE operation_id=? AND status='dispatching'")
+    sqlx::query("UPDATE run_continuation_steps SET status='unknown',updated_at=$1 WHERE operation_id=$2 AND status='dispatching'")
         .bind(&now).bind(id).execute(&mut **tx).await?;
-    sqlx::query("UPDATE run_continuations SET worker_claimed=0,phase=CASE WHEN phase='aborting' THEN 'aborting' ELSE 'needs_reconciliation' END,version=version+1,updated_at=? WHERE operation_id=?")
+    sqlx::query("UPDATE run_continuations SET worker_claimed=0,phase=CASE WHEN phase='aborting' THEN 'aborting' ELSE 'needs_reconciliation' END,version=version+1,updated_at=$1 WHERE operation_id=$2")
         .bind(&now).bind(id).execute(&mut **tx).await?;
-    sqlx::query("UPDATE work_items SET status='cancelled',completed_at=? WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=? AND status='running'")
+    sqlx::query("UPDATE work_items SET status='cancelled',completed_at=$1 WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$2 AND status='running'")
         .bind(&now).bind(id).execute(&mut **tx).await?;
     tx.commit().await?;
     Ok(())
 }
 
-pub async fn finish_abort(pool: &SqlitePool, id: &str, version: i64) -> Result<Continuation> {
+pub async fn finish_abort(pool: &PgPool, id: &str, version: i64) -> Result<Continuation> {
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "run_continuations.abort").await?;
     let result = finish_abort_tx(&mut tx, id, version).await?;
@@ -708,7 +708,7 @@ pub async fn finish_abort(pool: &SqlitePool, id: &str, version: i64) -> Result<C
 }
 
 async fn finish_abort_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &str,
     version: i64,
 ) -> Result<Continuation> {
@@ -718,12 +718,12 @@ async fn finish_abort_tx(
         op.phase == "aborting" && !op.worker_claimed,
         "effect_outcome_unknown"
     );
-    let unresolved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuation_steps WHERE operation_id=?1 AND status IN ('dispatching','unknown')) OR EXISTS(SELECT 1 FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?1 AND status IN ('pending','running'))")
+    let unresolved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuation_steps WHERE operation_id=$1 AND status IN ('dispatching','unknown')) OR EXISTS(SELECT 1 FROM work_items WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$1 AND status IN ('pending','running'))")
         .bind(id).fetch_one(&mut **tx).await?;
     ensure!(!unresolved, "effect_outcome_unknown");
-    sqlx::query("UPDATE run_continuations SET phase='aborted',version=version+1,holds_json='[]',updated_at=? WHERE operation_id=?")
+    sqlx::query("UPDATE run_continuations SET phase='aborted',version=version+1,holds_json='[]',updated_at=$1 WHERE operation_id=$2")
         .bind(Utc::now().to_rfc3339()).bind(id).execute(&mut **tx).await?;
-    sqlx::query("DELETE FROM run_execution_fences WHERE operation_id=?")
+    sqlx::query("DELETE FROM run_execution_fences WHERE operation_id=$1")
         .bind(id)
         .execute(&mut **tx)
         .await?;
@@ -731,7 +731,7 @@ async fn finish_abort_tx(
 }
 
 pub async fn mark_prepared(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     generation: i64,
     manifest_ref: &str,
@@ -748,13 +748,13 @@ pub async fn mark_prepared(
         chrono::DateTime::parse_from_rfc3339(&op.deadline_at)? > Utc::now(),
         "continuation_budget_exceeded"
     );
-    let (count,unverified): (i64,i64) = sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(status<>'verified' OR generation<>?2),0) FROM run_continuation_steps WHERE operation_id=?1")
+    let (count,unverified): (i64,i64) = sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(status<>'verified' OR generation<>$2),0) FROM run_continuation_steps WHERE operation_id=$1")
         .bind(id).bind(generation).fetch_one(&mut **tx).await?;
     ensure!(count > 0 && unverified == 0, "effect_outcome_unknown");
     let now = Utc::now().to_rfc3339();
-    sqlx::query("UPDATE run_continuations SET phase='prepared',version=version+1,worker_claimed=0,manifest_ref=?,manifest_sha256=?,updated_at=? WHERE operation_id=?")
+    sqlx::query("UPDATE run_continuations SET phase='prepared',version=version+1,worker_claimed=0,manifest_ref=$1,manifest_sha256=$2,updated_at=$3 WHERE operation_id=$4")
         .bind(manifest_ref).bind(manifest_sha256).bind(&now).bind(id).execute(&mut **tx).await?;
-    sqlx::query("UPDATE work_items SET status='completed',completed_at=? WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=? AND status='running'")
+    sqlx::query("UPDATE work_items SET status='completed',completed_at=$1 WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$2 AND status='running'")
         .bind(&now).bind(id).execute(&mut **tx).await?;
     let result = get_tx(&mut tx, id).await?;
     tx.commit().await?;
@@ -765,7 +765,7 @@ pub async fn mark_prepared(
 /// compiler, delivery and approval-entry witnesses before entering this method.
 /// No public adapter may construct a successor directly from caller JSON.
 pub async fn activate(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     version: i64,
     manifest_sha256: &str,
@@ -779,7 +779,7 @@ pub async fn activate(
 }
 
 pub async fn activate_command(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     version: i64,
     manifest_sha256: &str,
@@ -799,7 +799,7 @@ pub async fn activate_command(
 }
 
 pub async fn activate_checked_command(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     version: i64,
     manifest_sha256: &str,
@@ -820,7 +820,7 @@ pub async fn activate_checked_command(
 }
 
 async fn activate_command_impl(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     version: i64,
     manifest_sha256: &str,
@@ -863,7 +863,7 @@ async fn activate_command_impl(
 /// Records explicit verification, never retries or infers that an owner settled.
 /// A None hold is valid only for an already prepared, fully verified operation.
 pub async fn reconcile_command(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     version: i64,
     hold: Option<domain::run_carry_forward_api::ContinuationReasonCode>,
@@ -901,7 +901,7 @@ pub async fn reconcile_command(
         ),
         "effect_outcome_unknown"
     );
-    let unresolved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuation_steps WHERE operation_id=? AND status<>'verified')")
+    let unresolved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuation_steps WHERE operation_id=$1 AND status<>'verified')")
         .bind(id).fetch_one(&mut **tx).await?;
     if hold.is_none() {
         ensure!(
@@ -910,7 +910,7 @@ pub async fn reconcile_command(
         );
     }
     if let Some(hold) = hold {
-        sqlx::query("UPDATE run_continuations SET phase=CASE WHEN phase='aborting' THEN phase ELSE 'needs_reconciliation' END,version=version+1,holds_json=?,updated_at=? WHERE operation_id=?")
+        sqlx::query("UPDATE run_continuations SET phase=CASE WHEN phase='aborting' THEN phase ELSE 'needs_reconciliation' END,version=version+1,holds_json=$1,updated_at=$2 WHERE operation_id=$3")
             .bind(serde_json::to_string(&[hold])?).bind(Utc::now().to_rfc3339()).bind(id).execute(&mut **tx).await?;
     }
     let op = get_tx(&mut tx, id).await?;
@@ -928,7 +928,7 @@ pub async fn reconcile_command(
 /// Reconciliation can finish an explicit abort only from positive canonical
 /// settlement evidence. It neither adopts unknown effects nor resumes the source.
 pub async fn reconcile_abort_command(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     version: i64,
     identity: &super::run_continuation_commands::CommandIdentity<'_>,
@@ -945,12 +945,12 @@ pub async fn reconcile_abort_command(
     let before = get_tx(&mut tx, id).await?;
     ensure!(before.version == version, "stale_operation_version");
     ensure!(before.phase == "aborting", "effect_outcome_unknown");
-    let unresolved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuation_steps WHERE operation_id=?1 AND status<>'verified') OR EXISTS(SELECT 1 FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?1 AND status IN ('pending','running'))")
+    let unresolved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuation_steps WHERE operation_id=$1 AND status<>'verified') OR EXISTS(SELECT 1 FROM work_items WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$1 AND status IN ('pending','running'))")
         .bind(id).fetch_one(&mut **tx).await?;
     let op = if !before.worker_claimed && !unresolved {
         finish_abort_tx(&mut tx, id, version).await?
     } else {
-        sqlx::query("UPDATE run_continuations SET version=version+1,holds_json='[\"effect_outcome_unknown\"]',updated_at=? WHERE operation_id=?")
+        sqlx::query("UPDATE run_continuations SET version=version+1,holds_json='[\"effect_outcome_unknown\"]',updated_at=$1 WHERE operation_id=$2")
             .bind(Utc::now().to_rfc3339()).bind(id).execute(&mut **tx).await?;
         get_tx(&mut tx, id).await?
     };
@@ -968,7 +968,7 @@ pub async fn reconcile_abort_command(
 /// The service has reverified the complete manifest and current target. A file
 /// alone is insufficient: only a settled owner and its verified receipt qualify.
 pub async fn reconcile_prepared_command(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     version: i64,
     manifest_ref: &str,
@@ -998,16 +998,16 @@ pub async fn reconcile_prepared_command(
         expected == std::path::Path::new(manifest_ref),
         "unsafe_path"
     );
-    let (count,unverified):(i64,i64)=sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(status<>'verified' OR generation<>?2),0) FROM run_continuation_steps WHERE operation_id=?1")
+    let (count,unverified):(i64,i64)=sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(status<>'verified' OR generation<>$2),0) FROM run_continuation_steps WHERE operation_id=$1")
         .bind(id).bind(op.generation).fetch_one(&mut **tx).await?;
     ensure!(count > 0 && unverified == 0, "effect_outcome_unknown");
-    let receipt:Option<String>=sqlx::query_scalar("SELECT receipt_sha256 FROM run_continuation_steps WHERE operation_id=? AND step_key='selected_inputs_and_target' AND status='verified'")
+    let receipt:Option<String>=sqlx::query_scalar("SELECT receipt_sha256 FROM run_continuation_steps WHERE operation_id=$1 AND step_key='selected_inputs_and_target' AND status='verified'")
         .bind(id).fetch_optional(&mut **tx).await?.flatten();
     ensure!(
         receipt.as_deref() == Some(manifest_sha256),
         "prepared_material_changed"
     );
-    let queued:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=? AND status IN ('pending','running'))")
+    let queued:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_items WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$1 AND status IN ('pending','running'))")
         .bind(id).fetch_one(&mut **tx).await?;
     ensure!(!queued, "effect_outcome_unknown");
     ensure_quiescent_tx(&mut tx, &op.source_run_id).await?;
@@ -1017,7 +1017,7 @@ pub async fn reconcile_prepared_command(
         observed.as_str().strip_prefix("sha256:") == Some(op.source_witness_sha256.as_str()),
         "source_changed"
     );
-    sqlx::query("UPDATE run_continuations SET phase='prepared',version=version+1,manifest_ref=?,manifest_sha256=?,holds_json='[]',updated_at=? WHERE operation_id=?")
+    sqlx::query("UPDATE run_continuations SET phase='prepared',version=version+1,manifest_ref=$1,manifest_sha256=$2,holds_json='[]',updated_at=$3 WHERE operation_id=$4")
         .bind(manifest_ref).bind(manifest_sha256).bind(Utc::now().to_rfc3339()).bind(id).execute(&mut **tx).await?;
     let op = get_tx(&mut tx, id).await?;
     let journal = record_operation_command_tx(&mut tx, &op, identity).await?;
@@ -1032,7 +1032,7 @@ pub async fn reconcile_prepared_command(
 }
 
 async fn record_operation_command_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     op: &Continuation,
     identity: &super::run_continuation_commands::CommandIdentity<'_>,
 ) -> Result<String> {
@@ -1060,7 +1060,7 @@ async fn record_operation_command_tx(
 }
 
 async fn activate_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &str,
     version: i64,
     manifest_sha256: &str,
@@ -1085,17 +1085,17 @@ async fn activate_tx(
         successor.status == domain::run::RunStatus::Pending && successor.current_state.is_some(),
         "target_profile_invalid"
     );
-    let source_status: String = sqlx::query_scalar("SELECT status FROM runs WHERE id=?")
+    let source_status: String = sqlx::query_scalar("SELECT status FROM runs WHERE id=$1")
         .bind(&op.source_run_id)
         .fetch_one(&mut **tx)
         .await?;
     ensure!(source_status == "blocked", "source_not_blocked");
     ensure_quiescent_tx(tx, &op.source_run_id).await?;
-    let changed=sqlx::query("UPDATE run_execution_fences SET disposition='historical' WHERE operation_id=? AND source_run_id=? AND disposition='reserved'")
+    let changed=sqlx::query("UPDATE run_execution_fences SET disposition='historical' WHERE operation_id=$1 AND source_run_id=$2 AND disposition='reserved'")
         .bind(id).bind(&op.source_run_id).execute(&mut **tx).await?.rows_affected();
     ensure!(changed == 1, "continuation_in_progress");
     super::runs::insert_tx(tx, successor).await?;
-    sqlx::query("UPDATE run_continuation_inputs SET installed=1,successor_run_id=? WHERE operation_id=? AND installed=0")
+    sqlx::query("UPDATE run_continuation_inputs SET installed=1,successor_run_id=$1 WHERE operation_id=$2 AND installed=0")
         .bind(successor.id.to_string()).bind(id).execute(&mut **tx).await?;
     let now = Utc::now();
     super::work_items::enqueue_tx(
@@ -1114,7 +1114,7 @@ async fn activate_tx(
         },
     )
     .await?;
-    sqlx::query("UPDATE run_continuations SET phase='activated',version=version+1,successor_run_id=?,updated_at=? WHERE operation_id=?")
+    sqlx::query("UPDATE run_continuations SET phase='activated',version=version+1,successor_run_id=$1,updated_at=$2 WHERE operation_id=$3")
         .bind(successor.id.to_string()).bind(now.to_rfc3339()).bind(id).execute(&mut **tx).await?;
     get_tx(tx, id).await
 }

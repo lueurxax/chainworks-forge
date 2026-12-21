@@ -16,11 +16,142 @@ use domain::workflow_conflict::{
     WorkflowTransitionCursorRecord,
 };
 
-#[path = "fixtures/registered_pool.rs"]
-mod pool_fixture;
-use pool_fixture::registered_pool as test_pool;
+async fn file_backed_conflict_pool() -> (
+    tempfile::TempDir,
+    sqlx::PgPool,
+    std::sync::Arc<db::writer::DbWriter>,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("conflicts.sqlite");
+    let pool = crate::pg_fixture::open(&format!("{}", database.display()))
+        .await
+        .unwrap();
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer.clone())
+        .await
+        .unwrap();
+    (root, pool, writer)
+}
 
-async fn seed_run_and_stage(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId) {
+#[tokio::test]
+async fn workflow_conflict_read_returns_committed_record_while_unrelated_writer_is_held() {
+    let (_root, pool, writer) = file_backed_conflict_pool().await;
+    let (run_id, stage_id) = seed_run_and_stage(&pool).await;
+    let record = conflict_record(
+        run_id, stage_id, "committed-conflict", "Committed conflict",
+        WorkflowConflictStatus::Unresolved, 0,
+    );
+    let stored = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &record)
+        .await.unwrap();
+    let mut held = db::writer::begin_repository_transaction(
+        &pool, "test.workflow_conflict.unrelated_writer",
+    ).await.unwrap();
+    sqlx::query("UPDATE ideas SET title = 'Uncommitted unrelated write' WHERE id = (SELECT idea_id FROM runs WHERE id = $1)")
+        .bind(run_id.to_string()).execute(&mut **held).await.unwrap();
+    let reader_pool = pool.clone();
+    let mut reader = tokio::spawn(async move {
+        workflow_conflicts::get_current_blocking_conflict(&reader_pool, run_id).await
+    });
+    // This is a bounded liveness guard while a known transaction is still held,
+    // not a latency or throughput threshold. Always drain both operations first.
+    let completed = tokio::time::timeout(std::time::Duration::from_secs(2), &mut reader).await;
+    held.rollback().await.unwrap();
+    let (returned_while_held, result) = match completed {
+        Ok(result) => (true, result.unwrap()),
+        Err(_) => (false, reader.await.unwrap()),
+    };
+    let absent = workflow_conflicts::get_current_blocking_conflict(&pool, RunId::new())
+        .await.unwrap();
+    writer.shutdown().await;
+    pool.close().await;
+    assert!(returned_while_held, "standalone SELECT waited for an unrelated DbWriter transaction");
+    assert_eq!(serde_json::to_value(result.unwrap().unwrap()).unwrap(),
+        serde_json::to_value(stored).unwrap());
+    assert!(absent.is_none());
+}
+
+#[tokio::test]
+async fn workflow_conflict_read_keeps_uncommitted_state_inside_its_transaction() {
+    let (_root, pool, writer) = file_backed_conflict_pool().await;
+    let (run_id, stage_id) = seed_run_and_stage(&pool).await;
+    let record = conflict_record(
+        run_id, stage_id, "snapshot-conflict", "Committed conflict",
+        WorkflowConflictStatus::LeadMediationPending, 0,
+    );
+    let stored = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &record)
+        .await.unwrap();
+    let mut changed = stored.clone();
+    changed.operator_label = "Only visible inside the open transaction".into();
+    let mut held = db::writer::begin_repository_transaction(
+        &pool, "test.workflow_conflict.snapshot_writer",
+    ).await.unwrap();
+    sqlx::query("UPDATE workflow_conflicts SET operator_label = $1, record_json = $2 WHERE conflict_id = $3")
+        .bind(&changed.operator_label).bind(serde_json::to_string(&changed).unwrap())
+        .bind(&changed.conflict_id).execute(&mut **held).await.unwrap();
+    let within = workflow_conflicts::get_current_blocking_conflict_tx(&mut held, run_id)
+        .await.unwrap().unwrap();
+    let reader_pool = pool.clone();
+    let mut reader = tokio::spawn(async move {
+        workflow_conflicts::get_current_blocking_conflict(&reader_pool, run_id).await
+    });
+    let completed = tokio::time::timeout(std::time::Duration::from_secs(2), &mut reader).await;
+    held.rollback().await.unwrap();
+    let (returned_while_held, result) = match completed {
+        Ok(result) => (true, result.unwrap()),
+        Err(_) => (false, reader.await.unwrap()),
+    };
+    let after_rollback = workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
+        .await.unwrap().unwrap();
+    writer.shutdown().await;
+    pool.close().await;
+    assert_eq!(serde_json::to_value(within).unwrap(), serde_json::to_value(changed).unwrap());
+    assert!(returned_while_held, "committed snapshot read waited for the open writer");
+    assert_eq!(serde_json::to_value(result.unwrap().unwrap()).unwrap(),
+        serde_json::to_value(&stored).unwrap());
+    assert_eq!(serde_json::to_value(after_rollback).unwrap(), serde_json::to_value(stored).unwrap());
+}
+
+#[tokio::test]
+async fn workflow_conflict_read_preserves_decode_error_context() {
+    let (_root, pool, writer) = file_backed_conflict_pool().await;
+    let (run_id, stage_id) = seed_run_and_stage(&pool).await;
+    let record = conflict_record(
+        run_id, stage_id, "corrupt-conflict", "Malformed body",
+        WorkflowConflictStatus::Unresolved, 0,
+    );
+    workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &record).await.unwrap();
+    let mut held = db::writer::begin_repository_transaction(
+        &pool, "test.workflow_conflict.corrupt_record",
+    ).await.unwrap();
+    sqlx::query("UPDATE workflow_conflicts SET record_json = '{' WHERE conflict_id = $1")
+        .bind(&record.conflict_id).execute(&mut **held).await.unwrap();
+    held.commit().await.unwrap();
+    let standalone_error = workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
+        .await.unwrap_err();
+    let mut held = db::writer::begin_repository_transaction(
+        &pool, "test.workflow_conflict.decode_error",
+    ).await.unwrap();
+    let transaction_error = workflow_conflicts::get_current_blocking_conflict_tx(&mut held, run_id)
+        .await.unwrap_err();
+    held.rollback().await.unwrap();
+    writer.shutdown().await;
+    pool.close().await;
+    assert_eq!(standalone_error.to_string(), "decode WorkflowConflictRecord");
+    assert_eq!(format!("{standalone_error:#}"), format!("{transaction_error:#}"));
+}
+
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
+        .await
+        .expect("isolated PostgreSQL owner");
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .expect("test shared DbWriter registration failed");
+    pool
+}
+
+async fn seed_run_and_stage(pool: &sqlx::PgPool) -> (RunId, StageExecutionId) {
     let now = Utc::now();
     let idea = workflow::active_idea(IdeaId::new(), "P017 idea", now);
     ideas::insert(pool, &idea).await.unwrap();
@@ -428,7 +559,7 @@ async fn p017_workflow_conflict_resolution_records_operator_feedback_metrics() {
 async fn recorded_metric(
     name: &str,
     emit: impl AsyncFnOnce(
-        &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        &mut sqlx::Transaction<'_, sqlx::Postgres>,
         RunId,
         chrono::DateTime<Utc>,
     ) -> anyhow::Result<()>,
@@ -997,4 +1128,9 @@ async fn p017_transition_cursor_upserts_run_settlement_boundary() {
         Some("state_5_proposal_refined")
     );
     assert_eq!(stored.conflict_id, None);
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

@@ -12,9 +12,9 @@ use domain::{
     run::Run,
     run_carry_forward::{ApprovalEvidenceV1, ContentDigest},
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
-async fn successor() -> (SqlitePool, Run, ApprovalEvidenceV1) {
+async fn successor() -> (PgPool, Run, ApprovalEvidenceV1) {
     let pool = registered_pool::registered_pool().await;
     let source = RunId::new();
     let idea = uuid::Uuid::new_v4();
@@ -64,7 +64,7 @@ async fn successor() -> (SqlitePool, Run, ApprovalEvidenceV1) {
     (pool, run, evidence)
 }
 
-async fn stage(pool: &SqlitePool, run: RunId) -> StageExecutionId {
+async fn stage(pool: &PgPool, run: RunId) -> StageExecutionId {
     let id = StageExecutionId::new();
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'implementation_gate','Gate','waiting_approval',?)")
         .bind(id.to_string()).bind(run.to_string()).bind(Utc::now().to_rfc3339()).execute(pool).await.unwrap();
@@ -187,7 +187,7 @@ async fn later_gate_supersedes_binding_without_rewriting_historical_decision() {
     );
     tx.rollback().await.unwrap();
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             i64;
             &pool,
             "SELECT COUNT(*) FROM run_continuation_approval_bindings WHERE status='current'",
@@ -386,7 +386,7 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
         .is_err(),
         "PromptSent requires exact prior admission"
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         "UPDATE artifacts SET is_pinned=0 WHERE id=?",
         &snapshot
@@ -405,7 +405,7 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
         .is_err(),
         "snapshot metadata changed after preflight must fail at admission commit"
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         "UPDATE artifacts SET is_pinned=1 WHERE id=?",
         &snapshot

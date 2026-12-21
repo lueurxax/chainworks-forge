@@ -58,7 +58,6 @@ impl std::fmt::Display for DaemonMode {
 #[derive(Debug, Clone)]
 pub struct ModePaths {
     pub mode: DaemonMode,
-    pub database_url: String,
     pub principals_path: PathBuf,
     /// Directory where daemon writes `daemon.pid`, `crash-budget.json`,
     /// `daemon.port`, and `build-sha.txt`.
@@ -123,7 +122,7 @@ pub fn resolve_existing_paths(mode: DaemonMode) -> Result<ModePaths> {
 }
 
 fn resolve_paths_at(mode: DaemonMode, home: PathBuf, create: bool) -> Result<ModePaths> {
-    let (app_support_dir, default_db, default_log, default_bind) = match mode {
+    let (app_support_dir, default_log, default_bind) = match mode {
         DaemonMode::PackagedApp | DaemonMode::PackagedHelper => {
             let app_support = home
                 .join("Library")
@@ -134,10 +133,8 @@ fn resolve_paths_at(mode: DaemonMode, home: PathBuf, create: bool) -> Result<Mod
                 .join("Logs")
                 .join("Chainworks Forge")
                 .join("daemon.log");
-            let db = app_support.join("control-plane.db");
             (
                 app_support,
-                format!("sqlite://{}?mode=rwc", db.display()),
                 Some(log),
                 "127.0.0.1:4000".to_string(),
             )
@@ -148,14 +145,12 @@ fn resolve_paths_at(mode: DaemonMode, home: PathBuf, create: bool) -> Result<Mod
             let app_support = home.join(".chainworks").join("dev-app-support");
             (
                 app_support,
-                "sqlite://./chainworks-control-plane.db".to_string(),
                 None,
                 "127.0.0.1:4000".to_string(),
             )
         }
         DaemonMode::Test => (
             std::env::temp_dir().join("chainworks-test-app-support"),
-            "sqlite::memory:".to_string(),
             None,
             "127.0.0.1:0".to_string(),
         ),
@@ -166,21 +161,8 @@ fn resolve_paths_at(mode: DaemonMode, home: PathBuf, create: bool) -> Result<Mod
             .with_context(|| format!("create app_support_dir {}", app_support_dir.display()))?;
     }
 
-    // SEC-M002: In packaged modes, ignore DATABASE_URL overrides from the inherited environment.
-    // An attacker-controlled DATABASE_URL could redirect execution-truth storage outside the
-    // intended Application Support directory. Dev/Test/Mcp modes still allow DATABASE_URL for
-    // development and testing flexibility.
-    let database_url = if mode.is_packaged() {
-        if std::env::var("DATABASE_URL").is_ok() {
-            tracing::warn!(
-                mode = %mode,
-                "DATABASE_URL env override ignored in packaged mode; using app-support default"
-            );
-        }
-        default_db
-    } else {
-        std::env::var("DATABASE_URL").unwrap_or(default_db)
-    };
+    // The execution identity is supplied exclusively by the authenticated
+    // PostgreSQL profile. Never consult a process-wide database URL.
     let bind_addr = std::env::var("GRAPHQL_ADDR").unwrap_or(default_bind);
 
     let principals_path = match std::env::var("CHAINWORKS_AUTH_PRINCIPALS_PATH") {
@@ -258,7 +240,6 @@ fn resolve_paths_at(mode: DaemonMode, home: PathBuf, create: bool) -> Result<Mod
 
     Ok(ModePaths {
         mode,
-        database_url,
         principals_path,
         app_support_dir,
         log_path: default_log,
@@ -510,24 +491,16 @@ mod tests {
     #[test]
     fn resolve_paths_packaged_app_uses_application_support() {
         // Clear env overrides that would mask the default.
-        let prev_db = std::env::var("DATABASE_URL").ok();
         let prev_auth = std::env::var("CHAINWORKS_AUTH_PRINCIPALS_PATH").ok();
-        std::env::remove_var("DATABASE_URL");
         std::env::remove_var("CHAINWORKS_AUTH_PRINCIPALS_PATH");
         let paths = resolve_paths(DaemonMode::PackagedApp).unwrap();
         // Restore.
-        if let Some(v) = prev_db {
-            std::env::set_var("DATABASE_URL", v);
-        }
         if let Some(v) = prev_auth {
             std::env::set_var("CHAINWORKS_AUTH_PRINCIPALS_PATH", v);
         }
         assert!(paths
             .app_support_dir
             .to_string_lossy()
-            .contains("Application Support/Chainworks Forge"));
-        assert!(paths
-            .database_url
             .contains("Application Support/Chainworks Forge"));
         assert!(paths.log_path.is_some());
     }
@@ -536,7 +509,6 @@ mod tests {
     fn enforce_loopback_rewrites_packaged_non_loopback() {
         let mut paths = ModePaths {
             mode: DaemonMode::PackagedApp,
-            database_url: "sqlite::memory:".into(),
             principals_path: PathBuf::from("/tmp/p.json"),
             app_support_dir: PathBuf::from("/tmp"),
             log_path: None,
@@ -550,7 +522,6 @@ mod tests {
     fn enforce_loopback_leaves_dev_mode_alone() {
         let mut paths = ModePaths {
             mode: DaemonMode::Dev,
-            database_url: "sqlite::memory:".into(),
             principals_path: PathBuf::from("/tmp/p.json"),
             app_support_dir: PathBuf::from("/tmp"),
             log_path: None,
@@ -566,7 +537,6 @@ mod tests {
         for addr in &["localhost:4000", "my-host:4000", "4000", "invalid"] {
             let mut paths = ModePaths {
                 mode: DaemonMode::PackagedApp,
-                database_url: "sqlite::memory:".into(),
                 principals_path: PathBuf::from("/tmp/p.json"),
                 app_support_dir: PathBuf::from("/tmp"),
                 log_path: None,
@@ -587,7 +557,6 @@ mod tests {
         for addr in &["[::]:4000", "0.0.0.0:4000", "192.168.1.1:4000"] {
             let mut paths = ModePaths {
                 mode: DaemonMode::PackagedApp,
-                database_url: "sqlite::memory:".into(),
                 principals_path: PathBuf::from("/tmp/p.json"),
                 app_support_dir: PathBuf::from("/tmp"),
                 log_path: None,
@@ -607,7 +576,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = ModePaths {
             mode: DaemonMode::Test,
-            database_url: "sqlite::memory:".into(),
             principals_path: PathBuf::from("/tmp/p.json"),
             app_support_dir: dir.path().to_path_buf(),
             log_path: None,
@@ -625,7 +593,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = ModePaths {
             mode: DaemonMode::Test,
-            database_url: "sqlite::memory:".into(),
             principals_path: PathBuf::from("/tmp/p.json"),
             app_support_dir: dir.path().to_path_buf(),
             log_path: None,
@@ -646,7 +613,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = ModePaths {
             mode: DaemonMode::Test,
-            database_url: "sqlite::memory:".into(),
             principals_path: PathBuf::from("/tmp/p.json"),
             app_support_dir: dir.path().to_path_buf(),
             log_path: None,
@@ -666,7 +632,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = ModePaths {
             mode: DaemonMode::Test,
-            database_url: "sqlite::memory:".into(),
             principals_path: PathBuf::from("/tmp/p.json"),
             app_support_dir: dir.path().to_path_buf(),
             log_path: None,

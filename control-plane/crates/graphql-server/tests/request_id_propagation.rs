@@ -35,12 +35,20 @@ use engine::event_bus;
 use engine::lifecycle_reporter::LifecycleReporter;
 use engine::work_queue::WorkQueue;
 use graphql_server::request_id::HEADER_NAME as REQUEST_ID_HEADER;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid;
 
-async fn make_idea(pool: &SqlitePool, id: IdeaId) {
+async fn test_pool() -> PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    pool
+}
+
+async fn make_idea(pool: &PgPool, id: IdeaId) {
     let idea = Idea {
         id,
         title: "req-id test".into(),
@@ -52,7 +60,7 @@ async fn make_idea(pool: &SqlitePool, id: IdeaId) {
     ideas::insert(pool, &idea).await.unwrap();
 }
 
-async fn make_pending_approval(pool: &SqlitePool) -> ApprovalId {
+async fn make_pending_approval(pool: &PgPool) -> ApprovalId {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     make_idea(pool, idea_id).await;
@@ -91,7 +99,7 @@ fn make_manual_gate_stage(run_id: RunId, stage_id: &str) -> StageExecution {
     }
 }
 
-async fn build_app(pool: SqlitePool) -> Router {
+async fn build_app(pool: PgPool) -> Router {
     let events = event_bus::new_bus(64);
     let cmd_handler = Arc::new(CommandHandler::new(
         pool.clone(),
@@ -215,7 +223,7 @@ async fn inbound_request_id_propagates_through_graphql_into_command_journal() {
         .unwrap();
     // Grab the journal row directly — end-to-end proof that the id made
     // it from the HTTP header through the resolver to the INSERT.
-    let row = sqlx::query("SELECT request_id FROM command_journal WHERE id = ?1")
+    let row = sqlx::query("SELECT request_id FROM command_journal WHERE id = $1")
         .bind(journal_id)
         .fetch_one(&pool)
         .await
@@ -243,7 +251,7 @@ async fn missing_inbound_request_id_still_produces_and_persists_a_fresh_uuid() {
     let journal_id = json["data"]["approveApproval"]["journalId"]
         .as_str()
         .unwrap();
-    let row = sqlx::query("SELECT request_id FROM command_journal WHERE id = ?1")
+    let row = sqlx::query("SELECT request_id FROM command_journal WHERE id = $1")
         .bind(journal_id)
         .fetch_one(&pool)
         .await
@@ -278,7 +286,7 @@ async fn request_id_propagates_through_graphql_and_mcp_and_journal() {
     let journal_id = json["data"]["approveApproval"]["journalId"]
         .as_str()
         .unwrap();
-    let row = sqlx::query("SELECT request_id, caller_surface FROM command_journal WHERE id = ?1")
+    let row = sqlx::query("SELECT request_id, caller_surface FROM command_journal WHERE id = $1")
         .bind(journal_id)
         .fetch_one(&pool)
         .await
@@ -288,4 +296,9 @@ async fn request_id_propagates_through_graphql_and_mcp_and_journal() {
     assert_eq!(persisted.as_deref(), Some(inbound));
     assert_eq!(surface.as_deref(), Some("graphql"));
     assert_eq!(echoed.as_deref(), Some(inbound));
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

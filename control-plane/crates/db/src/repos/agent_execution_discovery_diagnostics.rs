@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 
 use domain::discovery::{
     AgentExecutionDiscoveryDiagnostics, DiscoveryDiagnosticsV1, ExpectedOutputRole,
@@ -43,7 +43,7 @@ impl AgentExecutionDiscoveryDiagnosticsReadback {
 }
 
 pub async fn upsert(
-    pool: &SqlitePool,
+    pool: &PgPool,
     diagnostics: &AgentExecutionDiscoveryDiagnostics,
 ) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(
@@ -57,29 +57,23 @@ pub async fn upsert(
 }
 
 pub async fn upsert_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     diagnostics: &AgentExecutionDiscoveryDiagnostics,
 ) -> Result<()> {
     let payload_json = serde_json::to_string(&diagnostics.payload)
         .context("serialize discovery diagnostics payload")?;
     sqlx::query(
-        r#"INSERT INTO agent_execution_discovery_diagnostics
-           (agent_execution_id, discovery_diagnostics_json, discovery_schema_version,
-            legacy_broad_discovery_used, missing_required_output_count, rejected_output_count,
-            stale_output_count, meta_discovery_truncated, git_manifest_status,
-            resume_warning_count, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-           ON CONFLICT(agent_execution_id) DO UPDATE SET
-             discovery_diagnostics_json = excluded.discovery_diagnostics_json,
-             discovery_schema_version = excluded.discovery_schema_version,
-             legacy_broad_discovery_used = excluded.legacy_broad_discovery_used,
-             missing_required_output_count = excluded.missing_required_output_count,
-             rejected_output_count = excluded.rejected_output_count,
-             stale_output_count = excluded.stale_output_count,
-             meta_discovery_truncated = excluded.meta_discovery_truncated,
-             git_manifest_status = excluded.git_manifest_status,
-             resume_warning_count = excluded.resume_warning_count,
-             updated_at = excluded.updated_at"#,
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS agent_execution_id, ($2)::text AS discovery_diagnostics_json, ($3)::text AS discovery_schema_version, ($4)::bigint AS legacy_broad_discovery_used, ($5)::bigint AS missing_required_output_count, ($6)::bigint AS rejected_output_count, ($7)::bigint AS stale_output_count, ($8)::bigint AS meta_discovery_truncated, ($9)::text AS git_manifest_status, ($10)::bigint AS resume_warning_count, ($11)::text AS created_at, ($12)::text AS updated_at
+), changed AS (
+    UPDATE agent_execution_discovery_diagnostics SET discovery_diagnostics_json = excluded.discovery_diagnostics_json, discovery_schema_version = excluded.discovery_schema_version, legacy_broad_discovery_used = excluded.legacy_broad_discovery_used, missing_required_output_count = excluded.missing_required_output_count, rejected_output_count = excluded.rejected_output_count, stale_output_count = excluded.stale_output_count, meta_discovery_truncated = excluded.meta_discovery_truncated, git_manifest_status = excluded.git_manifest_status, resume_warning_count = excluded.resume_warning_count, updated_at = excluded.updated_at
+    FROM proposed excluded WHERE (agent_execution_discovery_diagnostics.agent_execution_id=excluded.agent_execution_id) RETURNING 1
+), added AS (
+    INSERT INTO agent_execution_discovery_diagnostics (agent_execution_id,discovery_diagnostics_json,discovery_schema_version,legacy_broad_discovery_used,missing_required_output_count,rejected_output_count,stale_output_count,meta_discovery_truncated,git_manifest_status,resume_warning_count,created_at,updated_at)
+    SELECT excluded.agent_execution_id,excluded.discovery_diagnostics_json,excluded.discovery_schema_version,excluded.legacy_broad_discovery_used,excluded.missing_required_output_count,excluded.rejected_output_count,excluded.stale_output_count,excluded.meta_discovery_truncated,excluded.git_manifest_status,excluded.resume_warning_count,excluded.created_at,excluded.updated_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM agent_execution_discovery_diagnostics WHERE (agent_execution_discovery_diagnostics.agent_execution_id=excluded.agent_execution_id)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"#,
     )
     .bind(&diagnostics.agent_execution_id)
     .bind(payload_json)
@@ -99,7 +93,7 @@ pub async fn upsert_tx(
 }
 
 pub async fn find_by_execution_id(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_execution_id: AgentExecutionId,
 ) -> Result<Option<AgentExecutionDiscoveryDiagnostics>> {
     let row = sqlx::query(
@@ -108,7 +102,7 @@ pub async fn find_by_execution_id(
                   rejected_output_count, stale_output_count, meta_discovery_truncated,
                   git_manifest_status, resume_warning_count, created_at, updated_at
            FROM agent_execution_discovery_diagnostics
-           WHERE agent_execution_id = ?1"#,
+           WHERE agent_execution_id = $1"#,
     )
     .bind(agent_execution_id.to_string())
     .fetch_optional(pool)
@@ -118,7 +112,7 @@ pub async fn find_by_execution_id(
 }
 
 pub async fn find_readback_by_execution_id(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_execution_id: AgentExecutionId,
 ) -> Result<Option<AgentExecutionDiscoveryDiagnosticsReadback>> {
     let Some(diagnostics) = find_by_execution_id(pool, agent_execution_id).await? else {
@@ -128,7 +122,7 @@ pub async fn find_readback_by_execution_id(
 }
 
 pub async fn list_by_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Vec<AgentExecutionDiscoveryDiagnostics>> {
     let rows = sqlx::query(
@@ -141,7 +135,7 @@ pub async fn list_by_run(
            FROM agent_execution_discovery_diagnostics addi
            INNER JOIN agent_executions ae ON ae.id = addi.agent_execution_id
            INNER JOIN stage_executions se ON se.id = ae.stage_execution_id
-           WHERE se.run_id = ?1
+           WHERE se.run_id = $1
            ORDER BY ae.started_at ASC"#,
     )
     .bind(run_id.to_string())
@@ -151,7 +145,7 @@ pub async fn list_by_run(
 }
 
 pub async fn list_readback_by_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Vec<AgentExecutionDiscoveryDiagnosticsReadback>> {
     let diagnostics = list_by_run(pool, run_id).await?;
@@ -163,13 +157,13 @@ pub async fn list_readback_by_run(
 }
 
 async fn readback_for_diagnostics(
-    pool: &SqlitePool,
+    pool: &PgPool,
     diagnostics: AgentExecutionDiscoveryDiagnostics,
 ) -> Result<AgentExecutionDiscoveryDiagnosticsReadback> {
     let runtime_row = sqlx::query(
         r#"SELECT output_settlement, valid_required_outputs
            FROM agent_execution_runtime_facts
-           WHERE agent_execution_id = ?1"#,
+           WHERE agent_execution_id = $1"#,
     )
     .bind(&diagnostics.agent_execution_id)
     .fetch_optional(pool)
@@ -186,7 +180,7 @@ async fn readback_for_diagnostics(
            FROM active_artifact_contracts active
            INNER JOIN artifact_contract_generations generation
              ON generation.generation_id = active.generation_id
-           WHERE generation.source_agent_execution_id = ?1
+           WHERE generation.source_agent_execution_id = $1
              AND generation.valid = 1"#,
     )
     .bind(&diagnostics.agent_execution_id)
@@ -255,7 +249,7 @@ async fn readback_for_diagnostics(
 // Individual reviews share a contract ID and can settle in parallel. Each
 // published review is tied to its source execution and closed generation.
 async fn has_owned_proposal_review_artifact(
-    pool: &SqlitePool,
+    pool: &PgPool,
     diagnostics: &AgentExecutionDiscoveryDiagnostics,
 ) -> Result<bool> {
     let [decision] = diagnostics.payload.decisions.as_slice() else {
@@ -287,8 +281,8 @@ async fn has_owned_proposal_review_artifact(
                JOIN agent_executions execution
                  ON execution.id = artifact.agent_execution_id
                 AND execution.agent_id = artifact.agent_id
-                AND execution.stage_execution_id = ?4
-                AND execution.session_generation_id = ?5
+                AND execution.stage_execution_id = $4
+                AND execution.session_generation_id = $5
                JOIN stage_executions stage
                  ON stage.id = execution.stage_execution_id
                 AND stage.run_id = artifact.run_id
@@ -301,10 +295,10 @@ async fn has_owned_proposal_review_artifact(
                 AND claim.agent_execution_id = execution.id
                 AND claim.current_session_generation_id = execution.session_generation_id
                 AND claim.claim_state = 'closed'
-               WHERE artifact.agent_execution_id = ?1
+               WHERE artifact.agent_execution_id = $1
                  AND artifact.contract_id = 'proposal_review_v1'
-                 AND artifact.file_path = ?2
-                 AND artifact.checksum_sha256 = ?3
+                 AND artifact.file_path = $2
+                 AND artifact.checksum_sha256 = $3
            )"#,
     )
     .bind(&diagnostics.agent_execution_id)
@@ -318,7 +312,7 @@ async fn has_owned_proposal_review_artifact(
 }
 
 fn parse_discovery_diagnostics_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &sqlx::postgres::PgRow,
 ) -> Result<AgentExecutionDiscoveryDiagnostics> {
     let payload_json: String = row.get("discovery_diagnostics_json");
     let payload: DiscoveryDiagnosticsV1 =

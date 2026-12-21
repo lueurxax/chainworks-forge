@@ -857,22 +857,18 @@ fn resolve_meta_root() -> Option<PathBuf> {
             return Some(p.to_path_buf());
         }
     }
-    if let Some(root) = derive_meta_root_from_database_url() {
-        return Some(root);
+
+    // 2. $HOME/.chainworks
+    if let Some(home) = std::env::var("HOME").ok() {
+        let p = std::path::PathBuf::from(home).join(".chainworks");
+        if p.is_dir() {
+            return Some(p);
+        }
     }
-    let home = std::env::var("HOME").ok()?;
-    let p = PathBuf::from(home).join(".chainworks");
-    p.is_dir().then_some(p)
+
+    None
 }
 
-fn derive_meta_root_from_database_url() -> Option<PathBuf> {
-    let db_url = std::env::var("DATABASE_URL").ok()?;
-    let path_str = db_url.strip_prefix("sqlite://")?.split('?').next()?;
-    let p = Path::new(path_str);
-    p.is_absolute()
-        .then(|| p.parent().map(Path::to_path_buf))
-        .flatten()
-}
 
 #[cfg(test)]
 pub(crate) fn temp_artifact_inventory_env_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -1648,18 +1644,18 @@ mod tests {
     }
 
     #[test]
-    fn p089_derive_meta_root_from_database_url_parses_sqlite_prefix() {
-        let mut env = ScopedEnv::new();
-        env.set(
-            "DATABASE_URL",
-            "sqlite:///Users/user/Documents/Chainworks Forge/.chainworks/control-plane.db?mode=rwc",
-        );
-        assert_eq!(
-            derive_meta_root_from_database_url(),
-            Some(PathBuf::from(
-                "/Users/user/Documents/Chainworks Forge/.chainworks"
-            ))
-        );
+    fn p089_artifact_root_is_independent_of_database_url() {
+        let _guard = temp_artifact_inventory_env_test_lock();
+        let before = resolve_meta_root();
+        let prior = std::env::var_os("DATABASE_URL");
+        std::env::set_var("DATABASE_URL", "sqlite:///not-an-artifact-root/old.db");
+        let observed = resolve_meta_root();
+        if let Some(value) = prior {
+            std::env::set_var("DATABASE_URL", value);
+        } else {
+            std::env::remove_var("DATABASE_URL");
+        }
+        assert_eq!(observed, before);
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ use db::writer::{class_a_operation, DbWriter};
 use domain::agent::AgentStatus;
 use domain::ids::RunId;
 use domain::provider::{InvokeAgentCapacityConfig, ProviderFamily};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, timeout, Duration as TokioDuration, MissedTickBehavior};
 use tracing::warn;
@@ -227,12 +227,12 @@ pub struct HostInterruptionRecoverySummary {
 }
 
 impl HostInterruptionService {
-    pub fn new(pool: SqlitePool, work_queue: WorkQueue) -> Self {
+    pub fn new(pool: PgPool, work_queue: WorkQueue) -> Self {
         Self::with_capacity_config(pool, work_queue, InvokeAgentCapacityConfig::default())
     }
 
     pub fn with_capacity_config(
-        pool: SqlitePool,
+        pool: PgPool,
         work_queue: WorkQueue,
         capacity_config: InvokeAgentCapacityConfig,
     ) -> Self {
@@ -241,7 +241,7 @@ impl HostInterruptionService {
     }
 
     pub fn with_capacity_config_and_db_writer(
-        _pool: SqlitePool,
+        _pool: PgPool,
         work_queue: WorkQueue,
         capacity_config: InvokeAgentCapacityConfig,
         db_writer: Arc<DbWriter>,
@@ -255,7 +255,7 @@ impl HostInterruptionService {
     }
 
     pub fn with_capacity_config_and_runtime_cleanup(
-        pool: SqlitePool,
+        pool: PgPool,
         work_queue: WorkQueue,
         capacity_config: InvokeAgentCapacityConfig,
         runtime_cleanup: Arc<dyn HostInterruptionRuntimeCleanup>,
@@ -271,7 +271,7 @@ impl HostInterruptionService {
     }
 
     pub fn with_capacity_config_runtime_cleanup_and_db_writer(
-        _pool: SqlitePool,
+        _pool: PgPool,
         work_queue: WorkQueue,
         capacity_config: InvokeAgentCapacityConfig,
         runtime_cleanup: Arc<dyn HostInterruptionRuntimeCleanup>,
@@ -521,18 +521,6 @@ impl HostInterruptionService {
         event: HostInterruptionEvent,
         now: DateTime<Utc>,
     ) -> Result<HostInterruptionRecoverySummary> {
-        let transaction_started = Instant::now();
-        let writer_wait_started_at = Instant::now();
-        let mut tx = self
-            .begin_transaction(
-                "host_interruption.record_non_disruptive_epoch",
-                format!(
-                    "host_interruption.record_non_disruptive_epoch:{}",
-                    event.started_at
-                ),
-            )
-            .await?;
-        let writer_wait_ms = writer_wait_started_at.elapsed().as_millis() as i64;
         let epoch = scheduler::HostInterruptionEpoch {
             id: uuid::Uuid::new_v4().to_string(),
             kind: event.kind.as_str().to_string(),
@@ -543,22 +531,43 @@ impl HostInterruptionService {
             details_json: event.details_json,
             created_at: now,
         };
-        scheduler::insert_host_interruption_epoch_tx(&mut tx, &epoch).await?;
-        let refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-            &mut tx,
-            &self.capacity_config,
-            now,
-            "host_interruption.record_non_disruptive_epoch",
-            writer_wait_ms,
-        )
-        .await?;
-        tx.commit()
-            .await
-            .context("commit non-disruptive host interruption epoch")?;
-        db::pool::log_write_transaction(
-            "host_interruption.record_non_disruptive_epoch",
-            transaction_started,
-        );
+        let refresh = if let Some(refresh) = self
+            .db_writer
+            .record_network_migration(&epoch, &self.capacity_config)
+            .await?
+        {
+            refresh
+        } else {
+            let transaction_started = Instant::now();
+            let writer_wait_started_at = Instant::now();
+            let mut tx = self
+                .begin_transaction(
+                    "host_interruption.record_non_disruptive_epoch",
+                    format!(
+                        "host_interruption.record_non_disruptive_epoch:{}",
+                        event.started_at
+                    ),
+                )
+                .await?;
+            let writer_wait_ms = writer_wait_started_at.elapsed().as_millis() as i64;
+            scheduler::insert_host_interruption_epoch_tx(&mut tx, &epoch).await?;
+            let refresh = scheduler::refresh_queue_summaries_for_notification_tx(
+                &mut tx,
+                &self.capacity_config,
+                now,
+                "host_interruption.record_non_disruptive_epoch",
+                writer_wait_ms,
+            )
+            .await?;
+            tx.commit()
+                .await
+                .context("commit non-disruptive host interruption epoch")?;
+            db::pool::log_write_transaction(
+                "host_interruption.record_non_disruptive_epoch",
+                transaction_started,
+            );
+            refresh
+        };
         self.work_queue.publish_scheduler_notification(refresh);
         Ok(HostInterruptionRecoverySummary {
             epoch_id: epoch.id,
@@ -633,6 +642,8 @@ impl HostInterruptionService {
 
         summary
     }
+
+
 }
 
 #[derive(Default)]
@@ -644,7 +655,7 @@ struct RuntimeCleanupSummary {
 }
 
 async fn requeue_retry_for_execution_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     execution: &agent_executions::RunningAgentExecution,
     scheduled_at: DateTime<Utc>,
     epoch_id: &str,
@@ -712,7 +723,7 @@ struct ActiveSlotCounts {
 }
 
 impl ActiveSlotCounts {
-    async fn load_tx(tx: &mut Transaction<'_, Sqlite>) -> Result<Self> {
+    async fn load_tx(tx: &mut Transaction<'_, Postgres>) -> Result<Self> {
         let mut counts = Self::default();
         counts.global =
             sqlx::query_scalar("SELECT COUNT(*) FROM agent_executions WHERE status = 'running'")

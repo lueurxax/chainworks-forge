@@ -8,7 +8,7 @@ use domain::routing::{
     AgentSelectionPlanV1, ReviewCorpusBundleV2, ReviewRoutingMode, RoutingReceipt, SystemExecution,
 };
 use domain::stage::StageExecution;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use workflow::plan::{CompiledDynamicParallel, CompiledSelectedOutputsFrom};
 
 use super::{p060_dynamic_review_output_name, Orchestrator};
@@ -17,7 +17,7 @@ pub(super) const SELECTION: &str = "agent_selection_plan_v1";
 pub(super) const CORPUS: &str = "review_corpus_bundle_v2";
 
 pub(super) async fn selection_at(
-    pool: &SqlitePool,
+    pool: &PgPool,
     stage: &StageExecution,
     name: &str,
     frontier: i64,
@@ -72,7 +72,7 @@ pub(super) async fn publish_selection(
     let prior_hash: Option<String> = sqlx::query_scalar(
         "SELECT v.sha256 FROM workflow_output_generations g JOIN workflow_output_versions v
          ON v.run_id=g.run_id AND v.generation=g.generation
-         WHERE g.run_id=? AND g.idempotency_key=? AND v.name=?",
+         WHERE g.run_id=$1 AND g.idempotency_key=$2 AND v.name=$3",
     )
     .bind(stage.run_id.to_string())
     .bind(&key)
@@ -178,11 +178,11 @@ pub(super) async fn collect_inputs(
         let work_item = format!("p060-dynamic:{}:{}:{index}", stage.id, plan.plan_hash);
         let matches: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_executions a JOIN work_items w
-             ON json_extract(w.payload_json, '$.p058_claimed.agent_execution_id')=a.id
-             WHERE w.id=? AND w.run_id=? AND w.kind='invoke_agent' AND w.status='completed'
-             AND a.id=? AND a.stage_execution_id=?
-             AND a.agent_id=? AND a.status='completed'
-             AND json_extract(w.payload_json, '$.p060_binding_id')=?)",
+             ON forge.field(w.payload_json,'$.p058_claimed.agent_execution_id')=a.id
+             WHERE w.id=$1 AND w.run_id=$2 AND w.kind='invoke_agent' AND w.status='completed'
+             AND a.id=$3 AND a.stage_execution_id=$4
+             AND a.agent_id=$5 AND a.status='completed'
+             AND forge.field(w.payload_json,'$.p060_binding_id')=$6)",
         )
         .bind(work_item)
         .bind(stage.run_id.to_string())
@@ -265,6 +265,64 @@ pub(super) async fn collect_inputs(
         idempotency_key: &key,
         inputs: &dependencies,
         outputs: &outputs,
+    };
+    // The writer reconstructs the frozen retained assignment, including bodies
+    // outside this publication's declared input names. Pin only that exact
+    // working set before preparation; the capability ends before either writer.
+    let _validation_lease = if context_v1
+        && db::review_storage::route(pool, stage.run_id).await?.backend
+            == db::review_storage::POSTGRES_BACKEND
+    {
+        let (_, lease) = db::review_storage::body_cache::preflight(async {
+            let selected_ids: Vec<String> =
+                serde_json::from_value(manifest["selected_reviewer_ids"].clone())?;
+            let role = selected_ids
+                .first()
+                .context("P113: missing selected reviewer")?;
+            let mut conn = pool.acquire().await?;
+            let assignment = crate::review_context_handoff::reviewer_assignment_conn(
+                &mut conn,
+                stage.run_id,
+                &stage_key,
+                &selected_ids,
+                frontier,
+            )
+            .await?;
+            let sources = crate::review_context_handoff::assignment_sources(
+                &assignment,
+                stage.run_id,
+                &stage_key,
+                role,
+            )?;
+            for source in &sources {
+                db::repos::review_context::verify_source_tx(&mut conn, source).await?;
+            }
+            for selected in manifest["selected_review_versions"]
+                .as_array()
+                .context("P113: missing selected review publications")?
+            {
+                let source = domain::review_context::SourceReference {
+                    run_id: stage.run_id,
+                    name: selected["name"]
+                        .as_str()
+                        .context("P113: missing selected source name")?
+                        .into(),
+                    producing_generation: selected["producing_generation"]
+                        .as_i64()
+                        .context("P113: missing selected source generation")?,
+                    source_sha256: selected["source_sha256"]
+                        .as_str()
+                        .context("P113: missing selected source hash")?
+                        .into(),
+                };
+                db::repos::review_context::verify_source_tx(&mut conn, &source).await?;
+            }
+            Ok(())
+        })
+        .await?;
+        Some(lease)
+    } else {
+        None
     };
     let prepared = workflow_outputs::prepare(pool, &req).await?;
     let mut tx = orchestrator

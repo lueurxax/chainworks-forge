@@ -8,7 +8,7 @@ use futures_util::TryStreamExt;
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::SqliteConnection;
+use sqlx::PgConnection;
 use std::{
     collections::BTreeMap,
     fmt,
@@ -16,7 +16,7 @@ use std::{
 };
 
 pub(super) async fn verify(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run: RunId,
     digest: &str,
     size: i64,
@@ -26,7 +26,7 @@ pub(super) async fn verify(
     let mut hasher = Sha256::new();
     let mut total = 0i64;
     let mut count = 0i64;
-    let mut rows=sqlx::query_as::<_,(i64,String,Option<Vec<u8>>)>("SELECT p.page,p.page_sha256,o.body FROM review_context_snapshot_pages p LEFT JOIN review_context_page_objects o ON p.run_id=o.run_id AND p.page_sha256=o.sha256 WHERE p.run_id=? AND p.snapshot_sha256=? ORDER BY p.page")
+    let mut rows=sqlx::query_as::<_,(i64,String,Option<Vec<u8>>)>("SELECT p.page,p.page_sha256,o.body FROM review_context_snapshot_pages p LEFT JOIN review_context_page_objects o ON p.run_id=o.run_id AND p.page_sha256=o.sha256 WHERE p.run_id=$1 AND p.snapshot_sha256=$2 ORDER BY p.page")
         .bind(run.to_string()).bind(digest).fetch(&mut *conn);
     while let Some((page, hash, body)) = rows.try_next().await? {
         let body = body.ok_or(AccessError::IntegrityMismatch)?;

@@ -23,7 +23,7 @@ use crate::{
 };
 
 pub const PROVIDER: &str = "ollama_text";
-pub const PINNED_MODEL: &str = "qwen3.8:27b-dflash2-nvfp4@sha256:101561134c0159bc01bccaa939fdea35c8e885bb16ad6654d3255fa0dd481c41";
+pub use domain::provider::OLLAMA_TEXT_PINNED_MODEL as PINNED_MODEL;
 const MAX_CATALOG: usize = 2 * 1024 * 1024;
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 const MAX_PROMPT: usize = 192 * 1024;

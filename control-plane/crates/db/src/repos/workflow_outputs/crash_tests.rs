@@ -10,7 +10,6 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -26,7 +25,7 @@ const KEY: &str = "physical-crash-publication";
 
 #[derive(Serialize, Deserialize)]
 struct Scenario {
-    sqlite_url: String,
+    fixture_key: String,
     run: RunId,
     stage: String,
     cut: String,
@@ -62,17 +61,9 @@ fn request<'a>(scenario: &'a Scenario, values: &'a BTreeMap<String, String>) -> 
     }
 }
 
-async fn open(scenario: &Scenario) -> Result<(SqlitePool, sqlx::PgPool)> {
-    let pool = crate::pool::create_pool(&scenario.sqlite_url).await?;
-    crate::writer::register_shared_writer(
-        &pool,
-        Arc::new(crate::writer::DbWriter::new(pool.clone())),
-    )
-    .await?;
-    let postgres = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(3)
-        .connect(&std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")?)
-        .await?;
+async fn open(scenario: &Scenario) -> Result<(PgPool, sqlx::PgPool)> {
+    let pool = crate::pg_fixture::registered(&scenario.fixture_key).await?;
+    let postgres = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(3)).await?;
     review_storage::install_backend(&pool, postgres.clone()).await?;
     Ok((pool, postgres))
 }
@@ -236,7 +227,7 @@ async fn review_storage_process_crash_matrix() -> Result<()> {
         let case = root.path().join(cut);
         std::fs::create_dir(&case)?;
         let scenario = Scenario {
-            sqlite_url: format!("sqlite://{}", case.join("control-plane.db").display()),
+            fixture_key: format!("{}", case.join("control-plane.db").display()),
             run: RunId::new(),
             stage: StageExecutionId::new().to_string(),
             cut: cut.to_owned(),
@@ -245,13 +236,13 @@ async fn review_storage_process_crash_matrix() -> Result<()> {
         let (pool, pg) = open(&scenario).await?;
         review_storage::initialize_backend(&pg).await?;
         let idea = IdeaId::new().to_string();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'crash','crash','now')")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'crash','crash','now')")
             .bind(&idea)
             .execute(&pool)
             .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES (?,?,'running','wf','wf','unused','unused','now','review')").bind(scenario.run.to_string()).bind(idea).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'review','review','running','now')").bind(&scenario.stage).bind(scenario.run.to_string()).execute(&pool).await?;
-        review_storage::set_route(&pool, scenario.run, 1, review_storage::POSTGRES_BACKEND).await?;
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES ($1,$2,'running','wf','wf','unused','unused','now','review')").bind(scenario.run.to_string()).bind(idea).execute(&pool).await?;
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'review','review','running','now')").bind(&scenario.stage).bind(scenario.run.to_string()).execute(&pool).await?;
+        crate::pg_fixture::require_route(&pool, scenario.run, 1, review_storage::POSTGRES_BACKEND).await?;
         let old = BTreeMap::from([("proposal_review_a".into(), "old accepted body".into())]);
         assert_eq!(
             commit(
@@ -284,7 +275,7 @@ async fn review_storage_process_crash_matrix() -> Result<()> {
         );
         let receipt_before = candidates::accepted_receipt(&pool, scenario.run, KEY).await?;
         assert_eq!(receipt_before.is_some(), committed, "receipt after {cut}");
-        let (candidate, state, manifest_json): (String, String, String) = sqlx::query_as("SELECT candidate_id,state,manifest_json FROM review_storage_candidates WHERE run_id=? AND idempotency_key=?")
+        let (candidate, state, manifest_json): (String, String, String) = sqlx::query_as("SELECT candidate_id,state,manifest_json FROM review_storage_candidates WHERE run_id=$1 AND idempotency_key=$2")
             .bind(scenario.run.to_string()).bind(KEY).fetch_one(&pool).await?;
         assert_eq!(
             state,
@@ -337,13 +328,13 @@ async fn review_storage_process_crash_matrix() -> Result<()> {
             "atomic remote manifest after {cut}"
         );
         let public_output_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM workflow_output_versions WHERE run_id=? AND generation=2",
+            "SELECT COUNT(*) FROM workflow_output_versions WHERE run_id=$1 AND generation=2",
         )
         .bind(scenario.run.to_string())
         .fetch_one(&pool)
         .await?;
         let public_location_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM review_storage_locations WHERE run_id=? AND generation=2",
+            "SELECT COUNT(*) FROM review_storage_locations WHERE run_id=$1 AND generation=2",
         )
         .bind(scenario.run.to_string())
         .fetch_one(&pool)
@@ -384,7 +375,7 @@ async fn review_storage_process_crash_matrix() -> Result<()> {
             assert_eq!(receipt, before, "original accepted receipt changed");
         }
         let acceptance_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=? AND generation=2",
+            "SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=$1 AND generation=2",
         )
         .bind(scenario.run.to_string())
         .fetch_one(&pool)

@@ -1,0 +1,86 @@
+{
+  "binary_sha256": "1b47060f4c352242d3d4b3ff30fe0d457b0a0ede314f744f166953dde4b30e3a",
+  "control_files_seen": [
+    "direct_lookup",
+    "failed_connection_lookup",
+    "post_crash_open",
+    "worker_open",
+    "worker_write"
+  ],
+  "control_gaps": [
+    "api_including_memory_and_pre_vfs",
+    "api_probes_not_observed",
+    "es_sequence_gap",
+    "es_start_unverified",
+    "es_type_prefix_missing",
+    "es_type_sequence_gap"
+  ],
+  "control_missing_in_range": 31,
+  "declaration_sha256": "9f6665c255ae849311a583b929cdc9fe819bd23a07dff34a080a72b6a0bf3adb",
+  "diagnostics": [
+    "execution_trace_incomplete"
+  ],
+  "evidence_errors": [],
+  "execution_reproduced": true,
+  "execution_sha256": "e3db0e0c4f26809da57de354c1710cebbd4ed85b33acf764947dcf889fe11515",
+  "holds": [],
+  "isolated_receipt_refused": true,
+  "matrix": {
+    "passed": false,
+    "placement_failures": [
+      "10-1-P:fresh_publication_p95_regressed",
+      "10-3-P:fresh_publication_p95_regressed",
+      "10-6-P:fresh_publication_p95_regressed",
+      "10-7-P:fresh_publication_p95_regressed",
+      "10-9-P:fresh_publication_p95_regressed",
+      "10-10-P:fresh_publication_p95_regressed"
+    ],
+    "qualification_owners_sha256": "59e094c664b8e3bb6dad8ebd4079312aecd0e29b27395fbb555f77756ecfc255",
+    "qualification_sha256": "ca35477bb20587812496b5b304c2f3e9d70f59dc36eb1b3092f7357ebedbde1e",
+    "reference_sha256": "dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267",
+    "regressions": [],
+    "response_diagnostics": [
+      "10:retry:response:p95",
+      "10:approve:response:p95",
+      "10:approve:response:p99",
+      "1:approve:response:p99"
+    ],
+    "revision": "review-storage-postgresql-only-v6",
+    "runtime_failures": [],
+    "runtime_verified_windows": 20,
+    "windows": 20
+  },
+  "product_event_counts": {
+    "attempts": 0,
+    "descendants": 19925,
+    "independent_peer_pids": 4844,
+    "lifetimes": 49618,
+    "missing_in_range": 1374,
+    "missing_while_live": 195,
+    "records": 15964047
+  },
+  "product_gaps_by_scope_count": {
+    "api_including_memory_and_pre_vfs": 28,
+    "es_missing_start_or_exit": 23,
+    "es_sequence_gap": 28,
+    "es_start_unverified": 28,
+    "es_type_prefix_missing": 28,
+    "es_type_sequence_gap": 28,
+    "outside_process_lifetime": 21,
+    "unclassified_database_file": 3,
+    "unobserved_exec": 23
+  },
+  "product_scopes": 28,
+  "product_scopes_with_unclassified_database_files": [
+    "installation",
+    "packaged-initial",
+    "packaged-credential"
+  ],
+  "production_eligible": false,
+  "receipt_sha256": "e9c4c7d51b631da408a17eb167d7ac6646fbf0ed487b11ea0d34627320a8fccc",
+  "rehearsal": "hold",
+  "revision": "review-storage-postgresql-only-v6",
+  "source_sha256": "58a34b9eff50ef7d207ffe45502541b5f986d6fdba05f29ed88f16e4d2da86cd",
+  "terminal_error": "placement_metric_regression",
+  "trace_complete": false
+}

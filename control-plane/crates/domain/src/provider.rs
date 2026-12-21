@@ -4,6 +4,15 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// The bounded proposal writer has one reviewed model and one initial bundle.
+/// Admission and the live adapter must enforce exactly the same contract.
+pub const OLLAMA_TEXT_PINNED_MODEL: &str = "qwen3.8:27b-dflash2-nvfp4@sha256:101561134c0159bc01bccaa939fdea35c8e885bb16ad6654d3255fa0dd481c41";
+pub const OLLAMA_TEXT_REFINEMENT_OUTPUTS: [&str; 3] = [
+    "proposal_current",
+    "proposal_revision_summary",
+    "proposal_feedback_coverage",
+];
+
 crate::enum_text::impl_text_codec! {
     #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]

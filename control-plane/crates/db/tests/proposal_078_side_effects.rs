@@ -1,5 +1,4 @@
 use chrono::{Duration, Utc};
-use db::pool::create_pool;
 use db::repos::side_effects::{
     executor_settle_cas, executor_start_cas, insert, list_unresolved, list_unresolved_for_run,
     list_unresolved_for_stage, mark_external_write_started, reaper_transition_cas,
@@ -10,8 +9,8 @@ use domain::side_effect::{
     EffectKind, SideEffect, SideEffectAttemptId, SideEffectId, SideEffectStatus,
 };
 
-async fn test_pool() -> sqlx::SqlitePool {
-    create_pool("sqlite::memory:")
+async fn test_pool() -> sqlx::PgPool {
+    crate::pg_fixture::registered("")
         .await
         .expect("in-memory pool")
 }
@@ -60,7 +59,7 @@ async fn proposal_078_migration_049_creates_tables() {
     let pool = test_pool().await;
     // Verify tables exist by querying the sqlite schema
     let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'side_effect%' ORDER BY name"
+        "SELECT viewname::text AS name FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname LIKE 'side_effect%' ORDER BY name"
     )
     .fetch_all(&pool)
     .await
@@ -85,7 +84,7 @@ async fn proposal_078_migration_049_creates_tables() {
 async fn proposal_078_migration_additive_existing_tables_unaffected() {
     let pool = test_pool().await;
     // Insert a run and verify it's still readable (migration was additive)
-    let run_count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM runs");
+    let run_count: i64 = pg_test_support::scalar!(&pool, "SELECT COUNT(*) FROM runs");
     assert_eq!(run_count, 0, "runs table must be intact");
 }
 
@@ -100,7 +99,7 @@ async fn proposal_078_check_constraint_rejects_unknown_effect_kind() {
             request_fingerprint_version, status, external_write_attempted,
             attempt_budget_remaining, created_at, updated_at)
            VALUES ('x', 'r', 's', 'unknown_kind_xyz', 'key', 'idem', 1, 'fp', 1,
-                   'prepared', 0, 3, ?1, ?2)"#,
+                   'prepared', 0, 3, $1, $2)"#,
     )
     .bind(&now)
     .bind(&now)
@@ -123,7 +122,7 @@ async fn proposal_078_check_constraint_rejects_unknown_status() {
             request_fingerprint_version, status, external_write_attempted,
             attempt_budget_remaining, created_at, updated_at)
            VALUES ('x', 'r', 's', 'git_push', 'key', 'idem', 1, 'fp', 1,
-                   'invalid_status_xyz', 0, 3, ?1, ?2)"#,
+                   'invalid_status_xyz', 0, 3, $1, $2)"#,
     )
     .bind(&now)
     .bind(&now)
@@ -854,4 +853,9 @@ async fn proposal_078_disposition_id_cross_effect_replay_returns_payload_mismatc
         DispositionOutcome::PayloadMismatch,
         "disposition_id already used for effect A must return PayloadMismatch for effect B, not AlreadyApplied"
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

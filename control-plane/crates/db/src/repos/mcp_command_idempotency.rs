@@ -4,14 +4,15 @@
 //! return the original committed result without duplicating command_journal writes.
 //! See: proposal P081 architecture.mcp_idempotency_contract.
 
+use super::command_journal::postgres;
 use anyhow::{Context, Result};
 use chrono::Utc;
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 
 /// Retention window: 7 days in milliseconds.
-const RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+pub(crate) const RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Deserialize)]
 pub struct McpCommandIdempotencyRecord {
     pub idempotency_key: String,
     pub tool_name: String,
@@ -30,15 +31,25 @@ pub struct McpCommandIdempotencyRecord {
 /// Look up an existing idempotency record by key.
 /// Returns `None` if no record exists (first attempt).
 pub async fn find_by_key(
-    pool: &SqlitePool,
+    pool: &PgPool,
     idempotency_key: &str,
 ) -> Result<Option<McpCommandIdempotencyRecord>> {
+    if let Some(store) = postgres::owner(pool).await? {
+        let row: Option<McpCommandIdempotencyRecord> =
+            postgres::by_key(&store, "control_mcp_command_idempotency", idempotency_key).await?;
+        anyhow::ensure!(
+            row.as_ref()
+                .is_none_or(|r| r.idempotency_key == idempotency_key),
+            "operator_key_mismatch"
+        );
+        return Ok(row);
+    }
     let row = sqlx::query(
         r#"SELECT idempotency_key, tool_name, caller_fingerprint, canonical_request_hash,
                   row_id, command_journal_id, result_json, result_hash,
                   committed_at_ms, expires_at_ms
            FROM mcp_command_idempotency
-           WHERE idempotency_key = ?1"#,
+           WHERE idempotency_key = $1"#,
     )
     .bind(idempotency_key)
     .fetch_optional(pool)
@@ -70,39 +81,25 @@ pub const PENDING_SENTINEL: &str = r#"{"_pending":true}"#;
 /// violation indicates another request already holds this key.
 /// `boundary_row_id` is the matrix row_id from BoundaryPolicy::evaluate Allow decision.
 pub async fn insert_pending(
-    pool: &SqlitePool,
+    pool: &PgPool,
     idempotency_key: &str,
     tool_name: &str,
     caller_fingerprint: &str,
     canonical_request_hash: &str,
     boundary_row_id: Option<&str>,
 ) -> Result<bool> {
-    let now_ms = Utc::now().timestamp_millis();
-    let now_str = Utc::now().to_rfc3339();
-    let result = sqlx::query(
-        r#"INSERT OR FAIL INTO mcp_command_idempotency
-               (idempotency_key, tool_name, caller_fingerprint, canonical_request_hash,
-                row_id, command_journal_id, result_json, result_hash,
-                committed_at_ms, expires_at_ms, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, NULL, ?7, ?8, ?9)"#,
+    let mut tx = crate::writer::begin_repository_transaction(pool, "command.McpClaim").await?;
+    let inserted = insert_pending_tx(
+        &mut tx,
+        idempotency_key,
+        tool_name,
+        caller_fingerprint,
+        canonical_request_hash,
+        boundary_row_id,
     )
-    .bind(idempotency_key)
-    .bind(tool_name)
-    .bind(caller_fingerprint)
-    .bind(canonical_request_hash)
-    .bind(boundary_row_id)
-    .bind(PENDING_SENTINEL)
-    .bind(now_ms)
-    .bind(now_ms + RETENTION_MS)
-    .bind(&now_str)
-    .execute(pool)
-    .await;
-
-    match result {
-        Ok(_) => Ok(true),
-        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Ok(false),
-        Err(e) => Err(e).context("mcp_command_idempotency: insert_pending"),
-    }
+    .await?;
+    tx.commit().await?;
+    Ok(inserted)
 }
 
 /// Transactional pending claim used by command write units.
@@ -113,7 +110,7 @@ pub async fn insert_pending(
 /// must roll back their command transaction and return a retry/replay response
 /// without writing business state.
 pub async fn insert_pending_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     idempotency_key: &str,
     tool_name: &str,
     caller_fingerprint: &str,
@@ -122,12 +119,15 @@ pub async fn insert_pending_tx(
 ) -> Result<bool> {
     let now_ms = Utc::now().timestamp_millis();
     let now_str = Utc::now().to_rfc3339();
+    // A conflicting claim is a normal negative result. Undo the
+    // statement's failed transaction state before returning to the writer.
+    let mut claim = sqlx::Acquire::begin(&mut **tx).await?;
     let result = sqlx::query(
-        r#"INSERT OR FAIL INTO mcp_command_idempotency
+        r#"INSERT INTO mcp_command_idempotency
                (idempotency_key, tool_name, caller_fingerprint, canonical_request_hash,
                 row_id, command_journal_id, result_json, result_hash,
                 committed_at_ms, expires_at_ms, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, NULL, ?7, ?8, ?9)"#,
+           VALUES ($1, $2, $3, $4, $5, NULL, $6, NULL, $7, $8, $9)"#,
     )
     .bind(idempotency_key)
     .bind(tool_name)
@@ -138,12 +138,18 @@ pub async fn insert_pending_tx(
     .bind(now_ms)
     .bind(now_ms + RETENTION_MS)
     .bind(&now_str)
-    .execute(&mut **tx)
+    .execute(&mut *claim)
     .await;
 
     match result {
-        Ok(_) => Ok(true),
-        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Ok(false),
+        Ok(insert) => {
+            claim.commit().await?;
+            Ok(insert.rows_affected() == 1)
+        }
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            claim.rollback().await?;
+            Ok(false)
+        }
         Err(e) => Err(e).context("mcp_command_idempotency: insert_pending_tx"),
     }
 }
@@ -155,7 +161,7 @@ pub async fn insert_pending_tx(
 /// durable mutations. If no key is present this is a no-op for legacy/direct
 /// test callers that bypass the MCP transport.
 pub async fn claim_pending_for_command_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     idempotency_key: Option<&str>,
     tool_name: &str,
     caller_fingerprint: &str,
@@ -187,8 +193,31 @@ pub async fn claim_pending_for_command_tx(
 /// to avoid overwriting a racing concurrent update.
 /// Returns Ok(true) if the update succeeded (this request owns the result),
 /// Ok(false) if no pending record was found (lost the race or already updated).
-pub async fn update_result<'e>(
-    executor: impl sqlx::Executor<'e, Database = Sqlite>,
+pub async fn update_result(
+    pool: &PgPool,
+    idempotency_key: &str,
+    result_json: &str,
+    result_hash: Option<&str>,
+    command_journal_id: Option<&str>,
+) -> Result<bool> {
+    if let Some(store)=postgres::owner(pool).await?{
+        return crate::session_store::authority::native::idea::result(&store,idempotency_key,result_json,result_hash,command_journal_id).await;
+    }
+    let mut tx = crate::writer::begin_repository_transaction(pool, "command.McpResult").await?;
+    let updated = update_result_tx(
+        &mut tx,
+        idempotency_key,
+        result_json,
+        result_hash,
+        command_journal_id,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(updated)
+}
+
+pub async fn update_result_tx(
+    tx: &mut Transaction<'_, Postgres>,
     idempotency_key: &str,
     result_json: &str,
     result_hash: Option<&str>,
@@ -197,8 +226,8 @@ pub async fn update_result<'e>(
     let now_ms = Utc::now().timestamp_millis();
     let rows = sqlx::query(
         r#"UPDATE mcp_command_idempotency
-           SET result_json = ?1, result_hash = ?2, command_journal_id = ?3, committed_at_ms = ?4
-           WHERE idempotency_key = ?5 AND result_json = ?6"#,
+           SET result_json = $1, result_hash = $2, command_journal_id = $3, committed_at_ms = $4
+           WHERE idempotency_key = $5 AND result_json = $6"#,
     )
     .bind(result_json)
     .bind(result_hash)
@@ -206,8 +235,85 @@ pub async fn update_result<'e>(
     .bind(now_ms)
     .bind(idempotency_key)
     .bind(PENDING_SENTINEL)
-    .execute(executor)
+    .execute(&mut **tx)
     .await
     .context("mcp_command_idempotency: update_result")?;
     Ok(rows.rows_affected() > 0)
+}
+
+/// Delete a pending claim record when the dispatch failed.
+/// Only deletes records still in the pending state to avoid removing a
+/// record that another process has already committed.
+pub async fn delete_pending(pool: &PgPool, idempotency_key: &str) -> Result<()> {
+    crate::execute_repository_write!(
+        pool,
+        "command.McpDelete",
+        sqlx::query(
+            r#"DELETE FROM mcp_command_idempotency
+           WHERE idempotency_key = $1 AND result_json = $2"#,
+        )
+        .bind(idempotency_key)
+        .bind(PENDING_SENTINEL)
+    )
+    .context("mcp_command_idempotency: delete_pending")?;
+    Ok(())
+}
+
+/// Insert an idempotency record directly (used when the result is already known at insert time).
+/// Uses INSERT OR IGNORE for backward compatibility with callers that handle conflict detection
+/// before calling this function.
+pub async fn insert(pool: &PgPool, record: &McpCommandIdempotencyRecord) -> Result<()> {
+    let now = Utc::now().to_rfc3339();
+    crate::execute_repository_write!(
+        pool,
+        "command.McpInsert",
+        sqlx::query(
+            r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS idempotency_key, ($2)::text AS tool_name, ($3)::text AS caller_fingerprint, ($4)::text AS canonical_request_hash, ($5)::text AS row_id, ($6)::text AS command_journal_id, ($7)::text AS result_json, ($8)::text AS result_hash, ($9)::bigint AS committed_at_ms, ($10)::bigint AS expires_at_ms, ($11)::text AS created_at
+)
+INSERT INTO mcp_command_idempotency (idempotency_key,tool_name,caller_fingerprint,canonical_request_hash,row_id,command_journal_id,result_json,result_hash,committed_at_ms,expires_at_ms,created_at)
+    SELECT excluded.idempotency_key,excluded.tool_name,excluded.caller_fingerprint,excluded.canonical_request_hash,excluded.row_id,excluded.command_journal_id,excluded.result_json,excluded.result_hash,excluded.committed_at_ms,excluded.expires_at_ms,excluded.created_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM mcp_command_idempotency WHERE (mcp_command_idempotency.idempotency_key=excluded.idempotency_key))"#,
+        )
+        .bind(&record.idempotency_key)
+        .bind(&record.tool_name)
+        .bind(&record.caller_fingerprint)
+        .bind(&record.canonical_request_hash)
+        .bind(&record.row_id)
+        .bind(&record.command_journal_id)
+        .bind(&record.result_json)
+        .bind(&record.result_hash)
+        .bind(record.committed_at_ms)
+        .bind(record.expires_at_ms)
+        .bind(&now)
+    )
+    .context("mcp_command_idempotency: insert")?;
+    Ok(())
+}
+
+/// Build a new record for insertion. `committed_at_ms` is set to now; `expires_at_ms`
+/// is set 7 days out.
+pub fn build_record(
+    idempotency_key: &str,
+    tool_name: &str,
+    caller_fingerprint: &str,
+    canonical_request_hash: &str,
+    row_id: Option<&str>,
+    command_journal_id: Option<&str>,
+    result_json: &str,
+    result_hash: Option<&str>,
+) -> McpCommandIdempotencyRecord {
+    let now_ms = Utc::now().timestamp_millis();
+    McpCommandIdempotencyRecord {
+        idempotency_key: idempotency_key.to_string(),
+        tool_name: tool_name.to_string(),
+        caller_fingerprint: caller_fingerprint.to_string(),
+        canonical_request_hash: canonical_request_hash.to_string(),
+        row_id: row_id.map(|s| s.to_string()),
+        command_journal_id: command_journal_id.map(|s| s.to_string()),
+        result_json: result_json.to_string(),
+        result_hash: result_hash.map(|s| s.to_string()),
+        committed_at_ms: now_ms,
+        expires_at_ms: now_ms + RETENTION_MS,
+    }
 }

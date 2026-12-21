@@ -135,6 +135,10 @@ impl InputManifest {
         self.review_external_waits.as_ref()
     }
 
+    pub(crate) fn source_only_for_run(&self, run: RunId) -> bool {
+        self.run_id == run && self.records.is_some() && self.artifacts.is_empty() && self.file_outputs.is_none()
+    }
+
     pub fn workflow_records(&self) -> Option<&[WorkflowInput]> {
         self.records.as_deref()
     }

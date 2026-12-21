@@ -14,7 +14,7 @@ pub(super) fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     }
 }
 
-pub(super) fn command_handler(pool: &sqlx::SqlitePool) -> CommandHandler {
+pub(super) fn command_handler(pool: &sqlx::PgPool) -> CommandHandler {
     CommandHandler::new(
         pool.clone(),
         event_bus::new_bus(16),
@@ -22,7 +22,7 @@ pub(super) fn command_handler(pool: &sqlx::SqlitePool) -> CommandHandler {
     )
 }
 
-pub(super) fn recovery_service(pool: &sqlx::SqlitePool) -> RecoveryService {
+pub(super) fn recovery_service(pool: &sqlx::PgPool) -> RecoveryService {
     RecoveryService::new(
         pool.clone(),
         WorkQueue::new(pool.clone()),

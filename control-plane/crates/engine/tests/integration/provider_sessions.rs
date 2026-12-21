@@ -931,9 +931,9 @@ if msg and msg.get("method") == "session/prompt":
         .unwrap()
         .unwrap();
     assert_eq!(generation.turn_count, 1);
-    let started: i64 = sqlite_fixture::scalar!(
+    let started: i64 = pg_test_support::scalar!(
         &pool,
-        "SELECT COUNT(*) FROM session_events WHERE generation_id=?1 AND event_type='output_contract_repair_started'",
+        "SELECT COUNT(*) FROM session_events WHERE generation_id=$1 AND event_type='output_contract_repair_started'",
         generation_id,
     );
     assert_eq!(started, 1);
@@ -1190,7 +1190,7 @@ struct BudgetTurn {
 #[cfg(unix)]
 impl BudgetTurn {
     async fn invoke(
-        pool: &sqlx::SqlitePool,
+        pool: &sqlx::PgPool,
         workspace_root: &str,
         meta_root: &std::path::Path,
         acp: Arc<acp::AcpRuntimeManager>,
@@ -1263,7 +1263,7 @@ impl BudgetTurn {
 
     async fn follow_up(
         &self,
-        pool: &sqlx::SqlitePool,
+        pool: &sqlx::PgPool,
         workspace_root: &str,
         owner: &str,
     ) -> engine::session::policy::SessionPolicyDecision {
@@ -1478,25 +1478,25 @@ async fn p082_r04_startup_repair_invalidates_duplicate_active_session_owner() {
     for index in 1..=2 {
         let lineage_id = format!("p082-r04-engine-lineage-{index}");
         let generation_id = format!("p082-r04-engine-generation-{index}");
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
             r#"INSERT INTO session_lineages
                (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
                 active_generation_id, created_at, closed_at)
-               VALUES (?1, ?2, 'agent-r04', ?1, 'run', NULL, ?3, ?4, NULL)"#,
+               VALUES ($1, $2, 'agent-r04', $1, 'run', NULL, $3, $4, NULL)"#,
             &lineage_id,
             run_id.to_string(),
             &generation_id,
             now.to_rfc3339(),
         );
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
             r#"INSERT INTO session_generations
                (id, lineage_id, generation, invocation_owner_key, provider_session_id,
                 binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
                 workspace_mode, runtime_provider, runtime_model, status, created_at)
-               VALUES (?1, ?2, ?3, 'duplicate-owner-r04-engine', NULL, 'binding-r04', NULL, '/',
-                       'read_write', 'codex', 'gpt-test', 'active', ?4)"#,
+               VALUES ($1, $2, $3, 'duplicate-owner-r04-engine', NULL, 'binding-r04', NULL, '/',
+                       'read_write', 'codex', 'gpt-test', 'active', $4)"#,
             &generation_id,
             &lineage_id,
             index,
@@ -1509,7 +1509,7 @@ async fn p082_r04_startup_repair_invalidates_duplicate_active_session_owner() {
     let recovery = RecoveryService::new(pool.clone(), work_queue, events);
     recovery.run_startup_repair().await.unwrap();
 
-    let active_count: i64 = sqlite_fixture::scalar!(
+    let active_count: i64 = pg_test_support::scalar!(
         &pool,
         r#"SELECT COUNT(*)
            FROM session_generations
@@ -1521,7 +1521,7 @@ async fn p082_r04_startup_repair_invalidates_duplicate_active_session_owner() {
         "P082-R04 startup repair must leave one active session owner"
     );
 
-    let invalidated_count: i64 = sqlite_fixture::scalar!(
+    let invalidated_count: i64 = pg_test_support::scalar!(
         &pool,
         r#"SELECT COUNT(*)
            FROM session_generations

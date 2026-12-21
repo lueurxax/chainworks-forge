@@ -7,10 +7,10 @@ use domain::artifact_contracts::{
     IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH, IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
 };
 use domain::ids::{ArtifactId, RunId};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 pub(crate) async fn persist_implementation_summary(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     raw: serde_json::Value,
 ) {
@@ -61,7 +61,7 @@ pub(crate) async fn persist_implementation_summary(
 }
 
 pub(crate) async fn persist_blocked_implementation_summary(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     risk: &str,
     test: &str,
@@ -89,7 +89,7 @@ pub(crate) enum RolloutFixture {
 }
 
 pub(crate) async fn persist_rollout_contract_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     fixture: RolloutFixture,
 ) {

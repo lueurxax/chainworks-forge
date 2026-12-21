@@ -3,7 +3,7 @@ pub(crate) use receipt_access::admit_cached_clear;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::path::Path;
 
 use db::repos::runs;
@@ -101,7 +101,7 @@ fn candidate_probe_paths(effect: &SideEffect, artifact_root: &str) -> Vec<String
 }
 
 async fn build_reconciliation_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     effect: &SideEffect,
 ) -> Result<ReconciliationReadback> {
     let run = runs::find_by_id(pool, effect.run_id)
@@ -115,13 +115,13 @@ async fn build_reconciliation_readback(
                     .await
                     .report,
             )
-        } else {
-            None
-        };
+        } else if receipt.is_none() && effect.effect_kind == EffectKind::ConnectUpload {
+            Some(engine::release::connect_recovery::observe(pool,effect).await.report)
+        } else {None};
         let source = if receipt.is_some() {
             "verified_workflow_receipt"
         } else if probe.as_ref().is_some_and(|p| p["status"] != "unavailable") {
-            "git_receiver"
+            if effect.effect_kind==EffectKind::GitPush {"git_receiver"} else {"connect_receiver"}
         } else {
             "side_effects_ledger"
         };
@@ -407,15 +407,20 @@ pub fn tool_specs() -> Vec<McpTool> {
 
 // ── P081: Effect-disposition write unit ───────────────────────────────────────
 
+enum NativeReceiverCheck {
+    Git(engine::release::git_recovery::ReceiverCheck),
+    Connect(engine::release::connect_recovery::ReceiverCheck),
+}
+
 /// Apply an operator disposition inside a single BEGIN IMMEDIATE write unit that
 /// also records a command_journal row. Returns the journal_id for MCP idempotency
 /// linkage and the disposition outcome for the MCP response payload.
 ///
 /// Atomicity: command_journal row, disposition update, and settlement INSERT are
-/// all in the same SQLite transaction. If the transaction rolls back, no business
+/// all in the same command transaction. If the transaction rolls back, no business
 /// state changes persist.
 async fn apply_effect_disposition_write_unit(
-    pool: &SqlitePool,
+    pool: &PgPool,
     command_type: &str,
     tool_name: &str,
     effect_id: &SideEffectId,
@@ -429,10 +434,10 @@ async fn apply_effect_disposition_write_unit(
     idempotency_request_hash: Option<&str>,
     boundary_row_id: Option<&str>,
     request_id: Option<&str>,
-    receiver: Option<&engine::release::git_recovery::ReceiverCheck>,
+    receiver: Option<&NativeReceiverCheck>,
 ) -> Result<(String, DispositionOutcome, Option<serde_json::Value>)> {
     let caller_principal_id = principal.id.as_str();
-    let mut tx = db::pool::begin_immediate_with_retry(pool, tool_name)
+    let mut tx = db::writer::begin_repository_transaction(pool, "command.EffectDisposition")
         .await
         .context("effect disposition: begin write unit")?;
 
@@ -440,8 +445,8 @@ async fn apply_effect_disposition_write_unit(
         // Two callers may both pass the transport precheck before the first
         // obtains the writer. Replay its atomic response without another journal.
         let prior: Option<(String, String, String, String)> = sqlx::query_as(
-            "SELECT tool_name,caller_fingerprint,canonical_request_hash,result_json FROM mcp_command_idempotency WHERE idempotency_key=?"
-        ).bind(key).fetch_optional(&mut *tx).await?;
+            "SELECT tool_name,caller_fingerprint,canonical_request_hash,result_json FROM mcp_command_idempotency WHERE idempotency_key=$1"
+        ).bind(key).fetch_optional(&mut **tx).await?;
         if let Some((tool, caller, hash, response)) = prior {
             anyhow::ensure!(
                 tool == tool_name
@@ -503,17 +508,12 @@ async fn apply_effect_disposition_write_unit(
     .context("effect disposition: record command journal")?;
 
     let (outcome, receipt) = if let Some(check) = receiver {
-        let (applied, receipt) = engine::release::git_recovery::clear_tx(
-            &mut tx,
-            effect_id,
-            check,
-            disposition_id,
-            decision_json,
-            decision_json_hash,
-            caller_principal_id,
-        )
-        .await
-        .context(engine::release::git_recovery::GitReconciliationRequired)?;
+        let (applied, receipt) = match check {
+            NativeReceiverCheck::Git(check) => engine::release::git_recovery::clear_tx(&mut tx,effect_id,check,disposition_id,decision_json,decision_json_hash,caller_principal_id)
+                .await.context(engine::release::git_recovery::GitReconciliationRequired)?,
+            NativeReceiverCheck::Connect(check) => engine::release::connect_recovery::clear_tx(&mut tx,effect_id,check,disposition_id,decision_json,decision_json_hash,caller_principal_id)
+                .await.context("requires_effect_reconciliation: verify original Connect receiver")?,
+        };
         // A denied publication rolls back outputs, settlement, journal and cache claim together.
         receipt_access::admit_tx(&mut tx, effect_id, Some(&receipt), principal).await?;
         (
@@ -555,8 +555,8 @@ async fn apply_effect_disposition_write_unit(
             receipt,
         );
         anyhow::ensure!(
-            db::repos::mcp_command_idempotency::update_result(
-                &mut *tx,
+            db::repos::mcp_command_idempotency::update_result_tx(
+                &mut tx,
                 key,
                 &reply.to_string(),
                 None,
@@ -574,7 +574,7 @@ async fn apply_effect_disposition_write_unit(
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
 pub async fn handle_effects_list(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &serde_json::Value,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -620,7 +620,7 @@ pub async fn handle_effects_list(
 }
 
 async fn visible_effect(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &serde_json::Value,
     principal: &auth::Principal,
 ) -> Result<SideEffect> {
@@ -643,7 +643,7 @@ async fn visible_effect(
 }
 
 pub async fn handle_effects_inspect(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &serde_json::Value,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -687,7 +687,7 @@ pub async fn handle_effects_inspect(
 
 /// Read-only reconciliation readback. Does NOT mutate external systems.
 pub async fn handle_effects_reconcile(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &serde_json::Value,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -738,7 +738,7 @@ pub async fn handle_effects_reconcile(
 }
 
 pub async fn handle_effects_mark_conflict(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &serde_json::Value,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -839,7 +839,7 @@ pub async fn handle_effects_mark_conflict(
 }
 
 pub async fn handle_effects_mark_unrecoverable(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &serde_json::Value,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -945,7 +945,7 @@ pub async fn handle_effects_mark_unrecoverable(
 }
 
 pub async fn handle_effects_clear_after_manual_verification(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &serde_json::Value,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -983,16 +983,20 @@ pub async fn handle_effects_clear_after_manual_verification(
 
     let effect = visible_effect(pool, params, principal).await?;
 
-    let native_git = effect.effect_kind == EffectKind::GitPush
+    let native_delivery = matches!(effect.effect_kind,EffectKind::GitPush | EffectKind::ConnectUpload)
         && runs::find_by_id(pool, effect.run_id)
             .await?
             .is_some_and(|run| run.uses_versioned_outputs());
-    let receiver = if native_git {
-        Some(engine::release::git_recovery::observe(pool, &effect).await)
+    let receiver = if native_delivery {
+        Some(if effect.effect_kind==EffectKind::GitPush {
+            NativeReceiverCheck::Git(engine::release::git_recovery::observe(pool,&effect).await)
+        } else {
+            NativeReceiverCheck::Connect(engine::release::connect_recovery::observe(pool,&effect).await)
+        })
     } else {
         None
     };
-    if !native_git && !effect.status.is_unresolved() {
+    if !native_delivery && !effect.status.is_unresolved() {
         return Err(anyhow::anyhow!(
             "{}: effect {} is already in terminal status {}",
             MCP_ERROR_INVALID_STATUS_TRANSITION,
@@ -1177,7 +1181,7 @@ fn compute_hash(s: &str) -> String {
 pub async fn execute(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
 ) -> anyhow::Result<serde_json::Value> {
     match tool_name {

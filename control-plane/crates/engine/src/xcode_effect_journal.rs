@@ -13,10 +13,10 @@ use domain::xcode_effect::{
     AttemptRevision, Completion, HistoricalResult, NormalizedIntent, ProjectKey, StoredAttempt,
 };
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use uuid::Uuid;
 
-pub struct DbXcodeProjectHoldCheck(pub SqlitePool);
+pub struct DbXcodeProjectHoldCheck(pub PgPool);
 
 #[async_trait::async_trait]
 impl acp::xcode_coordinator::ProjectHoldCheck for DbXcodeProjectHoldCheck {
@@ -49,7 +49,7 @@ pub fn frozen_xcode_permission_policy(
 }
 
 pub struct DbXcodeEffectJournal {
-    pool: SqlitePool,
+    pool: PgPool,
     writer: Arc<DbWriter>,
     run_id: Uuid,
     owner_lineage: String,
@@ -59,7 +59,7 @@ impl DbXcodeEffectJournal {
     /// The engine supplies the canonical pool and its existing shared writer.
     /// This persistence adapter does not establish live runtime authority.
     pub fn new(
-        pool: SqlitePool,
+        pool: PgPool,
         writer: Arc<DbWriter>,
         run_id: Uuid,
         owner_lineage: String,

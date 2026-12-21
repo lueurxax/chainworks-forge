@@ -5,11 +5,11 @@ use anyhow::Result;
 use db::repos::review_source_access::{self, AuthorizationReceipt, Recipient, SourceProvenance};
 pub use diagnostics::{
     can_project_run_diagnostics, protect_gql_run, protect_gql_stage, protect_run_json,
-    protect_stage_json,
+    protect_run_list_page, protect_stage_json,
 };
 use domain::ids::RunId;
 use serde_json::Value;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 /// HTTP requests have already authenticated their credential for this request.
 /// WebSocket requests retain the authenticated identity until the connection ends.
@@ -42,7 +42,7 @@ impl TimelineReader {
         true
     }
 
-    pub(crate) async fn admits(&self, pool: &SqlitePool, run: RunId) -> bool {
+    pub(crate) async fn admits(&self, pool: &PgPool, run: RunId) -> bool {
         self.can_emit(run)
             && can_project_run_diagnostics(pool, run, &self.principal).await.is_ok()
             && self.can_emit(run)
@@ -50,19 +50,19 @@ impl TimelineReader {
 }
 
 /// Raw Idea fields share the authorization of each protected run they seed.
-pub async fn visible_ideas(pool: &SqlitePool, id: Option<domain::ids::IdeaId>, include_archived: bool, principal: &auth::Principal) -> Result<Vec<domain::idea::Idea>> {
+pub async fn visible_ideas(pool: &PgPool, id: Option<domain::ids::IdeaId>, include_archived: bool, principal: &auth::Principal) -> Result<Vec<domain::idea::Idea>> {
     review_source_access::ideas::read(pool, id, include_archived, &principal.id, |run| {
         auth::review_context::require_run(principal, run).is_ok()
     }).await
 }
 
-pub async fn visible_idea(pool: &SqlitePool, id: domain::ids::IdeaId, principal: &auth::Principal) -> Result<Option<domain::idea::Idea>> {
+pub async fn visible_idea(pool: &PgPool, id: domain::ids::IdeaId, principal: &auth::Principal) -> Result<Option<domain::idea::Idea>> {
     Ok(visible_ideas(pool, Some(id), true, principal).await?.pop())
 }
 
 /// Admit a run-bound projection containing the canonical seed or its derived path.
 pub async fn can_project_idea_seed(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     principal: &auth::Principal,
 ) -> Result<()> {
@@ -91,7 +91,7 @@ pub enum AttachReceiptView {
 /// Admit the actual reader after capturing the receipt. Recovery details can
 /// copy diagnostics and a transcript locator derived from the worktree's Idea.
 pub async fn attach_receipt_view(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     continuation: &str,
     principal: &auth::Principal,
@@ -137,7 +137,7 @@ pub async fn attach_receipt_view(
 /// lacking any provenance in the complete readback gets the same missing result
 /// as a missing run. A partial readback cannot be mistaken for complete state.
 pub async fn authorized_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     principal: &auth::Principal,
 ) -> Result<Value> {
@@ -153,7 +153,7 @@ pub async fn authorized_readback(
 }
 
 pub async fn authorized_snapshot_page(
-    pool: &SqlitePool, run: RunId, digest: &str, page:i64, principal: &auth::Principal,
+    pool: &PgPool, run: RunId, digest: &str, page:i64, principal: &auth::Principal,
 ) -> Result<Value> {
     use db::repos::review_context::snapshot;
     auth::review_context::require_run(principal, run)
@@ -171,7 +171,7 @@ pub struct ArtifactAuthorization {
 /// Generic artifact surfaces apply the same transitive source policy as the
 /// exact evidence operation, including copied review wrappers.
 pub async fn authorize_artifact(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     artifact_id: &str,
     name: &str,
@@ -206,7 +206,7 @@ pub async fn authorize_artifact(
     Ok(ArtifactAuthorization { receipt, legacy_seed })
 }
 
-pub async fn admit_artifact(pool: &SqlitePool, authorization: &ArtifactAuthorization) -> Result<()> {
+pub async fn admit_artifact(pool: &PgPool, authorization: &ArtifactAuthorization) -> Result<()> {
     let receipt = &authorization.receipt;
     if let Some((principal, idea)) = &authorization.legacy_seed {
         return review_source_access::ideas::admit_legacy_artifact(pool, receipt, *idea, |origin| {
@@ -225,7 +225,7 @@ pub async fn admit_artifact(pool: &SqlitePool, authorization: &ArtifactAuthoriza
 
 /// Global progress is reserved for an unscoped operator; scoped readers see only
 /// their authorized run's placement and addressed recovery gaps.
-pub async fn storage_readback(pool:&sqlx::SqlitePool, run:domain::ids::RunId, principal:&auth::Principal) -> anyhow::Result<serde_json::Value> {
+pub async fn storage_readback(pool:&sqlx::PgPool, run:domain::ids::RunId, principal:&auth::Principal) -> anyhow::Result<serde_json::Value> {
     can_project_run_diagnostics(pool,run,principal).await?;
     if principal.class == auth::PrincipalClass::Operator && principal.run_scope.is_none() {
         let mut result=db::review_storage::recovery::readback(pool,run).await?;
@@ -239,7 +239,7 @@ pub async fn storage_readback(pool:&sqlx::SqlitePool, run:domain::ids::RunId, pr
 /// Projects the terminal rollout contract readback for a requested lane, including
 /// P115 `review-storage` placement/search/recovery fields when applicable.
 pub async fn rollout_contract_readback_for_lane(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     lane: &str,
 ) -> Result<Option<Value>> {
@@ -263,7 +263,7 @@ pub async fn rollout_contract_readback_for_lane(
 
 /// Projects the camelCase `graphql` rollout contract readback lane for a run.
 pub async fn rollout_contract_readback_graphql(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Option<Value>> {
     rollout_contract_readback_for_lane(pool, run_id, "graphql").await
@@ -276,15 +276,17 @@ pub fn storage_error(ctx:&async_graphql::Context<'_>, error:&anyhow::Error) -> a
         .map(|error|error.code().to_owned()).unwrap_or_else(||error.to_string());
     let code=match text.as_str() {
         "storage_unavailable"|"accepted_data_missing"|"integrity_mismatch"|"not_found"|
-        "search_snapshot_expired"|"review_storage_route_changed"|"review_storage_candidate_expired"=>text.as_str(),
-        "invalid_search_request"=>"invalid_request",
+        "search_snapshot_expired"|"review_storage_route_changed"|"review_storage_candidate_expired"|
+        "search_overloaded"|"list_overloaded"|"search_quality_proof_required"=>text.as_str(),
+        "stale_authorization"=>"search_snapshot_expired",
+        "invalid_search_request"|"invalid_list_request"=>"invalid_request",
         _=>"storage_unavailable",
     };
     let request_id=ctx.data_opt::<crate::request_id::RequestId>().map(|value|value.0.clone())
         .unwrap_or_else(||uuid::Uuid::new_v4().to_string());
     async_graphql::Error::new(code).extend_with(|_,extensions| {
         extensions.set("code",code);
-        extensions.set("retryable",code=="storage_unavailable");
+        extensions.set("retryable",matches!(code,"storage_unavailable"|"search_overloaded"|"list_overloaded"));
         extensions.set("requestId",request_id);
     })
 }
@@ -301,7 +303,7 @@ mod tests {
 
     #[tokio::test]
     async fn graphql_rollout_readback_and_storage_readback_surface_p115_fields() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::registered("").await.unwrap();
         let idea_id = IdeaId::new();
         let run_id = RunId::new();
         db::repos::ideas::insert(
@@ -430,5 +432,26 @@ mod tests {
         );
         assert!(storage["admission"]["native_behavioral_gate_status"].is_string());
         assert!(storage["admission"]["placement_trial_status"].is_string());
+    }
+}
+
+#[cfg(test)]
+mod policy_race_tests {
+    #[derive(Default)] struct Query;
+    #[async_graphql::Object]
+    impl Query {
+        async fn search_race(&self,ctx:&async_graphql::Context<'_>)->async_graphql::Result<bool>{
+            Err(super::storage_error(ctx,&db::repos::review_source_access::AccessError::StaleAuthorization.into()))
+        }
+    }
+    #[tokio::test]
+    async fn policy_race_has_snapshot_expired_code_and_request_id(){
+        let schema=async_graphql::Schema::build(Query,async_graphql::EmptyMutation,async_graphql::EmptySubscription).finish();
+        let result=schema.execute("{ searchRace }").await;
+        let error=&result.errors[0];
+        assert_eq!(error.message,"search_snapshot_expired");
+        let ext=error.extensions.as_ref().unwrap();
+        assert_eq!(ext.get("retryable"),Some(&async_graphql::Value::Boolean(false)));
+        assert!(ext.get("requestId").is_some());
     }
 }

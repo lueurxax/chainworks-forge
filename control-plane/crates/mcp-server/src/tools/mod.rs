@@ -114,10 +114,11 @@ pub fn p064_operator_tool_enabled(tool_name: &str) -> bool {
 pub fn capability_id_for(tool_name: &str) -> Option<CapabilityToolId> {
     let tool_name = canonical_tool_name(tool_name);
     match tool_name {
+        "review_history.list.v1" => Some(CapabilityToolId::ReviewContextGet),
         "review_history.search.v1" => Some(CapabilityToolId::ReviewHistorySearch),
         p114_rollout::NAME => Some(CapabilityToolId::P114RolloutManage),
         "review_storage.get.v1" => Some(CapabilityToolId::ReviewStorageRead),
-        "review_storage.route.v1" | "review_storage.transfer.v1" | "review_storage.backup.v1" | "review_storage.admission.get.v1" | "review_storage.admission.attest.v1" | "review_storage.admission.disable.v1" => Some(CapabilityToolId::ReviewStorageManage),
+        "review_storage.route.v1" | "review_storage.backup.v1" | "review_storage.backup.cancel.v1" | "review_storage.archive.v1" | "review_storage.restore.v1" | "review_storage.admission.get.v1" | "review_storage.admission.attest.v1" | "review_storage.admission.disable.v1" => Some(CapabilityToolId::ReviewStorageManage),
         "ideas.create" => Some(CapabilityToolId::IdeasCreate),
         "ideas.list" => Some(CapabilityToolId::IdeasList),
         "runs.start" => Some(CapabilityToolId::RunsStart),
@@ -235,11 +236,14 @@ pub fn canonical_tool_name(tool_name: &str) -> &str {
         "reports_get" => "reports.get",
         "artifacts_override_contract" => "artifacts.override_contract",
         "p114_rollout_manage_v1" => p114_rollout::NAME,
+        "review_history_list_v1" => "review_history.list.v1",
         "review_history_search_v1" => "review_history.search.v1",
         "review_storage_get_v1" => "review_storage.get.v1",
         "review_storage_route_v1" => "review_storage.route.v1",
-        "review_storage_transfer_v1" => "review_storage.transfer.v1",
         "review_storage_backup_v1" => "review_storage.backup.v1",
+        "review_storage_backup_cancel_v1" => "review_storage.backup.cancel.v1",
+        "review_storage_archive_v1" => "review_storage.archive.v1",
+        "review_storage_restore_v1" => "review_storage.restore.v1",
         "review_storage_admission_get_v1" => "review_storage.admission.get.v1",
         "review_storage_admission_attest_v1" => "review_storage.admission.attest.v1",
         "review_storage_admission_disable_v1" => "review_storage.admission.disable.v1",

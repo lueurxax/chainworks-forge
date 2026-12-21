@@ -6,7 +6,7 @@
 
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 use std::collections::HashMap;
 
 /// Maximum byte size per readback row to guard against unbounded JSON parsing
@@ -431,7 +431,7 @@ fn parse_utc_rfc3339(value: &str) -> Option<DateTime<Utc>> {
 ///
 /// Result is sorted by `updated_at` ASC, then `scenario_id` ASC (ties).
 pub async fn readbacks_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: domain::ids::RunId,
 ) -> Result<Vec<serde_json::Value>> {
     use domain::recovery_matrix;
@@ -443,10 +443,10 @@ pub async fn readbacks_for_run(
     let repairs = sqlx::query(
         r#"SELECT notes, repaired_at
            FROM startup_repairs
-           WHERE run_id = ?1
-             AND (notes IS NULL OR LENGTH(notes) <= ?2)
+           WHERE run_id = $1
+             AND (notes IS NULL OR LENGTH(notes) <= $2)
            ORDER BY repaired_at ASC
-           LIMIT ?3"#,
+           LIMIT $3"#,
     )
     .bind(run_id.to_string())
     .bind(MAX_READBACK_ROW_BYTES as i64)
@@ -486,18 +486,18 @@ pub async fn readbacks_for_run(
     let startup_recovery_items = sqlx::query(
 		r#"SELECT id, payload_json, COALESCE(started_at, scheduled_at, created_at) AS updated_at
 		           FROM work_items
-		           WHERE run_id = ?1
+		           WHERE run_id = $1
 		             AND (
 		               CASE
 		                 WHEN payload_json IS NOT NULL
-		                   AND LENGTH(payload_json) <= ?2
-		                   AND json_valid(payload_json)
-		                 THEN json_extract(payload_json, '$.p061_startup_recovery.p082_recovery_matrix_readback.scenario_id')
+		                   AND LENGTH(payload_json) <= $2
+		                   AND forge.valid_json(payload_json)
+		                 THEN forge.field(payload_json,'$.p061_startup_recovery.p082_recovery_matrix_readback.scenario_id')
 		                 ELSE NULL
 		               END
 		             ) IN ('P082-R05', 'P082-R06')
 	           ORDER BY updated_at ASC, id ASC
-	           LIMIT ?3"#,
+	           LIMIT $3"#,
     )
     .bind(run_id.to_string())
     .bind(MAX_READBACK_ROW_BYTES as i64)
@@ -527,12 +527,12 @@ pub async fn readbacks_for_run(
     let rejected = sqlx::query(
         r#"SELECT id, command_type, caller_tool, error, created_at
            FROM command_journal
-           WHERE run_id = ?1
+           WHERE run_id = $1
              AND result_status IN ('failed', 'rejected')
              AND error IS NOT NULL
-             AND LENGTH(error) <= ?2
+             AND LENGTH(error) <= $2
            ORDER BY created_at ASC
-           LIMIT ?3"#,
+           LIMIT $3"#,
     )
     .bind(run_id.to_string())
     .bind(MAX_READBACK_ROW_BYTES as i64)
@@ -592,10 +592,10 @@ pub async fn readbacks_for_run(
     let cancel_rows = sqlx::query(
         r#"SELECT cancellation_settlement_log, cancellation_requested_at
            FROM runs
-           WHERE id = ?1
+           WHERE id = $1
              AND cancellation_settlement_log IS NOT NULL
-             AND LENGTH(cancellation_settlement_log) <= ?2
-           LIMIT ?3"#,
+             AND LENGTH(cancellation_settlement_log) <= $2
+           LIMIT $3"#,
     )
     .bind(run_id.to_string())
     .bind(MAX_READBACK_ROW_BYTES as i64)
@@ -664,11 +664,11 @@ pub async fn readbacks_for_run(
     let snapshot_rows = sqlx::query(
         r#"SELECT id, recovery_snapshot_json, started_at
            FROM stage_executions
-           WHERE run_id = ?1
+           WHERE run_id = $1
              AND recovery_snapshot_json IS NOT NULL
-             AND LENGTH(recovery_snapshot_json) <= ?2
+             AND LENGTH(recovery_snapshot_json) <= $2
            ORDER BY started_at ASC
-           LIMIT ?3"#,
+           LIMIT $3"#,
     )
     .bind(run_id.to_string())
     .bind(MAX_READBACK_ROW_BYTES as i64)
@@ -713,10 +713,10 @@ pub async fn readbacks_for_run(
     let approval_rows = sqlx::query(
         r#"SELECT id, stage_id, requested_at
            FROM approvals
-           WHERE run_id = ?1
+           WHERE run_id = $1
              AND decision IN ('pending', 'requested')
            ORDER BY requested_at ASC
-           LIMIT ?2"#,
+           LIMIT $2"#,
     )
     .bind(run_id.to_string())
     .bind(remaining_readback_limit(&readbacks))
@@ -757,11 +757,11 @@ pub async fn readbacks_for_run(
                   COUNT(*) AS mediation_count,
                   MAX(updated_at) AS updated_at
            FROM lead_conflict_mediations
-           WHERE run_id = ?1
+           WHERE run_id = $1
            GROUP BY conflict_fingerprint
            HAVING COUNT(*) > 1
            ORDER BY updated_at ASC
-           LIMIT ?2"#,
+           LIMIT $2"#,
     )
     .bind(run_id.to_string())
     .bind(remaining_readback_limit(&readbacks))
@@ -795,13 +795,13 @@ pub async fn readbacks_for_run(
         r#"SELECT se.details_json, se.recorded_at
            FROM session_events se
            INNER JOIN session_lineages sl ON sl.id = se.lineage_id
-		           WHERE sl.run_id = ?1
+		           WHERE sl.run_id = $1
 		             AND se.details_json IS NOT NULL
-		             AND LENGTH(se.details_json) <= ?2
-		             AND json_valid(se.details_json)
-		             AND json_extract(se.details_json, '$.p082_recovery_matrix_readback.scenario_id') IN ('P082-R04', 'P082-R17')
+		             AND LENGTH(se.details_json) <= $2
+		             AND forge.valid_json(se.details_json)
+		             AND forge.field(se.details_json,'$.p082_recovery_matrix_readback.scenario_id') IN ('P082-R04', 'P082-R17')
            ORDER BY se.recorded_at ASC
-           LIMIT ?3"#,
+           LIMIT $3"#,
     )
     .bind(run_id.to_string())
     .bind(MAX_READBACK_ROW_BYTES as i64)
@@ -836,12 +836,12 @@ pub async fn readbacks_for_run(
                   MAX(sg.created_at) AS updated_at
            FROM session_generations sg
            INNER JOIN session_lineages sl ON sl.id = sg.lineage_id
-           WHERE sl.run_id = ?1
+           WHERE sl.run_id = $1
              AND sg.status = 'active'
            GROUP BY sg.invocation_owner_key
            HAVING COUNT(*) > 1
            ORDER BY updated_at ASC
-           LIMIT ?2"#,
+           LIMIT $2"#,
     )
     .bind(run_id.to_string())
     .bind(remaining_readback_limit(&readbacks))
@@ -884,16 +884,16 @@ pub async fn readbacks_for_run(
 		                  wi.id AS work_item_id,
 		                  CASE
 		                    WHEN wi.payload_json IS NOT NULL
-		                      AND LENGTH(wi.payload_json) <= ?2
-		                      AND json_valid(wi.payload_json)
-		                    THEN json_extract(wi.payload_json, '$.xcode_broker_required')
+		                      AND LENGTH(wi.payload_json) <= $2
+		                      AND forge.valid_json(wi.payload_json)
+		                    THEN CASE forge.field(wi.payload_json,'$.xcode_broker_required') WHEN 'true' THEN 1::bigint WHEN 'false' THEN 0::bigint ELSE forge.field(wi.payload_json,'$.xcode_broker_required')::bigint END
 	                    ELSE NULL
 	                  END AS payload_xcode_broker_required,
 	                  CASE
 	                    WHEN wi.payload_json IS NOT NULL
-	                      AND LENGTH(wi.payload_json) <= ?2
-	                      AND json_valid(wi.payload_json)
-	                    THEN json_extract(wi.payload_json, '$.requested_mcp_server_ids')
+	                      AND LENGTH(wi.payload_json) <= $2
+	                      AND forge.valid_json(wi.payload_json)
+	                    THEN forge.field(wi.payload_json,'$.requested_mcp_server_ids')
 	                    ELSE NULL
 	                  END AS payload_requested_mcp_server_ids
            FROM session_generations sg
@@ -905,19 +905,19 @@ pub async fn readbacks_for_run(
 	             AND ae.id = (
 	               CASE
 	                 WHEN wi.payload_json IS NOT NULL
-	                   AND LENGTH(wi.payload_json) <= ?2
-	                   AND json_valid(wi.payload_json)
-	                 THEN json_extract(wi.payload_json, '$.p058_claimed.agent_execution_id')
+	                   AND LENGTH(wi.payload_json) <= $2
+	                   AND forge.valid_json(wi.payload_json)
+	                 THEN forge.field(wi.payload_json,'$.p058_claimed.agent_execution_id')
 	                 ELSE NULL
 	               END
 	             )
-	           WHERE sl.run_id = ?1
+	           WHERE sl.run_id = $1
 	             AND sg.status = 'active'
 	             AND sg.provider_session_id IS NULL
 	             AND sg.last_activity_at IS NULL
 	             AND wi.id IS NOT NULL
 	           ORDER BY sg.created_at ASC
-	           LIMIT ?3"#,
+	           LIMIT $3"#,
     )
     .bind(run_id.to_string())
     .bind(MAX_READBACK_ROW_BYTES as i64)
@@ -1035,14 +1035,14 @@ pub async fn readbacks_for_run(
                     ORDER BY se.created_at ASC
                     LIMIT 1) AS side_effect_id
 	           FROM work_items wi
-	           WHERE wi.run_id = ?1
+	           WHERE wi.run_id = $1
 		             AND wi.kind = 'invoke_agent'
 		             AND wi.status = 'running'
 		             AND (CASE
 		                    WHEN wi.payload_json IS NOT NULL
-		                      AND LENGTH(wi.payload_json) <= ?2
-		                      AND json_valid(wi.payload_json)
-		                    THEN json_extract(wi.payload_json, '$.p058_claimed.agent_execution_id')
+		                      AND LENGTH(wi.payload_json) <= $2
+		                      AND forge.valid_json(wi.payload_json)
+		                    THEN forge.field(wi.payload_json,'$.p058_claimed.agent_execution_id')
 		                    ELSE NULL
 		                  END) IS NULL
                  AND EXISTS (
@@ -1055,7 +1055,7 @@ pub async fn readbacks_for_run(
                       )
                  )
 	           ORDER BY COALESCE(wi.started_at, wi.created_at) ASC
-	           LIMIT ?3"#,
+	           LIMIT $3"#,
     )
     .bind(run_id.to_string())
     .bind(MAX_READBACK_ROW_BYTES as i64)
@@ -1098,11 +1098,11 @@ pub async fn readbacks_for_run(
     let replay_rows = sqlx::query(
         r#"SELECT id, notes, repaired_at
            FROM startup_repairs
-           WHERE run_id = ?1
+           WHERE run_id = $1
              AND notes IS NOT NULL
-             AND LENGTH(notes) <= ?2
+             AND LENGTH(notes) <= $2
            ORDER BY repaired_at ASC
-           LIMIT ?3"#,
+           LIMIT $3"#,
     )
     .bind(run_id.to_string())
     .bind(MAX_READBACK_ROW_BYTES as i64)
@@ -1340,7 +1340,7 @@ fn p082_cancellation_source_identifier_counts(
 /// `updated_at` ASC, `scenario_id` ASC. Returns `null` when no applicable row
 /// exists.
 pub async fn latest_readback_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: domain::ids::RunId,
 ) -> Result<serde_json::Value> {
     let readbacks = readbacks_for_run(pool, run_id).await?;

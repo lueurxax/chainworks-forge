@@ -20,7 +20,7 @@ use domain::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
@@ -318,7 +318,7 @@ fn stale() -> PreviewOutcome {
 /// Caller must authenticate/source-authorize before calling, and keep external writers quiescent.
 /// This function performs only bounded reads; it never opens a writer transaction or a live provider.
 pub async fn preview(
-    pool: &SqlitePool,
+    pool: &PgPool,
     mut input: PreviewInput,
 ) -> Result<PreviewOutcome, PreviewError> {
     let encoded = serde_json::to_vec(&input).map_err(|_| PreviewError::InvalidInput("request"))?;
@@ -464,7 +464,7 @@ fn classify(error: &anyhow::Error) -> HoldCode {
 }
 
 async fn build(
-    pool: &SqlitePool,
+    pool: &PgPool,
     input: PreviewInput,
     deadline: Deadline,
 ) -> anyhow::Result<PreparedPlan> {

@@ -504,6 +504,7 @@ pub(crate) fn build_router_with_live_principal_source(
             "/graphql",
             get(graphql_playground).post(graphql_http_handler),
         )
+        .route("/human-files/{version}/components/{component}", get(crate::human_files::download))
         .layer(middleware::from_fn(move |req, next| {
             let source = live_source.clone();
             async move { crate::auth_layer::require_auth_with_live_source(req, next, source).await }
@@ -539,7 +540,6 @@ mod tests {
 
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
-
     use db::repos::{approvals, ideas, runs, stages};
     use domain::approval::Approval;
     use domain::idea::Idea;
@@ -575,13 +575,13 @@ mod tests {
         reporter
     }
 
-    fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {
+    fn make_command_handler(pool: sqlx::PgPool) -> Arc<CommandHandler> {
         let events = event_bus::new_bus(64);
         let work_queue = WorkQueue::new(pool.clone());
         Arc::new(CommandHandler::new(pool, events, work_queue))
     }
 
-    async fn seed_approval_run(pool: &sqlx::SqlitePool) -> (RunId, Approval) {
+    async fn seed_approval_run(pool: &sqlx::PgPool) -> (RunId, Approval) {
         let idea_id = IdeaId::new();
         let run_id = RunId::new();
         ideas::insert(
@@ -631,7 +631,7 @@ mod tests {
     }
 
     fn graphql_app(
-        pool: sqlx::SqlitePool,
+        pool: sqlx::PgPool,
         principal_table: auth::PrincipalTable,
         live_source: Option<auth::LivePrincipalSource>,
     ) -> Router {
@@ -727,6 +727,8 @@ mod tests {
             .unwrap();
         assert_eq!(journal_count.0, 0);
     }
+
+    mod human_files;
 
     #[tokio::test]
     async fn test_graphql_rejects_missing_authorization_header() {
@@ -940,6 +942,125 @@ mod tests {
     fn proposal_081_websocket_policy_reload_close_contract_is_explicit() {
         assert_eq!(GRAPHQL_WS_POLICY_RELOAD_CLOSE_CODE, 4408);
         assert_eq!(GRAPHQL_WS_POLICY_RELOAD_CLOSE_REASON, "POLICY_RELOAD");
+    }
+
+    async fn test_pool() -> sqlx::PgPool {
+        let pool = crate::pg_fixture::open("")
+            .await
+            .expect("isolated PostgreSQL owner");
+        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+        db::writer::register_shared_writer(&pool, writer)
+            .await
+            .expect("register shared DbWriter for test pool");
+        pool
+    }
+
+    fn make_command_handler(pool: sqlx::PgPool) -> Arc<CommandHandler> {
+        let events = event_bus::new_bus(64);
+        let work_queue = WorkQueue::new(pool.clone());
+        Arc::new(CommandHandler::new(pool, events, work_queue))
+    }
+
+    fn make_idea(id: IdeaId) -> Idea {
+        Idea {
+            id,
+            title: "GraphQL route idea".into(),
+            body: "body".into(),
+            workspace_root_path: None,
+            project_key: None,
+            status: IdeaStatus::Active,
+            created_at: chrono::Utc::now(),
+            archived_at: None,
+        }
+    }
+
+    fn make_run(id: RunId, idea_id: IdeaId) -> Run {
+        Run {
+            id,
+            idea_id,
+            status: RunStatus::Ready,
+            workflow_id: "wf".into(),
+            workflow_title: "Workflow".into(),
+            workspace_root: "/tmp/ws".into(),
+            artifact_root: "/tmp/art".into(),
+            started_at: chrono::Utc::now(),
+            completed_at: None,
+            cancellation_requested_at: None,
+            cancellation_settled_at: None,
+            cancellation_settlement_log: None,
+            current_state: None,
+            workflow_yaml_path: None,
+            agent_catalog_yaml_path: None,
+            worktree_root: None,
+            base_branch: None,
+            base_revision: None,
+            target_branch: None,
+            delivery_configuration_json: None,
+            delivery_preflight_json: None,
+            workflow_family: None,
+            project_key: None,
+            risk_class: None,
+            stack: None,
+            workflow_snapshot_hash: None,
+            catalog_snapshot_hash: None,
+            workflow_snapshot_json: None,
+            catalog_snapshot_json: None,
+            drift_detected_at: None,
+            drift_details_json: None,
+            chainworks_meta_root: None,
+            review_routing_json: None,
+            closeout_readiness_mode: None,
+        }
+    }
+
+    fn make_manual_gate_stage(run_id: RunId, stage_id: &str) -> StageExecution {
+        StageExecution {
+            id: StageExecutionId::new(),
+            run_id,
+            stage_id: stage_id.to_string(),
+            label: stage_id.to_string(),
+            status: StageStatus::WaitingApproval,
+            iteration: 0,
+            attempt_number: 1,
+            settlement_kind: None,
+            started_at: chrono::Utc::now(),
+            completed_at: None,
+            owner_agent: None,
+            provider: None,
+            model: None,
+            stage_type: Some("manual_gate".into()),
+            validation_failure_json: None,
+            evidence_packet_json: None,
+            recovery_snapshot_json: None,
+            retry_reason: None,
+        }
+    }
+
+    fn make_approval(run_id: RunId, stage_id: &str) -> Approval {
+        Approval {
+            id: ApprovalId::new(),
+            run_id,
+            stage_id: stage_id.to_string(),
+            decision: ApprovalDecision::Pending,
+            requested_at: chrono::Utc::now(),
+            decided_at: None,
+            comment: None,
+            expires_at: None,
+        }
+    }
+
+    fn approve_approval_mutation(approval_id: ApprovalId) -> String {
+        let key = uuid::Uuid::new_v4();
+        format!(
+            r#"
+            mutation ApproveApproval {{
+              approveApproval(approvalId: "{approval_id}", requestId: "{key}") {{
+                approval {{ id }}
+                journalId
+              }}
+            }}
+            "#
+        )
     }
 
     // ── Proposal 042 §5.2 health/ready probe tests ────────────────────

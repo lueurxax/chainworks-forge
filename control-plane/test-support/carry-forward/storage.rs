@@ -16,7 +16,7 @@ pub(super) fn reservation(source_run_id: String, reason: &str) -> Reservation {
 
 // Finish a claimed fixture step through the same repository transactions as the worker.
 pub(super) async fn finish_preparation(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     operation_id: &str,
     generation: i64,
     step: &str,

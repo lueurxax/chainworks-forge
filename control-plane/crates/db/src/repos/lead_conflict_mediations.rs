@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
 use domain::mediation::{LeadConflictMediationRecord, LeadMediationStatus};
 
@@ -25,7 +25,7 @@ fn mediation_insert(record: &LeadConflictMediationRecord) -> super::WriteQuery<'
     insert_lead_conflict_mediation_record_query(record)
 }
 
-pub async fn insert(pool: &SqlitePool, record: &LeadConflictMediationRecord) -> Result<()> {
+pub async fn insert(pool: &PgPool, record: &LeadConflictMediationRecord) -> Result<()> {
     crate::execute_repository_write!(
         pool,
         "lead_conflict_mediations.insert",
@@ -36,7 +36,7 @@ pub async fn insert(pool: &SqlitePool, record: &LeadConflictMediationRecord) -> 
 }
 
 pub async fn insert_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     record: &LeadConflictMediationRecord,
 ) -> Result<()> {
     mediation_insert(record)
@@ -47,7 +47,7 @@ pub async fn insert_tx(
 }
 
 pub async fn find_active_for_conflict_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     conflict_fingerprint: &str,
 ) -> Result<Option<LeadConflictMediationRecord>> {
@@ -61,13 +61,13 @@ pub async fn find_active_for_conflict_tx(
 }
 
 async fn query_active_for_conflict<'e>(
-    reader: impl sqlx::Executor<'e, Database = Sqlite>,
+    reader: impl sqlx::Executor<'e, Database = Postgres>,
     run_id: &str,
     conflict_fingerprint: &str,
     context: &'static str,
 ) -> Result<Option<LeadConflictMediationRecord>> {
     let row = sqlx::query(select_lead_conflict_mediations!(
-        r#"WHERE run_id = ?1 AND conflict_fingerprint = ?2
+        r#"WHERE run_id = $1 AND conflict_fingerprint = $2
              AND status NOT IN ('settled', 'terminal_unverifiable', 'canceled', 'superseded')
            LIMIT 1"#
     ))
@@ -81,10 +81,10 @@ async fn query_active_for_conflict<'e>(
 }
 
 pub async fn find_by_id(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
 ) -> Result<Option<LeadConflictMediationRecord>> {
-    let row = sqlx::query(select_lead_conflict_mediations!("WHERE id = ?1"))
+    let row = sqlx::query(select_lead_conflict_mediations!("WHERE id = $1"))
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -94,10 +94,10 @@ pub async fn find_by_id(
 }
 
 pub async fn find_by_id_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &str,
 ) -> Result<Option<LeadConflictMediationRecord>> {
-    let row = sqlx::query(select_lead_conflict_mediations!("WHERE id = ?1"))
+    let row = sqlx::query(select_lead_conflict_mediations!("WHERE id = $1"))
         .bind(id)
         .fetch_optional(&mut **tx)
         .await
@@ -107,7 +107,7 @@ pub async fn find_by_id_tx(
 }
 
 pub async fn find_active_for_conflict(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
     conflict_fingerprint: &str,
 ) -> Result<Option<LeadConflictMediationRecord>> {
@@ -121,11 +121,11 @@ pub async fn find_active_for_conflict(
 }
 
 pub async fn list_by_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
 ) -> Result<Vec<LeadConflictMediationRecord>> {
     let rows = sqlx::query(select_lead_conflict_mediations!(
-        "WHERE run_id = ?1 ORDER BY created_at ASC"
+        "WHERE run_id = $1 ORDER BY created_at ASC"
     ))
     .bind(run_id)
     .fetch_all(pool)
@@ -139,7 +139,7 @@ pub async fn list_by_run(
 /// Returns rows_affected so callers can distinguish success (1) from
 /// concurrent no-op (0) when the terminal-status guard blocks the update.
 pub async fn update_status_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &str,
     status: &str,
     settlement_result: Option<&str>,
@@ -160,10 +160,10 @@ pub async fn update_status_tx(
     // is not already in a terminal state.
     let result = sqlx::query(
         r#"UPDATE lead_conflict_mediations
-           SET status = ?1, settlement_result = COALESCE(?2, settlement_result),
-               recovery_action = COALESCE(?3, recovery_action),
-               updated_at = ?4, settled_at = COALESCE(?5, settled_at)
-           WHERE id = ?6
+           SET status = $1, settlement_result = COALESCE($2, settlement_result),
+               recovery_action = COALESCE($3, recovery_action),
+               updated_at = $4, settled_at = COALESCE($5, settled_at)
+           WHERE id = $6
              AND status NOT IN ('settled', 'terminal_unverifiable', 'canceled', 'superseded')"#,
     )
     .bind(status)
@@ -205,7 +205,7 @@ pub async fn update_status_tx(
 /// `status NOT IN (...)` guard. Returns the number of mediations that
 /// were transitioned (0 = nothing was active).
 pub async fn cancel_active_by_run_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     now: DateTime<Utc>,
 ) -> Result<u64> {
@@ -215,9 +215,9 @@ pub async fn cancel_active_by_run_tx(
            SET status = 'canceled',
                settlement_result = COALESCE(settlement_result, 'cancelled'),
                recovery_action = COALESCE(recovery_action, 'run_cancelled'),
-               updated_at = ?1,
-               settled_at = ?1
-           WHERE run_id = ?2
+               updated_at = $1,
+               settled_at = $1
+           WHERE run_id = $2
              AND status NOT IN ('settled', 'terminal_unverifiable', 'canceled', 'superseded')"#,
     )
     .bind(&now_str)
@@ -229,7 +229,7 @@ pub async fn cancel_active_by_run_tx(
 }
 
 pub async fn update_after_lead_output_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &str,
     status: &str,
     settlement_result: Option<&str>,
@@ -253,18 +253,18 @@ pub async fn update_after_lead_output_tx(
 
     let result = sqlx::query(
         r#"UPDATE lead_conflict_mediations
-           SET status = ?1,
-               settlement_result = COALESCE(?2, settlement_result),
-               recovery_action = COALESCE(?3, recovery_action),
-               chosen_action = COALESCE(?4, chosen_action),
-               chosen_next_state_id = COALESCE(?5, chosen_next_state_id),
-               chosen_next_state_label = COALESCE(?6, chosen_next_state_label),
-               sanitized_progress = COALESCE(?7, sanitized_progress),
-               validation_errors_json = COALESCE(?8, validation_errors_json),
-               confirmation_subject_id = COALESCE(?9, confirmation_subject_id),
-               updated_at = ?10,
-               settled_at = COALESCE(?11, settled_at)
-           WHERE id = ?12
+           SET status = $1,
+               settlement_result = COALESCE($2, settlement_result),
+               recovery_action = COALESCE($3, recovery_action),
+               chosen_action = COALESCE($4, chosen_action),
+               chosen_next_state_id = COALESCE($5, chosen_next_state_id),
+               chosen_next_state_label = COALESCE($6, chosen_next_state_label),
+               sanitized_progress = COALESCE($7, sanitized_progress),
+               validation_errors_json = COALESCE($8, validation_errors_json),
+               confirmation_subject_id = COALESCE($9, confirmation_subject_id),
+               updated_at = $10,
+               settled_at = COALESCE($11, settled_at)
+           WHERE id = $12
              AND status NOT IN ('settled', 'terminal_unverifiable', 'canceled', 'superseded')"#,
     )
     .bind(status)

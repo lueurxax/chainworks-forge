@@ -2,17 +2,35 @@
 mod operator_fixture;
 use operator_fixture::operator_request;
 
-#[path = "support/schema.rs"]
-mod schema_fixture;
-use schema_fixture::make_schema;
+use async_graphql::Request;
+use chrono::Utc;
+use db::repos::{artifact_contracts, ideas, runs};
+use domain::artifact_contracts::{ActiveArtifactGenerationInput, ArtifactContractOverrideInput};
+use domain::idea::{Idea, IdeaStatus};
+use domain::ids::{ArtifactId, IdeaId, RunId};
+use domain::run::{Run, RunStatus};
+use engine::command_handler::CommandHandler;
+use engine::event_bus;
+use engine::lifecycle_reporter::LifecycleReporter;
+use engine::work_queue::WorkQueue;
+use graphql_server::schema::build_schema;
 
-use domain::ids::RunId;
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(
+        &pool,
+        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
+    )
+    .await
+    .unwrap();
+    pool
+}
 
 #[path = "../../../test-support/northbound/contracts.rs"]
 mod fixtures;
 use fixtures::test_pool;
 
-async fn seed_p094_boundary_status(pool: &sqlx::SqlitePool, run_id: RunId) {
+async fn seed_p094_boundary_status(pool: &sqlx::PgPool, run_id: RunId) {
     fixtures::seed_p094_boundary_status(pool, run_id, "p094-graphql").await;
 }
 
@@ -90,4 +108,9 @@ async fn proposal_094_graphql_run_detail_exposes_boundary_readback() {
         data["run"]["p094BoundaryReadbackJson"]["blocker_boundary_approval_request"]["status"],
         "requested"
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

@@ -3,14 +3,14 @@
 use super::*;
 
 async fn claim_agent_output(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run: RunId,
     stage: StageExecutionId,
     output: &str,
     generation: i64,
 ) -> String {
     let agent = AgentExecutionId::new().to_string();
-    let state: String = sqlx::query_scalar("SELECT stage_id FROM stage_executions WHERE id=?")
+    let state: String = sqlx::query_scalar("SELECT stage_id FROM stage_executions WHERE id=$1")
         .bind(stage.to_string())
         .fetch_one(pool)
         .await
@@ -22,7 +22,7 @@ async fn claim_agent_output(
     stages::update_status(pool, stage, StageStatus::Running)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'lead_orchestrator','fixture','running',?)")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,owner_kind,owner_id) VALUES($1,$2,'lead_orchestrator','fixture','running',$3,'stage_execution',$2)")
         .bind(&agent).bind(stage.to_string()).bind(Utc::now().to_rfc3339()).execute(pool).await.unwrap();
     let payload = serde_json::json!({
         "task_name":output, "agent_id":"lead_orchestrator", "stage_execution_id":stage,
@@ -31,8 +31,11 @@ async fn claim_agent_output(
         "p058_claimed":{"agent_execution_id":agent}
     });
     let now = Utc::now();
-    work_items::enqueue(
-        pool,
+    // Seed a previously claimed execution at the boundary. Runtime
+    // enqueue accepts only fresh, unclaimed attempts.
+    let mut tx = pool.begin().await.unwrap();
+    work_items::enqueue_tx(
+        &mut tx,
         &WorkItem {
             id: agent.clone(),
             kind: WorkItemKind::InvokeAgent,
@@ -48,9 +51,10 @@ async fn claim_agent_output(
     )
     .await
     .unwrap();
+    tx.commit().await.unwrap();
     sqlx::query("INSERT INTO artifact_source_generation_claims
         (run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at)
-        VALUES (?1,?2,?2,?3,?3,?4,?4)")
+        VALUES ($1,$2,$2,$3,$3,$4,$4)")
         .bind(run.to_string()).bind(stage.to_string()).bind(&agent).bind(now.to_rfc3339()).execute(pool).await.unwrap();
     agent
 }
@@ -73,8 +77,8 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
     run.chainworks_meta_root = Some(run.artifact_root.clone());
     set_snapshot_quartet(
         &mut run,
-        r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#,
-        "{}",
+        r#"{"initial_state":"state_9_quality_gate_blocker_assessed","states":{"state_9_quality_gate_blocker_assessed":{"owner":"lead_orchestrator","run":{"sequence":[]}}},"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#,
+        r#"{"agents":[{"id":"lead_orchestrator"}]}"#,
     );
     ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
     runs::insert(&pool, &run).await.unwrap();
@@ -90,12 +94,29 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
         (gate, "state_9_blocker_boundary_approval"),
         (seed_stage, "state_9_followup_proposal_seeded"),
     ] {
-        sqlx::query("INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at) VALUES (?,?,?,?,'pending',?)")
+        sqlx::query("INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,$3,$4,'pending',$5)")
             .bind(stage_id.to_string()).bind(run.id.to_string()).bind(state).bind(state)
             .bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
     }
+    workflow_outputs::commit(
+        &pool,
+        &CommitOutputs {
+            run_id: run.id,
+            stage_execution_id: &source.to_string(),
+            agent_execution_id: None,
+            expected_generation: 0,
+            idempotency_key: "existing-proposal",
+            inputs: &[],
+            outputs: &std::collections::BTreeMap::from([(
+                "proposal_current".into(),
+                "This is the proposal, not the linked question".into(),
+            )]),
+        },
+    )
+    .await
+    .unwrap();
     let producing_agent =
-        claim_agent_output(&pool, run.id, source, "quality_gate_blocker_assessment", 0).await;
+        claim_agent_output(&pool, run.id, source, "quality_gate_blocker_assessment", 1).await;
     let assessment = serde_json::json!({
         "schema_version": "quality_gate_blocker_assessment_v1", "blockers": [{
             "id":"remote", "summary":"Remote quality gate needs operator access",
@@ -113,7 +134,7 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
             run_id: run.id,
             stage_execution_id: &source.to_string(),
             agent_execution_id: Some(&producing_agent),
-            expected_generation: 0,
+            expected_generation: 1,
             idempotency_key: "assessment",
             inputs: &[],
             outputs: &std::collections::BTreeMap::from([(
@@ -153,7 +174,7 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
     );
     assert_eq!(
         readback["blocker_boundary_status"]["assessment_generation_id"],
-        "1"
+        "2"
     );
     assert_eq!(
         readback["blocker_boundary_status"]["active_index_summary"]["status"],
@@ -228,8 +249,8 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
     runs::update_current_state(&pool, run.id, &gate.stage_id)
         .await
         .unwrap();
-    sqlx::query("CREATE TRIGGER reject_test_boundary_link BEFORE INSERT ON approvals BEGIN SELECT RAISE(ABORT,'approval failure'); END")
-        .execute(&pool).await.unwrap();
+    let reject_test_boundary_link=crate::pg_fixture::WriteProbe::install(&pool,"publication_guards","INSERT",
+        "NEW.relation='control_approvals'","RAISE EXCEPTION 'approval failure'").await.unwrap();
     assert!(orchestrator
         .enter_manual_gate(&run, &gate, &plan)
         .await
@@ -252,8 +273,7 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
             .status,
         StageStatus::Pending
     );
-    sqlx::query("DROP TRIGGER reject_test_boundary_link")
-        .execute(&pool)
+    reject_test_boundary_link.remove()
         .await
         .unwrap();
     let (a, b) = tokio::join!(
@@ -264,6 +284,24 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
     b.unwrap();
     let requested = approvals::list_by_run(&pool, run.id).await.unwrap();
     assert_eq!(requested.len(), 1);
+    let published = db::repos::human_files::list(
+        &pool,
+        &db::repos::review_source_access::Recipient::Principal {
+            run_id: run.id,
+            principal_id: "operator".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        published.len(),
+        1,
+        "the accepted linked request must appear exactly once after concurrent gate entry"
+    );
+    assert_eq!(
+        published[0].approval_id.as_deref(),
+        Some(requested[0].id.to_string().as_str())
+    );
     let operator_state = artifact_contracts::find_run_state_projection(&pool, run.id)
         .await
         .unwrap()
@@ -309,6 +347,20 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
     .await
     .unwrap()
     .unwrap();
+    let reader = db::repos::review_source_access::Recipient::Principal {
+        run_id: run.id,
+        principal_id: "operator".into(),
+    };
+    let material = db::repos::human_files::open(&pool, &reader, &requested[0].id.to_string(), true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(material.metadata.version_id, published[0].version_id);
+    assert_eq!(material.metadata.sha256, linked.sha256);
+    assert_eq!(
+        material.content_text.as_deref(),
+        Some(linked.content.as_str())
+    );
     orchestrator
         .enter_manual_gate(&run, &gate, &plan)
         .await
@@ -377,6 +429,15 @@ async fn p117_boundary_approval_uses_exact_versions_without_workflow_files() {
 
 #[tokio::test]
 async fn p117_boundary_missing_assessment_ignores_a_legacy_passing_file() {
+    boundary_assessment_with_legacy_file(false).await;
+}
+
+#[tokio::test]
+async fn p117_required_read_outage_preserves_exact_generation_and_blocks_boundary() {
+    boundary_assessment_with_legacy_file(true).await;
+}
+
+async fn boundary_assessment_with_legacy_file(outage: bool) {
     let pool = test_pool().await;
     let orchestrator = Orchestrator::new(
         pool.clone(),
@@ -425,11 +486,49 @@ async fn p117_boundary_missing_assessment_ignores_a_legacy_passing_file() {
     .await
     .unwrap();
     let stage = StageExecutionId::new();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,'evaluate','Evaluate','running',?)")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'evaluate','Evaluate','running',$3)")
         .bind(stage.to_string()).bind(run.id.to_string()).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
     let stage = stages::find_by_id(&pool, stage).await.unwrap().unwrap();
     let mut plan = test_plan();
     plan.versioned_outputs = true;
+    if outage {
+        use db::repos::workflow_outputs::{self, CommitOutputs};
+        let name = "quality_gate_blocker_assessment";
+        let source = StageExecutionId::new();
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'source','Source','running',$3)")
+            .bind(source.to_string()).bind(run.id.to_string()).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
+        for base in 0..4 {
+            let agent = claim_agent_output(&pool, run.id, source, name, base).await;
+            let content = serde_json::json!({"schema_version":"quality_gate_blocker_assessment_v1", "blockers":[], "revision":base+1}).to_string();
+            workflow_outputs::commit(&pool, &CommitOutputs {
+                run_id:run.id, stage_execution_id:&source.to_string(), agent_execution_id:Some(&agent),
+                expected_generation:base, idempotency_key:&format!("review-{base}"), inputs:&[],
+                outputs:&std::collections::BTreeMap::from([(name.into(),content)]),
+            }).await.unwrap();
+        }
+        runs::update_current_state(&pool, run.id, "evaluate").await.unwrap();
+        let accepted = workflow_outputs::read_at(&pool,run.id,name,4).await.unwrap().unwrap();
+        assert_eq!(accepted.generation,4);
+        let counts = || async {
+            sqlx::query_as::<_, (i64,i64,i64)>("SELECT (SELECT COUNT(*) FROM work_items WHERE run_id=$1), (SELECT COUNT(*) FROM agent_executions WHERE stage_execution_id IN (SELECT id FROM stage_executions WHERE run_id=$1)), (SELECT COUNT(*) FROM stage_executions WHERE run_id=$1)")
+                .bind(run.id.to_string()).fetch_one(&pool).await.unwrap()
+        };
+        let before = counts().await;
+        sqlx::query("ALTER TABLE workflow_output_versions RENAME TO unavailable_versions").execute(&pool).await.unwrap();
+        let failure = orchestrator.execute_quality_gate_boundary_evaluator(run.id, &run, &stage, &plan).await.unwrap_err();
+        assert!(format!("{failure:#}").contains("no such table"), "{failure:#}");
+        assert_eq!(counts().await,before);
+        assert_eq!(runs::find_by_id(&pool,run.id).await.unwrap().unwrap().current_state.as_deref(),Some("evaluate"));
+        assert_eq!(stages::find_by_id(&pool,stage.id).await.unwrap().unwrap().status,stage.status);
+        assert_eq!(workflow_outputs::current_generation(&pool,run.id).await.unwrap(),4);
+        sqlx::query("ALTER TABLE unavailable_versions RENAME TO workflow_output_versions").execute(&pool).await.unwrap();
+        let recovered = workflow_outputs::read_at(&pool,run.id,name,4).await.unwrap().unwrap();
+        assert_eq!((recovered.generation,recovered.sha256,recovered.content,recovered.agent_execution_id),
+            (accepted.generation,accepted.sha256,accepted.content,accepted.agent_execution_id));
+        assert!(workflow_outputs::read_at(&pool,run.id,"blocker_boundary_status",4).await.unwrap().is_none());
+        assert_eq!(std::fs::read_to_string(path).unwrap(),r#"{"schema_version":"quality_gate_blocker_assessment_v1","blockers":[]}"#);
+        return;
+    }
     orchestrator
         .execute_quality_gate_boundary_evaluator(run.id, &run, &stage, &plan)
         .await
@@ -443,4 +542,76 @@ async fn p117_boundary_missing_assessment_ignores_a_legacy_passing_file() {
         "output_settlement_required"
     );
     assert!(view["blocker_boundary_approval_request"].is_null());
+}
+
+#[tokio::test]
+async fn p117_only_the_finalizer_run_report_is_published_for_humans() -> anyhow::Result<()> {
+    use db::repos::{
+        human_files,
+        review_source_access::Recipient,
+        workflow_outputs::{self, CommitOutputs},
+    };
+    use std::collections::BTreeMap;
+    let pool = test_pool().await;
+    let run = test_run(RunId::new());
+    ideas::insert(&pool, &test_idea(run.idea_id)).await?;
+    runs::insert(&pool, &run).await?;
+    let reader = Recipient::Principal {
+        run_id: run.id,
+        principal_id: "operator".into(),
+    };
+    let mut generation = 0;
+    for (state, task, expected) in [
+        ("review", "internal_summary", 0),
+        (
+            "state_12_workflow_complete",
+            "finalize_run_and_produce_receipts",
+            1,
+        ),
+    ] {
+        let stage = StageExecutionId::new();
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,$3,$4,'running',$5)").bind(stage.to_string()).bind(run.id.to_string()).bind(state).bind(state).bind(Utc::now().to_rfc3339()).execute(&pool).await?;
+        let agent = claim_agent_output(&pool, run.id, stage, "run_report", generation).await;
+        sqlx::query(
+            "UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('task_name',$1::text))::text WHERE id=$2",
+        )
+        .bind(task)
+        .bind(&agent)
+        .execute(&pool)
+        .await?;
+        let stage = stage.to_string();
+        let values = BTreeMap::from([("run_report".into(), format!("{{\"report\":\"{task}\"}}"))]);
+        let req = CommitOutputs {
+            run_id: run.id,
+            stage_execution_id: &stage,
+            agent_execution_id: Some(&agent),
+            expected_generation: generation,
+            idempotency_key: task,
+            inputs: &[],
+            outputs: &values,
+        };
+        workflow_outputs::submit(&pool, &req).await?;
+        let prepared = workflow_outputs::prepare(&pool, &req).await?;
+        let mut tx = pool.begin().await?;
+        generation = workflow_outputs::commit_prepared_tx(&mut tx, &prepared).await?;
+        crate::workflow_records::index_accepted(&mut tx, &req, generation, &[]).await?;
+        tx.commit().await?;
+        let rows = human_files::list(&pool, &reader).await?;
+        assert_eq!(
+            rows.len(),
+            expected,
+            "publication authority must match the finalizer contract"
+        );
+        if expected > 0 {
+            assert_eq!(
+                human_files::open(&pool, &reader, &rows[0].version_id, true)
+                    .await?
+                    .unwrap()
+                    .content_text
+                    .as_deref(),
+                Some(values["run_report"].as_str())
+            );
+        }
+    }
+    Ok(())
 }

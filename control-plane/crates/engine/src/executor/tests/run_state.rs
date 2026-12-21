@@ -3,7 +3,7 @@ use serde_json::json;
 
 async fn fixture() -> (
     tempfile::TempDir,
-    SqlitePool,
+    PgPool,
     Arc<DbWriter>,
     domain::run::Run,
     Vec<DeclaredOutput>,
@@ -13,16 +13,16 @@ async fn fixture() -> (
     let root = dir.path().canonicalize().unwrap();
     let meta = root.join(".chainworks/runs/current");
     std::fs::create_dir_all(&meta).unwrap();
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool.clone()));
     db::writer::register_shared_writer(&pool, writer.clone())
         .await
         .unwrap();
     let run_id = RunId::new();
     let idea_id = domain::ids::IdeaId::new();
-    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES (?,'run state fixture','','active',?)")
+    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ($1,'run state fixture','','active',$2)")
         .bind(idea_id.to_string()).bind(chrono::Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,chainworks_meta_root) VALUES (?,?,'running','fixture','Fixture',?,?,?,'state_7_implementation_started',?)")
+    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,chainworks_meta_root) VALUES ($1,$2,'running','fixture','Fixture',$3,$4,$5,'state_7_implementation_started',$6)")
         .bind(run_id.to_string()).bind(idea_id.to_string()).bind(root.to_str().unwrap())
         .bind(meta.to_str().unwrap()).bind(chrono::Utc::now().to_rfc3339()).bind(meta.to_str().unwrap())
         .execute(&pool).await.unwrap();
@@ -154,7 +154,7 @@ async fn unchanged_run_state_is_db_owned_across_codex_claude_and_no_manifest() {
         );
     }
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM artifact_contract_generations"),
+        pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM artifact_contract_generations"),
         0
     );
     writer.shutdown().await;
@@ -284,7 +284,7 @@ async fn repair_other_output_keeps_run_state_owned_by_control_plane() {
 async fn run_state_relative_meta_root_resolves_against_run_workspace() {
     let (_dir, pool, writer, mut run, outputs, specs) = fixture().await;
     let relative = ".chainworks/runs/current";
-    sqlx::query("UPDATE runs SET chainworks_meta_root = ? WHERE id = ?")
+    sqlx::query("UPDATE runs SET chainworks_meta_root = $1 WHERE id = $2")
         .bind(relative)
         .bind(run.id.to_string())
         .execute(&pool)
@@ -587,7 +587,7 @@ async fn generated_run_state_exclusion_covers_macos_canonical_path_alias() {
     let canonical_meta = run.chainworks_meta_root.clone().unwrap();
     assert!(canonical_meta.starts_with("/private/"));
     let aliased_meta = canonical_meta.replacen("/private/", "/", 1);
-    sqlx::query("UPDATE runs SET chainworks_meta_root = ? WHERE id = ?")
+    sqlx::query("UPDATE runs SET chainworks_meta_root = $1 WHERE id = $2")
         .bind(&aliased_meta)
         .bind(run.id.to_string())
         .execute(&pool)

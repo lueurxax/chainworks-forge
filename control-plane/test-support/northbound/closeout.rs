@@ -31,7 +31,7 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     }
 }
 
-pub(crate) async fn seed_run_with_closeout_summary() -> (sqlx::SqlitePool, RunId, String) {
+pub(crate) async fn seed_run_with_closeout_summary() -> (sqlx::PgPool, RunId, String) {
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
     let run_id = RunId::new();

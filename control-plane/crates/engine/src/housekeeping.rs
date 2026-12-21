@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 use tracing::{debug, info, warn};
 
 #[derive(Clone, Debug)]
@@ -61,7 +61,7 @@ pub struct GeneratedStateHousekeeper;
 
 impl GeneratedStateHousekeeper {
     pub async fn run_once(
-        pool: &SqlitePool,
+        pool: &PgPool,
         config: &GeneratedStateHousekeepingConfig,
     ) -> Result<GeneratedStateHousekeepingReport> {
         if !config.enabled {
@@ -91,7 +91,7 @@ impl GeneratedStateHousekeeper {
 /// Terminal run dirs (completed/failed/cancelled) are removed in full, including any quarantine
 /// subdirs left by the startup recovery sweep (T14). Active and unknown run dirs are not touched.
 pub async fn sweep_xcode_toolchain_roots(
-    pool: &SqlitePool,
+    pool: &PgPool,
     toolchain_home: &Path,
 ) -> Result<db::repos::toolchain_cache_housekeeping::ToolchainCacheHousekeepingReadback> {
     let xcode_dir = toolchain_home.join("providers").join("xcode");
@@ -115,7 +115,7 @@ pub async fn sweep_xcode_toolchain_roots(
             };
 
             let status: Option<String> =
-                sqlx::query_scalar("SELECT status FROM runs WHERE id = ?1")
+                sqlx::query_scalar("SELECT status FROM runs WHERE id = $1")
                     .bind(&run_id_str)
                     .fetch_optional(pool)
                     .await
@@ -177,7 +177,7 @@ pub async fn sweep_xcode_toolchain_roots(
     )
 }
 
-async fn load_run_cleanup_candidates(pool: &SqlitePool) -> Result<Vec<RunCleanupCandidate>> {
+async fn load_run_cleanup_candidates(pool: &PgPool) -> Result<Vec<RunCleanupCandidate>> {
     let rows = sqlx::query(
         r#"SELECT r.id,
                   r.status,

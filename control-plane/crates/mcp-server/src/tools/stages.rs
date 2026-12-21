@@ -1,5 +1,5 @@
 use anyhow::Result;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use domain::commands::{
     Command, ConsumeProviderQuotaHoldCmd, ExtendWorkflowLoopBudgetCmd,
@@ -192,7 +192,7 @@ pub fn tool_specs() -> Vec<McpTool> {
 pub async fn execute(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     cmd_handler: &CommandHandler,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -202,7 +202,7 @@ pub async fn execute(
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("Missing 'stage_execution_id'"))?
                 .parse()?;
-            let stage = db::repos::stages::find_by_id(pool, stage_execution_id)
+            let stage = db::repos::command_journal::retry_target(pool, stage_execution_id)
                 .await?
                 .ok_or_else(|| {
                     anyhow::anyhow!("Stage execution '{stage_execution_id}' not found")
@@ -254,7 +254,7 @@ pub async fn execute(
                     if let Some(effect) = sqlx::query_scalar::<_, String>(
                         "SELECT e.id FROM side_effects e JOIN workflow_git_push_holds h
                          ON e.run_id=h.run_id AND e.agent_execution_id=h.agent_execution_id
-                         WHERE e.run_id=? AND e.stage_execution_id=? AND e.effect_kind='git_push' LIMIT 1"
+                         WHERE e.run_id=$1 AND e.stage_execution_id=$2 AND e.effect_kind='git_push' LIMIT 1"
                     ).bind(run_id.to_string()).bind(stage_execution_id.to_string()).fetch_optional(pool).await? {
                         return Err(error.context(GitPushRetryHold(effect)));
                     }
@@ -503,7 +503,6 @@ fn parse_target_attempt_number(value: Option<&serde_json::Value>) -> Result<i64>
 mod tests {
     use super::*;
     use chrono::Utc;
-    use db::pool::create_pool;
     use db::repos::{ideas, runs, stages, workflow_conflicts};
     use domain::idea::Idea;
     use domain::ids::{IdeaId, StageExecutionId};
@@ -581,7 +580,7 @@ mod tests {
 
     #[tokio::test]
     async fn workflow_conflicts_resolve_response_includes_retry_instruction_binding_id() {
-        let pool = create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
         db::writer::register_shared_writer(&pool, writer)
             .await

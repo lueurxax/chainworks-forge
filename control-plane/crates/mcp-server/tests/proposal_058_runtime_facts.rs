@@ -4,7 +4,6 @@ mod test_records;
 use std::sync::Arc;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{
     agent_execution_discovery_diagnostics, agent_execution_runtime_facts,
     agent_retry_budget_ledger, escalation, ideas, runs,
@@ -18,19 +17,24 @@ use engine::work_queue::WorkQueue;
 use mcp_server::protocol::JsonRpcRequest;
 use mcp_server::server::McpServer;
 
-#[path = "../../../test-support/northbound/runtime_facts.rs"]
-mod fixtures;
-use fixtures::{
-    accepted_discovery_decision, discovery_payload, stale_discovery_decision, test_pool,
-};
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(
+        &pool,
+        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
+    )
+    .await
+    .unwrap();
+    pool
+}
 
-async fn seed_execution(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId, AgentExecutionId) {
+async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, StageExecutionId, AgentExecutionId) {
     let (run, stage, agent, _) = fixtures::seed_execution(pool, "fresh", None, false).await;
     (run, stage, agent)
 }
 
-async fn setup_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+async fn setup_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
     db::writer::register_shared_writer(&pool, writer)
         .await
@@ -38,7 +42,7 @@ async fn setup_pool() -> sqlx::SqlitePool {
     pool
 }
 
-fn make_command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
+fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
     let events = event_bus::new_bus(32);
     CommandHandler::new(pool.clone(), events.clone(), WorkQueue::new(pool))
 }
@@ -48,7 +52,7 @@ async fn proposal_058_reports_get_includes_runtime_facts_with_snake_case_fields(
     let pool = test_pool().await;
 
     let (run_id, stage_execution_id, agent_execution_id) = seed_execution(&pool).await;
-    sqlx::query("UPDATE agent_executions SET session_reuse_disposition = ?1 WHERE id = ?2")
+    sqlx::query("UPDATE agent_executions SET session_reuse_disposition = $1 WHERE id = $2")
         .bind("fresh_after_transport_error")
         .bind(agent_execution_id.to_string())
         .execute(&pool)
@@ -759,4 +763,9 @@ async fn p079_sec_mcp_001_non_operator_reports_get_hides_invocation_owner_key() 
         serde_json::json!("owner-key"),
         "Operator must still see invocation_owner_key (SEC-P079-MCP-001 regression)"
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

@@ -1,3 +1,6 @@
+#[path = "p117_receiver.rs"]
+pub mod p117_receiver;
+
 use db::repos::{ideas, runs, stages, workflow_outputs};
 use domain::{idea::Idea, run::Run, stage::StageExecution};
 use engine::{
@@ -5,14 +8,34 @@ use engine::{
 };
 use std::sync::Arc;
 
+pub fn install_build_fixture(root: &str) {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../acp/tests/fixtures/xcode_headless_i1");
+    let root = std::path::Path::new(root);
+    std::fs::create_dir_all(root.join("Fixture.xcodeproj")).unwrap();
+    std::fs::create_dir_all(root.join("Sources")).unwrap();
+    std::fs::copy(
+        source.join("project.pbxproj"),
+        root.join("Fixture.xcodeproj/project.pbxproj"),
+    )
+    .unwrap();
+    std::fs::copy(source.join("main.c"), root.join("Sources/main.c")).unwrap();
+}
+
 /// Drive the normal Git and Connect task pairs against the fixture's local receiver.
 pub async fn publish(
-    pool: &sqlx::SqlitePool,
-    run: Run,
+    pool: &sqlx::PgPool,
+    mut run: Run,
     stage_execution: &StageExecution,
     idea: &Idea,
     review_context_v1: bool,
 ) -> i64 {
+    let storage = tempfile::tempdir().unwrap();
+    let receiver = p117_receiver::Receiver::start(storage.path(), false);
+    let mut delivery: domain::run::DeliveryConfiguration =
+        serde_json::from_str(run.delivery_configuration_json.as_deref().unwrap()).unwrap();
+    delivery.release_target_id = Some(receiver.target.clone());
+    run.delivery_configuration_json = Some(serde_json::to_string(&delivery).unwrap());
     let run_id = run.id;
     let executor = start(pool, run, stage_execution, idea, review_context_v1).await;
     let delivery_generation = if review_context_v1 { 3 } else { 2 };
@@ -21,7 +44,7 @@ pub async fn publish(
 }
 
 pub async fn start(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     mut run: Run,
     stage_execution: &StageExecution,
     idea: &Idea,
@@ -49,20 +72,8 @@ pub async fn start(
     ideas::insert(pool, idea).await.unwrap();
     runs::insert(pool, &run).await.unwrap();
     stages::insert(pool, stage_execution).await.unwrap();
-    let events = event_bus::new_bus(32);
+    let executor = restart(pool);
     let queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        queue.clone(),
-        orchestrator,
-        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
     for (index, agent, inputs, outputs) in [
         (
             0,
@@ -87,7 +98,7 @@ pub async fn start(
 }
 
 pub async fn drive_to_generation(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: domain::ids::RunId,
     executor: &BackgroundExecutor,
     delivery_generation: i64,
@@ -114,4 +125,21 @@ pub async fn drive_to_generation(
             .unwrap(),
         delivery_generation
     );
+}
+
+pub fn restart(pool: &sqlx::PgPool) -> BackgroundExecutor {
+    let events = event_bus::new_bus(32);
+    let queue = WorkQueue::new(pool.clone());
+    let orchestrator = Arc::new(Orchestrator::new(
+        pool.clone(),
+        events.clone(),
+        queue.clone(),
+    ));
+    BackgroundExecutor::new(
+        pool.clone(),
+        queue.clone(),
+        orchestrator,
+        Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
+        events,
+    )
 }

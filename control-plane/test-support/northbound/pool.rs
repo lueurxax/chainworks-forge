@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use db::pool::create_pool;
 
-pub(crate) async fn test_pool() -> sqlx::SqlitePool {
+pub(crate) async fn test_pool() -> sqlx::PgPool {
     let pool = create_pool("sqlite::memory:").await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await

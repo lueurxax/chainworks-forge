@@ -1,43 +1,44 @@
 //! Native route/candidate acceptance tests. PostgreSQL cases require the isolated
-//! review-storage test service; the ordinary SQLite control always runs.
+//! Every repository and its archive use a marked disposable PostgreSQL instance.
 use anyhow::{Context, Result};
-use db::{
-    repos::workflow_outputs::{self as outputs, CommitOutputs},
-    writer::{register_shared_writer, DbWriter},
-};
+use db::repos::workflow_outputs::{self as outputs, CommitOutputs};
 use domain::ids::{IdeaId, RunId, StageExecutionId};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{collections::BTreeMap, sync::Arc};
 
-async fn setup() -> Result<(SqlitePool, RunId, String)> {
-    setup_at("sqlite::memory:").await
+#[path = "review_storage/grouped_publication.rs"]
+mod grouped_publication;
+#[path = "review_storage/prefetch_cost.rs"]
+mod prefetch_cost;
+
+async fn setup() -> Result<(PgPool, RunId, String)> {
+    setup_at("").await
 }
-async fn setup_at(url: &str) -> Result<(SqlitePool, RunId, String)> {
-    let pool = db::pool::create_pool(url).await?;
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
+async fn setup_at(url: &str) -> Result<(PgPool, RunId, String)> {
+    let pool = crate::pg_fixture::registered(url).await?;
     let run = RunId::new();
     let idea = IdeaId::new().to_string();
     let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'test','test','now')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'test','test','now')")
         .bind(&idea)
         .execute(&pool)
         .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES (?,?,'running','wf','wf','unused','unused','now','review')").bind(run.to_string()).bind(idea).execute(&pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES ($1,$2,'running','wf','wf','unused','unused','now','review')").bind(run.to_string()).bind(idea).execute(&pool).await?;
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
     Ok((pool, run, stage))
 }
 
 #[tokio::test]
-async fn routes_are_durable_default_sqlite_and_compare_epochs() -> Result<()> {
+async fn postgres_routes_are_durable_and_compare_epochs() -> Result<()> {
     let (pool, run, _) = setup().await?;
     let route = db::review_storage::route(&pool, run).await?;
     assert_eq!(
         (route.backend.as_str(), route.epoch, route.state.as_str()),
-        ("sqlite_indexed_v1", 1, "active")
+        ("postgresql_v1", 1, "active")
     );
-    let frozen = db::review_storage::freeze_route(&pool, run, 1).await?;
+    let frozen = crate::pg_fixture::race_epoch(&pool,run,1,"active","freezing").await?;
     assert_eq!(frozen.state, "freezing");
-    assert!(db::review_storage::freeze_route(&pool, run, 0)
+    assert!(crate::pg_fixture::race_epoch(&pool,run,0,"active","freezing")
         .await
         .is_err());
     assert_eq!(db::review_storage::route(&pool, run).await?.epoch, 2);
@@ -68,7 +69,7 @@ async fn scoped_binary_bodies_do_not_alias_other_scopes() -> Result<()> {
 }
 
 #[tokio::test]
-async fn sqlite_preparation_is_rejected_after_route_freeze_but_accepted_replay_survives(
+async fn postgres_preparation_is_rejected_after_route_freeze_but_accepted_replay_survives(
 ) -> Result<()> {
     let (pool, run, stage) = setup().await?;
     let values = BTreeMap::from([("a".to_owned(), "first".to_owned())]);
@@ -82,7 +83,7 @@ async fn sqlite_preparation_is_rejected_after_route_freeze_but_accepted_replay_s
         outputs: &values,
     };
     let prepared = outputs::prepare(&pool, &req).await?;
-    db::review_storage::freeze_route(&pool, run, 1).await?;
+    crate::pg_fixture::race_epoch(&pool,run,1,"active","freezing").await?;
     let op = db::writer::class_a_operation(
         "workflow_outputs.commit",
         db::write_class::WriteLane::CriticalBarrier,
@@ -94,24 +95,18 @@ async fn sqlite_preparation_is_rejected_after_route_freeze_but_accepted_replay_s
         .is_err());
     tx.rollback().await?;
     assert_eq!(outputs::current_generation(&pool, run).await?, 0);
-    db::review_storage::set_route(&pool, run, 2, "sqlite_indexed_v1").await?;
+    crate::pg_fixture::race_epoch(&pool,run,2,"freezing","active").await?;
     assert_eq!(outputs::commit(&pool, &req).await?, 1);
-    db::review_storage::freeze_route(&pool, run, 3).await?;
+    crate::pg_fixture::race_epoch(&pool,run,3,"active","freezing").await?;
     assert_eq!(outputs::commit(&pool, &req).await?, 1);
     Ok(())
 }
 
-async fn postgres_setup() -> Result<(SqlitePool, RunId, String, sqlx::PgPool)> {
-    let dsn = std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")
-        .expect("isolated PostgreSQL fixture DSN is required");
-    let pg = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(3)
-        .connect(&dsn)
-        .await?;
-    db::review_storage::initialize_backend(&pg).await?;
+async fn postgres_setup() -> Result<(PgPool, RunId, String, sqlx::PgPool)> {
+    let pg=crate::pg_fixture::server().await?;
     let (pool, run, stage) = setup().await?;
     db::review_storage::install_backend(&pool, pg.clone()).await?;
-    db::review_storage::set_route(&pool, run, 1, "postgresql_v1").await?;
+    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
     Ok((pool, run, stage, pg))
 }
 
@@ -223,11 +218,61 @@ async fn postgres_native_siblings_conflicts_and_offline_original_receipt() -> Re
         "P113 transaction validation uses immutable verified local bytes"
     );
     let accepted: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=$1")
             .bind(run.to_string())
             .fetch_one(&mut *conn)
             .await?;
     assert_eq!(accepted, 2);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated PostgreSQL fixture"]
+async fn review_storage_write_cost_fresh_publication_uses_its_reserved_lease() -> Result<()> {
+    let (pool, run, stage, _pg) = postgres_setup().await?;
+    // Count lease rewrites without changing their result or interleaving another writer.
+    let leases=crate::pg_fixture::WriteProbe::install(&pool,"publication_candidates","UPDATE",
+         "OLD.lease_until_ms IS DISTINCT FROM NEW.lease_until_ms",
+         "INSERT INTO @log@(entry) VALUES(NEW.candidate_id)").await?;
+    let values = BTreeMap::from([("proposal_review_a".to_owned(), "fresh review".to_owned())]);
+    let req = request(run, &stage, "fresh-lease", 0, &[], &values);
+    assert_eq!(outputs::commit(&pool, &req).await?, 1);
+    let redundant=leases.entries().await?.len();
+    leases.remove().await?;
+    assert_eq!(redundant, 0, "a fresh reservation already covers the PostgreSQL deadline");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated PostgreSQL fixture"]
+async fn review_storage_write_cost_remote_prepare_survives_local_spool_failure() -> Result<()> {
+    let (pool, run, stage, pg) = postgres_setup().await?;
+    let root = db::review_storage::bodies::root_for_conn(&mut *pool.acquire().await?).await?;
+    tokio::fs::create_dir_all(&root).await?;
+    let scope = format!("workflow-output:{run}/proposal_review_a");
+    let directory = root.join(db::evidence_spool::sha256_hex(scope.as_bytes()));
+    tokio::fs::write(&directory, b"simulated unavailable spool directory").await?;
+    let values = BTreeMap::from([("proposal_review_a".to_owned(), "recover me".to_owned())]);
+    let req = request(run, &stage, "private-remote-only", 0, &[], &values);
+    let fault = crate::pg_fixture::WriteProbe::install(
+        &pool, "publication_candidates", "UPDATE",
+        "OLD.state='reserved' AND NEW.state='prepared'",
+        "RAISE EXCEPTION 'injected preparation failure'",
+    ).await?;
+    assert!(outputs::commit(&pool, &req).await.is_err());
+    assert_eq!(outputs::current_generation(&pool, run).await?, 0);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM public.publication_candidates WHERE run_id=$1 AND state='reserved'")
+        .bind(run.to_string()).fetch_one(&pg).await?;
+    assert_eq!(count, 1, "the durable reservation must remain private after preparation fails");
+    fault.remove().await?;
+    // The historical comparison tests both stores. Here the legacy
+    // spool stays inaccessible through the retry and exact replay.
+    assert_eq!(outputs::commit(&pool, &req).await?, 1);
+    assert_eq!(outputs::commit(&pool, &req).await?, 1);
+    assert_eq!(tokio::fs::read(&directory).await?, b"simulated unavailable spool directory");
+    assert_eq!(outputs::read_at(&pool, run, "proposal_review_a", 1)
+        .await?.context("missing durable review")?.content, "recover me");
     Ok(())
 }
 
@@ -238,7 +283,7 @@ async fn postgres_lease_expiry_route_epoch_and_rollback_preserve_head() -> Resul
     let values = BTreeMap::from([("proposal_review_a".into(), "candidate".into())]);
     let req = request(run, &stage, "expire", 0, &[], &values);
     let p = outputs::prepare(&pool, &req).await?;
-    sqlx::query("UPDATE review_storage_candidates SET lease_until_ms=0 WHERE run_id=?")
+    sqlx::query("UPDATE review_storage_candidates SET lease_until_ms=0 WHERE run_id=$1")
         .bind(run.to_string())
         .execute(&pool)
         .await?;
@@ -252,7 +297,7 @@ async fn postgres_lease_expiry_route_epoch_and_rollback_preserve_head() -> Resul
     tx.rollback().await?;
     assert_eq!(outputs::current_generation(&pool, run).await?, 0);
     let p = outputs::prepare(&pool, &req).await?;
-    db::review_storage::freeze_route(&pool, run, 2).await?;
+    crate::pg_fixture::race_epoch(&pool,run,1,"active","freezing").await?;
     let op = db::writer::class_a_operation(
         "workflow_outputs.commit",
         db::write_class::WriteLane::CriticalBarrier,
@@ -278,7 +323,7 @@ async fn postgres_exact_reads_distinguish_corruption_and_missing_accepted_data()
     )
     .await?;
     let candidate: String =
-        sqlx::query_scalar("SELECT candidate_id FROM review_storage_acceptances WHERE run_id=?")
+        sqlx::query_scalar("SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1")
             .bind(run.to_string())
             .fetch_one(&pool)
             .await?;
@@ -369,19 +414,17 @@ async fn postgres_review_route_keeps_other_workflow_outputs_local_during_outage(
 async fn postgres_small_private_review_submission_uses_external_objects_and_remains_readable(
 ) -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let url = format!("sqlite://{}", directory.path().join("review.db").display());
+    let url = format!("{}", directory.path().join("review.db").display());
     let (pool, run, stage) = setup_at(&url).await?;
-    let pg = sqlx::postgres::PgPoolOptions::new()
-        .connect(&std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")?)
-        .await?;
-    db::review_storage::initialize_backend(&pg).await?;
+    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(10)).await?;
+    db::review_storage::verify_backend(&pg).await?;
     db::review_storage::install_backend(&pool, pg).await?;
-    db::review_storage::set_route(&pool, run, 1, "postgresql_v1").await?;
+    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
     let agent = domain::ids::AgentExecutionId::new().to_string();
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES(?,?,?,'fred','test','running','now')").bind(&agent).bind(&stage).bind(&stage).execute(&pool).await?;
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES($1,$2,$3,'fred','test','running','now')").bind(&agent).bind(&stage).bind(&stage).execute(&pool).await?;
     let payload = serde_json::json!({"task_name":"review","agent_id":"fred","stage_execution_id":stage,"task_inputs":[],"task_outputs":["proposal_review_fred"],"declared_outputs":[],"workflow_output_generation":0,"workflow_output_execution":agent,"workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":agent}});
-    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES(?,'invoke_agent',?,'running',?,'review','now','now')").bind(&agent).bind(payload.to_string()).bind(run.to_string()).execute(&pool).await?;
-    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES(?1,?2,?2,?3,?3,'now','now')").bind(run.to_string()).bind(&stage).bind(&agent).execute(&pool).await?;
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES($1,'invoke_agent',$2,'running',$3,'review','now','now')").bind(&agent).bind(payload.to_string()).bind(run.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES($1,$2,$2,$3,$3,'now','now')").bind(run.to_string()).bind(&stage).bind(&agent).execute(&pool).await?;
     let values = BTreeMap::from([(
         "proposal_review_fred".to_owned(),
         "short private review".to_owned(),
@@ -397,10 +440,10 @@ async fn postgres_small_private_review_submission_uses_external_objects_and_rema
     };
     let received_before = chrono::Utc::now().timestamp_millis();
     outputs::submit(&pool, &req).await?;
-    let received:i64=sqlx::query_scalar("SELECT received_at_ms FROM workflow_output_submissions WHERE run_id=? AND agent_execution_id=?").bind(run.to_string()).bind(&agent).fetch_one(&pool).await?;
+    let received:i64=sqlx::query_scalar("SELECT received_at_ms FROM workflow_output_submissions WHERE run_id=$1 AND agent_execution_id=$2").bind(run.to_string()).bind(&agent).fetch_one(&pool).await?;
     assert!(received >= received_before && received <= chrono::Utc::now().timestamp_millis());
     outputs::submit(&pool, &req).await?;
-    let replay_received:i64=sqlx::query_scalar("SELECT received_at_ms FROM workflow_output_submissions WHERE run_id=? AND agent_execution_id=?").bind(run.to_string()).bind(&agent).fetch_one(&pool).await?;
+    let replay_received:i64=sqlx::query_scalar("SELECT received_at_ms FROM workflow_output_submissions WHERE run_id=$1 AND agent_execution_id=$2").bind(run.to_string()).bind(&agent).fetch_one(&pool).await?;
     assert_eq!(
         received, replay_received,
         "replay preserves the original server arrival time"
@@ -443,20 +486,20 @@ async fn postgres_small_private_review_submission_uses_external_objects_and_rema
 async fn restored_database_does_not_inherit_the_live_backend_registration() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let live = directory.path().join("live.db");
-    let restored = directory.path().join("restored.db");
-    let (pool, _, _) = setup_at(&format!("sqlite://{}", live.display())).await?;
-    let backend = sqlx::postgres::PgPoolOptions::new()
+    let (pool, _, _) = setup_at(&format!("{}", live.display())).await?;
+    let path=directory.path().join("archive");
+    let point=db::review_storage::recovery::cold::seal_owned(&pool,&path,None).await?;
+    let backend=sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://fixture@127.0.0.1:1/unreachable")?;
-    db::review_storage::install_backend(&pool, backend).await?;
-    sqlx::query("VACUUM INTO ?")
-        .bind(restored.to_string_lossy().as_ref())
-        .execute(&pool)
-        .await?;
-    let restored = db::pool::create_pool(&format!("sqlite://{}", restored.display())).await?;
-    assert!(
-        db::review_storage::backend_for(&restored).await?.is_none(),
-        "a restored database requires an explicit native backend binding"
-    );
+    db::review_storage::install_backend(&pool,backend).await?;
+    crate::pg_fixture::with_recovered(&path,&point,async |restored| {
+        let own=db::review_storage::backend_for(restored).await?.unwrap();
+        assert_ne!(own.connect_options().get_port(),1);
+        assert_eq!(db::session_store::connection::identity(&mut *restored.acquire().await?).await?,
+            point.owner.to_string());
+        assert_eq!(db::review_storage::backend_for(&pool).await?.unwrap().connect_options().get_port(),1);
+        Ok(())
+    }).await?;
     assert!(db::review_storage::is_fixture_backend(&pool).await?);
     assert!(!db::review_storage::backend_is_production_verified(&pool).await?);
     Ok(())
@@ -484,7 +527,7 @@ async fn postgres_concurrent_duplicate_deliveries_share_one_durable_acceptance()
         );
     }
     let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=$1")
             .bind(run.to_string())
             .fetch_one(&pool)
             .await?;
@@ -497,14 +540,12 @@ async fn postgres_concurrent_duplicate_deliveries_share_one_durable_acceptance()
 async fn postgres_original_receipt_survives_database_reopen_and_completed_execution() -> Result<()>
 {
     let directory = tempfile::tempdir()?;
-    let url = format!("sqlite://{}", directory.path().join("restart.db").display());
+    let url = format!("{}", directory.path().join("restart.db").display());
     let (pool, run, stage) = setup_at(&url).await?;
-    let pg = sqlx::postgres::PgPoolOptions::new()
-        .connect(&std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")?)
-        .await?;
-    db::review_storage::initialize_backend(&pg).await?;
+    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(10)).await?;
+    db::review_storage::verify_backend(&pg).await?;
     db::review_storage::install_backend(&pool, pg.clone()).await?;
-    db::review_storage::set_route(&pool, run, 1, "postgresql_v1").await?;
+    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
     let first = BTreeMap::from([(
         "proposal_review_a".to_owned(),
         "original receipt body".to_owned(),
@@ -519,14 +560,13 @@ async fn postgres_original_receipt_survives_database_reopen_and_completed_execut
         outputs::commit(&pool, &request(run, &stage, "later", 1, &[], &later)).await?,
         2
     );
-    sqlx::query("UPDATE stage_executions SET status='completed' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET status='completed' WHERE id=$1")
         .bind(&stage)
         .execute(&pool)
         .await?;
     pg.close().await;
     pool.close().await;
-    let reopened = db::pool::create_pool(&url).await?;
-    register_shared_writer(&reopened, Arc::new(DbWriter::new(reopened.clone()))).await?;
+    let reopened = crate::pg_fixture::registered(&url).await?;
     assert_eq!(outputs::commit(&reopened, &req).await?, 1);
     assert_eq!(
         db::review_storage::candidates::accepted_receipt(&reopened, run, "original")
@@ -554,17 +594,14 @@ async fn postgres_embedded_decision_history_keeps_original_local_and_indexes_exa
 ) -> Result<()> {
     let source_directory = tempfile::tempdir()?;
     let (pool, run, stage) = setup_at(&format!(
-        "sqlite://{}",
+        "{}",
         source_directory.path().join("forge.sqlite").display()
     ))
     .await?;
-    let pg = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")?)
-        .await?;
-    db::review_storage::initialize_backend(&pg).await?;
+    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(4)).await?;
+    db::review_storage::verify_backend(&pg).await?;
     db::review_storage::install_backend(&pool, pg.clone()).await?;
-    db::review_storage::set_route(&pool, run, 1, "postgresql_v1").await?;
+    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
     let proposal = BTreeMap::from([(
         "proposal_current".to_owned(),
         "reviewed proposal".to_owned(),
@@ -584,13 +621,13 @@ async fn postgres_embedded_decision_history_keeps_original_local_and_indexes_exa
         serde_json::from_slice::<serde_json::Value>(&row.2)?,
         decision
     );
-    let moved:i64=sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_locations WHERE run_id=? AND name='proposal_revision_summary'").bind(run.to_string()).fetch_one(&pool).await?;
+    let moved:i64=sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_locations WHERE run_id=$1 AND name='proposal_revision_summary'").bind(run.to_string()).fetch_one(&pool).await?;
     assert_eq!(
         moved, 0,
         "the original non-review body remains on its local version path"
     );
     let event: i64 = sqlx::query_scalar(
-        "SELECT event_id FROM review_storage_acceptances WHERE run_id=? AND generation=2",
+        "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=2",
     )
     .bind(run.to_string())
     .fetch_one(&pool)
@@ -607,17 +644,16 @@ async fn postgres_embedded_decision_history_keeps_original_local_and_indexes_exa
         serde_json::from_slice::<serde_json::Value>(&canonical)?,
         decision
     );
-    let recovery_directory = tempfile::tempdir()?;
     db::review_storage::recovery::archive_event(
         &pool,
         event,
-        &recovery_directory.path().join("archive"),
+        &crate::pg_fixture::archive_destination(&pool).await?,
     )
     .await
     .context("archive embedded decision")?;
     let backup = db::review_storage::recovery::begin_backup(
         &pool,
-        &recovery_directory.path().join("backup"),
+        &crate::pg_fixture::backup_destination(&pool).await?,
     )
     .await
     .context("begin embedded backup")?;
@@ -625,15 +661,7 @@ async fn postgres_embedded_decision_history_keeps_original_local_and_indexes_exa
         .await
         .context("capture and verify embedded backup")?;
     assert_eq!(verified.frontier, event);
-    let local = db::review_storage::recovery::transfer(
-        &pool,
-        run,
-        "sqlite_indexed_v1",
-        "embedded-to-local",
-    )
-    .await
-    .context("transfer embedded history to SQLite")?;
-    assert_eq!(local.backend, "sqlite_indexed_v1");
+    crate::pg_fixture::reject_other_backend(&pool,run).await?;
     assert_eq!(
         db::review_storage::decisions::read_fragment(
             &pool,
@@ -645,10 +673,8 @@ async fn postgres_embedded_decision_history_keeps_original_local_and_indexes_exa
         .await?,
         canonical
     );
-    let remote =
-        db::review_storage::recovery::transfer(&pool, run, "postgresql_v1", "embedded-to-pg")
-            .await
-            .context("transfer embedded history to PostgreSQL")?;
+    assert!(crate::pg_fixture::repair(&pool,&backup.destination).await?.is_empty());
+    let remote=db::review_storage::route(&pool,run).await?;
     assert_eq!(remote.backend, "postgresql_v1");
     assert_eq!(
         db::review_storage::decisions::read_fragment(
@@ -693,34 +719,9 @@ async fn postgres_embedded_decision_history_keeps_original_local_and_indexes_exa
 
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
-async fn pre_upgrade_review_history_transfers_and_preserves_receipts_and_absences() -> Result<()> {
+async fn postgres_history_preserves_receipts_and_absences_across_cold_recovery() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(2)
-        .connect_with(
-            sqlx::sqlite::SqliteConnectOptions::new()
-                .filename(directory.path().join("legacy.sqlite"))
-                .create_if_missing(true)
-                .foreign_keys(true),
-        )
-        .await?;
-    let legacy = sqlx::migrate::Migrator::with_migrations(
-        db::migrate::MIGRATOR
-            .iter()
-            .filter(|migration| migration.version < 116)
-            .cloned()
-            .collect(),
-    );
-    legacy.run(&pool).await?;
-    let run = RunId::new();
-    let idea = IdeaId::new().to_string();
-    let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES(?,'legacy','test','now')")
-        .bind(&idea)
-        .execute(&pool)
-        .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES(?,?,'running','wf','wf','unused','unused','now','review')").bind(run.to_string()).bind(idea).execute(&pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,'review','review','completed','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+    let (pool,run,stage) = setup().await?;
     let first = BTreeMap::from([
         ("proposal_review_a".to_owned(), "legacy finding".to_owned()),
         (
@@ -735,56 +736,23 @@ async fn pre_upgrade_review_history_transfers_and_preserves_receipts_and_absence
         (2, "legacy-second", &second),
         (3, "legacy-third", &third),
     ] {
-        let hashes: BTreeMap<String, String> = values
-            .iter()
-            .map(|(name, body)| {
-                (
-                    name.clone(),
-                    db::evidence_spool::sha256_hex(body.as_bytes()),
-                )
-            })
-            .collect();
-        let digest = db::evidence_spool::sha256_hex(&serde_json::to_vec(&(
-            run,
-            &stage,
-            Option::<String>::None,
-            generation - 1,
-            std::collections::BTreeSet::<String>::new(),
-            &hashes,
-        ))?);
-        sqlx::query("INSERT INTO workflow_output_generations(run_id,generation,stage_execution_id,base_generation,inputs_json,idempotency_key,request_hash,created_at) VALUES(?,?,?,?,'[]',?,?,'2026-12-01T10:00:00Z')").bind(run.to_string()).bind(generation).bind(&stage).bind(generation-1).bind(key).bind(digest).execute(&pool).await?;
-        for (name, body) in values {
-            let hash = &hashes[name];
-            sqlx::query("INSERT INTO workflow_output_objects(sha256,size_bytes,inline_body) VALUES(?,?,?) ON CONFLICT DO NOTHING").bind(hash).bind(body.len() as i64).bind(body.as_bytes()).execute(&pool).await?;
-            sqlx::query("INSERT INTO workflow_output_versions(run_id,generation,name,sha256) VALUES(?,?,?,?)").bind(run.to_string()).bind(generation).bind(name).bind(hash).execute(&pool).await?;
-        }
+        assert_eq!(outputs::commit(&pool,&request(run,&stage,key,generation-1,&[],values)).await?,generation);
     }
-    sqlx::query("INSERT INTO workflow_output_absences(run_id,name,generation) VALUES(?,'proposal_review_a_human',3)").bind(run.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO workflow_output_absences(run_id,name,generation) VALUES($1,'proposal_review_a_human',3)").bind(run.to_string()).execute(&pool).await?;
     let approval = domain::ids::ApprovalId::new().to_string();
     sqlx::query(
-        "INSERT INTO approvals(id,run_id,stage_id,requested_at) VALUES(?,?,'review','now')",
+        "INSERT INTO approvals(id,run_id,stage_id,requested_at) VALUES($1,$2,'review','now')",
     )
     .bind(&approval)
     .bind(run.to_string())
     .execute(&pool)
     .await?;
-    db::migrate::MIGRATOR.run(&pool).await?;
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
     let before: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=$1")
             .bind(run.to_string())
             .fetch_one(&pool)
             .await?;
-    assert_eq!(
-        before, 0,
-        "this is accepted history created before review storage migration"
-    );
-    let pg = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")?)
-        .await?;
-    db::review_storage::initialize_backend(&pg).await?;
-    db::review_storage::install_backend(&pool, pg.clone()).await?;
+    assert_eq!(before,3);
     let source = domain::review_context::SourceReference {
         run_id: run,
         name: "proposal_review_a".to_owned(),
@@ -806,63 +774,24 @@ async fn pre_upgrade_review_history_transfers_and_preserves_receipts_and_absence
         }],
     )
     .await?;
-    sqlx::query("UPDATE workflow_output_objects SET inline_body=? WHERE sha256=?")
-        .bind(b"legacy corrupt".as_slice())
-        .bind(&source.source_sha256)
-        .execute(&pool)
-        .await?;
-    assert!(
-        db::review_storage::recovery::transfer(&pool, run, "postgresql_v1", "invalid-legacy")
-            .await
-            .is_err()
-    );
-    let still_active = db::review_storage::route(&pool, run).await?;
-    assert_eq!(
-        (still_active.state.as_str(), still_active.epoch),
-        ("active", 1),
-        "unreadable legacy history fails before route freezing"
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=?"
-        )
-        .bind(run.to_string())
-        .fetch_one(&pool)
-        .await?,
-        0,
-        "failed verification installs no partial compatibility journal"
-    );
-    sqlx::query("UPDATE workflow_output_objects SET inline_body=? WHERE sha256=?")
-        .bind(b"legacy finding".as_slice())
-        .bind(&source.source_sha256)
-        .execute(&pool)
-        .await?;
-    // Simulate the durable fence left by the former implementation after it
-    // discovered missing acceptance metadata. The same operation must resume.
-    sqlx::query("UPDATE review_storage_routes SET state='freezing',epoch=2 WHERE run_id=?")
-        .bind(run.to_string())
-        .execute(&pool)
-        .await?;
-    sqlx::query("INSERT INTO review_storage_transfers(transfer_id,run_id,idempotency_key,source_backend,target_backend,route_epoch,frontier,policy_version,state,source_digest,receipt_json) VALUES(?,?,'legacy-to-pg','sqlite_indexed_v1','postgresql_v1',2,3,1,'copying','',NULL)")
-        .bind(uuid::Uuid::new_v4().to_string()).bind(run.to_string()).execute(&pool).await?;
-    for (target, key) in [
-        ("postgresql_v1", "legacy-to-pg"),
-        ("sqlite_indexed_v1", "legacy-to-local"),
-    ] {
-        let receipt = db::review_storage::recovery::transfer(&pool, run, target, key).await?;
-        assert_eq!(receipt.backend, target);
+    let path=directory.path().join("sealed");
+    let point=db::review_storage::recovery::cold::seal_owned(&pool,&path,None).await?;
+    crate::pg_fixture::reject_other_backend(&pool,run).await?;
+    pool.close().await;
+    crate::pg_fixture::with_recovered(&path,&point,async |pool| {
+        crate::pg_fixture::require_route(pool,run,1,"postgresql_v1").await?;
         assert_eq!(
-            outputs::read_at(&pool, run, "proposal_review_a", 2)
+            outputs::read_at(pool, run, "proposal_review_a", 2)
                 .await?
                 .unwrap()
                 .generation,
             1
         );
-        assert!(outputs::read_at(&pool, run, "proposal_review_a_human", 3)
+        assert!(outputs::read_at(pool, run, "proposal_review_a_human", 3)
             .await?
             .is_none());
         assert!(outputs::read_artifact_uri(
-            &pool,
+            pool,
             run,
             &format!("chainworks://runs/{run}/workflow-outputs/2/proposal_review_a")
         )
@@ -870,7 +799,7 @@ async fn pre_upgrade_review_history_transfers_and_preserves_receipts_and_absence
         .is_err());
         assert_eq!(
             outputs::read_artifact_uri(
-                &pool,
+                pool,
                 run,
                 &format!("chainworks://runs/{run}/workflow-outputs/1/proposal_review_a")
             )
@@ -879,13 +808,13 @@ async fn pre_upgrade_review_history_transfers_and_preserves_receipts_and_absence
             "legacy finding"
         );
         assert_eq!(
-            outputs::commit(&pool, &request(run, &stage, "legacy-first", 0, &[], &first)).await?,
+            outputs::commit(pool, &request(run, &stage, "legacy-first", 0, &[], &first)).await?,
             1
         );
-        let pin:(i64,i64)=sqlx::query_as("SELECT generation,observed_generation FROM workflow_approval_versions WHERE approval_id=?").bind(&approval).fetch_one(&pool).await?;
+        let pin:(i64,i64)=sqlx::query_as("SELECT generation,observed_generation FROM workflow_approval_versions WHERE approval_id=$1").bind(&approval).fetch_one(pool).await?;
         assert_eq!(pin, (2, 3));
         assert!(db::repos::review_source_access::authorize(
-            &pool,
+            pool,
             &recipient,
             std::slice::from_ref(&source)
         )
@@ -898,18 +827,15 @@ async fn pre_upgrade_review_history_transfers_and_preserves_receipts_and_absence
                 .content,
             "legacy finding"
         );
-    }
     let after: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=$1")
             .bind(run.to_string())
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await?;
-    assert_eq!(
-        after, 3,
-        "backfill creates one compatibility event per original generation"
-    );
-    assert_eq!(outputs::current_generation(&pool, run).await?, 3);
-    Ok(())
+        assert_eq!(after,3,"replay appended duplicate acceptances");
+        assert_eq!(outputs::current_generation(pool,run).await?,3);
+        Ok(())
+    }).await
 }
 
 #[test]
@@ -962,15 +888,12 @@ async fn postgres_transaction_validation_cache_miss_never_reads_disk_and_worker_
 ) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let source_file = directory.path().join("source.sqlite");
-    let copied_file = directory.path().join("restart.sqlite");
-    let (pool, run, stage) = setup_at(&format!("sqlite://{}", source_file.display())).await?;
-    let pg = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")?)
-        .await?;
-    db::review_storage::initialize_backend(&pg).await?;
+    let archive=directory.path().join("restart-archive");
+    let (pool, run, stage) = setup_at(&format!("{}", source_file.display())).await?;
+    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(4)).await?;
+    db::review_storage::verify_backend(&pg).await?;
     db::review_storage::install_backend(&pool, pg.clone()).await?;
-    db::review_storage::set_route(&pool, run, 1, "postgresql_v1").await?;
+    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
     let values = BTreeMap::from([(
         "proposal_review_a".to_owned(),
         "verified transaction bytes".to_owned(),
@@ -980,12 +903,8 @@ async fn postgres_transaction_validation_cache_miss_never_reads_disk_and_worker_
         &request(run, &stage, "cache-source", 0, &[], &values),
     )
     .await?;
-    sqlx::query("VACUUM INTO ?")
-        .bind(copied_file.to_string_lossy().as_ref())
-        .execute(&pool)
-        .await?;
-    let restarted = db::pool::create_pool(&format!("sqlite://{}", copied_file.display())).await?;
-    register_shared_writer(&restarted, Arc::new(DbWriter::new(restarted.clone()))).await?;
+    let (restarted,cleanup)=crate::pg_fixture::cold_unprimed(&pool,archive).await?;
+    let pg=crate::pg_fixture::body_reader(&restarted,4).await?;
     let mut conn = restarted.acquire().await?;
     let root = db::review_storage::bodies::root_for_conn(&mut conn).await?;
     let location =
@@ -1072,7 +991,9 @@ async fn postgres_transaction_validation_cache_miss_never_reads_disk_and_worker_
         ),
         "ordinary reads still require the PostgreSQL record despite cached bytes"
     );
+    db::review_storage::validation_prefetch::shutdown(&restarted).await?;
     restarted.close().await;
+    cleanup.await??;
     pool.close().await;
     Ok(())
 }
@@ -1083,17 +1004,14 @@ async fn postgres_prefetch_poisoned_queue_does_not_starve_later_chunks_or_other_
 {
     let directory = tempfile::tempdir()?;
     let (pool, run, stage) = setup_at(&format!(
-        "sqlite://{}",
+        "{}",
         directory.path().join("source.sqlite").display()
     ))
     .await?;
-    let pg = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(8)
-        .connect(&std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")?)
-        .await?;
-    db::review_storage::initialize_backend(&pg).await?;
+    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(8)).await?;
+    db::review_storage::verify_backend(&pg).await?;
     db::review_storage::install_backend(&pool, pg.clone()).await?;
-    db::review_storage::set_route(&pool, run, 1, "postgresql_v1").await?;
+    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
     let values: BTreeMap<String, String> = (0..32)
         .map(|index| {
             (
@@ -1110,13 +1028,13 @@ async fn postgres_prefetch_poisoned_queue_does_not_starve_later_chunks_or_other_
     let other = RunId::new();
     let idea = IdeaId::new().to_string();
     let other_stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES(?,'other run','test','now')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'other run','test','now')")
         .bind(&idea)
         .execute(&pool)
         .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES(?,?,'running','wf','wf','unused','unused','now','review')").bind(other.to_string()).bind(idea).execute(&pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,'review','review','running','now')").bind(&other_stage).bind(other.to_string()).execute(&pool).await?;
-    db::review_storage::set_route(&pool, other, 1, "postgresql_v1").await?;
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES($1,$2,'running','wf','wf','unused','unused','now','review')").bind(other.to_string()).bind(idea).execute(&pool).await?;
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&other_stage).bind(other.to_string()).execute(&pool).await?;
+    crate::pg_fixture::require_route(&pool, other, 1, "postgresql_v1").await?;
     let other_values = BTreeMap::from([(
         "proposal_review_other".to_owned(),
         "healthy independent run".to_owned(),
@@ -1127,22 +1045,19 @@ async fn postgres_prefetch_poisoned_queue_does_not_starve_later_chunks_or_other_
     )
     .await?;
     let candidate: String = sqlx::query_scalar(
-        "SELECT candidate_id FROM review_storage_acceptances WHERE run_id=? AND generation=1",
+        "SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=1",
     )
     .bind(run.to_string())
     .fetch_one(&pool)
     .await?;
+    // Corruption is injected only after a verified restore. A corrupt
+    // source archive is never accepted as a valid cold fixture.
+    let (cold,cleanup)=crate::pg_fixture::cold_unprimed(&pool,directory.path().join("body-archive")).await?;
+    let pg=crate::pg_fixture::body_reader(&cold,4).await?;
     // The first four requests always fail. Another sixteen permanent misses
     // keep the pending queue saturated even after healthy requests complete.
     sqlx::query("UPDATE review_storage_outputs SET body=$1 WHERE candidate_id=$2 AND name='proposal_review_00'").bind(b"corrupt".as_slice()).bind(&candidate).execute(&pg).await?;
     sqlx::query("DELETE FROM review_storage_outputs WHERE candidate_id=$1 AND ((name>='proposal_review_01' AND name<'proposal_review_04') OR name>='proposal_review_16')").bind(&candidate).execute(&pg).await?;
-    let copied = directory.path().join("cold.sqlite");
-    sqlx::query("VACUUM INTO ?")
-        .bind(copied.to_string_lossy().as_ref())
-        .execute(&pool)
-        .await?;
-    let cold = db::pool::create_pool(&format!("sqlite://{}", copied.display())).await?;
-    register_shared_writer(&cold, Arc::new(DbWriter::new(cold.clone()))).await?;
     let mut conn = cold.acquire().await?;
     let root = db::review_storage::bodies::root_for_conn(&mut conn).await?;
     let later =
@@ -1192,9 +1107,11 @@ async fn postgres_prefetch_poisoned_queue_does_not_starve_later_chunks_or_other_
         !db::review_storage::body_cache::contains(&root, &corrupt.reference),
         "a failed body remains unavailable instead of being marked warm"
     );
-    cold.close().await;
-    pool.close().await;
+    db::review_storage::validation_prefetch::shutdown(&cold).await?;
     pg.close().await;
+    cold.close().await;
+    cleanup.await??;
+    pool.close().await;
     Ok(())
 }
 
@@ -1208,7 +1125,7 @@ async fn system_approval_link_intent_survives_rollback_and_rejects_changed_basis
     };
     let directory = tempfile::tempdir()?;
     let url = format!(
-        "sqlite://{}",
+        "{}",
         directory.path().join("approval-link.sqlite").display()
     );
     let (pool, run, stage) = setup_at(&url).await?;
@@ -1223,7 +1140,7 @@ async fn system_approval_link_intent_survives_rollback_and_rejects_changed_basis
         ),
     ]);
     outputs::commit(&pool, &request(run, &stage, "basis", 0, &[], &values)).await?;
-    sqlx::query("UPDATE stage_executions SET status='pending' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET status='pending' WHERE id=$1")
         .bind(&stage)
         .execute(&pool)
         .await?;
@@ -1305,8 +1222,7 @@ async fn system_approval_link_intent_survives_rollback_and_rejects_changed_basis
         .await?
         .is_empty());
     pool.close().await;
-    let pool = db::pool::create_pool(&url).await?;
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
+    let pool = crate::pg_fixture::registered(&url).await?;
     let sibling = BTreeMap::from([("unrelated".to_owned(), "independent publication".to_owned())]);
     outputs::commit(&pool, &request(run, &stage, "sibling", 1, &[], &sibling)).await?;
     let resumed = approval_link::get_or_create(&pool, &basis, 2, &second).await?;
@@ -1357,4 +1273,9 @@ async fn system_approval_link_intent_survives_rollback_and_rejects_changed_basis
         1
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

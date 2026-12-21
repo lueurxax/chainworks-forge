@@ -8,11 +8,11 @@ use mcp_server::{
     server::McpServer,
 };
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{collections::BTreeMap, sync::Arc};
 
 struct Fixture {
-    pool: SqlitePool,
+    pool: PgPool,
     server: McpServer,
     run: RunId,
     stage: String,
@@ -20,20 +20,20 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Result<Self> {
-        Self::on(db::pool::create_pool("sqlite::memory:").await?).await
+        Self::on(crate::pg_fixture::registered("").await?).await
     }
-    async fn on(pool: SqlitePool) -> Result<Self> {
+    async fn on(pool: PgPool) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let run = RunId::new();
         let stage = StageExecutionId::new().to_string();
         let idea = IdeaId::new().to_string();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES(?,'p113','test','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'p113','test','2026-12-09T00:00:00Z')")
             .bind(&idea)
             .execute(&pool)
             .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES(?,?,'p113','P113',?,?,'2026-12-09T00:00:00Z','review')")
+        sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES($1,$2,'p113','P113',$3,$4,'2026-12-09T00:00:00Z','review')")
             .bind(run.to_string()).bind(idea).bind(root.path().to_str().unwrap()).bind(root.path().to_str().unwrap()).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,'review','review','running','2026-12-09T00:00:00Z')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','2026-12-09T00:00:00Z')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
         let server = Self::server(&pool)?;
         Ok(Self {
             pool,
@@ -43,7 +43,7 @@ impl Fixture {
             root,
         })
     }
-    fn server(pool: &SqlitePool) -> Result<McpServer> {
+    fn server(pool: &PgPool) -> Result<McpServer> {
         let handler = engine::command_handler::CommandHandler::new(
             pool.clone(),
             engine::event_bus::new_bus(64),
@@ -355,9 +355,9 @@ async fn p113_file_and_api_clients_receive_identical_original_tokens() -> Result
     std::fs::write(&raw, &content)?;
     let artifact = domain::ids::ArtifactId::new().to_string();
     let generation = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES(?,?,'review','reviewer','proof','proof_v1','json',?,?,?,'fixture','2026-12-09T00:00:00Z')")
+    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES($1,$2,'review','reviewer','proof','proof_v1','json',$3,$4,$5,'fixture','2026-12-09T00:00:00Z')")
         .bind(&artifact).bind(f.run.to_string()).bind(raw.to_str().unwrap()).bind(&hash).bind(content.len() as i64).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,valid,created_at) VALUES(?,?,?,'proof_v1',?,?,'valid','valid',?,1,1,'2026-12-09T00:00:00Z')")
+    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,valid,created_at) VALUES($1,$2,$3,'proof_v1',$4,$5,'valid','valid',$6,1,1,'2026-12-09T00:00:00Z')")
         .bind(&generation).bind(f.run.to_string()).bind(&artifact).bind(f.root.path().join("canonical.json").to_str().unwrap()).bind(raw.to_str().unwrap()).bind(&f.stage).execute(&f.pool).await?;
     assert!(
         db::repos::artifact_contracts::read_verified_generation_bytes(&f.pool, f.run, &generation)
@@ -415,7 +415,7 @@ async fn p113_file_and_api_clients_receive_identical_original_tokens() -> Result
         );
     }
     // A verified, pre-size-metadata generation also supports small fragments.
-    sqlx::query("UPDATE artifacts SET size_bytes=NULL WHERE id=?")
+    sqlx::query("UPDATE artifacts SET size_bytes=NULL WHERE id=$1")
         .bind(&artifact)
         .execute(&f.pool)
         .await?;
@@ -608,19 +608,19 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
         .map(|i| (format!("source-{i}"), "criterion".to_string()))
         .collect();
     let producer = domain::ids::AgentExecutionId::new().to_string();
-    sqlx::query("UPDATE runs SET status='running' WHERE id=?")
+    sqlx::query("UPDATE runs SET status='running' WHERE id=$1")
         .bind(f.run.to_string())
         .execute(&f.pool)
         .await?;
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES(?,?,?,'reviewer','fixture','running','2026-12-09T00:00:00Z')")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES($1,$2,$3,'reviewer','fixture','running','2026-12-09T00:00:00Z')")
         .bind(&producer).bind(&f.stage).bind(&f.stage).execute(&f.pool).await?;
     let task = json!({"task_name":"reviewer","agent_id":"reviewer","stage_execution_id":f.stage,
         "task_inputs":[],"task_outputs":workload.keys().collect::<Vec<_>>(),
         "workflow_output_generation":2,"workflow_output_execution":producer,"workflow_data_plane":"forge_api_v1",
         "p058_claimed":{"agent_execution_id":producer}});
-    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES(?,'invoke_agent',?,'running',?,'review','now','now')")
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES($1,'invoke_agent',$2,'running',$3,'review','now','now')")
         .bind(&producer).bind(task.to_string()).bind(f.run.to_string()).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES(?1,?2,?2,?3,?3,'now','now')")
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES($1,$2,$2,$3,$3,'now','now')")
         .bind(f.run.to_string()).bind(&f.stage).bind(&producer).execute(&f.pool).await?;
     let source_generation = workflow_outputs::commit(
         &f.pool,
@@ -735,7 +735,7 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
     assert_eq!(serde_json::from_slice::<Value>(&bytes)?, expected);
     let pages = manifest["page_count"].as_i64().unwrap();
     for malformed in ["{", "[]", r#"{"kind":"agent"}"#] {
-        sqlx::query("INSERT INTO review_source_release_admissions(admission_id,run_id,recipient_json,sources_json,policy_version,admitted_at) VALUES('malformed-test',?,?,'[]',0,'2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO review_source_release_admissions(admission_id,run_id,recipient_json,sources_json,policy_version,admitted_at) VALUES('malformed-test',$1,$2,'[]',0,'2026-12-09T00:00:00Z')")
             .bind(f.run.to_string()).bind(malformed).execute(&f.pool).await?;
         assert_eq!(
             code(
@@ -766,19 +766,19 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
         assert!(response.error.is_none());
     }
     let elapsed = started.elapsed();
-    let (n,written):(i64,i64)=sqlx::query_as("SELECT COUNT(*),SUM(length(principal_id)+length(snapshot_sha256)+length(run_id)+length(admission_id)+length(admitted_at)+16) FROM review_context_page_admissions WHERE run_id=? AND snapshot_sha256=?")
+    let (n,written):(i64,i64)=sqlx::query_as("SELECT COUNT(*),SUM(length(principal_id)+length(snapshot_sha256)+length(run_id)+length(admission_id)+length(admitted_at)+16) FROM review_context_page_admissions WHERE run_id=$1 AND snapshot_sha256=$2")
         .bind(f.run.to_string()).bind(digest).fetch_one(&f.pool).await?;
     assert_eq!(n, 2 * pages + 1); // initial traversal, an extra GraphQL read and fresh traversal
     assert!(written < 256 * n);
     for explain in [
         concat!(
-            "EXPLAIN QUERY PLAN ",
+            "EXPLAIN (ANALYZE,COSTS OFF) ",
             include_str!(
                 "../../db/src/repos/review_source_access/producing_execution_frontier.sql"
             )
         ),
         concat!(
-            "EXPLAIN QUERY PLAN ",
+            "EXPLAIN (ANALYZE,COSTS OFF) ",
             include_str!(
                 "../../db/src/repos/review_source_access/producing_execution_admissions.sql"
             )
@@ -789,23 +789,23 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
             .bind(f.run.to_string())
             .bind("execution")
             .bind(&f.stage);
-        if explain.contains("?4") {
+        if explain.contains("$4") {
             query = query.bind(1025);
         }
         let details = query
             .fetch_all(&f.pool)
             .await?
             .iter()
-            .map(|row| row.get::<String, _>("detail"))
+            .map(|row| row.get::<String, _>(0))
             .collect::<Vec<_>>()
             .join("; ");
         assert!(
-            details.contains("review_source_release_by_producer"),
+            details.contains("control_source_recipient"),
             "{details}"
         );
-        if explain.contains("recipient_shape_valid=0") {
+        if explain.contains("IS DISTINCT FROM") {
             assert!(
-                details.contains("review_source_release_malformed"),
+                details.contains("control_invalid_recipient"),
                 "{details}"
             );
         }
@@ -815,13 +815,13 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
     // A v121 capture has existing page metadata and original source roots; v122
     // verifies its ordered bytes and extracts those roots before creating seals.
     sqlx::query(
-        "DELETE FROM review_context_snapshot_commitments WHERE run_id=? AND snapshot_sha256=?",
+        "DELETE FROM review_context_snapshot_commitments WHERE run_id=$1 AND snapshot_sha256=$2",
     )
     .bind(f.run.to_string())
     .bind(digest)
     .execute(&f.pool)
     .await?;
-    sqlx::query("INSERT INTO review_context_unsealed_snapshots VALUES(?,?)")
+    sqlx::query("INSERT INTO review_context_unsealed_snapshots VALUES($1,$2)")
         .bind(f.run.to_string())
         .bind(digest)
         .execute(&f.pool)
@@ -838,7 +838,7 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
         STANDARD.decode(legacy["data_base64"].as_str().unwrap())?,
         bytes[..65536]
     );
-    let sealed:i64=sqlx::query_scalar("SELECT COUNT(*) FROM review_context_snapshot_commitments WHERE run_id=? AND snapshot_sha256=?")
+    let sealed:i64=sqlx::query_scalar("SELECT COUNT(*) FROM review_context_snapshot_commitments WHERE run_id=$1 AND snapshot_sha256=$2")
         .bind(f.run.to_string()).bind(digest).fetch_one(&f.pool).await?;
     assert_eq!(sealed, pages + 1);
     // Capture the new state, then substitute an older valid page into its index.
@@ -851,11 +851,11 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
     let args = json!({"run_id":f.run,"snapshot_sha256":next,"page":0});
     let next_hash =
         payload(f.call(&op, "review_context.get.v1", args.clone()).await)["page_sha256"].clone();
-    let old_page: i64 = sqlx::query_scalar("SELECT page FROM review_context_snapshot_pages WHERE run_id=? AND snapshot_sha256=? AND page_sha256<>? AND page>0 ORDER BY page LIMIT 1")
+    let old_page: i64 = sqlx::query_scalar("SELECT page FROM review_context_snapshot_pages WHERE run_id=$1 AND snapshot_sha256=$2 AND page_sha256<>$3 AND page>0 ORDER BY page LIMIT 1")
         .bind(f.run.to_string()).bind(digest).bind(next_hash.as_str()).fetch_one(&f.pool).await?;
-    let old_hash: String = sqlx::query_scalar("SELECT page_sha256 FROM review_context_snapshot_pages WHERE run_id=? AND snapshot_sha256=? AND page=?")
+    let old_hash: String = sqlx::query_scalar("SELECT page_sha256 FROM review_context_snapshot_pages WHERE run_id=$1 AND snapshot_sha256=$2 AND page=$3")
         .bind(f.run.to_string()).bind(digest).bind(old_page).fetch_one(&f.pool).await?;
-    sqlx::query("UPDATE review_context_snapshot_pages SET page_sha256=? WHERE run_id=? AND snapshot_sha256=? AND page=0")
+    sqlx::query("UPDATE review_context_snapshot_pages SET page_sha256=$1 WHERE run_id=$2 AND snapshot_sha256=$3 AND page=0")
         .bind(&old_hash).bind(f.run.to_string()).bind(next).execute(&f.pool).await?;
     let result = f.call(&op, "review_context.get.v1", args).await;
     assert!(result.error.is_some(), "misbound page must not be released");
@@ -867,10 +867,10 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
         ),
         "integrity_mismatch"
     );
-    sqlx::query("UPDATE review_context_snapshot_pages SET page_sha256=? WHERE run_id=? AND snapshot_sha256=? AND page=0")
+    sqlx::query("UPDATE review_context_snapshot_pages SET page_sha256=$1 WHERE run_id=$2 AND snapshot_sha256=$3 AND page=0")
         .bind(next_hash.as_str()).bind(f.run.to_string()).bind(next).execute(&f.pool).await?;
     sqlx::query(
-        "UPDATE review_context_snapshots SET size_bytes=size_bytes+1 WHERE run_id=? AND sha256=?",
+        "UPDATE review_context_snapshots SET size_bytes=size_bytes+1 WHERE run_id=$1 AND sha256=$2",
     )
     .bind(f.run.to_string())
     .bind(next)
@@ -896,7 +896,7 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
         "not_found"
     );
     sqlx::query(
-        "DELETE FROM review_context_snapshot_pages WHERE run_id=? AND snapshot_sha256=? AND page=0",
+        "DELETE FROM review_context_snapshot_pages WHERE run_id=$1 AND snapshot_sha256=$2 AND page=0",
     )
     .bind(f.run.to_string())
     .bind(digest)
@@ -951,9 +951,9 @@ async fn p113_derived_review_wrappers_cannot_launder_denied_original_sources() -
     std::fs::write(&raw, summary)?;
     let artifact = domain::ids::ArtifactId::new().to_string();
     let generation = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,created_at) VALUES(?,?,'review','system','proposal_review_summary','proposal_review_summary_v1','json',?,?,'fixture','2026-12-09T00:00:00Z')")
+    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,created_at) VALUES($1,$2,'review','system','proposal_review_summary','proposal_review_summary_v1','json',$3,$4,'fixture','2026-12-09T00:00:00Z')")
         .bind(&artifact).bind(f.run.to_string()).bind(raw.to_str().unwrap()).bind(db::evidence_spool::sha256_hex(summary.as_bytes())).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,valid,created_at) VALUES(?,?,?,'proposal_review_summary_v1',?,?,'valid','valid',?,1,1,'2026-12-09T00:00:00Z')")
+    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,valid,created_at) VALUES($1,$2,$3,'proposal_review_summary_v1',$4,$5,'valid','valid',$6,1,1,'2026-12-09T00:00:00Z')")
         .bind(&generation).bind(f.run.to_string()).bind(&artifact).bind(f.root.path().join("canonical-summary.json").to_str().unwrap()).bind(raw.to_str().unwrap()).bind(&f.stage).execute(&f.pool).await?;
     // Both file and API wrappers are readable before source permission changes.
     let file_args = json!({"run_id":f.run,"source":{"type":"file_generation","name":"proposal_review_summary","generation_id":generation,"source_sha256":db::evidence_spool::sha256_hex(summary.as_bytes())},"selector":{"type":"json_pointer","pointer":"/summary"}});
@@ -1216,7 +1216,7 @@ async fn p113_legacy_artifact_compatibility_closes_on_policy_or_frozen_v1() -> R
     let body = "{\"summary\":\"legacy review text\"}";
     std::fs::write(&path, body)?;
     let hash = db::evidence_spool::sha256_hex(body.as_bytes());
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,created_at) VALUES(?,?,'review','legacy','proposal_review_summary','legacy','json',?,?,'fixture','2026-12-09T00:00:00Z')")
+    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,created_at) VALUES($1,$2,'review','legacy','proposal_review_summary','legacy','json',$3,$4,'fixture','2026-12-09T00:00:00Z')")
         .bind(&artifact).bind(f.run.to_string()).bind(path.to_str().unwrap()).bind(&hash).execute(&f.pool).await?;
     let schema = async_graphql::Schema::build(
         graphql_server::schema::QueryRoot,
@@ -1258,7 +1258,7 @@ async fn p113_legacy_artifact_compatibility_closes_on_policy_or_frozen_v1() -> R
         .await;
     assert!(resource.error.is_none(), "{:?}", resource.error);
     // Frozen v1 must not inherit the legacy bypass even without any policy.
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=? WHERE id=?")
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1 WHERE id=$2")
         .bind(json!({"workflow":{"review_context_contract_version":"v1"}}).to_string())
         .bind(f.run.to_string())
         .execute(&f.pool)
@@ -1268,7 +1268,7 @@ async fn p113_legacy_artifact_compatibility_closes_on_policy_or_frozen_v1() -> R
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(response.data.into_json()?["artifact"], Value::Null);
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=NULL WHERE id=?")
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=NULL WHERE id=$1")
         .bind(f.run.to_string())
         .execute(&f.pool)
         .await?;
@@ -1316,7 +1316,7 @@ async fn p113_legacy_unscoped_summary_preserves_scope_and_protected_diagnostics(
     )
     .await
     .is_err());
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=? WHERE id=?")
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1 WHERE id=$2")
         .bind(json!({"workflow":{"review_context_contract_version":"v1"}}).to_string())
         .bind(f.run.to_string())
         .execute(&f.pool)
@@ -1345,7 +1345,7 @@ async fn p113_legacy_unscoped_summary_preserves_scope_and_protected_diagnostics(
         ),
         "not_found"
     );
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=NULL WHERE id=?")
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=NULL WHERE id=$1")
         .bind(f.run.to_string())
         .execute(&f.pool)
         .await?;
@@ -1394,9 +1394,9 @@ async fn p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied
         "writer_input_manifest":{"inputs":[{"name":"selected_reviewer","producing_generation":1,"source_sha256":hash}]},
         "attempt_number":1,"error":format!("raw private selected_reviewer {hash}")});
     let evidence = json!({"transition":{"input":source}});
-    sqlx::query("UPDATE stage_executions SET validation_failure_json=?,evidence_packet_json=?,recovery_snapshot_json=? WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET validation_failure_json=$1,evidence_packet_json=$2,recovery_snapshot_json=$3 WHERE id=$4")
         .bind(packet.to_string()).bind(evidence.to_string()).bind(evidence.to_string()).bind(&f.stage).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO run_state_projections(run_id,active_index_json,run_state_json,updated_at) VALUES(?,?,?,'2026-12-09T00:00:00Z')")
+    sqlx::query("INSERT INTO run_state_projections(run_id,active_index_json,run_state_json,updated_at) VALUES($1,$2,$3,'2026-12-09T00:00:00Z')")
         .bind(f.run.to_string()).bind(json!({"sources":[source]}).to_string()).bind(json!({"source":source}).to_string()).execute(&f.pool).await?;
     payload(f.call(&op,"review_source_access.configure.v1",json!({"run_id":f.run,"expected_version":0,"rules":[{"recipient":{"kind":"principal","run_id":f.run,"principal_id":denied.id},"source_name":"selected_reviewer","allowed":false}]})).await);
     let many: BTreeMap<String, String> = (0..1023)
@@ -1428,7 +1428,7 @@ async fn p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied
         "not_found"
     );
     let execution = domain::ids::AgentExecutionId::new().to_string();
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,actual_mcp_observation_json) VALUES(?,?,'reviewer','fixture','running','2026-12-09T00:00:00Z',?)")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,actual_mcp_observation_json) VALUES($1,$2,'reviewer','fixture','running','2026-12-09T00:00:00Z',$3)")
         .bind(execution).bind(&f.stage).bind(source.to_string()).execute(&f.pool).await?;
     let bus = engine::event_bus::new_bus(64);
     let schema = async_graphql::Schema::build(
@@ -1535,12 +1535,12 @@ async fn p113_live_status_subscriptions_revalidate_run_scope_and_credential_on_s
         Ok(auth::PrincipalTable::load_or_bootstrap(&path)?)
     };
     let evidence = json!({"finding":"retained diagnostic"});
-    sqlx::query("UPDATE stage_executions SET evidence_packet_json=? WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET evidence_packet_json=$1 WHERE id=$2")
         .bind(evidence.to_string())
         .bind(&f.stage)
         .execute(&f.pool)
         .await?;
-    sqlx::query("INSERT INTO run_state_projections(run_id,active_index_json,run_state_json,updated_at) VALUES(?,?,?,'2026-12-09T00:00:00Z')")
+    sqlx::query("INSERT INTO run_state_projections(run_id,active_index_json,run_state_json,updated_at) VALUES($1,$2,$3,'2026-12-09T00:00:00Z')")
         .bind(f.run.to_string()).bind(evidence.to_string()).bind(evidence.to_string()).execute(&f.pool).await?;
     let bus = engine::event_bus::new_bus(8);
     let schema = async_graphql::Schema::build(
@@ -1626,3 +1626,26 @@ mod legacy_artifact_seed;
 
 #[path = "review_evidence/attach_receipt.rs"]
 mod attach_receipt;
+
+#[tokio::test]
+async fn numeric_output_uri_rejects_carried_forward_snapshot_alias() -> Result<()> {
+    let f=Fixture::new().await?;
+    f.publish(0,"proposal_review_exact","accepted at G1").await?;
+    f.publish(1,"proposal_review_other","independent at G2").await?;
+    let op=Principal::new("operator",PrincipalClass::Operator);
+    let exact=mcp_server::tools::workflow_outputs::read(&f.pool,&f.run.to_string(),"1/proposal_review_exact",&op).await?;
+    assert_eq!(exact["generation"],1);
+    let snapshot=workflow_outputs::read_at(&f.pool,f.run,"proposal_review_exact",2).await?.unwrap();
+    assert_eq!(snapshot.generation,1);
+    let alias=mcp_server::tools::workflow_outputs::read(&f.pool,&f.run.to_string(),"2/proposal_review_exact",&op).await;
+    assert!(alias.is_err(),"numeric URI must name its producing generation, not a later snapshot");
+    Ok(())
+}
+
+#[path = "review_evidence/accepted_list_errors.rs"]
+mod accepted_list_errors;
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

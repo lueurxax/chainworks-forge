@@ -10,7 +10,7 @@ pub(super) struct EscalationPauseCase {
 }
 
 pub(super) async fn check_escalation_pause(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     orchestrator: &Orchestrator,
     case: EscalationPauseCase,
 ) {

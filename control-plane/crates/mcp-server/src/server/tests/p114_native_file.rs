@@ -25,7 +25,7 @@ const OUTPUTS: [(&str, &str, &str); 3] = [
 
 struct NativeResourceFixture {
     _directory: tempfile::TempDir,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     server: McpServer,
     run: RunId,
     catalog: PreparedFileBundle,
@@ -49,9 +49,9 @@ impl NativeResourceFixture {
         stored.artifact_root = root.display().to_string();
         stored.chainworks_meta_root = Some(root.display().to_string());
         runs::insert(&pool, &stored).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'refine','Actual MCP file resource','running','now')")
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'refine','Actual MCP file resource','running','now')")
             .bind(&stage).bind(run.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,'proposal_writer','fixture','running','now')")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'proposal_writer','fixture','running','now')")
             .bind(&agent).bind(&stage).bind(&stage).execute(&pool).await?;
         let names = OUTPUTS.map(|(name, _, _)| name);
         let payload = json!({
@@ -60,9 +60,9 @@ impl NativeResourceFixture {
             "workflow_output_execution":agent,"workflow_data_plane":"forge_api_v1",
             "p058_claimed":{"agent_execution_id":agent}
         });
-        sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES (?,'invoke_agent',?,'running',?,'refine','now','now')")
+        sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,'refine','now','now')")
             .bind(&agent).bind(payload.to_string()).bind(run.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES (?1,?2,?2,?3,?3,'now','now')")
+        sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$3,'now','now')")
             .bind(run.to_string()).bind(&stage).bind(&agent).execute(&pool).await?;
         let outputs = OUTPUTS
             .into_iter()
@@ -87,11 +87,11 @@ impl NativeResourceFixture {
         let generation = workflow_outputs::commit_prepared_tx(&mut tx, &records).await?;
         assert_eq!(generation, 1);
         workflow_bundle::accept_prepared_tx(&mut tx, &catalog, generation).await?;
-        sqlx::query("UPDATE agent_executions SET status='completed',completed_at='now' WHERE id=?")
+        sqlx::query("UPDATE agent_executions SET status='completed',completed_at='now' WHERE id=$1")
             .bind(&agent)
             .execute(&mut **tx)
             .await?;
-        sqlx::query("UPDATE work_items SET status='completed' WHERE id=?")
+        sqlx::query("UPDATE work_items SET status='completed' WHERE id=$1")
             .bind(&agent)
             .execute(&mut **tx)
             .await?;
@@ -149,9 +149,9 @@ async fn p114_mcp_native_resource_reads_catalog_when_api_bodies_are_unavailable(
     let f = NativeResourceFixture::new().await?;
     workflow_bundle::publish_prepared(&f.pool, &f.catalog, 1).await?;
     // A snapshot frontier can advance without producing new proposal versions.
-    // MCP must keep returning version 1 while reporting frontier 2.
+    // The exact URI keeps producer 1; latest reads it at snapshot frontier 2.
     let stage: String =
-        sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=? LIMIT 1")
+        sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=$1 LIMIT 1")
             .bind(f.run.to_string())
             .fetch_one(&f.pool)
             .await?;
@@ -173,7 +173,7 @@ async fn p114_mcp_native_resource_reads_catalog_when_api_bodies_are_unavailable(
         .await?,
         2
     );
-    sqlx::query("UPDATE workflow_output_objects SET inline_body=NULL WHERE sha256 IN (SELECT sha256 FROM workflow_output_versions WHERE run_id=?)")
+    sqlx::query("UPDATE workflow_output_objects SET inline_body=NULL WHERE sha256 IN (SELECT sha256 FROM workflow_output_versions WHERE run_id=$1)")
         .bind(f.run.to_string()).execute(&f.pool).await?;
     for (name, body, sha256) in OUTPUTS {
         assert!(
@@ -182,7 +182,7 @@ async fn p114_mcp_native_resource_reads_catalog_when_api_bodies_are_unavailable(
                 .is_err(),
             "fixture must make the bypassed API body path unavailable"
         );
-        for version in ["1", "2", "latest"] {
+        for version in ["1", "latest"] {
             let response = f.read(version, name, &operator_principal()).await;
             assert!(
                 response.error.is_none(),
@@ -200,6 +200,14 @@ async fn p114_mcp_native_resource_reads_catalog_when_api_bodies_are_unavailable(
                 if version == "1" { 1 } else { 2 }
             );
         }
+        let alias = f.read("2", name, &operator_principal()).await;
+        assert_eq!(alias.error.as_ref().map(|error| error.code), Some(-32002));
+        assert_eq!(
+            alias.error.as_ref().map(|error| error.message.as_str()),
+            Some("WORKFLOW_OUTPUT_NOT_FOUND"),
+            "numeric URI must identify producer 1, not later snapshot 2: {alias:?}"
+        );
+        assert!(alias.result.is_none());
     }
     let mut restricted = operator_principal();
     restricted.run_scope = Some(vec![RunId::new().to_string()]);

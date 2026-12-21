@@ -13,7 +13,7 @@ use engine::run_carry_forward::{
     PreparationLane, PreparationObserver, PreparedManifest, PreviewOptions, WorkspacePlanner,
     WorkspacePreview,
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{
     fs,
     path::Path,
@@ -26,13 +26,13 @@ use std::{
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-async fn open_pool(path: &Path) -> SqlitePool {
+async fn open_pool(path: &Path) -> PgPool {
     repository::open_pool(path).await.0
 }
 
 struct Fixture {
     root: tempfile::TempDir,
-    pool: SqlitePool,
+    pool: PgPool,
     preview: Arc<WorkspacePreview>,
 }
 
@@ -132,7 +132,7 @@ impl Fixture {
     }
 
     async fn step_status(&self, op: &Continuation, step_key: &str) -> String {
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             &self.pool,
             "SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key=?",
             &op.operation_id,
@@ -192,16 +192,16 @@ impl Fixture {
             Uuid::new_v4().to_string(),
             Uuid::new_v4().to_string(),
         );
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &self.pool,
             "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Expired','Body','2020-01-01')",
             &idea
         );
-        sqlite_fixture::execute!(&self.pool, "INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow','/fixture','/meta','2020-01-01')", &source, &idea);
-        sqlite_fixture::execute!(&self.pool, "INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2020-01-01')", &id);
-        sqlite_fixture::execute!(&self.pool, "INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,'fixture',?,?,'implementation_restart_v1','plan',?,'target',?,?,'2020-01-01T00:00:00Z','2020-01-01T00:00:00Z','2020-01-01T00:15:00Z')", &id, &source, &idea, Uuid::new_v4().to_string(), &id, "a".repeat(64), "b".repeat(64), "c".repeat(64), &id);
-        sqlite_fixture::execute!(&self.pool, "INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES (?,?,1,'reserved','2020-01-01T00:00:00Z')", &source, &id);
-        sqlite_fixture::execute!(&self.pool, "INSERT INTO work_items(id,kind,payload_json,created_at,scheduled_at) VALUES (?,'prepare_run_continuation',?,'2020-01-01T00:00:00Z','2020-01-01T00:00:00Z')", Uuid::new_v4().to_string(), serde_json::json!({"operation_id":id,"generation":1}).to_string());
+        pg_test_support::execute!(&self.pool, "INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow','/fixture','/meta','2020-01-01')", &source, &idea);
+        pg_test_support::execute!(&self.pool, "INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2020-01-01')", &id);
+        pg_test_support::execute!(&self.pool, "INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,'fixture',?,?,'implementation_restart_v1','plan',?,'target',?,?,'2020-01-01T00:00:00Z','2020-01-01T00:00:00Z','2020-01-01T00:15:00Z')", &id, &source, &idea, Uuid::new_v4().to_string(), &id, "a".repeat(64), "b".repeat(64), "c".repeat(64), &id);
+        pg_test_support::execute!(&self.pool, "INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES (?,?,1,'reserved','2020-01-01T00:00:00Z')", &source, &id);
+        pg_test_support::execute!(&self.pool, "INSERT INTO work_items(id,kind,payload_json,created_at,scheduled_at) VALUES (?,'prepare_run_continuation',?,'2020-01-01T00:00:00Z','2020-01-01T00:00:00Z')", Uuid::new_v4().to_string(), serde_json::json!({"operation_id":id,"generation":1}).to_string());
         continuations::find(&self.pool, &id).await.unwrap().unwrap()
     }
 }
@@ -266,7 +266,7 @@ struct Pause {
 }
 
 struct CrashCheckpoint {
-    pool: SqlitePool,
+    pool: PgPool,
     operation: String,
     label: &'static str,
     step: &'static str,
@@ -412,11 +412,11 @@ async fn every_git_copy_and_manifest_boundary_retains_evidence_and_never_replays
         assert_eq!(retained_files(&root), evidence, "{label}");
         assert_eq!(git(f.preview.source(), &["branch", "--list", &branch]), pin);
         assert_eq!(
-            sqlite_fixture::scalar!(String; &reopened, "SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key=?", &op.operation_id, step),
+            pg_test_support::scalar!(String; &reopened, "SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key=?", &op.operation_id, step),
             "unknown"
         );
         assert_eq!(
-            sqlite_fixture::scalar!(i64; &reopened, "SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?", &op.operation_id),
+            pg_test_support::scalar!(i64; &reopened, "SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?", &op.operation_id),
             1
         );
         assert!(
@@ -702,7 +702,7 @@ async fn assert_durably_held_unstarted(f: &Fixture, op: &Continuation) {
     f.assert_source_guarded(op).await;
     assert_eq!(f.work_row(op).await, ("cancelled".into(), 0));
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=?", &op.operation_id),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=?", &op.operation_id),
         0
     );
 }
@@ -779,11 +779,11 @@ async fn new_reservation_is_rejected_while_global_unknown_worker_retains_claim()
         .to_string()
         .contains("effect_outcome_unknown"));
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations"),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations"),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_execution_fences"),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_execution_fences"),
         1
     );
 }
@@ -835,11 +835,11 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
         .to_string()
         .contains("continuation_capacity"));
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_execution_fences"),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_execution_fences"),
         4
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations WHERE worker_claimed=1"),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations WHERE worker_claimed=1"),
         1
     );
     let (idea, run, stage, normal_root) = (
@@ -849,9 +849,9 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
         f.root.path().join("ordinary"),
     );
     fs::create_dir(&normal_root).unwrap();
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Ordinary','Independent idea','2026-09-20T00:00:00Z')", &idea);
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'pending','flat','Ordinary',?,?,'2026-09-20T00:00:00Z')", run.to_string(), idea, normal_root.to_str().unwrap(), normal_root.join("meta").to_str().unwrap());
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,provider,owner_agent) VALUES (?,?,'prepare','Prepare','pending',0,1,'2026-09-20T00:00:00Z','codex','fixture')", &stage, run.to_string());
+    pg_test_support::execute!(&f.pool, "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Ordinary','Independent idea','2026-09-20T00:00:00Z')", &idea);
+    pg_test_support::execute!(&f.pool, "INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'pending','flat','Ordinary',?,?,'2026-09-20T00:00:00Z')", run.to_string(), idea, normal_root.to_str().unwrap(), normal_root.join("meta").to_str().unwrap());
+    pg_test_support::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,provider,owner_agent) VALUES (?,?,'prepare','Prepare','pending',0,1,'2026-09-20T00:00:00Z','codex','fixture')", &stage, run.to_string());
     let (events, queue, due) = (
         engine::event_bus::new_bus(16),
         engine::work_queue::WorkQueue::new(f.pool.clone()),
@@ -893,7 +893,7 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
             .unwrap()
     );
     assert_eq!(
-        sqlite_fixture::scalar!(String; &f.pool, "SELECT status FROM work_items WHERE id='ordinary'"),
+        pg_test_support::scalar!(String; &f.pool, "SELECT status FROM work_items WHERE id='ordinary'"),
         "completed"
     );
     assert_eq!(
@@ -905,15 +905,15 @@ async fn paused_copy_is_off_executor_and_capacity_is_one_active_plus_three_queue
         domain::run::RunStatus::Running
     );
     assert_eq!(
-        sqlite_fixture::scalar!(String; &f.pool, "SELECT status FROM stage_executions WHERE id=?", &stage),
+        pg_test_support::scalar!(String; &f.pool, "SELECT status FROM stage_executions WHERE id=?", &stage),
         "running"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND status='pending'", run.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND status='pending'", run.to_string()),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM provider_sessions"),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM provider_sessions"),
         0
     );
     assert!(!*pause.released.lock().unwrap());

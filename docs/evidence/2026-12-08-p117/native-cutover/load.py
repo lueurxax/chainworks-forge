@@ -1,6 +1,7 @@
 """DB1/DB2 with real ACP completions. No companion writer or synthetic history tables."""
 import argparse
 import concurrent.futures
+from contextlib import closing, contextmanager
 import datetime
 import hashlib
 import json
@@ -8,6 +9,7 @@ import math
 import os
 import shutil
 import sqlite3
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -91,9 +93,11 @@ def operator_plans(lab, source_run, targets):
            'catalog_snapshot_json','catalog_snapshot_hash','project_key','risk_class','stack')
     source=lab.read('SELECT workspace_root,'+','.join(names)+' FROM runs WHERE id=?',(source_run,))[0]
     original=Path(source['workspace_root'])/'examples'
-    with sqlite3.connect(lab.database,timeout=10) as conn:
+    versioned = (json.loads(source['workflow_snapshot_json'])['workflow'].get('execution') or {}).get('artifact_transport') == 'versioned_api'
+    links = []
+    with closing(sqlite3.connect(lab.database,timeout=10)) as conn, conn:
         for pair in targets:
-            for entry in pair.values():
+            for kind,entry in pair.items():
                 rid=entry['run']
                 workspace=Path(conn.execute('SELECT workspace_root FROM runs WHERE id=?',(rid,)).fetchone()[0])
                 (workspace/'examples/workflows').mkdir(parents=True)
@@ -108,6 +112,38 @@ def operator_plans(lab, source_run, targets):
                      str(workspace/'examples/agents/agents.yaml'),str(workspace/'.chainworks'),str(meta),rid])
                 conn.execute("UPDATE stage_executions SET stage_type='manual_gate',owner_agent='alpha',provider='codex' WHERE id=?",
                              (entry['stage'],))
+                if not versioned:
+                    continue
+                stage = entry['stage']
+                # command_targets created these rows before the frozen workflow
+                # was installed. Validate their original, untouched initial state.
+                initial = conn.execute("""SELECT r.status,r.current_state,r.completed_at,s.status,s.completed_at
+                    FROM runs r JOIN stage_executions s ON s.run_id=r.id
+                    WHERE r.id=? AND s.id=? AND s.stage_id=? AND s.stage_type='manual_gate' AND s.attempt_number=1
+                    AND NOT EXISTS(SELECT 1 FROM stage_executions other WHERE other.run_id=r.id AND other.id<>s.id)""",
+                    (rid,stage,kind)).fetchone()
+                expected = ('waiting_approval','approve',None,'waiting_approval') if kind=='approve' else ('blocked','retry',None,'failed')
+                if initial is None or initial[:4]!=expected or (initial[4] is None)!=(kind=='approve'):
+                    raise ValueError('operator fixture already has terminal or mismatched domain state')
+                if kind=='approve':
+                    approval = entry['args']['approval_id']
+                    pending = conn.execute("""SELECT a.requested_at,g.stage_execution_id FROM approvals a
+                        LEFT JOIN workflow_gate_approval_attempts g ON g.approval_id=a.id
+                        WHERE a.id=? AND a.run_id=? AND a.stage_id='approve' AND a.decision='requested'
+                        AND a.decided_at IS NULL AND (SELECT COUNT(*) FROM approvals WHERE run_id=?)=1""",
+                        (approval,rid,rid)).fetchone()
+                    if pending is None or pending[1] not in (None,stage):
+                        raise ValueError('original operator fixture approval or stage binding differs')
+                    if pending[1] is None:
+                        conn.execute("INSERT INTO workflow_gate_approval_attempts(approval_id,stage_execution_id) VALUES(?,?)",
+                                     (approval,stage))
+                    after = conn.execute("SELECT stage_execution_id FROM workflow_gate_approval_attempts WHERE approval_id=?",
+                                         (approval,)).fetchone()
+                    if after != (stage,):
+                        raise ValueError('original operator fixture approval binding missing')
+                    links.append({'run_id':rid,'approval_id':approval,'requested_at':pending[0],
+                                  'stage_before':pending[1],'stage_after':after[0],'initial_run_completed_at':initial[2]})
+    return links
 
 
 def followthrough(lab, targets):
@@ -127,6 +163,88 @@ def followthrough(lab, targets):
                 finished_at=pending[0]['requested_at'] if len(pending)==1 else None
             results.append({'run_id':rid,'command':kind,**target,'verified':ok,'followthrough_utc':finished_at})
     return results
+
+
+# Every poll is a fresh, read-only SQLite statement. Use one snapshot for the
+# journal, original command target and exact resulting domain state. The first
+# successful read gives an upper bound on commit time, never an entity timestamp.
+EFFECT_POLL_SECONDS = .025
+EFFECT_SCHEMA = 'sqlite_committed_command_effect_v1'
+EFFECT_QUERY = """
+WITH targets(kind,run_id,request_id,original_stage_execution_id,target_approval_id) AS (VALUES {values}),
+bound AS (
+  SELECT t.*,j.id AS journal_id,j.payload_json,r.status,r.current_state,r.completed_at,s.status AS original_status
+  FROM targets t JOIN command_journal j ON j.request_id=t.request_id AND j.run_id=t.run_id
+  JOIN runs r ON r.id=t.run_id
+  JOIN stage_executions s ON s.id=t.original_stage_execution_id AND s.run_id=t.run_id
+    AND s.stage_id=t.kind AND s.stage_type='manual_gate' AND s.attempt_number=1
+  WHERE j.result_status='completed'
+    AND j.command_type=CASE t.kind WHEN 'approve' THEN 'ResolveApproval' WHEN 'retry' THEN 'RetryStage' END
+)
+SELECT b.kind AS command,b.run_id,b.request_id,b.journal_id,b.original_stage_execution_id,
+       b.status,b.current_state,b.completed_at,e.id AS effect_stage_execution_id,a.id AS approval_id,
+       b.completed_at AS followthrough_utc
+FROM bound b JOIN approvals a ON a.id=b.target_approval_id AND a.run_id=b.run_id AND a.stage_id='approve'
+  AND a.decision IN ('approved','granted')
+JOIN workflow_gate_approval_attempts g ON g.approval_id=a.id AND g.stage_execution_id=b.original_stage_execution_id
+JOIN stage_executions e ON e.run_id=b.run_id AND e.stage_id='operator_done' AND e.stage_type='end' AND e.status='completed'
+WHERE b.kind='approve' AND b.original_status='completed' AND b.status='completed'
+  AND b.current_state='operator_done' AND julianday(b.completed_at)>=julianday(a.decided_at)
+  AND json_extract(b.payload_json,'$.ResolveApproval.approval_id')=a.id
+  AND json_extract(b.payload_json,'$.ResolveApproval.decision')='approved'
+  AND json_extract(b.payload_json,'$.ResolveApproval.request_id')=b.request_id
+  AND json_extract(b.payload_json,'$.ResolveApproval.run_id')=b.run_id
+  AND json_extract(b.payload_json,'$.ResolveApproval.stage_id')='approve'
+UNION ALL
+SELECT b.kind,b.run_id,b.request_id,b.journal_id,b.original_stage_execution_id,b.status,b.current_state,
+       b.completed_at,e.id,a.id,a.requested_at
+FROM bound b JOIN stage_executions e ON e.run_id=b.run_id AND e.stage_id='retry' AND e.attempt_number=2
+  AND e.stage_type='manual_gate' AND e.status='waiting_approval'
+JOIN workflow_gate_approval_attempts g ON g.stage_execution_id=e.id
+JOIN approvals a ON a.id=g.approval_id AND a.run_id=b.run_id AND a.stage_id=e.stage_id AND a.decision='requested'
+WHERE b.kind='retry' AND b.original_status='skipped' AND b.status='waiting_approval'
+  AND b.current_state='retry' AND b.completed_at IS NULL AND b.target_approval_id IS NULL
+  AND json_extract(b.payload_json,'$.RetryStage.request_id')=b.request_id
+  AND json_extract(b.payload_json,'$.RetryStage.run_id')=b.run_id
+  AND json_extract(b.payload_json,'$.RetryStage.stage_id')='retry'
+  AND json_extract(b.payload_json,'$.RetryStage.agent_execution_id') IS NULL
+"""
+
+
+@contextmanager
+def observing_committed_effects(database, targets):
+    """Observe all requested effects concurrently with the unchanged command traffic."""
+    cases = [(kind,t['run'],t['args']['caller_request_id'],t['stage'],t['args'].get('approval_id'))
+             for pair in targets for kind,t in pair.items()]
+    if not cases or len({c[2] for c in cases}) != len(cases):
+        raise ValueError('missing or duplicate command effect target')
+    sql = EFFECT_QUERY.format(values=','.join(['(?,?,?,?,?)']*len(cases)))
+    args = [v for case in cases for v in case]
+    stopped = threading.Event()
+
+    def observe():
+        observed = {}
+        with closing(sqlite3.connect(database.as_uri()+'?mode=ro', uri=True, isolation_level=None)) as db:
+            db.row_factory = sqlite3.Row
+            while not stopped.is_set():
+                rows = db.execute(sql,args).fetchall()
+                stamp = time.monotonic_ns()
+                if len({r['request_id'] for r in rows}) != len(rows):
+                    raise ValueError('ambiguous committed operator effect')
+                for r in rows:
+                    observed.setdefault(r['request_id'], {**dict(r),'verified':True,
+                        'schema_version':EFFECT_SCHEMA,'observed_monotonic_ns':stamp})
+                if len(observed)==len(cases):
+                    return list(observed.values())
+                stopped.wait(EFFECT_POLL_SECONDS)
+        raise RuntimeError('committed operator effect observation interrupted')
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1,thread_name_prefix='sqlite-effect') as worker:
+        result = worker.submit(observe)
+        try:
+            yield result
+        finally:
+            stopped.set()
 
 
 def collect(lab, run_ids, mode, waves, file_reads):

@@ -9,13 +9,13 @@ async fn p113_legacy_artifact_seed_guards_physical_receipts_and_manifest() -> Re
     let origin = Fixture::new().await?;
     let f = Fixture::on(origin.pool.clone()).await?;
     let title = "Private legacy release Nimbus";
-    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=?) WHERE id=?")
+    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
         .bind(origin.run.to_string())
         .bind(f.run.to_string())
         .execute(&f.pool)
         .await?;
     let mut run = db::repos::runs::find_by_id(&f.pool, f.run).await?.unwrap();
-    sqlx::query("UPDATE ideas SET title=? WHERE id=?")
+    sqlx::query("UPDATE ideas SET title=$1 WHERE id=$2")
         .bind(title)
         .bind(run.idea_id.to_string())
         .execute(&f.pool)
@@ -75,7 +75,7 @@ async fn p113_legacy_artifact_seed_guards_physical_receipts_and_manifest() -> Re
         let body = serde_json::to_string_pretty(&value)?;
         std::fs::write(&path, &body)?;
         let id = domain::ids::ArtifactId::new().to_string();
-        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,size_bytes,provider,created_at) VALUES(?,?,'release','commit_and_push_to_github',?,?,'json',?,?,'system','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,size_bytes,provider,created_at) VALUES($1,$2,'release','commit_and_push_to_github',$3,$4,'json',$5,$6,'system','2026-12-09T00:00:00Z')")
             .bind(&id).bind(f.run.to_string()).bind(name).bind(name).bind(path.to_str()).bind(body.len() as i64).execute(&f.pool).await?;
         artifacts.push((id, name, path, body));
     }
@@ -197,7 +197,7 @@ async fn p113_legacy_artifact_seed_guards_physical_receipts_and_manifest() -> Re
 async fn p113_legacy_artifact_verified_generic_preview_uses_generation() -> Result<()> {
     let origin = Fixture::new().await?;
     let f = Fixture::on(origin.pool.clone()).await?;
-    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=?) WHERE id=?")
+    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
         .bind(origin.run.to_string())
         .bind(f.run.to_string())
         .execute(&f.pool)
@@ -211,9 +211,9 @@ async fn p113_legacy_artifact_verified_generic_preview_uses_generation() -> Resu
     std::fs::write(&projection, &independent)?;
     let id = domain::ids::ArtifactId::new().to_string();
     let gen = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,created_at) VALUES(?,?,'review','reviewer','independent','independent_v1','json',?,?,'fixture','2026-12-09T00:00:00Z')")
+    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,created_at) VALUES($1,$2,'review','reviewer','independent','independent_v1','json',$3,$4,'fixture','2026-12-09T00:00:00Z')")
         .bind(&id).bind(f.run.to_string()).bind(projection.to_str()).bind(&digest).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,valid,created_at) VALUES(?,?,?,'independent_v1',?,?,'valid','valid',?,1,1,'2026-12-09T00:00:00Z')")
+    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,valid,created_at) VALUES($1,$2,$3,'independent_v1',$4,$5,'valid','valid',$6,1,1,'2026-12-09T00:00:00Z')")
         .bind(&gen).bind(f.run.to_string()).bind(&id).bind(projection.to_str()).bind(raw.to_str()).bind(&f.stage).execute(&f.pool).await?;
     db::repos::projections::upsert_artifact_index_entry(&f.pool, f.run).await?;
     let schema = async_graphql::Schema::build(

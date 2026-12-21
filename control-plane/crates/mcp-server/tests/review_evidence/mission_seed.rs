@@ -165,12 +165,12 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
         let f = Fixture::new().await?;
         let mut run = db::repos::runs::find_by_id(&f.pool, f.run).await?.unwrap();
         let marker = "private operator mission quotation";
-        sqlx::query("UPDATE ideas SET title='Confidential Draft Nimbus',body=? WHERE id=?")
+        sqlx::query("UPDATE ideas SET title='Confidential Draft Nimbus',body=$1 WHERE id=$2")
             .bind(marker)
             .bind(run.idea_id.to_string())
             .execute(&f.pool)
             .await?;
-        sqlx::query("UPDATE runs SET status='running',workflow_snapshot_json=?,workflow_snapshot_hash=?,catalog_snapshot_json=?,catalog_snapshot_hash=? WHERE id=?")
+        sqlx::query("UPDATE runs SET status='running',workflow_snapshot_json=$1,workflow_snapshot_hash=$2,catalog_snapshot_json=$3,catalog_snapshot_hash=$4 WHERE id=$5")
             .bind(&plan.workflow_snapshot_json).bind(&plan.workflow_snapshot_hash).bind(&plan.catalog_snapshot_json).bind(&plan.catalog_snapshot_hash).bind(f.run.to_string()).execute(&f.pool).await?;
         let idea = db::repos::ideas::find_by_id(&f.pool, run.idea_id)
             .await?
@@ -205,12 +205,12 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
         } else {
             &task.agent.agent_id
         };
-        sqlx::query("UPDATE runs SET current_state=? WHERE id=?")
+        sqlx::query("UPDATE runs SET current_state=$1 WHERE id=$2")
             .bind(&state.id)
             .bind(f.run.to_string())
             .execute(&f.pool)
             .await?;
-        sqlx::query("UPDATE stage_executions SET stage_id=? WHERE id=?")
+        sqlx::query("UPDATE stage_executions SET stage_id=$1 WHERE id=$2")
             .bind(&state.id)
             .bind(&f.stage)
             .execute(&f.pool)
@@ -267,7 +267,7 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             prompt[start..start + marker.len()].to_owned()
         };
         let producer = domain::ids::AgentExecutionId::new().to_string();
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,?,'codex_acp','running','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,$3,'codex_acp','running','2026-12-09T00:00:00Z')")
             .bind(&producer).bind(&f.stage).bind(role).execute(&f.pool).await?;
         let recipient = Recipient::Agent {
             run_id: f.run,
@@ -282,9 +282,9 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             vec!["public_reference".to_string()]
         };
         let payload = json!({"prompt":original_prompt,"worktree_write_enabled":task.agent.worktree_write_enabled,"task_name":task.task_name,"agent_id":role,"stage_execution_id":f.stage,"task_inputs":inputs,"task_outputs":["memo"],"workflow_output_generation":base,"workflow_output_execution":producer,"workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":producer}});
-        sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES(?,'invoke_agent',?,'running',?,?,'now','now')")
+        sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES($1,'invoke_agent',$2,'running',$3,$4,'now','now')")
             .bind(&producer).bind(payload.to_string()).bind(f.run.to_string()).bind(&state.id).execute(&f.pool).await?;
-        sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES(?1,?2,?2,?3,?3,'now','now')")
+        sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES($1,$2,$2,$3,$3,'now','now')")
             .bind(f.run.to_string()).bind(&f.stage).bind(&producer).execute(&f.pool).await?;
         if later_tree {
             run = db::repos::runs::find_by_id(&f.pool, f.run).await?.unwrap();
@@ -292,12 +292,12 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             assert_eq!(task.outputs, vec!["memo".to_owned()]);
             admit_repo_session(&f, &run, task, &payload, &producer, &recipient).await?;
         } else if matches!(profile, "historical" | "legacy_worktree_history") {
-            sqlx::query("INSERT INTO review_source_release_admissions(admission_id,run_id,recipient_json,policy_version,sources_json,admitted_at) VALUES(?,?,?,0,'[]','2026-12-09T00:00:00Z')")
+            sqlx::query("INSERT INTO review_source_release_admissions(admission_id,run_id,recipient_json,policy_version,sources_json,admitted_at) VALUES($1,$2,$3,0,'[]','2026-12-09T00:00:00Z')")
                 .bind(uuid::Uuid::new_v4().to_string()).bind(f.run.to_string()).bind(serde_json::to_string(&recipient)?).execute(&f.pool).await?;
         } else {
             access::admit_provider_release(&f.pool, &recipient, &[]).await?;
             if profile == "legacy_worktree_current" {
-                let initial: String = sqlx::query_scalar("SELECT sources_json FROM review_source_release_admissions WHERE run_id=? AND json_extract(recipient_json,'$.agent_execution_id')=? ORDER BY rowid DESC LIMIT 1")
+                let initial: String = sqlx::query_scalar("SELECT sources_json FROM review_source_release_admissions WHERE run_id=$1 AND forge.field(recipient_json,'$.agent_execution_id')=$2 ORDER BY rowid DESC LIMIT 1")
                     .bind(f.run.to_string()).bind(&producer).fetch_one(&f.pool).await?;
                 assert!(
                     matches!(serde_json::from_str::<Vec<SourceProvenance>>(&initial)?.as_slice(), [SourceProvenance::IdeaSeed{run_id,..}] if *run_id == f.run)
@@ -324,11 +324,11 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
         let file = uuid::Uuid::new_v4().to_string();
         let raw = f.root.path().join("memo.json");
         std::fs::write(&raw, &body)?;
-        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES(?,?,'review',?,'memo','memo_v1','json',?,?,?,'codex_acp','2026-12-09T00:00:00Z')").bind(&artifact).bind(f.run.to_string()).bind(role).bind(raw.to_str().unwrap()).bind(&digest).bind(body.len() as i64).execute(&f.pool).await?;
-        sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_agent_execution_id,source_generation_verified,valid,created_at) VALUES(?,?,?,'memo_v1',?,?,'valid','valid',?,?,1,1,'2026-12-09T00:00:00Z')").bind(&file).bind(f.run.to_string()).bind(&artifact).bind(f.root.path().join("canonical.json").to_str().unwrap()).bind(raw.to_str().unwrap()).bind(&f.stage).bind(&producer).execute(&f.pool).await?;
+        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES($1,$2,'review',$3,'memo','memo_v1','json',$4,$5,$6,'codex_acp','2026-12-09T00:00:00Z')").bind(&artifact).bind(f.run.to_string()).bind(role).bind(raw.to_str().unwrap()).bind(&digest).bind(body.len() as i64).execute(&f.pool).await?;
+        sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_agent_execution_id,source_generation_verified,valid,created_at) VALUES($1,$2,$3,'memo_v1',$4,$5,'valid','valid',$6,$7,1,1,'2026-12-09T00:00:00Z')").bind(&file).bind(f.run.to_string()).bind(&artifact).bind(f.root.path().join("canonical.json").to_str().unwrap()).bind(raw.to_str().unwrap()).bind(&f.stage).bind(&producer).execute(&f.pool).await?;
         if worktree {
             // Recover from the bound original delivery after mutable run metadata drifts.
-            sqlx::query("UPDATE runs SET worktree_root=NULL,target_branch=NULL WHERE id=?")
+            sqlx::query("UPDATE runs SET worktree_root=NULL,target_branch=NULL WHERE id=$1")
                 .bind(f.run.to_string())
                 .execute(&f.pool)
                 .await?;
@@ -343,7 +343,7 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             )
             .await,
         );
-        sqlx::query("UPDATE ideas SET body='changed' WHERE id=?")
+        sqlx::query("UPDATE ideas SET body='changed' WHERE id=$1")
             .bind(run.idea_id.to_string())
             .execute(&f.pool)
             .await?;
@@ -397,15 +397,15 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
                 .iter()
                 .any(|t| t.agent.worktree_write_enabled
                     && t.agent.worktree_strategy.as_deref() == Some("dedicated")));
-            sqlx::query("UPDATE agent_executions SET status='completed' WHERE id=?")
+            sqlx::query("UPDATE agent_executions SET status='completed' WHERE id=$1")
                 .bind(&producer)
                 .execute(&f.pool)
                 .await?;
-            sqlx::query("UPDATE stage_executions SET status='completed' WHERE id=?")
+            sqlx::query("UPDATE stage_executions SET status='completed' WHERE id=$1")
                 .bind(&f.stage)
                 .execute(&f.pool)
                 .await?;
-            sqlx::query("UPDATE runs SET current_state=? WHERE id=?")
+            sqlx::query("UPDATE runs SET current_state=$1 WHERE id=$2")
                 .bind(&implementation.id)
                 .bind(f.run.to_string())
                 .execute(&f.pool)
@@ -433,7 +433,7 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
                 }
             }
             // An unbound or replaced claim cannot attest to the original cwd.
-            sqlx::query("UPDATE artifact_source_generation_claims SET current_session_generation_id=NULL WHERE agent_execution_id=?")
+            sqlx::query("UPDATE artifact_source_generation_claims SET current_session_generation_id=NULL WHERE agent_execution_id=$1")
                 .bind(&producer).execute(&f.pool).await?;
             let denied = Principal::new("idea", PrincipalClass::Operator);
             assert_eq!(
@@ -448,11 +448,11 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             if profile == "legacy" {
                 // Older flat stores can lose both the original claim and the frozen
                 // role. Unknown delivery cannot justify a protected seed exemption.
-                sqlx::query("UPDATE runs SET workflow_snapshot_json=NULL,workflow_snapshot_hash=NULL,catalog_snapshot_json=NULL,catalog_snapshot_hash=NULL WHERE id=?")
+                sqlx::query("UPDATE runs SET workflow_snapshot_json=NULL,workflow_snapshot_hash=NULL,catalog_snapshot_json=NULL,catalog_snapshot_hash=NULL WHERE id=$1")
                     .bind(f.run.to_string()).execute(&f.pool).await?;
             }
             sqlx::query(
-                "DELETE FROM artifact_source_generation_claims WHERE source_work_item_id=?",
+                "DELETE FROM artifact_source_generation_claims WHERE source_work_item_id=$1",
             )
             .bind(&producer)
             .execute(&f.pool)
@@ -469,11 +469,11 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
         if matches!(profile, "current" | "legacy_worktree_current") {
             access::admit_provider_continuation(&f.pool, &recipient).await?;
 
-            let stored:String=sqlx::query_scalar("SELECT sources_json FROM review_source_release_admissions WHERE run_id=? AND json_extract(recipient_json,'$.agent_execution_id')=? ORDER BY rowid DESC LIMIT 1").bind(f.run.to_string()).bind(&producer).fetch_one(&f.pool).await?;
+            let stored:String=sqlx::query_scalar("SELECT sources_json FROM review_source_release_admissions WHERE run_id=$1 AND forge.field(recipient_json,'$.agent_execution_id')=$2 ORDER BY rowid DESC LIMIT 1").bind(f.run.to_string()).bind(&producer).fetch_one(&f.pool).await?;
             assert!(serde_json::from_str::<Vec<SourceProvenance>>(&stored)?
                 .iter()
                 .any(|s| matches!(s, SourceProvenance::IdeaSeed { .. })));
-            sqlx::query("UPDATE runs SET catalog_snapshot_hash=? WHERE id=?")
+            sqlx::query("UPDATE runs SET catalog_snapshot_hash=$1 WHERE id=$2")
                 .bind("0".repeat(64))
                 .bind(f.run.to_string())
                 .execute(&f.pool)

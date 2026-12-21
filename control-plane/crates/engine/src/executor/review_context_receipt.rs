@@ -7,7 +7,7 @@ use domain::review_context::SourceReference;
 use serde_json::Value;
 
 pub(super) async fn snapshot_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &domain::run::Run,
 ) -> Result<Option<Value>> {
     if !crate::command_handler::compile_run_plan_from_snapshot(run)?
@@ -21,8 +21,8 @@ pub(super) async fn snapshot_for_run(
 
 /// Only engine-built snapshots establish provenance. A paged receipt binds the
 /// same complete source set as its original projection inside the publication transaction.
-pub(super) async fn receipt_sources(
-    conn: &mut sqlx::SqliteConnection,
+pub(crate) async fn receipt_sources(
+    conn: &mut sqlx::PgConnection,
     run: RunId,
     receipt: &crate::release::DeliveryReceipt,
 ) -> Result<Vec<SourceReference>> {
@@ -55,7 +55,7 @@ impl BackgroundExecutor {
             crate::workflow_records::latest(&self.pool, run.id, "delivery_receipt").await?;
         let (generation, content, hash) = if let Some(existing) = existing {
             let uri = receipt_uri(run.id, existing.generation);
-            let indexed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifacts WHERE run_id=? AND name='delivery_receipt' AND file_path=?)")
+            let indexed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifacts WHERE run_id=$1 AND name='delivery_receipt' AND file_path=$2)")
                 .bind(run.id.to_string()).bind(&uri).fetch_one(&self.pool).await?;
             if indexed {
                 return Ok(None);
@@ -75,7 +75,7 @@ impl BackgroundExecutor {
             };
             let content = serde_json::to_string_pretty(&receipt)?;
             let hash = db::evidence_spool::sha256_hex(content.as_bytes());
-            let stage: String = sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=? AND (id=? OR stage_id=?) AND status NOT IN ('completed','failed','skipped') ORDER BY iteration DESC,attempt_number DESC,started_at DESC,rowid DESC LIMIT 1")
+            let stage: String = sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=$1 AND (id=$2 OR stage_id=$3) AND status NOT IN ('completed','failed','skipped') ORDER BY iteration DESC,attempt_number DESC,started_at DESC,rowid DESC LIMIT 1")
                 .bind(run.id.to_string()).bind(stage_id).bind(stage_id).fetch_optional(&self.pool).await?
                 .context("native receipt producer stage unavailable")?;
             let outputs = BTreeMap::from([("delivery_receipt".into(), content.clone())]);
@@ -84,7 +84,7 @@ impl BackgroundExecutor {
                 db::writer::begin_repository_transaction(&self.pool, "workflow_outputs.commit")
                     .await?;
             let sources = receipt_sources(&mut tx, run.id, &receipt).await?;
-            let frontier: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(generation),0) FROM workflow_output_generations WHERE run_id=?")
+            let frontier: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(generation),0) FROM workflow_output_generations WHERE run_id=$1")
                 .bind(run.id.to_string()).fetch_one(&mut **tx).await?;
             let req = workflow_outputs::CommitOutputs {
                 run_id: run.id,

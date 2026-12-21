@@ -7,7 +7,7 @@ mod registered_pool;
 use db::repos::{run_continuation_witness as witness, run_continuations as c};
 use domain::ids::RunId;
 
-async fn admission_fixture() -> (sqlx::SqlitePool, c::Reservation, String) {
+async fn admission_fixture() -> (sqlx::PgPool, c::Reservation, String) {
     let pool = registered_pool::registered_pool().await;
     let source = RunId::new().to_string();
     let other = RunId::new().to_string();
@@ -122,7 +122,7 @@ async fn reservation_matches_indirect_and_resource_owners_before_fencing() {
 }
 
 async fn queue_owner(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run: Option<&str>,
     payload: serde_json::Value,
     status: &str,
@@ -131,7 +131,7 @@ async fn queue_owner(
         .bind(payload.to_string()).bind(run).bind(status).execute(pool).await.unwrap();
 }
 
-async fn assert_busy_without_reservation(pool: &sqlx::SqlitePool, request: &c::Reservation) {
+async fn assert_busy_without_reservation(pool: &sqlx::PgPool, request: &c::Reservation) {
     let error = c::reserve(pool, request)
         .await
         .expect_err("unknown or source-owned work must hold");
@@ -152,12 +152,12 @@ async fn reservation_holds_preexisting_unknown_queue_owners_without_fencing() {
     ] {
         queue_owner(&pool, None, serde_json::json!({key:"missing"}), "running").await;
         assert_busy_without_reservation(&pool, &request).await;
-        sqlite_fixture::execute!(&pool, "DELETE FROM work_items");
+        pg_test_support::execute!(&pool, "DELETE FROM work_items");
     }
     for run in [None, Some("missing")] {
         queue_owner(&pool, run, serde_json::json!({}), "running").await;
         assert_busy_without_reservation(&pool, &request).await;
-        sqlite_fixture::execute!(&pool, "DELETE FROM work_items");
+        pg_test_support::execute!(&pool, "DELETE FROM work_items");
     }
     queue_owner(
         &pool,
@@ -166,7 +166,7 @@ async fn reservation_holds_preexisting_unknown_queue_owners_without_fencing() {
         "completed",
     )
     .await;
-    sqlite_fixture::execute!(&pool, "UPDATE work_items SET id='historical-unknown'");
+    pg_test_support::execute!(&pool, "UPDATE work_items SET id='historical-unknown'");
     queue_owner(
         &pool,
         Some(&other),
@@ -176,7 +176,7 @@ async fn reservation_holds_preexisting_unknown_queue_owners_without_fencing() {
     .await;
     c::reserve(&pool, &request).await.unwrap();
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             i64;
             &pool,
             "SELECT count(*) FROM work_items WHERE id IN ('historical-unknown','queued-owner')",
@@ -202,7 +202,7 @@ async fn reservation_resolves_preexisting_mediation_and_continuation_queue_owner
         )
         .await;
         assert_busy_without_reservation(&pool, &request).await;
-        sqlite_fixture::execute!(&pool, "DELETE FROM work_items");
+        pg_test_support::execute!(&pool, "DELETE FROM work_items");
     }
     queue_owner(
         &pool,
@@ -237,17 +237,17 @@ async fn reservation_checks_source_witness_in_its_writer_transaction() {
         source_witness_sha256: hash.as_str().strip_prefix("sha256:").unwrap().into(),
         reason: "checked".into(),
     };
-    sqlite_fixture::execute!(&pool, "UPDATE ideas SET body='Changed' WHERE id=?", &idea);
+    pg_test_support::execute!(&pool, "UPDATE ideas SET body='Changed' WHERE id=?", &idea);
     let error = c::reserve_checked(&pool, &request, std::path::Path::new("/owned"))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("source_changed"), "{error}");
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
         0
     );
     let denial_request = uuid::Uuid::new_v4().to_string();
@@ -281,7 +281,7 @@ async fn reservation_checks_source_witness_in_its_writer_transaction() {
         Some(domain::run_carry_forward_api::ReplayOf::Denied)
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
     let hash = witness::observe(&mut pool.acquire().await.unwrap(), run, None)
@@ -356,7 +356,7 @@ async fn reservation_checks_source_witness_in_its_writer_transaction() {
     .unwrap_err();
     assert!(error.to_string().contains("source_changed"), "{error}");
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(

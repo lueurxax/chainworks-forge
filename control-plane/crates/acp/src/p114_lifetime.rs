@@ -180,6 +180,15 @@ mod platform {
         Some(processes)
     }
 
+    /// Enumerate prospective label members. Signal delivery additionally requires
+    /// checking the native audit token and label again for the selected lifetime.
+    pub(crate) fn label_members(agent: AgentExecutionId, uid: u32) -> Option<Vec<i32>> {
+        let label = Label::new(agent)?;
+        Some(snapshot(uid)?.into_iter()
+            .filter(|process| label.matches(process.pid) == Some(true))
+            .map(|process| process.pid).collect())
+    }
+
     /// Converge on an exact kernel inventory of live process identities
     /// without requiring unrelated activity to cease. A missed fork appears
     /// as an unclassified identity in the next inventory.
@@ -245,3 +254,6 @@ pub fn contains_process(_: AgentExecutionId, _: i32) -> Option<bool> {
 pub fn tree_is_empty(_: AgentExecutionId, _: u32) -> bool {
     false
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) use platform::label_members;

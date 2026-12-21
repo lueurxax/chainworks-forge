@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolchainCacheHousekeepingReadback {
@@ -20,7 +20,7 @@ pub struct ToolchainCacheHousekeepingReadback {
 }
 
 pub async fn insert(
-    pool: &SqlitePool,
+    pool: &PgPool,
     readback: &ToolchainCacheHousekeepingReadback,
 ) -> Result<()> {
     crate::execute_repository_write!(
@@ -32,7 +32,7 @@ pub async fn insert(
     Ok(())
 }
 
-pub async fn latest(pool: &SqlitePool) -> Result<Option<ToolchainCacheHousekeepingReadback>> {
+pub async fn latest(pool: &PgPool) -> Result<Option<ToolchainCacheHousekeepingReadback>> {
     let row = sqlx::query(
         r#"SELECT id, last_sweep_started_at, run_scoped_roots_pruned,
                   run_scoped_prune_failures, oldest_eligible_root_age_days,
@@ -65,15 +65,15 @@ mod record_adapter_tests {
 
     #[tokio::test]
     async fn malformed_timestamp_keeps_raw_retry_classification_context() {
-        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let valid = "2026-01-02T03:04:05Z";
         for raw in ["busy", "locked"] {
             for (started, created) in [(raw, valid), (valid, raw)] {
                 let row = sqlx::query(
-                    "SELECT 'fixture' AS id, ? AS last_sweep_started_at,
+                    "SELECT 'fixture' AS id, $1 AS last_sweep_started_at,
                     0 AS run_scoped_roots_pruned, 0 AS run_scoped_prune_failures,
                     0.0 AS oldest_eligible_root_age_days, 0 AS disk_pressure_blocks,
-                    0 AS quarantined_roots_created, ? AS created_at",
+                    0 AS quarantined_roots_created, $2 AS created_at",
                 )
                 .bind(started)
                 .bind(created)

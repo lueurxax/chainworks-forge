@@ -3,7 +3,7 @@
 use anyhow::Result;
 use domain::{ids::RunId, review_context::SourceReference};
 use serde::{Deserialize, Serialize};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, PgPool};
 
 use super::{readback_conn, AdmissionError, AdmissionState, ShadowResult};
 use crate::{evidence_spool::sha256_hex, writer::begin_repository_transaction};
@@ -222,7 +222,7 @@ impl GateAttestation {
 }
 
 pub async fn attest_and_enable(
-    pool: &SqlitePool,
+    pool: &PgPool,
     expected_revision: i64,
     receipt: &GateAttestation,
 ) -> Result<AdmissionState> {
@@ -244,9 +244,9 @@ pub async fn attest_and_enable(
         receipt_sha256: hash.clone(),
         accepted_revision: expected_revision + 1,
     };
-    sqlx::query("INSERT INTO review_context_gate_attestations(attestation_id,receipt_sha256,receipt_json,expected_revision,accepted_revision) VALUES(?,?,?,?,?)")
+    sqlx::query("INSERT INTO review_context_gate_attestations(attestation_id,receipt_sha256,receipt_json,expected_revision,accepted_revision) VALUES($1,$2,$3,$4,$5)")
         .bind(&reference.attestation_id).bind(hash).bind(body).bind(expected_revision).bind(reference.accepted_revision).execute(&mut **tx).await?;
-    sqlx::query("UPDATE review_context_admission SET revision=revision+1,enabled=1,reason='gate_attested',proof_json=NULL,gate_attestation_json=? WHERE singleton=1 AND revision=?")
+    sqlx::query("UPDATE review_context_admission SET revision=revision+1,enabled=1,reason='gate_attested',proof_json=NULL,gate_attestation_json=$1 WHERE singleton=1 AND revision=$2")
         .bind(serde_json::to_string(&reference)?).bind(expected_revision).execute(&mut **tx).await?;
     let result = readback_conn(&mut tx).await?;
     tx.commit().await?;
@@ -254,7 +254,7 @@ pub async fn attest_and_enable(
 }
 
 pub async fn read_gate_attestation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     reference: &GateAttestationReference,
 ) -> Result<GateAttestation> {
     verify_gate_attestation_tx(
@@ -266,11 +266,11 @@ pub async fn read_gate_attestation(
 }
 
 pub(super) async fn verify_gate_attestation_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     reference: &GateAttestationReference,
     current_revision: i64,
 ) -> Result<GateAttestation> {
-    let row:Option<(String,String,i64,i64)>=sqlx::query_as("SELECT receipt_json,receipt_sha256,expected_revision,accepted_revision FROM review_context_gate_attestations WHERE attestation_id=?")
+    let row:Option<(String,String,i64,i64)>=sqlx::query_as("SELECT receipt_json,receipt_sha256,expected_revision,accepted_revision FROM review_context_gate_attestations WHERE attestation_id=$1")
         .bind(&reference.attestation_id).fetch_optional(conn).await?;
     let (body, hash, expected, accepted) = row.ok_or(AdmissionError::InvalidProof)?;
     if hash != reference.receipt_sha256

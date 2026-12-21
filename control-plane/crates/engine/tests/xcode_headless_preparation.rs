@@ -49,7 +49,7 @@ struct Apple {
     calls: Mutex<Calls>,
     sent: Notify,
     resume: Notify,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
 }
 
 #[async_trait::async_trait]
@@ -272,7 +272,7 @@ async fn preparation_failures_preserve_phase_without_raw_error_and_keep_unknown_
             assert_eq!(f.holds().await, 0);
         } else {
             let recorded_attempt: String =
-                sqlite_fixture::scalar!(&f.pool, "SELECT attempt_id FROM xcode_effect_attempts");
+                pg_test_support::scalar!(&f.pool, "SELECT attempt_id FROM xcode_effect_attempts");
             assert_eq!(
                 failure.effect_attempt_id.unwrap().to_string(),
                 recorded_attempt
@@ -584,7 +584,7 @@ impl HeadlessPeer for Peer {
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     writer: Arc<DbWriter>,
     journal: Arc<dyn XcodeEffectJournal>,
     apple: Arc<Apple>,
@@ -687,7 +687,7 @@ async fn runtime_gate_uses_same_authority_and_journal_and_never_replays() {
     drop((active, prepared, runtime));
     f.close().await;
 }
-struct Holds(sqlx::SqlitePool);
+struct Holds(sqlx::PgPool);
 #[async_trait::async_trait]
 impl acp::xcode_coordinator::ProjectHoldCheck for Holds {
     async fn is_held(
@@ -820,8 +820,8 @@ impl Fixture {
         let root = resolve_execution_root(root.to_str().unwrap(), None, false, None).unwrap();
         let project =
             Arc::new(TrustedProject::resolve(root, None, acp::current_process_uid()).unwrap());
-        let pool = db::pool::create_pool(&format!(
-            "sqlite://{}?mode=rwc",
+        let pool = crate::pg_fixture::open(&format!(
+            "{}",
             dir.path().join("db.sqlite").display()
         ))
         .await
@@ -890,7 +890,7 @@ impl Fixture {
     }
 
     async fn holds(&self) -> i64 {
-        sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
+        pg_test_support::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
     }
 
     async fn close(self) {
@@ -1203,8 +1203,8 @@ async fn incompatible_schema_and_unaccepted_trust_send_no_open() {
 #[tokio::test]
 async fn outcome_commit_failure_never_returns_binding_or_replays_open() {
     let f = Fixture::new().await;
-    sqlx::raw_sql("CREATE TRIGGER fixture_reject_completion BEFORE UPDATE ON xcode_effect_attempts WHEN NEW.state = 'succeeded' BEGIN SELECT RAISE(ABORT, 'fixture'); END;")
-        .execute(&f.pool).await.unwrap();
+    let _fixture_reject_completion=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","UPDATE",
+        "NEW.relation='record_xcode_effect_attempts' AND ((NEW.facts->>'state') = 'succeeded')","RAISE EXCEPTION 'fixture'").await.unwrap();
     assert!(f
         .controller
         .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
@@ -1229,8 +1229,8 @@ async fn outcome_commit_failure_revokes_preexisting_bindings_before_releasing_ac
         .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
         .await
         .unwrap();
-    sqlx::raw_sql("CREATE TRIGGER fixture_reject_completion BEFORE UPDATE ON xcode_effect_attempts WHEN NEW.state = 'succeeded' BEGIN SELECT RAISE(ABORT, 'fixture'); END;")
-        .execute(&f.pool).await.unwrap();
+    let _fixture_reject_completion=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","UPDATE",
+        "NEW.relation='record_xcode_effect_attempts' AND ((NEW.facts->>'state') = 'succeeded')","RAISE EXCEPTION 'fixture'").await.unwrap();
     let mut request = f.request.clone();
     request.operation_key = Uuid::new_v4();
     assert!(f
@@ -1308,7 +1308,7 @@ async fn cancelled_waiter_does_not_cancel_outcome_persistence() {
         if response_lost {
             assert_eq!(f.states().await, ["unknown"]);
             assert_eq!(f.holds().await, 1);
-            let reason: String = sqlite_fixture::scalar!(
+            let reason: String = pg_test_support::scalar!(
                 &f.pool,
                 "SELECT uncertainty_reason FROM xcode_effect_attempts"
             );
@@ -1769,4 +1769,9 @@ async fn long_lived_binding_does_not_allow_an_unbounded_read_or_revalidation() {
         drop(workspace);
         f.close().await;
     }
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

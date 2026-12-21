@@ -4,7 +4,7 @@ use acp::AcpRuntimeManager;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 use std::sync::Arc;
 
 use db::repos::{
@@ -248,7 +248,7 @@ fn p082_r14_startup_summary(
 /// When the work item is not found, is pending, or is running, returns true (→ R14).
 /// This is conservative: prefer R14 over silently downgrading a non-standard cancellation to R11.
 async fn is_startup_repair_active_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     notes: Option<&str>,
     run_id: &str,
 ) -> Result<bool> {
@@ -283,7 +283,7 @@ async fn is_startup_repair_active_tx(
     // A repair is historical only when the work item is confirmed in a terminal state.
     // Not-found items are treated as active (conservative).
     let terminal_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM work_items WHERE id = ?1 AND run_id = ?2 AND status IN ('completed', 'failed', 'cancelled')",
+        "SELECT COUNT(*) FROM work_items WHERE id = $1 AND run_id = $2 AND status IN ('completed', 'failed', 'cancelled')",
     )
     .bind(&item_id)
     .bind(run_id)
@@ -295,7 +295,7 @@ async fn is_startup_repair_active_tx(
 }
 
 async fn p082_cancellation_readback_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
     requested_at: DateTime<Utc>,
     action_id: &str,
@@ -337,7 +337,7 @@ async fn p082_cancellation_readback_tx(
     let startup_repair = sqlx::query(
         r#"SELECT id, notes
            FROM startup_repairs
-           WHERE run_id = ?1
+           WHERE run_id = $1
            ORDER BY repaired_at DESC, id ASC
            LIMIT 1"#,
     )
@@ -398,7 +398,7 @@ async fn p082_cancellation_readback_tx(
 }
 
 pub async fn begin_settlement(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     requested_at: DateTime<Utc>,
 ) -> Result<String> {
@@ -407,7 +407,7 @@ pub async fn begin_settlement(
 }
 
 pub async fn begin_settlement_with_capacity(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     requested_at: DateTime<Utc>,
     capacity: &InvokeAgentCapacityConfig,
@@ -443,7 +443,7 @@ pub async fn begin_settlement_with_capacity(
 }
 
 pub async fn begin_settlement_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut db::writer::QueuedTransaction,
     run_id: RunId,
     requested_at: DateTime<Utc>,
     capacity: &InvokeAgentCapacityConfig,
@@ -489,7 +489,12 @@ pub async fn begin_settlement_tx(
     };
 
     agent_executions::cancel_running_by_run_tx(tx, run_id, requested_at).await?;
-    work_items::cancel_execution_work_by_run_tx(tx, run_id, requested_at).await?;
+    tx.stage_advance_action(db::session_store::AdvanceAction::CancelRun {
+        run: run_id,
+        at: requested_at,
+        reason: "run_cancelled".to_owned(),
+    });
+    work_items::cancel_running_by_run_tx(tx, run_id, requested_at).await?;
     let expired_approvals =
         approvals::expire_pending_by_run_tx(tx, run_id, requested_at, Some("run_cancelled".into()))
             .await?;
@@ -557,7 +562,7 @@ pub async fn begin_settlement_tx(
 }
 
 pub fn spawn_finalize_settlement(
-    pool: SqlitePool,
+    pool: PgPool,
     events: EventSender,
     acp: Option<Arc<AcpRuntimeManager>>,
     run_id: RunId,
@@ -571,7 +576,7 @@ pub fn spawn_finalize_settlement(
 }
 
 async fn finalize_settlement(
-    pool: &SqlitePool,
+    pool: &PgPool,
     events: &EventSender,
     acp: Option<&Arc<AcpRuntimeManager>>,
     run_id: RunId,

@@ -29,12 +29,12 @@ struct FlowState {
 }
 struct Provider {
     state: Arc<Mutex<FlowState>>,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     repair_aggregate: bool,
 }
 
 /// A system-owned test release proof from the preceding real writer shadow.
-async fn open_enrollment(pool: &sqlx::SqlitePool, run: RunId, stage: &str) -> Result<()> {
+async fn open_enrollment(pool: &sqlx::PgPool, run: RunId, stage: &str) -> Result<()> {
     use db::repos::review_context_admission as admission;
     let state = admission::readback(pool).await?;
     let shadow = admission::read_shadow(
@@ -90,7 +90,7 @@ async fn open_enrollment(pool: &sqlx::SqlitePool, run: RunId, stage: &str) -> Re
     Ok(())
 }
 
-async fn assert_new_enrollment_closed(pool: &sqlx::SqlitePool, active: RunId) -> Result<()> {
+async fn assert_new_enrollment_closed(pool: &sqlx::PgPool, active: RunId) -> Result<()> {
     use domain::commands::{CallerContext, Command, StartRunCmd};
     let prior = runs::find_by_id(pool, active).await?.unwrap();
     let mut idea = ideas::find_by_id(pool, prior.idea_id).await?.unwrap();
@@ -115,6 +115,11 @@ async fn assert_new_enrollment_closed(pool: &sqlx::SqlitePool, active: RunId) ->
         let result = std::process::Command::new("git").current_dir(&repo).args(args).output()?;
         anyhow::ensure!(result.status.success(), "temporary delivery repository: {}", String::from_utf8_lossy(&result.stderr));
     }
+    // Keep the full workflow's Connect preflight valid. Closed enrollment must
+    // stop before any release execution or connection to this owned endpoint.
+    let receiver = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    receiver.set_nonblocking(true)?;
+    let release_target = format!("http://{}/receive", receiver.local_addr()?);
     let command = Command::StartRun(StartRunCmd {
         idea_id: idea.id,
         workflow_id: prior.workflow_id,
@@ -125,7 +130,8 @@ async fn assert_new_enrollment_closed(pool: &sqlx::SqlitePool, active: RunId) ->
         agent_catalog_yaml_path: examples.join("agents/agents.yaml").display().to_string(),
         delivery_configuration_json: Some(json!({
             "repo_identifier":"source-repair-check","repo_root":repo,"base_branch":"main",
-            "worktree_base_path":worktrees,"target_branch":"cw/source-repair","release_target_id":"fixture"
+            "worktree_base_path":worktrees,"target_branch":"cw/source-repair",
+            "release_mode":"sandbox","release_target_id":release_target
         }).to_string()),
         review_routing_json: None,
         rollout_contract_preflight_policy_json: None,
@@ -136,11 +142,19 @@ async fn assert_new_enrollment_closed(pool: &sqlx::SqlitePool, active: RunId) ->
         engine::event_bus::new_bus(8),
         WorkQueue::new(pool.clone()),
     );
-    let error = handler
-        .handle(command, CallerContext::test_fixture())
-        .await
-        .err()
-        .context("StartRun accepted after source repair")?;
+    let error = match handler.handle(command, CallerContext::test_fixture()).await {
+        Err(error) => error,
+        Ok(result) => match result.result {
+            engine::command_handler::CommandResult::StartRunBlockedByDeliveryPreflight(blocked) => {
+                anyhow::bail!("enrollment fixture stopped before admission: {}",
+                    serde_json::to_string(&blocked.delivery_preflight)?)
+            }
+            engine::command_handler::CommandResult::RunStarted { run_id } => {
+                anyhow::bail!("StartRun {run_id} accepted after source repair")
+            }
+            _ => anyhow::bail!("unexpected StartRun outcome after source repair"),
+        },
+    };
     assert!(
         matches!(
             error.downcast_ref(),
@@ -148,8 +162,9 @@ async fn assert_new_enrollment_closed(pool: &sqlx::SqlitePool, active: RunId) ->
         ),
         "{error:#}"
     );
+    assert!(matches!(receiver.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
     assert_eq!(std::fs::read_dir(workspace.path())?.count(), 0);
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM runs WHERE idea_id=?")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM runs WHERE idea_id=$1")
         .bind(idea.id.to_string())
         .fetch_one(pool)
         .await?;
@@ -193,25 +208,7 @@ impl acp::adapters::AcpAdapter for Provider {
             // referenced by already accepted decision-fragment locators. A separate
             // disposable fault connection leaves live runtime connections untouched.
             let source = manifest["selected_review_versions"][0].clone();
-            use sqlx::ConnectOptions;
-            let mut fault = self
-                .pool
-                .connect_options()
-                .as_ref()
-                .clone()
-                .foreign_keys(false)
-                .connect()
-                .await?;
-            let removed = sqlx::query(
-                "DELETE FROM workflow_output_versions WHERE run_id=? AND name=? AND generation=?",
-            )
-            .bind(req.run_id.to_string())
-            .bind(source["name"].as_str().unwrap())
-            .bind(source["producing_generation"].as_i64().unwrap())
-            .execute(&mut fault)
-            .await
-            .expect("remove exactly the selected output projection");
-            assert_eq!(removed.rows_affected(), 1);
+            lose_version(&self.pool, req.run_id, &source).await?;
             self.state.lock().unwrap().repaired_aggregate =
                 Some((stage.into(), corpus.generation, source));
         }
@@ -531,7 +528,7 @@ fn fixture_files(dir: &std::path::Path, transport: &str) -> Result<(String, Stri
 }
 
 struct FrozenRun {
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     database_url: String,
     run_id: RunId,
     _dir: tempfile::TempDir,
@@ -540,10 +537,10 @@ struct FrozenRun {
 async fn frozen_run(transport: &str, archive_replay: bool) -> Result<FrozenRun> {
     let dir = tempfile::tempdir()?;
     let database_url = format!(
-        "sqlite://{}?mode=rwc",
+        "{}",
         dir.path().join("review.sqlite").display()
     );
-    let pool = db::pool::create_pool(&database_url).await?;
+    let pool = crate::pg_fixture::open(&database_url).await?;
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await?;
     let (workflow_path, catalog_path) = fixture_files(dir.path(), transport)?;
@@ -608,28 +605,47 @@ async fn full_flow_with_review_storage(transport: &str, postgres: bool) -> Resul
     run_fixture(transport, postgres, false).await
 }
 
+/// Corrupt just the physical projection in the verified test namespace.
+/// Normal deletes through the repository must refuse a referenced version.
+async fn lose_version(pool: &sqlx::PgPool, run: RunId, source: &Value) -> Result<()> {
+    let fault = crate::pg_fixture::server().await?;
+    crate::pg_fixture::require_owner(pool, fault.clone()).await?;
+    let store = db::session_store::connection::identity(&mut *pool.acquire().await?).await?;
+    let name = source["name"].as_str().context("missing source name")?;
+    let generation = source["producing_generation"].as_i64().context("missing generation")?;
+    let hash = source["source_sha256"].as_str().context("missing source digest")?;
+    let removed = sqlx::query(
+        "DELETE FROM public.workflow_output_versions
+          WHERE store_id=$1 AND run_id=$2 AND name=$3 AND generation=$4 AND sha256=$5"
+    ).bind(store).bind(run.to_string()).bind(name).bind(generation).bind(hash)
+        .execute(&fault).await?;
+    assert_eq!(removed.rows_affected(), 1);
+    fault.close().await;
+    Ok(())
+}
+
 async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Result<()> {
+    run_fixture_with_cold(transport, postgres, retry_usage, None).await
+}
+
+async fn run_fixture_with_cold(
+    transport: &str,
+    postgres: bool,
+    retry_usage: bool,
+    cold_case: Option<cold_fan_in::Case>,
+) -> Result<()> {
     let FrozenRun {
         mut pool,
         run_id,
-        database_url,
+        mut database_url,
         _dir,
     } = frozen_run(transport, false).await?;
-    if postgres {
-        let url = std::env::var("CHAINWORKS_REVIEW_STORAGE_TEST_POSTGRES")
-            .context("review storage test requires isolated PostgreSQL")?;
-        let backend = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(8)
-            .connect(&url)
-            .await?;
-        db::review_storage::initialize_backend(&backend).await?;
-        db::review_storage::install_backend(&pool, backend).await?;
-        db::review_storage::set_route(&pool, run_id, 1, db::review_storage::POSTGRES_BACKEND)
-            .await?;
-    }
+    let route = db::review_storage::route(&pool,run_id).await?;
+    anyhow::ensure!(route.backend == db::review_storage::POSTGRES_BACKEND &&
+        route.epoch == 1 && route.state=="active","missing_postgresql_route");
 
     let state = Arc::new(Mutex::new(FlowState::default()));
-    let start_runtime = |pool: &sqlx::SqlitePool| {
+    let start_runtime = |pool: &sqlx::PgPool| {
         let events = engine::event_bus::new_bus(128);
         let queue = WorkQueue::new(pool.clone());
         let orchestrator = Arc::new(Orchestrator::new(
@@ -647,6 +663,7 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
         (orchestrator, executor)
     };
     let (mut orchestrator, mut executor) = start_runtime(&pool);
+    let mut cold_cleanup=None;
     let mut before_aggregation = None;
     let mut checked_continuation = false;
     state.lock().unwrap().reject_first_writer = retry_usage;
@@ -654,15 +671,39 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
     let mut checked_first_delivery = false;
     let mut reconstructed_source = None;
     let mut retained_source_reconstructed: Option<(Value, String)> = None;
+    let mut cold_applied = false;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(240);
     loop {
         anyhow::ensure!(
             tokio::time::Instant::now() < deadline,
             "{transport}: runtime flow did not settle before bounded deadline"
         );
-        // The SQLite-only P113 case exercises destructive metadata projection repair.
-        // PostgreSQL placement preserves FK-bound locators; its missing/corrupt-body
-        // recovery is exercised by the storage lifecycle gate.
+        let cold_ready = {
+            let observed = state.lock().unwrap();
+            observed.review_calls == 8 && observed.aggregates == 1
+        };
+        if let Some(case) = cold_case.filter(|_| !cold_applied && cold_ready) {
+            drop(executor);
+            drop(orchestrator);
+            let origin = state.lock().unwrap().origin_a.clone()
+                .context("cold fan-in lacks genuine retained origin")?;
+            let mut cold = cold_fan_in::reopen(&pool, run_id, _dir.path(), case, &origin).await?;
+            pool = cold.pool.clone();
+            anyhow::ensure!(postgres && !retry_usage, "incompatible cold scenario");
+            (orchestrator, executor) = start_runtime(&pool);
+            cold.verify_attempt(&executor, &state, run_id).await?;
+            if case.semantic_failure() {
+                db::review_storage::validation_prefetch::shutdown(&pool).await?;
+                cold.backend.close().await;
+                pool.close().await;
+                cold.cleanup.await??;
+                return Ok(());
+            }
+            cold_cleanup=Some((cold.backend,cold.cleanup));
+            cold_applied = true;
+        }
+        // The repair variant injects physical projection loss in the isolated
+        // PostgreSQL fixture. The second variant exercises intact locators.
         if transport == "versioned_api" && !postgres && reconstructed_source.is_none() {
             for item in work_items::list_by_run(&pool, run_id)
                 .await?
@@ -689,8 +730,7 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
                 .unwrap();
                 let manifest: Value = serde_json::from_str(&corpus.content)?;
                 let source = manifest["selected_review_versions"][1].clone();
-                sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=? AND name=? AND generation=?")
-                    .bind(run_id.to_string()).bind(source["name"].as_str().unwrap()).bind(source["producing_generation"].as_i64().unwrap()).execute(&pool).await?;
+                lose_version(&pool, run_id, &source).await?;
                 reconstructed_source = Some(source);
                 break;
             }
@@ -712,7 +752,11 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
                 {
                     continue;
                 }
-                let source = payload["p113_reviewer_assignment"]["items"][0]["criteria"][0]
+                assert!(payload.get("p113_reviewer_assignment").is_none(),
+                    "fresh reviewer queue still embeds the assignment");
+                assert!(payload["reviewer_assignment_ref"].is_object());
+                let assignment=db::repos::review_context::reviewer_assignments::resolve_assignment_conn(&mut *pool.acquire().await?,run_id,&item.id,&payload).await?;
+                let source = serde_json::to_value(assignment)?["items"][0]["criteria"][0]
                     ["sources"][0]["source"]
                     .clone();
                 let name = source["name"]
@@ -724,8 +768,22 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
                 let original = workflow_outputs::read_at(&pool, run_id, name, generation)
                     .await?
                     .context("original retained source missing before fault injection")?;
-                sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=? AND name=? AND generation=?")
-                    .bind(run_id.to_string()).bind(name).bind(generation).execute(&pool).await?;
+                // Keep a disjoint cold fixture before the last reviewer
+                // starts. Retrying a completed claim would destroy its receipt.
+                if let Some(seed) = std::env::var_os("CHAINWORKS_REVIEW_STORAGE_LOAD_SEED") {
+                    let dir = std::path::PathBuf::from(seed).with_extension("assignments");
+                    std::fs::create_dir(&dir)?;
+                    db::session_store::flush_execution(&pool).await?;
+                    let point = db::review_storage::recovery::cold::seal_owned(
+                        &pool, &dir.join("archive"), None,
+                    ).await?;
+                    let description = json!({
+                        "source_instance": std::env::var("REVIEW_STORAGE_TEST_INSTANCE")?,
+                        "run_id":run_id, "parent":item.id, "point":point,
+                    });
+                    std::fs::write(dir.join("manifest.json"), serde_json::to_vec(&description)?)?;
+                }
+                lose_version(&pool, run_id, &source).await?;
                 retained_source_reconstructed = Some((source, original.content));
                 break;
             }
@@ -830,12 +888,7 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
                     drop(executor);
                     drop(orchestrator);
                     pool.close().await;
-                    pool = db::pool::create_pool(&database_url).await?;
-                    db::writer::register_shared_writer(
-                        &pool,
-                        Arc::new(db::writer::DbWriter::new(pool.clone())),
-                    )
-                    .await?;
+                    pool = crate::pg_fixture::registered(&database_url).await?;
                     (orchestrator, executor) = start_runtime(&pool);
                     let (stage, generation, source) = state
                         .lock()
@@ -852,7 +905,9 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
                     .await?
                     .context("missing repaired selected source")?;
                     assert_eq!(record.content, source["content"]);
-                    let dangling: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_foreign_key_check WHERE parent='workflow_output_versions'")
+                    let dangling: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances a
+                        WHERE NOT EXISTS (SELECT 1 FROM workflow_output_versions v
+                            WHERE v.run_id=a.run_id AND v.generation=a.generation)")
                         .fetch_one(&pool).await?;
                     assert_eq!(
                         dangling, 0,
@@ -913,7 +968,10 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
         let run = runs::find_by_id(&pool, run_id).await?.unwrap();
         if retry_usage && state.lock().unwrap().writer_execution_ids.len() == 2 {
             let writer_ids = state.lock().unwrap().writer_execution_ids.clone();
-            let reopened = db::pool::create_pool(&database_url).await?;
+            drop(executor);
+            drop(orchestrator);
+            pool.close().await;
+            let reopened = crate::pg_fixture::registered(&database_url).await?;
             let projected = db::repos::review_context::readback_json(&reopened, run_id).await?;
             let usage = &projected["provider_usage"];
             let calls = usage["calls"]
@@ -1015,17 +1073,18 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
                 {
                     continue;
                 }
-                let failures:Vec<(String,String,Option<bool>,Option<String>,Option<String>)>=sqlx::query_as("SELECT a.agent_id,a.status,f.valid_required_outputs,f.output_settlement,f.failure_kind FROM agent_executions a LEFT JOIN agent_execution_runtime_facts f ON f.agent_execution_id=a.id JOIN stage_executions s ON s.id=a.stage_execution_id WHERE s.run_id=?")
+                let failures:Vec<(String,String,Option<i64>,Option<String>,Option<String>)>=sqlx::query_as("SELECT a.agent_id,a.status,f.valid_required_outputs,f.output_settlement,f.failure_kind FROM agent_executions a LEFT JOIN agent_execution_runtime_facts f ON f.agent_execution_id=a.id JOIN stage_executions s ON s.id=a.stage_execution_id WHERE s.run_id=$1")
                     .bind(run_id.to_string()).fetch_all(&pool).await?;
-                anyhow::bail!(
-                    "{transport} processing {:?}: {error:#}; facts: {failures:?}; stages: {:?}",
+                return Err(error.context(format!(
+                    "{transport} processing {:?}, facts {failures:?}, stages {:?}",
                     run.current_state,
                     stages::list_by_run(&pool, run_id).await?
-                );
+                )));
             }
         }
     }
     let run = runs::find_by_id(&pool, run_id).await?.unwrap();
+    anyhow::ensure!(cold_case.is_none() || cold_applied, "cold fan-in checkpoint was not exercised");
     assert_eq!(
         run.status,
         RunStatus::Completed,
@@ -1098,7 +1157,7 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
             .is_some()
     );
     let admitted: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=$1")
             .bind(run_id.to_string())
             .fetch_one(&pool)
             .await?;
@@ -1123,7 +1182,7 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
                 .as_ref()
                 .is_some_and(|text| text.contains("selection_manifest_reconstructed"))));
         let enabled: bool =
-            sqlx::query_scalar("SELECT enabled FROM review_context_admission WHERE singleton=1")
+            sqlx::query_scalar("SELECT enabled=1 FROM review_context_admission WHERE singleton=1")
                 .fetch_one(&pool)
                 .await?;
         assert!(!enabled);
@@ -1155,7 +1214,7 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
         .filter(|item| item.kind == db::work_item::WorkItemKind::InvokeAgent)
         .all(|item| item.status == db::work_item::WorkItemStatus::Completed));
     let shadow_json: Vec<String> = sqlx::query_scalar(
-        "SELECT result_json FROM review_context_shadow_results WHERE run_id=? ORDER BY json_extract(result_json,'$.admission_revision')",
+        "SELECT result_json FROM review_context_shadow_results WHERE run_id=$1 ORDER BY forge.field(result_json,'$.admission_revision')",
     )
     .bind(run_id.to_string())
     .fetch_all(&pool)
@@ -1181,11 +1240,19 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
     }
     let shadow = shadows.last().context("missing actual runtime shadow")?;
     let scope_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_scope_plans WHERE run_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM review_scope_plans WHERE run_id=$1")
             .bind(run_id.to_string())
             .fetch_one(&pool)
             .await?;
     assert!(scope_count > 0);
+    // Optional portable load corpus. This exports the real completed aggregate
+    // fixture only after every settlement/source-authority assertion above.
+    // Nothing creates or rewrites accepted rows or admission flags for load.
+    if transport == "versioned_api" && !postgres {
+        if let Some(destination) = std::env::var_os("CHAINWORKS_REVIEW_STORAGE_LOAD_SEED") {
+            export_completed_review_load_seed(&pool, run_id, std::path::Path::new(&destination)).await?;
+        }
+    }
     if let Some(report_dir) = std::env::var_os("CHAINWORKS_REVIEW_CONTEXT_RUNTIME_REPORT") {
         use std::io::Write;
         let tested_build = db::repos::review_context_admission::NativeBuild::capture(cfg!(debug_assertions))?;
@@ -1207,6 +1274,65 @@ async fn run_fixture(transport: &str, postgres: bool, retry_usage: bool) -> Resu
         file.write_all(&serde_json::to_vec_pretty(&report)?)?;
         file.sync_all()?;
     }
+    // The full readback, provenance and delivery assertions above still
+    // use the restored owner. Retire its separate body reader last.
+    drop(state);
+    if let Some((reader,cleanup))=cold_cleanup {
+        db::review_storage::validation_prefetch::shutdown(&pool).await?;
+        reader.close().await;
+        pool.close().await;
+        cleanup.await??;
+    }
+    Ok(())
+}
+
+async fn export_completed_review_load_seed(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    destination: &std::path::Path,
+) -> Result<()> {
+    use db::{repos::review_source_access::Recipient, review_storage::accepted_list};
+    anyhow::ensure!(runs::find_by_id(pool, run_id).await?.unwrap().status == RunStatus::Completed);
+    let page = accepted_list::list(pool, &Recipient::Principal {
+        run_id, principal_id: "p117-isolated-operator".into(),
+    }, &accepted_list::ListRequest { limit: 100, ..Default::default() }).await?;
+    anyhow::ensure!(
+        page.items.len() == 12 && page.next_after.is_none(),
+        "registered native load seed requires a complete list of 12 accepted occurrences"
+    );
+    let mut exact_sources = std::collections::HashMap::new();
+    for source in page.items.iter().flat_map(|item| &item.sources) {
+        source.validate()?;
+        let version = (source.run_id, &source.name, source.producing_generation);
+        let sha = exact_sources.entry(version).or_insert(&source.source_sha256);
+        anyhow::ensure!(
+            *sha == &source.source_sha256,
+            "registered source version has conflicting hashes"
+        );
+    }
+    anyhow::ensure!(
+        exact_sources.len() == 15,
+        "registered native load seed requires 15 distinct exact sources"
+    );
+    anyhow::ensure!(!destination.exists(), "native load seed destination already exists");
+    std::fs::create_dir_all(destination)?;
+    db::session_store::flush(&pool).await?;
+    db::session_store::flush_execution(&pool).await?;
+    let instance=std::env::var("REVIEW_STORAGE_TEST_INSTANCE")?;
+    let archive=destination.join("execution-archive");
+    let point=db::review_storage::recovery::cold::seal_owned(pool,&archive,None).await?;
+    anyhow::ensure!(point.seal.position()==1);
+    let accepted_publications: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_output_generations WHERE run_id=$1")
+        .bind(run_id.to_string()).fetch_one(pool).await?;
+    let manifest = json!({
+        "schema_version":"review_storage_load_seed_v1", "origin":"completed_native_review_context_fixture_v1",
+        "run_id":run_id,"run_status":"completed","accepted_items":page.items,
+        "accepted_publications":accepted_publications,"recovery_point":point,"source_instance":instance,
+        "tested_build":db::repos::review_context_admission::NativeBuild::capture(cfg!(debug_assertions))?,
+        "index_policy":"disposable PostgreSQL projections rebuilt from committed generations",
+        "admission_policy":"original native fixture snapshot; no manufactured admission or caller success flags",
+    });
+    std::fs::write(destination.join("manifest.json"), serde_json::to_vec_pretty(&manifest)?)?;
     Ok(())
 }
 
@@ -1277,3 +1403,11 @@ mod shared_token;
 
 #[path = "review_context/staged_aggregate.rs"]
 mod staged_aggregate;
+
+#[path = "review_context/cold_fan_in.rs"]
+mod cold_fan_in;
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

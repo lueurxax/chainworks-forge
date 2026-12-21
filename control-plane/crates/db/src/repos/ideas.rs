@@ -1,13 +1,32 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::IdeaId;
 
+pub use crate::session_store::authority::native::idea::Creation;
 use crate::writer::begin_registered_immediate_transaction;
 
-pub async fn insert(pool: &SqlitePool, idea: &Idea) -> Result<()> {
+pub(crate) async fn owned(
+    conn: &mut sqlx::PgConnection,
+    store: &crate::session_store::Store,
+    ids: &[String],
+) -> Result<Vec<(String, i64, Idea)>> {
+    let rows:Vec<(String,String,String,i64)>=sqlx::query_as(
+        "SELECT identity,facts::text,facts->>'created_at',(facts->>'rowid')::bigint
+          FROM public.publication_guards WHERE store_id=$1 AND relation='ideas' AND identity=ANY($2::text[])")
+        .bind(&store.id).bind(ids).fetch_all(conn).await?;
+    rows.into_iter()
+        .map(|(key, raw, at, order)| {
+            let row: Idea = serde_json::from_str(&raw)?;
+            anyhow::ensure!(key == row.id.to_string(), "idea_binding_mismatch");
+            Ok((at, order, row))
+        })
+        .collect()
+}
+
+pub async fn insert(pool: &PgPool, idea: &Idea) -> Result<()> {
     let id = idea.id.to_string();
     let status = idea.status.to_string();
     let created_at = idea.created_at.to_rfc3339();
@@ -19,7 +38,7 @@ pub async fn insert(pool: &SqlitePool, idea: &Idea) -> Result<()> {
         sqlx::query(
         r#"
         INSERT INTO ideas (id, title, body, workspace_root_path, project_key, status, created_at, archived_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         "#,
     )
         .bind(id)
@@ -35,7 +54,7 @@ pub async fn insert(pool: &SqlitePool, idea: &Idea) -> Result<()> {
     Ok(())
 }
 
-pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, idea: &Idea) -> Result<()> {
+pub async fn insert_tx(tx: &mut Transaction<'_, Postgres>, idea: &Idea) -> Result<()> {
     let id = idea.id.to_string();
     let status = idea.status.to_string();
     let created_at = idea.created_at.to_rfc3339();
@@ -44,7 +63,7 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, idea: &Idea) -> Result<
     sqlx::query(
         r#"
         INSERT INTO ideas (id, title, body, workspace_root_path, project_key, status, created_at, archived_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         "#,
     )
     .bind(id)
@@ -61,11 +80,20 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, idea: &Idea) -> Result<
     Ok(())
 }
 
-pub async fn find_by_id(pool: &SqlitePool, id: IdeaId) -> Result<Option<Idea>> {
+pub async fn find_by_id(pool: &PgPool, id: IdeaId) -> Result<Option<Idea>> {
+    if let Some(store) = super::command_journal::postgres::owner(pool).await? {
+        let row: Option<Idea> =
+            super::command_journal::postgres::by_key(&store, "ideas", &id.to_string()).await?;
+        anyhow::ensure!(
+            row.as_ref().is_none_or(|v| v.id == id),
+            "idea_binding_mismatch"
+        );
+        return Ok(row);
+    }
     let id_str = id.to_string();
     let row = sqlx::query(
         r#"SELECT id, title, body, workspace_root_path, project_key, status, created_at, archived_at
-           FROM ideas WHERE id = ?1"#,
+           FROM ideas WHERE id = $1"#,
     )
     .bind(id_str)
     .fetch_optional(pool)
@@ -75,11 +103,11 @@ pub async fn find_by_id(pool: &SqlitePool, id: IdeaId) -> Result<Option<Idea>> {
     row.map(parse_idea_row).transpose()
 }
 
-pub async fn find_by_id_tx(tx: &mut Transaction<'_, Sqlite>, id: IdeaId) -> Result<Option<Idea>> {
+pub async fn find_by_id_tx(tx: &mut Transaction<'_, Postgres>, id: IdeaId) -> Result<Option<Idea>> {
     let id_str = id.to_string();
     let row = sqlx::query(
         r#"SELECT id, title, body, workspace_root_path, project_key, status, created_at, archived_at
-           FROM ideas WHERE id = ?1"#,
+           FROM ideas WHERE id = $1"#,
     )
     .bind(id_str)
     .fetch_optional(&mut **tx)
@@ -89,17 +117,17 @@ pub async fn find_by_id_tx(tx: &mut Transaction<'_, Sqlite>, id: IdeaId) -> Resu
     row.map(parse_idea_row).transpose()
 }
 
-pub async fn list(pool: &SqlitePool, include_archived: bool) -> Result<Vec<Idea>> {
+pub async fn list(pool: &PgPool, include_archived: bool) -> Result<Vec<Idea>> {
     selected(&mut *pool.acquire().await?, None, include_archived).await
 }
 
 pub(super) async fn selected(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::PgConnection,
     id: Option<IdeaId>,
     include_archived: bool,
 ) -> Result<Vec<Idea>> {
     let select = "SELECT id, title, body, workspace_root_path, project_key, status, created_at, archived_at FROM ideas";
-    let mut query = sqlx::QueryBuilder::<Sqlite>::new(select);
+    let mut query = sqlx::QueryBuilder::<Postgres>::new(select);
     if let Some(id) = id {
         query.push(" WHERE id=").push_bind(id.to_string());
     } else if !include_archived {
@@ -119,13 +147,13 @@ pub(super) async fn selected(
 /// Keyset traversal on the ideas primary key. Payloads are read only after the
 /// selected IDs have passed the captured principal's origin policy.
 pub(super) async fn candidate_ids(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::PgConnection,
     id: Option<IdeaId>,
     include_archived: bool,
     after: &str,
     limit: i64,
 ) -> Result<Vec<IdeaId>> {
-    let mut query = sqlx::QueryBuilder::<Sqlite>::new("SELECT id FROM ideas WHERE id>");
+    let mut query = sqlx::QueryBuilder::<Postgres>::new("SELECT id FROM ideas WHERE id>");
     query.push_bind(after);
     if let Some(id) = id {
         query.push(" AND id=").push_bind(id.to_string());
@@ -143,23 +171,23 @@ pub(super) async fn candidate_ids(
 }
 
 pub(super) async fn captured_rows(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::PgConnection,
     ids: &[IdeaId],
 ) -> Result<Vec<(String, i64, Idea)>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     sqlx::query("SELECT rowid AS insertion_order,id,title,body,workspace_root_path,project_key,status,created_at,archived_at
-        FROM ideas WHERE id IN (SELECT value FROM json_each(?))")
+        FROM ideas WHERE id IN (SELECT value FROM forge.entries($1))")
         .bind(serde_json::to_string(ids)?).fetch_all(conn).await?
         .into_iter().map(|row| Ok((row.try_get("created_at")?,row.try_get("insertion_order")?,idea_row(row)?))).collect()
 }
 
-fn idea_row(r: sqlx::sqlite::SqliteRow) -> Result<Idea> {
+fn idea_row(r: sqlx::postgres::PgRow) -> Result<Idea> {
     parse_idea_row(r)
 }
 
-pub async fn update_status(pool: &SqlitePool, id: IdeaId, status: IdeaStatus) -> Result<()> {
+pub async fn update_status(pool: &PgPool, id: IdeaId, status: IdeaStatus) -> Result<()> {
     let mut tx = begin_registered_immediate_transaction(
         pool,
         crate::writer::class_a_operation(
@@ -176,7 +204,7 @@ pub async fn update_status(pool: &SqlitePool, id: IdeaId, status: IdeaStatus) ->
 }
 
 pub async fn update_status_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: IdeaId,
     status: IdeaStatus,
 ) -> Result<()> {
@@ -189,7 +217,7 @@ pub async fn update_status_tx(
     };
 
     sqlx::query(
-        r#"UPDATE ideas SET status = ?1, archived_at = COALESCE(?2, archived_at) WHERE id = ?3"#,
+        r#"UPDATE ideas SET status = $1, archived_at = COALESCE($2, archived_at) WHERE id = $3"#,
     )
     .bind(status_str)
     .bind(archived_at)

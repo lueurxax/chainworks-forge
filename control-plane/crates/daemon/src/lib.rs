@@ -19,3 +19,8 @@ pub use engine::lifecycle_reporter;
 #[cfg(test)]
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

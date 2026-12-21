@@ -1,10 +1,10 @@
 use anyhow::{Context, Result};
 
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
 use domain::routing::RoutingReceipt;
 
-pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, receipt: &RoutingReceipt) -> Result<()> {
+pub async fn insert_tx(tx: &mut Transaction<'_, Postgres>, receipt: &RoutingReceipt) -> Result<()> {
     insert_routing_receipt_query(receipt)
         .execute(&mut **tx)
         .await
@@ -12,7 +12,7 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, receipt: &RoutingReceip
     Ok(())
 }
 
-pub async fn insert(pool: &SqlitePool, receipt: &RoutingReceipt) -> Result<()> {
+pub async fn insert(pool: &PgPool, receipt: &RoutingReceipt) -> Result<()> {
     let mut tx = crate::writer::begin_registered_immediate_transaction(
         pool,
         crate::writer::class_a_operation(

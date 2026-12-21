@@ -4,22 +4,22 @@ use super::proof::GATE_CHECKS;
 use super::*;
 use db::writer::{register_shared_writer, DbWriter};
 use domain::ids::{IdeaId, StageExecutionId};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
-async fn fixture() -> Result<(SqlitePool, Run, DateTime<Utc>)> {
-    let pool = db::pool::create_pool("sqlite::memory:").await?;
+async fn fixture() -> Result<(PgPool, Run, DateTime<Utc>)> {
+    let pool = crate::pg_fixture::open("").await?;
     register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
     let now = Utc::now();
     let run_id = RunId::new();
     let idea = IdeaId::new();
     let workflow = json!({"workflow":{"execution":{"proposal_repair":"targeted_v1"}}}).to_string();
     let catalog = "{}";
-    sqlx::query("INSERT INTO ideas (id,title,body,created_at) VALUES (?,'test','test',?)")
+    sqlx::query("INSERT INTO ideas (id,title,body,created_at) VALUES ($1,'test','test',$2)")
         .bind(idea.to_string())
         .bind(now)
         .execute(&pool)
         .await?;
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash) VALUES (?,?,'running','wf','wf','x','x',?,?,?,?,?)")
+    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash) VALUES ($1,$2,'running','wf','wf','x','x',$3,$4,$5,$6,$7)")
         .bind(run_id.to_string()).bind(idea.to_string()).bind(now)
         .bind(&workflow).bind(catalog).bind(digest(&workflow)).bind(digest(catalog))
         .execute(&pool).await?;
@@ -93,7 +93,7 @@ fn operator() -> auth::Principal {
     operator
 }
 
-async fn freeze(pool: &SqlitePool, run: &Run, now: DateTime<Utc>) -> Result<Admission> {
+async fn freeze(pool: &PgPool, run: &Run, now: DateTime<Utc>) -> Result<Admission> {
     let mut tx = pool.begin().await?;
     let record = freeze_admission_tx(&mut tx, run, now).await?.unwrap();
     tx.commit().await?;
@@ -160,7 +160,7 @@ async fn disable_fences_new_runs_while_admitted_run_and_accepted_history_remain(
     assert!(enrolled.released());
 
     let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at) VALUES (?,?,'refine','Refine','running',?)")
+    sqlx::query("INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'refine','Refine','running',$3)")
         .bind(&stage).bind(run.id.to_string()).bind(now).execute(&pool).await?;
     let versions =
         std::collections::BTreeMap::from([("proposal_current".into(), "accepted".into())]);
@@ -191,8 +191,8 @@ async fn disable_fences_new_runs_while_admitted_run_and_accepted_history_remain(
 
     let new_id = RunId::new();
     sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash)
-        SELECT ?,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash
-        FROM runs WHERE id=?")
+        SELECT $1,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash
+        FROM runs WHERE id=$2")
         .bind(new_id.to_string()).bind(run.id.to_string()).execute(&pool).await?;
     let new_run = db::repos::runs::find_by_id(&pool, new_id).await?.unwrap();
     let held = freeze(&pool, &new_run, now).await?;

@@ -4,12 +4,12 @@
 use acp::{ApprovedMetadataRoot, ExecutionRequest};
 use anyhow::{ensure, Context, Result};
 use db::repos::{run_continuations, runs};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::path::{Path, PathBuf};
 
 /// Re-mint for each durable execution. Serialized requests never restore this
 /// capability. Ordinary runs retain ACP's original workspace confinement.
-pub async fn approve_metadata_root(pool: &SqlitePool, req: &mut ExecutionRequest) -> Result<()> {
+pub async fn approve_metadata_root(pool: &PgPool, req: &mut ExecutionRequest) -> Result<()> {
     req.approved_metadata_root = None;
     let Some(operation) = run_continuations::links(pool, &req.run_id.to_string())
         .await?
@@ -42,10 +42,10 @@ pub async fn approve_metadata_root(pool: &SqlitePool, req: &mut ExecutionRequest
     // Resolve the durable execution's actual owner, not an ID supplied only by
     // the request. Mediation and ordinary stage ownership keep their DB meaning.
     let owned: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_executions a WHERE a.id=? AND a.status='running'
-         AND a.agent_id=? AND a.provider=? AND a.stage_execution_id IS ?
-         AND (EXISTS(SELECT 1 FROM stage_executions s WHERE s.id=a.stage_execution_id AND s.run_id=?)
-           OR EXISTS(SELECT 1 FROM lead_conflict_mediations m WHERE m.id=a.lead_mediation_record_id AND m.run_id=?)))",
+        "SELECT EXISTS(SELECT 1 FROM agent_executions a WHERE a.id=$1 AND a.status='running'
+         AND a.agent_id=$2 AND a.provider=$3 AND a.stage_execution_id IS $4
+         AND (EXISTS(SELECT 1 FROM stage_executions s WHERE s.id=a.stage_execution_id AND s.run_id=$5)
+           OR EXISTS(SELECT 1 FROM lead_conflict_mediations m WHERE m.id=a.lead_mediation_record_id AND m.run_id=$6)))",
     )
     .bind(execution_id.to_string())
     .bind(&req.agent_id)

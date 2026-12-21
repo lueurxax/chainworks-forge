@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::{ensure, Context, Result};
 use domain::{discovery::{ExpectedOutputSpec, PrePromptExpectedOutputMetadata, StdDiscoveryFilesystem}, ids::RunId};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,21 +41,21 @@ pub(crate) fn output_directive(paths: &BTreeMap<String, PathBuf>, provider: &str
         serde_json::to_string(paths)?, serde_json::to_string(&serde_json::json!({"CHAINWORKS_OUTPUT":outputs}))?))
 }
 
-pub(crate) async fn defer_advance(pool: &SqlitePool, item: &str) -> Result<()> {
+pub(crate) async fn defer_advance(pool: &PgPool, item: &str) -> Result<()> {
     let mut tx = db::writer::begin_registered_immediate_transaction(
         pool, db::writer::class_a_operation("p114.file_export_defer",
             db::write_class::WriteLane::CriticalBarrier, item), "p114.file_export_defer",
     ).await?;
     sqlx::query("UPDATE work_items SET status='pending',started_at=NULL,
-        scheduled_at=?,last_error='p114_file_export_pending'
-        WHERE id=? AND kind='advance_run' AND status='running'")
+        scheduled_at=$1,last_error='p114_file_export_pending'
+        WHERE id=$2 AND kind='advance_run' AND status='running'")
         .bind((chrono::Utc::now()+chrono::Duration::seconds(1)).to_rfc3339())
         .bind(item).execute(&mut **tx).await?;
     tx.commit().await
 }
 
 pub(crate) async fn capture_candidate(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &str,
     execution: &str,
@@ -84,7 +84,7 @@ pub(crate) async fn capture_candidate(
             "p114_private_output_reference_rejected");
         let (_, _, _, _, bytes, _, _) = crate::executor::read_direct_file_ref_output(
             spec, part, baselines, &StdDiscoveryFilesystem,
-        ).context("p114_private_output_reference_rejected")?;
+        ).map_err(|reason| anyhow::anyhow!("p114_private_output_reference_rejected: {reason}"))?;
         ensure!(receipt.size_bytes == bytes.len() as u64
             && receipt.sha256 == db::evidence_spool::sha256_hex(&bytes),
             "p114_private_output_reference_rejected");

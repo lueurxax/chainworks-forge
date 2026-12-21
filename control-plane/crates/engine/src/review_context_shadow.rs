@@ -7,7 +7,7 @@ use anyhow::{ensure, Context, Result};
 use db::repos::{review_context, review_context_admission as admission, workflow_outputs};
 use domain::{ids::RunId, review_context::*};
 use serde_json::{json, Value};
-use sqlx::{Connection, SqliteConnection, SqlitePool};
+use sqlx::{Connection, PgConnection, PgPool};
 
 use crate::review_context_handoff::{WriterHandoff, CORPUS};
 
@@ -24,7 +24,7 @@ const REQUIRED: [&str; 7] = [
 /// Observe only a v1 refinement delivery. A failed result is committed before
 /// returning the dispatch hold; existing frozen runs are never downgraded.
 pub(crate) async fn observe_delivery(
-    pool: &SqlitePool,
+    pool: &PgPool,
     request: &acp::ExecutionRequest,
     payload: &Value,
     access_verified: bool,
@@ -33,7 +33,7 @@ pub(crate) async fn observe_delivery(
         return Ok(None);
     }
     let snapshot: Option<String> =
-        sqlx::query_scalar("SELECT workflow_snapshot_json FROM runs WHERE id=?")
+        sqlx::query_scalar("SELECT workflow_snapshot_json FROM runs WHERE id=$1")
             .bind(request.run_id.to_string())
             .fetch_one(pool)
             .await?;
@@ -149,7 +149,7 @@ fn output_reference(record: &workflow_outputs::OutputVersion) -> SourceReference
 }
 
 async fn required(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run: RunId,
     name: &str,
     generation: i64,
@@ -160,7 +160,7 @@ async fn required(
 }
 
 async fn build_expected(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     request: &acp::ExecutionRequest,
     payload: &Value,
 ) -> Result<Expected> {
@@ -171,7 +171,7 @@ async fn build_expected(
         "handoff execution mismatch"
     );
     let row:(Option<String>,Option<String>,Option<String>,Option<String>)=sqlx::query_as(
-        "SELECT workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash FROM runs WHERE id=?",
+        "SELECT workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash FROM runs WHERE id=$1",
     ).bind(request.run_id.to_string()).fetch_one(&mut *conn).await?;
     let pair = workflow::snapshot_integrity::verify_complete_pair_v1(
         row.0.as_deref(),
@@ -231,7 +231,7 @@ async fn build_expected(
         "accepted scope revision mismatch"
     );
     let (from,selected,target):(String,Option<String>,Option<String>)=sqlx::query_as(
-        "SELECT current_state_id,selected_transition_id,selected_next_state_id FROM workflow_transition_cursors WHERE run_id=? AND cursor_status IN ('graph_transition_selected','operator_transition_selected')",
+        "SELECT current_state_id,selected_transition_id,selected_next_state_id FROM workflow_transition_cursors WHERE run_id=$1 AND cursor_status IN ('graph_transition_selected','operator_transition_selected')",
     ).bind(request.run_id.to_string()).fetch_optional(&mut *conn).await?.context("writer cursor missing")?;
     let selected = selected.context("selected transition missing")?;
     let target = target.context("selected target missing")?;
@@ -655,7 +655,7 @@ mod tests {
     };
 
     async fn publish(
-        pool: &SqlitePool,
+        pool: &PgPool,
         run: RunId,
         stage: StageExecutionId,
         key: &str,
@@ -677,14 +677,14 @@ mod tests {
         .await
     }
 
-    async fn fixture() -> Result<(SqlitePool, acp::ExecutionRequest, Value, String)> {
-        fixture_in(db::pool::create_pool("sqlite::memory:").await?, false).await
+    async fn fixture() -> Result<(PgPool, acp::ExecutionRequest, Value, String)> {
+        fixture_in(crate::pg_fixture::open("").await?, false).await
     }
 
     async fn fixture_in(
-        pool: SqlitePool,
+        pool: PgPool,
         historical: bool,
-    ) -> Result<(SqlitePool, acp::ExecutionRequest, Value, String)> {
+    ) -> Result<(PgPool, acp::ExecutionRequest, Value, String)> {
         let run = RunId::new();
         let idea = IdeaId::new();
         let stage = StageExecutionId::new();
@@ -701,15 +701,15 @@ mod tests {
         }
         let snapshot = snapshot.to_string();
         let catalog = "{}";
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'test','test','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'test','test','2026-12-09T00:00:00Z')")
             .bind(idea.to_string())
             .execute(&pool)
             .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash) VALUES (?,?,'running','wf','wf','unused','unused','2026-12-09T00:00:00Z','refine',?,?,?,?)")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash) VALUES ($1,$2,'running','wf','wf','unused','unused','2026-12-09T00:00:00Z','refine',$3,$4,$5,$6)")
             .bind(run.to_string()).bind(idea.to_string()).bind(&snapshot).bind(catalog)
             .bind(db::evidence_spool::sha256_hex(snapshot.as_bytes())).bind(db::evidence_spool::sha256_hex(catalog.as_bytes())).execute(&pool).await?;
         for (id, name) in [(stage, "review"), (writer, "refine")] {
-            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,?,?,'running','2026-12-09T00:00:00Z')")
+            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,$3,$4,'running','2026-12-09T00:00:00Z')")
                 .bind(id.to_string()).bind(run.to_string()).bind(name).bind(name).execute(&pool).await?;
         }
         let gen = publish(
@@ -858,7 +858,7 @@ mod tests {
     }
 
     async fn enable_after_observation(
-        pool: &SqlitePool,
+        pool: &PgPool,
         request: &acp::ExecutionRequest,
         shadow: &admission::ShadowResult,
     ) -> Result<()> {
@@ -952,9 +952,9 @@ mod tests {
     #[tokio::test]
     async fn review_context_pre_metadata_v1_writer_resumes_exact_accepted_pass() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let url = format!("sqlite://{}?mode=rwc", dir.path().join("old.db").display());
-        async fn reopen(url: &str) -> Result<SqlitePool> {
-            let pool = db::pool::create_pool(url).await?;
+        let url = format!("{}", dir.path().join("old.db").display());
+        async fn reopen(url: &str) -> Result<PgPool> {
+            let pool = crate::pg_fixture::open(url).await?;
             db::writer::register_shared_writer(
                 &pool,
                 std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
@@ -1160,7 +1160,7 @@ mod tests {
             bad.actual_projection["avg_score"]
         );
         let persisted: String =
-            sqlx::query_scalar("SELECT workflow_snapshot_json FROM runs WHERE id=?")
+            sqlx::query_scalar("SELECT workflow_snapshot_json FROM runs WHERE id=$1")
                 .bind(request.run_id.to_string())
                 .fetch_one(&pool)
                 .await?;
@@ -1184,7 +1184,7 @@ mod tests {
             .await?
             .unwrap();
         assert_eq!(denied.mismatch_dimensions, vec!["source_access"]);
-        sqlx::query("DELETE FROM review_context_heads WHERE run_id=?")
+        sqlx::query("DELETE FROM review_context_heads WHERE run_id=$1")
             .bind(request.run_id.to_string())
             .execute(&pool)
             .await?;
@@ -1199,7 +1199,7 @@ mod tests {
             .mismatch_dimensions
             .contains(&"invalid_expected_projection".into()));
         let persisted: String =
-            sqlx::query_scalar("SELECT workflow_snapshot_json FROM runs WHERE id=?")
+            sqlx::query_scalar("SELECT workflow_snapshot_json FROM runs WHERE id=$1")
                 .bind(request.run_id.to_string())
                 .fetch_one(&pool)
                 .await?;

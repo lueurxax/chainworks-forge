@@ -5,7 +5,7 @@ use sqlx::Row;
 
 /// Compatibility is bound to the persisted invocation, not a plausible output alias.
 pub(super) async fn declared_output(
-    pool: &SqlitePool,
+    pool: &PgPool,
     source: &Run,
     plan: &RunPlan,
     artifact: &Artifact,
@@ -18,17 +18,17 @@ pub(super) async fn declared_output(
     let row = sqlx::query("SELECT e.stage_execution_id,e.status,f.failure_kind,f.valid_required_outputs,f.output_settlement,s.iteration,s.attempt_number FROM agent_executions e
         JOIN stage_executions s ON s.id=e.stage_execution_id
         JOIN agent_execution_runtime_facts f ON f.agent_execution_id=e.id
-        WHERE e.id=? AND s.run_id=? AND s.stage_id=? AND e.agent_id=? AND e.provider=?
+        WHERE e.id=$1 AND s.run_id=$2 AND s.stage_id=$3 AND e.agent_id=$4 AND e.provider=$5
           AND e.owner_kind='stage_execution' AND e.owner_id=s.id
           AND e.status IN ('completed','failed') AND e.completed_at IS NOT NULL
           AND s.status IN ('completed','failed','blocked')
           AND f.output_settlement IN ('valid_outputs_from_completed_execution','valid_outputs_from_failed_execution','valid_outputs_from_repair')
-          AND NOT EXISTS(SELECT 1 FROM validation_failure_records v WHERE v.artifact_id=?)")
+          AND NOT EXISTS(SELECT 1 FROM validation_failure_records v WHERE v.artifact_id=$6)")
         .bind(execution).bind(source.id.to_string()).bind(&artifact.stage_id)
         .bind(&artifact.agent_id).bind(&artifact.provider).bind(artifact.id.to_string())
         .fetch_optional(pool).await?.context("artifact_provenance_invalid: unsettled or foreign producer")?;
     let stage: String = row.try_get("stage_execution_id")?;
-    let payloads: Vec<(String,String)> = sqlx::query_as("SELECT id,payload_json FROM work_items WHERE kind='invoke_agent' AND run_id=? AND stage_id=? AND status IN ('completed','failed') AND json_valid(payload_json) AND json_extract(payload_json,'$.stage_execution_id')=? AND json_extract(payload_json,'$.p058_claimed.agent_execution_id')=? LIMIT 2")
+    let payloads: Vec<(String,String)> = sqlx::query_as("SELECT id,payload_json FROM work_items WHERE kind='invoke_agent' AND run_id=$1 AND stage_id=$2 AND status IN ('completed','failed') AND forge.valid_json(payload_json) AND forge.field(payload_json,'$.stage_execution_id')=$3 AND forge.field(payload_json,'$.p058_claimed.agent_execution_id')=$4 LIMIT 2")
         .bind(source.id.to_string()).bind(&artifact.stage_id).bind(&stage).bind(execution).fetch_all(pool).await?;
     let [(work, raw)] = payloads.as_slice() else {
         anyhow::bail!("artifact_provenance_invalid: missing or ambiguous producer invocation");
@@ -122,7 +122,7 @@ pub(super) async fn declared_output(
             "artifact_provenance_invalid: mixed output settlement"
         );
         if domain::artifact_contracts::known_contract_id(&expected_contract) {
-            let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifact_contract_generations g WHERE g.run_id=? AND g.artifact_id=? AND g.contract_id=? AND g.source_agent_execution_id=? AND g.source_stage_execution_id=? AND g.valid=1 AND g.source_generation_verified=1 AND g.output_settlement='valid_outputs_from_completed_execution' AND (? OR EXISTS(SELECT 1 FROM active_artifact_contracts a WHERE a.generation_id=g.generation_id AND a.run_id=g.run_id AND a.contract_id=g.contract_id)))")
+            let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifact_contract_generations g WHERE g.run_id=$1 AND g.artifact_id=$2 AND g.contract_id=$3 AND g.source_agent_execution_id=$4 AND g.source_stage_execution_id=$5 AND g.valid=1 AND g.source_generation_verified=1 AND g.output_settlement='valid_outputs_from_completed_execution' AND ($6 OR EXISTS(SELECT 1 FROM active_artifact_contracts a WHERE a.generation_id=g.generation_id AND a.run_id=g.run_id AND a.contract_id=g.contract_id)))")
                 .bind(source.id.to_string()).bind(artifact.id.to_string()).bind(&expected_contract).bind(execution).bind(&stage).bind(preserved_generation).fetch_one(pool).await?;
             ensure!(
                 valid,

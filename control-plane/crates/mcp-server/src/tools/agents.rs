@@ -1,6 +1,6 @@
 use anyhow::Result;
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::collections::BTreeMap;
 
 use crate::protocol::McpTool;
@@ -280,7 +280,7 @@ pub fn tool_specs() -> Vec<McpTool> {
 pub async fn execute(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
     acp_runtime: Option<&acp::AcpRuntimeManager>,
 ) -> Result<serde_json::Value> {
@@ -371,7 +371,7 @@ fn continuation_status_schema() -> serde_json::Value {
 
 async fn handle_continuation_status(
     params: &serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
     let agent_execution_id = params["agent_execution_id"]
@@ -449,7 +449,7 @@ async fn handle_continuation_status(
 
 async fn handle_continuation_candidates(
     params: &serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
     let run_id = params["run_id"]
@@ -501,7 +501,7 @@ async fn handle_continuation_candidates(
 /// Wrong-run Operator    → auth_failure, audit row outcome=denied, no existence oracle
 async fn handle_attach_receipt_get(
     params: &serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
     let continuation_id = params["continuation_id"]
@@ -1495,7 +1495,7 @@ fn continuation_capability_rejection(
 /// security-critical code.
 #[allow(dead_code)]
 async fn verify_lead_auto_artifacts(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_execution_id: &str,
     lead_decision_artifact_id: &str,
     supplied_artifact_sha256: &str,
@@ -1790,7 +1790,7 @@ fn lead_auto_agent_opaque_rejection() -> serde_json::Value {
 
 async fn handle_continue_work(
     params: &serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
     acp_runtime: Option<&acp::AcpRuntimeManager>,
 ) -> Result<serde_json::Value> {
@@ -2661,7 +2661,7 @@ mod tests {
 
     #[tokio::test]
     async fn attach_receipt_get_rejects_operator_without_run_id_before_lookup() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::registered("").await.unwrap();
         let principal = auth::Principal::new("operator", auth::PrincipalClass::Operator);
         let result = execute(
             "agents.attach_receipt.get",
@@ -2684,20 +2684,18 @@ mod tests {
         );
     }
 
-    async fn attach_receipt_test_pool() -> SqlitePool {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
-        sqlite_fixture::execute!(&pool, "PRAGMA foreign_keys = OFF");
+    async fn attach_receipt_test_pool() -> PgPool {
+        let pool = crate::pg_fixture::registered("").await.unwrap();
         pool
     }
 
-    async fn seed_attach_receipt_row(pool: &SqlitePool) {
+    async fn seed_attach_receipt_row(pool: &PgPool) {
         let now = "2026-01-01T00:00:00Z";
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES('70000000-0000-4000-8000-000000000086','receipt','receipt',?)")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES('70000000-0000-4000-8000-000000000086','receipt','receipt',$1)")
             .bind(now).execute(pool).await.unwrap();
-        sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES('60000000-0000-4000-8000-000000000086','70000000-0000-4000-8000-000000000086','p086','P086','repo','artifacts',?)")
+        sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES('60000000-0000-4000-8000-000000000086','70000000-0000-4000-8000-000000000086','p086','P086','repo','artifacts',$1)")
             .bind(now).execute(pool).await.unwrap();
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             pool,
             r#"INSERT INTO agent_work_continuations
                (id, run_id, stage_execution_id, agent_execution_id, command_journal_id,
@@ -2708,8 +2706,8 @@ mod tests {
                VALUES
                ('cont-attach-1', '60000000-0000-4000-8000-000000000086', 'stage-exec-1', 'agent-exec-1', NULL,
                 'provider_session_resurrection', 'operator_mcp', 'succeeded',
-                'scope', 'key', ?1, 'artifact-attach-1',
-                ?2, ?2, 'completed', NULL, ?2)"#,
+                'scope', 'key', $1, 'artifact-attach-1',
+                $2, $2, 'completed', NULL, $2)"#,
             "a".repeat(64),
             now,
         );

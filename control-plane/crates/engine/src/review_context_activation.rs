@@ -11,7 +11,7 @@ use db::repos::review_context_admission::{
     self as admission, AdmissionState, GateAttestation, RuntimeLaneProof,
 };
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::{Child, Command},
@@ -259,7 +259,7 @@ async fn source_revision(root: &Path) -> Result<String> {
 /// exports, bind source/log digests and atomically enable against the requested
 /// revision. No workflow, stage, sourceproof or live run is manufactured.
 pub async fn attest_and_enable(
-    pool: &SqlitePool,
+    pool: &PgPool,
     expected_revision: i64,
 ) -> Result<AdmissionState> {
     let state = admission::readback(pool).await?;

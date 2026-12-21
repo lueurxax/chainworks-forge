@@ -68,7 +68,7 @@ fn topology(workflow: &WorkflowFile) -> anyhow::Result<Value> {
 }
 
 pub(super) async fn validate_frontier(
-    pool: &SqlitePool,
+    pool: &PgPool,
     source: &Run,
     plan: &RunPlan,
     observation: &db::repos::run_continuation_witness::Observation,
@@ -85,7 +85,7 @@ pub(super) async fn validate_frontier(
         "unsupported_frontier"
     );
     let topology = topology(&frozen)?;
-    let incoming: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuations WHERE successor_run_id=? AND phase='activated')")
+    let incoming: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuations WHERE successor_run_id=$1 AND phase='activated')")
         .bind(source.id.to_string()).fetch_one(pool).await?;
     if incoming {
         let target = workflow::carry_forward::validate_continuation_target_v1(plan.clone())
@@ -209,12 +209,12 @@ pub(super) async fn validate_frontier(
         cursor.len() <= 4096,
         "continuation_budget_exceeded: source cursor"
     );
-    let released: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM side_effects WHERE run_id=?1) OR EXISTS(SELECT 1 FROM approvals WHERE run_id=?1 AND stage_id='state_11_manual_release')")
+    let released: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM side_effects WHERE run_id=$1) OR EXISTS(SELECT 1 FROM approvals WHERE run_id=$1 AND stage_id='state_11_manual_release')")
         .bind(source.id.to_string()).fetch_one(pool).await?;
     ensure!(!released, "unsupported_frontier: release admitted");
     // Admission needs an actual historical decision, independently of its optional
     // proposal binding. This grant never authorizes the successor.
-    let granted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM approvals WHERE run_id=? AND stage_id='state_6_implementation_approval' AND decision='granted' AND decided_at IS NOT NULL)")
+    let granted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM approvals WHERE run_id=$1 AND stage_id='state_6_implementation_approval' AND decision='granted' AND decided_at IS NOT NULL)")
         .bind(source.id.to_string()).fetch_one(pool).await?;
     ensure!(
         granted,

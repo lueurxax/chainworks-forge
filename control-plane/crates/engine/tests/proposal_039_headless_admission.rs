@@ -59,7 +59,7 @@ struct Calls {
 struct FixtureHost {
     snapshot: Mutex<HostSnapshot>,
     calls: Mutex<Calls>,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
 }
 
 #[async_trait::async_trait]
@@ -148,7 +148,7 @@ struct Fixture {
     main: PathBuf,
     source: PathBuf,
     checkout: PathBuf,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     writer: Arc<DbWriter>,
     run: Run,
     agent: ResolvedAgent,
@@ -404,9 +404,9 @@ impl Fixture {
         assert!(calls.opens.is_empty() && calls.reads.is_empty());
         drop(calls);
         let effects: i64 =
-            sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_effect_attempts");
+            pg_test_support::scalar!(&self.pool, "SELECT count(*) FROM xcode_effect_attempts");
         let holds: i64 =
-            sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds");
+            pg_test_support::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds");
         assert_eq!(
             (effects, holds),
             (0, 0),
@@ -548,7 +548,7 @@ async fn cf18_exact_successor_grant_admits_carried_root_and_read_not_source_or_m
         serde_json::to_value(f.successor_project.key()).unwrap()
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT count(*) FROM xcode_project_holds"),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT count(*) FROM xcode_project_holds"),
         0
     );
     assert_eq!(

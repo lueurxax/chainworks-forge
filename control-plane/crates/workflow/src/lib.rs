@@ -1,6 +1,7 @@
 pub mod carry_forward;
 pub mod catalog;
 pub mod compiler;
+pub mod condition;
 pub mod definition;
 pub mod direct_command;
 pub mod escalation_policy;
@@ -8,3 +9,4 @@ pub mod plan;
 mod skill_bundle;
 pub mod snapshot_integrity;
 pub mod transition_lint;
+pub mod versioned_admission;

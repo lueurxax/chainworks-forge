@@ -556,7 +556,7 @@ agents:
 }
 
 // The scheduler's indexed cutoff delays claims of freshly queued work.
-async fn claim_steward_item(pool: &sqlx::SqlitePool) -> db::work_item::WorkItem {
+async fn claim_steward_item(pool: &sqlx::PgPool) -> db::work_item::WorkItem {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let Some(item) = work_items::claim_next(pool).await.unwrap() {

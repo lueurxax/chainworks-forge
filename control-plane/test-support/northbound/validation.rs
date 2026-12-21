@@ -7,14 +7,14 @@ use domain::validation::{
 };
 
 pub(crate) async fn seed_validation_attempt(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
 ) -> (StageExecutionId, AgentExecutionId) {
     seed_validation_attempt_with(pool, run_id, |_| None).await
 }
 
 pub(crate) async fn seed_validation_attempt_with(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     xcode_observation: impl FnOnce(AgentExecutionId) -> Option<String>,
 ) -> (StageExecutionId, AgentExecutionId) {

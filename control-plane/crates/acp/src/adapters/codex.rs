@@ -64,6 +64,8 @@ impl AcpAdapter for CodexAdapter {
         false
     }
 
+    fn source_executable(&self) -> Option<&str> { Some(&self.binary_path) }
+
     fn prepare_launch_spec(
         &self,
         req: &ExecutionRequest,

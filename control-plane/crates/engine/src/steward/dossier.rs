@@ -5,7 +5,7 @@ use db::repos::{agent_executions, approvals, artifacts, stages};
 use domain::run::Run;
 use serde::Serialize;
 use sqlx::Row;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 #[derive(Debug, Serialize)]
 pub struct RunDossier {
@@ -68,7 +68,7 @@ pub struct ArtifactSummary {
     pub checksum_sha256: Option<String>,
 }
 
-pub async fn build_dossier(pool: &SqlitePool, run: &Run) -> Result<RunDossier> {
+pub async fn build_dossier(pool: &PgPool, run: &Run) -> Result<RunDossier> {
     let stages = stages::list_by_run(pool, run.id).await?;
     let approvals = approvals::list_by_run(pool, run.id).await?;
     let artifacts = artifacts::list_by_run(pool, run.id).await?;
@@ -142,14 +142,14 @@ pub async fn build_dossier(pool: &SqlitePool, run: &Run) -> Result<RunDossier> {
     })
 }
 
-async fn load_execution_costs(pool: &SqlitePool, run_id: &str) -> Result<BTreeMap<String, i64>> {
+async fn load_execution_costs(pool: &PgPool, run_id: &str) -> Result<BTreeMap<String, i64>> {
     let rows = sqlx::query(
         r#"
         SELECT ae.id AS agent_execution_id, COALESCE(sg.cumulative_cost_cents, 0) AS cost_cents
         FROM agent_executions ae
         JOIN stage_executions se ON se.id = ae.stage_execution_id
         LEFT JOIN session_generations sg ON sg.id = ae.session_generation_id
-        WHERE se.run_id = ?1
+        WHERE se.run_id = $1
         "#,
     )
     .bind(run_id)

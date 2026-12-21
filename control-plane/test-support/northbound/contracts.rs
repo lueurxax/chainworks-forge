@@ -28,7 +28,7 @@ pub(crate) fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
 }
 
 pub(crate) async fn seed_p094_boundary_status(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     fixture_prefix: &str,
 ) {
@@ -135,7 +135,7 @@ pub(crate) async fn seed_p094_boundary_status(
     .unwrap();
 }
 
-pub(crate) async fn seed_run(pool: &sqlx::SqlitePool, boundary_root_prefix: Option<&str>) -> RunId {
+pub(crate) async fn seed_run(pool: &sqlx::PgPool, boundary_root_prefix: Option<&str>) -> RunId {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     ideas::insert(
@@ -163,7 +163,7 @@ pub(crate) async fn seed_run(pool: &sqlx::SqlitePool, boundary_root_prefix: Opti
     run_id
 }
 
-pub(crate) async fn seed_prepush_generation(pool: &sqlx::SqlitePool, run_id: RunId) {
+pub(crate) async fn seed_prepush_generation(pool: &sqlx::PgPool, run_id: RunId) {
     artifact_contracts::upsert_generation_and_rebuild(
         pool,
         ActiveArtifactGenerationInput {
@@ -188,7 +188,7 @@ pub(crate) async fn seed_prepush_generation(pool: &sqlx::SqlitePool, run_id: Run
     .unwrap();
 }
 
-pub(crate) async fn seed_audit_override(pool: &sqlx::SqlitePool, run_id: RunId, journal_id: &str) {
+pub(crate) async fn seed_audit_override(pool: &sqlx::PgPool, run_id: RunId, journal_id: &str) {
     artifact_contracts::create_override_and_rebuild(
         pool,
         ArtifactContractOverrideInput {

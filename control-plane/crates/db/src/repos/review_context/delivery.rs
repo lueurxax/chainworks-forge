@@ -3,9 +3,9 @@
 use anyhow::Result;
 use domain::{ids::RunId, review_context::SourceReference};
 use serde_json::{json, Value};
-use sqlx::{Connection, SqliteConnection, SqlitePool};
+use sqlx::{Connection, PgConnection, PgPool};
 
-pub async fn readback_json(pool: &SqlitePool, run: RunId) -> Result<Value> {
+pub async fn readback_json(pool: &PgPool, run: RunId) -> Result<Value> {
     let mut connection = pool.acquire().await?;
     let mut tx = connection.begin().await?;
     let result = readback_json_conn(&mut tx, run).await?;
@@ -13,12 +13,12 @@ pub async fn readback_json(pool: &SqlitePool, run: RunId) -> Result<Value> {
     Ok(result)
 }
 
-pub async fn readback_json_conn(conn: &mut SqliteConnection, run: RunId) -> Result<Value> {
+pub async fn readback_json_conn(conn: &mut PgConnection, run: RunId) -> Result<Value> {
     super::capture::capture_conn(conn, run).await?.into_value()
 }
 
-pub(super) async fn delivery(conn: &mut SqliteConnection, run: RunId) -> Result<Value> {
-    let packet:Option<String>=sqlx::query_scalar("SELECT validation_failure_json FROM stage_executions WHERE run_id=? AND json_valid(validation_failure_json) AND json_extract(validation_failure_json,'$.review_package_status') IS NOT NULL ORDER BY started_at DESC,id DESC LIMIT 1")
+pub(super) async fn delivery(conn: &mut PgConnection, run: RunId) -> Result<Value> {
+    let packet:Option<String>=sqlx::query_scalar("SELECT validation_failure_json FROM stage_executions WHERE run_id=$1 AND forge.valid_json(validation_failure_json) AND forge.field(validation_failure_json,'$.review_package_status') IS NOT NULL ORDER BY started_at DESC,id DESC LIMIT 1")
         .bind(run.to_string()).fetch_optional(&mut *conn).await?;
     if let Some(packet) = packet {
         let packet: Value = serde_json::from_str(&packet)?;

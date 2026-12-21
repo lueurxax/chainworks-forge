@@ -17,7 +17,7 @@ pub(super) struct ReviewerScenario {
 }
 
 impl ReviewerScenario {
-    pub(super) async fn seed(pool: &SqlitePool, workflow_id: &str, case: ReviewCase<'_>) -> Self {
+    pub(super) async fn seed(pool: &PgPool, workflow_id: &str, case: ReviewCase<'_>) -> Self {
         let rich = matches!(
             case,
             ReviewCase::AutoContract | ReviewCase::DurableTier { .. }
@@ -135,9 +135,9 @@ impl ReviewerScenario {
               escalation_policy_id, escalation_policy_hash, escalation_tier_id,
               escalation_tier_kind_raw, escalation_trigger_raw, escalation_digest_version,
               escalation_ledger_id)
-             VALUES (?1, ?2, 'proposal_reviewer_product_owner', 'claude_acp', 'claude',
-                     'sonnet', 'failed', ?3, ?4, 'stage_execution', ?2,
-                     ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES ($1, $2, 'proposal_reviewer_product_owner', 'claude_acp', 'claude',
+                     'sonnet', 'failed', $3, $4, 'stage_execution', $2,
+                     $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(execution_id.to_string())
         .bind(stage.id.to_string())

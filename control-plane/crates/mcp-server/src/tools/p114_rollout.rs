@@ -3,7 +3,7 @@ use chrono::Utc;
 use engine::p114_rollout::{self, CheckerCostReceipt, Receipt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::protocol::McpTool;
 
@@ -66,7 +66,7 @@ enum Request {
 }
 
 pub async fn execute(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: Value,
     principal: &auth::Principal,
 ) -> Result<Value> {

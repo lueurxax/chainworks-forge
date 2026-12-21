@@ -3,7 +3,7 @@ use super::*;
 const PER_DEFECT_ATTEMPTS: i64 = 2;
 
 pub(super) async fn reserve_attempt(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     parent: &RevisionMetadata,
     grant: &AmendmentGrant,
     defect_id: &str,
@@ -11,9 +11,9 @@ pub(super) async fn reserve_attempt(
     let limit = i64::from(grant.request.max_amendments);
     let changed = sqlx::query(
         "UPDATE workflow_proposal_draft_heads
-         SET budget_limit=COALESCE(budget_limit,?1),grants_issued=grants_issued+1
-         WHERE run_id=?2 AND root_revision_id=?3 AND tip_revision_id=?4
-           AND (budget_limit IS NULL OR budget_limit=?1) AND grants_issued<?1",
+         SET budget_limit=COALESCE(budget_limit,$1),grants_issued=grants_issued+1
+         WHERE run_id=$2 AND root_revision_id=$3 AND tip_revision_id=$4
+           AND (budget_limit IS NULL OR budget_limit=$1) AND grants_issued<$1",
     )
     .bind(limit)
     .bind(parent.basis.run_id.to_string())
@@ -28,10 +28,10 @@ pub(super) async fn reserve_attempt(
     let attempt: Option<i64> = sqlx::query_scalar(
         "INSERT INTO workflow_proposal_draft_attempts
             (run_id,root_revision_id,defect_id,defect_attempt,grant_id,outcome)
-         SELECT ?1,?2,?3,used+1,?4,'reserved'
+         SELECT $1,$2,$3,used+1,$4,'reserved'
          FROM (SELECT COALESCE(MAX(defect_attempt),0) AS used
-               FROM workflow_proposal_draft_attempts WHERE root_revision_id=?2 AND defect_id=?3)
-         WHERE used<?5 RETURNING defect_attempt",
+               FROM workflow_proposal_draft_attempts WHERE root_revision_id=$2 AND defect_id=$3)
+         WHERE used<$5 RETURNING defect_attempt",
     )
     .bind(parent.basis.run_id.to_string())
     .bind(&parent.root_revision_id)
@@ -44,20 +44,20 @@ pub(super) async fn reserve_attempt(
 }
 
 pub(super) async fn amendment_attempt(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     parent: &RevisionMetadata,
     grant: &AmendmentGrant,
     provider_response: bool,
 ) -> Result<i64> {
     let (defect, number, outcome): (String, i64, String) = sqlx::query_as(
         "SELECT defect_id,defect_attempt,outcome FROM workflow_proposal_draft_attempts
-         WHERE grant_id=? ORDER BY defect_attempt DESC LIMIT 1",
+         WHERE grant_id=$1 ORDER BY defect_attempt DESC LIMIT 1",
     )
     .bind(&grant.grant_id)
     .fetch_one(&mut *conn)
     .await?;
     let dispatched: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM workflow_proposal_draft_dispatches WHERE grant_id=?)",
+        "SELECT EXISTS(SELECT 1 FROM workflow_proposal_draft_dispatches WHERE grant_id=$1)",
     )
     .bind(&grant.grant_id)
     .fetch_one(&mut *conn)
@@ -105,7 +105,7 @@ impl Rejection {
 }
 
 pub(super) async fn record_amendment_attempt(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     req: &AmendDraft,
     attempt: i64,
     request_hash: &str,
@@ -113,8 +113,8 @@ pub(super) async fn record_amendment_attempt(
 ) -> Result<()> {
     let changed = sqlx::query(
         "UPDATE workflow_proposal_draft_attempts
-         SET outcome=?,rejected_key=?,rejected_hash=?,rejection_code=?
-         WHERE grant_id=? AND defect_attempt=? AND outcome='reserved'",
+         SET outcome=$1,rejected_key=$2,rejected_hash=$3,rejection_code=$4
+         WHERE grant_id=$5 AND defect_attempt=$6 AND outcome='reserved'",
     )
     .bind(if rejection.is_some() {
         "rejected"
@@ -136,13 +136,13 @@ pub(super) async fn record_amendment_attempt(
 }
 
 pub(super) async fn replay_rejection(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     req: &AmendDraft,
     hash: &str,
 ) -> Result<Option<Rejection>> {
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT rejected_hash,rejection_code FROM workflow_proposal_draft_attempts
-         WHERE run_id=? AND rejected_key=?",
+         WHERE run_id=$1 AND rejected_key=$2",
     )
     .bind(req.basis.run_id.to_string())
     .bind(&req.idempotency_key)

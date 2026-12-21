@@ -35,6 +35,7 @@ pub mod recovery;
 pub mod review_context_activation;
 pub mod release;
 pub mod p114_rollout;
+pub mod p117_readback;
 pub mod rollout_contract_preflight;
 pub mod run_carry_forward;
 pub mod session;
@@ -64,3 +65,12 @@ mod test_workflow;
 pub(crate) mod review_context_handoff;
 
 pub mod review_storage_activation;
+
+pub mod execution_broker;
+
+pub mod execution_source_dispatch;
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

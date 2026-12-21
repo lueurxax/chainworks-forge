@@ -5,11 +5,12 @@ use anyhow::{ensure, Context, Result};
 use db::repos::{review_context, workflow_outputs};
 use domain::ids::RunId;
 use domain::review_context::{
-    CriterionAssignment, DecisionIssuer, EvidenceReference, EvidenceSelector, SourceIssueReference, ReviewCriterion, ReviewItemDecisionV1,
-    ReviewItemRevision, ReviewerScopePlan, SourceReference,
+    CriterionAssignment, DecisionIssuer, EvidenceReference, EvidenceSelector, ReviewCriterion,
+    ReviewItemDecisionV1, ReviewItemRevision, ReviewerScopePlan, SourceIssueReference,
+    SourceReference,
 };
 use serde_json::Value;
-use sqlx::SqliteConnection;
+use sqlx::PgConnection;
 
 fn source_reference(run_id: RunId, value: &Value) -> Result<SourceReference> {
     ensure!(
@@ -37,26 +38,35 @@ fn source_reference(run_id: RunId, value: &Value) -> Result<SourceReference> {
 }
 
 pub(crate) async fn backlog_items(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     frontier: i64,
     backlog_json: &Value,
 ) -> Result<Vec<ReviewItemRevision>> {
     // Only the explicitly frozen pre-metadata v1 contract accepts its original
     // backlog shape. Verify its stored digest before using the historical exception.
-    let row: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT workflow_snapshot_json,workflow_snapshot_hash FROM runs WHERE id=?",
-    ).bind(run_id.to_string()).fetch_one(&mut *conn).await?;
+    let row: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT workflow_snapshot_json,workflow_snapshot_hash FROM runs WHERE id=$1")
+            .bind(run_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
     let historical = if let Some(raw) = row.0 {
         let snapshot: Value = serde_json::from_str(&raw)?;
         let metadata = &snapshot["workflow"];
         if let Some(version) = metadata.get("review_obligation_schema_version") {
-            ensure!(version.as_u64() == Some(u64::from(domain::review_context::REVIEW_OBLIGATION_SCHEMA_VERSION)),
-                "unsupported review obligation schema version");
+            ensure!(
+                version.as_u64()
+                    == Some(u64::from(
+                        domain::review_context::REVIEW_OBLIGATION_SCHEMA_VERSION
+                    )),
+                "unsupported review obligation schema version"
+            );
             false
         } else if metadata["review_context_contract_version"] == "v1" {
-            ensure!(row.1.as_deref() == Some(db::evidence_spool::sha256_hex(raw.as_bytes()).as_str()),
-                "historical review workflow snapshot integrity mismatch");
+            ensure!(
+                row.1.as_deref() == Some(db::evidence_spool::sha256_hex(raw.as_bytes()).as_str()),
+                "historical review workflow snapshot integrity mismatch"
+            );
             true
         } else {
             false
@@ -210,7 +220,10 @@ pub(crate) async fn backlog_items(
                         "criterion evidence belongs to another run"
                     );
                     ensure!(
-                        criterion.source_issue_ids.iter().any(|issue| issue.source == evidence.source),
+                        criterion
+                            .source_issue_ids
+                            .iter()
+                            .any(|issue| issue.source == evidence.source),
                         "criterion evidence is outside its declared sources"
                     );
                     if !criterion_sources.contains_key(&evidence.source) {
@@ -269,7 +282,9 @@ pub(crate) async fn backlog_items(
             obligation: if historical {
                 None
             } else {
-                Some(domain::review_context::ReviewObligation::from_backlog_item(item)?)
+                Some(domain::review_context::ReviewObligation::from_backlog_item(
+                    item,
+                )?)
             },
             criteria,
         });
@@ -385,8 +400,81 @@ fn validate_criterion_coverage(
 }
 
 /// The accepted backlog is visible before a writer or subsequent reviewer starts.
+/// Pin immutable evidence belonging to omitted siblings that the aggregate will
+/// retain under an older origin. Current items are pinned by the normal strict
+/// prevalidation. Do not fetch unrelated historical plans or infer permissions
+/// from editable text: these are typed, already accepted criterion references.
+pub(crate) async fn pin_retained_backlog_sources(
+    pool: &sqlx::PgPool,
+    run: RunId,
+    outputs: &BTreeMap<String, String>,
+) -> Result<()> {
+    let Some(body) = outputs.get("score_lift_backlog") else {
+        return Ok(());
+    };
+    let backlog: Value = serde_json::from_str(body)?;
+    let pass = backlog["review_pass_id"]
+        .as_str()
+        .context("backlog has no pass")?;
+    let mut replaced = BTreeMap::<String, BTreeSet<String>>::new();
+    for item in backlog["items"]
+        .as_array()
+        .context("backlog items unavailable")?
+    {
+        if let Some(origin) = item["source_review_pass_id"]
+            .as_str()
+            .filter(|origin| *origin != pass)
+        {
+            replaced.entry(origin.into()).or_default().insert(
+                item["id"]
+                    .as_str()
+                    .context("backlog item has no ID")?
+                    .into(),
+            );
+        }
+    }
+    if replaced.is_empty() {
+        return Ok(());
+    }
+    let mut conn = pool.acquire().await?;
+    let retained = review_context::current_scope_plans_conn(&mut conn, run).await?;
+    let mut sources = BTreeMap::<(String, i64), SourceReference>::new();
+    for (origin, ids) in replaced {
+        let plan = retained
+            .get(&origin)
+            .context("explicit item origin is not an accepted pass")?;
+        for item in plan
+            .items
+            .iter()
+            .filter(|item| !ids.contains(&item.item_id))
+        {
+            for criterion in &item.criteria {
+                for source in criterion
+                    .sources
+                    .iter()
+                    .map(|e| &e.source)
+                    .chain(criterion.source_issue_ids.iter().map(|issue| &issue.source))
+                {
+                    ensure!(
+                        source.run_id == run,
+                        "retained evidence belongs to another run"
+                    );
+                    let key = (source.name.clone(), source.producing_generation);
+                    if let Some(old) = sources.insert(key, source.clone()) {
+                        ensure!(old == *source, "conflicting retained source identity");
+                    }
+                }
+            }
+        }
+    }
+    for source in sources.values() {
+        review_context::verify_source_tx(&mut conn, source).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn register_accepted_backlog_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     generation: i64,
     outputs: &BTreeMap<String, String>,
@@ -398,9 +486,10 @@ pub(crate) async fn register_accepted_backlog_tx(
     let backlog = workflow_outputs::read_at_conn(conn, run_id, "score_lift_backlog", generation)
         .await?
         .context("accepted backlog not found")?;
-    let proposal = workflow_outputs::read_at_conn(conn, run_id, "proposal_current", generation)
-        .await?
-        .context("accepted backlog has no proposal")?;
+    let proposal =
+        workflow_outputs::read_at_metadata_conn(conn, run_id, "proposal_current", generation)
+            .await?
+            .context("accepted backlog has no proposal")?;
     let source_pass = value["review_pass_id"]
         .as_str()
         .context("backlog has no pass")?;
@@ -472,7 +561,7 @@ pub(crate) async fn register_accepted_backlog_tx(
 /// The all-selected-reviewers assignment is declared before dispatch. Here its
 /// logical owners are bound to their completed, selected execution identities.
 pub(crate) async fn accept_review_scope_and_decisions_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     review_pass_id: &str,
     corpus: &Value,
@@ -501,18 +590,11 @@ pub(crate) async fn accept_review_scope_and_decisions_tx(
         let execution = record["agent_execution_id"]
             .as_str()
             .context("selected review has no execution")?;
-        let (payload,role):(String,String)=sqlx::query_as("SELECT w.payload_json,a.agent_id FROM work_items w JOIN agent_executions a ON a.id=json_extract(w.payload_json,'$.p058_claimed.agent_execution_id') WHERE w.run_id=? AND a.id=? AND a.stage_execution_id=? AND w.status='completed' AND w.kind='invoke_agent'")
+        let (work_id,payload,role):(String,String,String)=sqlx::query_as("SELECT w.id,w.payload_json,a.agent_id FROM work_items w JOIN agent_executions a ON a.id=forge.field(w.payload_json,'$.p058_claimed.agent_execution_id') WHERE w.run_id=$1 AND a.id=$2 AND a.stage_execution_id=$3 AND w.status='completed' AND w.kind='invoke_agent'")
             .bind(run_id.to_string()).bind(execution).bind(review_pass_id).fetch_one(&mut *conn).await?;
         let payload: Value = serde_json::from_str(&payload)?;
-        let assignment: crate::review_context_handoff::ReviewScopeAssignment =
-            serde_json::from_value(payload["p113_reviewer_assignment"].clone())
-                .context("P113: selected execution lacks frozen reviewer assignment")?;
-        crate::review_context_handoff::assignment_sources(
-            &assignment,
-            run_id,
-            review_pass_id,
-            &role,
-        )?;
+        let assignment = review_context::reviewer_assignments::resolve_assignment_conn(conn,run_id,&work_id,&payload).await?;
+        crate::review_context_handoff::assignment_sources(&assignment,run_id,review_pass_id,&role)?;
         if let Some(first) = &frozen {
             ensure!(
                 first == &assignment,
@@ -612,7 +694,7 @@ pub(crate) async fn accept_review_scope_and_decisions_tx(
 
 /// Author responses are indexed from the same atomic publication as the draft.
 pub(crate) async fn record_author_coverage_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     outputs: &BTreeMap<String, String>,
 ) -> Result<()> {
@@ -642,7 +724,7 @@ pub(crate) async fn record_author_coverage_tx(
         }
     }
     let generation: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(generation),0) FROM workflow_output_generations WHERE run_id=?",
+        "SELECT COALESCE(MAX(generation),0) FROM workflow_output_generations WHERE run_id=$1",
     )
     .bind(run_id.to_string())
     .fetch_one(&mut *conn)
@@ -683,17 +765,24 @@ pub(crate) async fn record_author_coverage_tx(
 
 fn delivered_worktree(request: &acp::ExecutionRequest) -> Option<&str> {
     request.worktree_root.as_deref().filter(|root| {
-        !root.is_empty() && (request.execution_root().ok() == Some(*root)
-            || request.prompt.contains(*root)
-            || request.expected_output_paths.iter().any(|path| std::path::Path::new(path).starts_with(root))
-            || request.expected_outputs.iter().any(|spec| std::path::Path::new(&spec.target_path).starts_with(root)))
+        !root.is_empty()
+            && (request.execution_root().ok() == Some(*root)
+                || request.prompt.contains(*root)
+                || request
+                    .expected_output_paths
+                    .iter()
+                    .any(|path| std::path::Path::new(path).starts_with(root))
+                || request
+                    .expected_outputs
+                    .iter()
+                    .any(|spec| std::path::Path::new(&spec.target_path).starts_with(root)))
     })
 }
 
 /// Preserve legacy handoff semantics while applying explicitly configured
 /// source rights at the same dispatch boundary as the v1 transport.
 pub(crate) async fn admit_dispatch_context(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     request: &acp::ExecutionRequest,
     payload: &Value,
     versioned_review: bool,
@@ -711,9 +800,14 @@ pub(crate) async fn admit_dispatch_context(
                 role_id: request.agent_id.clone(),
                 agent_execution_id: execution.to_string(),
             };
-            review_source_access::admit_provider_request(pool, &recipient, &[], delivered_worktree(request))
-                .await
-                .map(|_| ())
+            review_source_access::admit_provider_request(
+                pool,
+                &recipient,
+                &[],
+                delivered_worktree(request),
+            )
+            .await
+            .map(|_| ())
         }
         _ => {
             review_source_access::admit_unscoped_legacy_workspace(pool, Some(request.run_id)).await
@@ -735,7 +829,7 @@ pub(crate) async fn admit_dispatch_context(
 /// Expand every copied manifest's provenance before releasing bytes to ACP.
 /// The assembling operator's identity is never used for the recipient check.
 pub(crate) async fn admit_provider_context(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     request: &acp::ExecutionRequest,
     payload: &Value,
 ) -> Result<()> {
@@ -754,6 +848,50 @@ pub(crate) async fn admit_provider_context(
         role_id: request.agent_id.clone(),
         agent_execution_id: execution.to_string(),
     };
+    let sources = dispatch_sources(pool, request, payload, authorization_started).await?;
+    let access = review_source_access::admit_provider_request(
+        pool,
+        &recipient,
+        &sources,
+        delivered_worktree(request),
+    )
+    .await;
+    let authorization_ms = authorization_started.elapsed().as_secs_f64() * 1000.0;
+    if let Err(error) = access {
+        // The rejected delivery must close enrollment durably as well. Preserve
+        // the uniform authorization error even when parity cannot be built.
+        let _ = crate::review_context_shadow::observe_delivery(pool, request, payload, false).await;
+        record_release_observation(
+            pool,
+            request,
+            authorization_ms,
+            Some("required_source_access_denied"),
+        )
+        .await?;
+        return Err(error).context("input_context_review_source_access_denied");
+    }
+    let shadow = crate::review_context_shadow::observe_delivery(pool, request, payload, true).await;
+    record_release_observation(
+        pool,
+        request,
+        authorization_ms,
+        shadow
+            .as_ref()
+            .err()
+            .map(|_| "review_transition_parity_mismatch"),
+    )
+    .await?;
+    shadow?;
+    Ok(())
+}
+
+pub(crate) async fn dispatch_sources(
+    pool: &sqlx::PgPool,
+    request: &acp::ExecutionRequest,
+    payload: &Value,
+    authorization_started: std::time::Instant,
+) -> Result<Vec<SourceReference>> {
+    let stage = request.stage_execution_id.as_deref().context("input_context_review_stage_missing")?;
     let mut sources = BTreeMap::new();
     if let Some(records) = request
         .input_manifest
@@ -800,46 +938,13 @@ pub(crate) async fn admit_provider_context(
             return Err(error);
         }
     }
-    let access = review_source_access::admit_provider_request(
-        pool,
-        &recipient,
-        &sources.into_values().collect::<Vec<_>>(),
-        delivered_worktree(request),
-    )
-    .await;
-    let authorization_ms = authorization_started.elapsed().as_secs_f64() * 1000.0;
-    if let Err(error) = access {
-        // The rejected delivery must close enrollment durably as well. Preserve
-        // the uniform authorization error even when parity cannot be built.
-        let _ = crate::review_context_shadow::observe_delivery(pool, request, payload, false).await;
-        record_release_observation(
-            pool,
-            request,
-            authorization_ms,
-            Some("required_source_access_denied"),
-        )
-        .await?;
-        return Err(error).context("input_context_review_source_access_denied");
-    }
-    let shadow = crate::review_context_shadow::observe_delivery(pool, request, payload, true).await;
-    record_release_observation(
-        pool,
-        request,
-        authorization_ms,
-        shadow
-            .as_ref()
-            .err()
-            .map(|_| "review_transition_parity_mismatch"),
-    )
-    .await?;
-    shadow?;
-    Ok(())
+    Ok(sources.into_values().collect())
 }
 
 /// Only this engine-owned typed assignment contributes retained evidence refs.
 /// Editable proposal/reviewer objects and prompt text never declare authority.
 async fn add_reviewer_assignment_sources(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     request: &acp::ExecutionRequest,
     payload: &Value,
     sources: &mut BTreeMap<(String, i64), SourceReference>,
@@ -849,50 +954,48 @@ async fn add_reviewer_assignment_sources(
         .stage_execution_id
         .as_deref()
         .context("P113: reviewer stage missing")?;
-    let assignment: crate::review_context_handoff::ReviewScopeAssignment =
-        serde_json::from_value(payload["p113_reviewer_assignment"].clone())
-            .context("P113: dynamic review is missing its frozen origin-qualified assignment")?;
+    let execution = request
+        .agent_execution_id
+        .context("missing reviewer execution")?;
+    let mut conn = pool.acquire().await?;
+    let mut tx = conn.begin().await?;
+    let candidates: Vec<(String, String)> = sqlx::query_as(
+        "SELECT w.id,w.payload_json FROM work_items w JOIN agent_executions e
+         ON e.id=forge.field(w.payload_json,'$.p058_claimed.agent_execution_id')
+         JOIN stage_executions s ON s.id=e.stage_execution_id AND s.run_id=w.run_id
+         WHERE w.run_id=$1 AND w.kind='invoke_agent' AND e.id=$2 AND e.stage_execution_id=$3 AND e.agent_id=$4
+         AND forge.field(w.payload_json,'$.stage_execution_id')=e.stage_execution_id LIMIT 2")
+        .bind(request.run_id.to_string()).bind(execution.to_string()).bind(stage).bind(&request.agent_id)
+        .fetch_all(&mut *tx).await?;
+    let [(work_id, stored)] = candidates.as_slice() else {
+        anyhow::bail!("reviewer work unavailable");
+    };
+    let stored: Value = serde_json::from_str(stored)?;
+    let (assignment, legacy_origin) = review_context::reviewer_assignments::resolve_for_dispatch_conn(
+        &mut tx,
+        request.run_id,
+        work_id,
+        &stored,
+    )
+    .await?;
+    use review_context::reviewer_assignments::{INLINE, REFERENCE};
+    let matches = match (payload.get(REFERENCE), payload.get(INLINE)) {
+        (Some(reference), None) => Some(reference) == stored.get(REFERENCE),
+        (None, Some(old)) => *old == serde_json::to_value(&assignment)?,
+        _ => false,
+    };
+    ensure!(
+        matches
+            && payload["p060_input_generation"] == stored["p060_input_generation"]
+            && payload["targeted_retry"] == stored["targeted_retry"],
+        "reviewer invocation differs from queued assignment"
+    );
     let exact = crate::review_context_handoff::assignment_sources(
         &assignment,
         request.run_id,
-        stage,
+        &assignment.review_pass_id,
         &request.agent_id,
     )?;
-    let frontier = payload["p060_input_generation"]
-        .as_i64()
-        .context("P113: reviewer selection frontier missing")?;
-    let mut conn = pool.acquire().await?;
-    let mut tx = conn.begin().await?;
-    let selected = workflow_outputs::read_at_conn(
-        &mut tx,
-        request.run_id,
-        "agent_selection_plan_v1",
-        frontier,
-    )
-    .await?
-    .context("P113: frozen reviewer selection missing")?;
-    ensure!(
-        selected.agent_execution_id.is_none() && selected.stage_execution_id == stage,
-        "P113: invalid system reviewer selection"
-    );
-    let selected: domain::routing::AgentSelectionPlanV1 = serde_json::from_str(&selected.content)?;
-    let owners: Vec<_> = selected
-        .selected_agents
-        .iter()
-        .map(|agent| agent.agent_id.clone())
-        .collect();
-    let expected = crate::review_context_handoff::reviewer_assignment_conn(
-        &mut tx,
-        request.run_id,
-        stage,
-        &owners,
-        frontier,
-    )
-    .await?;
-    ensure!(
-        assignment == expected,
-        "P113: reviewer assignment differs from retained durable origins or selected cohort"
-    );
     tx.commit().await?;
     drop(conn);
     ensure!(
@@ -903,6 +1006,9 @@ async fn add_reviewer_assignment_sources(
         "P113: reviewer prompt lost its frozen assignment"
     );
     crate::review_context_handoff::ensure_assignment_sources(pool, &assignment).await?;
+    if let Some(origin) = legacy_origin {
+        review_context::reviewer_assignments::normalize_repaired_origin(pool, &origin).await?;
+    }
     for source in exact {
         let key = (source.name.clone(), source.producing_generation);
         if let Some(previous) = sources.insert(key, source.clone()) {
@@ -915,8 +1021,8 @@ async fn add_reviewer_assignment_sources(
     Ok(())
 }
 
-async fn record_release_observation(
-    pool: &sqlx::SqlitePool,
+pub(crate) async fn record_release_observation(
+    pool: &sqlx::PgPool,
     request: &acp::ExecutionRequest,
     elapsed_ms: f64,
     hold: Option<&str>,
@@ -990,6 +1096,210 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn review_storage_full_large_aggregate_settlement_has_no_filesystem_reads() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("aggregate.db");
+        let pool = crate::pg_fixture::open(&format!("{}", path.display())).await?;
+        db::writer::register_shared_writer(
+            &pool,
+            std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
+        )
+        .await?;
+        let (run, idea, stage) = (
+            RunId::new(),
+            IdeaId::new(),
+            StageExecutionId::new().to_string(),
+        );
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'test','test','now')")
+            .bind(idea.to_string())
+            .execute(&pool)
+            .await?;
+        let snapshot=json!({"workflow":{"review_context_contract_version":"v1","review_obligation_schema_version":domain::review_context::REVIEW_OBLIGATION_SCHEMA_VERSION}}).to_string();
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,workflow_snapshot_json) VALUES($1,$2,'running','test','test','unused','unused','now',$3)").bind(run.to_string()).bind(idea.to_string()).bind(snapshot).execute(&pool).await?;
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+        let seed=BTreeMap::from([
+            ("proposal_current".into(),"large accepted proposal ".repeat(1024)),
+            ("native_review_source".into(),json!({"issues":[{"issue_id":"one","text":"exact source fragment"}],"context":"x".repeat(70_000)}).to_string()),
+        ]);
+        workflow_outputs::commit(
+            &pool,
+            &workflow_outputs::CommitOutputs {
+                run_id: run,
+                stage_execution_id: &stage,
+                agent_execution_id: None,
+                expected_generation: 0,
+                idempotency_key: "seed",
+                inputs: &[],
+                outputs: &seed,
+            },
+        )
+        .await?;
+        let source = workflow_outputs::read_at(&pool, run, "native_review_source", 1)
+            .await?
+            .unwrap();
+        let issues = crate::review_context_handoff::source_issues(
+            &crate::review_context_handoff::InputRef::from(&source),
+            &serde_json::from_str(&source.content)?,
+        )?;
+        let corpus = BTreeMap::from([(
+            "review_corpus_bundle_v2".into(),
+            json!({"source_issues":issues,"context":"c".repeat(12_000)}).to_string(),
+        )]);
+        workflow_outputs::commit(
+            &pool,
+            &workflow_outputs::CommitOutputs {
+                run_id: run,
+                stage_execution_id: &stage,
+                agent_execution_id: None,
+                expected_generation: 1,
+                idempotency_key: "corpus",
+                inputs: &[],
+                outputs: &corpus,
+            },
+        )
+        .await?;
+        let manifest = workflow_outputs::read_at(&pool, run, "review_corpus_bundle_v2", 2)
+            .await?
+            .unwrap();
+        let aggregate=BTreeMap::from([
+            ("proposal_review_summary".into(),json!({"summary":"large full aggregate","context":"s".repeat(4096)}).to_string()),
+            ("score_lift_backlog".into(),json!({"review_pass_id":"normal-pass","review_corpus_ref":{"producing_generation":2,"source_sha256":manifest.sha256},"items":[{"id":"one","source_issue_ids":["one"],"required":true,"owner_class":"proposal_writer","status":"open","status_basis":"exact selected finding"}],"context":"b".repeat(5000)}).to_string()),
+        ]);
+        let request = workflow_outputs::CommitOutputs {
+            run_id: run,
+            stage_execution_id: &stage,
+            agent_execution_id: None,
+            expected_generation: 2,
+            idempotency_key: "aggregate",
+            inputs: &[],
+            outputs: &aggregate,
+        };
+        let prepared = workflow_outputs::prepare(&pool, &request).await?;
+        // Every large object, including newly prepared backlog/summary and the
+        // non-review source used by selectors, is unavailable to filesystem I/O.
+        let hashes: Vec<String> = sqlx::query_scalar(
+            "SELECT sha256 FROM workflow_output_objects WHERE inline_body IS NULL",
+        )
+        .fetch_all(&pool)
+        .await?;
+        let mut files = std::collections::BTreeSet::from_iter(hashes);
+        files.extend(
+            aggregate
+                .values()
+                .map(|body| db::evidence_spool::sha256_hex(body.as_bytes())),
+        );
+        assert!(
+            files.len() >= 5,
+            "must exercise external proposal/corpus/backlog/evidence"
+        );
+        let root = db::session_store::connection::objects(&pool)?;
+        // Proposal and selector bodies live here. Review bodies are owned
+        // by PostgreSQL and have no corresponding file, even during prepare.
+        for value in seed.values() {
+            assert!(root.join(db::evidence_spool::sha256_hex(value.as_bytes())).is_file());
+        }
+        let offline = dir.path().join("offline");
+        std::fs::rename(&root, &offline)?;
+        assert!(!root.exists());
+        let op = db::writer::class_a_operation(
+            "workflow_outputs.commit",
+            db::write_class::WriteLane::CriticalBarrier,
+            "full-aggregate",
+        );
+        let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
+        let accepted = workflow_outputs::commit_prepared_tx(&mut tx, &prepared).await?;
+        crate::workflow_records::index_accepted(&mut tx, &request, accepted, &[]).await?;
+        tx.commit().await?;
+        let readback = review_context::readback(&pool, run).await?;
+        assert_eq!(readback.passes.len(), 1);
+        assert_eq!(
+            readback.passes[0].scope_plan.items[0].criteria[0].sources[0]
+                .source
+                .source_sha256,
+            source.sha256
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn review_storage_backlog_settlement_never_reopens_external_proposal() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("settlement.db");
+        let pool =
+            crate::pg_fixture::open(&format!("{}", db_path.display())).await?;
+        db::writer::register_shared_writer(
+            &pool,
+            std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
+        )
+        .await?;
+        let (run, idea, stage) = (
+            RunId::new(),
+            IdeaId::new(),
+            StageExecutionId::new().to_string(),
+        );
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'test','test','now')")
+            .bind(idea.to_string())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','test','test','unused','unused','now')").bind(run.to_string()).bind(idea.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+        let corpus = json!({"source_issues":[]}).to_string();
+        let proposal = "verified before writer acquisition ".repeat(256);
+        let outputs = BTreeMap::from([
+            ("proposal_current".into(), proposal.clone()),
+            ("review_corpus_bundle_v2".into(), corpus.clone()),
+            ("score_lift_backlog".into(), json!({"review_pass_id":"empty-pass","review_corpus_ref":{"producing_generation":1,"source_sha256":db::evidence_spool::sha256_hex(corpus.as_bytes())},"items":[]}).to_string()),
+        ]);
+        let generation = workflow_outputs::commit(
+            &pool,
+            &workflow_outputs::CommitOutputs {
+                run_id: run,
+                stage_execution_id: &stage,
+                agent_execution_id: None,
+                expected_generation: 0,
+                idempotency_key: "aggregate",
+                inputs: &[],
+                outputs: &outputs,
+            },
+        )
+        .await?;
+        let verified = workflow_outputs::read_at(&pool, run, "proposal_current", generation)
+            .await?
+            .unwrap();
+        assert_eq!(verified.content, proposal);
+        let inline: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT inline_body FROM workflow_output_objects WHERE sha256=$1")
+                .bind(&verified.sha256)
+                .fetch_one(&pool)
+                .await?;
+        assert!(
+            inline.is_none(),
+            "regression must exercise an external >2048-byte proposal"
+        );
+        // Make any attempted filesystem read fail deterministically after the
+        // pre-writer validation. SQLite metadata remains fully available.
+        let path = std::path::PathBuf::from(format!("{}.workflow-objects", db_path.display()))
+            .join(&verified.sha256);
+        std::fs::rename(&path, dir.path().join("verified-proposal"))?;
+        let op = db::writer::class_a_operation(
+            "workflow_outputs.commit",
+            db::write_class::WriteLane::CriticalBarrier,
+            "aggregate-index",
+        );
+        let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
+        register_accepted_backlog_tx(&mut tx, run, generation, &outputs).await?;
+        tx.commit().await?;
+        let view = review_context::readback(&pool, run).await?;
+        assert_eq!(view.passes.len(), 1);
+        assert_eq!(
+            view.passes[0].scope_plan.reviewed_proposal.source_sha256,
+            verified.sha256
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn review_context_release_checks_copied_source_after_revocation() -> Result<()> {
         revocation_case("current").await
     }
@@ -1007,22 +1317,22 @@ mod tests {
         revocation_case("new_attempt").await
     }
     async fn revocation_case(case: &str) -> Result<()> {
-        let pool = db::pool::create_pool("sqlite::memory:").await?;
+        let pool = crate::pg_fixture::open("").await?;
         let run = RunId::new();
         let idea = IdeaId::new();
         let stage = StageExecutionId::new();
         let agent = AgentExecutionId::new();
         sqlx::query(
-            "INSERT INTO ideas(id,title,body,created_at) VALUES(?,'review','review','2026-12-09T00:00:00Z')",
+            "INSERT INTO ideas(id,title,body,created_at) VALUES($1,'review','review','2026-12-09T00:00:00Z')",
         )
         .bind(idea.to_string())
         .execute(&pool)
         .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES(?,?,'running','test','test','unused','unused','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','test','test','unused','unused','2026-12-09T00:00:00Z')")
             .bind(run.to_string()).bind(idea.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,'refine','refine','running','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'refine','refine','running','2026-12-09T00:00:00Z')")
             .bind(stage.to_string()).bind(run.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'proposal_writer','fixture','running','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,'proposal_writer','fixture','running','2026-12-09T00:00:00Z')")
             .bind(agent.to_string()).bind(stage.to_string()).execute(&pool).await?;
         let stage_key = stage.to_string();
         let original = BTreeMap::from([("restricted_review".into(), "restricted evidence".into())]);
@@ -1100,9 +1410,13 @@ mod tests {
             run_id: run,
             name: "score_lift_backlog".into(),
             producing_generation: copy_generation,
-            source_sha256: db::evidence_spool::sha256_hex(copied_outputs["score_lift_backlog"].as_bytes()),
+            source_sha256: db::evidence_spool::sha256_hex(
+                copied_outputs["score_lift_backlog"].as_bytes(),
+            ),
         };
-        let cached = review_source_access::admit_release(&pool, &recipient, &[cached_source.clone()], None).await?;
+        let cached =
+            review_source_access::admit_release(&pool, &recipient, &[cached_source.clone()], None)
+                .await?;
         review_source_access::configure(
             &pool,
             run,
@@ -1114,8 +1428,12 @@ mod tests {
             }],
         )
         .await?;
-        assert!(review_source_access::admit_release(&pool, &recipient, &[cached_source], Some(&cached)).await.is_err(),
-            "accepted revocation invalidates copied-source cache authorization before dispatch");
+        assert!(
+            review_source_access::admit_release(&pool, &recipient, &[cached_source], Some(&cached))
+                .await
+                .is_err(),
+            "accepted revocation invalidates copied-source cache authorization before dispatch"
+        );
         if case == "legacy" {
             let mut unrelated = request.clone();
             unrelated.input_manifest = None;
@@ -1128,7 +1446,7 @@ mod tests {
             review_source_access::configure(&pool, run, 1, &[]).await?;
             admit_dispatch_context(&pool, &unrelated, &Value::Null, false).await?;
             let scopes: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM review_scope_plans WHERE run_id=?")
+                sqlx::query_scalar("SELECT COUNT(*) FROM review_scope_plans WHERE run_id=$1")
                     .bind(run.to_string())
                     .fetch_one(&pool)
                     .await?;
@@ -1141,9 +1459,9 @@ mod tests {
         if case == "independent" {
             let other_stage = StageExecutionId::new();
             let other_agent = AgentExecutionId::new();
-            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,'independent','independent','running','2026-12-10T00:00:00Z')")
+            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'independent','independent','running','2026-12-10T00:00:00Z')")
                 .bind(other_stage.to_string()).bind(run.to_string()).execute(&pool).await?;
-            sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'proposal_writer','fixture','running','2026-12-10T00:00:00Z')")
+            sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,'proposal_writer','fixture','running','2026-12-10T00:00:00Z')")
                 .bind(other_agent.to_string()).bind(other_stage.to_string()).execute(&pool).await?;
             let mut independent = request.clone();
             independent.agent_execution_id = Some(other_agent);
@@ -1154,38 +1472,50 @@ mod tests {
         if case == "new_attempt" {
             let retry_stage = StageExecutionId::new();
             let retry_agent = AgentExecutionId::new();
-            let (iteration, attempt): (i64,i64) = sqlx::query_as("SELECT iteration,attempt_number FROM stage_executions WHERE id=?")
-                .bind(stage.to_string()).fetch_one(&pool).await?;
-            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES(?,?,'refine','refine','running',?,?,'2026-12-10T00:00:00Z')")
+            let (iteration, attempt): (i64, i64) =
+                sqlx::query_as("SELECT iteration,attempt_number FROM stage_executions WHERE id=$1")
+                    .bind(stage.to_string())
+                    .fetch_one(&pool)
+                    .await?;
+            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES($1,$2,'refine','refine','running',$3,$4,'2026-12-10T00:00:00Z')")
                 .bind(retry_stage.to_string()).bind(run.to_string()).bind(iteration).bind(attempt+1).execute(&pool).await?;
-            sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'proposal_writer','fixture','running','2026-12-10T00:00:00Z')")
+            sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,'proposal_writer','fixture','running','2026-12-10T00:00:00Z')")
                 .bind(retry_agent.to_string()).bind(retry_stage.to_string()).execute(&pool).await?;
-            sqlx::query("INSERT INTO retry_stage_execution_authorities(id,run_id,stage_id,target_stage_execution_id,entry_kind,authority_state,created_at,updated_at) VALUES(?,?,'refine',?,'full_stage_retry','active','now','now')")
+            sqlx::query("INSERT INTO retry_stage_execution_authorities(id,run_id,stage_id,target_stage_execution_id,entry_kind,authority_state,created_at,updated_at) VALUES($1,$2,'refine',$3,'full_stage_retry','active','now','now')")
                 .bind(format!("retry-{retry_stage}")).bind(run.to_string()).bind(retry_stage.to_string()).execute(&pool).await?;
             let mut retried = request.clone();
             retried.agent_execution_id = Some(retry_agent);
             retried.stage_execution_id = Some(retry_stage.to_string());
             retried.input_manifest = None;
-            assert!(admit_dispatch_context(&pool, &retried, &Value::Null, false).await.is_err());
-            let status: String = sqlx::query_scalar("SELECT status FROM stage_executions WHERE id=?").bind(retry_stage.to_string()).fetch_one(&pool).await?;
-            assert_eq!(status,"blocked","source denial must leave a durable hold before dispatch");
+            assert!(admit_dispatch_context(&pool, &retried, &Value::Null, false)
+                .await
+                .is_err());
+            let status: String =
+                sqlx::query_scalar("SELECT status FROM stage_executions WHERE id=$1")
+                    .bind(retry_stage.to_string())
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(
+                status, "blocked",
+                "source denial must leave a durable hold before dispatch"
+            );
             review_source_access::configure(&pool, run, 1, &[]).await?;
             admit_dispatch_context(&pool, &retried, &Value::Null, false).await?;
             return Ok(());
         }
         let allowed_agent = AgentExecutionId::new();
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'allowed_reader','fixture','running','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,'allowed_reader','fixture','running','2026-12-09T00:00:00Z')")
             .bind(allowed_agent.to_string()).bind(stage.to_string()).execute(&pool).await?;
         let mut allowed = request.clone();
         allowed.agent_id = "allowed_reader".into();
         allowed.agent_execution_id = Some(allowed_agent);
         admit_provider_context(&pool, &allowed, &Value::Null).await?;
-        sqlx::query("UPDATE agent_executions SET status='failed' WHERE id=?")
+        sqlx::query("UPDATE agent_executions SET status='failed' WHERE id=$1")
             .bind(agent.to_string())
             .execute(&pool)
             .await?;
         let retry_agent = AgentExecutionId::new();
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'proposal_writer','fixture','running','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,'proposal_writer','fixture','running','2026-12-09T00:00:00Z')")
             .bind(retry_agent.to_string()).bind(stage.to_string()).execute(&pool).await?;
         let mut retry = request.clone();
         retry.agent_execution_id = Some(retry_agent);
@@ -1210,7 +1540,7 @@ mod tests {
             .await
             .is_err());
         let released: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=?",
+            "SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=$1",
         )
         .bind(run.to_string())
         .fetch_one(&pool)
@@ -1300,16 +1630,16 @@ mod tests {
 
     #[tokio::test]
     async fn review_context_first_accepted_backlog_readback_precedes_rereview() -> Result<()> {
-        let pool = db::pool::create_pool("sqlite::memory:").await?;
+        let pool = crate::pg_fixture::open("").await?;
         let run = RunId::new();
         let idea = IdeaId::new();
         let stage = StageExecutionId::new();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES(?,'test','test','now')")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'test','test','now')")
             .bind(idea.to_string())
             .execute(&pool)
             .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES(?,?,'running','test','test','unused','unused','now')").bind(run.to_string()).bind(idea.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,'review','review','running','now')").bind(stage.to_string()).bind(run.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','test','test','unused','unused','now')").bind(run.to_string()).bind(idea.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(stage.to_string()).bind(run.to_string()).execute(&pool).await?;
         let stage_id = stage.to_string();
         let initial = BTreeMap::from([
             ("proposal_current".into(), "accepted proposal".into()),
@@ -1416,7 +1746,7 @@ mod tests {
         // its original identity. Its omitted sibling and previous author answer
         // survive; the new current-pass envelope is distinct from that origin.
         async fn publish_again(
-            pool: &sqlx::SqlitePool,
+            pool: &sqlx::PgPool,
             run: RunId,
             stage: &str,
             key: &str,

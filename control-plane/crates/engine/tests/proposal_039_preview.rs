@@ -13,7 +13,7 @@ use engine::run_carry_forward::preview::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{
     collections::BTreeMap,
     fs,
@@ -47,7 +47,7 @@ fn wire_entry_val(entry: &impl serde::Serialize) -> Value {
     serde_json::to_value(wire_manifest_entry(&val).unwrap()).unwrap()
 }
 
-async fn count_table(pool: &SqlitePool, table: &str) -> i64 {
+async fn count_table(pool: &PgPool, table: &str) -> i64 {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
         .fetch_one(pool)
         .await
@@ -55,27 +55,27 @@ async fn count_table(pool: &SqlitePool, table: &str) -> i64 {
 }
 
 async fn seed_reserved_continuation(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::PgConnection,
     src: &str,
     idea: &str,
     op: &str,
     succ: &str,
     journal: &str,
 ) {
-    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,run_id,created_at) VALUES (?,'ContinueBlocked','{}',?,'2026-09-20')")
+    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,run_id,created_at) VALUES ($1,'ContinueBlocked','{}',$2,'2026-09-20')")
         .bind(journal).bind(src).execute(&mut *conn).await.unwrap();
-    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,'fixture',?,?,'implementation_restart_v1','plan',?,'target',?,?,'2026-09-20','2026-09-20','2026-09-21')")
+    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,'fixture',$5,$6,'implementation_restart_v1','plan',$7,'target',$8,$9,'2026-09-20','2026-09-20','2026-09-21')")
         .bind(op).bind(src).bind(idea).bind(succ).bind(uuid::Uuid::new_v4().to_string())
         .bind("a".repeat(64)).bind("b".repeat(64)).bind("c".repeat(64)).bind(journal)
         .execute(&mut *conn).await.unwrap();
-    sqlx::query("INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES (?,?,1,'reserved','2026-09-20')")
+    sqlx::query("INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES ($1,$2,1,'reserved','2026-09-20')")
         .bind(src).bind(op).execute(&mut *conn).await.unwrap();
 }
 
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
-    pool: SqlitePool,
+    pool: PgPool,
     input: PreviewInput,
 }
 
@@ -95,13 +95,13 @@ impl Fixture {
         fs::write(root.join("product.txt"), "dirty source\n").unwrap();
         let db_url = if file_backed {
             format!(
-                "sqlite://{}?mode=rwc",
+                "{}",
                 root.parent().unwrap().join("reopened.sqlite").display()
             )
         } else {
-            "sqlite::memory:".into()
+            "".into()
         };
-        let pool = db::pool::create_pool(&db_url).await.unwrap();
+        let pool = pg_fixture::open(&db_url).await.unwrap();
         let (idea, run) = (uuid::Uuid::new_v4().to_string(), RunId::new());
         let meta = format!(".chainworks/runs/{run}");
         let meta_dir = root.join(&meta);
@@ -159,9 +159,9 @@ impl Fixture {
     }
 
     async fn art_sha(&self, id: uuid::Uuid) -> Option<String> {
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             &self.pool,
-            "SELECT checksum_sha256 FROM artifacts WHERE id=?",
+            "SELECT checksum_sha256 FROM artifacts WHERE id=$1",
             id.to_string()
         )
     }
@@ -192,7 +192,7 @@ impl Fixture {
     }
 
     async fn apply_target_snapshots(&self, plan: &workflow::plan::RunPlan) {
-        sqlx::query("UPDATE runs SET workflow_snapshot_json=?,catalog_snapshot_json=?,workflow_snapshot_hash=?,catalog_snapshot_hash=? WHERE id=?")
+        sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,catalog_snapshot_json=$2,workflow_snapshot_hash=$3,catalog_snapshot_hash=$4 WHERE id=$5")
             .bind(&plan.workflow_snapshot_json).bind(&plan.catalog_snapshot_json)
             .bind(&plan.workflow_snapshot_hash).bind(&plan.catalog_snapshot_hash)
             .bind(self.input.source_run_id.to_string()).execute(&self.pool).await.unwrap();
@@ -281,12 +281,12 @@ impl Fixture {
             .iter()
             .any(|o| !task.output_schemas.contains_key(o))
         {
-            sqlite_fixture::execute!(&self.pool, "UPDATE agent_execution_runtime_facts SET valid_required_outputs=0 WHERE agent_execution_id=(SELECT agent_execution_id FROM artifacts WHERE id=?)", id.to_string());
+            pg_test_support::execute!(&self.pool, "UPDATE agent_execution_runtime_facts SET valid_required_outputs=0 WHERE agent_execution_id=(SELECT agent_execution_id FROM artifacts WHERE id=$1)", id.to_string());
         }
         if !checksum {
-            sqlite_fixture::execute!(
+            pg_test_support::execute!(
                 &self.pool,
-                "UPDATE artifacts SET checksum_sha256=NULL WHERE id=?",
+                "UPDATE artifacts SET checksum_sha256=NULL WHERE id=$1",
                 id.to_string()
             );
         }
@@ -304,7 +304,7 @@ impl Fixture {
         dynamic: Option<Value>,
     ) {
         let stage = if stage_id == PREPARE {
-            sqlite_fixture::scalar!(String; &self.pool, "SELECT id FROM stage_executions WHERE run_id=? AND stage_id=?", self.input.source_run_id.to_string(), stage_id)
+            pg_test_support::scalar!(String; &self.pool, "SELECT id FROM stage_executions WHERE run_id=$1 AND stage_id=$2", self.input.source_run_id.to_string(), stage_id)
         } else {
             uuid::Uuid::new_v4().to_string()
         };
@@ -312,9 +312,9 @@ impl Fixture {
             uuid::Uuid::new_v4().to_string(),
             uuid::Uuid::new_v4().to_string(),
         );
-        sqlite_fixture::execute!(&self.pool, "INSERT OR IGNORE INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES (?,?,?,'Producer','completed',0,1,'2026-09-18T00:00:00Z','2026-09-18T01:00:00Z')", &stage, self.input.source_run_id.to_string(), stage_id);
-        sqlite_fixture::execute!(&self.pool, "INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id) VALUES (?,?,?,?,'completed','2026-09-18T00:00:00Z','2026-09-18T01:00:00Z','stage_execution',?)", &execution, &stage, agent, provider, &stage);
-        sqlite_fixture::execute!(&self.pool, "INSERT INTO agent_execution_runtime_facts(agent_execution_id,output_settlement,valid_required_outputs,created_at,updated_at) VALUES (?,'valid_outputs_from_completed_execution',1,'2026-09-18','2026-09-18')", &execution);
+        pg_test_support::execute!(&self.pool, "INSERT OR IGNORE INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES ($1,$2,$3,'Producer','completed',0,1,'2026-09-18T00:00:00Z','2026-09-18T01:00:00Z')", &stage, self.input.source_run_id.to_string(), stage_id);
+        pg_test_support::execute!(&self.pool, "INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id) VALUES ($1,$2,$3,$4,'completed','2026-09-18T00:00:00Z','2026-09-18T01:00:00Z','stage_execution',$5)", &execution, &stage, agent, provider, &stage);
+        pg_test_support::execute!(&self.pool, "INSERT INTO agent_execution_runtime_facts(agent_execution_id,output_settlement,valid_required_outputs,created_at,updated_at) VALUES ($1,'valid_outputs_from_completed_execution',1,'2026-09-18','2026-09-18')", &execution);
         let mut payload = json!({"run_id":self.input.source_run_id,"stage_id":stage_id,"stage_execution_id":stage,"agent_id":agent,"provider":provider,"task_name":task,"declared_outputs":outputs,"p058_claimed":{"agent_execution_id":execution}});
         if let Some(dynamic) = dynamic {
             payload
@@ -322,10 +322,10 @@ impl Fixture {
                 .unwrap()
                 .extend(dynamic.as_object().unwrap().clone());
         }
-        sqlite_fixture::execute!(&self.pool, "INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES (?,'invoke_agent',?,'completed',?,?,'2026-09-18','2026-09-18')", &work, payload.to_string(), self.input.source_run_id.to_string(), stage_id);
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(&self.pool, "INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'completed',$3,$4,'2026-09-18','2026-09-18')", &work, payload.to_string(), self.input.source_run_id.to_string(), stage_id);
+        pg_test_support::execute!(
             &self.pool,
-            "UPDATE artifacts SET stage_id=?,agent_id=?,provider=?,agent_execution_id=? WHERE id=?",
+            "UPDATE artifacts SET stage_id=$1,agent_id=$2,provider=$3,agent_execution_id=$4 WHERE id=$5",
             stage_id,
             agent,
             provider,
@@ -414,11 +414,11 @@ async fn reserved_source_current_target_check_is_read_only_and_rejects_drift() {
         "files":[],"inputs":[],"input_provenance":[],"successor":source,"verified_at":"2026-09-20"
     })).unwrap();
     let before = tree(f.root.parent().unwrap());
-    let changes: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT total_changes()");
+    let changes: i64 = pg_test_support::scalar!(&f.pool, "SELECT total_changes()");
     verify_current_target(&f.pool, &manifest).await.unwrap();
     assert_eq!(
         changes,
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT total_changes()")
+        pg_test_support::scalar!(i64; &f.pool, "SELECT total_changes()")
     );
     assert_eq!(before, tree(f.root.parent().unwrap()));
     let mut corrupt = manifest.clone();
@@ -507,7 +507,7 @@ async fn historical_implementation_grant_is_required() {
     for decision in [None, Some("rejected"), Some("expired")] {
         let f = Fixture::new().await;
         if let Some(d) = decision {
-            sqlite_fixture::execute!(&f.pool, "UPDATE approvals SET decision=?", d);
+            pg_test_support::execute!(&f.pool, "UPDATE approvals SET decision=$1", d);
         } else {
             f.sql("DELETE FROM approvals").await;
         }
@@ -607,7 +607,7 @@ async fn reopened_reader_uses_original_frozen_human_schema_not_current_target_ca
     fs::write(&catalog, serde_yaml::to_string(&current).unwrap()).unwrap();
     let database = f.root.parent().unwrap().join("reopened.sqlite");
     f.pool.close().await;
-    f.pool = db::pool::create_pool(&format!("sqlite://{}?mode=rwc", database.display()))
+    f.pool = pg_fixture::open(&format!("{}", database.display()))
         .await
         .unwrap();
     let (_, reopened) = f.page().await;
@@ -635,9 +635,9 @@ async fn p095_yaml_backlog_and_plan_are_reference_only_without_invented_frozen_c
             .produced("implementation_backlog", PREPARE, HISTORICAL_BACKLOG, false)
             .await;
         if let Some(identity) = identity {
-            sqlite_fixture::execute!(
+            pg_test_support::execute!(
                 &f.pool,
-                "UPDATE artifacts SET contract_id=? WHERE id=?",
+                "UPDATE artifacts SET contract_id=$1 WHERE id=$2",
                 identity,
                 id.to_string()
             );
@@ -667,7 +667,7 @@ async fn p095_yaml_backlog_and_plan_are_reference_only_without_invented_frozen_c
                     && i.role == EntryRole::ReferenceOnly)
         );
         assert_eq!(
-            sqlite_fixture::scalar!(Option<String>; &f.pool, "SELECT checksum_sha256 FROM artifacts WHERE id=?", id.to_string()),
+            pg_test_support::scalar!(Option<String>; &f.pool, "SELECT checksum_sha256 FROM artifacts WHERE id=$1", id.to_string()),
             None
         );
         assert_eq!(before, tree(&f.root));
@@ -702,10 +702,10 @@ async fn review_generation(
     active: bool,
 ) -> String {
     let gen_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_agent_execution_id,source_stage_execution_id,source_work_item_id,valid,source_generation_verified,output_settlement,supersedes_generation_id,created_at) SELECT ?,a.run_id,a.id,a.contract_id,a.name,?,'revise','revise',e.id,e.stage_execution_id,w.id,1,1,'valid_outputs_from_completed_execution',?,'2026-09-18' FROM artifacts a JOIN agent_executions e ON e.id=a.agent_execution_id JOIN work_items w ON json_extract(w.payload_json,'$.p058_claimed.agent_execution_id')=e.id WHERE a.id=?")
+    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_agent_execution_id,source_stage_execution_id,source_work_item_id,valid,source_generation_verified,output_settlement,supersedes_generation_id,created_at) SELECT $1,a.run_id,a.id,a.contract_id,a.name,$2,'revise','revise',e.id,e.stage_execution_id,w.id,1,1,'valid_outputs_from_completed_execution',$3,'2026-09-18' FROM artifacts a JOIN agent_executions e ON e.id=a.agent_execution_id JOIN work_items w ON forge.field(w.payload_json,'$.p058_claimed.agent_execution_id')=e.id WHERE a.id=$4")
         .bind(&gen_id).bind(raw.to_str().unwrap()).bind(prev).bind(id.to_string()).execute(&f.pool).await.unwrap();
     if active {
-        sqlite_fixture::execute!(&f.pool, "INSERT INTO active_artifact_contracts(run_id,contract_id,generation_id,updated_at) SELECT run_id,contract_id,?,'2026-09-18' FROM artifacts WHERE id=?", &gen_id, id.to_string());
+        pg_test_support::execute!(&f.pool, "INSERT INTO active_artifact_contracts(run_id,contract_id,generation_id,updated_at) SELECT run_id,contract_id,$1,'2026-09-18' FROM artifacts WHERE id=$2", &gen_id, id.to_string());
     }
     gen_id
 }
@@ -726,7 +726,7 @@ async fn repeated_review_generations_preserve_old_bytes_instead_of_relabeling_cu
     let cur = f
         .produced("proposal_review_summary", REVIEW, &cur_b, true)
         .await;
-    sqlite_fixture::execute!(&f.pool, "UPDATE stage_executions SET iteration=1 WHERE id=(SELECT stage_execution_id FROM agent_executions WHERE id=(SELECT agent_execution_id FROM artifacts WHERE id=?))", cur.to_string());
+    pg_test_support::execute!(&f.pool, "UPDATE stage_executions SET iteration=1 WHERE id=(SELECT stage_execution_id FROM agent_executions WHERE id=(SELECT agent_execution_id FROM artifacts WHERE id=$1))", cur.to_string());
     let canonical = f.meta("reviews/proposal/summary.json");
     review_generation(&f, cur, &canonical, Some(&old_gen), true).await;
     let before = tree(&f.root);
@@ -827,18 +827,18 @@ async fn mixed_task_structured_reference_uses_per_output_generation_without_glob
                 .map(|s| s.contract_id.clone())
                 .unwrap_or_else(|| format!("{}.output", task.agent.provider));
             f.artifact(sibling, name, &contract, &path, &sbytes).await;
-            sqlite_fixture::execute!(&f.pool, "UPDATE artifacts SET stage_id='state_4_proposal_reviewed',agent_id=?,provider=?,agent_execution_id=(SELECT agent_execution_id FROM artifacts WHERE id=?),checksum_sha256=NULL WHERE id=?", &task.agent.agent_id, &task.agent.provider, id.to_string(), sibling.to_string());
+            pg_test_support::execute!(&f.pool, "UPDATE artifacts SET stage_id='state_4_proposal_reviewed',agent_id=$1,provider=$2,agent_execution_id=(SELECT agent_execution_id FROM artifacts WHERE id=$3),checksum_sha256=NULL WHERE id=$4", &task.agent.agent_id, &task.agent.provider, id.to_string(), sibling.to_string());
             if domain::artifact_contracts::known_contract_id(&contract) {
                 review_generation(&f, sibling, &path, None, true).await;
             }
         }
     }
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE work_items SET payload_json=json_set(payload_json,'$.declared_outputs',json(?))",
+        "UPDATE work_items SET payload_json=json_set(payload_json,'$.declared_outputs',json($1))",
         serde_json::to_string(&outputs).unwrap()
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
         "UPDATE agent_execution_runtime_facts SET valid_required_outputs=0"
     );
@@ -853,14 +853,14 @@ async fn mixed_task_structured_reference_uses_per_output_generation_without_glob
     let (_, prepared) = f.page().await;
     assert_eq!(fs::read(by_id!(prepared, id).source_path()).unwrap(), bytes);
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT valid_required_outputs FROM agent_execution_runtime_facts"),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT valid_required_outputs FROM agent_execution_runtime_facts"),
         0
     );
-    sqlite_fixture::execute!(&f.pool, "UPDATE artifact_contract_generations SET valid=0");
+    pg_test_support::execute!(&f.pool, "UPDATE artifact_contract_generations SET valid=0");
     f.held(None).await;
-    sqlite_fixture::execute!(&f.pool, "UPDATE artifact_contract_generations SET valid=1");
-    sqlite_fixture::execute!(&f.pool, "UPDATE agent_execution_runtime_facts SET failure_kind='output_validation_failed',output_settlement='none'");
-    sqlite_fixture::execute!(&f.pool, "UPDATE agent_executions SET status='failed'");
+    pg_test_support::execute!(&f.pool, "UPDATE artifact_contract_generations SET valid=1");
+    pg_test_support::execute!(&f.pool, "UPDATE agent_execution_runtime_facts SET failure_kind='output_validation_failed',output_settlement='none'");
+    pg_test_support::execute!(&f.pool, "UPDATE agent_executions SET status='failed'");
     f.held(None).await;
 }
 
@@ -869,7 +869,7 @@ async fn historical_fallback_requires_exact_frozen_backend_and_claimed_dispatch(
     use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
     use domain::ids::AgentExecutionId;
     let mut f = Fixture::new().await;
-    sqlite_fixture::execute!(&f.pool, "DELETE FROM artifacts");
+    pg_test_support::execute!(&f.pool, "DELETE FROM artifacts");
     let plan = f.frozen_plan().await;
     let task = &plan.states["state_5_proposal_refined"].tasks[0];
     let catalog: Value = serde_json::from_str(&plan.catalog_snapshot_json).unwrap();
@@ -890,12 +890,12 @@ async fn historical_fallback_requires_exact_frozen_backend_and_claimed_dispatch(
         )
         .await;
     f.input.selection.proposal_input = InputReference::Artifact { id };
-    let (execution, stage): (String, String) = sqlx::query_as("SELECT e.id,e.stage_execution_id FROM artifacts a JOIN agent_executions e ON e.id=a.agent_execution_id WHERE a.id=?")
+    let (execution, stage): (String, String) = sqlx::query_as("SELECT e.id,e.stage_execution_id FROM artifacts a JOIN agent_executions e ON e.id=a.agent_execution_id WHERE a.id=$1")
         .bind(id.to_string()).fetch_one(&f.pool).await.unwrap();
-    let (work, raw): (String, String) = sqlx::query_as("SELECT id,payload_json FROM work_items WHERE json_extract(payload_json,'$.p058_claimed.agent_execution_id')=?")
+    let (work, raw): (String, String) = sqlx::query_as("SELECT id,payload_json FROM work_items WHERE forge.field(payload_json,'$.p058_claimed.agent_execution_id')=$1")
         .bind(&execution).fetch_one(&f.pool).await.unwrap();
     let failed = AgentExecutionId::new();
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id) VALUES (?,?,?,?,'failed','2026-09-17T00:00:00Z','2026-09-17T01:00:00Z','stage_execution',?)", failed.to_string(), &stage, &task.agent.agent_id, &task.agent.provider, &stage);
+    pg_test_support::execute!(&f.pool, "INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id) VALUES ($1,$2,$3,$4,'failed','2026-09-17T00:00:00Z','2026-09-17T01:00:00Z','stage_execution',$5)", failed.to_string(), &stage, &task.agent.agent_id, &task.agent.provider, &stage);
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed, chrono::Utc::now());
     facts.failure_kind = Some(AgentFailureKind::MissingRequiredOutputs);
     facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
@@ -910,22 +910,22 @@ async fn historical_fallback_requires_exact_frozen_backend_and_claimed_dispatch(
         payload[key] = profile[key].clone();
     }
     payload["provider_health_fallback"] = json!({"from_provider":task.agent.provider,"from_backend_profile_id":task.agent.backend_profile_id,"to_provider":provider,"to_backend_profile_id":target,"reason":"prior_run_local_provider_output_failure","failed_agent_execution_id":failed});
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE work_items SET payload_json=? WHERE id=?",
+        "UPDATE work_items SET payload_json=$1 WHERE id=$2",
         payload.to_string(),
         &work
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE agent_executions SET provider=?,model=? WHERE id=?",
+        "UPDATE agent_executions SET provider=$1,model=$2 WHERE id=$3",
         provider,
         profile["model"].as_str(),
         &execution
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE artifacts SET provider=?,contract_id=? WHERE id=?",
+        "UPDATE artifacts SET provider=$1,contract_id=$2 WHERE id=$3",
         provider,
         format!("{provider}.output"),
         id.to_string()
@@ -944,21 +944,21 @@ async fn historical_fallback_requires_exact_frozen_backend_and_claimed_dispatch(
     ] {
         let mut changed = payload.clone();
         *changed.pointer_mut(ptr).unwrap() = json!("unbound");
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &f.pool,
-            "UPDATE work_items SET payload_json=? WHERE id=?",
+            "UPDATE work_items SET payload_json=$1 WHERE id=$2",
             changed.to_string(),
             &work
         );
         f.held(None).await;
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &f.pool,
-            "UPDATE work_items SET payload_json=? WHERE id=?",
+            "UPDATE work_items SET payload_json=$1 WHERE id=$2",
             payload.to_string(),
             &work
         );
     }
-    assert!(sqlite_fixture::scalar!(Option<String>; &f.pool, "SELECT checksum_sha256 FROM artifacts WHERE id=?", id.to_string()).is_none());
+    assert!(pg_test_support::scalar!(Option<String>; &f.pool, "SELECT checksum_sha256 FROM artifacts WHERE id=$1", id.to_string()).is_none());
 }
 
 #[tokio::test]
@@ -995,7 +995,7 @@ async fn dynamic_reviewer_uses_exact_frozen_binding_and_generated_confined_path(
         Some(dyn_meta),
     )
     .await;
-    let (work, raw): (String, String) = sqlx::query_as("SELECT id,payload_json FROM work_items WHERE json_extract(payload_json,'$.p060_binding_id')=?")
+    let (work, raw): (String, String) = sqlx::query_as("SELECT id,payload_json FROM work_items WHERE forge.field(payload_json,'$.p060_binding_id')=$1")
         .bind(&binding.binding_id).fetch_one(&f.pool).await.unwrap();
     let (_, prepared) = f.page().await;
     let review = by_id!(prepared, id);
@@ -1010,11 +1010,11 @@ async fn dynamic_reviewer_uses_exact_frozen_binding_and_generated_confined_path(
         review.historical_approval_relation["provenance"]["dynamic_binding_id"],
         binding.binding_id
     );
-    sqlite_fixture::execute!(&f.pool, "UPDATE work_items SET payload_json=json_set(payload_json,'$.p060_binding_id','invented-binding') WHERE id=?", &work);
+    pg_test_support::execute!(&f.pool, "UPDATE work_items SET payload_json=json_set(payload_json,'$.p060_binding_id','invented-binding') WHERE id=$1", &work);
     f.held(None).await;
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE work_items SET payload_json=? WHERE id=?",
+        "UPDATE work_items SET payload_json=$1 WHERE id=$2",
         &raw,
         &work
     );
@@ -1022,15 +1022,15 @@ async fn dynamic_reviewer_uses_exact_frozen_binding_and_generated_confined_path(
     fs::write(&arbitrary, &bytes).unwrap();
     let mut changed: Value = serde_json::from_str(&raw).unwrap();
     changed["declared_outputs"][0]["target_path"] = json!(arbitrary);
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE work_items SET payload_json=? WHERE id=?",
+        "UPDATE work_items SET payload_json=$1 WHERE id=$2",
         changed.to_string(),
         &work
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE artifacts SET file_path=? WHERE id=?",
+        "UPDATE artifacts SET file_path=$1 WHERE id=$2",
         arbitrary.to_str().unwrap(),
         id.to_string()
     );
@@ -1049,9 +1049,9 @@ async fn strict_wire_page_uses_observed_witness_and_omits_excluded_hashes() {
     f.input.limit = Some(500);
     let (page, prepared) = f.page().await;
     let wire = wire_page(&page, &prepared).unwrap();
-    let stage: String = sqlite_fixture::scalar!(
+    let stage: String = pg_test_support::scalar!(
         &f.pool,
-        "SELECT id FROM stage_executions WHERE run_id=?",
+        "SELECT id FROM stage_executions WHERE run_id=$1",
         f.input.source_run_id.to_string()
     );
     assert_eq!(
@@ -1103,7 +1103,7 @@ async fn strict_wire_page_uses_observed_witness_and_omits_excluded_hashes() {
 #[tokio::test]
 async fn missing_or_ambiguous_canonical_stage_is_not_replaced_with_an_invented_id() {
     let f = Fixture::new().await;
-    sqlite_fixture::execute!(&f.pool, "DELETE FROM stage_executions");
+    pg_test_support::execute!(&f.pool, "DELETE FROM stage_executions");
     f.held(Some("unsupported_frontier")).await;
 }
 
@@ -1111,11 +1111,11 @@ async fn missing_or_ambiguous_canonical_stage_is_not_replaced_with_an_invented_i
 async fn mediation_owned_agents_are_in_witness_and_block_preview() {
     let f = Fixture::new().await;
     let med = uuid::Uuid::new_v4().to_string();
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO lead_conflict_mediations(id,run_id,conflict_id,conflict_fingerprint,lead_agent_id,status,created_at,updated_at) VALUES (?,?,'conflict','fingerprint','lead_orchestrator','settled','2026-09-20','2026-09-20')", &med, f.input.source_run_id.to_string());
+    pg_test_support::execute!(&f.pool, "INSERT INTO lead_conflict_mediations(id,run_id,conflict_id,conflict_fingerprint,lead_agent_id,status,created_at,updated_at) VALUES ($1,$2,'conflict','fingerprint','lead_orchestrator','settled','2026-09-20','2026-09-20')", &med, f.input.source_run_id.to_string());
     let before = source_semantic_witness(&f.pool, f.input.source_run_id)
         .await
         .unwrap();
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO agent_executions(id,agent_id,provider,status,started_at,owner_kind,owner_id,lead_mediation_record_id) VALUES (?,'lead_orchestrator','fixture','running','2026-09-20','lead_conflict_mediation',?,?)", uuid::Uuid::new_v4().to_string(), &med, &med);
+    pg_test_support::execute!(&f.pool, "INSERT INTO agent_executions(id,agent_id,provider,status,started_at,owner_kind,owner_id,lead_mediation_record_id) VALUES ($1,'lead_orchestrator','fixture','running','2026-09-20','lead_conflict_mediation',$2,$3)", uuid::Uuid::new_v4().to_string(), &med, &med);
     assert_ne!(
         before,
         source_semantic_witness(&f.pool, f.input.source_run_id)
@@ -1129,12 +1129,12 @@ async fn mediation_owned_agents_are_in_witness_and_block_preview() {
 async fn runtime_invocation_under_indirect_stage_owner_changes_semantic_witness() {
     let f = Fixture::new().await;
     let exec = uuid::Uuid::new_v4().to_string();
-    let stage: String = sqlite_fixture::scalar!(&f.pool, "SELECT id FROM stage_executions");
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,owner_kind,owner_id) VALUES (?,?,'code_writer','fixture','completed','2026-09-20','stage_execution',?)", &exec, &stage, &stage);
+    let stage: String = pg_test_support::scalar!(&f.pool, "SELECT id FROM stage_executions");
+    pg_test_support::execute!(&f.pool, "INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,owner_kind,owner_id) VALUES ($1,$2,'code_writer','fixture','completed','2026-09-20','stage_execution',$3)", &exec, &stage, &stage);
     let before = source_semantic_witness(&f.pool, f.input.source_run_id)
         .await
         .unwrap();
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO runtime_invocations(id,agent_execution_id,provider,status,started_at) VALUES (?,?,'fixture','running','2026-09-20')", uuid::Uuid::new_v4().to_string(), exec);
+    pg_test_support::execute!(&f.pool, "INSERT INTO runtime_invocations(id,agent_execution_id,provider,status,started_at) VALUES ($1,$2,'fixture','running','2026-09-20')", uuid::Uuid::new_v4().to_string(), exec);
     assert_ne!(
         before,
         source_semantic_witness(&f.pool, f.input.source_run_id)
@@ -1216,7 +1216,7 @@ async fn renamed_paths_and_staged_only_deletions_keep_every_entry_and_index_prei
 async fn more_than_128_observed_journals_hold_instead_of_truncating_wire_witness() {
     let f = Fixture::new().await;
     for _ in 0..129 {
-        sqlite_fixture::execute!(&f.pool, "INSERT INTO command_journal(id,command_type,payload_json,run_id,created_at) VALUES (?,'fixture','{}',?,'2026-09-20')", uuid::Uuid::new_v4().to_string(), f.input.source_run_id.to_string());
+        pg_test_support::execute!(&f.pool, "INSERT INTO command_journal(id,command_type,payload_json,run_id,created_at) VALUES ($1,'fixture','{}',$2,'2026-09-20')", uuid::Uuid::new_v4().to_string(), f.input.source_run_id.to_string());
     }
     f.held(Some("continuation_budget_exceeded")).await;
 }
@@ -1256,7 +1256,7 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
 async fn preview_compiles_current_target_without_filesystem_git_or_database_writes() {
     let f = Fixture::new().await;
     let before = tree(f.root.parent().unwrap());
-    let changes: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT total_changes()");
+    let changes: i64 = pg_test_support::scalar!(&f.pool, "SELECT total_changes()");
     let (page, prepared) = f.page().await;
     assert_eq!(page.schema_version, "run_carry_forward_preview_page_v1");
     assert_eq!(
@@ -1272,7 +1272,7 @@ async fn preview_compiles_current_target_without_filesystem_git_or_database_writ
         .iter()
         .any(|c| c == "worktree_base_writable"));
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT total_changes()"),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT total_changes()"),
         changes
     );
     for table in ["run_continuations", "command_journal", "work_items"] {
@@ -1310,7 +1310,7 @@ async fn database_semantic_changes_invalidate_cursor_but_informational_timestamp
     let mut f = Fixture::new().await;
     let (page, _) = f.page().await;
     f.input.cursor = page.next_cursor;
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
         "UPDATE artifacts SET created_at='2026-09-21T00:00:00Z'"
     );
@@ -1318,7 +1318,7 @@ async fn database_semantic_changes_invalidate_cursor_but_informational_timestamp
         preview(&f.pool, f.input.clone()).await.unwrap(),
         PreviewOutcome::Page { .. }
     ));
-    sqlite_fixture::execute!(&f.pool, "UPDATE ideas SET body='changed scope'");
+    pg_test_support::execute!(&f.pool, "UPDATE ideas SET body='changed scope'");
     f.stale().await;
 }
 
@@ -1328,9 +1328,9 @@ async fn artifact_must_be_owned_by_immediate_source_and_current_bytes_must_match
     let InputReference::Artifact { id } = f.input.selection.proposal_input else {
         unreachable!()
     };
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE artifacts SET checksum_sha256=? WHERE id=?",
+        "UPDATE artifacts SET checksum_sha256=$1 WHERE id=$2",
         "a".repeat(64),
         id.to_string()
     );
@@ -1358,13 +1358,13 @@ async fn exact_finding_contract_is_automatically_reference_only() {
 #[tokio::test]
 async fn familiar_legacy_ids_do_not_authorize_changed_gate_topology() {
     let f = Fixture::new().await;
-    let text: String = sqlite_fixture::scalar!(&f.pool, "SELECT workflow_snapshot_json FROM runs");
+    let text: String = pg_test_support::scalar!(&f.pool, "SELECT workflow_snapshot_json FROM runs");
     let mut value: Value = serde_json::from_str(&text).unwrap();
     value["states"]["state_6_implementation_approval"]["transitions"][0]["when"] = json!("true");
     let text = serde_json::to_string(&value).unwrap();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE runs SET workflow_snapshot_json=?,workflow_snapshot_hash=?",
+        "UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2",
         &text,
         format!("{:x}", Sha256::digest(text.as_bytes()))
     );
@@ -1435,15 +1435,15 @@ async fn generated_prefix_cannot_authorize_discarding_unclassified_product_code(
 async fn cancelled_session_with_unsettled_signal_remains_a_hold() {
     let f = Fixture::new().await;
     let session = uuid::Uuid::new_v4().to_string();
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO provider_sessions(provider_session_id,run_id,provider,lifecycle_state,process_fate,created_at,updated_at) VALUES (?,?,'fixture','orphan_settled','absent_verified','2026-09-20','2026-09-20')", &session, f.input.source_run_id.to_string());
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO shutdown_signal_side_effects(signal_effect_id,provider_session_id,shutdown_epoch,process_id,process_start_identity,signal_kind,generation,intent_state) VALUES (?,?,1,123,'fixture','kill',1,'dispatching')", uuid::Uuid::new_v4().to_string(), session);
+    pg_test_support::execute!(&f.pool, "INSERT INTO provider_sessions(provider_session_id,run_id,provider,lifecycle_state,process_fate,created_at,updated_at) VALUES ($1,$2,'fixture','orphan_settled','absent_verified','2026-09-20','2026-09-20')", &session, f.input.source_run_id.to_string());
+    pg_test_support::execute!(&f.pool, "INSERT INTO shutdown_signal_side_effects(signal_effect_id,provider_session_id,shutdown_epoch,process_id,process_start_identity,signal_kind,generation,intent_state) VALUES ($1,$2,1,123,'fixture','kill',1,'dispatching')", uuid::Uuid::new_v4().to_string(), session);
     f.held(Some("source_busy")).await;
 }
 
 #[tokio::test]
 async fn historical_release_admission_is_not_erased_by_current_implementation_label() {
     let f = Fixture::new().await;
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'state_11_manual_release','Release','completed','2026-09-20')", uuid::Uuid::new_v4().to_string(), f.input.source_run_id.to_string());
+    pg_test_support::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'state_11_manual_release','Release','completed','2026-09-20')", uuid::Uuid::new_v4().to_string(), f.input.source_run_id.to_string());
     f.held(Some("unsupported_frontier")).await;
 }
 
@@ -1523,25 +1523,25 @@ async fn add_incoming_with_relation(f: &mut Fixture, role: &str, relation: Value
     let InputReference::Artifact { id: artifact } = f.input.selection.proposal_input else {
         unreachable!()
     };
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE runs SET status='completed' WHERE id=?",
+        "UPDATE runs SET status='completed' WHERE id=$1",
         source.id.to_string()
     );
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,worktree_root,chainworks_meta_root,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash,delivery_configuration_json,agent_catalog_yaml_path) VALUES (?,?,'blocked',?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,worktree_root,chainworks_meta_root,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash,delivery_configuration_json,agent_catalog_yaml_path) VALUES ($1,$2,'blocked',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)")
         .bind(ancestor.to_string()).bind(source.idea_id.to_string()).bind(&source.workflow_id).bind(&source.workflow_title)
         .bind(&source.workspace_root).bind(&source.artifact_root).bind("2026-09-20T00:00:00Z").bind(&source.current_state)
         .bind(anc_root.to_str().unwrap()).bind(&source.chainworks_meta_root).bind(&source.workflow_snapshot_json).bind(&source.catalog_snapshot_json)
         .bind(&source.workflow_snapshot_hash).bind(&source.catalog_snapshot_hash).bind(&source.delivery_configuration_json).bind(&source.agent_catalog_yaml_path)
         .execute(&f.pool).await.unwrap();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE artifacts SET run_id=? WHERE id=?",
+        "UPDATE artifacts SET run_id=$1 WHERE id=$2",
         ancestor.to_string(),
         artifact.to_string()
     );
-    sqlite_fixture::execute!(&f.pool, "UPDATE stage_executions SET run_id=? WHERE id=(SELECT stage_execution_id FROM agent_executions WHERE id=(SELECT agent_execution_id FROM artifacts WHERE id=?))", ancestor.to_string(), artifact.to_string());
-    sqlite_fixture::execute!(&f.pool, "UPDATE work_items SET run_id=?,payload_json=json_set(payload_json,'$.run_id',?) WHERE json_extract(payload_json,'$.p058_claimed.agent_execution_id')=(SELECT agent_execution_id FROM artifacts WHERE id=?)", ancestor.to_string(), ancestor.to_string(), artifact.to_string());
+    pg_test_support::execute!(&f.pool, "UPDATE stage_executions SET run_id=$1 WHERE id=(SELECT stage_execution_id FROM agent_executions WHERE id=(SELECT agent_execution_id FROM artifacts WHERE id=$2))", ancestor.to_string(), artifact.to_string());
+    pg_test_support::execute!(&f.pool, "UPDATE work_items SET run_id=$1,payload_json=json_set(payload_json,'$.run_id',$2) WHERE forge.field(payload_json,'$.p058_claimed.agent_execution_id')=(SELECT agent_execution_id FROM artifacts WHERE id=$3)", ancestor.to_string(), ancestor.to_string(), artifact.to_string());
     let mut conn = f.pool.acquire().await.unwrap();
     seed_reserved_continuation(
         &mut conn,
@@ -1553,27 +1553,27 @@ async fn add_incoming_with_relation(f: &mut Fixture, role: &str, relation: Value
     )
     .await;
     drop(conn);
-    sqlite_fixture::execute!(&f.pool, "UPDATE run_continuations SET phase='prepared',version=2,manifest_ref='manifest',manifest_sha256=? WHERE operation_id=?", "d".repeat(64), &op);
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(&f.pool, "UPDATE run_continuations SET phase='prepared',version=2,manifest_ref='manifest',manifest_sha256=$1 WHERE operation_id=$2", "d".repeat(64), &op);
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE run_execution_fences SET disposition='historical' WHERE operation_id=?",
+        "UPDATE run_execution_fences SET disposition='historical' WHERE operation_id=$1",
         &op
     );
-    sqlite_fixture::execute!(&f.pool, "UPDATE run_continuations SET phase='activated',version=3,successor_run_id=reserved_successor_run_id WHERE operation_id=?", &op);
-    let denied = sqlx::query("UPDATE runs SET status='running' WHERE id=?")
+    pg_test_support::execute!(&f.pool, "UPDATE run_continuations SET phase='activated',version=3,successor_run_id=reserved_successor_run_id WHERE operation_id=$1", &op);
+    let denied = sqlx::query("UPDATE runs SET status='running' WHERE id=$1")
         .bind(ancestor.to_string())
         .execute(&f.pool)
         .await
         .unwrap_err();
     assert!(denied.to_string().contains("source_continued"));
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE runs SET status='blocked' WHERE id=?",
+        "UPDATE runs SET status='blocked' WHERE id=$1",
         source.id.to_string()
     );
-    let hash: Option<String> = sqlite_fixture::scalar!(
+    let hash: Option<String> = pg_test_support::scalar!(
         &f.pool,
-        "SELECT checksum_sha256 FROM artifacts WHERE id=?",
+        "SELECT checksum_sha256 FROM artifacts WHERE id=$1",
         artifact.to_string()
     );
     let hash = hash.unwrap_or_else(|| {
@@ -1584,12 +1584,12 @@ async fn add_incoming_with_relation(f: &mut Fixture, role: &str, relation: Value
             )
         )
     });
-    let contract: String = sqlite_fixture::scalar!(
+    let contract: String = pg_test_support::scalar!(
         &f.pool,
-        "SELECT contract_id FROM artifacts WHERE id=?",
+        "SELECT contract_id FROM artifacts WHERE id=$1",
         artifact.to_string()
     );
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO run_continuation_inputs(input_id,operation_id,ordinal,successor_run_id,role,source_kind,source_id,source_run_id,original_artifact_id,source_schema,content_sha256,target_logical_name,target_relative_path,installed,historical_relation_json) VALUES (?,?,0,?,?,'artifact',?,?,?,?,?,'proposal_current','proposals/current/proposal.md',1,?)", input.to_string(), op, source.id.to_string(), role, artifact.to_string(), ancestor.to_string(), artifact.to_string(), contract, hash, relation.to_string());
+    pg_test_support::execute!(&f.pool, "INSERT INTO run_continuation_inputs(input_id,operation_id,ordinal,successor_run_id,role,source_kind,source_id,source_run_id,original_artifact_id,source_schema,content_sha256,target_logical_name,target_relative_path,installed,historical_relation_json) VALUES ($1,$2,0,$3,$4,'artifact',$5,$6,$7,$8,$9,'proposal_current','proposals/current/proposal.md',1,$10)", input.to_string(), op, source.id.to_string(), role, artifact.to_string(), ancestor.to_string(), artifact.to_string(), contract, hash, relation.to_string());
     f.input.selection.proposal_input = InputReference::CarriedInput { id: input };
     input
 }
@@ -1624,7 +1624,7 @@ async fn reference_only_input_cannot_be_presented_as_proposal_seed() {
 #[tokio::test]
 async fn installed_plain_seed_retains_fresh_binding_without_backfilling_historical_checksum() {
     let mut f = Fixture::new().await;
-    sqlite_fixture::execute!(&f.pool, "DELETE FROM artifacts");
+    pg_test_support::execute!(&f.pool, "DELETE FROM artifacts");
     let artifact = f
         .produced(
             "proposal_current",
@@ -1655,7 +1655,7 @@ async fn installed_plain_seed_retains_fresh_binding_without_backfilling_historic
         "fresh_observation_only"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(Option<String>; &f.pool, "SELECT checksum_sha256 FROM artifacts WHERE id=?", artifact.to_string()),
+        pg_test_support::scalar!(Option<String>; &f.pool, "SELECT checksum_sha256 FROM artifacts WHERE id=$1", artifact.to_string()),
         None
     );
     fs::write(
@@ -1731,7 +1731,7 @@ async fn new_artifact_contract_generation_invalidates_the_database_witness() {
     let InputReference::Artifact { id: artifact } = f.input.selection.proposal_input else {
         unreachable!()
     };
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,valid,created_at) VALUES (?,?,?,'proposal_current','fixture','fixture','valid','valid',1,'2026-09-20')", uuid::Uuid::new_v4().to_string(), f.input.source_run_id.to_string(), artifact.to_string());
+    pg_test_support::execute!(&f.pool, "INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,valid,created_at) VALUES ($1,$2,$3,'proposal_current','fixture','fixture','valid','valid',1,'2026-09-20')", uuid::Uuid::new_v4().to_string(), f.input.source_run_id.to_string(), artifact.to_string());
     f.stale().await;
 }
 
@@ -1744,9 +1744,9 @@ async fn canonical_worktree_from_another_repository_cannot_be_carried_into_curre
     git(&other, &["init", "-q"]);
     git(&other, &["add", "."]);
     git_commit(&other, "base");
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
-        "UPDATE runs SET worktree_root=? WHERE id=?",
+        "UPDATE runs SET worktree_root=$1 WHERE id=$2",
         other.to_str().unwrap(),
         f.input.source_run_id.to_string()
     );
@@ -1762,7 +1762,7 @@ async fn transaction_witness_excludes_only_exact_owned_operation_and_its_journal
             .await
             .unwrap();
     let source = f.input.source_run_id.to_string();
-    let idea: String = sqlx::query_scalar("SELECT idea_id FROM runs WHERE id=?")
+    let idea: String = sqlx::query_scalar("SELECT idea_id FROM runs WHERE id=$1")
         .bind(&source)
         .fetch_one(&mut *conn)
         .await
@@ -1781,8 +1781,8 @@ async fn transaction_witness_excludes_only_exact_owned_operation_and_its_journal
         &journal,
     )
     .await;
-    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,run_id,created_at) VALUES (?,'InspectContinuation','{}',?,'2026-09-20')").bind(&cmd_j).bind(&source).execute(&mut *conn).await.unwrap();
-    sqlx::query("INSERT INTO run_continuation_commands(caller_fingerprint,caller_request_id,command,intent_sha256,source_run_id,operation_id,result_json,created_at) VALUES ('fixture',?,'runs.continuation_activate',?,?,?,?,'2026-09-20')")
+    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,run_id,created_at) VALUES ($1,'InspectContinuation','{}',$2,'2026-09-20')").bind(&cmd_j).bind(&source).execute(&mut *conn).await.unwrap();
+    sqlx::query("INSERT INTO run_continuation_commands(caller_fingerprint,caller_request_id,command,intent_sha256,source_run_id,operation_id,result_json,created_at) VALUES ('fixture',$1,'runs.continuation_activate',$2,$3,$4,$5,'2026-09-20')")
         .bind(uuid::Uuid::new_v4().to_string()).bind("e".repeat(64)).bind(&source).bind(&op).bind(json!({"journal_id":cmd_j}).to_string()).execute(&mut *conn).await.unwrap();
     assert_ne!(
         before,
@@ -1803,11 +1803,16 @@ async fn transaction_witness_excludes_only_exact_owned_operation_and_its_journal
     )
     .await
     .is_err());
-    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,run_id,created_at) VALUES (?,'Unrelated','{}',?,'2026-09-20')").bind(uuid::Uuid::new_v4().to_string()).bind(&source).execute(&mut *conn).await.unwrap();
+    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,run_id,created_at) VALUES ($1,'Unrelated','{}',$2,'2026-09-20')").bind(uuid::Uuid::new_v4().to_string()).bind(&source).execute(&mut *conn).await.unwrap();
     assert_ne!(
         before,
         db::repos::run_continuation_witness::observe(&mut conn, f.input.source_run_id, Some(&op))
             .await
             .unwrap()
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

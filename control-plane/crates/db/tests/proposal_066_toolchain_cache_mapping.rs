@@ -15,11 +15,18 @@ use db::repos::{agent_executions, ideas, runs, stages};
 use domain::agent::AgentExecution;
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 
-#[path = "fixtures/registered_pool.rs"]
-mod pool_fixture;
-use pool_fixture::registered_pool as setup_db;
+async fn setup_db() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
+        .await
+        .expect("isolated PostgreSQL owner");
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .expect("test shared DbWriter registration failed");
+    pool
+}
 
-async fn seed_execution(pool: &sqlx::SqlitePool) -> AgentExecutionId {
+async fn seed_execution(pool: &sqlx::PgPool) -> AgentExecutionId {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     let stage_id = StageExecutionId::new();
@@ -65,7 +72,7 @@ async fn seed_execution(pool: &sqlx::SqlitePool) -> AgentExecutionId {
 async fn p066_migration_adds_toolchain_diagnostics_column() {
     let pool = setup_db().await;
     let rows: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('agent_executions')")
+        sqlx::query_scalar("SELECT column_name::text FROM information_schema.columns WHERE table_schema='forge' AND table_name='agent_executions'")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -128,4 +135,9 @@ async fn p066_update_toolchain_diagnostics_persists_and_reads_back() {
         parsed["policy_source"].as_str().unwrap(),
         "runplan_snapshot"
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

@@ -3,19 +3,19 @@ use db::repos::xcode_effect_attempts::{self as journal, DispatchDecision};
 use db::writer::{begin_repository_transaction, register_shared_writer, DbWriter};
 use domain::xcode_effect::*;
 use engine::{event_bus::new_bus, recovery::RecoveryService, work_queue::WorkQueue};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
 struct Fixture {
-    pool: SqlitePool,
+    pool: PgPool,
     writer: Arc<DbWriter>,
     recovery: RecoveryService,
 }
 
 impl Fixture {
     async fn new() -> Self {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = Arc::new(DbWriter::new(pool.clone()));
         register_shared_writer(&pool, writer.clone()).await.unwrap();
         let recovery = RecoveryService::new_with_db_writer(
@@ -84,7 +84,7 @@ impl Fixture {
     }
 
     async fn holds(&self) -> i64 {
-        sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
+        pg_test_support::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
     }
 
     async fn close(self) {
@@ -144,12 +144,10 @@ async fn startup_xcode_recovery_batches_101_attempts_and_preserves_holds() {
 async fn startup_xcode_recovery_stops_on_failed_batch_without_partial_transition() {
     let f = Fixture::new().await;
     let attempts = f.seed(2).await;
-    let mut tx = begin_repository_transaction(&f.pool, "test_xcode_recovery_fault")
-        .await
-        .unwrap();
-    sqlx::query("CREATE TRIGGER reject_xcode_recovery BEFORE UPDATE OF state ON xcode_effect_attempts WHEN NEW.state = 'unknown' AND NEW.attempt_id = (SELECT attempt_id FROM xcode_effect_attempts ORDER BY sequence LIMIT 1 OFFSET 1) BEGIN SELECT RAISE(ABORT, 'fixture recovery fault'); END")
-        .execute(&mut **tx).await.unwrap();
-    tx.commit().await.unwrap();
+    let _first=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","UPDATE",
+        "NEW.relation='record_xcode_effect_attempts' AND NEW.facts->>'state'='unknown'
+        AND NEW.facts->>'attempt_id'=(SELECT attempt_id FROM forge.xcode_effect_attempts ORDER BY sequence LIMIT 1 OFFSET 1)",
+        "RAISE EXCEPTION 'fixture recovery fault'").await.unwrap();
     let recovered = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         f.recovery.recover_xcode_effects_before_admission(),
@@ -195,12 +193,10 @@ async fn startup_xcode_recovery_rejects_a_closed_writer_without_losing_holds() {
 async fn startup_xcode_recovery_resumes_after_a_later_batch_failure_without_revisiting_history() {
     let f = Fixture::new().await;
     let attempts = f.seed(101).await;
-    let mut tx = begin_repository_transaction(&f.pool, "test_xcode_recovery_fault")
-        .await
-        .unwrap();
-    sqlx::query("CREATE TRIGGER reject_later_recovery BEFORE UPDATE OF state ON xcode_effect_attempts WHEN NEW.state = 'unknown' AND NEW.attempt_id = (SELECT attempt_id FROM xcode_effect_attempts ORDER BY sequence LIMIT 1 OFFSET 100) BEGIN SELECT RAISE(ABORT, 'fixture later batch fault'); END")
-        .execute(&mut **tx).await.unwrap();
-    tx.commit().await.unwrap();
+    let later=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","UPDATE",
+        "NEW.relation='record_xcode_effect_attempts' AND NEW.facts->>'state'='unknown'
+        AND NEW.facts->>'attempt_id'=(SELECT attempt_id FROM forge.xcode_effect_attempts ORDER BY sequence LIMIT 1 OFFSET 100)",
+        "RAISE EXCEPTION 'fixture later batch fault'").await.unwrap();
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         f.recovery.recover_xcode_effects_before_admission(),
@@ -225,11 +221,7 @@ async fn startup_xcode_recovery_resumes_after_a_later_batch_failure_without_revi
         assert_eq!(saved.revision, if index < 100 { 2 } else { 1 });
     }
 
-    let mut tx = begin_repository_transaction(&f.pool, "test_xcode_recovery_fault_removed")
-        .await
-        .unwrap();
-    sqlite_fixture::execute!(&mut **tx, "DROP TRIGGER reject_later_recovery");
-    tx.commit().await.unwrap();
+    later.remove().await.unwrap();
     assert_eq!(
         f.recovery
             .recover_xcode_effects_before_admission()
@@ -261,7 +253,7 @@ async fn startup_xcode_recovery_resumes_after_a_later_batch_failure_without_revi
 async fn live_startup_repair_leaves_dispatched_xcode_attempts_untouched() {
     let f = Fixture::new().await;
     let attempts = f.seed(1).await;
-    f.recovery.run_startup_repair().await.unwrap();
+    f.recovery.run_startup_repair_and_drain().await.unwrap();
     let before = &attempts[0];
     let saved = journal::get(&f.pool, &before.intent.owner_lineage, before.attempt_id)
         .await
@@ -272,4 +264,9 @@ async fn live_startup_repair_leaves_dispatched_xcode_attempts_untouched() {
     assert_eq!(saved.uncertainty_reason, None);
     assert_eq!(f.holds().await, 1);
     f.close().await;
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

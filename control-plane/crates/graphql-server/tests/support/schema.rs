@@ -5,7 +5,7 @@ use engine::{
 use graphql_server::schema::{build_schema, AppSchema};
 use std::sync::Arc;
 
-pub(crate) fn make_schema(pool: sqlx::SqlitePool) -> AppSchema {
+pub(crate) fn make_schema(pool: sqlx::PgPool) -> AppSchema {
     let events = event_bus::new_bus(16);
     let handler = Arc::new(CommandHandler::new(
         pool.clone(),

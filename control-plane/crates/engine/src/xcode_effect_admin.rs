@@ -13,17 +13,17 @@ use domain::{
     xcode_effect::{validate_text, validate_uuid, AttemptRevision, Reconciliation, StoredAttempt},
     CapabilityToolId,
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
 pub struct XcodeEffectAdmin {
-    pool: SqlitePool,
+    pool: PgPool,
     writer: Arc<DbWriter>,
 }
 
 impl XcodeEffectAdmin {
-    pub fn new(pool: SqlitePool, writer: Arc<DbWriter>) -> Self {
+    pub fn new(pool: PgPool, writer: Arc<DbWriter>) -> Self {
         Self { pool, writer }
     }
 
@@ -52,8 +52,7 @@ impl XcodeEffectAdmin {
         // Filter before pagination. Owner lineages can contain attempts from
         // multiple runs; a foreign cursor must not disclose or skip their rows.
         let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT attempt_id FROM xcode_effect_attempts WHERE owner_lineage = ? \
-             AND json_extract(intent_json, '$.run_id') = ? AND sequence > ? ORDER BY sequence LIMIT ?")
+            "SELECT attempt_id FROM xcode_effect_attempts WHERE owner_lineage = $1 AND forge.field(intent_json,'$.run_id') = $2 AND sequence > $3 ORDER BY sequence LIMIT $4")
             .bind(owner).bind(run_id.to_string()).bind(after).bind(i64::from(limit) + 1)
             .fetch_all(&self.pool).await?;
         let more = ids.len() > limit as usize;
@@ -180,7 +179,7 @@ mod tests {
 
     struct Fixture {
         _dir: tempfile::TempDir,
-        pool: SqlitePool,
+        pool: PgPool,
         writer: Arc<DbWriter>,
         admin: XcodeEffectAdmin,
         journal: DbXcodeEffectJournal,
@@ -191,7 +190,7 @@ mod tests {
         async fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().canonicalize().unwrap().join("journal.sqlite");
-            let pool = db::pool::create_pool(&format!("sqlite://{}?mode=rwc", path.display()))
+            let pool = crate::pg_fixture::open(&format!("{}", path.display()))
                 .await
                 .unwrap();
             let writer = Arc::new(DbWriter::new(pool.clone()));
@@ -486,13 +485,13 @@ mod tests {
         std::fs::create_dir(root.join("App.xcodeproj")).unwrap();
         std::fs::write(root.join("App.xcodeproj/project.pbxproj"), b"fixture").unwrap();
         let idea_id = Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?, 'fixture', '', ?)")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1, 'fixture', '', $2)")
             .bind(&idea_id)
             .bind(chrono::Utc::now().to_rfc3339())
             .execute(&f.pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?, ?, 'fixture', 'fixture', ?, ?, ?)")
+        sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1, $2, 'fixture', 'fixture', $3, $4, $5)")
             .bind(f.intent.run_id.to_string()).bind(idea_id).bind(root.to_str().unwrap())
             .bind(root.to_str().unwrap()).bind(chrono::Utc::now().to_rfc3339()).execute(&f.pool).await.unwrap();
         let resolved =

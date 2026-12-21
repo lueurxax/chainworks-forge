@@ -10,7 +10,7 @@
 use chrono::{DateTime, Utc};
 use domain::xcode_effect::*;
 use serde::{de::DeserializeOwned, Serialize};
-use sqlx::{sqlite::SqliteRow, Row, SqliteConnection, SqlitePool};
+use sqlx::{postgres::PgRow, Row, PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::writer::QueuedTransaction;
@@ -72,7 +72,7 @@ pub async fn prepare(
     intent.validate()?;
     validate_time(now, None)?;
     let project = encode(&intent.project_key)?;
-    let existing = sqlx::query("SELECT * FROM xcode_effect_attempts WHERE owner_lineage = ? AND project_key = ? AND operation_key = ?")
+    let existing = sqlx::query("SELECT * FROM xcode_effect_attempts WHERE owner_lineage = $1 AND project_key = $2 AND operation_key = $3")
         .bind(&intent.owner_lineage).bind(&project).bind(intent.operation_key.to_string())
         .fetch_optional(&mut **tx).await?;
     if let Some(row) = existing {
@@ -85,7 +85,7 @@ pub async fn prepare(
     }
     ensure_unheld(&mut tx, &intent.project_key).await?;
     let id = Uuid::new_v4().to_string();
-    let row = sqlx::query("INSERT INTO xcode_effect_attempts (attempt_id, nonce, owner_lineage, project_key, operation_key, intent_json, state, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'prepared', 0, ?, ?) RETURNING *")
+    let row = sqlx::query("INSERT INTO xcode_effect_attempts (attempt_id, nonce, owner_lineage, project_key, operation_key, intent_json, state, revision, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, 'prepared', 0, $7, $8) RETURNING *")
         .bind(&id).bind(&id).bind(&intent.owner_lineage).bind(&project)
         .bind(intent.operation_key.to_string()).bind(encode(intent)?)
         .bind(now.to_rfc3339()).bind(now.to_rfc3339()).fetch_one(&mut **tx).await?;
@@ -118,7 +118,7 @@ pub async fn dispatch(
     attempt.state = AttemptState::Dispatched;
     attempt.dispatched_at = Some(now);
     persist(&mut tx, &mut attempt, expected_revision, now).await?;
-    sqlx::query("INSERT INTO xcode_project_holds (project_key, attempt_id, uid, canonical_path, device, inode) VALUES (?, ?, ?, ?, ?, ?)")
+    sqlx::query("INSERT INTO xcode_project_holds (project_key, attempt_id, uid, canonical_path, device, inode) VALUES ($1, $2, $3, $4, $5, $6)")
         .bind(project).bind(attempt.attempt_id.to_string())
         .bind(i64::from(attempt.intent.project_key.uid))
         .bind(&attempt.intent.project_key.canonical_path)
@@ -192,14 +192,14 @@ pub async fn cancel(
 /// Internal startup inventory, not owner-facing readback. Admission must stay
 /// closed until every dispatched attempt has been converted to an unknown hold.
 pub async fn list_dispatched_revisions(
-    pool: &SqlitePool,
+    pool: &PgPool,
     limit: u32,
 ) -> Result<Vec<AttemptRevision>> {
     if !(1..=100).contains(&limit) {
         return Err(InputError::new("limit", InputReasonCode::InvalidLimit).into());
     }
     let rows = sqlx::query(
-        "SELECT * FROM xcode_effect_attempts WHERE state = 'dispatched' ORDER BY sequence LIMIT ?",
+        "SELECT * FROM xcode_effect_attempts WHERE state = 'dispatched' ORDER BY sequence LIMIT $1",
     )
     .bind(i64::from(limit))
     .fetch_all(pool)
@@ -229,7 +229,7 @@ pub async fn recover_dispatched(
     let mut recovered = Vec::with_capacity(expected.len());
     for expected in expected {
         validate_uuid("attempt_id", expected.attempt_id)?;
-        let row = sqlx::query("SELECT * FROM xcode_effect_attempts WHERE attempt_id = ?")
+        let row = sqlx::query("SELECT * FROM xcode_effect_attempts WHERE attempt_id = $1")
             .bind(expected.attempt_id.to_string())
             .fetch_optional(&mut **tx)
             .await?
@@ -272,13 +272,13 @@ pub async fn reconcile(
 }
 
 pub async fn get(
-    pool: &SqlitePool,
+    pool: &PgPool,
     owner_lineage: &str,
     attempt_id: Uuid,
 ) -> Result<Option<StoredAttempt>> {
     validate_text("owner_lineage", owner_lineage, 256)?;
     validate_uuid("attempt_id", attempt_id)?;
-    sqlx::query("SELECT * FROM xcode_effect_attempts WHERE owner_lineage = ? AND attempt_id = ?")
+    sqlx::query("SELECT * FROM xcode_effect_attempts WHERE owner_lineage = $1 AND attempt_id = $2")
         .bind(owner_lineage)
         .bind(attempt_id.to_string())
         .fetch_optional(pool)
@@ -288,7 +288,7 @@ pub async fn get(
 }
 
 pub async fn list(
-    pool: &SqlitePool,
+    pool: &PgPool,
     owner_lineage: &str,
     limit: u32,
     cursor: Option<&str>,
@@ -311,7 +311,7 @@ pub async fn list(
     } else {
         0
     };
-    let rows = sqlx::query("SELECT * FROM xcode_effect_attempts WHERE owner_lineage = ? AND sequence > ? ORDER BY sequence LIMIT ?")
+    let rows = sqlx::query("SELECT * FROM xcode_effect_attempts WHERE owner_lineage = $1 AND sequence > $2 ORDER BY sequence LIMIT $3")
         .bind(owner_lineage).bind(after).bind(i64::from(limit) + 1).fetch_all(pool).await?;
     let mut items = rows.into_iter().map(parse).collect::<Result<Vec<_>>>()?;
     let more = items.len() > limit as usize;
@@ -325,14 +325,14 @@ pub async fn list(
 }
 
 async fn load(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     owner_lineage: &str,
     attempt_id: Uuid,
 ) -> Result<StoredAttempt> {
     validate_text("owner_lineage", owner_lineage, 256)?;
     validate_uuid("attempt_id", attempt_id)?;
     let row = sqlx::query(
-        "SELECT * FROM xcode_effect_attempts WHERE owner_lineage = ? AND attempt_id = ?",
+        "SELECT * FROM xcode_effect_attempts WHERE owner_lineage = $1 AND attempt_id = $2",
     )
     .bind(owner_lineage)
     .bind(attempt_id.to_string())
@@ -364,15 +364,12 @@ fn check_transition(
 // identity or trust. Both admission boundaries use the same predicate so a
 // renamed project remains held after reboot changes st_dev. Historical keys and
 // hold rows remain immutable; reconciliation still requires their exact key.
-const PROJECT_HELD_SQL: &str = "SELECT EXISTS(SELECT 1 FROM xcode_project_holds WHERE uid = ? AND (canonical_path = ? OR inode = ?))";
+const PROJECT_HELD_SQL: &str = "SELECT EXISTS(SELECT 1 FROM xcode_project_holds WHERE uid = $1 AND (canonical_path = $2 OR inode = $3))";
 
-async fn ensure_unheld(conn: &mut SqliteConnection, project: &ProjectKey) -> Result<()> {
-    let held: bool = sqlx::query_scalar(PROJECT_HELD_SQL)
-        .bind(i64::from(project.uid))
-        .bind(&project.canonical_path)
-        .bind(&project.inode)
-        .fetch_one(conn)
-        .await?;
+async fn ensure_unheld(conn: &mut PgConnection, project: &ProjectKey) -> Result<()> {
+    let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM xcode_project_holds WHERE uid = $1 AND (canonical_path = $2 OR (device = $3 AND inode = $4)))")
+        .bind(i64::from(project.uid)).bind(&project.canonical_path)
+        .bind(&project.device).bind(&project.inode).fetch_one(conn).await?;
     if held {
         Err(JournalError::ProjectHeld)
     } else {
@@ -380,20 +377,16 @@ async fn ensure_unheld(conn: &mut SqliteConnection, project: &ProjectKey) -> Res
     }
 }
 
-pub async fn project_is_held(pool: &SqlitePool, project: &ProjectKey) -> Result<bool> {
+pub async fn project_is_held(pool: &PgPool, project: &ProjectKey) -> Result<bool> {
     project.validate()?;
-    sqlx::query_scalar(PROJECT_HELD_SQL)
-        .bind(i64::from(project.uid))
-        .bind(&project.canonical_path)
-        .bind(&project.inode)
-        .fetch_one(pool)
-        .await
-        .map_err(JournalError::from)
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM xcode_project_holds WHERE uid = $1 AND (canonical_path = $2 OR (device = $3 AND inode = $4)))")
+        .bind(i64::from(project.uid)).bind(&project.canonical_path).bind(&project.device).bind(&project.inode)
+        .fetch_one(pool).await.map_err(JournalError::from)
 }
 
-async fn require_hold(conn: &mut SqliteConnection, attempt: &StoredAttempt) -> Result<()> {
+async fn require_hold(conn: &mut PgConnection, attempt: &StoredAttempt) -> Result<()> {
     let held: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM xcode_project_holds WHERE project_key = ? AND attempt_id = ?)",
+        "SELECT EXISTS(SELECT 1 FROM xcode_project_holds WHERE project_key = $1 AND attempt_id = $2)",
     )
     .bind(encode(&attempt.intent.project_key)?)
     .bind(attempt.attempt_id.to_string())
@@ -406,9 +399,9 @@ async fn require_hold(conn: &mut SqliteConnection, attempt: &StoredAttempt) -> R
     }
 }
 
-async fn release_hold(conn: &mut SqliteConnection, attempt: &StoredAttempt) -> Result<()> {
+async fn release_hold(conn: &mut PgConnection, attempt: &StoredAttempt) -> Result<()> {
     let count =
-        sqlx::query("DELETE FROM xcode_project_holds WHERE project_key = ? AND attempt_id = ?")
+        sqlx::query("DELETE FROM xcode_project_holds WHERE project_key = $1 AND attempt_id = $2")
             .bind(encode(&attempt.intent.project_key)?)
             .bind(attempt.attempt_id.to_string())
             .execute(conn)
@@ -421,12 +414,12 @@ async fn release_hold(conn: &mut SqliteConnection, attempt: &StoredAttempt) -> R
 }
 
 async fn persist(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     attempt: &mut StoredAttempt,
     revision: i64,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    let count = sqlx::query("UPDATE xcode_effect_attempts SET state = ?, revision = revision + 1, updated_at = ?, dispatched_at = ?, completed_at = ?, outcome_json = ?, result_digest = ?, uncertainty_reason = ?, settlement_proof_json = ?, reconciliation_json = ?, reconciliation_evidence_ref = ? WHERE attempt_id = ? AND revision = ?")
+    let count = sqlx::query("UPDATE xcode_effect_attempts SET state = $1, revision = revision + 1, updated_at = $2, dispatched_at = $3, completed_at = $4, outcome_json = $5, result_digest = $6, uncertainty_reason = $7, settlement_proof_json = $8, reconciliation_json = $9, reconciliation_evidence_ref = $10 WHERE attempt_id = $11 AND revision = $12")
         .bind(attempt.state.as_str()).bind(now.to_rfc3339())
         .bind(attempt.dispatched_at.map(|t| t.to_rfc3339())).bind(attempt.completed_at.map(|t| t.to_rfc3339()))
         .bind(attempt.outcome.as_ref().map(encode).transpose()?).bind(&attempt.result_digest)
@@ -457,7 +450,7 @@ fn enum_token<T: Serialize>(value: &T) -> Result<String> {
     }
 }
 
-fn parse(row: SqliteRow) -> Result<StoredAttempt> {
+fn parse(row: PgRow) -> Result<StoredAttempt> {
     let dt = |s: &str| {
         DateTime::parse_from_rfc3339(s)
             .map(|t| t.with_timezone(&Utc))

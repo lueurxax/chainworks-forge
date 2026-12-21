@@ -131,7 +131,7 @@ pub struct GqlEscalationRunReadback {
 }
 
 pub async fn run_escalation_readback(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
 ) -> async_graphql::Result<GqlEscalationRunReadback> {
     // Fetch the capped page of ledgers plus aggregate totals from separate COUNT queries

@@ -4,7 +4,7 @@ use db::repos::validation;
 use domain::artifact::Artifact;
 use domain::validation::ValidationFailureRecord;
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::types::p031::{
     is_report_metadata, GqlFreshnessState, GqlPayloadAvailabilityState,
@@ -14,6 +14,10 @@ use crate::types::stage::AgentOutputSettlement;
 
 pub const P085_NO_DEADLINE_JUSTIFICATION: &str =
     "No server staleness deadline applies: this is a bounded read projection state, not an active payload-generation job.";
+
+pub(crate) fn report_metadata_debug_detail() -> String {
+    format!("P031 exposes report metadata only; payload rendering is deferred. {P085_NO_DEADLINE_JUSTIFICATION}")
+}
 
 #[derive(SimpleObject, Clone, Debug)]
 #[graphql(complex)]
@@ -163,9 +167,7 @@ impl From<Artifact> for GqlArtifact {
             },
             payload_text: None,
             diagnostic_id: is_report.then_some(artifact_id),
-            server_debug_detail: is_report.then_some(format!(
-                "P031 exposes report metadata only; payload rendering is deferred. {P085_NO_DEADLINE_JUSTIFICATION}"
-            )),
+            server_debug_detail: is_report.then(report_metadata_debug_detail),
         }
     }
 }
@@ -221,9 +223,7 @@ impl From<ArtifactIndexRow> for GqlArtifact {
             },
             payload_text: None,
             diagnostic_id: is_report.then_some(r.id),
-            server_debug_detail: is_report.then_some(format!(
-                "P031 exposes report metadata only; payload rendering is deferred. {P085_NO_DEADLINE_JUSTIFICATION}"
-            )),
+            server_debug_detail: is_report.then(report_metadata_debug_detail),
         }
     }
 }
@@ -270,7 +270,7 @@ impl GqlArtifact {
             return Ok(None);
         }
 
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let artifact_id: domain::ids::ArtifactId = self
             .id
             .parse()

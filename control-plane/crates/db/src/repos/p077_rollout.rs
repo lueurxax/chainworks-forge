@@ -1,7 +1,7 @@
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use serde_json::Value;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 use uuid::Uuid;
 
 use crate::writer::begin_registered_immediate_transaction;
@@ -48,7 +48,7 @@ pub struct P077RolloutDecisionResult {
 }
 
 pub async fn record_metric_event(
-    pool: &SqlitePool,
+    pool: &PgPool,
     input: P077RolloutMetricEventInput,
 ) -> Result<String> {
     let id = Uuid::new_v4().to_string();
@@ -60,7 +60,7 @@ pub async fn record_metric_event(
             r#"INSERT INTO p077_rollout_metric_events
            (id, metric, run_id, numerator, denominator, threshold, owner, source,
             go_no_go_action, evidence_json, recorded_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
         )
         .bind(&id)
         .bind(&input.metric)
@@ -79,7 +79,7 @@ pub async fn record_metric_event(
 }
 
 pub async fn record_decision(
-    pool: &SqlitePool,
+    pool: &PgPool,
     input: P077RolloutDecisionInput,
 ) -> Result<P077RolloutDecisionResult> {
     validate_decision_payload(&input)?;
@@ -117,8 +117,8 @@ pub async fn record_decision(
             fingerprint_p95_threshold_ms, measurement_window, waivers_json,
             next_review_date, readiness_links_json, rollback_trigger, rollback_action,
             created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                   ?14, ?15, ?16, ?17, ?18, ?19, ?20)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                   $14, $15, $16, $17, $18, $19, $20)"#,
     )
     .bind(&decision_id)
     .bind(&input.decision_scope)
@@ -150,7 +150,7 @@ pub async fn record_decision(
     if input.decision == "rollback_to_advisory" {
         for run_id in &input.affected_run_ids {
             let previous_mode =
-                sqlx::query("SELECT closeout_readiness_mode FROM runs WHERE id = ?1")
+                sqlx::query("SELECT closeout_readiness_mode FROM runs WHERE id = $1")
                     .bind(run_id)
                     .fetch_optional(&mut **tx)
                     .await
@@ -158,7 +158,7 @@ pub async fn record_decision(
                     .map(|row| row.get::<Option<String>, _>("closeout_readiness_mode"))
                     .ok_or_else(|| anyhow::anyhow!("p077 rollback run not found: {run_id}"))?;
 
-            sqlx::query("UPDATE runs SET closeout_readiness_mode = 'advisory' WHERE id = ?1")
+            sqlx::query("UPDATE runs SET closeout_readiness_mode = 'advisory' WHERE id = $1")
                 .bind(run_id)
                 .execute(&mut **tx)
                 .await
@@ -167,7 +167,7 @@ pub async fn record_decision(
             sqlx::query(
                 r#"INSERT INTO p077_rollout_advisory_migrations
                    (id, decision_id, run_id, previous_mode, new_mode, created_at)
-                   VALUES (?1, ?2, ?3, ?4, 'advisory', ?5)"#,
+                   VALUES ($1, $2, $3, $4, 'advisory', $5)"#,
             )
             .bind(Uuid::new_v4().to_string())
             .bind(&decision_id)
@@ -252,13 +252,18 @@ fn require_non_empty(field: &str, value: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    use domain::idea::Idea;
+    async fn setup_test_db() -> PgPool {
+        let pool = crate::pg_fixture::open("")
+            .await
+            .expect("isolated PostgreSQL owner");
+        let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
+        crate::writer::register_shared_writer(&pool, writer)
+            .await
+            .expect("register shared DbWriter for test pool");
+        pool
+    }
 
-    use domain::run::Run;
-
-    use crate::pool_fixture::registered_pool as setup_test_db;
-
-    async fn insert_test_run(pool: &SqlitePool, closeout_readiness_mode: Option<&str>) -> String {
+    async fn insert_test_run(pool: &PgPool, closeout_readiness_mode: Option<&str>) -> String {
         let idea = Idea {
             title: "P077 rollout test".into(),
             ..crate::test_records::test_idea()
@@ -332,9 +337,9 @@ mod tests {
         .await
         .unwrap();
 
-        let metric_count: i64 = sqlite_fixture::scalar!(
+        let metric_count: i64 = pg_test_support::scalar!(
             &pool,
-            "SELECT COUNT(*) FROM p077_rollout_metric_events WHERE id = ?1 AND run_id = ?2",
+            "SELECT COUNT(*) FROM p077_rollout_metric_events WHERE id = $1 AND run_id = $2",
             metric_id,
             &run_id,
         );
@@ -351,7 +356,7 @@ mod tests {
             r#"SELECT cohort, eligible_closeouts, dependency_checklist_snapshot_id,
                       next_review_date
                FROM p077_rollout_decisions
-               WHERE id = ?1"#,
+               WHERE id = $1"#,
         )
         .bind(&decision.decision_id)
         .fetch_one(&pool)
@@ -382,7 +387,7 @@ mod tests {
         assert_eq!(decision.advisory_migration_count, 2);
         for run_id in [&first_run_id, &second_run_id] {
             let mode: Option<String> =
-                sqlx::query_scalar("SELECT closeout_readiness_mode FROM runs WHERE id = ?1")
+                sqlx::query_scalar("SELECT closeout_readiness_mode FROM runs WHERE id = $1")
                     .bind(run_id)
                     .fetch_one(&pool)
                     .await
@@ -390,9 +395,9 @@ mod tests {
             assert_eq!(mode.as_deref(), Some("advisory"));
         }
 
-        let migration_count: i64 = sqlite_fixture::scalar!(
+        let migration_count: i64 = pg_test_support::scalar!(
             &pool,
-            "SELECT COUNT(*) FROM p077_rollout_advisory_migrations WHERE decision_id = ?1",
+            "SELECT COUNT(*) FROM p077_rollout_advisory_migrations WHERE decision_id = $1",
             &decision.decision_id,
         );
         assert_eq!(migration_count, 2);

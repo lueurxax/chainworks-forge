@@ -1459,15 +1459,16 @@ fn is_provider_quota_or_capacity_failure(provider: &str, message: &str) -> bool 
         || (provider == "antigravity" && lower.contains("capacity"))
 }
 
-fn truncate_string_to_byte_len(text: &mut String, max_len: usize) {
-    if text.len() <= max_len {
-        return;
-    }
-    let mut end = max_len;
-    while end > 0 && !text.is_char_boundary(end) {
+fn utf8_prefix_len(text: &str, max_len: usize) -> usize {
+    let mut end = max_len.min(text.len());
+    while !text.is_char_boundary(end) {
         end -= 1;
     }
-    text.truncate(end);
+    end
+}
+
+fn truncate_string_to_byte_len(text: &mut String, max_len: usize) {
+    text.truncate(utf8_prefix_len(text, max_len));
 }
 
 fn push_streamed_transcript_chunk(buffer: &mut String, chunk: &str, truncated: &mut bool) {
@@ -2756,6 +2757,7 @@ fn normalize_jsonrpc_id(value: &Value) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 pub struct AcpTransportSession {
+    pub(crate) source_gate: Option<crate::source_confinement::PromptGate>,
     child: Child,
     stdin: tokio::process::ChildStdin,
     reader: BufReader<tokio::process::ChildStdout>,
@@ -4295,6 +4297,7 @@ impl AcpTransportSession {
             requires_xcode_host_execution: req.requires_xcode_host_execution,
             claude_sdk_debug_file_path: claude_sdk_debug_file_path(req).map(|p| p.to_string_lossy().into_owned()),
             last_runtime_receipt,
+            source_gate: None,
         })
     }
 
@@ -4501,20 +4504,23 @@ impl AcpTransportSession {
         } else {
             ProviderLocalActivityMonitors::default()
         };
-        crate::prompt_observation::sending();
-        if let Err(error) = send_ndjson(
-            &mut self.stdin,
-            &jsonrpc_request(
-                &prompt_id,
-                "session/prompt",
-                serde_json::json!({ "sessionId": self.session_id, "prompt": crate::input_context::prompt_blocks(req) }),
-            ),
-        )
-        .await
-        .context("ACP: send session/prompt")
+        let packet = serde_json::json!({
+            "jsonrpc": "2.0", "id": prompt_id, "method": "session/prompt",
+            "params": {"sessionId": self.session_id, "prompt": crate::input_context::prompt_blocks(req)}
+        });
+        progress_sink.prepare_prompt(req, &self.session_id).await?;
+        let send_result = if let Some(gate) = &self.source_gate {
+            let (line, offset) = gate.handoff_prefix(req, &self.stdin, &packet).await?;
+            self.stdin.write_all(&line[offset..]).await.context("write confined ACP prompt")
+        } else {
+            crate::prompt_observation::sending();
+            send_ndjson(&mut self.stdin, &packet).await
+        };
+        if let Err(error) = send_result.context("ACP: send session/prompt")
         {
             return Err(self.fail_with_receipt(&runtime_receipt, req, Some("prompt_send_failed".to_string()), error));
         }
+        drop(packet);
         runtime_receipt.note_prompt_sent(&prompt_id);
         crate::prompt_observation::sent(crate::prompt_observation::SendEvidence::Flushed).await;
         self.record_prompt_progress_detail(
@@ -5232,6 +5238,52 @@ mod tests {
         let grant = build_permission_grant(&json!(2), &params).expect("grant should exist");
         assert_eq!(grant["id"], json!(2));
         assert_eq!(grant["result"]["outcome"]["optionId"], json!(ro));
+    }
+
+    #[test]
+    fn runtime_receipt_respects_total_byte_limits() {
+        for (limit, truncate) in [
+            (240, truncate_runtime_receipt_detail as fn(&str) -> String),
+            (1200, truncate_runtime_receipt_payload),
+        ] {
+            let exact = "a".repeat(limit);
+            assert_eq!(truncate(&exact), exact);
+            let shortened = truncate(&(exact + "a"));
+            assert_eq!(shortened.len(), limit);
+            assert!(shortened.ends_with('…'));
+            for sample in ["é", "界", "🌿"] {
+                for offset in 0..sample.len() {
+                    let text = "a".repeat(offset) + &sample.repeat(limit);
+                    let output = truncate(&text);
+                    let prefix = output.strip_suffix('…').unwrap();
+                    assert!(text.starts_with(prefix));
+                    assert!(output.len() <= limit);
+                    assert!(limit - output.len() < sample.len());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_receipt_preserves_multilingual_error_and_permission_paths() {
+        let title = "Не удалось открыть документ 📄. ".repeat(100);
+        let failure = classify_prompt_error_response("codex", Some(-1), &title);
+        assert_eq!(failure.failure_phase, "prompt_error_response");
+        assert_eq!(
+            failure.detail,
+            format!("jsonrpc_error_code=-1;message={}", truncate_runtime_receipt_detail(&title))
+        );
+
+        let params = serde_json::json!({"toolCall": {"title": title}, "options": []});
+        let mut tracker = RuntimeReceiptTracker::new(chrono::Utc::now(), Instant::now());
+        tracker.note_permission_request("2", None, json_for_runtime_receipt(&params));
+        let request = &tracker.permission_roundtrips[0];
+        let payload = request.request_payload.as_deref().unwrap();
+        assert!(payload.ends_with('…') && payload.len() <= 1200);
+        assert!(serde_json::to_string(&params)
+            .unwrap()
+            .starts_with(payload.strip_suffix('…').unwrap()));
+        assert_eq!(request.outcome.as_deref(), Some("awaiting_grant"));
     }
 
     #[test]

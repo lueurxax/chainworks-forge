@@ -11,7 +11,7 @@ use domain::steward::{
     StewardRecommendation,
 };
 use serde::Serialize;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -75,7 +75,7 @@ struct ConfigChangeLog {
 }
 
 pub async fn run_steward_analysis(
-    pool: &SqlitePool,
+    pool: &PgPool,
     runtime_inputs: &StewardRuntimeInputs,
     request: StewardAnalysisRequest,
 ) -> Result<StewardAnalysis> {
@@ -83,7 +83,7 @@ pub async fn run_steward_analysis(
 }
 
 pub async fn run_steward_analysis_with_executor(
-    pool: &SqlitePool,
+    pool: &PgPool,
     runtime_inputs: &StewardRuntimeInputs,
     request: StewardAnalysisRequest,
     agent_executor: Option<&dyn StewardAgentExecutor>,
@@ -124,7 +124,7 @@ pub async fn run_steward_analysis_with_executor(
 }
 
 async fn run_steward_analysis_inner(
-    pool: &SqlitePool,
+    pool: &PgPool,
     runtime_inputs: &StewardRuntimeInputs,
     request: StewardAnalysisRequest,
     agent_executor: Option<&dyn StewardAgentExecutor>,
@@ -399,7 +399,7 @@ async fn run_steward_analysis_inner(
 }
 
 async fn persist_failed_analysis(
-    pool: &SqlitePool,
+    pool: &PgPool,
     runtime_inputs: &StewardRuntimeInputs,
     request: &StewardAnalysisRequest,
     analysis_id: &str,

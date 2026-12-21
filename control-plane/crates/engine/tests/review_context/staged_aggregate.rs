@@ -56,7 +56,7 @@ impl AcpAdapter for InterruptedAggregate {
             .agent_execution_id
             .context("missing execution")?
             .to_string();
-        let generation: i64 = sqlx::query_scalar("SELECT json_extract(payload_json,'$.workflow_output_generation') FROM work_items WHERE run_id=? AND json_extract(payload_json,'$.workflow_output_execution')=?")
+        let generation: i64 = sqlx::query_scalar("SELECT forge.field(payload_json,'$.workflow_output_generation')::bigint FROM work_items WHERE run_id=$1 AND forge.field(payload_json,'$.workflow_output_execution')=$2")
             .bind(req.run_id.to_string()).bind(&execution).fetch_one(&self.provider.pool).await?;
         let inputs = req
             .input_manifest
@@ -85,7 +85,7 @@ impl AcpAdapter for InterruptedAggregate {
 }
 
 fn executor(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     adapter: Arc<dyn AcpAdapter>,
 ) -> (Arc<Orchestrator>, BackgroundExecutor) {
     let events = engine::event_bus::new_bus(64);
@@ -133,7 +133,7 @@ async fn review_context_restart_accepts_original_staged_aggregate_under_its_froz
         }
     }
     let old_catalog = old_catalog.to_string();
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=?,workflow_snapshot_hash=?,catalog_snapshot_json=?,catalog_snapshot_hash=? WHERE id=?")
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2,catalog_snapshot_json=$3,catalog_snapshot_hash=$4 WHERE id=$5")
         .bind(&snapshot).bind(db::evidence_spool::sha256_hex(snapshot.as_bytes()))
         .bind(&old_catalog).bind(db::evidence_spool::sha256_hex(old_catalog.as_bytes())).bind(run_id.to_string()).execute(&pool).await?;
     let state = Arc::new(Mutex::new(FlowState::default()));
@@ -166,7 +166,7 @@ async fn review_context_restart_accepts_original_staged_aggregate_under_its_froz
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     pool.close().await;
-    let pool = db::pool::create_pool(&database_url).await?;
+    let pool = crate::pg_fixture::open(&database_url).await?;
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await?;
     let (orchestrator, worker) = executor(
@@ -177,17 +177,15 @@ async fn review_context_restart_accepts_original_staged_aggregate_under_its_froz
             repair_aggregate: false,
         }),
     );
-    Box::pin(
-        engine::recovery::RecoveryService::new(
-            pool.clone(),
-            WorkQueue::new(pool.clone()),
-            engine::event_bus::new_bus(64),
-        )
-        .run_startup_repair(),
-    )
-    .await?;
+    let recovery = engine::recovery::RecoveryService::new(
+        pool.clone(), WorkQueue::new(pool.clone()), engine::event_bus::new_bus(64),
+    );
+    // Preserve the original restart observation. Always join its actual jobs
+    // before returning its error or resuming its original assertion panic.
+    let mut observation_future = Box::pin(async {
+        Box::pin(recovery.run_startup_repair()).await?;
     for _ in 0..30 {
-        sqlx::query("UPDATE work_items SET scheduled_at='2025-01-01T00:00:00Z' WHERE run_id=? AND status='pending'").bind(run_id.to_string()).execute(&pool).await?;
+        sqlx::query("UPDATE work_items SET scheduled_at='2025-01-01T00:00:00Z' WHERE run_id=$1 AND status='pending'").bind(run_id.to_string()).execute(&pool).await?;
         if !Box::pin(worker.process_next_item()).await? {
             orchestrator.advance_run(run_id).await?;
         }
@@ -215,4 +213,22 @@ async fn review_context_restart_accepts_original_staged_aggregate_under_its_froz
         );
     }
     anyhow::bail!("historical staged backlog never settled")
+    });
+    let observation = std::future::poll_fn(|cx| {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::future::Future::poll(observation_future.as_mut(), cx)
+        })) {
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Ok(std::task::Poll::Ready(result)) => std::task::Poll::Ready(Ok(result)),
+            Err(panic) => std::task::Poll::Ready(Err(panic)),
+        }
+    }).await;
+    // Release the completed/panicked future before joining its actual jobs.
+    drop(observation_future);
+    let drained = recovery.drain_startup_read_projections().await;
+    match observation {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(result) => { result?; drained?; Ok(()) }
+    }
+
 }

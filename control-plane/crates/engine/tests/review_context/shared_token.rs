@@ -110,31 +110,61 @@ async fn check(transport: &str, partial: bool) -> Result<()> {
     )]));
     let executor =
         BackgroundExecutor::new(pool.clone(), queue, orchestrator.clone(), runtime, events);
-    for _ in 0..100 {
-        let result = Box::pin(executor.process_next_item()).await;
-        if state.lock().unwrap().aggregates > 0 {
-            let accepted = db::repos::review_context::readback(&pool, run_id).await?;
-            let head = workflow_outputs::current_generation(&pool, run_id).await?;
-            let backlog =
-                workflow_outputs::read_at(&pool, run_id, "score_lift_backlog", head).await?;
-            if partial {
-                assert!(
-                    accepted.passes.is_empty() && backlog.is_none(),
-                    "{transport}: subrange of the second finding credited to the first"
-                );
-                assert!(format!("{:#}", result.unwrap_err()).contains("criterion evidence"));
-            } else {
-                result?;
-                assert_eq!(accepted.passes[0].scope_plan.items.len(), 2);
-                assert!(backlog.is_some());
+    let drain = async {
+        loop {
+            let result = Box::pin(executor.process_next_item()).await;
+            if state.lock().unwrap().aggregates > 0 {
+                let accepted = db::repos::review_context::readback(&pool, run_id).await?;
+                let head = workflow_outputs::current_generation(&pool, run_id).await?;
+                let backlog =
+                    workflow_outputs::read_at(&pool, run_id, "score_lift_backlog", head).await?;
+                if partial {
+                    assert!(
+                        accepted.passes.is_empty() && backlog.is_none(),
+                        "{transport}: subrange of the second finding credited to the first"
+                    );
+                    assert!(format!("{:#}", result.unwrap_err()).contains("criterion evidence"));
+                } else {
+                    result?;
+                    assert_eq!(accepted.passes[0].scope_plan.items.len(), 2);
+                    assert!(backlog.is_some());
+                }
+                return Ok(());
             }
-            return Ok(());
+            if !result? {
+                let due: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+                    "SELECT MIN(scheduled_at) FROM work_items WHERE run_id=$1 AND status='pending'",
+                )
+                .bind(run_id.to_string())
+                .fetch_one(&pool)
+                .await?;
+                let wait = if let Some(due) = due {
+                    (due - chrono::Utc::now()).to_std().unwrap_or_default()
+                } else {
+                    orchestrator.advance_run(run_id).await?;
+                    std::time::Duration::ZERO
+                };
+                tokio::time::sleep(wait.max(std::time::Duration::from_millis(50))).await;
+            }
         }
-        if !result? {
-            orchestrator.advance_run(run_id).await?;
-        }
+    };
+    if let Ok(result) = tokio::time::timeout(std::time::Duration::from_secs(240), drain).await {
+        return result;
     }
-    anyhow::bail!("aggregate never ran")
+    let run = runs::find_by_id(&pool, run_id)
+        .await?
+        .context("missing fixture run")?;
+    let stages: Vec<_> = stages::list_by_run(&pool, run_id)
+        .await?
+        .into_iter()
+        .map(|s| (s.stage_id, s.status, s.attempt_number))
+        .collect();
+    let queue: Vec<_> = work_items::list_by_run(&pool, run_id)
+        .await?
+        .into_iter()
+        .map(|w| (w.kind, w.stage_id, w.status, w.scheduled_at, w.last_error))
+        .collect();
+    anyhow::bail!("{transport} partial={partial}: aggregate deadline expired; run={run_id} status={:?} current={:?} stages={stages:?} queue={queue:?}", run.status, run.current_state)
 }
 
 fn run_shared_token(transport: &'static str) -> Result<()> {

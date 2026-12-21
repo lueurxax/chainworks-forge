@@ -4,7 +4,8 @@
 use anyhow::Result;
 use domain::{ids::RunId, review_context::SourceReference};
 use serde::{Deserialize, Serialize};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, PgPool};
+use std::borrow::Cow;
 
 use crate::{
     write_class::WriteLane,
@@ -13,11 +14,20 @@ use crate::{
 
 pub mod ideas;
 mod mission;
+mod local_generation;
+pub(crate) mod principal_release;
+pub(crate) mod policy_postgres;
+pub(crate) mod search_postgres;
+pub(crate) use search_postgres::{authorize_postgres, search_graph};
+use search_postgres::GraphReader;
+mod owner;
 mod quarantine;
 pub use quarantine::{store_quarantined, UNCONFINED_PROVIDER_SOURCE_CONFLICT};
-pub(crate) use quarantine::{install_history_read_guards, require_source_production};
+pub(crate) use quarantine::require_source_production;
 mod system_delivery;
 mod workspace;
+mod writer_metadata;
+use writer_metadata::{ProducerSnapshot, Reader};
 pub use workspace::require_protected_run_admission_tx;
 pub use system_delivery::record_system_delivery_sources_tx;
 
@@ -131,8 +141,8 @@ pub enum AccessError {
     IntegrityMismatch,
 }
 
-async fn validate_recipient(conn: &mut SqliteConnection, recipient: &Recipient) -> Result<()> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE id=?)")
+async fn validate_recipient(conn: &mut PgConnection, recipient: &Recipient) -> Result<()> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE id=$1)")
         .bind(recipient.run_id().to_string())
         .fetch_one(&mut *conn)
         .await?;
@@ -149,7 +159,7 @@ async fn validate_recipient(conn: &mut SqliteConnection, recipient: &Recipient) 
             role_id,
             agent_execution_id,
         } => {
-            let bound: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_executions a JOIN stage_executions s ON s.id=a.stage_execution_id WHERE a.id=? AND s.id=? AND s.run_id=? AND a.agent_id=?)")
+            let bound: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_executions a JOIN stage_executions s ON s.id=a.stage_execution_id WHERE a.id=$1 AND s.id=$2 AND s.run_id=$3 AND a.agent_id=$4)")
                 .bind(agent_execution_id).bind(stage_execution_id).bind(run_id.to_string()).bind(role_id)
                 .fetch_one(&mut *conn).await?;
             if !bound || role_id.is_empty() {
@@ -161,9 +171,9 @@ async fn validate_recipient(conn: &mut SqliteConnection, recipient: &Recipient) 
     Ok(())
 }
 
-async fn policy(conn: &mut SqliteConnection, run_id: RunId) -> Result<(i64, Vec<PolicyRule>)> {
+async fn policy(conn: &mut PgConnection, run_id: RunId) -> Result<(i64, Vec<PolicyRule>)> {
     let row: Option<(i64, String)> = sqlx::query_as(
-        "SELECT version,rules_json FROM review_source_access_policies WHERE run_id=?",
+        "SELECT version,rules_json FROM review_source_access_policies WHERE run_id=$1",
     )
     .bind(run_id.to_string())
     .fetch_optional(conn)
@@ -178,7 +188,7 @@ async fn policy(conn: &mut SqliteConnection, run_id: RunId) -> Result<(i64, Vec<
 /// cannot gain rights through new IDs; independently scheduled stages/iterations
 /// retain their own recipient policy. An explicit grant can authorize a retry.
 async fn recipient_policy(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     recipient: &Recipient,
 ) -> Result<(i64, Vec<PolicyRule>)> {
     let (version, mut rules) = policy(conn, recipient.run_id()).await?;
@@ -216,11 +226,11 @@ async fn recipient_policy(
             continue;
         }
         let continuation: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent_executions old JOIN stage_executions os ON os.id=old.stage_execution_id JOIN agent_executions new ON new.id=?1 JOIN stage_executions ns ON ns.id=new.stage_execution_id
-             WHERE old.id=?2 AND os.id=?3 AND ns.id=?4 AND os.run_id=?5 AND ns.run_id=?5 AND old.agent_id=?6 AND new.agent_id=?6
+            "SELECT EXISTS(SELECT 1 FROM agent_executions old JOIN stage_executions os ON os.id=old.stage_execution_id JOIN agent_executions new ON new.id=$1 JOIN stage_executions ns ON ns.id=new.stage_execution_id
+             WHERE old.id=$2 AND os.id=$3 AND ns.id=$4 AND os.run_id=$5 AND ns.run_id=$5 AND old.agent_id=$6 AND new.agent_id=$6
              AND os.stage_id=ns.stage_id AND os.iteration=ns.iteration AND
              ((os.id=ns.id AND old.status IN ('failed','cancelled','interrupted','abandoned','superseded')) OR
-              (ns.attempt_number>os.attempt_number AND EXISTS(SELECT 1 FROM retry_stage_execution_authorities a WHERE a.run_id=?5 AND a.target_stage_execution_id=ns.id))))")
+              (ns.attempt_number>os.attempt_number AND EXISTS(SELECT 1 FROM retry_stage_execution_authorities a WHERE a.run_id=$5 AND a.target_stage_execution_id=ns.id))))")
             .bind(agent_execution_id).bind(old_agent).bind(old_stage).bind(stage_execution_id).bind(run_id.to_string()).bind(role_id)
             .fetch_one(&mut *conn).await?;
         if continuation {
@@ -230,14 +240,7 @@ async fn recipient_policy(
     Ok((version, rules))
 }
 
-/// Replace the complete operator-configured policy using compare-and-set.
-/// A denied source remains denied across every producer generation.
-pub async fn configure(
-    pool: &SqlitePool,
-    run_id: RunId,
-    expected_version: i64,
-    rules: &[PolicyRule],
-) -> Result<i64> {
+pub(crate) fn validate_policy_rules(run_id: RunId, rules: &[PolicyRule]) -> Result<()> {
     let mut keys = std::collections::BTreeSet::new();
     for rule in rules {
         if rule.recipient.run_id() != run_id
@@ -250,6 +253,24 @@ pub async fn configure(
             return Err(AccessError::InvalidPolicy.into());
         }
     }
+    Ok(())
+}
+
+/// Replace the complete operator-configured policy using compare-and-set.
+/// A denied source remains denied across every producer generation.
+pub async fn configure(
+    pool: &PgPool,
+    run_id: RunId,
+    expected_version: i64,
+    rules: &[PolicyRule],
+) -> Result<i64> {
+    validate_policy_rules(run_id, rules)?;
+    if let Some(store) = crate::session_store::get(pool) {
+        return crate::session_store::authority::native::policy::configure(
+            pool, &store, run_id, expected_version, rules,
+        ).await;
+    }
+    anyhow::ensure!(!crate::session_store::bound(pool).await?, "policy_owner_unavailable");
     let mut tx = begin_registered_immediate_transaction(
         pool,
         class_a_operation(
@@ -260,7 +281,7 @@ pub async fn configure(
         "review_source_access.configure",
     )
     .await?;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE id=?)")
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE id=$1)")
         .bind(run_id.to_string())
         .fetch_one(&mut **tx)
         .await?;
@@ -269,7 +290,9 @@ pub async fn configure(
     }
     let (version, current_rules) = policy(&mut tx, run_id).await?;
     if expected_version.checked_add(1) == Some(version) && current_rules == rules {
-        tx.commit().await?;
+        let origin = owner::capture(&mut tx, run_id).await?;
+        tx.rollback().await?;
+        owner::verify(pool, &[origin]).await?;
         return Ok(version);
     }
     if version != expected_version {
@@ -280,54 +303,243 @@ pub async fn configure(
         return Err(AccessError::UnconfinedProviderConflict.into());
     }
     let next = version.checked_add(1).ok_or(AccessError::InvalidPolicy)?;
-    sqlx::query("INSERT INTO review_source_access_policies(run_id,version,rules_json,updated_at) VALUES(?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET version=excluded.version,rules_json=excluded.rules_json,updated_at=excluded.updated_at")
+    sqlx::query("WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::bigint AS version, ($3)::text AS rules_json, ($4)::text AS updated_at
+), changed AS (
+    UPDATE review_source_access_policies SET version=excluded.version, rules_json=excluded.rules_json, updated_at=excluded.updated_at
+    FROM proposed excluded WHERE (review_source_access_policies.run_id=excluded.run_id) RETURNING 1
+), added AS (
+    INSERT INTO review_source_access_policies (run_id,version,rules_json,updated_at)
+    SELECT excluded.run_id,excluded.version,excluded.rules_json,excluded.updated_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM review_source_access_policies WHERE (review_source_access_policies.run_id=excluded.run_id)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added")
         .bind(run_id.to_string()).bind(next).bind(serde_json::to_string(rules)?)
         .bind(chrono::Utc::now().to_rfc3339()).execute(&mut **tx).await?;
     tx.commit().await?;
     Ok(next)
 }
 
-pub async fn authorize_sources_conn(
-    conn: &mut SqliteConnection,
+/// Fresh final-release validation scoped to one registered writer call.
+pub(crate) async fn authorize_sources_queued(
+    tx: &mut crate::writer::QueuedTransaction,
     recipient: &Recipient,
     sources: &[SourceProvenance],
 ) -> Result<AuthorizationReceipt> {
-    validate_recipient(conn, recipient).await?;
-    let (version, rules) = recipient_policy(conn, recipient).await?;
+    authorize_sources_read(&mut Reader::queued(tx), recipient, sources).await
+}
+
+pub async fn authorize_sources_conn(
+    conn: &mut PgConnection,
+    recipient: &Recipient,
+    sources: &[SourceProvenance],
+) -> Result<AuthorizationReceipt> {
+    authorize_sources_read(&mut Reader::direct(conn), recipient, sources).await
+}
+
+async fn authorize_sources_read(
+    reader: &mut Reader<'_>,
+    recipient: &Recipient,
+    sources: &[SourceProvenance],
+) -> Result<AuthorizationReceipt> {
+    authorize_with_mirrors(reader, recipient, sources, &mut Vec::new()).await
+}
+
+async fn authorize_with_mirrors(
+    reader: &mut Reader<'_>,
+    recipient: &Recipient,
+    sources: &[SourceProvenance],
+    mirrors: &mut Vec<SourceReference>,
+) -> Result<AuthorizationReceipt> {
+    validate_recipient(reader.connection(), recipient).await?;
+    let (version, rules) = recipient_policy(reader.connection(), recipient).await?;
+    walk_graph(&mut GraphReader::Local(reader), recipient, sources, mirrors, version, &rules).await
+}
+
+// Both execution readers must enforce the same graph, in the same order. In
+// particular never return a hash mismatch before checking denied descendants.
+async fn walk_graph(
+    reader: &mut GraphReader<'_, '_>,
+    recipient: &Recipient,
+    sources: &[SourceProvenance],
+    mirrors: &mut Vec<SourceReference>,
+    version: i64,
+    rules: &[PolicyRule],
+) -> Result<AuthorizationReceipt> {
+    walk_graph_inner(reader, recipient, sources, mirrors, version, rules, None).await
+}
+
+// The keys include the run, generation, name and complete hash. Only
+// PageSources owns this map, scoped to one recipient and PostgreSQL
+// repeatable-read transaction. Never cache a policy decision or a receipt.
+#[derive(Default)]
+struct PageEdges {
+    rows:
+        std::collections::HashMap<SourceProvenance, (Vec<SourceProvenance>, Vec<SourceReference>)>,
+    bytes: usize,
+    #[cfg(test)]
+    hits: usize,
+}
+
+impl PageEdges {
+    fn lookup(
+        &mut self,
+        source: &SourceProvenance,
+        mirrors: &mut Vec<SourceReference>,
+    ) -> Option<Vec<SourceProvenance>> {
+        let (edges, extra) = self.rows.get(source)?;
+        #[cfg(test)]
+        {
+            self.hits += 1;
+        }
+        mirrors.extend_from_slice(extra);
+        Some(edges.clone())
+    }
+
+    fn remember(
+        &mut self,
+        source: &SourceProvenance,
+        deps: &[SourceProvenance],
+        mirrors: &[SourceReference],
+    ) {
+        use crate::review_storage::accepted_list::{MAX_CACHED_SOURCES, MAX_CACHED_SOURCE_BYTES};
+        if self.rows.len() >= MAX_CACHED_SOURCES || deps.len() > MAX_CACHED_SOURCES {
+            return;
+        }
+        let mut bytes = std::mem::size_of::<SourceProvenance>()
+            .saturating_mul(1 + deps.len())
+            .saturating_add(std::mem::size_of_val(mirrors));
+        for node in std::iter::once(source).chain(deps) {
+            let strings = match node {
+                SourceProvenance::IdeaSeed { .. } => 0,
+                SourceProvenance::WorkflowOutput { source } => {
+                    source.name.len() + source.source_sha256.len()
+                }
+                SourceProvenance::FileGeneration {
+                    name,
+                    generation_id,
+                    source_sha256,
+                    ..
+                } => name.len() + generation_id.len() + source_sha256.len(),
+                SourceProvenance::LegacyArtifact {
+                    artifact_id,
+                    name,
+                    source_sha256,
+                    ..
+                } => artifact_id.len() + name.len() + source_sha256.as_ref().map_or(0, String::len),
+            };
+            bytes = bytes.saturating_add(strings);
+        }
+        for item in mirrors {
+            bytes = bytes.saturating_add(item.name.len() + item.source_sha256.len());
+        }
+        if self.bytes.saturating_add(bytes) > MAX_CACHED_SOURCE_BYTES {
+            return;
+        }
+        self.bytes += bytes;
+        self.rows
+            .insert(source.clone(), (deps.to_vec(), mirrors.to_vec()));
+    }
+}
+
+async fn walk_graph_inner(
+    reader: &mut GraphReader<'_, '_>,
+    recipient: &Recipient,
+    sources: &[SourceProvenance],
+    mirrors: &mut Vec<SourceReference>,
+    version: i64,
+    rules: &[PolicyRule],
+    mut page: Option<&mut PageEdges>,
+) -> Result<AuthorizationReceipt> {
     let mut expanded = sources.to_vec();
     let mut seen: std::collections::HashSet<_> = sources.iter().cloned().collect();
     let mut integrity_matches = true;
     let mut index = 0;
     let mut mission = None;
+    let mut local_batch = None;
     let agent = matches!(recipient, Recipient::Agent { .. });
-    let mut bound = 1024 + usize::from(agent && sources.iter().any(|source| matches!(source, SourceProvenance::IdeaSeed { .. })));
+    let mut bound = 1024
+        + usize::from(
+            agent
+                && sources
+                    .iter()
+                    .any(|source| matches!(source, SourceProvenance::IdeaSeed { .. })),
+        );
+    if !agent && sources.len() > 1024 {
+        // Principal receipts may contain a larger genuine graph. Repeated
+        // roots cannot inflate that allowance, including hash/name aliases of
+        // the same durable row. Keep the original worklist for error ordering.
+        #[derive(PartialEq, Eq, Hash)]
+        enum Identity<'a> {
+            Idea(RunId, &'a domain::ids::IdeaId),
+            Workflow(RunId, &'a str, i64),
+            File(RunId, &'a str),
+            Legacy(RunId, &'a str),
+        }
+        let identities: std::collections::HashSet<_> = sources
+            .iter()
+            .map(|source| match source {
+                SourceProvenance::IdeaSeed { run_id, idea_id } => Identity::Idea(*run_id, idea_id),
+                SourceProvenance::WorkflowOutput { source } => {
+                    Identity::Workflow(source.run_id, &source.name, source.producing_generation)
+                }
+                SourceProvenance::FileGeneration {
+                    run_id,
+                    generation_id,
+                    ..
+                } => Identity::File(*run_id, generation_id),
+                SourceProvenance::LegacyArtifact {
+                    run_id,
+                    artifact_id,
+                    ..
+                } => Identity::Legacy(*run_id, artifact_id),
+            })
+            .collect();
+        if identities.len() != sources.len() {
+            return Err(AccessError::NotFound.into());
+        }
+    }
     while index < expanded.len() {
-        if expanded.len() > bound {
-            // A principal reading a whole run (or its retained receipt) can
-            // legitimately traverse more than one agent package. Bound the
-            // walk by real durable identities, including file/legacy roots.
-            if bound == 1024 && matches!(recipient, Recipient::Principal { .. }) {
-                let identities: i64 = sqlx::query_scalar("SELECT 1+(SELECT COUNT(*) FROM workflow_output_versions WHERE run_id=?1)+(SELECT COUNT(*) FROM artifacts WHERE run_id=?1)+(SELECT COUNT(*) FROM artifact_contract_generations WHERE run_id=?1)")
-                    .bind(recipient.run_id().to_string()).fetch_one(&mut *conn).await?;
-                bound = usize::try_from(identities)?.max(1024);
-            }
-            if expanded.len() > bound {
-                return Err(AccessError::NotFound.into());
-            }
+        // Every principal node below must prove its exact durable identity;
+        // immutable dependencies and `seen` bound work to the reachable graph.
+        if agent && expanded.len() > bound {
+            return Err(AccessError::NotFound.into());
         }
         let source = expanded[index].clone();
         if source.run_id() != recipient.run_id()
             || source.name().is_empty()
-            || rules
-                .iter()
-                .any(|r| r.denies_recipient(recipient) && (r.source_name == source.name()
-                    || (matches!(source, SourceProvenance::IdeaSeed { .. }) && r.source_name == "idea")))
+            || rules.iter().any(|r| {
+                r.denies_recipient(recipient)
+                    && (r.source_name == source.name()
+                        || (matches!(source, SourceProvenance::IdeaSeed { .. })
+                            && r.source_name == "idea"))
+            })
         {
             return Err(AccessError::NotFound.into());
         }
         // Only immutable engine-owned generation metadata is provenance.
         // Content supplied by a wrapper never declares its own authority.
-        let (dependencies, matches) = source_dependencies(conn, &source, &rules, recipient, &mut mission).await?;
+        // Repeat the full traversal and all recipient checks in the original
+        // order. In a single page snapshot only the immutable edges can be
+        // reused. In particular a changed hash must still visit descendants.
+        let (dependencies, matches) = if let Some(deps) = page
+            .as_deref_mut()
+            .and_then(|cache| cache.lookup(&source, mirrors))
+        {
+            (deps, true)
+        } else {
+            let start = mirrors.len();
+            let result =
+                source_dependencies(reader, &source, &expanded[index + 1..], rules, recipient,
+                                    &mut mission, mirrors, &mut local_batch)
+                    .await?;
+            if result.1 && matches!(reader,GraphReader::Postgres(pg) if pg.storage_integrity) {
+                if let Some(cache) = page.as_deref_mut() {
+                    cache.remember(&source, &result.0, &mirrors[start..]);
+                }
+            }
+            result
+        };
         integrity_matches &= matches;
         for dependency in dependencies {
             if seen.insert(dependency.clone()) {
@@ -343,6 +555,9 @@ pub async fn authorize_sources_conn(
     }
     // Error details are available only after the whole original-source graph
     // is authorized. A forged wrapper hash cannot probe a denied descendant.
+    if matches!(reader, GraphReader::Postgres(pg) if !pg.storage_integrity) {
+        return Err(crate::review_storage::StorageError::Integrity.into());
+    }
     if !integrity_matches {
         return Err(AccessError::IntegrityMismatch.into());
     }
@@ -354,17 +569,23 @@ pub async fn authorize_sources_conn(
 }
 
 async fn source_dependencies(
-    conn: &mut SqliteConnection,
+    reader: &mut GraphReader<'_, '_>,
     provenance: &SourceProvenance,
+    pending: &[SourceProvenance],
     rules: &[PolicyRule],
     recipient: &Recipient,
     mission: &mut Option<mission::Contract>,
+    resolved_mirrors: &mut Vec<SourceReference>,
+    local_batch: &mut Option<local_generation::Batch>,
 ) -> Result<(Vec<SourceProvenance>, bool)> {
     let mut integrity_matches = true;
     let source = match provenance {
         SourceProvenance::IdeaSeed {run_id, idea_id} => {
-            let bound: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs r JOIN ideas i ON i.id=r.idea_id WHERE r.id=? AND i.id=?)")
-                .bind(run_id.to_string()).bind(idea_id.to_string()).fetch_one(&mut *conn).await?;
+            let bound: bool = match reader {
+                GraphReader::Postgres(pg) => pg.idea == idea_id.to_string(),
+                GraphReader::Local(reader) => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs r JOIN ideas i ON i.id=r.idea_id WHERE r.id=$1 AND i.id=$2)")
+                    .bind(run_id.to_string()).bind(idea_id.to_string()).fetch_one(reader.connection()).await?,
+            };
             if !bound { return Err(AccessError::NotFound.into()); }
             return Ok((vec![], true));
         }
@@ -374,16 +595,15 @@ async fn source_dependencies(
             name,
             source_sha256,
         } => {
-            if !legacy_artifact_access_allowed_conn(conn, *run_id).await? {
+            if !reader.legacy_allowed(*run_id).await? {
                 return Err(AccessError::NotFound.into());
             }
-            let actual: Option<(String, Option<String>)> = sqlx::query_as(
-                "SELECT name,checksum_sha256 FROM artifacts WHERE id=? AND run_id=?",
-            )
-            .bind(artifact_id)
-            .bind(run_id.to_string())
-            .fetch_optional(&mut *conn)
-            .await?;
+            let actual: Option<(String, Option<String>)> = match reader {
+                GraphReader::Postgres(pg) => pg.artifact(*run_id,artifact_id).await?,
+                GraphReader::Local(reader) => sqlx::query_as(
+                    "SELECT name,checksum_sha256 FROM artifacts WHERE id=$1 AND run_id=$2",
+                ).bind(artifact_id).bind(run_id.to_string()).fetch_optional(reader.connection()).await?,
+            };
             if actual.as_ref() != Some(&(name.clone(), source_sha256.clone())) {
                 return Err(AccessError::NotFound.into());
             }
@@ -396,10 +616,21 @@ async fn source_dependencies(
             generation_id,
             source_sha256,
         } => {
-            // P113 file settlement mirrors accepted bytes in an immutable
-            // workflow generation. Bind via the verified original producer,
-            // never a caller-provided wrapper's embedded source declarations.
-            let mirrors = file_mirrors(conn, *run_id, generation_id, name).await?;
+            // Bind via the verified original producer, never a caller-provided
+            // wrapper's embedded source declarations.
+            let mirrors = match reader {
+                GraphReader::Postgres(pg) => pg.file_mirrors(*run_id,generation_id,name).await?,
+                GraphReader::Local(reader) => {
+                    let exists: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM artifact_contract_generations c
+                         JOIN artifacts a ON a.id=c.artifact_id AND a.run_id=c.run_id
+                         WHERE c.generation_id=$1 AND c.run_id=$2 AND a.name=$3)")
+                        .bind(generation_id).bind(run_id.to_string()).bind(name)
+                        .fetch_one(reader.connection()).await?;
+                    if !exists { return Err(AccessError::NotFound.into()); }
+                    file_mirrors(reader.connection(), *run_id, generation_id, name).await?
+                }
+            };
             let Some((producing_generation, sha256)) = (if mirrors.len() == 1 {
                 mirrors.into_iter().next()
             } else {
@@ -408,24 +639,30 @@ async fn source_dependencies(
                 if matches!(
                     name.as_str(),
                     "review_corpus_bundle_v2" | "proposal_review_summary" | "score_lift_backlog"
-                ) || !legacy_artifact_access_allowed_conn(conn, *run_id).await?
+                ) || !reader.legacy_allowed(*run_id).await?
                 {
                     return Err(AccessError::NotFound.into());
                 }
                 return Ok((vec![], true));
             };
             integrity_matches &= sha256 == *source_sha256;
-            SourceReference {
+            let mirror = SourceReference {
                 run_id: *run_id,
                 name: name.clone(),
                 producing_generation,
                 source_sha256: sha256,
-            }
+            };
+            resolved_mirrors.push(mirror.clone());
+            mirror
         }
     };
     source.validate().map_err(|_| AccessError::NotFound)?;
-    let row: Option<(String,i64,String,String,Option<String>,String,Option<String>,String)> = sqlx::query_as("SELECT g.inputs_json,g.base_generation,v.sha256,g.stage_execution_id,g.agent_execution_id,s.stage_id,a.agent_id,g.idempotency_key FROM workflow_output_versions v JOIN workflow_output_generations g ON g.run_id=v.run_id AND g.generation=v.generation JOIN stage_executions s ON s.id=g.stage_execution_id AND s.run_id=g.run_id LEFT JOIN agent_executions a ON a.id=g.agent_execution_id AND a.stage_execution_id=s.id WHERE v.run_id=? AND v.name=? AND v.generation=?")
-        .bind(source.run_id.to_string()).bind(&source.name).bind(source.producing_generation).fetch_optional(&mut *conn).await?;
+    let row = match reader {
+        GraphReader::Postgres(pg) => pg.generation(&source, pending, rules, recipient).await?,
+        GraphReader::Local(reader) => local_generation::generation(
+            reader.connection(), local_batch, &source, pending, rules, recipient,
+        ).await?,
+    };
     let (inputs, base, sha256, stage, producer, stage_label, role, publication_key) = row.ok_or(AccessError::NotFound)?;
     integrity_matches &= sha256 == source.source_sha256;
     let inputs: Vec<String> = serde_json::from_str(&inputs).map_err(|_| AccessError::NotFound)?;
@@ -434,15 +671,50 @@ async fn source_dependencies(
     }
     let mut sources = Vec::new();
     let mut has_seed = false;
-    for name in inputs {
+    let mut inputs = inputs.into_iter();
+    let mut batch_pending = true;
+    while let Some(name) = inputs.next() {
         if rules
             .iter()
             .any(|rule| rule.denies_recipient(recipient) && rule.source_name == name)
         {
             return Err(AccessError::NotFound.into());
         }
-        let recorded:Option<(String,Option<i64>,Option<String>,String)>=sqlx::query_as("SELECT kind,source_generation,source_sha256,basis_json FROM workflow_output_input_provenance WHERE run_id=? AND generation=? AND name=?")
-            .bind(source.run_id.to_string()).bind(source.producing_generation).bind(&name).fetch_optional(&mut *conn).await?;
+        if batch_pending {
+            match reader {
+                GraphReader::Local(reader)=>reader.prefetch_inputs(source.run_id,
+                        source.producing_generation,&name,inputs.as_slice()).await,
+                GraphReader::Postgres(pg)=>if let Some(cache)=&mut pg.inputs {
+                    cache.prefetch(pg.conn,Some(pg.store),source.run_id,source.producing_generation,
+                        &name,inputs.as_slice()).await;
+                }
+            }
+            batch_pending = false;
+        }
+        let recorded = match reader {
+            GraphReader::Postgres(pg) => pg.input(source.run_id, source.producing_generation, &name).await?,
+            GraphReader::Local(reader) => reader.input(source.run_id, source.producing_generation, &name).await?,
+        };
+        // Original P094 evaluators declared the previous status on the first
+        // pass, even when none existed. Prove that precise system observation
+        // against its frozen frontier before treating the dependency as absent.
+        if producer.is_none() && stage_label == "state_9_quality_gate_boundary_evaluated"
+            && publication_key == format!("p094:{stage}:evaluate")
+            && matches!(source.name.as_str(), "blocker_boundary_status" | "blocker_boundary_approval_request")
+            && name == "blocker_boundary_status"
+            && recorded.as_ref().is_none_or(|(kind,generation,hash,basis)| {
+                kind == "missing_required" && generation.is_none() && hash.is_none()
+                    && serde_json::from_str::<serde_json::Value>(basis).ok()
+                        .is_some_and(|b| b["input_generation"] == base)
+            })
+        {
+            let previous: bool = match reader {
+                GraphReader::Postgres(pg) => pg.has_previous(source.run_id, &name, base).await?,
+                GraphReader::Local(reader) => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_output_versions WHERE run_id=$1 AND name=$2 AND generation<=$3)")
+                .bind(source.run_id.to_string()).bind(&name).bind(base).fetch_one(reader.connection()).await?,
+            };
+            if !previous { continue; }
+        }
         if let Some((kind, version, hash, basis)) = recorded {
             let basis: serde_json::Value =
                 serde_json::from_str(&basis).map_err(|_| AccessError::NotFound)?;
@@ -503,8 +775,11 @@ async fn source_dependencies(
         }
         // Historical generations have no kind receipt. Only a real immutable
         // output can establish their dependency; absence is never inferred.
-        let row: Option<(i64,String)> = sqlx::query_as("SELECT v.generation,v.sha256 FROM workflow_output_versions v WHERE v.run_id=?1 AND v.name=?2 AND v.generation<=?3 AND NOT EXISTS(SELECT 1 FROM workflow_output_absences a WHERE a.run_id=v.run_id AND a.name=v.name AND a.generation>v.generation AND a.generation<=?3) ORDER BY v.generation DESC LIMIT 1")
-            .bind(source.run_id.to_string()).bind(&name).bind(base).fetch_optional(&mut *conn).await?;
+        let row: Option<(i64,String)> = match reader {
+            GraphReader::Postgres(pg) => pg.previous(source.run_id,&name,base).await?,
+            GraphReader::Local(reader) => sqlx::query_as("SELECT v.generation,v.sha256 FROM workflow_output_versions v WHERE v.run_id=$1 AND v.name=$2 AND v.generation<=$3 AND NOT EXISTS(SELECT 1 FROM workflow_output_absences a WHERE a.run_id=v.run_id AND a.name=v.name AND a.generation>v.generation AND a.generation<=$3) ORDER BY v.generation DESC LIMIT 1")
+            .bind(source.run_id.to_string()).bind(&name).bind(base).fetch_optional(reader.connection()).await?,
+        };
         let (generation, hash) = row.ok_or(AccessError::NotFound)?;
         if generation >= source.producing_generation {
             return Err(AccessError::NotFound.into());
@@ -524,8 +799,13 @@ async fn source_dependencies(
         | ("release_manifest" | "git_push_receipt",Some("commit_and_push_to_github"),Some(_))
         | ("release_bundle_manifest" | "connect_upload_receipt" | "delivery_receipt",Some("build_archive_and_push_connect"),Some(_)));
     if native_publication && publication_key.starts_with("release:") {
-        for original in super::native_release_sources::published_inputs(conn, &source, &publication_key)
-            .await.map_err(|_| AccessError::NotFound)? {
+        let originals = match reader {
+            GraphReader::Postgres(pg) => super::native_release_sources::published_inputs_postgres(
+                pg.conn, pg.store, &source, &publication_key).await,
+            GraphReader::Local(reader) => super::native_release_sources::published_inputs(
+                reader.connection(), &source, &publication_key).await,
+        }.map_err(|_|AccessError::NotFound)?;
+        for original in originals {
             if original.producing_generation >= source.producing_generation {
                 return Err(AccessError::NotFound.into());
             }
@@ -542,17 +822,23 @@ async fn source_dependencies(
     if let Some(execution)=producer.as_deref().filter(|_| !native_seed) {
         let role=role.as_deref().ok_or(AccessError::NotFound)?;
         if mission.is_none() {
-            *mission=Some(mission::Contract::load(conn,source.run_id).await?);
+            *mission = Some(match reader {
+                GraphReader::Postgres(pg) => pg.mission(source.run_id).await?,
+                GraphReader::Local(reader) => mission::Contract::load(reader.connection(),source.run_id).await?,
+            });
         }
         let contract=mission.as_mut().expect("mission metadata is initialized for this graph");
-        if let Some(seed)=contract.provider_seed(conn,source.run_id,&stage,&stage_label,role,execution).await? {
+        if let Some(seed)=contract.provider_seed_graph(reader,source.run_id,&stage,&stage_label,role,execution).await? {
             if !sources.contains(seed) { sources.push(seed.clone()); }
             has_seed=true;
         }
     }
     if native_seed && !has_seed {
-        let id: String = sqlx::query_scalar("SELECT idea_id FROM runs WHERE id=?")
-            .bind(source.run_id.to_string()).fetch_one(&mut *conn).await?;
+        let id: String = match reader {
+            GraphReader::Postgres(pg) => pg.idea.clone(),
+            GraphReader::Local(reader) => sqlx::query_scalar("SELECT idea_id FROM runs WHERE id=$1")
+                .bind(source.run_id.to_string()).fetch_one(reader.connection()).await?,
+        };
         sources.push(SourceProvenance::IdeaSeed {run_id:source.run_id,idea_id:id.parse()?});
         has_seed = true;
     }
@@ -560,16 +846,13 @@ async fn source_dependencies(
         // A frozen reviewer assignment can deliver retained criteria without
         // adding them to task_inputs. Successful engine release admissions are
         // authoritative edges for that exact producing execution as well.
-        for released in producing_execution_sources(
-            conn,
-            source.run_id,
-            &stage,
-            &producer,
-            source.producing_generation,
-            false,
-        )
-        .await?
-        {
+        let releases = match reader {
+            GraphReader::Postgres(pg) => pg.producer(&source, &stage, &producer,
+                role.as_deref().ok_or(AccessError::NotFound)?).await?,
+            GraphReader::Local(reader) => producing_execution_sources_read(
+                reader, source.run_id, &stage, &producer, source.producing_generation, false).await?,
+        };
+        for released in releases {
             has_seed |= matches!(released, SourceProvenance::IdeaSeed{..});
             if !sources.contains(&released) {
                 sources.push(released);
@@ -579,7 +862,11 @@ async fn source_dependencies(
             }
         }
     } else if source.name == "delivery_receipt" {
-        for dependency in system_delivery::dependencies(conn, &source).await? {
+        let edges = match reader {
+            GraphReader::Postgres(pg) => system_delivery::postgres(pg, &source, base, &sha256).await?,
+            GraphReader::Local(reader) => system_delivery::dependencies(reader.connection(), &source).await?,
+        };
+        for dependency in edges {
             if !sources.contains(&dependency) {
                 sources.push(dependency);
             }
@@ -589,7 +876,18 @@ async fn source_dependencies(
 }
 
 async fn producing_execution_sources(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
+    run: RunId,
+    stage: &str,
+    producer: &str,
+    producing_generation: i64,
+    require_admission: bool,
+) -> Result<Vec<SourceProvenance>> {
+    producing_execution_sources_read(&mut Reader::direct(conn), run, stage, producer, producing_generation, require_admission).await
+}
+
+async fn producing_execution_sources_read(
+    reader: &mut Reader<'_>,
     run: RunId,
     stage: &str,
     producer: &str,
@@ -599,14 +897,13 @@ async fn producing_execution_sources(
     // Freeze the append-only audit frontier before loading bodies. Aggregate
     // byte and row limits bound parsing even when an execution was resumed
     // repeatedly; principal/tool reads and other executions cannot add edges.
-    let (count, bytes, frontier, malformed): (i64, i64, i64, bool) = sqlx::query_as(include_str!(
-        "review_source_access/producing_execution_frontier.sql"
-    ))
-    .bind(run.to_string())
-    .bind(producer)
-    .bind(stage)
-    .fetch_one(&mut *conn)
-    .await?;
+    let cached = reader.producer(run, stage, producer);
+    let (count, bytes, frontier, malformed): (i64, i64, i64, bool) = if let Some(snapshot) = &cached {
+        (snapshot.count, snapshot.bytes, snapshot.frontier, snapshot.malformed)
+    } else {
+        sqlx::query_as(include_str!("review_source_access/producing_execution_frontier.sql"))
+            .bind(run.to_string()).bind(producer).bind(stage).fetch_one(reader.connection()).await?
+    };
     if malformed || (count == 0 && require_admission) {
         return Err(AccessError::NotFound.into());
     }
@@ -615,25 +912,48 @@ async fn producing_execution_sources(
     }
     // The audited canonical seed has two UUIDs and a fixed discriminator.
     // Preserve the established 4 MiB budget for explicit source arrays.
-    const MAX_EXPLICIT_BYTES:i64 = 4 * 1024 * 1024;
     if count > 1024 || bytes > MAX_EXPLICIT_BYTES + count * 160 {
         return Err(AccessError::NotFound.into());
     }
-    let mut explicit_bytes=bytes;
-    let rows: Vec<(String, String)> = sqlx::query_as(include_str!(
-        "review_source_access/producing_execution_admissions.sql"
-    ))
-    .bind(run.to_string())
-    .bind(producer)
-    .bind(stage)
-    .bind(frontier)
-    .fetch_all(&mut *conn)
-    .await?;
+    let fetched = if cached.is_none() {
+        Some(sqlx::query_as::<_, (String, String)>(include_str!(
+            "review_source_access/producing_execution_admissions.sql"))
+            .bind(run.to_string()).bind(producer).bind(stage).bind(frontier)
+            .fetch_all(reader.connection()).await?)
+    } else { None };
+    let rows = cached.as_ref().map(|snapshot| &snapshot.rows).or(fetched.as_ref())
+        .expect("producer rows were fetched or retained");
     if rows.len() != count as usize {
         return Err(AccessError::NotFound.into());
     }
+    let sources = admitted_sources(ProducerProof::Local(reader),run,stage,producer,producing_generation,rows,bytes).await?;
+    if let Some(rows) = fetched {
+        reader.remember_producer(run, stage, producer, ProducerSnapshot {
+            count, bytes, frontier, malformed, rows,
+        });
+    }
+    Ok(sources)
+}
+
+enum ProducerProof<'a, 'r> {
+    Local(&'a mut Reader<'r>),
+    // The generation query joins the execution to its own stage and run.
+    Postgres(&'a str),
+}
+
+const MAX_EXPLICIT_BYTES: i64 = 4 * 1024 * 1024;
+
+async fn admitted_sources(
+    mut proof: ProducerProof<'_, '_>,
+    run: RunId,
+    stage: &str,
+    producer: &str,
+    producing_generation: i64,
+    rows: &[(String,String)],
+    mut explicit_bytes: i64,
+) -> Result<Vec<SourceProvenance>> {
     let mut sources = Vec::new();
-    for (recipient, body) in rows {
+    for (recipient, body) in rows.iter() {
         let recipient: Recipient =
             serde_json::from_str(&recipient).map_err(|_| AccessError::NotFound)?;
         match &recipient {
@@ -649,7 +969,14 @@ async fn producing_execution_sources(
         }
         // Identity binding is checked, but the original actor's permissions are
         // never reused: the outer graph authorizes every edge for today's reader.
-        validate_recipient(conn, &recipient).await?;
+        match &mut proof {
+            ProducerProof::Local(reader) => reader.validate_producer(&recipient).await?,
+            ProducerProof::Postgres(role) => {
+                if !matches!(&recipient, Recipient::Agent { role_id, .. } if !role_id.is_empty() && role_id == *role) {
+                    return Err(AccessError::NotFound.into());
+                }
+            }
+        }
         let released: Vec<SourceProvenance> =
             serde_json::from_str(&body).map_err(|_| AccessError::NotFound)?;
         let released_count=released.len();
@@ -686,15 +1013,15 @@ async fn producing_execution_sources(
 }
 
 async fn file_mirrors(
-    conn: &mut SqliteConnection, run_id: RunId, generation_id: &str, name: &str,
+    conn: &mut PgConnection, run_id: RunId, generation_id: &str, name: &str,
 ) -> Result<Vec<(i64, String)>> {
     Ok(sqlx::query_as(
         "SELECT v.generation, v.sha256 FROM artifact_contract_generations c
          JOIN artifacts a ON a.id=c.artifact_id AND a.run_id=c.run_id
          JOIN workflow_output_generations g ON g.run_id=c.run_id
-           AND g.agent_execution_id IS c.source_agent_execution_id AND g.stage_execution_id=c.source_stage_execution_id
+           AND g.agent_execution_id IS NOT DISTINCT FROM c.source_agent_execution_id AND g.stage_execution_id=c.source_stage_execution_id
          JOIN workflow_output_versions v ON v.run_id=g.run_id AND v.generation=g.generation AND v.name=a.name
-         WHERE c.run_id=? AND c.generation_id=? AND a.name=? AND c.source_generation_verified=1
+         WHERE c.run_id=$1 AND c.generation_id=$2 AND a.name=$3 AND c.source_generation_verified=1
          ORDER BY v.generation DESC LIMIT 2",
     ).bind(run_id.to_string()).bind(generation_id).bind(name).fetch_all(conn).await?)
 }
@@ -702,29 +1029,35 @@ async fn file_mirrors(
 /// Prefer an independently provable file generation even in a legacy run.
 /// An unversioned physical projection has no producer binding of its own.
 pub async fn artifact_preview_source(
-    pool: &SqlitePool, run_id: RunId, artifact_id: &str, name: &str, sha256: Option<&str>,
+    pool: &PgPool, run_id: RunId, artifact_id: &str, name: &str, sha256: Option<&str>,
 ) -> Result<SourceProvenance> {
-    let mut tx = pool.begin().await?;
-    let legacy = legacy_artifact_access_allowed_conn(&mut tx, run_id).await?;
-    let generation: Option<String> = sqlx::query_scalar(
-        "SELECT generation_id FROM artifact_contract_generations WHERE run_id=? AND artifact_id=?
-         ORDER BY created_at DESC, generation_id DESC LIMIT 1",
-    ).bind(run_id.to_string()).bind(artifact_id).fetch_optional(&mut *tx).await?;
-    if let (Some(id), Some(digest)) = (generation, sha256) {
-        let bound = if legacy {
-            match file_mirrors(&mut tx, run_id, &id, name).await?.len() {
-                0 => false,
-                1 => true,
-                _ => return Err(AccessError::NotFound.into()),
-            }
-        } else {
-            true
-        };
-        if bound {
-            return Ok(SourceProvenance::FileGeneration {
-                run_id, name: name.into(), generation_id: id, source_sha256: digest.into(),
-            });
-        }
+    let (legacy,generation) = if let Some(store)=search_postgres::owner(pool).await? {
+        search_postgres::preview(&store,run_id,Some((artifact_id,name))).await?
+    } else {
+        let mut tx = pool.begin().await?;
+        let legacy = legacy_artifact_access_allowed_conn(&mut tx, run_id).await?;
+        let generation: Option<String> = sqlx::query_scalar(
+            "SELECT generation_id FROM artifact_contract_generations WHERE run_id=$1 AND artifact_id=$2
+             ORDER BY created_at DESC, generation_id DESC LIMIT 1",
+        ).bind(run_id.to_string()).bind(artifact_id).fetch_optional(&mut *tx).await?;
+        let generation=if let (Some(id), Some(_)) = (generation, sha256) {
+            let bound = if legacy {
+                match file_mirrors(&mut tx, run_id, &id, name).await?.len() {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(AccessError::NotFound.into()),
+                }
+            } else {
+                true
+            };
+            bound.then_some(id)
+        } else { None };
+        (legacy,generation)
+    };
+    if let (Some(id),Some(digest))=(generation,sha256) {
+        return Ok(SourceProvenance::FileGeneration {
+            run_id, name: name.into(), generation_id: id, source_sha256: digest.into(),
+        });
     }
     if !legacy {
         return Err(AccessError::NotFound.into());
@@ -737,15 +1070,18 @@ pub async fn artifact_preview_source(
 /// Backward compatibility applies only to a run with no versioned review
 /// contract and no source policy ever configured. Any later policy closes this
 /// route, even when it denies a copied original rather than the wrapper name.
-pub async fn legacy_artifact_access_allowed(pool: &SqlitePool, run_id: RunId) -> Result<bool> {
+pub async fn legacy_artifact_access_allowed(pool: &PgPool, run_id: RunId) -> Result<bool> {
+    if let Some(store)=search_postgres::owner(pool).await? {
+        return Ok(search_postgres::preview(&store,run_id,None).await?.0);
+    }
     legacy_artifact_access_allowed_conn(&mut *pool.acquire().await?, run_id).await
 }
 
 async fn legacy_artifact_access_allowed_conn(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
 ) -> Result<bool> {
-    let row:Option<(Option<String>,bool)>=sqlx::query_as("SELECT workflow_snapshot_json,EXISTS(SELECT 1 FROM review_source_access_policies p WHERE p.run_id=r.id) FROM runs r WHERE r.id=?")
+    let row:Option<(Option<String>,bool)>=sqlx::query_as("SELECT workflow_snapshot_json,EXISTS(SELECT 1 FROM review_source_access_policies p WHERE p.run_id=r.id) FROM runs r WHERE r.id=$1")
         .bind(run_id.to_string()).fetch_optional(conn).await?;
     let Some((snapshot, configured)) = row else {
         return Ok(false);
@@ -767,12 +1103,12 @@ fn unversioned_workflow(snapshot: Option<&str>) -> bool {
 }
 
 pub async fn authorize(
-    pool: &SqlitePool,
+    pool: &PgPool,
     recipient: &Recipient,
     sources: &[SourceReference],
 ) -> Result<AuthorizationReceipt> {
-    authorize_sources_conn(
-        &mut *pool.acquire().await?,
+    authorize_sources(
+        pool,
         recipient,
         &sources.iter().cloned().map(Into::into).collect::<Vec<_>>(),
     )
@@ -780,21 +1116,27 @@ pub async fn authorize(
 }
 
 pub async fn authorize_sources(
-    pool: &SqlitePool,
+    pool: &PgPool,
     recipient: &Recipient,
     sources: &[SourceProvenance],
 ) -> Result<AuthorizationReceipt> {
+    if let Some(store) = search_postgres::owner(pool).await? {
+        return search_postgres::authorize_bound(&store, recipient, sources).await;
+    }
     authorize_sources_conn(&mut *pool.acquire().await?, recipient, sources).await
 }
 
 /// Metadata-only lookup used before a content reader is authorized.
 pub async fn workflow_reference_at(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     name: &str,
     at: i64,
 ) -> Result<SourceReference> {
-    let row: Option<(i64,String)> = sqlx::query_as("SELECT v.generation,v.sha256 FROM workflow_output_versions v WHERE v.run_id=?1 AND v.name=?2 AND v.generation<=?3 AND ?3<=(SELECT COALESCE(MAX(generation),0) FROM workflow_output_generations WHERE run_id=?1) AND NOT EXISTS(SELECT 1 FROM workflow_output_absences a WHERE a.run_id=v.run_id AND a.name=v.name AND a.generation>v.generation AND a.generation<=?3) ORDER BY v.generation DESC LIMIT 1")
+    if let Some(store) = search_postgres::owner(pool).await? {
+        return search_postgres::workflow_reference(pool, &store, run_id, name, at).await;
+    }
+    let row: Option<(i64,String)> = sqlx::query_as("SELECT v.generation,v.sha256 FROM workflow_output_versions v WHERE v.run_id=$1 AND v.name=$2 AND v.generation<=$3 AND $3<=(SELECT COALESCE(MAX(generation),0) FROM workflow_output_generations WHERE run_id=$1) AND NOT EXISTS(SELECT 1 FROM workflow_output_absences a WHERE a.run_id=v.run_id AND a.name=v.name AND a.generation>v.generation AND a.generation<=$3) ORDER BY v.generation DESC LIMIT 1")
         .bind(run_id.to_string()).bind(name).bind(at).fetch_optional(pool).await?;
     let (generation, hash) = row.ok_or(AccessError::NotFound)?;
     Ok(SourceReference {
@@ -806,7 +1148,7 @@ pub async fn workflow_reference_at(
 }
 
 pub async fn workflow_reference_for_uri(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     uri: &str,
 ) -> Result<SourceReference> {
@@ -823,11 +1165,11 @@ pub async fn workflow_reference_for_uri(
     Ok(reference)
 }
 
-/// Admission commits under the same SQLite write lock as policy replacement.
+/// Admission commits under the same control reservation as policy replacement.
 /// Cached bytes are usable only with the same recipient, version AND complete
 /// source provenance. Every retry/resume calls this again.
 pub async fn admit_release(
-    pool: &SqlitePool,
+    pool: &PgPool,
     recipient: &Recipient,
     sources: &[SourceReference],
     cached: Option<&AuthorizationReceipt>,
@@ -842,11 +1184,14 @@ pub async fn admit_release(
 }
 
 pub async fn admit_source_release(
-    pool: &SqlitePool,
+    pool: &PgPool,
     recipient: &Recipient,
     sources: &[SourceProvenance],
     cached: Option<&AuthorizationReceipt>,
 ) -> Result<AuthorizationReceipt> {
+    if let Some(receipt) = principal_release::admit(pool, recipient, sources, cached).await? {
+        return Ok(receipt);
+    }
     admit_sources_with_workspace(
         pool,
         recipient,
@@ -862,7 +1207,7 @@ pub async fn admit_source_release(
 /// must not launch a recipient denied any source in that workspace policy.
 /// Check under the same writer lock as policy replacement and final release.
 pub async fn admit_provider_release(
-    pool: &SqlitePool,
+    pool: &PgPool,
     recipient: &Recipient,
     sources: &[SourceReference],
 ) -> Result<AuthorizationReceipt> {
@@ -872,7 +1217,7 @@ pub async fn admit_provider_release(
 /// The actual provider request can expose a title-derived worktree through
 /// its cwd, prompt or output locations, independently of declared inputs.
 pub async fn admit_provider_request(
-    pool: &SqlitePool,
+    pool: &PgPool,
     recipient: &Recipient,
     sources: &[SourceReference],
     delivered_worktree: Option<&str>,
@@ -890,12 +1235,12 @@ pub async fn admit_provider_request(
 
 /// A live/resurrected session retains the original prompt. Reauthorize the
 /// complete durable delivery history for the same recipient before each send.
-pub async fn admit_provider_continuation(pool: &SqlitePool, recipient: &Recipient) -> Result<()> {
+pub async fn admit_provider_continuation(pool: &PgPool, recipient: &Recipient) -> Result<()> {
     admit_provider_continuation_with_worktree(pool, recipient, None).await
 }
 
 pub async fn admit_provider_continuation_with_worktree(
-    pool: &SqlitePool,
+    pool: &PgPool,
     recipient: &Recipient,
     delivered_worktree: Option<&str>,
 ) -> Result<()> {
@@ -911,31 +1256,30 @@ enum ReleaseEnvironment {
     Provider { worktree: bool },
 }
 
+#[derive(Clone, Copy)]
 enum ReleaseSources<'a> {
     Declared(&'a [SourceProvenance]),
     Continuation,
 }
 
-async fn admit_sources_with_workspace(
-    pool: &SqlitePool,
+struct ReleaseGraph<'a> {
+    receipt: AuthorizationReceipt,
+    delivered: Cow<'a, [SourceProvenance]>,
+    mirrors: Vec<SourceReference>,
+}
+
+async fn release_graph<'a>(
+    conn: &mut PgConnection,
     recipient: &Recipient,
-    inputs: ReleaseSources<'_>,
-    cached: Option<&AuthorizationReceipt>,
+    inputs: ReleaseSources<'a>,
     environment: ReleaseEnvironment,
-) -> Result<AuthorizationReceipt> {
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        class_a_operation(
-            "review_source_access.admit_release",
-            WriteLane::CriticalBarrier,
-            uuid::Uuid::new_v4().to_string(),
-        ),
-        "review_source_access.admit_release",
-    )
-    .await?;
-    let previous;
-    let sources = match inputs {
-        ReleaseSources::Declared(sources) => sources,
+) -> Result<ReleaseGraph<'a>> {
+    let delivered = match inputs {
+        ReleaseSources::Declared(sources) => match environment {
+            ReleaseEnvironment::Provider { worktree } =>
+                provider_sources(conn, recipient, sources, worktree).await?,
+            ReleaseEnvironment::Reader => Cow::Borrowed(sources),
+        },
         ReleaseSources::Continuation => {
             let Recipient::Agent {
                 run_id,
@@ -946,9 +1290,9 @@ async fn admit_sources_with_workspace(
             else {
                 return Err(AccessError::NotFound.into());
             };
-            let require_admission = workspace::run_protected(&mut tx, *run_id).await? != Some(false);
-            previous = producing_execution_sources(
-                &mut tx,
+            let require_admission = workspace::run_protected(conn, *run_id).await? != Some(false);
+            let previous = producing_execution_sources(
+                conn,
                 *run_id,
                 stage_execution_id,
                 agent_execution_id,
@@ -956,27 +1300,94 @@ async fn admit_sources_with_workspace(
                 require_admission,
             )
             .await?;
-            &previous
+            let ReleaseEnvironment::Provider { worktree } = environment else {
+                return Err(AccessError::NotFound.into());
+            };
+            Cow::Owned(provider_sources(conn, recipient, &previous, worktree).await?.into_owned())
         }
     };
-    let mut delivered;
-    let sources = if let ReleaseEnvironment::Provider { worktree } = environment {
-        let Recipient::Agent {stage_execution_id,role_id,agent_execution_id,..}=recipient else {return Err(AccessError::NotFound.into());};
-        let stage:String=sqlx::query_scalar("SELECT stage_id FROM stage_executions WHERE id=? AND run_id=?")
-            .bind(stage_execution_id).bind(recipient.run_id().to_string()).fetch_optional(&mut **tx).await?.ok_or(AccessError::NotFound)?;
-        let mut mission=mission::Contract::load(&mut tx,recipient.run_id()).await?;
-        let seed = if worktree {
-            Some(&mission.seed)
+    let mut mirrors = Vec::new();
+    let receipt = authorize_with_mirrors(
+        &mut Reader::direct(conn), recipient, &delivered, &mut mirrors,
+    ).await?;
+    Ok(ReleaseGraph { receipt, delivered, mirrors })
+}
+
+/// A cached receipt already contains the full transitive graph. File identities
+/// require resolving their immutable mirrors, which the wire receipt omits.
+struct PublicationCheck<'a> {
+    receipt: Cow<'a, AuthorizationReceipt>,
+    mirrors: Vec<SourceReference>,
+    origin: owner::Origin,
+    verified: Result<()>,
+}
+
+impl<'a> PublicationCheck<'a> {
+    async fn prepare(
+        pool: &PgPool,
+        recipient: &Recipient,
+        inputs: ReleaseSources<'_>,
+        cached: Option<&'a AuthorizationReceipt>,
+        environment: ReleaseEnvironment,
+    ) -> Result<Option<Self>> {
+        if crate::session_store::get(pool).is_none() {
+            if crate::session_store::bound(pool).await? {
+                return Err(crate::review_storage::StorageError::Unavailable.into());
+            }
+            return Ok(None);
+        }
+        let mut tx = pool.begin().await?;
+        let (receipt, mirrors) = if let Some(receipt) = cached.filter(|cached|
+            !cached.sources.iter().any(|s| matches!(s, SourceProvenance::FileGeneration { .. })))
+        {
+            (Cow::Borrowed(receipt), Vec::new())
         } else {
-            mission.provider_seed(&mut tx,recipient.run_id(),stage_execution_id,&stage,role_id,agent_execution_id).await?
+            let graph = release_graph(&mut tx, recipient, inputs, environment).await?;
+            (Cow::Owned(graph.receipt), graph.mirrors)
         };
-        if let Some(seed) = seed.filter(|seed| !sources.contains(seed)) {
-            delivered=sources.to_vec();
-            delivered.push(seed.clone());
-            delivered.as_slice()
-        } else { sources }
-    } else { sources };
-    let receipt = authorize_sources_conn(&mut tx, recipient, sources).await?;
+        let origin = owner::capture(&mut tx, recipient.run_id()).await?;
+        tx.commit().await?;
+        let versions: Vec<_> = receipt.sources.iter().filter_map(|s| match s {
+            SourceProvenance::WorkflowOutput { source } => Some(source),
+            _ => None,
+        }).chain(mirrors.iter()).collect();
+        let verified = async {
+            owner::verify(pool, std::slice::from_ref(&origin)).await?;
+            crate::session_store::authority::publication::sources(pool, &versions).await
+        }.await;
+        Ok(Some(Self { receipt, mirrors, origin, verified }))
+    }
+
+    fn admit(self, graph: &ReleaseGraph<'_>) -> Result<()> {
+        // Never reveal a native lookup result before rechecking the recipient
+        // and every source under the same reservation as the release.
+        if self.receipt.as_ref() != &graph.receipt || self.mirrors != graph.mirrors
+            || self.origin.2 != graph.receipt.policy_version {
+            return Err(AccessError::StaleAuthorization.into());
+        }
+        self.verified
+    }
+}
+
+async fn admit_sources_with_workspace(
+    pool: &PgPool,
+    recipient: &Recipient,
+    inputs: ReleaseSources<'_>,
+    cached: Option<&AuthorizationReceipt>,
+    environment: ReleaseEnvironment,
+) -> Result<AuthorizationReceipt> {
+    let check = PublicationCheck::prepare(pool, recipient, inputs, cached, environment).await?;
+    let mut tx = begin_registered_immediate_transaction(
+        pool,
+        class_a_operation(
+            "review_source_access.admit_release",
+            WriteLane::CriticalBarrier,
+            uuid::Uuid::new_v4().to_string(),
+        ),
+        "review_source_access.admit_release",
+    )
+    .await?;
+    let graph = release_graph(&mut tx, recipient, inputs, environment).await?;
     if matches!(environment, ReleaseEnvironment::Provider { .. }) {
         workspace::reserve_unconfined_provider(&mut tx, Some(recipient.run_id()), Some(recipient)).await?;
         let (_, rules) = policy(&mut tx, recipient.run_id()).await?;
@@ -984,16 +1395,40 @@ async fn admit_sources_with_workspace(
             return Err(AccessError::NotFound.into());
         }
     }
-    if cached.is_some_and(|cached| cached != &receipt) {
+    if cached.is_some_and(|cached| cached != &graph.receipt) {
         return Err(AccessError::StaleAuthorization.into());
     }
-    record_admission(&mut tx, &receipt, sources).await?;
+    if let Some(check) = check {
+        check.admit(&graph)?;
+    }
+    record_admission(&mut tx, &graph.receipt, &graph.delivered).await?;
     tx.commit().await?;
-    Ok(receipt)
+    Ok(graph.receipt)
 }
 
-async fn record_admission(conn: &mut SqliteConnection, receipt: &AuthorizationReceipt, sources: &[SourceProvenance]) -> Result<()> {
-    sqlx::query("INSERT INTO review_source_release_admissions(admission_id,run_id,recipient_json,policy_version,sources_json,admitted_at) VALUES(?,?,?,?,?,?)")
+mod confined;
+pub(in crate::repos) use confined::graph::confirmed_graph;
+pub use confined::{admit_confined_release, preauthorize_confined_sources, with_confined_source_handoff};
+pub(in crate::repos) use confined::authorize_confined_sources_tx;
+
+async fn provider_sources<'a>(conn: &mut PgConnection, recipient: &Recipient,
+    sources: &'a [SourceProvenance], worktree:bool) -> Result<std::borrow::Cow<'a,[SourceProvenance]>> {
+    let Recipient::Agent {stage_execution_id,role_id,agent_execution_id,..}=recipient else {return Err(AccessError::NotFound.into());};
+    let stage:String=sqlx::query_scalar("SELECT stage_id FROM stage_executions WHERE id=$1 AND run_id=$2")
+        .bind(stage_execution_id).bind(recipient.run_id().to_string()).fetch_optional(&mut *conn).await?.ok_or(AccessError::NotFound)?;
+    let mut mission=mission::Contract::load(conn,recipient.run_id()).await?;
+    let seed = if worktree {
+        Some(&mission.seed)
+    } else {
+        mission.provider_seed(conn,recipient.run_id(),stage_execution_id,&stage,role_id,agent_execution_id).await?
+    };
+    let mut delivered=std::borrow::Cow::Borrowed(sources);
+    if let Some(seed)=seed.filter(|s| !sources.contains(s)) { delivered.to_mut().push(seed.clone()); }
+    Ok(delivered)
+}
+
+async fn record_admission(conn: &mut PgConnection, receipt: &AuthorizationReceipt, sources: &[SourceProvenance]) -> Result<()> {
+    sqlx::query("INSERT INTO review_source_release_admissions(admission_id,run_id,recipient_json,policy_version,sources_json,admitted_at) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(uuid::Uuid::new_v4().to_string()).bind(receipt.recipient.run_id().to_string())
         .bind(serde_json::to_string(&receipt.recipient)?).bind(receipt.policy_version)
         .bind(serde_json::to_string(sources)?).bind(chrono::Utc::now().to_rfc3339())
@@ -1003,7 +1438,13 @@ async fn record_admission(conn: &mut SqliteConnection, receipt: &AuthorizationRe
 
 /// An unscoped legacy dispatch is compatible only before source policy exists.
 /// No read/then-launch race: this is the serialized admission point itself.
-pub async fn admit_unscoped_legacy_workspace(pool: &SqlitePool, run: Option<RunId>) -> Result<()> {
+pub async fn admit_unscoped_legacy_workspace(pool: &PgPool, run: Option<RunId>) -> Result<()> {
+    let origins = match run {
+        Some(run) if crate::session_store::get(pool).is_some() =>
+            vec![owner::capture(&mut *pool.acquire().await?, run).await?],
+        _ => vec![],
+    };
+    owner::verify(pool, &origins).await?;
     let mut tx = begin_registered_immediate_transaction(
         pool,
         class_a_operation(
@@ -1022,3 +1463,7 @@ pub async fn admit_unscoped_legacy_workspace(pool: &SqlitePool, run: Option<RunI
     workspace::reserve_unconfined_provider(&mut tx, run, None).await?;
     tx.commit().await
 }
+
+#[cfg(test)]
+#[path = "review_source_access/writer_metadata_tests.rs"]
+mod writer_metadata_tests;

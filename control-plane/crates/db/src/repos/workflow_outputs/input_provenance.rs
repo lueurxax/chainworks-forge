@@ -4,25 +4,25 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use serde_json::json;
-use sqlx::SqliteConnection;
+use sqlx::PgConnection;
 
 use super::{submissions::TaskPayload, CommitOutputs};
 
 pub(super) async fn record_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     request: &CommitOutputs<'_>,
     generation: i64,
     inputs: &BTreeSet<&str>,
     task: Option<&TaskPayload>,
 ) -> Result<()> {
     let iteration: i64 =
-        sqlx::query_scalar("SELECT iteration FROM stage_executions WHERE id=? AND run_id=?")
+        sqlx::query_scalar("SELECT iteration FROM stage_executions WHERE id=$1 AND run_id=$2")
             .bind(request.stage_execution_id)
             .bind(request.run_id.to_string())
             .fetch_one(&mut *conn)
             .await?;
     for name in inputs {
-        let visible: Option<(i64,String)> = sqlx::query_as("SELECT v.generation,v.sha256 FROM workflow_output_versions v WHERE v.run_id=?1 AND v.name=?2 AND v.generation<=?3 AND NOT EXISTS(SELECT 1 FROM workflow_output_absences a WHERE a.run_id=v.run_id AND a.name=v.name AND a.generation>v.generation AND a.generation<=?3) ORDER BY v.generation DESC LIMIT 1")
+        let visible: Option<(i64,String)> = sqlx::query_as("SELECT v.generation,v.sha256 FROM workflow_output_versions v WHERE v.run_id=$1 AND v.name=$2 AND v.generation<=$3 AND NOT EXISTS(SELECT 1 FROM workflow_output_absences a WHERE a.run_id=v.run_id AND a.name=v.name AND a.generation>v.generation AND a.generation<=$3) ORDER BY v.generation DESC LIMIT 1")
             .bind(request.run_id.to_string()).bind(name).bind(request.expected_generation).fetch_optional(&mut *conn).await?;
         let declared = task.is_some_and(|task| task.task_inputs.iter().any(|input| input == name));
         let (kind, source_generation, source_sha256, basis) = if let Some((version, hash)) = visible
@@ -34,7 +34,7 @@ pub(super) async fn record_tx(
                 json!({"input_generation":request.expected_generation}),
             )
         } else if declared && matches!(*name, "input.idea" | "idea") {
-            let (idea_id,title,body): (String,String,String) = sqlx::query_as("SELECT i.id,i.title,i.body FROM runs r JOIN ideas i ON i.id=r.idea_id WHERE r.id=?")
+            let (idea_id,title,body): (String,String,String) = sqlx::query_as("SELECT i.id,i.title,i.body FROM runs r JOIN ideas i ON i.id=r.idea_id WHERE r.id=$1")
                 .bind(request.run_id.to_string()).fetch_one(&mut *conn).await?;
             // This digest identifies the accepted seed definition, not an
             // invented workflow output version or a provider content receipt.
@@ -68,7 +68,7 @@ pub(super) async fn record_tx(
                 json!({"input_generation":request.expected_generation}),
             )
         };
-        sqlx::query("INSERT INTO workflow_output_input_provenance(run_id,generation,name,kind,source_generation,source_sha256,basis_json) VALUES(?,?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO workflow_output_input_provenance(run_id,generation,name,kind,source_generation,source_sha256,basis_json) VALUES($1,$2,$3,$4,$5,$6,$7)")
             .bind(request.run_id.to_string()).bind(generation).bind(name).bind(kind)
             .bind(source_generation).bind(source_sha256).bind(serde_json::to_string(&basis)?)
             .execute(&mut *conn).await?;

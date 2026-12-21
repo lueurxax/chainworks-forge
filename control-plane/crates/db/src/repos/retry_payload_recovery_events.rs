@@ -3,9 +3,9 @@ use anyhow::{Context, Result};
 use domain::ids::RunId;
 use domain::retry_authority::RetryPayloadRecoveryEvent;
 use serde_json::Value;
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
-pub async fn upsert(pool: &SqlitePool, event: &RetryPayloadRecoveryEvent) -> Result<()> {
+pub async fn upsert(pool: &PgPool, event: &RetryPayloadRecoveryEvent) -> Result<()> {
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "retry_payload_recovery_events.upsert")
             .await?;
@@ -15,31 +15,24 @@ pub async fn upsert(pool: &SqlitePool, event: &RetryPayloadRecoveryEvent) -> Res
 }
 
 pub async fn upsert_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     event: &RetryPayloadRecoveryEvent,
 ) -> Result<()> {
     sqlx::query(
-        r#"INSERT INTO retry_payload_recovery_events
-           (idempotency_key, run_id, invoke_work_item_id, retry_authority_id,
-            target_stage_execution_id, completed_agent_execution_id, reason_code, mode,
-            repaired, current_json, provenance_json, repaired_fields_json, diagnostic_json,
-            created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-           ON CONFLICT(idempotency_key) DO UPDATE SET
-             retry_authority_id = excluded.retry_authority_id,
-             target_stage_execution_id = excluded.target_stage_execution_id,
-             completed_agent_execution_id = excluded.completed_agent_execution_id,
-             reason_code = excluded.reason_code,
-             mode = excluded.mode,
-             repaired = CASE
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS idempotency_key, ($2)::text AS run_id, ($3)::text AS invoke_work_item_id, ($4)::text AS retry_authority_id, ($5)::text AS target_stage_execution_id, ($6)::text AS completed_agent_execution_id, ($7)::text AS reason_code, ($8)::text AS mode, ($9)::bigint AS repaired, ($10)::text AS current_json, ($11)::text AS provenance_json, ($12)::text AS repaired_fields_json, ($13)::text AS diagnostic_json, ($14)::text AS created_at, ($15)::text AS updated_at
+), changed AS (
+    UPDATE retry_payload_recovery_events SET retry_authority_id = excluded.retry_authority_id, target_stage_execution_id = excluded.target_stage_execution_id, completed_agent_execution_id = excluded.completed_agent_execution_id, reason_code = excluded.reason_code, mode = excluded.mode, repaired = CASE
                  WHEN retry_payload_recovery_events.repaired = 1 THEN 1
                  ELSE excluded.repaired
-             END,
-             current_json = excluded.current_json,
-             provenance_json = excluded.provenance_json,
-             repaired_fields_json = excluded.repaired_fields_json,
-             diagnostic_json = excluded.diagnostic_json,
-             updated_at = excluded.updated_at"#,
+             END, current_json = excluded.current_json, provenance_json = excluded.provenance_json, repaired_fields_json = excluded.repaired_fields_json, diagnostic_json = excluded.diagnostic_json, updated_at = excluded.updated_at
+    FROM proposed excluded WHERE (retry_payload_recovery_events.idempotency_key=excluded.idempotency_key) RETURNING 1
+), added AS (
+    INSERT INTO retry_payload_recovery_events (idempotency_key,run_id,invoke_work_item_id,retry_authority_id,target_stage_execution_id,completed_agent_execution_id,reason_code,mode,repaired,current_json,provenance_json,repaired_fields_json,diagnostic_json,created_at,updated_at)
+    SELECT excluded.idempotency_key,excluded.run_id,excluded.invoke_work_item_id,excluded.retry_authority_id,excluded.target_stage_execution_id,excluded.completed_agent_execution_id,excluded.reason_code,excluded.mode,excluded.repaired,excluded.current_json,excluded.provenance_json,excluded.repaired_fields_json,excluded.diagnostic_json,excluded.created_at,excluded.updated_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM retry_payload_recovery_events WHERE (retry_payload_recovery_events.idempotency_key=excluded.idempotency_key)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"#,
     )
     .bind(&event.idempotency_key)
     .bind(event.run_id.to_string())
@@ -63,11 +56,11 @@ pub async fn upsert_tx(
 }
 
 pub async fn list_by_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Vec<RetryPayloadRecoveryEvent>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql(
-        "WHERE run_id = ?1 ORDER BY updated_at ASC",
+        "WHERE run_id = $1 ORDER BY updated_at ASC",
     )))
     .bind(run_id.to_string())
     .fetch_all(pool)
@@ -77,7 +70,7 @@ pub async fn list_by_run(
 }
 
 pub async fn latest_by_authority_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<std::collections::HashMap<String, RetryPayloadRecoveryEvent>> {
     let events = list_by_run(pool, run_id).await?;

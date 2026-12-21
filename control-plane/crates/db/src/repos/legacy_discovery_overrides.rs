@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Result};
 use chrono::Utc;
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
 use domain::discovery::{
     LegacyBroadDiscoveryPolicy, LegacyDiscoveryOverride, LegacyDiscoveryOverrideInput,
@@ -9,15 +9,15 @@ use domain::discovery::{
 use domain::ids::{RunId, StageExecutionId};
 
 pub async fn create_for_pending_retry_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     input: &LegacyDiscoveryOverrideInput,
 ) -> Result<LegacyDiscoveryOverride> {
     validate_input(input)?;
     let pending_stage_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
            FROM stage_executions
-           WHERE id = ?1 AND run_id = ?2 AND stage_id = ?3
-             AND attempt_number = ?4 AND status = 'pending'"#,
+           WHERE id = $1 AND run_id = $2 AND stage_id = $3
+             AND attempt_number = $4 AND status = 'pending'"#,
     )
     .bind(input.target_stage_execution_id.to_string())
     .bind(input.run_id.to_string())
@@ -37,8 +37,8 @@ pub async fn create_for_pending_retry_tx(
     let existing_pending: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
            FROM legacy_discovery_overrides
-           WHERE target_stage_execution_id = ?1
-             AND target_attempt_number = ?2
+           WHERE target_stage_execution_id = $1
+             AND target_attempt_number = $2
              AND status = 'pending'"#,
     )
     .bind(input.target_stage_execution_id.to_string())
@@ -68,7 +68,7 @@ pub async fn create_for_pending_retry_tx(
             target_attempt_number, actor_id, reason, created_at, expires_at_attempt,
             requested_policy, from_policy, approval_source, idempotency_key,
             consumed_at, status, journal_id)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, 'pending', ?15)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULL, 'pending', $15)"#,
     )
     .bind(&override_id)
     .bind(input.run_id.to_string())
@@ -109,8 +109,34 @@ pub async fn create_for_pending_retry_tx(
     })
 }
 
+pub async fn consume_pending_for_stage(
+    pool: &PgPool,
+    run: RunId,
+    stage: &str,
+    execution: StageExecutionId,
+    attempt: i64,
+) -> Result<Option<LegacyDiscoveryOverride>> {
+    if let Some(tx) = crate::session_store::authority::native::begin(pool).await? {
+        return crate::session_store::authority::native::discovery::consume(
+            tx, run, stage, execution, attempt,
+        )
+        .await;
+    }
+    let name = "executor.consume_legacy_discovery_override";
+    let operation = crate::writer::class_a_operation(
+        name,
+        crate::write_class::WriteLane::CriticalBarrier,
+        format!("{name}:{execution}"),
+    );
+    let mut tx =
+        crate::writer::begin_registered_immediate_transaction(pool, operation, name).await?;
+    let result = consume_pending_for_stage_tx(&mut tx, run, stage, execution, attempt).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
 pub async fn consume_pending_for_stage_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
     stage_id: &str,
     target_stage_execution_id: StageExecutionId,
@@ -122,10 +148,10 @@ pub async fn consume_pending_for_stage_tx(
                   requested_policy, from_policy, approval_source, idempotency_key,
                   consumed_at, status, journal_id
            FROM legacy_discovery_overrides
-           WHERE run_id = ?1
-             AND stage_id = ?2
-             AND target_stage_execution_id = ?3
-             AND target_attempt_number = ?4
+           WHERE run_id = $1
+             AND stage_id = $2
+             AND target_stage_execution_id = $3
+             AND target_attempt_number = $4
              AND status = 'pending'
            ORDER BY created_at ASC
            LIMIT 1"#,
@@ -146,7 +172,7 @@ pub async fn consume_pending_for_stage_tx(
         || override_row.requested_policy != LegacyBroadDiscoveryPolicy::WorkflowOptIn
     {
         sqlx::query(
-            "UPDATE legacy_discovery_overrides SET status = ?1 WHERE override_id = ?2 AND status = 'pending'",
+            "UPDATE legacy_discovery_overrides SET status = $1 WHERE override_id = $2 AND status = 'pending'",
         )
         .bind(if override_row.expires_at_attempt != target_attempt_number {
             "expired"
@@ -161,8 +187,8 @@ pub async fn consume_pending_for_stage_tx(
 
     let rows_affected = sqlx::query(
         r#"UPDATE legacy_discovery_overrides
-           SET status = 'consumed', consumed_at = ?1
-           WHERE override_id = ?2 AND status = 'pending'"#,
+           SET status = 'consumed', consumed_at = $1
+           WHERE override_id = $2 AND status = 'pending'"#,
     )
     .bind(now.to_rfc3339())
     .bind(&override_row.override_id)
@@ -180,14 +206,14 @@ pub async fn consume_pending_for_stage_tx(
     Ok(Some(override_row))
 }
 
-pub async fn list_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<LegacyDiscoveryOverride>> {
+pub async fn list_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<LegacyDiscoveryOverride>> {
     let rows = sqlx::query(
         r#"SELECT override_id, run_id, stage_id, workflow_id, target_stage_execution_id,
                   target_attempt_number, actor_id, reason, created_at, expires_at_attempt,
                   requested_policy, from_policy, approval_source, idempotency_key,
                   consumed_at, status, journal_id
            FROM legacy_discovery_overrides
-           WHERE run_id = ?1
+           WHERE run_id = $1
            ORDER BY created_at ASC"#,
     )
     .bind(run_id.to_string())

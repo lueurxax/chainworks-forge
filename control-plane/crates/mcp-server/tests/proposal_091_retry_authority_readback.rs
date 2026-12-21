@@ -22,7 +22,15 @@ use engine::event_bus;
 use engine::work_queue::WorkQueue;
 use mcp_server::tools::{reports, runs as mcp_runs};
 
-fn command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    pool
+}
+
+fn command_handler(pool: sqlx::PgPool) -> CommandHandler {
     let events = event_bus::new_bus(64);
     CommandHandler::new(pool.clone(), events, WorkQueue::new(pool))
 }
@@ -38,7 +46,7 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     }
 }
 
-async fn seed_retry_authority(pool: &sqlx::SqlitePool) -> (RunId, String) {
+async fn seed_retry_authority(pool: &sqlx::PgPool) -> (RunId, String) {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     ideas::insert(
@@ -155,13 +163,13 @@ async fn seed_retry_authority(pool: &sqlx::SqlitePool) -> (RunId, String) {
     .await
     .unwrap();
 
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         pool,
         r#"INSERT INTO p091_orphan_repair_passes
            (id, mode, disabled, run_id, candidates_total, excluded_total,
             would_repair_total, repaired_total, disabled_total,
             bounded_samples_json, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
         "p091-readback-pass",
         "diagnostic",
         0_i64,
@@ -252,4 +260,9 @@ async fn retry_authority_history_and_current_readback_include_active_authority()
         run_payload["p091_orphan_repair_readback"]["latest_pass"]["would_repair_total"],
         1
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

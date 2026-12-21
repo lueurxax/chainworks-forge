@@ -171,7 +171,7 @@ pub fn write_pre_cleanup_publication(
     .map(|_| ())
 }
 
-pub async fn wal_checkpoint_before_readback(pool: &sqlx::SqlitePool) -> Result<()> {
+pub async fn wal_checkpoint_before_readback(pool: &sqlx::PgPool) -> Result<()> {
     use sqlx::Row;
     let row = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
         .fetch_one(pool)

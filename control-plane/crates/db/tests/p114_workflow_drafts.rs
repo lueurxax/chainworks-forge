@@ -37,17 +37,17 @@ fn replace(path: &str, value: Value) -> DraftOperation {
 /// historical work-item payload behind for the original execution.
 async fn restart_execution(f: &Fixture, previous: &str) -> Result<String> {
     let current = AgentExecutionId::new().to_string();
-    sqlx::query("UPDATE agent_executions SET status='cancelled' WHERE id=?")
+    sqlx::query("UPDATE agent_executions SET status='cancelled' WHERE id=$1")
         .bind(previous)
         .execute(&f.pool)
         .await?;
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='superseded',superseded_by_agent_execution_id=?,superseded_at='now' WHERE agent_execution_id=?")
+    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='superseded',superseded_by_agent_execution_id=$1,superseded_at='now' WHERE agent_execution_id=$2")
         .bind(&current).bind(previous).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,'proposal_writer','test','running','now')")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'proposal_writer','test','running','now')")
         .bind(&current).bind(&f.stage).bind(&f.stage).execute(&f.pool).await?;
-    sqlx::query("UPDATE work_items SET attempt_count=MAX(2,attempt_count+1),payload_json=json_set(payload_json,'$.workflow_output_execution',?,'$.p058_claimed.agent_execution_id',?) WHERE id=?")
+    sqlx::query("UPDATE work_items SET attempt_count=MAX(2,attempt_count+1),payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_execution',$1::text,'p058_claimed.agent_execution_id',$2))::text WHERE id=$3")
         .bind(&current).bind(&current).bind(&f.agent).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES (?1,?2,?2,?3,?4,'now','now')")
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$4,'now','now')")
         .bind(f.basis.run_id.to_string()).bind(&f.stage).bind(&current).bind(&f.agent)
         .execute(&f.pool).await?;
     Ok(current)
@@ -55,7 +55,7 @@ async fn restart_execution(f: &Fixture, previous: &str) -> Result<String> {
 
 #[tokio::test]
 async fn original_submission_import_survives_repinning_the_same_work_item() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let current = restart_execution(&f, &f.agent).await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     assert_eq!(root.basis.source_agent_execution_id, f.agent);
@@ -72,7 +72,7 @@ async fn original_submission_import_survives_repinning_the_same_work_item() -> R
 
 #[tokio::test]
 async fn second_restart_keeps_original_source_child_and_reserved_budget() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let mut request = f.grant(&root.draft_revision_id, json_scope(&["/decision"]));
     request.max_amendments = 2;
@@ -135,7 +135,7 @@ async fn second_restart_keeps_original_source_child_and_reserved_budget() -> Res
 #[tokio::test]
 async fn recovered_dispatch_applies_durable_response_under_current_claim_without_resend(
 ) -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let grant = issue_grant(
         &f.pool,
@@ -177,7 +177,7 @@ async fn recovered_dispatch_applies_durable_response_under_current_claim_without
     );
     assert!(!reserve_provider_send(&f.pool, &grant).await?);
     let sends: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM workflow_proposal_draft_dispatches WHERE run_id=?",
+        "SELECT COUNT(*) FROM workflow_proposal_draft_dispatches WHERE run_id=$1",
     )
     .bind(f.basis.run_id.to_string())
     .fetch_one(&f.pool)
@@ -189,7 +189,7 @@ async fn recovered_dispatch_applies_durable_response_under_current_claim_without
 #[tokio::test]
 async fn unknown_original_dispatch_holds_new_execution_until_its_outcome_is_reconciled(
 ) -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let original = issue_grant(
         &f.pool,
@@ -223,7 +223,7 @@ async fn unknown_original_dispatch_holds_new_execution_until_its_outcome_is_reco
 
 #[tokio::test]
 async fn recovery_source_requires_current_claim_for_the_exact_work_item_and_inputs() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let current = restart_execution(&f, &f.agent).await?;
     assert!(outputs::interrupted_submission(
         &f.pool,
@@ -250,7 +250,7 @@ async fn recovery_source_requires_current_claim_for_the_exact_work_item_and_inpu
             .await?
             .unwrap();
     assert_eq!(source.agent_execution_id, f.agent);
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=?")
+    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=$1")
         .bind(&current).execute(&f.pool).await?;
     assert!(outputs::interrupted_submission(
         &f.pool,
@@ -269,7 +269,7 @@ async fn recovery_source_requires_current_claim_for_the_exact_work_item_and_inpu
 async fn two_immutable_edits_replay_after_restart_and_private_publication_boundary() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let url = format!(
-        "sqlite://{}?mode=rwc",
+        "{}",
         dir.path().join("drafts.sqlite").display()
     );
     let f = Fixture::seed(&url).await?;
@@ -311,7 +311,7 @@ async fn two_immutable_edits_replay_after_restart_and_private_publication_bounda
             .await?
             .is_none()
     );
-    let reopened = db::pool::create_pool(&url).await?;
+    let reopened = crate::pg_fixture::open(&url).await?;
     register_shared_writer(&reopened, Arc::new(DbWriter::new(reopened.clone()))).await?;
     assert_eq!(amend(&reopened, &req).await?, receipt);
     let mut altered = req.clone();
@@ -353,7 +353,7 @@ async fn two_immutable_edits_replay_after_restart_and_private_publication_bounda
     )
     .await?;
     let checks: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM workflow_proposal_draft_checks WHERE draft_revision_id=?",
+        "SELECT COUNT(*) FROM workflow_proposal_draft_checks WHERE draft_revision_id=$1",
     )
     .bind(second.draft_revision_id)
     .fetch_one(&reopened)
@@ -364,7 +364,7 @@ async fn two_immutable_edits_replay_after_restart_and_private_publication_bounda
 
 #[tokio::test]
 async fn distinct_rejected_amendments_spend_per_defect_and_overall_budget() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission_with_budget(&f.pool, &f.basis, 4).await?;
     let mut request = f.grant(&root.draft_revision_id, json_scope(&["/decision"]));
     assert!(matches!(
@@ -439,7 +439,7 @@ async fn distinct_rejected_amendments_spend_per_defect_and_overall_budget() -> R
 #[tokio::test]
 async fn rejected_provider_response_can_reconcile_and_reserve_second_grant_for_same_defect(
 ) -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission_with_budget(&f.pool, &f.basis, 3).await?;
     let request = f.grant(&root.draft_revision_id, json_scope(&["/decision"]));
     let first = issue_provider_grant(&f.pool, &request).await?;
@@ -487,7 +487,7 @@ async fn rejected_provider_response_can_reconcile_and_reserve_second_grant_for_s
 
 #[tokio::test]
 async fn invalid_second_operation_and_scope_escape_do_not_move_tip() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let grant = issue_grant(
         &f.pool,
@@ -524,7 +524,7 @@ async fn invalid_second_operation_and_scope_escape_do_not_move_tip() -> Result<(
 #[tokio::test]
 async fn logical_item_is_resolved_again_after_array_shift_and_protected_fields_stay_unchanged(
 ) -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let scope = AmendmentScope::Json {
         allowed_paths: vec!["/status".into()],
@@ -591,7 +591,7 @@ async fn logical_item_is_resolved_again_after_array_shift_and_protected_fields_s
 #[tokio::test]
 async fn stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_bytes() -> Result<()>
 {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let mut pass = f.basis.clone();
     pass.review_pass_id = "pass-b".into();
@@ -603,7 +603,7 @@ async fn stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_
         &f.grant(&root.draft_revision_id, json_scope(&["/decision"])),
     )
     .await?;
-    sqlx::query("UPDATE runs SET cancellation_requested_at='now' WHERE id=?")
+    sqlx::query("UPDATE runs SET cancellation_requested_at='now' WHERE id=$1")
         .bind(f.basis.run_id.to_string())
         .execute(&f.pool)
         .await?;
@@ -619,11 +619,11 @@ async fn stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_
     )
     .await
     .is_err());
-    sqlx::query("UPDATE runs SET cancellation_requested_at=NULL WHERE id=?")
+    sqlx::query("UPDATE runs SET cancellation_requested_at=NULL WHERE id=$1")
         .bind(f.basis.run_id.to_string())
         .execute(&f.pool)
         .await?;
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed' WHERE agent_execution_id=?").bind(&f.agent).execute(&f.pool).await?;
+    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed' WHERE agent_execution_id=$1").bind(&f.agent).execute(&f.pool).await?;
     assert!(f.tip().await.is_err());
     assert!(amend(
         &f.pool,
@@ -636,7 +636,7 @@ async fn stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_
     )
     .await
     .is_err());
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='active' WHERE agent_execution_id=?").bind(&f.agent).execute(&f.pool).await?;
+    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='active' WHERE agent_execution_id=$1").bind(&f.agent).execute(&f.pool).await?;
     let changed = BTreeMap::from([("score_lift_backlog".into(), "changed pass".into())]);
     outputs::commit(
         &f.pool,
@@ -657,7 +657,7 @@ async fn stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_
 
 #[tokio::test]
 async fn markdown_requires_one_exact_range_and_budget_is_reserved_at_grant_issue() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let mut req = f.grant(
         &root.draft_revision_id,
@@ -708,7 +708,7 @@ fn json_patch_preserves_explicit_null_values_from_wire() -> Result<()> {
 
 #[tokio::test]
 async fn sequential_array_ops_and_escaped_pointer_fields_preserve_other_outputs() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let grant = issue_grant(
         &f.pool,
@@ -770,7 +770,7 @@ async fn sequential_array_ops_and_escaped_pointer_fields_preserve_other_outputs(
 
 #[tokio::test]
 async fn ambiguous_markdown_and_failed_test_operation_leave_private_tip_unchanged() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let mut ambiguous = f.grant(
         &root.draft_revision_id,
@@ -806,7 +806,7 @@ async fn ambiguous_markdown_and_failed_test_operation_leave_private_tip_unchange
 
 #[tokio::test]
 async fn competing_amendments_cas_and_replay_after_execution_completion() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let grant = issue_grant(
         &f.pool,
@@ -828,7 +828,7 @@ async fn competing_amendments_cas_and_replay_after_execution_completion() -> Res
     let (ra, rb) = tokio::join!(amend(&f.pool, &a), amend(&f.pool, &b));
     assert_eq!(ra.is_ok() as usize + rb.is_ok() as usize, 1);
     let (req, receipt) = if let Ok(r) = ra { (&a, r) } else { (&b, rb?) };
-    sqlx::query("UPDATE agent_executions SET status='completed' WHERE id=?")
+    sqlx::query("UPDATE agent_executions SET status='completed' WHERE id=$1")
         .bind(&f.agent)
         .execute(&f.pool)
         .await?;
@@ -838,7 +838,7 @@ async fn competing_amendments_cas_and_replay_after_execution_completion() -> Res
 
 #[tokio::test]
 async fn settlement_rechecks_private_tip_inside_writer_transaction() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let grant = issue_grant(
         &f.pool,
@@ -919,7 +919,7 @@ async fn settlement_rechecks_private_tip_inside_writer_transaction() -> Result<(
 async fn provider_send_fence_survives_restart_and_reports_redacted_attempts() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let url = format!(
-        "sqlite://{}?mode=rwc",
+        "{}",
         dir.path().join("dispatch.sqlite").display()
     );
     let f = Fixture::seed(&url).await?;
@@ -930,7 +930,7 @@ async fn provider_send_fence_survives_restart_and_reports_redacted_attempts() ->
     )
     .await?;
     assert!(reserve_provider_send(&f.pool, &grant).await?);
-    let reopened = db::pool::create_pool(&url).await?;
+    let reopened = crate::pg_fixture::open(&url).await?;
     register_shared_writer(&reopened, Arc::new(DbWriter::new(reopened.clone()))).await?;
     assert!(!reserve_provider_send(&reopened, &grant).await?);
     let result =
@@ -947,7 +947,7 @@ async fn provider_send_fence_survives_restart_and_reports_redacted_attempts() ->
     assert!(!text.contains("old unique text"));
     assert!(!text.contains("source_issue_ids"));
     let dispatches: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM workflow_proposal_draft_dispatches WHERE run_id=?",
+        "SELECT COUNT(*) FROM workflow_proposal_draft_dispatches WHERE run_id=$1",
     )
     .bind(f.basis.run_id.to_string())
     .fetch_one(&reopened)
@@ -962,7 +962,7 @@ async fn provider_send_fence_survives_restart_and_reports_redacted_attempts() ->
 
 #[tokio::test]
 async fn exact_source_identity_and_input_hashes_are_required_for_private_readback() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     assert!(
         read_revision(&f.pool, RunId::new(), &root.draft_revision_id)
@@ -987,7 +987,7 @@ async fn exact_source_identity_and_input_hashes_are_required_for_private_readbac
 
 #[tokio::test]
 async fn new_stage_retry_requires_an_engine_bound_original_root() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let first = issue_grant(
         &f.pool,
@@ -1008,27 +1008,27 @@ async fn new_stage_retry_requires_an_engine_bound_original_root() -> Result<()> 
 
     let stage = StageExecutionId::new().to_string();
     let agent = AgentExecutionId::new().to_string();
-    sqlx::query("UPDATE stage_executions SET status='failed' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET status='failed' WHERE id=$1")
         .bind(&f.stage)
         .execute(&f.pool)
         .await?;
-    sqlx::query("UPDATE agent_executions SET status='failed' WHERE id=?")
+    sqlx::query("UPDATE agent_executions SET status='failed' WHERE id=$1")
         .bind(&f.agent)
         .execute(&f.pool)
         .await?;
-    sqlx::query("UPDATE work_items SET status='failed' WHERE id=?")
+    sqlx::query("UPDATE work_items SET status='failed' WHERE id=$1")
         .bind(&f.agent)
         .execute(&f.pool)
         .await?;
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=?")
+    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=$1")
         .bind(&f.agent).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number) SELECT ?,run_id,stage_id,label,'running','later',attempt_number+1 FROM stage_executions WHERE id=?")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number) SELECT $1,run_id,stage_id,label,'running','later',attempt_number+1 FROM stage_executions WHERE id=$2")
         .bind(&stage).bind(&f.stage).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?1,?2,?2,'proposal_writer','test','running','later')")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$2,'proposal_writer','test','running','later')")
         .bind(&agent).bind(&stage).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) SELECT ?1,kind,json_set(payload_json,'$.stage_execution_id',?2,'$.workflow_output_execution',?1,'$.p058_claimed.agent_execution_id',?1),'running',run_id,stage_id,'later','later' FROM work_items WHERE id=?3")
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) SELECT $1,kind,(payload_json::jsonb||jsonb_build_object('stage_execution_id',$2,'workflow_output_execution',$1::text,'p058_claimed.agent_execution_id',$1::text))::text,'running',run_id,stage_id,'later','later' FROM work_items WHERE id=$3")
         .bind(&agent).bind(&stage).bind(&f.agent).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES (?1,?2,?2,?3,?3,'later','later')")
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$3,'later','later')")
         .bind(f.basis.run_id.to_string()).bind(&stage).bind(&agent).execute(&f.pool).await?;
 
     assert!(matches!(
@@ -1102,7 +1102,7 @@ async fn new_stage_retry_requires_an_engine_bound_original_root() -> Result<()> 
             .downcast_ref::<DraftError>(),
         Some(DraftError::Budget)
     ));
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=?")
+    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=$1")
         .bind(&agent).execute(&f.pool).await?;
     assert!(matches!(
         bound_retry_revision(&f.pool, f.basis.run_id, &stage, &agent)
@@ -1116,29 +1116,29 @@ async fn new_stage_retry_requires_an_engine_bound_original_root() -> Result<()> 
 
 #[tokio::test]
 async fn engine_retry_links_original_source_and_current_settling_execution() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let retry = AgentExecutionId::new().to_string();
-    sqlx::query("UPDATE agent_executions SET status='failed' WHERE id=?")
+    sqlx::query("UPDATE agent_executions SET status='failed' WHERE id=$1")
         .bind(&f.agent)
         .execute(&f.pool)
         .await?;
-    sqlx::query("UPDATE work_items SET status='failed' WHERE id=?")
+    sqlx::query("UPDATE work_items SET status='failed' WHERE id=$1")
         .bind(&f.agent)
         .execute(&f.pool)
         .await?;
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=?").bind(&f.agent).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,'proposal_writer','test','running','now')").bind(&retry).bind(&f.stage).bind(&f.stage).execute(&f.pool).await?;
+    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=$1").bind(&f.agent).execute(&f.pool).await?;
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'proposal_writer','test','running','now')").bind(&retry).bind(&f.stage).bind(&f.stage).execute(&f.pool).await?;
     let mut payload: Value = serde_json::from_str(
-        &sqlx::query_scalar::<_, String>("SELECT payload_json FROM work_items WHERE id=?")
+        &sqlx::query_scalar::<_, String>("SELECT payload_json FROM work_items WHERE id=$1")
             .bind(&f.agent)
             .fetch_one(&f.pool)
             .await?,
     )?;
     payload["workflow_output_execution"] = json!(retry);
     payload["p058_claimed"]["agent_execution_id"] = json!(retry);
-    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES (?,'invoke_agent',?,'running',?,'refine','now','now')").bind(&retry).bind(payload.to_string()).bind(f.basis.run_id.to_string()).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES (?1,?2,?2,?3,?3,'now','now')").bind(f.basis.run_id.to_string()).bind(&f.stage).bind(&retry).execute(&f.pool).await?;
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,'refine','now','now')").bind(&retry).bind(payload.to_string()).bind(f.basis.run_id.to_string()).execute(&f.pool).await?;
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$3,'now','now')").bind(f.basis.run_id.to_string()).bind(&f.stage).bind(&retry).execute(&f.pool).await?;
     assert_eq!(
         selected_revision(&f.pool, &f.basis, &f.stage, &retry)
             .await?
@@ -1164,9 +1164,9 @@ async fn engine_retry_links_original_source_and_current_settling_execution() -> 
 
 #[tokio::test]
 async fn adding_an_absent_required_input_cannot_reuse_old_manifest() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     import_submission(&f.pool, &f.basis).await?;
-    sqlx::query("UPDATE work_items SET payload_json=json_set(payload_json,'$.task_inputs',json('[\"score_lift_backlog\",\"new_missing_input\"]')) WHERE id=?").bind(&f.agent).execute(&f.pool).await?;
+    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('task_inputs',json('[\"score_lift_backlog\",\"new_missing_input\"]')))::text WHERE id=$1").bind(&f.agent).execute(&f.pool).await?;
     assert!(
         f.tip().await.is_err(),
         "absent inputs are part of the frozen read set even without hashes"
@@ -1176,7 +1176,7 @@ async fn adding_an_absent_required_input_cannot_reuse_old_manifest() -> Result<(
 
 #[tokio::test]
 async fn json_test_compares_numbers_mathematically_without_large_integer_rounding() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let grant = issue_grant(
         &f.pool,
@@ -1221,7 +1221,7 @@ async fn json_test_compares_numbers_mathematically_without_large_integer_roundin
 
 #[tokio::test]
 async fn retry_prompt_does_not_read_old_bytes_when_an_absent_input_is_added() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let current = restart_execution(&f, &f.agent).await?;
     assert!(outputs::latest_submission_for_task(
         &f.pool,
@@ -1233,7 +1233,7 @@ async fn retry_prompt_does_not_read_old_bytes_when_an_absent_input_is_added() ->
     )
     .await?
     .is_some());
-    sqlx::query("UPDATE work_items SET payload_json=json_set(payload_json,'$.task_inputs',json('[\"score_lift_backlog\",\"new_absent_input\"]')) WHERE id=?")
+    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('task_inputs',json('[\"score_lift_backlog\",\"new_absent_input\"]')))::text WHERE id=$1")
         .bind(&f.agent).execute(&f.pool).await?;
     assert!(
         outputs::latest_submission_for_task(
@@ -1253,7 +1253,7 @@ async fn retry_prompt_does_not_read_old_bytes_when_an_absent_input_is_added() ->
 
 #[tokio::test]
 async fn transport_failure_keeps_original_send_unresolved_after_restart() -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let mut request = f.grant(&root.draft_revision_id, json_scope(&["/decision"]));
     request.max_amendments = 2;
@@ -1280,7 +1280,7 @@ async fn transport_failure_keeps_original_send_unresolved_after_restart() -> Res
 #[tokio::test]
 async fn rejected_response_diagnostics_survive_restart_and_require_current_exact_parent(
 ) -> Result<()> {
-    let f = Fixture::seed("sqlite::memory:").await?;
+    let f = Fixture::seed("").await?;
     let root = import_submission(&f.pool, &f.basis).await?;
     let grant = issue_grant(
         &f.pool,
@@ -1316,4 +1316,9 @@ async fn rejected_response_diagnostics_survive_restart_and_require_current_exact
         root
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

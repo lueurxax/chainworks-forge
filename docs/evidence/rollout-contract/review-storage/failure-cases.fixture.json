@@ -1,14 +1,14 @@
 {
   "schema_version": "review_storage_cases_v1",
   "fixture_kind": "design_expectation",
-  "fixture_purpose": "Нормативные синтетические входы и ожидаемые исходы для будущего нативного gate review-storage. Это не результаты исполнения и не эксплуатационные бюджеты. Реализация должна сопоставить фактические ответы владельцев с expected.",
+  "fixture_purpose": "Ожидаемые результаты P115 для review-storage-postgresql-only-v6. Forge устанавливает и обслуживает PostgreSQL. Измерения сравниваются с зафиксированными показателями PostgreSQL. Исторические идентификаторы сохранены. Фикстуры не являются фактом выполнения.",
   "cases": [
     {
       "case_id": "complete-pass-sibling-and-settlement-crash",
       "review_findings": [
         "F1"
       ],
-      "purpose": "Принимать весь проход штатной транзакцией settlement и сохранять независимого sibling.",
+      "purpose": "Принять весь проход, завершить попытку и поставить продолжение одной транзакцией PostgreSQL. Сохранить независимое поколение.",
       "input": {
         "base_generation": 7,
         "unrelated_sibling_accepted_generation": 8,
@@ -21,10 +21,12 @@
           "source-3"
         ],
         "prior_review_generation": 4,
-        "interrupt_before_sqlite_settlement_commit": true,
         "resume_same_delivery": true,
         "preparation_lease_ms": 60000,
-        "candidate_route_epoch_matches": true
+        "candidate_route_epoch_matches": true,
+        "interrupt_before_postgresql_settlement_commit": true,
+        "sqlite_access_denied": true,
+        "projection_consumers_paused": true
       },
       "expected": {
         "after_interrupt_visible_review_generation": 4,
@@ -39,7 +41,10 @@
           "source-3"
         ],
         "acceptance_count": 1,
-        "dbwriter_write_operations_registered_before_admission": true
+        "completion_and_continuation_in_acceptance_transaction": true,
+        "continuation_count": 1,
+        "execution_sqlite_access_attempts": 0,
+        "projection_waits": 0
       }
     },
     {
@@ -71,7 +76,7 @@
       "review_findings": [
         "F1"
       ],
-      "purpose": "Принятая квитанция доступна после рестарта без PostgreSQL; подмена той же операции конфликтует.",
+      "purpose": "Потерять ответ после фиксации. До восстановления PostgreSQL локальное подтверждение запрещено. После восстановления сверить исходный ключ и отпечаток.",
       "input": {
         "accepted_operation_key": "fixture-op-1",
         "accepted_receipt_id": "fixture-receipt-9",
@@ -86,7 +91,21 @@
         ],
         "later_head_generation": 12,
         "task_already_terminal": true,
-        "route_changed_since_acceptance": true
+        "lose_ack_after_commit": true,
+        "sqlite_access_denied": true,
+        "restore_original_postgresql_before_redelivery": true,
+        "operations": [
+          "publish",
+          "retry",
+          "approve"
+        ],
+        "changed_approval_context_includes": [
+          "principal",
+          "version",
+          "bundle_sha256",
+          "decision",
+          "comment"
+        ]
       },
       "expected": {
         "results": [
@@ -95,10 +114,17 @@
         ],
         "receipt_id": "fixture-receipt-9",
         "run_generation": 9,
-        "receipt_lookup_before_postgresql": true,
         "receipt_lookup_repeated_in_acceptance_transaction": true,
-        "postgresql_requests": 0,
-        "new_acceptance_events": 0
+        "new_acceptance_events": 0,
+        "offline_start_allowed": false,
+        "offline_receipts_issued": 0,
+        "offline_provider_dispatches": 0,
+        "post_restore_receipt_owner": "postgresql_v1",
+        "recheck_current_access_before_replay": true,
+        "duplicate_approvals": 0,
+        "duplicate_retry_attempts": 0,
+        "duplicate_continuations": 0,
+        "execution_sqlite_access_attempts": 0
       }
     },
     {
@@ -106,20 +132,32 @@
       "review_findings": [
         "F2"
       ],
-      "purpose": "Неработающий PostgreSQL удерживает зависимую версию и не блокирует SQLite-публикации.",
+      "purpose": "Отделить отказ PostgreSQL от задержки восстановления отдельного объекта при доступном PostgreSQL. Проверить обе стороны фиксации команды.",
       "input": {
         "postgresql_available": false,
         "pg_repair_pending": true,
         "pinned_generation": 9,
-        "local_artifact_length": 1024,
-        "local_artifact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "second_run_backend": "sqlite_indexed_v1",
+        "second_run_backend": "postgresql_v1",
         "commands": [
           "retry",
           "approve"
         ],
         "restore_postgresql_then_retry": true,
-        "postgresql_call_deadline_ms": 2000
+        "postgresql_call_deadline_ms": 2000,
+        "pinned_artifact_length": 1024,
+        "pinned_artifact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "outage_points": [
+          "before_postgresql_commit",
+          "after_postgresql_commit_before_reply"
+        ],
+        "startup_variants": [
+          "missing_configuration",
+          "invalid_configuration",
+          "unavailable_owner",
+          "wrong_store_identity"
+        ],
+        "sqlite_access_denied": true,
+        "keep_one_repair_pending_after_postgresql_restart": true
       },
       "expected": {
         "affected_step": "held",
@@ -129,14 +167,20 @@
         "exact_artifact_uri_preserved": true,
         "artifact_length": 1024,
         "artifact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "postgresql_or_body_reads_while_sqlite_writer_held": 0,
-        "repair_fetch_outside_writer_and_pinned_identity_rechecked": true,
-        "second_run_publishes": true,
-        "second_run_command_p95_below_2000_ms": true,
-        "second_run_command_p95_p99_within_control_maxima": true,
         "original_version_resumed_count": 1,
-        "daemon_api_starts_without_postgresql": true,
-        "repair_worker_bounded_and_outside_run_advancement": true
+        "daemon_api_starts_without_postgresql": false,
+        "repair_worker_bounded_and_outside_run_advancement": true,
+        "all_invalid_startup_variants_held": true,
+        "offline_command_acknowledgements": 0,
+        "offline_dispatches": 0,
+        "execution_sqlite_access_attempts": 0,
+        "precommit_decisions_before_redelivery": 0,
+        "postcommit_original_receipt_after_redelivery": true,
+        "one_durable_result_per_request_after_restart": true,
+        "repair_fetch_outside_transaction_and_pinned_identity_rechecked": true,
+        "second_run_publishes_while_only_repair_pending": true,
+        "second_run_after_recovery_command_p95_below_2000_ms": true,
+        "second_run_after_recovery_reply_and_effect_measured_under_v6": true
       }
     },
     {
@@ -202,7 +246,20 @@
         ],
         "cursor_bound_to_old_policy": true,
         "unrelated_scope_acceptance_interleaved": true,
-        "search_snapshot_ttl_ms": 600000
+        "search_snapshot_ttl_ms": 600000,
+        "explicit_transitive_source_graph": true,
+        "sqlite_access_denied": true,
+        "rollback_nested_revocation_then_commit_outer": true,
+        "commit_actual_revocation_before_release": true,
+        "recheck_on": [
+          "exact_read",
+          "search",
+          "provider_dispatch",
+          "same_session_repair",
+          "retry",
+          "resume",
+          "receipt_replay"
+        ]
       },
       "expected": {
         "caller_a_query_observations_equal": [
@@ -222,7 +279,12 @@
         "public_coverage_and_opaque_position_bound_to_current_authorized_snapshot": true,
         "merged_segment_requires_all_contributing_source_permissions": true,
         "per_source_segments_preserve_own_audience": true,
-        "no_global_top_n_then_filter": true
+        "no_global_top_n_then_filter": true,
+        "discarded_revocation_blocks_publication": false,
+        "committed_revocation_enforced_on_all_releases": true,
+        "missing_required_source_holds_entire_dispatch": true,
+        "shared_identity_confinement_checks_preserved": true,
+        "execution_sqlite_access_attempts": 0
       }
     },
     {
@@ -244,7 +306,6 @@
         "inflight_writers_drained_or_fenced_before_frontier": true,
         "cleanup_paused_and_pending_candidates_and_approval_bodies_pinned": true,
         "copied_materials": [
-          "sqlite_online_backup_at_frontier",
           "logical_postgresql_dump",
           "all_required_scope_qualified_bodies",
           "component_hashes_and_schema_tool_versions"
@@ -254,7 +315,11 @@
           "source_bindings",
           "historical_approval_bodies",
           "optional_absences",
-          "digests"
+          "digests",
+          "commands_approvals_and_receipts",
+          "private_drafts_and_provider_sends",
+          "queue_attempts_progress_and_sessions",
+          "external_effects_and_continuations"
         ],
         "marker_replace_atomic": true,
         "pause_within_preregistered_budget": true,
@@ -265,7 +330,9 @@
         "last_verified_backup_after_success": "fixture-point-a",
         "restart_diagnoses_incomplete_backup_freezing": true,
         "bounded_retry_or_authorized_cancel_releases_barrier": true,
-        "backup_pin_held_until_offline_verification_finishes": true
+        "backup_pin_held_until_offline_verification_finishes": true,
+        "sqlite_snapshot_required": false,
+        "cold_restore_with_empty_projections": true
       }
     },
     {
@@ -276,13 +343,16 @@
       "purpose": "Поколение B восстанавливается только из сохранённого проверяемого application journal и тел.",
       "input": {
         "verified_backup": "fixture-point-a",
-        "sqlite_latest_accepted_generation": 12,
         "postgresql_storage_lost": true,
         "restore_variants": [
           "verified_post_a_application_journal_and_bodies_present",
           "post_a_materials_missing"
         ],
-        "revoke_source_after_backup_a": true
+        "revoke_source_after_backup_a": true,
+        "last_client_receipt_generation": 12,
+        "sqlite_access_denied": true,
+        "empty_projection_store": true,
+        "external_effect_without_local_confirmation": true
       },
       "expected": {
         "backup_a_all_pinned_history_readable": true,
@@ -296,7 +366,11 @@
         "independent_archive_verified_frontier_required": true,
         "current_trusted_policy_applied_after_restore": true,
         "revoked_source_public_read": "not_found",
-        "unverifiable_policy_freshness": "hold"
+        "unverifiable_policy_freshness": "hold",
+        "execution_sqlite_access_attempts": 0,
+        "unverified_external_effect_repeated": false,
+        "derived_views_rebuild_from_verified_history": true,
+        "executions_require_paired_sqlite_backup": false
       }
     },
     {
@@ -304,10 +378,10 @@
       "review_findings": [
         "F5"
       ],
-      "purpose": "SQLite переключает маршрут только после полного копирования и проверки, старая lease не оживает.",
+      "purpose": "Проверить отзыв устаревшей аренды при перезапуске владельца PostgreSQL и целостность всей истории. Переход на другой движок запрещён.",
       "input": {
         "source_backend": "postgresql_v1",
-        "destination_backend": "sqlite_indexed_v1",
+        "destination_backend": "postgresql_v1",
         "route_epoch": 4,
         "old_candidate_paused_after_preparation": true,
         "history_contains": [
@@ -319,54 +393,54 @@
           "approval_pins"
         ],
         "same_bytes_sources_have_different_audiences": true,
-        "restart_then_release_old_candidate": true
+        "restart_then_release_old_candidate": true,
+        "owner_restarted_with_new_epoch": true
       },
       "expected": {
-        "freeze_persisted_epoch": 5,
         "old_candidate_lease_revoked": true,
         "old_candidate_result": "conflict",
-        "old_route_authoritative_until_cas": true,
-        "all_accepted_history_copied_and_verified": true,
-        "current_effective_source_permissions_validated_before_cas": true,
         "receipt_and_artifact_uris_preserved": true,
         "unchanged_output_resolves_to_original_producing_generation": true,
         "explicit_optional_absence_preserved": true,
         "source_audiences_remain_distinct": true,
         "old_approval_reads_original_authorized_bytes": true,
         "accepted_replay_returns_original_receipt": true,
-        "crash_before_cas_keeps_source_route": true,
-        "crash_after_cas_keeps_destination_route": true,
-        "persisted_route_admission_state": "freezing",
         "exact_uri_with_wrong_producing_generation_rejected": true,
-        "source_retained_until_post_restart_reads_and_lease_expiry": true,
-        "route_cas_checks_epoch_frontier_and_verified_digest": true
-      }
+        "new_epoch": 5,
+        "store_id_unchanged": true,
+        "all_accepted_history_verified": true,
+        "source_permissions_rechecked": true,
+        "backend_transfer_count": 0
+      },
+      "scope": "isolated_postgresql_restart"
     },
     {
       "case_id": "route-policy-or-runtime-mismatch",
       "review_findings": [
         "F5"
       ],
-      "purpose": "Совпадение хешей не заменяет проверку прав и совместимости daemon.",
+      "purpose": "При несовместимом владельце, подмене прав или попытке сменить PostgreSQL остановить операцию.",
       "input": {
         "all_body_hashes_equal": true,
         "variants": [
-          "source_audience_widened_at_destination",
-          "daemon_lacks_route_or_schema_support"
+          "source_audience_widened",
+          "daemon_lacks_route_or_schema_support",
+          "requested_sqlite_transfer",
+          "requested_backend_override",
+          "nonempty_unbound_legacy_store"
         ],
-        "transfer_started": true,
+        "transfer_started": false,
         "minimum_daemon_contract": "review_storage_v1"
       },
       "expected": {
-        "both_variants_result": "hold",
         "route_cas_count": 0,
         "source_route_preserved": true,
         "old_runtime_may_bypass_newer_schema_guard": false,
-        "legacy_route_default": {
-          "storage_backend": "sqlite_indexed_v1",
-          "route_epoch": 1,
-          "admission_state": "open"
-        }
+        "all_variants_result": "hold",
+        "production_backend": "postgresql_v1",
+        "new_store_route_epoch": 1,
+        "legacy_import_allowed": false,
+        "automatic_backend_fallback": false
       }
     },
     {
@@ -374,43 +448,47 @@
       "review_findings": [
         "F6"
       ],
-      "purpose": "Быстрый metadata commit при более медленной полной публикации даёт однозначный hold.",
+      "purpose": "При быстрой фиксации метаданных даже одно окно на границе полной задержки публикации удерживает допуск.",
       "input": {
-        "native_api_binary_scheduler_writer_and_data_equal": true,
-        "control": "sqlite_indexed_v1_with_separate_rebuildable_index",
+        "matched_data_transport_schedule_and_timer_boundaries": true,
+        "control": "postgresql_reference_v1",
         "concurrency_profiles": [
-          1,
-          10
+          10,
+          1
         ],
         "active_acp_at_saturation": 20,
-        "balanced_paired_repeats": 4,
-        "primary_interval": "fresh_request_arrival_to_durable_sqlite_acceptance_receipt",
+        "qualification_revision": "review-storage-postgresql-only-v6",
+        "primary_interval": "fresh_request_arrival_to_durable_postgresql_acceptance_receipt",
         "primary_excludes_replays": true,
-        "ten_run_control_window_p95_ms": [
-          10,
-          12,
-          11,
-          12
-        ],
         "ten_run_postgresql_window_p95_ms": [
-          45,
-          48,
-          47,
-          46
+          420,
+          421,
+          431,
+          433,
+          423,
+          432,
+          439,
+          434,
+          419,
+          424
         ],
         "postgresql_metadata_commit_faster": true,
         "all_other_bounds_pass": true,
         "primary_metric": "fresh_publication_ms",
-        "minimum_balanced_paired_repeats_per_profile": 3
+        "candidate": "signed_postgresql_v1",
+        "publication_p95_limit_ms": 439,
+        "windows_per_profile": 10
       },
       "expected": {
         "backend_decision": "hold",
         "reason_code": "placement_metric_regression",
         "new_postgresql_admission_enabled": false,
-        "control_primary_upper_bound_ms": 12,
+        "control_primary_upper_bound_ms": 439,
         "each_pg_window_must_be_strictly_below_control_upper_bound": true,
+        "equal_to_publication_bound_holds": true,
         "replays_component_times_command_response_effect_and_freshness_reported_separately": true
-      }
+      },
+      "scope": "isolated_postgresql_load_only"
     },
     {
       "case_id": "admission-requires-all-proof-and-budgets",
@@ -418,25 +496,181 @@
         "F6",
         "F7"
       ],
-      "purpose": "Допуск размещения и включение поиска принимаются раздельно.",
+      "purpose": "Выявить зависимость исполнения от SQLite и проверить целостность обязательных доказательств. Пробелы в системной трассе диагностические. Допуск поиска рассматривается отдельно.",
       "input": {
         "native_behavioral_gate": "pass",
         "primary_publication_rule": "pass",
-        "db1_command_p95_below_2000_ms_and_p95_p99_at_most_control_maxima": true,
-        "command_effect_p95_p99_at_most_control_maxima": true,
+        "qualification_revision": "review-storage-postgresql-only-v6",
+        "P_response_p95_below_2000_ms_per_command_per_window": true,
+        "P_runs_list_p95_below_500_ms_per_full_window": true,
+        "P_writer_queue_and_lock_p95_each_below_500_ms": true,
+        "relative_response_quantiles_reported": true,
         "db2_marked_search_and_queued_commands_within_30000_ms": true,
         "db3_history_receipts_and_hashes_match": true,
         "new_operator_timeouts_lock_errors_wal_warnings_or_integrity_errors": 0,
         "restore_and_runtime_boundaries": "pass",
         "rpo_rto_recurring_cost_disk_and_backup_pause_budgets_recorded_before_trial_and_admission": true,
         "all_budgets_satisfied": true,
-        "russian_and_english_source_top3_and_citation_search_proof": "not_run"
+        "russian_and_english_source_top3_and_citation_search_proof": "not_run",
+        "execution_backend": "postgresql_v1",
+        "empty_production_store": true,
+        "sqlite_access_denied": true,
+        "execution_sqlite_access_attempts": 0,
+        "full_trace": false,
+        "independent_sqlite_api_observation_including_memory_and_pre_vfs": false,
+        "observer_completion_interval_recorded": "when_available",
+        "shutdown_reconciliation": {
+          "all_affected_work_and_attempts_accounted_for": true,
+          "accepted_completed_once_including_restart": true,
+          "rejected_before_acceptance_with_effect": 0,
+          "unknown_outcomes": 0,
+          "lost_or_duplicate_effects": 0
+        },
+        "forbidden_probe_detected": true,
+        "phases": [
+          "managed_setup",
+          "managed_upgrade",
+          "maintenance",
+          "boot",
+          "run_creation",
+          "sessions",
+          "queue",
+          "idea_brief",
+          "P113_sources_and_revocation",
+          "P114_targeted_repair",
+          "acceptance",
+          "progress",
+          "P116_approval",
+          "retry",
+          "P117_Git_and_Connect",
+          "search",
+          "operator_readback",
+          "background_projections",
+          "backup",
+          "restart",
+          "cold_restore",
+          "cleanup",
+          "shutdown"
+        ],
+        "negative_variants": [
+          "attempted_file_open",
+          "attempt_denied_before_vfs",
+          "attempted_in_memory_sqlite",
+          "background_mirror",
+          "sqlite_control_or_policy_lookup",
+          "sqlite_restore_dependency",
+          "calibration_helper_only",
+          "unverified_trace_claim",
+          "changed_stream_digest",
+          "missing_launch_witness",
+          "unknown_execution_evidence_error"
+        ],
+        "placement_comparison": "pass",
+        "full_attestation_within_18000_seconds": true,
+        "operating_limits": {
+          "rpo_seconds": 60,
+          "rto_seconds": 120,
+          "backup_pause_seconds": 60,
+          "minimum_free_disk_bytes": 10737418240,
+          "new_paid_services_allowed": false
+        },
+        "managed_postgresql_provisioning_and_maintenance_verified": true,
+        "postgresql_normalization_integrity_and_restart": "pass",
+        "postgresql_comparison": {
+          "reference": "docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json",
+          "reference_sha256": "dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267",
+          "reference_frozen_before_registration": true,
+          "legacy_executable_or_database_required": false,
+          "profiles": [
+            10,
+            1
+          ],
+          "windows_per_profile": 10,
+          "total_distinct_stores": 20,
+          "acp_per_run": 2,
+          "waves_per_window": 20,
+          "commands_per_kind_per_window": 20,
+          "samples_per_kind_per_profile": 200,
+          "commands": [
+            "retry",
+            "approve"
+          ],
+          "endpoints": [
+            "response",
+            "effect"
+          ],
+          "quantiles": [
+            0.95,
+            0.99
+          ],
+          "one_based_nearest_ranks": [
+            190,
+            198
+          ],
+          "mandatory_effect_comparisons": 8,
+          "diagnostic_relative_response_comparisons": 8,
+          "observed_effect_lte_frozen_limit_ms": true,
+          "publication_p95_strict_upper_bound_ms": 439
+        },
+        "diagnostic_variants": [
+          "unobserved_library_calls",
+          "trace_gap",
+          "undetected_probe",
+          "unobserved_child",
+          "unobserved_shutdown",
+          "unobserved_placement_workload"
+        ]
       },
       "expected": {
         "placement_backend_decision": "release",
         "new_postgresql_admission_enabled": true,
         "history_search_admission_enabled": false,
-        "search_requires_separate_quality_decision": true
+        "search_requires_separate_quality_decision": true,
+        "negative_variants_backend_decision": "hold",
+        "sqlite_access_reason_code": "sqlite_execution_dependency",
+        "negative_variants_new_postgresql_admission_enabled": false,
+        "all_other_checks_valid": {
+          "v2_receipt_only": "hold",
+          "v3_receipt_only": "hold",
+          "missing_command_or_effect": "hold",
+          "effect_at_calibrated_bound": "release",
+          "effect_above_calibrated_bound_despite_faster_response": "hold",
+          "response_at_calibrated_bound": "release",
+          "response_above_calibrated_bound_only": "release",
+          "missing_response_comparison": "hold",
+          "missing_effect_comparison": "hold",
+          "P_response_p95_equal_2000_ms": "hold",
+          "P_runs_list_p95_equal_500_ms": "hold",
+          "P_runs_list_p95_above_500_ms_after_commands": "hold",
+          "P_writer_queue_p95_equal_500_ms": "hold",
+          "P_writer_lock_p95_equal_500_ms": "hold",
+          "missing_shutdown_reconciliation": "hold",
+          "shutdown_unresolved_or_lost_work": "hold",
+          "duplicate_after_restart": "hold",
+          "effect_for_rejected_work": "hold",
+          "accepted_work_completed_once_after_restart": "release",
+          "attestation_expired_before_verification_completed": "hold",
+          "file_trace_only_without_sqlite_api_observation": "release",
+          "one_child_omitted_from_complete_trace": "release",
+          "full_candidate_trace_zero_attempts_all_probes_detected": "release",
+          "one_event_removed_from_complete_trace": "hold",
+          "v4_receipt_only": "hold",
+          "missing_reference_or_late_replacement": "hold",
+          "incompatible_reference_workload": "hold",
+          "changed_reference_after_registration": "hold",
+          "missing_candidate_window": "hold",
+          "reused_store_or_command": "hold",
+          "timeout_in_any_window": "hold",
+          "requires_legacy_database_or_executable": "hold",
+          "candidate_can_overwrite_reference": "hold",
+          "unverified_postgresql_install_or_upgrade": "hold",
+          "timely_publication_and_all_postgresql_limits_met": "release",
+          "missing_event_in_capture_with_unchanged_digest": "release",
+          "v5_receipt_only": "hold"
+        },
+        "control_only_success_qualifies": false,
+        "trace_diagnostic_code": "execution_trace_incomplete",
+        "diagnostic_variants_backend_decision_with_other_checks_valid": "release"
       }
     },
     {
@@ -491,7 +725,7 @@
       "purpose": "Валидная декларация разрешает реализацию, сохраняя выключенным рабочий допуск.",
       "input": {
         "declaration_lint": "pass",
-        "gate_registration_during_implementation": "pending",
+        "gate_registration_during_implementation": "registered",
         "native_behavioral_gate": "not_run",
         "placement_trial": "not_run"
       },
@@ -501,7 +735,9 @@
         "implementation_scheduling_allowed": true,
         "new_postgresql_admission_enabled": false,
         "history_search_admission_enabled": false,
-        "runtime_acceptance_claimed": false
+        "runtime_acceptance_claimed": false,
+        "storage_backend": "postgresql_v1",
+        "sqlite_fallback_allowed": false
       }
     },
     {
@@ -594,7 +830,7 @@
         "F5",
         "F7"
       ],
-      "purpose": "Отключение допуска не переписывает маршрут существующего запуска.",
+      "purpose": "Приостановка допуска блокирует старт последующих запусков. Существующий запуск сохраняет подтверждённое состояние PostgreSQL.",
       "input": {
         "new_postgresql_admission_enabled": false,
         "existing_backend": "postgresql_v1",
@@ -608,7 +844,11 @@
         "existing_run_may_resume": true,
         "automatic_sqlite_or_file_fallback": false,
         "accepted_history_and_receipts_preserved": true,
-        "new_run_default": "sqlite_indexed_v1"
+        "new_run_decision": "hold",
+        "new_run_created": false,
+        "execution_backend_switch_allowed": false,
+        "reverse_transfer_to_sqlite_allowed": false,
+        "existing_run_resume_without_postgresql": false
       }
     },
     {
@@ -638,9 +878,57 @@
         "deduplication_within_scope_only": true,
         "scope_a_cleanup_does_not_remove_scope_b_body": true,
         "delete_marker_prevents_new_reference_or_acceptance": true,
-        "cleanup_io_while_sqlite_writer_held": 0,
         "cleanup_replay_idempotent": true,
-        "reader_lease_protects_body_until_release": true
+        "reader_lease_protects_body_until_release": true,
+        "cleanup_body_io_inside_postgresql_transaction": 0,
+        "execution_sqlite_access_attempts": 0
+      }
+    },
+    {
+      "case_id": "managed-postgresql-install-and-maintenance",
+      "review_findings": [
+        "F4",
+        "F5",
+        "F7",
+        "F9"
+      ],
+      "purpose": "Проверить поставляемый Forge на чистой установке без ручной настройки PostgreSQL и при прерывании обслуживания.",
+      "input": {
+        "fresh_user_profile": true,
+        "manual_database_setup": false,
+        "external_server_required": false,
+        "manual_profile_or_secret_entry": false,
+        "installer_environment_inherited_by_daemon": false,
+        "variants": [
+          "concurrent_first_launch",
+          "interrupted_provisioning",
+          "relaunch_after_reboot",
+          "foreign_listener_or_cluster",
+          "missing_existing_store",
+          "binding_mismatch",
+          "insufficient_space",
+          "scheduled_backup",
+          "restart_service",
+          "upgrade",
+          "interrupted_upgrade",
+          "restore_verified_backup"
+        ]
+      },
+      "expected": {
+        "owned_store_count_after_repeated_start": 1,
+        "launch_agent_receives_protected_profile": true,
+        "postgresql_service_ready_before_daemon": true,
+        "verified_component_and_roles": true,
+        "attempted_foreign_cluster_mutations": 0,
+        "unverified_upgrade_activated": false,
+        "missing_existing_store_reinitialized": false,
+        "prior_store_and_receipts_preserved_on_failure": true,
+        "unverified_owner_hold": true,
+        "confirmed_generations_and_rights_reconciled": true,
+        "maintenance_and_last_verified_backup_visible": true,
+        "unverified_installation_grants_admission": false,
+        "credential_exposure": 0,
+        "user_database_administration_required": false
       }
     }
   ]

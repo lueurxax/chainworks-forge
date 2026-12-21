@@ -20,7 +20,7 @@
 //! semantics. The journal rows differ by `caller_surface` (that's the
 //! point of P029), but everything else must match.
 
-use db::pool::create_pool;
+use chrono::Utc;
 use db::repos::{ideas, runs};
 use domain::commands::{CallerContext, Command, PrincipalClass, StartRunCmd};
 use domain::idea::Idea;
@@ -28,13 +28,13 @@ use domain::ids::IdeaId;
 use engine::command_handler::{CommandHandler, CommandResult};
 use engine::event_bus;
 use engine::work_queue::WorkQueue;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::process::Command as ProcessCommand;
 
-async fn test_pool() -> SqlitePool {
-    let pool = create_pool("sqlite::memory:")
+async fn test_pool() -> PgPool {
+    let pool = crate::pg_fixture::open("")
         .await
-        .expect("in-memory pool failed");
+        .expect("isolated PostgreSQL owner");
     let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
     db::writer::register_shared_writer(&pool, writer)
         .await
@@ -50,7 +50,7 @@ fn make_idea(id: IdeaId) -> Idea {
     }
 }
 
-fn make_handler(pool: SqlitePool) -> CommandHandler {
+fn make_handler(pool: PgPool) -> CommandHandler {
     let events = event_bus::new_bus(64);
     let work_queue = WorkQueue::new(pool.clone());
     CommandHandler::new(pool, events, work_queue)
@@ -217,5 +217,7 @@ async fn test_graphql_and_mcp_produce_identical_run_for_start_run() {
     assert_eq!(surfaces, vec!["mcp".to_string(), "graphql".to_string()]);
 }
 
-#[path = "../../domain/test-support/records.rs"]
-mod test_records;
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

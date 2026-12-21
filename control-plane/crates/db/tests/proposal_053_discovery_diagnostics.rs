@@ -22,9 +22,14 @@ use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::run::Run;
 use domain::stage::{StageExecution, StageStatus};
 
-#[path = "fixtures/registered_pool.rs"]
-mod pool_fixture;
-use pool_fixture::registered_pool as test_pool;
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .expect("test shared DbWriter registration failed");
+    pool
+}
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
@@ -34,7 +39,7 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     }
 }
 
-async fn seed_execution(pool: &sqlx::SqlitePool) -> (RunId, AgentExecutionId) {
+async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, AgentExecutionId) {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     let stage_execution_id = StageExecutionId::new();
@@ -606,4 +611,9 @@ async fn proposal_053_discovery_diagnostics_legacy_override_rejects_duplicate_an
         started_error.contains("pending retry attempt"),
         "unexpected started-target error: {started_error}"
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

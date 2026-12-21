@@ -285,6 +285,13 @@ idempotency_key_kind = "operation natural key; runtime transaction admission is 
 duplicate_application_test_path = "docs/evidence/p075/operation-duplicate-application-matrix.md#work-items-claim-next"
 
 [[operations]]
+operation_name = "work_items.project_completions"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "store, work item and exact attempt bound to the committed PostgreSQL receipt"
+duplicate_application_test_path = "crates/db/tests/execution_storage.rs"
+
+[[operations]]
 operation_name = "work_items.complete"
 class = "A"
 replay_policy = "caller_guarded"
@@ -472,13 +479,6 @@ class = "A"
 replay_policy = "caller_guarded"
 idempotency_key_kind = "repository operation natural key; runtime transaction admission is caller guarded"
 duplicate_application_test_path = "docs/evidence/p075/operation-duplicate-application-matrix.md#artifacts-insert"
-
-[[operations]]
-operation_name = "scheduler.get_service_state"
-class = "A"
-replay_policy = "caller_guarded"
-idempotency_key_kind = "repository operation natural key; runtime transaction admission is caller guarded"
-duplicate_application_test_path = "docs/evidence/p075/operation-duplicate-application-matrix.md#scheduler-get-service-state"
 
 [[operations]]
 operation_name = "scheduler.insert_host_interruption_affected_execution"
@@ -670,6 +670,13 @@ idempotency_key_kind = "repository operation natural key; queued transaction adm
 duplicate_application_test_path = "docs/evidence/p075/operation-duplicate-application-matrix.md#artifact-contracts-repair-contract-status-normalization"
 
 [[operations]]
+operation_name = "artifact_contracts.bind_claimed_session"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "active work item, execution owner, agent and session generation"
+duplicate_application_test_path = "control-plane/crates/db/src/session_store/authority/control/tests/invoke_session.rs"
+
+[[operations]]
 operation_name = "artifact_contracts.update_source_generation_claim_session"
 class = "A"
 replay_policy = "caller_guarded"
@@ -738,6 +745,20 @@ class = "A"
 replay_policy = "caller_guarded"
 idempotency_key_kind = "repository operation natural key; queued transaction admission is caller guarded"
 duplicate_application_test_path = "docs/evidence/p075/operation-duplicate-application-matrix.md#p077-rollout-record-metric-event"
+
+[[operations]]
+operation_name = "approval.enter_manual_gate"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run and manual gate stage execution"
+duplicate_application_test_path = "crates/engine/tests/integration.rs::test_post_approval_retry_requires_fresh_approval"
+
+[[operations]]
+operation_name = "run_progress.publish"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "canonical run snapshot and coalesced projection/source/entity invalidations"
+duplicate_application_test_path = "crates/engine/tests/integration.rs::run_advancement_keeps_operator_state_and_recovers_deferred_projections_after_restart"
 
 [[operations]]
 operation_name = "projections.rebuild_approval_inbox"
@@ -1164,6 +1185,13 @@ duplicate_application_test_path = "crates/db/tests/proposal_039_storage.rs::expl
 
 
 [[operations]]
+operation_name = "workflow_outputs.stage_proof"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run, stage, execution, base and declared proof name with exact length and digest"
+duplicate_application_test_path = "control-plane/crates/db/tests/workflow_outputs.rs"
+
+[[operations]]
 operation_name = "workflow_outputs.submit"
 class = "A"
 replay_policy = "caller_guarded"
@@ -1304,6 +1332,27 @@ class = "A"
 replay_policy = "caller_guarded"
 idempotency_key_kind = "run_id/route_epoch/operation_fingerprint"
 duplicate_application_test_path = "crates/db/tests/review_storage_lifecycle.rs"
+
+[[operations]]
+operation_name = "review_storage.repair_enqueue"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "run_id with durable repair cursor and revision"
+duplicate_application_test_path = "crates/db/tests/review_storage_repair.rs::review_storage_legacy_repair_resumes_after_outage_without_restart"
+
+[[operations]]
+operation_name = "review_storage.repair_finish"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/revision/cursor and exact verified route/source basis"
+duplicate_application_test_path = "crates/db/tests/review_storage_repair.rs::review_storage_legacy_repair_resumes_after_outage_without_restart"
+
+[[operations]]
+operation_name = "review_storage.lifecycle_retry"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "candidate_id and bounded lifecycle retry revision"
+duplicate_application_test_path = "crates/db/src/review_storage/lifecycle_tests.rs"
 
 [[operations]]
 operation_name = "review_storage.freeze"
@@ -1486,3 +1535,115 @@ class = "A"
 replay_policy = "caller_guarded"
 idempotency_key_kind = "agent execution id, call key and cumulative observed dimensions"
 duplicate_application_test_path = "crates/engine/src/executor/review_context_usage_crash_tests.rs::review_context_transport_sigkill_retains_usage_and_separate_retry"
+
+[[operations]]
+operation_name = "review_storage.normalize_accepted_list"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "durable accepted-list cursor and exact original/canonical revision identity"
+duplicate_application_test_path = "crates/db/src/repos/review_context/accepted_list_normalization.rs"
+
+[[operations]]
+operation_name = "review_context.normalize_queued_assignments"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "durable assignment cursor and original work-item payload/reference fingerprint"
+duplicate_application_test_path = "crates/db/src/repos/review_context/reviewer_assignments.rs"
+
+[[operations]]
+operation_name = "execution_source_scopes.start_controller"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "random controller epoch and exact native controller identity"
+duplicate_application_test_path = "crates/db/src/repos/execution_source_scopes.rs"
+
+[[operations]]
+operation_name = "execution_source_scopes.prepare"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "scope id and exact active claim plus immutable input/output facts"
+duplicate_application_test_path = "crates/db/src/repos/execution_source_scopes.rs"
+
+[[operations]]
+operation_name = "execution_source_scopes.observe"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "scope id and original controller epoch plus observed commitments"
+duplicate_application_test_path = "crates/db/src/repos/execution_source_scopes.rs"
+
+[[operations]]
+operation_name = "execution_source_scopes.revoke"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "scope id and controller epoch with terminal revoked state"
+duplicate_application_test_path = "crates/db/src/repos/execution_source_scopes.rs"
+
+[[operations]]
+operation_name = "execution_source_scopes.finish_cleanup"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "scope id, current cleanup controller epoch and expected attempt"
+duplicate_application_test_path = "crates/db/src/repos/execution_source_scopes/cleanup.rs"
+
+[[operations]]
+operation_name = "execution_source_scopes.plan_creation"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "controller epoch, scope id and immutable runtime creation intent"
+duplicate_application_test_path = "crates/db/src/repos/execution_source_scopes/creation.rs"
+
+[[operations]]
+operation_name = "execution_source_scopes.finish_creation_cleanup"
+class = "A"
+replay_policy = "natural_key"
+idempotency_key_kind = "controller epoch, scope id and expected cleanup attempt"
+duplicate_application_test_path = "crates/db/src/repos/execution_source_scopes/creation.rs"
+
+[[operations]]
+operation_name = "workflow.transition.commit"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/current_state_id/selected_transition_id; physical AdvanceRun and current-state caller guard"
+duplicate_application_test_path = "crates/engine/src/command_handler/post_approval_preparation_tests.rs::advance_atomic_transition_cursor_rolls_back_with_current_state"
+
+[[operations]]
+operation_name = "workflow.end.complete"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run_id/new_stage_execution_id; physical AdvanceRun and terminal-state caller guard"
+duplicate_application_test_path = "crates/engine/src/command_handler/post_approval_preparation_tests.rs::advance_atomic_bare_end_stage_rolls_back_with_run_completion"
+
+[[operations]]
+operation_name = "work_items.claim_noninvoke_prefix"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "bounded FIFO noninvoke admission; exact durable attempt and physical owner guarded"
+duplicate_application_test_path = "control-plane/crates/db/src/repos/work_items/advance_prefix_tests.rs"
+
+[[operations]]
+operation_name = "scheduler.commit_invoke_start"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "claimed_work_item_id; called only after the real Pending-to-Running claim CAS commits"
+duplicate_application_test_path = "crates/engine/src/executor/invoke_scheduler_commit_tests.rs::invoke_scheduler_commit_records_fresh_health_and_claim_once"
+
+[[operations]]
+operation_name = "execution.acknowledge_intents"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "store, execution frontier and exact queue transition"
+duplicate_application_test_path = "crates/db/src/session_store/authority/recovery.rs"
+
+[[operations]]
+operation_name = "work_items.record_pending_invoke_agent_wait_reason"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "store, execution frontier and exact queue transition"
+duplicate_application_test_path = "crates/db/tests/postgres_queue.rs"
+
+[[operations]]
+operation_name = "work_items.apply_invoke_quota_fallback"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "store, execution frontier and exact queue transition"
+duplicate_application_test_path = "crates/db/tests/postgres_queue.rs"

@@ -4,7 +4,7 @@ use anyhow::Result;
 use db::repos::workflow_outputs;
 use domain::ids::RunId;
 use domain::side_effect::{EffectKind, SideEffect};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 pub(crate) fn effect_key(
     run: RunId,
@@ -21,14 +21,14 @@ pub(crate) fn effect_key(
 /// Verify an operator readback against its effect and, when published, the exact
 /// accepted record. An observed side effect can still be waiting for a receipt.
 pub async fn versioned_effect_receipt(
-    pool: &SqlitePool,
+    pool: &PgPool,
     effect: &SideEffect,
 ) -> Result<Option<serde_json::Value>> {
     versioned_effect_receipt_conn(&mut *pool.acquire().await?, effect).await
 }
 
 pub async fn versioned_effect_receipt_conn(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::PgConnection,
     effect: &SideEffect,
 ) -> Result<Option<serde_json::Value>> {
     let Some(raw) = effect.observed_evidence_summary_json.as_deref() else {
@@ -42,12 +42,12 @@ pub async fn versioned_effect_receipt_conn(
     Ok(Some(receipt.metadata()))
 }
 
-pub(crate) async fn verified(pool: &SqlitePool, effect: &SideEffect) -> Result<Evidence> {
+pub(crate) async fn verified(pool: &PgPool, effect: &SideEffect) -> Result<Evidence> {
     verified_conn(&mut *pool.acquire().await?, effect).await
 }
 
 pub(crate) async fn index_release_outputs(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     req: &workflow_outputs::CommitOutputs<'_>,
     generation: i64,
 ) -> Result<()> {

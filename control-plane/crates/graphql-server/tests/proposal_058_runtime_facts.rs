@@ -16,7 +16,24 @@ use domain::artifact::Artifact;
 use domain::artifact_contracts::ActiveArtifactGenerationInput;
 use domain::discovery::AgentExecutionDiscoveryDiagnostics;
 use domain::escalation::{EscalationEvent, EscalationExecutionMetadata, EscalationLedger};
-use domain::ids::{AgentExecutionId, ArtifactId, RunId, StageExecutionId};
+use domain::idea::{Idea, IdeaStatus};
+use domain::ids::{AgentExecutionId, ArtifactId, IdeaId, RunId, StageExecutionId};
+use domain::run::{Run, RunStatus};
+use domain::session::{SessionGeneration, SessionGenerationStatus, SessionLineage};
+use domain::stage::{StageExecution, StageStatus};
+use engine::command_handler::CommandHandler;
+use engine::event_bus;
+use engine::lifecycle_reporter::LifecycleReporter;
+use engine::work_queue::WorkQueue;
+use graphql_server::schema::build_schema;
+
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    pool
+}
 
 #[path = "../../../test-support/northbound/runtime_facts.rs"]
 mod fixtures;
@@ -25,7 +42,7 @@ use fixtures::{
 };
 
 async fn seed_execution(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
 ) -> (RunId, StageExecutionId, AgentExecutionId, ArtifactId) {
     let (run, stage, agent, artifact) =
         fixtures::seed_execution(pool, "reused", Some("operator_reset"), true).await;
@@ -529,7 +546,7 @@ async fn proposal_058_runtime_facts_marks_fresh_after_budget_as_fresh_process() 
     agent_execution_runtime_facts::upsert(&pool, &facts)
         .await
         .unwrap();
-    sqlx::query("UPDATE agent_executions SET session_reuse_disposition = ?1 WHERE id = ?2")
+    sqlx::query("UPDATE agent_executions SET session_reuse_disposition = $1 WHERE id = $2")
         .bind("fresh_after_budget")
         .bind(agent_execution_id.to_string())
         .execute(&pool)
@@ -669,5 +686,7 @@ async fn proposal_058_artifact_projection_populates_source_generation_fields() {
     assert_eq!(artifact["sourceGenerationVerified"], false);
 }
 
-#[path = "../../domain/test-support/records.rs"]
-mod test_records;
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

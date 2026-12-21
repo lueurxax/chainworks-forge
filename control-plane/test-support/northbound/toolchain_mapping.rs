@@ -29,7 +29,7 @@ fn make_run(run_id: RunId, idea_id: IdeaId, workflow_id: &str, workflow_title: &
 }
 
 pub(crate) async fn seed_execution(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     toolchain_diagnostics_json: Option<&str>,
     workflow_id: &str,
     workflow_title: &str,

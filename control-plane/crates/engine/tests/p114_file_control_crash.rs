@@ -30,7 +30,7 @@ use domain::{
 };
 use engine::workflow_bundle::{export_accepted_bundle, pin_file_bundle, PinnedFileBundle};
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 const NAMES: [&str; 3] = [
     "proposal_current",
@@ -52,11 +52,11 @@ struct Fixture {
     _directory: tempfile::TempDir,
     directory: PathBuf,
     state: State,
-    pool: SqlitePool,
+    pool: PgPool,
 }
 
-async fn open_pool(url: &str) -> Result<SqlitePool> {
-    let pool = db::pool::create_pool(url).await?;
+async fn open_pool(url: &str) -> Result<PgPool> {
+    let pool = crate::pg_fixture::open(url).await?;
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await?;
     Ok(pool)
@@ -71,7 +71,7 @@ impl Fixture {
         std::fs::create_dir(&root)?;
         File::open(&canonical)?.sync_all()?;
         let state = State {
-            database_url: format!("sqlite://{}", canonical.join("control-plane.db").display()),
+            database_url: format!("{}", canonical.join("control-plane.db").display()),
             root,
             run: RunId::new(),
             stage: StageExecutionId::new().to_string(),
@@ -79,17 +79,17 @@ impl Fixture {
         let pool = open_pool(&state.database_url).await?;
         let idea = IdeaId::new().to_string();
         sqlx::query(
-            "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'file control','fixture','now')",
+            "INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'file control','fixture','now')",
         )
         .bind(&idea)
         .execute(&pool)
         .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES (?,?,'running','file-control','file-control',?,?,'now','refine')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES ($1,$2,'running','file-control','file-control',$3,$4,'now','refine')")
             .bind(state.run.to_string()).bind(idea)
             .bind(canonical.to_str().context("fixture path")?)
             .bind(state.root.to_str().context("export path")?)
             .execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'refine','file-control fixture','running','now')")
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'refine','file-control fixture','running','now')")
             .bind(&state.stage).bind(state.run.to_string()).execute(&pool).await?;
         persist_json(&canonical.join("state.json"), &state)?;
         assert_eq!(
@@ -180,7 +180,7 @@ fn bundle(label: &str) -> BTreeMap<String, String> {
 /// provider admission. The acceptance and index transaction are real; this
 /// fixture does not claim proposal task validation or production file routing.
 async fn commit_indexed(
-    pool: &SqlitePool,
+    pool: &PgPool,
     state: &State,
     key: &str,
     expected: i64,
@@ -194,7 +194,7 @@ async fn commit_indexed(
 /// Return the real writer transaction with its generation, versions, and index
 /// staged but uncommitted, so a subprocess can die at SQLite's commit boundary.
 async fn stage_indexed(
-    pool: &SqlitePool,
+    pool: &PgPool,
     state: &State,
     key: &str,
     expected: i64,
@@ -357,13 +357,13 @@ async fn p114_file_control_crash_child() -> Result<()> {
             let (mut tx, generation) = stage_indexed(&pool, &state, "new", 1, &data).await?;
             assert_eq!(generation, 2);
             let versions: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM workflow_output_versions WHERE run_id=? AND generation=2",
+                "SELECT count(*) FROM workflow_output_versions WHERE run_id=$1 AND generation=2",
             )
             .bind(state.run.to_string())
             .fetch_one(&mut **tx)
             .await?;
             let indexed: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM artifacts WHERE run_id=? AND file_path LIKE ?",
+                "SELECT count(*) FROM artifacts WHERE run_id=$1 AND file_path LIKE $2",
             )
             .bind(state.run.to_string())
             .bind(format!(
@@ -395,7 +395,7 @@ async fn p114_file_control_crash_child() -> Result<()> {
 }
 
 async fn index_snapshot(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
 ) -> Result<BTreeMap<String, serde_json::Value>> {
     Ok(artifacts::list_by_run(pool, run)
@@ -406,7 +406,7 @@ async fn index_snapshot(
 }
 
 async fn assert_authority(
-    pool: &SqlitePool,
+    pool: &PgPool,
     state: &State,
     generation: i64,
     label: &str,
@@ -416,12 +416,12 @@ async fn assert_authority(
         generation
     );
     let accepted: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM workflow_output_generations WHERE run_id=?")
+        sqlx::query_scalar("SELECT count(*) FROM workflow_output_generations WHERE run_id=$1")
             .bind(state.run.to_string())
             .fetch_one(pool)
             .await?;
     let versions: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM workflow_output_versions WHERE run_id=?")
+        sqlx::query_scalar("SELECT count(*) FROM workflow_output_versions WHERE run_id=$1")
             .bind(state.run.to_string())
             .fetch_one(pool)
             .await?;
@@ -586,7 +586,7 @@ struct ConsumerOperation {
 }
 
 impl ConsumerOperation {
-    async fn pin(pool: &SqlitePool, state: &State, aliases: [&'static str; 3]) -> Result<Self> {
+    async fn pin(pool: &PgPool, state: &State, aliases: [&'static str; 3]) -> Result<Self> {
         Ok(Self {
             snapshot: pin_file_bundle(pool, state.run, &state.root).await?,
             aliases,
@@ -677,4 +677,9 @@ fn native_file_transport_remains_unavailable_for_targeted_repair() -> Result<()>
     assert!(error.contains("proposal_repair"), "{error}");
     assert!(error.contains("versioned_api"), "{error}");
     Ok(())
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

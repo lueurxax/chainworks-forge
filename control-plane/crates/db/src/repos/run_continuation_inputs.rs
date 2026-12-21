@@ -5,7 +5,7 @@ use domain::{
     run_carry_forward::{ContentDigest, EntryRole, MAX_CARRIED_INPUTS, MAX_REFERENCE_ARTIFACTS},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
+use sqlx::{FromRow, Postgres, PgPool, Transaction};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -52,7 +52,7 @@ fn hex(digest: &ContentDigest) -> &str {
 }
 
 pub async fn insert_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     op: &super::run_continuations::Continuation,
     inputs: &[PreparedInput],
 ) -> Result<()> {
@@ -110,17 +110,17 @@ pub async fn insert_tx(
         let owned:bool=match input.source_kind.as_str() {
             "artifact"=>{
                 ensure!(input.source_id==input.original_artifact_id.0,"artifact_provenance_invalid");
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=? AND run_id=? AND (checksum_sha256 IS NULL OR checksum_sha256=?))")
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=$1 AND run_id=$2 AND (checksum_sha256 IS NULL OR checksum_sha256=$3))")
                     .bind(input.source_id.to_string()).bind(&op.source_run_id).bind(hex(&input.content_sha256)).fetch_one(&mut **tx).await?
             }
-            "carried_input"=>sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuation_inputs i JOIN run_continuations c ON c.operation_id=i.operation_id WHERE i.input_id=? AND i.successor_run_id=? AND i.original_artifact_id=? AND i.content_sha256=? AND i.source_schema=? AND i.installed=1 AND c.phase='activated')")
+            "carried_input"=>sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuation_inputs i JOIN run_continuations c ON c.operation_id=i.operation_id WHERE i.input_id=$1 AND i.successor_run_id=$2 AND i.original_artifact_id=$3 AND i.content_sha256=$4 AND i.source_schema=$5 AND i.installed=1 AND c.phase='activated')")
                 .bind(input.source_id.to_string()).bind(&op.source_run_id).bind(input.original_artifact_id.to_string()).bind(hex(&input.content_sha256)).bind(&input.source_schema).fetch_one(&mut **tx).await?,
             _=>false,
         };
         ensure!(owned, "artifact_provenance_invalid");
     }
     for input in inputs {
-        sqlx::query("INSERT INTO run_continuation_inputs(input_id,operation_id,ordinal,role,source_kind,source_id,source_run_id,original_artifact_id,source_schema,content_sha256,target_logical_name,target_relative_path,historical_relation_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO run_continuation_inputs(input_id,operation_id,ordinal,role,source_kind,source_id,source_run_id,original_artifact_id,source_schema,content_sha256,target_logical_name,target_relative_path,historical_relation_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
             .bind(input.input_id.to_string()).bind(&op.operation_id).bind(input.ordinal as i64)
             .bind(if input.role==EntryRole::ExecutionSeed {"execution_seed"}else{"reference_only"}).bind(&input.source_kind).bind(input.source_id.to_string())
             .bind(input.source_run_id.to_string()).bind(input.original_artifact_id.to_string()).bind(&input.source_schema).bind(hex(&input.content_sha256))
@@ -131,16 +131,16 @@ pub async fn insert_tx(
 }
 
 pub async fn execution_seed(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     logical_name: &str,
 ) -> Result<Option<InstalledInput>> {
-    Ok(sqlx::query_as("SELECT i.* FROM run_continuation_inputs i JOIN run_continuations c ON c.operation_id=i.operation_id WHERE i.successor_run_id=? AND i.target_logical_name=? AND i.role='execution_seed' AND i.installed=1 AND c.phase='activated'")
+    Ok(sqlx::query_as("SELECT i.* FROM run_continuation_inputs i JOIN run_continuations c ON c.operation_id=i.operation_id WHERE i.successor_run_id=$1 AND i.target_logical_name=$2 AND i.role='execution_seed' AND i.installed=1 AND c.phase='activated'")
         .bind(run.to_string()).bind(logical_name).fetch_optional(pool).await?)
 }
 
-pub async fn references(pool: &SqlitePool, run: RunId) -> Result<Vec<InstalledInput>> {
-    let rows = sqlx::query_as("SELECT i.* FROM run_continuation_inputs i JOIN run_continuations c ON c.operation_id=i.operation_id WHERE i.successor_run_id=? AND i.role='reference_only' AND i.installed=1 AND c.phase='activated' ORDER BY i.ordinal LIMIT ?")
+pub async fn references(pool: &PgPool, run: RunId) -> Result<Vec<InstalledInput>> {
+    let rows = sqlx::query_as("SELECT i.* FROM run_continuation_inputs i JOIN run_continuations c ON c.operation_id=i.operation_id WHERE i.successor_run_id=$1 AND i.role='reference_only' AND i.installed=1 AND c.phase='activated' ORDER BY i.ordinal LIMIT $2")
         .bind(run.to_string()).bind((MAX_REFERENCE_ARTIFACTS + 1) as i64).fetch_all(pool).await?;
     ensure!(
         rows.len() <= MAX_REFERENCE_ARTIFACTS,

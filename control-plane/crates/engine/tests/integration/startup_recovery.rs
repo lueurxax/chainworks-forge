@@ -258,30 +258,30 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
     }
 
     let now = Utc::now().to_rfc3339();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         r#"INSERT INTO side_effects
            (id, run_id, stage_execution_id, effect_kind, target_key, idempotency_key,
             request_fingerprint, status, created_at, updated_at)
-           VALUES (?1, ?2, ?3, 'git_commit', 'p087-restart-target', ?4,
-                   'sha256:p087-restart', 'prepared', ?5, ?5)"#,
+           VALUES ($1, $2, $3, 'git_commit', 'p087-restart-target', $4,
+                   'sha256:p087-restart', 'prepared', $5, $5)"#,
         uuid::Uuid::new_v4().to_string(),
         run_id.to_string(),
         stage_id.to_string(),
         format!("p087-restart-{}", uuid::Uuid::new_v4()),
         &now,
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         r#"INSERT INTO agent_work_continuations
            (id, run_id, stage_execution_id, agent_execution_id,
             mode, trigger_kind, status, idempotency_scope, idempotency_key,
             request_fingerprint_sha256, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4,
+           VALUES ($1, $2, $3, $4,
                    'live_handle_continuation', 'operator_mcp', 'queued',
-                   'p087-runtime-health-test', ?5,
+                   'p087-runtime-health-test', $5,
                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-                   ?6, ?6)"#,
+                   $6, $6)"#,
         uuid::Uuid::new_v4().to_string(),
         run_id.to_string(),
         stage_id.to_string(),
@@ -290,15 +290,15 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
         now.clone(),
     );
 
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         r#"INSERT OR REPLACE INTO artifact_noise_summary
            (run_id, artifact_count, superseded_count, duplicate_candidate_count,
             archive_eligible_count, updated_at_ms)
-           VALUES (?1, 0, 0, 0, 0, 1)"#,
+           VALUES ($1, 0, 0, 0, 0, 1)"#,
         run_id.to_string(),
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         r#"UPDATE runtime_health_summary
            SET active_sessions = 0,
@@ -322,7 +322,7 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
         r#"SELECT artifact_count, superseded_count, duplicate_candidate_count,
                   archive_eligible_count, updated_at_ms
            FROM artifact_noise_summary
-           WHERE run_id = ?1"#,
+           WHERE run_id = $1"#,
     )
     .bind(run_id.to_string())
     .fetch_one(&pool)
@@ -430,7 +430,7 @@ async fn proposal_017_startup_repair_requeues_abandoned_steward_analysis() {
     assert_eq!(summary.work_items_requeued, 1);
 
     let row: (String, i64, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT status, attempt_count, started_at, last_error FROM work_items WHERE id = ?1",
+        "SELECT status, attempt_count, started_at, last_error FROM work_items WHERE id = $1",
     )
     .bind("abandoned-steward-analysis")
     .fetch_one(&pool)
@@ -761,7 +761,7 @@ async fn test_startup_repair_recommendation_includes_execution_session_provenanc
     let row = sqlx::query(
         r#"SELECT reason
            FROM recovery_recommendations
-           WHERE run_id = ?1 AND stage_id = ?2
+           WHERE run_id = $1 AND stage_id = $2
            ORDER BY created_at DESC
            LIMIT 1"#,
     )

@@ -1219,7 +1219,7 @@ fn p079_gql_policy_feature_flags(json: &str) -> Vec<String> {
 #[ComplexObject]
 impl GqlStageExecution {
     async fn executions(&self, ctx: &Context<'_>) -> Result<Vec<GqlAgentExecution>> {
-        let pool = ctx.data::<sqlx::SqlitePool>()?;
+        let pool = ctx.data::<sqlx::PgPool>()?;
         let run_id:domain::ids::RunId=self.run_id.as_str().parse().map_err(|_|Error::new("not_found"))?;
         if crate::review_context::can_project_run_diagnostics(pool,run_id,ctx.data::<auth::Principal>()?).await.is_err() {return Ok(vec![]);}
         let stage_execution_id: StageExecutionId = self
@@ -1243,7 +1243,7 @@ impl GqlAgentExecution {
         &self,
         ctx: &Context<'_>,
     ) -> Result<Option<GqlCodeWriterCompletionReceipt>> {
-        let pool = ctx.data::<sqlx::SqlitePool>()?;
+        let pool = ctx.data::<sqlx::PgPool>()?;
         let agent_execution_id: domain::ids::AgentExecutionId = self
             .id
             .as_str()
@@ -1261,7 +1261,7 @@ impl GqlAgentExecution {
         let include_operator_debug = ctx
             .data_opt::<auth::Principal>()
             .is_some_and(|principal| principal.class == auth::PrincipalClass::Operator);
-        let pool = ctx.data::<sqlx::SqlitePool>()?;
+        let pool = ctx.data::<sqlx::PgPool>()?;
         let agent_execution_id: domain::ids::AgentExecutionId = self
             .id
             .as_str()
@@ -1307,7 +1307,7 @@ impl GqlAgentExecution {
         &self,
         ctx: &Context<'_>,
     ) -> Result<Option<Json<serde_json::Value>>> {
-        let pool = ctx.data::<sqlx::SqlitePool>()?;
+        let pool = ctx.data::<sqlx::PgPool>()?;
         let agent_execution_id: domain::ids::AgentExecutionId = self
             .id
             .as_str()
@@ -1357,7 +1357,7 @@ impl GqlAgentExecution {
         let include_operator_debug = ctx
             .data_opt::<auth::Principal>()
             .is_some_and(|p| p.class == auth::PrincipalClass::Operator);
-        let pool = ctx.data::<sqlx::SqlitePool>()?;
+        let pool = ctx.data::<sqlx::PgPool>()?;
         let Some(row) =
             output_contract_repair::get_repair_event_by_agent_execution_id(pool, self.id.as_str())
                 .await?

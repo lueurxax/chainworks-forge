@@ -3,7 +3,7 @@ use db::repos::{ideas, runs};
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{IdeaId, RunId};
 use domain::run::Run;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 pub(crate) fn make_idea(id: IdeaId) -> Idea {
     Idea {
@@ -19,7 +19,7 @@ pub(crate) fn make_idea(id: IdeaId) -> Idea {
 }
 
 pub(crate) async fn seed_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     make_run: impl FnOnce(RunId, IdeaId) -> Run,
 ) -> (IdeaId, RunId) {
     let idea_id = IdeaId::new();

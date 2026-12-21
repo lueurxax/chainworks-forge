@@ -1,7 +1,7 @@
 use crate::repos::hot_read_circuit::{self, CircuitStatus};
 use anyhow::Result;
 use chrono::Utc;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -78,13 +78,13 @@ impl LivenessMode {
 }
 
 pub struct HotReadGuard {
-    pool: SqlitePool,
+    pool: PgPool,
     surface: String,
     mode: LivenessMode,
 }
 
 impl HotReadGuard {
-    pub fn new(pool: SqlitePool, surface: &str) -> Self {
+    pub fn new(pool: PgPool, surface: &str) -> Self {
         Self {
             pool,
             surface: surface.to_string(),
@@ -178,7 +178,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_enforce_mode_respects_retry_after_and_single_half_open_probe() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::registered("").await.unwrap();
         let guard = HotReadGuard {
             pool: pool.clone(),
             surface: "storage.health".to_string(),
@@ -201,12 +201,14 @@ mod tests {
             CheckResult::Allowed { .. } => panic!("open circuit must deny before retry_after_ms"),
         }
 
-        sqlite_fixture::execute!(
-            &pool,
-            "UPDATE hot_read_circuit_states SET retry_after_ms = ?, circuit_status = 'open' WHERE governed_surface = ?",
-            Utc::now().timestamp_millis() - 1,
-            "storage.health",
-        );
+        sqlx::query(
+            "UPDATE hot_read_circuit_states SET retry_after_ms = $1, circuit_status = 'open' WHERE governed_surface = $2",
+        )
+        .bind(Utc::now().timestamp_millis() - 1)
+        .bind("storage.health")
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let first_probe = match guard.check().await.unwrap() {
             CheckResult::Allowed {

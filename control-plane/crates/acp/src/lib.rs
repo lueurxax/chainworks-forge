@@ -4,6 +4,9 @@ pub mod manager;
 pub mod prompt_observation;
 pub mod session;
 pub mod storage_credentials;
+pub mod source_confinement;
+pub use source_confinement::{ObservedSourceConfinement, PreparedSourceConfinedLaunch,
+    SourceBrokerAttachment, SourceConfinementObserver, SourceRuntime};
 pub mod toolchain_lease;
 pub mod toolchain_mapper;
 pub mod transport;
@@ -263,6 +266,11 @@ pub struct AcpPromptProgressUpdate {
 
 #[async_trait::async_trait]
 pub trait AcpPromptProgressSink: Send + Sync {
+    /// Fail before the final source release if the session cannot be bound.
+    async fn prepare_prompt(&self, _request: &ExecutionRequest, _session_id: &str) -> Result<()> {
+        Ok(())
+    }
+
     async fn record_acp_prompt_progress(&self, update: AcpPromptProgressUpdate) -> Result<()>;
 }
 

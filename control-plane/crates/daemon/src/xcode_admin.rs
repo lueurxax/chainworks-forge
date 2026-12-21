@@ -5,7 +5,7 @@ use acp::{
     xcode_headless_host::TrustedProject,
     xcode_project_trust::ProjectTrustStore,
 };
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use auth::Principal;
 use domain::{
     execution_root::ResolvedExecutionRoot,
@@ -223,12 +223,47 @@ pub async fn execute(
     }
 }
 
+/// Pin the device and inode of an owner-specific authority marker. It
+/// contains the authenticated namespace UUID only, never execution state.
+/// Only the separately authorized stopped-daemon bootstrap can create it.
+pub fn owner_marker(pool: &sqlx::PgPool, bootstrap: bool) -> Result<PathBuf> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let objects = db::session_store::connection::objects(pool)?;
+    let dir = objects.parent().context("missing_execution_support")?;
+    let id = dir.file_name().and_then(|s|s.to_str()).context("missing_execution_identity")?;
+    ensure!(Uuid::parse_str(id)?.to_string()==id, "invalid_execution_identity");
+    let path=dir.join("xcode-journal-owner");
+    if bootstrap {
+        std::fs::create_dir_all(dir)?;
+        match std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW).open(&path) {
+            Ok(mut file)=>{
+                file.write_all(id.as_bytes())?;
+                file.sync_all()?;
+                std::fs::File::open(dir)?.sync_all()?;
+            }
+            Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists => {}
+            Err(error)=>return Err(error.into()),
+        }
+    }
+    let file=std::fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(&path)?;
+    let metadata=file.metadata()?;
+    ensure!(metadata.is_file() && metadata.nlink()==1 && metadata.uid()==unsafe{libc::geteuid()}
+        && metadata.mode()&0o077==0,"insecure_execution_identity");
+    let mut value=String::new();
+    file.take(37).read_to_string(&mut value)?;
+    ensure!(value==id,"execution_identity_changed");
+    Ok(path)
+}
+
 /// Explicit stopped-daemon transition only. The caller opens an existing DB
 /// without migration and authenticates against the existing principal table.
 pub async fn bootstrap_authority(
     command: &XcodeAdminCommand,
     principal: &Principal,
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
 ) -> Result<serde_json::Value> {
     authorize(principal, domain::CapabilityToolId::XcodeProjectTrust, None)?;
     ensure!(
@@ -240,11 +275,7 @@ pub async fn bootstrap_authority(
         ),
         "legacy_transition_unproven"
     );
-    let path: String =
-        sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name = 'main'")
-            .fetch_one(pool)
-            .await?;
-    let database = PathBuf::from(path).canonicalize()?;
+    let database = owner_marker(pool, true)?.canonicalize()?;
     let legacy_lock = LegacyLock::acquire(&database)?;
     // Keep one read snapshot and the legacy singleton lock alive until the
     // authority record is durable. No migration or journal mutation occurs.
@@ -285,7 +316,7 @@ fn authorize(
     auth::require_xcode_operator(principal, capability, run).map_err(anyhow::Error::msg)
 }
 
-async fn require_settled_effects(connection: &mut sqlx::SqliteConnection) -> Result<()> {
+async fn require_settled_effects(connection: &mut sqlx::PgConnection) -> Result<()> {
     let unresolved: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM xcode_project_holds) + \
          (SELECT count(*) FROM xcode_effect_attempts WHERE state IN ('dispatched','unknown')) + \
@@ -444,8 +475,8 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         std::fs::create_dir(root.join("App.xcodeproj")).unwrap();
         std::fs::write(root.join("App.xcodeproj/project.pbxproj"), b"fixture").unwrap();
-        let pool = db::pool::create_pool(&format!(
-            "sqlite://{}?mode=rwc",
+        let pool = crate::pg_fixture::open(&format!(
+            "{}",
             directory.join("fixture.sqlite").display()
         ))
         .await
@@ -453,14 +484,14 @@ mod tests {
         let run_a = Uuid::new_v4();
         let run_b = Uuid::new_v4();
         let idea = Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?, 'fixture', '', ?)")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1, 'fixture', '', $2)")
             .bind(&idea)
             .bind(chrono::Utc::now().to_rfc3339())
             .execute(&pool)
             .await
             .unwrap();
         for run in [run_a, run_b] {
-            sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?, ?, 'fixture', 'fixture', ?, ?, ?)")
+            sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1, $2, 'fixture', 'fixture', $3, $4, $5)")
                 .bind(run.to_string()).bind(&idea).bind(root.to_str().unwrap()).bind(root.to_str().unwrap())
                 .bind(chrono::Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
         }
@@ -522,7 +553,7 @@ mod tests {
     async fn bootstrap_effect_proof_rejects_uncertainty_and_missing_schema() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().canonicalize().unwrap().join("fixture.sqlite");
-        let pool = db::pool::create_pool(&format!("sqlite://{}?mode=rwc", path.display()))
+        let pool = crate::pg_fixture::open(&format!("{}", path.display()))
             .await
             .unwrap();
         let mut connection = pool.acquire().await.unwrap();

@@ -6,9 +6,9 @@ use std::{
     time::Duration,
 };
 
-async fn open_db(root: &Path) -> Result<SqlitePool> {
-    let url = format!("sqlite://{}?mode=rwc", root.join("run.sqlite").display());
-    let pool = db::pool::create_pool(&url).await?;
+async fn open_db(root: &Path) -> Result<PgPool> {
+    let url = format!("{}", root.join("run.sqlite").display());
+    let pool = crate::pg_fixture::open(&url).await?;
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await?;
     Ok(pool)
@@ -74,7 +74,7 @@ for line in sys.stdin:
 
 async fn invoke(
     root: &Path,
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: StageExecutionId,
     exec: AgentExecutionId,
@@ -175,9 +175,9 @@ async fn review_context_transport_sigkill_retains_usage_and_separate_retry() -> 
     assert!(duplicate.to_string().contains("already dispatched"));
     let retry = AgentExecutionId::new();
     let next_stage = StageExecutionId::new();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number) VALUES(?,?,'refine','refine','running','2026-12-09T00:01:00Z',2)")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number) VALUES($1,$2,'refine','refine','running','2026-12-09T00:01:00Z',2)")
         .bind(next_stage.to_string()).bind(run.to_string()).execute(&reopened).await?;
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'writer','claude','running','now')")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,'writer','claude','running','now')")
         .bind(retry.to_string()).bind(next_stage.to_string()).execute(&reopened).await?;
     std::fs::write(root.join("retry"), b"")?;
     invoke(&root, &reopened, run, next_stage, retry).await??;
@@ -199,9 +199,8 @@ async fn review_context_transport_usage_checkpoint_failure_holds_the_turn() -> R
     let root = temp.path().canonicalize()?;
     provider(&root)?;
     let (pool, run, stage, exec) = fixture_on(open_db(&root).await?).await?;
-    sqlx::query("CREATE TRIGGER reject_stream_usage BEFORE UPDATE OF input_tokens ON review_provider_calls
-        WHEN NEW.provider_status IS NULL BEGIN SELECT RAISE(FAIL,'database is locked: injected stream checkpoint failure'); END")
-        .execute(&pool).await?;
+    let _reject_stream_usage=crate::pg_fixture::WriteProbe::install(&pool,"publication_guards","UPDATE",
+        "NEW.relation='record_review_provider_calls' AND ((NEW.facts->>'provider_status') IS NULL AND (OLD.facts->'input_tokens' IS DISTINCT FROM NEW.facts->'input_tokens'))","RAISE EXCEPTION 'database is locked: injected stream checkpoint failure'").await?;
     std::fs::write(root.join("retry"), b"")?;
     let held = invoke(&root, &pool, run, stage, exec).await.expect_err(
         "the observed usage write failed; terminal provider response must not be accepted",

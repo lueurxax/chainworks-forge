@@ -10,10 +10,10 @@ use std::fs;
 
 use chrono::Utc;
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = db::pool::create_pool("sqlite::memory:")
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
         .await
-        .expect("in-memory pool failed");
+        .expect("isolated PostgreSQL owner");
     db::writer::register_shared_writer(
         &pool,
         std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
@@ -23,19 +23,19 @@ async fn test_pool() -> sqlx::SqlitePool {
     pool
 }
 
-async fn insert_run(pool: &sqlx::SqlitePool, status: &str) -> String {
+async fn insert_run(pool: &sqlx::PgPool, status: &str) -> String {
     let idea_id = uuid::Uuid::new_v4().to_string();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         pool,
-        "INSERT INTO ideas (id, title, body, status, created_at) VALUES (?1, 'T', 'B', 'draft', ?2)",
+        "INSERT INTO ideas (id, title, body, status, created_at) VALUES ($1, 'T', 'B', 'draft', $2)",
         &idea_id,
         Utc::now().to_rfc3339(),
     );
 
     let run_id = uuid::Uuid::new_v4().to_string();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         pool,
-        "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES (?1, ?2, ?3, 'wf', 'W', '/ws', '/art', ?4)",
+        "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, $2, $3, 'wf', 'W', '/ws', '/art', $4)",
         &run_id,
         &idea_id,
         status,
@@ -163,4 +163,9 @@ async fn p066_t19_readback_is_recorded_to_db() {
 
     assert_eq!(latest.run_scoped_roots_pruned, 1);
     assert_eq!(latest.run_scoped_prune_failures, 0);
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

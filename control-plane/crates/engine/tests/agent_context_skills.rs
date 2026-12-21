@@ -1,5 +1,4 @@
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{ideas, runs, work_items};
 use domain::commands::{CallerContext, Command, PrincipalClass, StartRunCmd};
 use domain::escalation::EscalationLedger;
@@ -26,7 +25,7 @@ use engine::work_queue::WorkQueue;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use workflow::plan::{
@@ -2077,14 +2076,14 @@ fn run_preflight_enforces_exact_idea_bound_without_writes() {
     .contains("mission_context_input_too_large"));
 }
 
-async fn test_pool() -> SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+async fn test_pool() -> PgPool {
+    let pool = crate::pg_fixture::open("")
+        .await
+        .expect("in-memory pool should open");
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .expect("shared test writer should register");
     pool
 }
 
@@ -2274,7 +2273,7 @@ async fn production_start_run_rejects_matrix_drift_before_any_run_stage_or_work_
 }
 
 async fn assert_start_run_catalog_mutation_is_write_free(
-    pool: &SqlitePool,
+    pool: &PgPool,
     handler: &CommandHandler,
     case: &str,
     mutate: impl FnOnce(&mut serde_yaml::Mapping),
@@ -2292,7 +2291,7 @@ async fn assert_start_run_catalog_mutation_is_write_free(
 }
 
 async fn assert_start_run_catalog_text_mutation_is_write_free(
-    pool: &SqlitePool,
+    pool: &PgPool,
     handler: &CommandHandler,
     case: &str,
     mutate: impl FnOnce(String) -> String,
@@ -2317,17 +2316,17 @@ async fn assert_start_run_catalog_text_mutation_is_write_free(
         "{case}: {err}"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; pool, "SELECT COUNT(*) FROM runs"),
         0,
         "{case}"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; pool, "SELECT COUNT(*) FROM stage_executions"),
+        pg_test_support::scalar!(i64; pool, "SELECT COUNT(*) FROM stage_executions"),
         0,
         "{case}"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; pool, "SELECT COUNT(*) FROM work_items"),
+        pg_test_support::scalar!(i64; pool, "SELECT COUNT(*) FROM work_items"),
         0,
         "{case}"
     );
@@ -2358,7 +2357,7 @@ async fn production_start_run_rejects_missing_or_oversized_idea_before_run_and_w
         assert!(runs::list_by_idea(&pool, id).await.unwrap().is_empty());
     }
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM work_items"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM work_items"),
         0
     );
 }
@@ -2501,7 +2500,7 @@ send({{"jsonrpc":"2.0","id":m["id"],"result":{{"stopReason":"end_turn","sessionI
                 .into_iter()
                 .map(|it| format!("{}:{}", it.kind, it.status))
                 .collect();
-            let ag = sqlx::query_as::<_, (String, String)>("SELECT ae.agent_id, ae.status FROM agent_executions ae JOIN stage_executions se ON se.id = ae.stage_execution_id WHERE se.run_id = ?1 ORDER BY ae.agent_id")
+            let ag = sqlx::query_as::<_, (String, String)>("SELECT ae.agent_id, ae.status FROM agent_executions ae JOIN stage_executions se ON se.id = ae.stage_execution_id WHERE se.run_id = $1 ORDER BY ae.agent_id")
                 .bind(run_id.to_string()).fetch_all(&pool).await.unwrap();
             panic!("production queue stopped early: work={ws:?} agents={ag:?}");
         }
@@ -2753,5 +2752,7 @@ fn legacy_flat_producer_rejects_workflow_or_snapshot_backed_runs() {
     assert!(validate_legacy_flat_invoke_agent(&legacy).is_err());
 }
 
-#[path = "../../domain/test-support/records.rs"]
-mod test_records;
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

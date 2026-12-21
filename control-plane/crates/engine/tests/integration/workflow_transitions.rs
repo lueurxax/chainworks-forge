@@ -1,5 +1,5 @@
 async fn prepare_compute_retry_run(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     idea_id: IdeaId,
     run_id: RunId,
     status: RunStatus,
@@ -696,7 +696,7 @@ states:
         Self { workspace }
     }
 
-    async fn insert_run(&self, pool: &sqlx::SqlitePool, idea_id: IdeaId, run_id: RunId) {
+    async fn insert_run(&self, pool: &sqlx::PgPool, idea_id: IdeaId, run_id: RunId) {
         let mut run = make_run(run_id, idea_id, RunStatus::Running);
         run.current_state = Some("implementation".into());
         run.workspace_root = self.workspace.to_string_lossy().into_owned();
@@ -728,7 +728,7 @@ states:
 }
 
 async fn insert_handoff_proposal(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     format: ArtifactFormat,
     path: &str,
@@ -754,7 +754,7 @@ async fn insert_handoff_proposal(
 }
 
 async fn start_implementation_stage(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     stage_execution_id: StageExecutionId,
 ) {
@@ -1033,7 +1033,7 @@ async fn test_proposal_017_code_writer_start_snapshots_proposal_current_before_i
 }
 
 async fn insert_transition_assessment(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     stage_id: &str,
     agent_id: &str,
@@ -1054,7 +1054,7 @@ async fn insert_transition_assessment(
 }
 
 async fn activate_transition_assessment(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     artifact: &Artifact,
     raw: &serde_json::Value,
 ) {

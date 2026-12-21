@@ -6,7 +6,7 @@ use auth::{boundary::PolicyDecision, Principal, PrincipalClass};
 use domain::run_carry_forward_api::*;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::protocol::{JsonRpcResponse, McpTool};
 
@@ -64,7 +64,7 @@ impl ContinuationService for engine::run_carry_forward::CarryForwardService {
 }
 
 pub(crate) async fn compact_fields(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: domain::ids::RunId,
     principal: &Principal,
     config: engine::run_carry_forward::readback::ReadbackConfig,
@@ -208,7 +208,7 @@ fn decode<T: DeserializeOwned>(value: &Value) -> Result<T> {
 pub(crate) async fn execute(
     tool: &str,
     arguments: Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &Principal,
     service: Option<&dyn ContinuationService>,
 ) -> Result<Value> {
@@ -264,7 +264,7 @@ pub(crate) async fn execute(
         if !can_read(principal, source) {
             return Err(Unauthorized.into());
         }
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE id = ?)")
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE id = $1)")
             .bind(source)
             .fetch_one(pool)
             .await?;
@@ -281,9 +281,9 @@ pub(crate) async fn execute(
             .map(serde_json::to_string)
             .transpose()?;
         let row: Option<(String, Option<String>)> = sqlx::query_as(
-            "SELECT source_run_id, successor_run_id FROM run_continuations WHERE operation_id = ?
-             AND (? IS NULL OR (source_run_id IN (SELECT value FROM json_each(?))
-               AND (successor_run_id IS NULL OR successor_run_id IN (SELECT value FROM json_each(?)))))",
+            "SELECT source_run_id, successor_run_id FROM run_continuations WHERE operation_id = $1
+             AND ($2::text IS NULL OR (source_run_id IN (SELECT value FROM forge.entries($3))
+               AND (successor_run_id IS NULL OR successor_run_id IN (SELECT value FROM forge.entries($4)))))",
         )
         .bind(operation)
         .bind(scope.as_deref())

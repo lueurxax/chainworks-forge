@@ -21,7 +21,7 @@ pub struct HotReadGuard {
 }
 
 impl HotReadGuard {
-    pub fn new(pool: sqlx::SqlitePool, surface: &str) -> Self {
+    pub fn new(pool: sqlx::PgPool, surface: &str) -> Self {
         Self {
             inner: DbHotReadGuard::new(pool, surface),
             surface: surface.to_string(),
@@ -106,7 +106,7 @@ mod tests {
             "CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE",
             "observe",
         );
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::registered("").await.unwrap();
         let guard = HotReadGuard::new(pool.clone(), "storage.health");
 
         guard

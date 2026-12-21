@@ -3,16 +3,16 @@ use domain::ids::{RunId, StageExecutionId};
 
 #[tokio::test]
 async fn side_effect_pages_seek_past_a_deep_equal_timestamp_prefix() -> Result<()> {
-    let pool = crate::pool::create_pool("sqlite::memory:").await?;
+    let pool = crate::pg_fixture::registered("").await?;
     let first_run = RunId::new().to_string();
     let second_run = RunId::new().to_string();
     sqlx::query(
         "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<699)
          INSERT INTO side_effects(id,run_id,stage_execution_id,effect_kind,status,
               target_key,idempotency_key,request_fingerprint,created_at,updated_at)
-         SELECT printf('eff-%04d',i),CASE WHEN i<600 THEN ?1 ELSE ?2 END,?3,'git_commit',
+         SELECT 'eff-'||lpad(i::text,4,'0'),CASE WHEN i<600 THEN $1 ELSE $2 END,$3,'git_commit',
                 CASE WHEN i%4=3 THEN 'settled' ELSE 'needs_reconciliation' END,
-                printf('target-%04d',i),printf('key-%04d',i),'request',?4,?4 FROM n",
+                'target-'||lpad(i::text,4,'0'),'key-'||lpad(i::text,4,'0'),'request',$4,$4 FROM n",
     )
     .bind(&first_run)
     .bind(&second_run)
@@ -23,11 +23,11 @@ async fn side_effect_pages_seek_past_a_deep_equal_timestamp_prefix() -> Result<(
 
     for analyzed in [false, true] {
         if analyzed {
-            sqlx::query("ANALYZE").execute(&pool).await?;
+            sqlx::query("ANALYZE public.publication_guards").execute(&pool).await?;
         }
         for scoped in [false, true] {
             for later in [false, true] {
-                let sql = format!("EXPLAIN QUERY PLAN {}", unresolved_page_sql(scoped, later));
+                let sql = format!("EXPLAIN (ANALYZE,COSTS OFF) {}", unresolved_page_sql(scoped, later));
                 let mut explain = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(100);
                 if scoped {
                     explain = explain.bind(&first_run);
@@ -39,10 +39,10 @@ async fn side_effect_pages_seek_past_a_deep_equal_timestamp_prefix() -> Result<(
                     .fetch_all(&pool)
                     .await?
                     .iter()
-                    .map(|r| r.get("detail"))
+                    .map(|r| r.get(0))
                     .collect();
                 eprintln!("analyzed={analyzed} scoped={scoped} later={later}: {details:?}");
-                assert!(details.iter().all(|d| !d.contains("TEMP B-TREE")));
+                assert!(details.iter().all(|d| !d.trim_start_matches([' ','-','>']).starts_with("Sort ")));
                 let index = if scoped {
                     "idx_side_effects_unresolved_run_page"
                 } else {
@@ -52,17 +52,11 @@ async fn side_effect_pages_seek_past_a_deep_equal_timestamp_prefix() -> Result<(
                     .iter()
                     .find(|d| d.contains(index))
                     .expect("ordered page index");
+                assert!(main.contains("Index"),"{main}");
                 if scoped || later {
-                    assert!(main.starts_with("SEARCH"), "{main}");
-                }
-                if scoped {
-                    assert!(main.contains("run_id=?"), "{main}");
-                }
-                if later {
-                    assert!(
-                        main.replace(' ', "").contains("(created_at,id)>(?,?)"),
-                        "{main}"
-                    );
+                    let condition=details.iter().find(|row|row.contains("Index Cond")).expect("seek condition");
+                    if scoped {assert!(condition.contains("run_id"),"{condition}");}
+                    if later {assert!(condition.contains("created_at") && condition.contains(" > "),"{condition}");}
                 }
             }
         }

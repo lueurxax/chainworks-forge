@@ -90,14 +90,14 @@ fn mandatory_contract(contract: &str) -> bool {
 }
 
 pub(super) async fn resolve(
-    pool: &SqlitePool,
+    pool: &PgPool,
     source: &Run,
     plan: &RunPlan,
     roots: &Roots,
     selection: &PreviewSelection,
     deadline: Deadline,
 ) -> anyhow::Result<Vec<CanonicalSourceInput>> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artifacts WHERE run_id=?")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artifacts WHERE run_id=$1")
         .bind(source.id.to_string())
         .fetch_one(pool)
         .await?;
@@ -139,7 +139,7 @@ pub(super) async fn resolve(
             );
         }
     }
-    let carried = sqlx::query("SELECT input_id,source_schema,target_logical_name,role FROM run_continuation_inputs WHERE successor_run_id=? AND installed=1 LIMIT ?")
+    let carried = sqlx::query("SELECT input_id,source_schema,target_logical_name,role FROM run_continuation_inputs WHERE successor_run_id=$1 AND installed=1 LIMIT $2")
         .bind(source.id.to_string()).bind((MAX_CARRIED_INPUTS + 1) as i64).fetch_all(pool).await?;
     ensure!(
         carried.len() <= MAX_CARRIED_INPUTS,
@@ -230,7 +230,7 @@ pub(super) async fn resolve(
 }
 
 async fn from_artifact(
-    pool: &SqlitePool,
+    pool: &PgPool,
     source: &Run,
     roots: &Roots,
     plan: &RunPlan,
@@ -249,7 +249,7 @@ async fn from_artifact(
     );
     if artifact.checksum_sha256.is_none() && generation.is_none() {
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name=? AND file_path=?",
+            "SELECT COUNT(*) FROM artifacts WHERE run_id=$1 AND name=$2 AND file_path=$3",
         )
         .bind(source.id.to_string())
         .bind(&artifact.name)
@@ -568,7 +568,7 @@ fn validate_schema(
     Ok(())
 }
 
-async fn lineage(pool: &SqlitePool, source: RunId) -> anyhow::Result<Vec<ContentDigest>> {
+async fn lineage(pool: &PgPool, source: RunId) -> anyhow::Result<Vec<ContentDigest>> {
     let mut current = source.to_string();
     let mut seen = BTreeSet::new();
     let mut digests = Vec::new();
@@ -577,7 +577,7 @@ async fn lineage(pool: &SqlitePool, source: RunId) -> anyhow::Result<Vec<Content
             seen.insert(current.clone()),
             "artifact_provenance_invalid: ancestry cycle"
         );
-        let row: Option<(String, String)> = sqlx::query_as("SELECT source_run_id,manifest_sha256 FROM run_continuations WHERE successor_run_id=? AND phase='activated'")
+        let row: Option<(String, String)> = sqlx::query_as("SELECT source_run_id,manifest_sha256 FROM run_continuations WHERE successor_run_id=$1 AND phase='activated'")
             .bind(&current).fetch_optional(pool).await?;
         let Some((parent, digest)) = row else {
             break;
@@ -610,8 +610,8 @@ struct Carried {
     historical_relation_json: String,
 }
 
-async fn carried(pool: &SqlitePool, id: &str, owner: &str) -> anyhow::Result<Carried> {
-    let input: Carried = sqlx::query_as("SELECT * FROM run_continuation_inputs WHERE input_id=?")
+async fn carried(pool: &PgPool, id: &str, owner: &str) -> anyhow::Result<Carried> {
+    let input: Carried = sqlx::query_as("SELECT * FROM run_continuation_inputs WHERE input_id=$1")
         .bind(id)
         .fetch_optional(pool)
         .await?
@@ -620,7 +620,7 @@ async fn carried(pool: &SqlitePool, id: &str, owner: &str) -> anyhow::Result<Car
         input.installed && input.successor_run_id.as_deref() == Some(owner),
         "artifact_provenance_invalid: immediate carried owner"
     );
-    let op: Option<(String, String, String)> = sqlx::query_as("SELECT source_run_id,successor_run_id,manifest_sha256 FROM run_continuations WHERE operation_id=? AND phase='activated'")
+    let op: Option<(String, String, String)> = sqlx::query_as("SELECT source_run_id,successor_run_id,manifest_sha256 FROM run_continuations WHERE operation_id=$1 AND phase='activated'")
         .bind(&input.operation_id).fetch_optional(pool).await?;
     let (source, successor, digest) =
         op.context("artifact_provenance_invalid: inactive input operation")?;
@@ -633,7 +633,7 @@ async fn carried(pool: &SqlitePool, id: &str, owner: &str) -> anyhow::Result<Car
 }
 
 async fn from_carried(
-    pool: &SqlitePool,
+    pool: &PgPool,
     source: &Run,
     roots: &Roots,
     id: Uuid,

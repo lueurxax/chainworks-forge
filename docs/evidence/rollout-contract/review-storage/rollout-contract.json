@@ -9,11 +9,11 @@
       "./scripts/lint-rollout-contract docs/evidence/rollout-contract/review-storage/rollout-contract.json",
       "./scripts/test-gate.sh review-storage"
     ],
-    "commentary": "Проектная декларация. Регистрация alias review-storage в scripts/test-gate.sh и behavioral proof выполняются во время реализации P115. Линтер не запускает команды; эта декларация и design_expectation fixtures не утверждают регистрацию gate, наблюдённое исполнение или рабочий допуск PostgreSQL."
+    "commentary": "Приёмка v5 проверяет автоматическую подготовку и обслуживание PostgreSQL, нагрузку, права и восстановление. Исторические результаты сохраняются без пересмотра. Проверка формы разрешает только планирование. Сравнение использует заранее закреплённые числа PostgreSQL. Никакая старая квитанция не подтверждает текущий допуск."
   },
   "migrations": {
     "not_applicable": false,
-    "description": "SQLite сохраняет durable accepted receipts, operation fingerprints, публичные run generations, acceptance journal/event и terminal task settlement. Добавить принадлежащую SQLite запись storage_routes на run: storage_backend=sqlite_indexed_v1|postgresql_v1, route_epoch и admission_state; для legacy детерминированно sqlite_indexed_v1, epoch 1. Приватный candidate_id не является публичным поколением. Локально сохраняются URI, длина, SHA-256, producing/snapshot generations, MIME, locator и метаданные для artifact index и repair. PostgreSQL хранит подготовленную историю и поисковую проекцию с source bindings; принятие полного P113-прохода делает штатный DbWriter в транзакции settlement. Контракт совместимости daemon — review_storage_v1 и обе схемы маршрута; номера миграций выделить из реестра при реализации."
+    "description": "Fresh production installations require postgresql_v1 from first boot. PostgreSQL is the sole execution database for all Forge workflows, including commands and approvals, source policies and revocations, sessions, work queue, progress, P113 reviews, P114 drafts, P116 presentations, P117 versions, receipts, search, projections and recovery. No SQLite open, migration, read, write, mirror, background projection, in-memory database or fallback is allowed for execution. No backend switch or production import. Build, test and qualify without the legacy engine, archived binaries, imports or migration fixtures. Forge provisions and maintains a dedicated local PostgreSQL instance, schema, restricted roles, protected credentials, startup profile and verified backups. Resume interrupted installation idempotently. Upgrade only the bound store after a verified backup. Preserve previous data on failure. Never adopt or overwrite an unrelated cluster. Keep immutable bytes in the scoped object store. Commit the complete generation, event, receipt, exact attempt completion and continuation together in PostgreSQL. Seal private drafts without local spooling and replace private bytes by an exact accepted body reference. Commit each operator decision with its receipt and continuation. Verify the full source graph at release, fail closed without the owner and restore from PostgreSQL, the verified archive and pinned objects alone."
   },
   "metrics": {
     "operational_metrics": [
@@ -23,15 +23,32 @@
       "review_storage_dbwriter_queue_and_lock_wait_ms",
       "review_storage_operator_response_ms{command,concurrency}",
       "review_storage_operator_effect_ms{command,concurrency}",
+      "review_storage_operator_sample_count{phase,command,concurrency}",
+      "review_storage_reference_spread_ms{command,concurrency,endpoint,quantile}",
+      "review_storage_operator_delta_ms{command,concurrency,endpoint,quantile}",
+      "review_storage_operator_prequeue_ms{command,concurrency,phase}",
+      "review_storage_runs_list_ms{phase,concurrency}",
+      "review_storage_observer_completion_ms{phase,concurrency}",
+      "review_storage_attestation_elapsed_ms",
+      "review_storage_shutdown_operations_total{outcome}",
       "review_storage_search_contiguous_visibility_lag_ms",
       "review_storage_authorized_source_top3_and_citation_rate{language}",
-      "review_storage_sqlite_wal_peak_bytes",
       "review_storage_postgresql_wal_dead_rows_and_vacuum",
       "review_storage_restore_rpo_and_rto_ms",
       "review_storage_backup_pause_ms",
       "review_storage_disk_bytes{bodies,index,history,backup}",
       "review_storage_cpu_memory_and_recurring_cost",
-      "review_storage_admission_hold_total{reason}"
+      "review_storage_admission_hold_total{reason}",
+      "execution_sqlite_access_attempts_total{phase,operation}",
+      "execution_sqlite_trace_gaps_total",
+      "execution_sqlite_trace_coverage{phase,process_role}",
+      "execution_sqlite_probe_detected{probe}",
+      "execution_postgresql_pool_lock_commit_ms{phase}",
+      "execution_postgresql_wal_bytes{generated,retained}",
+      "review_storage_provisioning_result{phase,outcome}",
+      "review_storage_maintenance_result{operation,outcome}",
+      "review_storage_postgresql_reference_ms{command,concurrency,endpoint,quantile}",
+      "review_storage_search_latency_ms{concurrency,coverage}"
     ]
   },
   "readback_lanes": [
@@ -125,33 +142,34 @@
     "incompatible_runtime",
     "operating_budget_missing",
     "operating_budget_exceeded",
-    "accepted_data_missing"
+    "accepted_data_missing",
+    "sqlite_execution_dependency"
   ],
   "hold_conditions_detail": {
-    "native_behavioral_proof_missing": "Не допускать новые PostgreSQL-запуски до регистрации review-storage и успешного исполнения нативных behavioral cases. Наличие design fixtures и PASS статического lint этого не заменяет.",
-    "acceptance_or_replay_mismatch": "Удержать затронутую публикацию при несовпадении полного комплекта, receipt, operation fingerprint или check_base; не публиковать частичный проход и не создавать второе принятие.",
-    "storage_unavailable": "Для авторизованного чтения принятого поколения вернуть типизированный retryable storage_unavailable, удержать зависимый шаг и сохранить исходные поколение и маршрут. Независимые SQLite-запуски продолжаются.",
+    "native_behavioral_proof_missing": "Нужны регистрация v6 и хеши исходников, подписанного кандидата, декларации, численного ориентира PostgreSQL, нагрузки и среды. Подтвердить чистую установку, повторный старт, обслуживание, прерванное обновление, восстановление и отказ при чужом владельце. Проверить нормализацию на PostgreSQL. Требуются все 20 уникальных окон, обе границы каждой команды, проверка записей владельца, сверка остановки и независимый пересчёт. Пропуски, подмена, несовместимый профиль или отсутствие обязательного доказательства удерживают допуск. Старые квитанции и изолированные репетиции не разрешают запуск.",
+    "acceptance_or_replay_mismatch": "Принять весь комплект и завершить попытку одной транзакцией PostgreSQL. Потеря ответа требует сверки исходного ключа и отпечатка после проверки прав. Второе решение, продолжение или повтор неизвестного внешнего эффекта блокируют допуск. После остановки и перезапуска сверить задания, попытки и квитанции. Принятая работа завершается ровно один раз, включая восстановленную, отклонённая до принятия не имеет эффекта. Невыясненный исход, потеря или дубликат удерживают допуск.",
+    "storage_unavailable": "При недоступности PostgreSQL запретить старт исполнения, подтверждение команд, защищённое чтение и выдачу работ. Для авторизованного запроса вернуть storage_unavailable с retryable=true. После восстановления сверить ту же операцию у исходного владельца. Отсутствие конфигурации, другой владелец или неверная схема блокируют старт.",
     "integrity_mismatch": "При несовпадении закреплённого поколения, манифеста или байтов вернуть integrity_mismatch и hold; не подменять отсутствие доступностью и не переходить к иному backend автоматически.",
-    "source_authorization_mismatch": "Закрыть допуск поиска и затронутую доставку при расхождении эффективных прав; запрещённые source fragments не участвуют в match, rank, excerpt, count, pagination или публичном progress.",
+    "source_authorization_mismatch": "Проверять текущие права по полному графу источников P113 в PostgreSQL перед каждой выдачей, включая повтор и восстановление. Отзыв и выдача сериализуются. Закрытые фрагменты не влияют на поиск, порядок, число результатов, страницы и видимую полноту.",
     "search_checkpoint_gap": "Внутренний checkpoint должен быть непрерывным. Публичный coverage=complete означает применение всего разрешённого снимка; при разрыве вернуть lagging. Публичная позиция непрозрачна и не раскрывает глобальный checkpoint. Нарушение контракта или DB2 удерживает допуск поиска.",
-    "backup_not_verified_or_recovery_gap": "Не заменять last-good marker до offline-проверки полной копии и не возобновлять поколение с известным разрывом. Неполная копия и отсутствующий архив не дают права на более раннюю тихую подмену.",
-    "route_epoch_or_candidate_lease_mismatch": "После freeze отклонить кандидата с прежней эпохой или недействующей lease; route CAS разрешён только после полной сверки истории, current source permissions и approval pins.",
-    "placement_metric_regression": "Оставить новые допуски выключенными при провале primary publication interval, DB1, DB2, целостности, command effect или эксплуатационных порогов; быстрый metadata commit решение не меняет.",
-    "credential_boundary_violation": "Отключить PostgreSQL-допуск при доступе provider task, probe, argv, env, лога или диагностики к пригодным данным подключения; runtime, migrate и backup роли должны быть разделены.",
-    "incompatible_runtime": "Удержать запуск и transfer при daemon без review_storage_v1, обеих схем маршрута и readback; откат пакета не обходит newer-schema guard.",
+    "backup_not_verified_or_recovery_gap": "Проверить восстановление PostgreSQL, закреплённых объектов и непрерывного архива на чистой установке без локальной БД. Разрыв архива, неподтверждённая свежесть прав или неизвестный внешний результат удерживают зависимое продолжение до сверки.",
+    "route_epoch_or_candidate_lease_mismatch": "Устаревшая эпоха либо аренда блокирует принятие. Смена владельца, автоматический захват стороннего сервера и включение другого движка запрещены. Проверять повтор после рестарта по исходной квитанции и текущим правам.",
+    "placement_metric_regression": "До первого замера закрепить postgresql-reference-v1.json с SHA-256 dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267. Только postgresql_v1. Сначала 10 окон при 10 запусках, затем 10 окон при одном запуске. Каждое окно содержит 20 волн, 20 retry и 20 approve. Для каждой команды и профиля взять p95 и p99 по 200 значениям (места 190 и 198). Все 8 effect требуют не превышать limit_ms соответствующей метрики ориентира. Все 8 response сравнить для диагностики. В каждом окне p95 ответа каждой команды строго ниже 2000 мс, p95 runs.list за полное окно, очереди и блокировки строго ниже 500 мс. При 10 запусках p95 fresh_publication_ms каждого окна строго ниже publication_p95_limit_ms (439 мс). Не пересчитывать пределы по кандидату. Обязательны контроль WAL PostgreSQL, видимость при долгом чтении, восстановление, отсутствие ошибок исполнения и таймаутов и проверка прав P113.",
+    "credential_boundary_violation": "Подготовка, обновление и штатный запуск разделяют полномочия. Для runtime, миграций и резервного копирования действуют отдельные роли. Секреты и привилегии недоступны агентам, журналам и параметрам запуска. Несовпадение защищённых привязок хранилища блокирует запуск.",
+    "incompatible_runtime": "Несовместимый daemon, другой владелец, попытка вернуться к SQLite или обойти проверку версии схемы блокируют исполнение. Возобновление требует совместимой сборки и проверенного PostgreSQL.",
     "operating_budget_missing": "Численные RPO, RTO, предел постоянных затрат, резерв диска и предел паузы backup фиксируются владельцем до испытания и допуска. Без любого из бюджетов испытание и включение удерживаются.",
-    "operating_budget_exceeded": "Превышение заранее записанного RPO, RTO, постоянных затрат, минимального свободного диска или окна backup удерживает включение.",
-    "accepted_data_missing": "Для авторизованного чтения принятого, но утраченного тела или строки вернуть accepted_data_missing, retryable=false, и удержать зависимое поколение с известным разрывом восстановления."
+    "operating_budget_exceeded": "Превышение заранее записанного RPO, RTO, постоянных затрат, минимального свободного диска или окна backup удерживает включение. Штатная аттестация должна завершить все проверки в пределах 5 часов. Истечение срока до их завершения исключает допуск.",
+    "accepted_data_missing": "Для авторизованного чтения принятого, но утраченного тела или строки вернуть accepted_data_missing, retryable=false, и удержать зависимое поколение с известным разрывом восстановления.",
+    "sqlite_execution_dependency": "Обнаруженная зависимость сборки, установленного Forge, штатных проверок или исполнения от SQLite, попытка загрузки либо обращения, включая память, фоновые операции и восстановление, блокирует допуск. Запуск архивного движка для сравнения исключён. Неполная системная трасса и отсутствие независимой записи вызовов SQLite отражаются в диагностике execution_trace_incomplete и сами по себе не блокируют допуск. Целостность собранных записей, проверка сборки и фактических обращений обязательны. Позднее обнаруженные остатки исправляются как дефекты."
   },
   "rollback_disposition": {
-    "mode": "stop_new_admissions_preserve_routes_and_accepted_history",
+    "mode": "stop_new_admissions_preserve_postgresql_and_objects",
     "data_loss_risk": "none",
     "steps": [
-      "Отключить новые допуски PostgreSQL и пользовательского поиска; новые запуски оставить на sqlite_indexed_v1.",
-      "Сохранить SQLite-квитанции, публичные поколения, маршруты, всю принятую историю, ссылки, явные отсутствия optional-выходов и approval pins.",
-      "Существующие запуски обслуживать совместимым daemon по их сохранённому маршруту; при недоступности или нарушении целостности зависимый шаг удержать с указанием закреплённого поколения.",
-      "Обратный перенос выполнять только через freezing, новый route_epoch, fence кандидатов, полную копию и проверку истории и прав перед route CAS; до CAS владельцем остаётся исходный маршрут.",
-      "Старый daemon, не поддерживающий сохранённый маршрут или схему, не допускается; повторное включение требует устранения причины и нового behavioral и placement proof."
+      "Остановить приём запусков и отключить пользовательский поиск. Новые запуски удерживать без переключения хранилища или файлового обхода.",
+      "Сохранить PostgreSQL, исходные команды и квитанции, все поколения, источники, явные отсутствия, согласования, закреплённые объекты и проверенный архив. Остановка допуска не изменяет данные.",
+      "При отказе дождаться исходного владельца или восстановить проверенную копию PostgreSQL с объектами и непрерывным архивом. При физической потере учесть RPO 60 с. До сверки разрывов, актуальных прав и внешних эффектов удерживать затронутые запуски.",
+      "Совместимый daemon возобновляет подтверждённые операции по исходным ключам. Запрещены обратный перенос, двойная запись и резервный путь через SQLite. Повторный допуск требует всех доказательств на текущей сборке."
     ]
   },
   "decision_vocabulary": [
@@ -167,10 +185,10 @@
     "native_storage_and_admission_cases": "docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json"
   },
   "cutover_policy": {
-    "revision": "review-storage-placement-v1",
+    "revision": "review-storage-postgresql-only-v6",
     "enforcement_mode_at_cutover": "enforce",
     "applicable_to": "post_ready_implementation_starts",
     "grandfathered_rendering": "not_applicable"
   },
-  "operator_message": "Декларация P115 обязательна до планирования реализации. Новые PostgreSQL-запуски и пользовательский поиск по умолчанию выключены; допуск требует отдельного нативного behavioral proof, успешного сравнения размещения и заранее заданных эксплуатационных бюджетов."
+  "operator_message": "Для исполнения Forge обязателен PostgreSQL. При нарушении условий приём запусков останавливается. Допуск требует проверки сборки и выявленных обращений к SQLite, проверки прав P113, нагрузки и восстановления на текущей сборке. Поиск требует отдельной проверки качества."
 }

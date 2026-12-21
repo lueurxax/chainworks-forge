@@ -1,7 +1,7 @@
 use anyhow::Result;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
 use db::repos::sessions;
 use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
@@ -47,7 +47,7 @@ fn with_generation_to_close(
 }
 
 pub async fn ensure_policy(
-    pool: &SqlitePool,
+    pool: &PgPool,
     input: SessionPolicyInput,
 ) -> Result<SessionPolicyDecision> {
     let lineage_key = input
@@ -370,7 +370,7 @@ const TOOL_OUTPUT_BUDGET_EXCEEDED_REASON: &str = "tool_output_budget_exceeded";
 const DUPLICATE_ACTIVE_SESSION_OWNER_REASON: &str = "duplicate_active_session_owner_rejected";
 
 async fn repair_duplicate_active_generations(
-    pool: &SqlitePool,
+    pool: &PgPool,
     lineage: &mut SessionLineage,
 ) -> Result<()> {
     let generations = sessions::list_generations_for_lineage(pool, &lineage.id).await?;
@@ -416,7 +416,7 @@ fn select_active_generation_survivor(
 }
 
 async fn invalidate_duplicate_active_generation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     lineage: &SessionLineage,
     generation: &SessionGeneration,
     surviving_generation_id: &str,
@@ -451,7 +451,7 @@ async fn invalidate_duplicate_active_generation(
 }
 
 pub async fn invalidate_generation_after_missing_required_outputs(
-    pool: &SqlitePool,
+    pool: &PgPool,
     session_generation_id: Option<&str>,
     facts: &AgentExecutionRuntimeFacts,
 ) -> Result<bool> {
@@ -482,7 +482,7 @@ pub async fn invalidate_generation_after_missing_required_outputs(
 }
 
 pub async fn invalidate_generation_after_missing_required_outputs_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     session_generation_id: Option<&str>,
     facts: &AgentExecutionRuntimeFacts,
 ) -> Result<bool> {
@@ -512,7 +512,7 @@ pub async fn invalidate_generation_after_missing_required_outputs_tx(
     Ok(true)
 }
 
-fn runtime_facts_require_session_invalidation(facts: &AgentExecutionRuntimeFacts) -> bool {
+pub(crate) fn runtime_facts_require_session_invalidation(facts: &AgentExecutionRuntimeFacts) -> bool {
     matches!(
         &facts.failure_kind,
         Some(AgentFailureKind::MissingRequiredOutputs | AgentFailureKind::ToolOutputBudgetExceeded)
@@ -527,7 +527,7 @@ fn runtime_facts_require_session_invalidation(facts: &AgentExecutionRuntimeFacts
 }
 
 async fn active_generation_has_missing_required_outputs_failure(
-    pool: &SqlitePool,
+    pool: &PgPool,
     generation_id: &str,
 ) -> Result<bool> {
     let row = sqlx::query(
@@ -535,7 +535,7 @@ async fn active_generation_has_missing_required_outputs_failure(
            FROM agent_executions ae
            INNER JOIN agent_execution_runtime_facts facts
              ON facts.agent_execution_id = ae.id
-           WHERE ae.session_generation_id = ?1
+           WHERE ae.session_generation_id = $1
              AND ae.status = 'failed'
              AND (
                facts.failure_kind = 'missing_required_outputs'
@@ -550,7 +550,7 @@ async fn active_generation_has_missing_required_outputs_failure(
 }
 
 async fn active_generation_has_tool_output_budget_failure(
-    pool: &SqlitePool,
+    pool: &PgPool,
     generation_id: &str,
 ) -> Result<bool> {
     let row = sqlx::query(
@@ -558,7 +558,7 @@ async fn active_generation_has_tool_output_budget_failure(
            FROM agent_executions ae
            INNER JOIN agent_execution_runtime_facts facts
              ON facts.agent_execution_id = ae.id
-           WHERE ae.session_generation_id = ?1
+           WHERE ae.session_generation_id = $1
              AND ae.status = 'failed'
              AND (
                facts.failure_kind = 'tool_output_budget_exceeded'
@@ -578,7 +578,7 @@ async fn active_generation_has_tool_output_budget_failure(
 }
 
 async fn active_generation_has_claude_long_context_credits_failure(
-    pool: &SqlitePool,
+    pool: &PgPool,
     generation_id: &str,
 ) -> Result<bool> {
     let row = sqlx::query(
@@ -586,7 +586,7 @@ async fn active_generation_has_claude_long_context_credits_failure(
            FROM agent_executions ae
            INNER JOIN agent_execution_runtime_facts facts
              ON facts.agent_execution_id = ae.id
-           WHERE ae.session_generation_id = ?1
+           WHERE ae.session_generation_id = $1
              AND ae.status = 'failed'
              AND ae.provider IN ('claude', 'claude_acp')
              AND facts.failure_kind = 'provider_quota'
@@ -604,7 +604,7 @@ async fn active_generation_has_claude_long_context_credits_failure(
 }
 
 async fn budget_signals_from_generation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     generation: &SessionGeneration,
 ) -> budget::BudgetSignals {
     let fresh_baseline_estimate = std::cmp::max(
@@ -698,7 +698,7 @@ fn extract_reset_reason(generation: &SessionGeneration) -> Option<String> {
 }
 
 async fn invalidate_generation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     lineage: &SessionLineage,
     generation: &SessionGeneration,
     reason: &str,
@@ -727,7 +727,7 @@ async fn invalidate_generation(
 }
 
 async fn invalidate_generation_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     lineage: &SessionLineage,
     generation: &SessionGeneration,
     reason: &str,
@@ -756,7 +756,7 @@ async fn invalidate_generation_tx(
 }
 
 async fn create_generation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     lineage: SessionLineage,
     input: SessionPolicyInput,
     disposition: SessionReuseDisposition,
@@ -789,10 +789,9 @@ async fn create_generation(
         ended_at: None,
         end_reason: None,
     };
-    sessions::insert_generation(pool, &generation).await?;
-    sessions::set_active_generation(pool, &lineage.id, Some(&generation.id)).await?;
-    sessions::insert_event(
+    sessions::activate_generation(
         pool,
+        &generation,
         &SessionEvent {
             id: uuid::Uuid::new_v4().to_string(),
             lineage_id: lineage.id.clone(),
@@ -817,7 +816,6 @@ async fn create_generation(
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use db::pool::create_pool;
     use db::repos::{agent_execution_runtime_facts, agent_executions, ideas, runs, sessions};
     use domain::agent::{
         AgentExecution, AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement,
@@ -836,10 +834,10 @@ mod tests {
         runtime_facts_require_session_invalidation, SessionPolicyInput,
     };
 
-    async fn test_pool() -> sqlx::SqlitePool {
-        let pool = create_pool("sqlite::memory:")
+    async fn test_pool() -> sqlx::PgPool {
+        let pool = crate::pg_fixture::open("")
             .await
-            .expect("in-memory pool failed");
+            .expect("isolated PostgreSQL owner");
         let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
         db::writer::register_shared_writer(&pool, writer)
             .await
@@ -847,7 +845,7 @@ mod tests {
         pool
     }
 
-    async fn seed_run(pool: &sqlx::SqlitePool) {
+    async fn seed_run(pool: &sqlx::PgPool) {
         let idea_id = IdeaId::new();
         ideas::insert(
             pool,
@@ -911,7 +909,7 @@ mod tests {
     }
 
     async fn insert_failed_execution(
-        pool: &sqlx::SqlitePool,
+        pool: &sqlx::PgPool,
         lineage: &SessionLineage,
         generation_id: &str,
         now: chrono::DateTime<Utc>,

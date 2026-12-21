@@ -1,9 +1,11 @@
+mod pressure;
+
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 use uuid::Uuid;
 
 use crate::writer::{
@@ -44,7 +46,7 @@ impl StorageWritePressureSnapshot {
 }
 
 pub async fn insert_write_pressure_snapshot(
-    pool: &SqlitePool,
+    pool: &PgPool,
     snapshot: &StorageWritePressureSnapshot,
 ) -> Result<()> {
     let payload_value = snapshot.payload_json.clone();
@@ -59,6 +61,18 @@ pub async fn insert_write_pressure_snapshot(
         snapshot.window_start.timestamp_millis(),
         snapshot.window_end.timestamp_millis()
     );
+    if let Some(store) = crate::session_store::get(pool) {
+        let sample = snapshot.clone();
+        let context = "storage_health.insert_write_pressure_snapshot";
+        return crate::writer::execute_repository_unit_operation(
+            pool, op, context,
+            crate::writer::make_work(move |_| async move {
+                pressure::insert(&store, &sample).await
+            }),
+        )
+        .await
+        .context("insert PostgreSQL write pressure snapshot");
+    }
     let id = snapshot.id.clone();
     let window_start = snapshot.window_start.to_rfc3339();
     let window_end = snapshot.window_end.to_rfc3339();
@@ -75,7 +89,7 @@ pub async fn insert_write_pressure_snapshot(
                 let existing = sqlx::query(
                     r#"SELECT id, payload_json
                        FROM storage_write_pressure_snapshots
-                       WHERE window_start = ?1 AND window_end = ?2
+                       WHERE window_start = $1 AND window_end = $2
                        ORDER BY created_at ASC, id ASC
                        LIMIT 1"#,
                 )
@@ -97,8 +111,8 @@ pub async fn insert_write_pressure_snapshot(
                     }
                     sqlx::query(
                         r#"UPDATE storage_write_pressure_snapshots
-                           SET payload_json = ?1, created_at = ?2
-                           WHERE id = ?3"#,
+                           SET payload_json = $1, created_at = $2
+                           WHERE id = $3"#,
                     )
                     .bind(merged_payload)
                     .bind(&created_at)
@@ -110,7 +124,7 @@ pub async fn insert_write_pressure_snapshot(
                     sqlx::query(
                         r#"INSERT INTO storage_write_pressure_snapshots
                            (id, window_start, window_end, payload_json, created_at)
-                           VALUES (?1, ?2, ?3, ?4, ?5)"#,
+                           VALUES ($1, $2, $3, $4, $5)"#,
                     )
                     .bind(id)
                     .bind(&window_start)
@@ -123,7 +137,7 @@ pub async fn insert_write_pressure_snapshot(
                 };
                 let ttl_deleted = sqlx::query(
                     r#"DELETE FROM storage_write_pressure_snapshots
-                       WHERE created_at < ?1"#,
+                       WHERE created_at < $1"#,
                 )
                 .bind(retention_cutoff)
                 .execute(&mut **tx)
@@ -135,7 +149,7 @@ pub async fn insert_write_pressure_snapshot(
                          SELECT id
                          FROM storage_write_pressure_snapshots
                          ORDER BY created_at DESC
-                         LIMIT ?1
+                         LIMIT $1
                        )"#,
                 )
                 .bind(TELEMETRY_SNAPSHOT_RETAIN_LATEST)
@@ -152,7 +166,7 @@ pub async fn insert_write_pressure_snapshot(
 }
 
 pub async fn record_live_write_pressure_rollup(
-    pool: &SqlitePool,
+    pool: &PgPool,
     writer_heartbeat: &DbWriterHeartbeat,
 ) -> Result<StorageWritePressureSnapshot> {
     let now = Utc::now();
@@ -282,8 +296,11 @@ fn number_as_u64(value: Option<&Value>) -> u64 {
 }
 
 pub async fn latest_write_pressure_snapshot(
-    pool: &SqlitePool,
+    pool: &PgPool,
 ) -> Result<Option<StorageWritePressureSnapshot>> {
+    if let Some(store) = super::command_journal::postgres::owner(pool).await? {
+        return pressure::latest(&store).await;
+    }
     let row = sqlx::query(
         r#"SELECT id, window_start, window_end, payload_json, created_at
            FROM storage_write_pressure_snapshots
@@ -296,7 +313,7 @@ pub async fn latest_write_pressure_snapshot(
     row.map(parse_snapshot_row).transpose()
 }
 
-pub async fn storage_health(pool: &SqlitePool) -> Result<Value> {
+pub async fn storage_health(pool: &PgPool) -> Result<Value> {
     storage_health_with_writer(pool, None).await
 }
 
@@ -305,7 +322,7 @@ pub fn reset_read_path_metrics_for_tests() {
 }
 
 pub async fn storage_health_with_writer(
-    pool: &SqlitePool,
+    pool: &PgPool,
     writer_heartbeat: Option<&DbWriterHeartbeat>,
 ) -> Result<Value> {
     let evidence = evidence_spool_summary(pool).await?;
@@ -558,7 +575,7 @@ pub async fn storage_health_with_writer(
 }
 
 async fn evaluate_p087_metrics(
-    _pool: &SqlitePool,
+    _pool: &PgPool,
     writer: Option<&DbWriterHealthSnapshot>,
 ) -> Value {
     let thresholds = storage_thresholds();
@@ -620,19 +637,19 @@ async fn evaluate_p087_metrics(
     json!(evaluated)
 }
 
-async fn projection_freshness_summary(pool: &SqlitePool) -> Result<Vec<Value>> {
+async fn projection_freshness_summary(pool: &PgPool) -> Result<Vec<Value>> {
     let cursors = sqlx::query(
         "SELECT projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms
          FROM projection_cursors
          ORDER BY updated_at_ms DESC, projection_name ASC, source_name ASC
-         LIMIT ?"
+         LIMIT $1"
     )
     .bind(DIAGNOSTIC_ROW_LIMIT)
     .fetch_all(pool)
     .await?;
 
     let backlog_stats = sqlx::query(
-        "SELECT projection_name, source_name, COUNT(*) as count, SUM(size_bytes) as total_bytes
+        "SELECT projection_name, source_name, COUNT(*) as count, SUM(size_bytes)::bigint as total_bytes
          FROM projection_invalidation_log
          WHERE is_consumed = 0
          GROUP BY projection_name, source_name",
@@ -678,7 +695,7 @@ async fn projection_freshness_summary(pool: &SqlitePool) -> Result<Vec<Value>> {
                 "projectionName": p_name,
                 "sourceName": s_name,
                 "watermarkMs": row.get::<i64, _>("watermark_ms"),
-                "isPoisoned": row.get::<i32, _>("is_poisoned") != 0,
+                "isPoisoned": row.try_get::<i64, _>("is_poisoned")? != 0,
                 "lastError": public_error_code(
                     row.get::<Option<String>, _>("last_error").as_deref(),
                     "projection_error"
@@ -706,12 +723,12 @@ async fn projection_freshness_summary(pool: &SqlitePool) -> Result<Vec<Value>> {
     Ok(list)
 }
 
-async fn hot_read_circuit_summary(pool: &SqlitePool) -> Result<Vec<Value>> {
+async fn hot_read_circuit_summary(pool: &PgPool) -> Result<Vec<Value>> {
     let rows = sqlx::query(
         "SELECT governed_surface, circuit_status, consecutive_successes, consecutive_failures, last_violation_kind, last_opened_at_ms, retry_after_ms, would_open, updated_at_ms
          FROM hot_read_circuit_states
          ORDER BY updated_at_ms DESC, governed_surface ASC
-         LIMIT ?"
+         LIMIT $1"
     )
     .bind(DIAGNOSTIC_ROW_LIMIT)
     .fetch_all(pool)
@@ -723,13 +740,13 @@ async fn hot_read_circuit_summary(pool: &SqlitePool) -> Result<Vec<Value>> {
         list.push(json!({
             "governedSurface": surface,
             "circuitStatus": row.get::<String, _>("circuit_status"),
-            "consecutiveSuccesses": row.get::<i32, _>("consecutive_successes"),
-            "consecutiveFailures": row.get::<i32, _>("consecutive_failures"),
+            "consecutiveSuccesses": row.try_get::<i64, _>("consecutive_successes")?,
+            "consecutiveFailures": row.try_get::<i64, _>("consecutive_failures")?,
             "lastViolationKind": row
                 .get::<Option<String>, _>("last_violation_kind")
                 .as_deref()
                 .map(crate::repos::hot_read_circuit::public_violation_kind),
-            "wouldOpen": row.get::<i32, _>("would_open") != 0,
+            "wouldOpen": row.try_get::<i64, _>("would_open")? != 0,
             "lastOpenedAtMs": row.get::<Option<i64>, _>("last_opened_at_ms"),
             "retryAfterMs": row.get::<Option<i64>, _>("retry_after_ms"),
             "updatedAtMs": row.get::<i64, _>("updated_at_ms"),
@@ -739,7 +756,7 @@ async fn hot_read_circuit_summary(pool: &SqlitePool) -> Result<Vec<Value>> {
     Ok(list)
 }
 
-async fn maintenance_operations_summary(pool: &SqlitePool) -> Result<Vec<Value>> {
+async fn maintenance_operations_summary(pool: &PgPool) -> Result<Vec<Value>> {
     let rows = sqlx::query(
         "SELECT id, operation_kind, status, idempotency_key, slot_generation, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms
          FROM maintenance_operations
@@ -772,13 +789,13 @@ async fn maintenance_operations_summary(pool: &SqlitePool) -> Result<Vec<Value>>
     Ok(list)
 }
 
-async fn artifact_noise_projection(pool: &SqlitePool) -> Result<Value> {
+async fn artifact_noise_projection(pool: &PgPool) -> Result<Value> {
     let totals = sqlx::query(
         r#"SELECT COUNT(*) as total_run_count,
-                  COALESCE(SUM(artifact_count), 0) as artifact_count,
-                  COALESCE(SUM(superseded_count), 0) as superseded_count,
-                  COALESCE(SUM(duplicate_candidate_count), 0) as duplicate_candidate_count,
-                  COALESCE(SUM(archive_eligible_count), 0) as archive_eligible_count
+                  COALESCE(SUM(artifact_count)::bigint, 0) as artifact_count,
+                  COALESCE(SUM(superseded_count)::bigint, 0) as superseded_count,
+                  COALESCE(SUM(duplicate_candidate_count)::bigint, 0) as duplicate_candidate_count,
+                  COALESCE(SUM(archive_eligible_count)::bigint, 0) as archive_eligible_count
            FROM artifact_noise_summary"#,
     )
     .fetch_one(pool)
@@ -788,7 +805,7 @@ async fn artifact_noise_projection(pool: &SqlitePool) -> Result<Value> {
         r#"SELECT run_id, artifact_count, superseded_count, duplicate_candidate_count, archive_eligible_count
            FROM artifact_noise_summary
            ORDER BY run_id
-           LIMIT ?"#,
+           LIMIT $1"#,
     )
     .bind(DIAGNOSTIC_ROW_LIMIT)
     .fetch_all(pool)
@@ -906,7 +923,7 @@ fn unavailable_projection(schema_version: &str) -> Value {
     })
 }
 
-pub async fn runtime_health_projection(pool: &SqlitePool) -> Result<Value> {
+pub async fn runtime_health_projection(pool: &PgPool) -> Result<Value> {
     let row = sqlx::query(
         r#"SELECT active_sessions, open_hot_read_circuits, side_effect_unresolved_count,
                   continuation_active_count, runtime_families_json
@@ -934,7 +951,7 @@ pub async fn runtime_health_projection(pool: &SqlitePool) -> Result<Value> {
     }))
 }
 
-async fn rollout_readback(pool: &SqlitePool) -> Result<Value> {
+async fn rollout_readback(pool: &PgPool) -> Result<Value> {
     let mode = crate::hot_read_guard::LivenessMode::current();
     let mode_raw = std::env::var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE").ok();
     let mode_configured_value = match mode_raw.as_deref() {
@@ -985,16 +1002,16 @@ async fn rollout_readback(pool: &SqlitePool) -> Result<Value> {
         "SELECT COUNT(*) FROM maintenance_operations poisoned
          WHERE poisoned.operation_kind = 'repair_slot_poisoned'
            AND poisoned.status = 'failed'
-           AND poisoned.created_at_ms < ?
+           AND poisoned.created_at_ms < $1
            AND (
-             json_extract(poisoned.metadata_json, '$.target_operation_id') IS NULL
+             forge.field(poisoned.metadata_json,'$.target_operation_id') IS NULL
              OR NOT EXISTS (
                SELECT 1 FROM maintenance_operations repaired
                WHERE repaired.operation_kind = 'repair_slot'
                  AND repaired.status = 'completed'
                  AND repaired.created_at_ms >= poisoned.created_at_ms
-                 AND json_extract(repaired.metadata_json, '$.target_operation_id')
-                     = json_extract(poisoned.metadata_json, '$.target_operation_id')
+                 AND forge.field(repaired.metadata_json,'$.target_operation_id')
+                     = forge.field(poisoned.metadata_json,'$.target_operation_id')
              )
            )",
     )
@@ -1033,7 +1050,7 @@ async fn rollout_readback(pool: &SqlitePool) -> Result<Value> {
     let freshness_failing = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM projection_cursors
          WHERE first_healthy_at_ms IS NULL
-            OR ? - first_healthy_at_ms < ?",
+            OR $1 - first_healthy_at_ms < $2",
     )
     .bind(now_ms)
     .bind(required_freshness_ms)
@@ -1203,7 +1220,7 @@ const CANONICAL_HOT_READ_SURFACES: &[&str] = &[
 /// All CANONICAL_HOT_READ_SURFACES are always evaluated. Surfaces with no DB row
 /// default to total_requests=0, which means they can never satisfy the 100-request
 /// floor, so promotion_budget_met remains false until every surface has sufficient traffic.
-async fn compute_promotion_budget(pool: &SqlitePool) -> Result<PromotionBudget> {
+async fn compute_promotion_budget(pool: &PgPool) -> Result<PromotionBudget> {
     let rows = sqlx::query(
         "SELECT governed_surface, circuit_status, total_requests, total_would_open, last_state_change_at_ms, first_observed_at_ms
          FROM hot_read_circuit_states",
@@ -1336,14 +1353,14 @@ async fn compute_promotion_budget(pool: &SqlitePool) -> Result<PromotionBudget> 
 
 /// Returns the live P087 rollout readback fields for merging into production
 /// readback lanes (run_report, release_receipt).
-pub async fn p087_rollout_readback_fields(pool: &SqlitePool) -> Value {
+pub async fn p087_rollout_readback_fields(pool: &PgPool) -> Value {
     rollout_readback(pool).await.unwrap_or_else(|e| {
         tracing::warn!(error = %e, "p087 rollout_readback db error; returning empty readback");
         json!({})
     })
 }
 
-async fn maintenance_active_stats(pool: &SqlitePool) -> Result<(i64, Option<i64>)> {
+async fn maintenance_active_stats(pool: &PgPool) -> Result<(i64, Option<i64>)> {
     let row = sqlx::query(
         "SELECT COUNT(*) as count, MIN(updated_at_ms) as oldest
          FROM maintenance_operations
@@ -1359,7 +1376,7 @@ async fn maintenance_active_stats(pool: &SqlitePool) -> Result<(i64, Option<i64>
     Ok((count, age))
 }
 
-async fn projection_invalidation_stats(pool: &SqlitePool) -> Result<(i64, Option<i64>)> {
+async fn projection_invalidation_stats(pool: &PgPool) -> Result<(i64, Option<i64>)> {
     let row = sqlx::query(
         "SELECT COUNT(*) as count, MIN(created_at_ms) as oldest
          FROM projection_invalidation_log
@@ -1377,19 +1394,19 @@ async fn projection_invalidation_stats(pool: &SqlitePool) -> Result<(i64, Option
     Ok((count, lag))
 }
 
-pub async fn evidence_spool_summary(pool: &SqlitePool) -> Result<Value> {
+pub async fn evidence_spool_summary(pool: &PgPool) -> Result<Value> {
     evidence_spool_summary_for_run(pool, None).await
 }
 
 pub async fn evidence_spool_summary_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: Option<&str>,
 ) -> Result<Value> {
-    let mut query = r#"SELECT status, COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes
+    let mut query = r#"SELECT status, COUNT(*) AS count, COALESCE(SUM(size_bytes)::bigint, 0) AS bytes
            FROM evidence_spool_refs"#
         .to_string();
     if run_id.is_some() {
-        query.push_str(" WHERE run_id = ?1");
+        query.push_str(" WHERE run_id = $1");
     }
     query.push_str(" GROUP BY status");
     let mut q = sqlx::query(sqlx::AssertSqlSafe(query.as_str()));
@@ -1485,7 +1502,7 @@ fn write_pressure_snapshot_json(snapshot: &StorageWritePressureSnapshot) -> Valu
     })
 }
 
-async fn wal_health(pool: &SqlitePool) -> Value {
+async fn wal_health(pool: &PgPool) -> Value {
     let unavailable = |reason: &str| {
         json!({
             "available": false,
@@ -1498,26 +1515,13 @@ async fn wal_health(pool: &SqlitePool) -> Value {
         })
     };
 
-    let rows = match sqlx::query("PRAGMA database_list").fetch_all(pool).await {
-        Ok(rows) => rows,
-        Err(_) => return unavailable("database_list_probe_failed"),
-    };
-    let Some(main_path) = rows.into_iter().find_map(|row| {
-        let name: String = row.try_get("name").ok()?;
-        if name != "main" {
-            return None;
-        }
-        let file: String = row.try_get("file").ok()?;
-        (!file.is_empty()).then_some(file)
-    }) else {
-        return unavailable("memory_or_ephemeral_database");
-    };
-
-    let wal_path = format!("{main_path}-wal");
-    let size_bytes = match tokio::fs::metadata(&wal_path).await {
-        Ok(metadata) => metadata.len() as i64,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(_) => return unavailable("wal_size_probe_failed"),
+    // pg_ls_waldir requires a monitoring grant. Do not elevate the runtime
+    // role or substitute cumulative WAL bytes for the directory footprint.
+    let size_bytes=match sqlx::query_scalar::<_,i64>(
+        "SELECT coalesce(sum(size),0)::bigint FROM pg_catalog.pg_ls_waldir()")
+        .fetch_one(pool).await {
+        Ok(value)=>value,
+        Err(_)=>return unavailable("wal_size_probe_failed"),
     };
 
     json!({
@@ -1728,20 +1732,32 @@ fn storage_thresholds() -> Value {
         {"metric": "mcp_hot_read_violation_total", "warn": 1.0, "critical": 10.0, "unit": "count", "action": "inspect_hot_read_latencies"},
         {"metric": "storage_maintenance_reaper_sla_breach_total", "warn": 1.0, "critical": 5.0, "unit": "count", "action": "check_reaper_loop"},
         {"metric": "projection_invalidation_coalesce_near_capacity_total", "warn": 1.0, "critical": 100.0, "unit": "count", "action": "increase_projection_concurrency"},
-        {"metric": "runs_list_read_latency_ms", "warn": 350.0, "critical": 500.0, "unit": "milliseconds", "action": "check_sqlite_contention"},
+        {"metric": "runs_list_read_latency_ms", "warn": 350.0, "critical": 500.0, "unit": "milliseconds", "action": "check_postgresql_contention"},
         {"metric": "projection_lag_ms", "warn": 15000.0, "critical": 30000.0, "unit": "milliseconds", "action": "check_projection_writer"},
         {"metric": "hot_read_circuit_open_total", "warn": 1.0, "critical": 1.0, "unit": "count", "action": "check_storage_stability"},
         {"metric": "projection_invalidation_backlog_exceeded_total", "warn": 1.0, "critical": 1.0, "unit": "count", "action": "check_projection_backlog"}
     ])
 }
 
+fn parse_snapshot_row(row: sqlx::postgres::PgRow) -> Result<StorageWritePressureSnapshot> {
+    let payload: String = row.get("payload_json");
+    Ok(StorageWritePressureSnapshot {
+        id: row.get("id"),
+        window_start: parse_time(row.get("window_start"))?,
+        window_end: parse_time(row.get("window_end"))?,
+        payload_json: serde_json::from_str(&payload).context("parse storage pressure payload")?,
+        created_at: parse_time(row.get("created_at"))?,
+    })
+}
+
+fn parse_time(value: String) -> Result<DateTime<Utc>> {
+    Ok(DateTime::parse_from_rfc3339(&value)
+        .context("parse storage write pressure timestamp")?
+        .with_timezone(&Utc))
+}
+
 #[cfg(test)]
 pub(crate) static P087_STORAGE_HEALTH_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-include!(concat!(
-    env!("OUT_DIR"),
-    "/record-adapters/storage_health.rs"
-));
 
 #[cfg(test)]
 mod tests {
@@ -1749,7 +1765,7 @@ mod tests {
 
     #[tokio::test]
     async fn storage_health_uses_live_dbwriter_heartbeat_when_supplied() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = crate::writer::DbWriter::new(pool.clone());
         let result = writer
             .submit(
@@ -1827,7 +1843,7 @@ mod tests {
     async fn storage_health_file_backed_canary_reports_lock_wal_and_writer_metrics() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = dir.path().join("p075-storage-health-canary.sqlite");
-        let pool = crate::pool::create_pool(&format!("sqlite://{}", db_path.to_string_lossy()))
+        let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy()))
             .await
             .unwrap();
         let writer = crate::writer::DbWriter::new(pool.clone());
@@ -1855,12 +1871,12 @@ mod tests {
                         )
                         .await?;
                         sqlx::query(
-                            "CREATE TABLE IF NOT EXISTS p075_storage_health_canary (id INTEGER PRIMARY KEY, value TEXT)",
+                            "CREATE TEMP TABLE p075_storage_health_canary (id INTEGER PRIMARY KEY, value TEXT) ON COMMIT DROP",
                         )
                         .execute(&mut *tx)
                         .await?;
                         sqlx::query(
-                            "INSERT OR REPLACE INTO p075_storage_health_canary (id, value) VALUES (?1, ?2)",
+                            "INSERT INTO p075_storage_health_canary (id, value) VALUES ($1, $2) ON CONFLICT(id) DO NOTHING",
                         )
                         .bind(idx as i64)
                         .bind(format!("value-{idx}"))
@@ -1896,7 +1912,7 @@ mod tests {
 
     #[tokio::test]
     async fn storage_health_fails_closed_without_live_dbwriter_heartbeat() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let health = storage_health(&pool).await.unwrap();
 
         assert_eq!(health["writer"]["alive"], false);
@@ -1905,17 +1921,17 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_storage_health_reports_poisoned_projection_throttle() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now = Utc::now().timestamp_millis();
-        sqlite_fixture::execute!(
-            &pool,
-            "INSERT INTO projection_cursors \
-             (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) \
-             VALUES ('runs_home', 'runs', ?, 1, 'projection_invalidation_backlog_exceeded', ?, ?)",
-            now - 10_000,
-            now,
-            now + 60_000,
-        );
+        sqlx::query(
+            "INSERT INTO projection_cursors (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) VALUES ('runs_home', 'runs', $1, 1, 'projection_invalidation_backlog_exceeded', $2, $3)",
+        )
+        .bind(now - 10_000)
+        .bind(now)
+        .bind(now + 60_000)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let health = storage_health(&pool).await.unwrap();
         let freshness = health["projectionFreshness"].as_array().unwrap();
@@ -1930,7 +1946,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_storage_health_v1_legacy_field_names_correct() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let health = storage_health(&pool).await.unwrap();
 
         let writer = &health["writer"];
@@ -1946,18 +1962,17 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_storage_health_redacts_maintenance_operation_details() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now = Utc::now().timestamp_millis();
 
-        sqlite_fixture::execute!(
-            &pool,
-            "INSERT INTO maintenance_operations \
-             (id, operation_kind, status, idempotency_key, error, created_at_ms, updated_at_ms) \
-             VALUES ('raw-maintenance-operation-id', 'repair_slot', 'failed', \
-                     'operator-provided-idempotency-key', '/Users/user/private/db.sqlite: boom', ?, ?)",
-            now,
-            now,
-        );
+        sqlx::query(
+            "INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, error, created_at_ms, updated_at_ms) VALUES ('raw-maintenance-operation-id', 'repair_slot', 'failed', 'operator-provided-idempotency-key', '/Users/user/private/db.sqlite: boom', $1, $2)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let health = storage_health(&pool).await.unwrap();
         let operations = health["maintenanceOperations"].as_array().unwrap();
@@ -1985,16 +2000,16 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_storage_health_redacts_projection_cursor_errors() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now = Utc::now().timestamp_millis();
-        sqlite_fixture::execute!(
-            &pool,
-            "INSERT INTO projection_cursors \
-             (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) \
-             VALUES ('runs_home', 'runs', ?, 1, '/Users/user/private/projection.log: stack', ?, NULL)",
-            now - 10_000,
-            now,
-        );
+        sqlx::query(
+            "INSERT INTO projection_cursors (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) VALUES ('runs_home', 'runs', $1, 1, '/Users/user/private/projection.log: stack', $2, NULL)",
+        )
+        .bind(now - 10_000)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let health = storage_health(&pool).await.unwrap();
         let freshness = health["projectionFreshness"].as_array().unwrap();
@@ -2007,25 +2022,24 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_storage_health_redacts_token_like_public_error_values() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now = Utc::now().timestamp_millis();
-        sqlite_fixture::execute!(
-            &pool,
-            "INSERT INTO projection_cursors \
-             (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) \
-             VALUES ('runs_home', 'runs', ?, 1, 'github_pat_secretvalue', ?, NULL)",
-            now - 10_000,
-            now,
-        );
-        sqlite_fixture::execute!(
-            &pool,
-            "INSERT INTO maintenance_operations \
-             (id, operation_kind, status, idempotency_key, error, created_at_ms, updated_at_ms) \
-             VALUES ('raw-maintenance-operation-id', 'repair_slot', 'failed', \
-                     'principal_token_fragment', 'internal-hostname-prod-db', ?, ?)",
-            now,
-            now,
-        );
+        sqlx::query(
+            "INSERT INTO projection_cursors (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) VALUES ('runs_home', 'runs', $1, 1, 'github_pat_secretvalue', $2, NULL)",
+        )
+        .bind(now - 10_000)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, error, created_at_ms, updated_at_ms) VALUES ('raw-maintenance-operation-id', 'repair_slot', 'failed', 'principal_token_fragment', 'internal-hostname-prod-db', $1, $2)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let health = storage_health(&pool).await.unwrap();
         let row = health["projectionFreshness"]
@@ -2049,30 +2063,32 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_artifact_noise_projection_is_bounded() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now = Utc::now().timestamp_millis();
-        sqlite_fixture::execute!(
-            &pool,
+        sqlx::query(
             "INSERT INTO ideas (id, title, body, status, created_at) \
              VALUES ('idea-artifact-noise', 'Artifact noise', 'body', 'draft', '2026-05-18T00:00:00Z')",
-        );
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         for idx in 0..125 {
             let run_id = format!("run-{idx:03}");
-            sqlite_fixture::execute!(
-                &pool,
-                "INSERT INTO runs \
-                 (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) \
-                 VALUES (?, 'idea-artifact-noise', 'running', 'wf', 'Workflow', '/tmp', '/tmp/artifacts', '2026-05-18T00:00:00Z')",
-                &run_id,
-            );
-            sqlite_fixture::execute!(
-                &pool,
-                "INSERT INTO artifact_noise_summary \
-                 (run_id, artifact_count, superseded_count, duplicate_candidate_count, archive_eligible_count, updated_at_ms) \
-                 VALUES (?, 1, 0, 0, 0, ?)",
-                run_id,
-                now,
-            );
+            sqlx::query(
+                "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, 'idea-artifact-noise', 'running', 'wf', 'Workflow', '/tmp', '/tmp/artifacts', '2026-05-18T00:00:00Z')",
+            )
+            .bind(&run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO artifact_noise_summary (run_id, artifact_count, superseded_count, duplicate_candidate_count, archive_eligible_count, updated_at_ms) VALUES ($1, 1, 0, 0, 0, $2)",
+            )
+            .bind(run_id)
+            .bind(now)
+            .execute(&pool)
+            .await
+            .unwrap();
         }
 
         let health = storage_health(&pool).await.unwrap();
@@ -2085,8 +2101,11 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_storage_health_marks_subquery_failures_degraded() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
-        sqlite_fixture::execute!(&pool, "DROP TABLE artifact_noise_summary");
+        let pool = crate::pg_fixture::open("").await.unwrap();
+        sqlx::query("DROP TABLE artifact_noise_summary")
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let health = storage_health(&pool).await.unwrap();
         assert_eq!(health["readbackDiagnostics"]["partial"], true);
@@ -2104,17 +2123,15 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_storage_health_redacts_legacy_raw_hot_read_violation_kind() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now = Utc::now().timestamp_millis();
-        sqlite_fixture::execute!(
-            &pool,
-            "INSERT INTO hot_read_circuit_states \
-             (governed_surface, circuit_status, consecutive_successes, consecutive_failures, \
-              last_violation_kind, would_open, updated_at_ms) \
-             VALUES ('storage.health', 'open', 0, 3, \
-                     'timeout opening /Users/user/private/control-plane.db with token sk-secret', 1, ?)",
-            now,
-        );
+        sqlx::query(
+            "INSERT INTO hot_read_circuit_states (governed_surface, circuit_status, consecutive_successes, consecutive_failures, last_violation_kind, would_open, updated_at_ms) VALUES ('storage.health', 'open', 0, 3, 'timeout opening /Users/user/private/control-plane.db with token sk-secret', 1, $1)",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let health = storage_health(&pool).await.unwrap();
         let guards = health["hotReadGuards"].as_array().unwrap();
@@ -2134,7 +2151,7 @@ mod tests {
         let _guard = P087_STORAGE_HEALTH_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         std::env::remove_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE");
         std::env::set_var("CHAINWORKS_ENV", "production");
 
@@ -2158,7 +2175,7 @@ mod tests {
         let _guard = P087_STORAGE_HEALTH_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         std::env::set_var(
             "CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE",
             "sk-secret-invalid-mode",
@@ -2185,7 +2202,7 @@ mod tests {
         let _guard = P087_STORAGE_HEALTH_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now = Utc::now().timestamp_millis();
 
         std::env::set_var(
@@ -2199,7 +2216,7 @@ mod tests {
         assert_eq!(rollout["p087_storage_tiering_status"], "degraded");
 
         // 2. Old reaper run (70s ago) -> degraded
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('r1', 'restart_reaper', 'completed', 'i1', ?, ?)")
+        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('r1', 'restart_reaper', 'completed', 'i1', $1, $2)")
             .bind(now - 70_000)
             .bind(now - 70_000)
             .execute(&pool).await.unwrap();
@@ -2209,7 +2226,7 @@ mod tests {
         assert_eq!(rollout["p087_storage_tiering_status"], "degraded");
 
         // 3. Fresh reaper run (10s ago) -> active
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('r2', 'restart_reaper', 'completed', 'i2', ?, ?)")
+        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('r2', 'restart_reaper', 'completed', 'i2', $1, $2)")
             .bind(now - 10_000)
             .bind(now - 10_000)
             .execute(&pool).await.unwrap();
@@ -2219,7 +2236,7 @@ mod tests {
         assert_eq!(rollout["p087_storage_tiering_status"], "active");
 
         // 4. Fresh reaper BUT old poisoned slot -> degraded
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('p1', 'repair_slot_poisoned', 'failed', 'i3', ?, ?)")
+        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('p1', 'repair_slot_poisoned', 'failed', 'i3', $1, $2)")
             .bind(now - 6 * 60 * 1000)
             .bind(now - 6 * 60 * 1000)
             .execute(&pool).await.unwrap();
@@ -2238,7 +2255,7 @@ mod tests {
         let _guard = P087_STORAGE_HEALTH_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now = Utc::now().timestamp_millis();
 
         std::env::set_var(
@@ -2247,7 +2264,7 @@ mod tests {
         );
 
         // Fresh reaper: clear of reaper-SLA hold.
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('r1', 'restart_reaper', 'completed', 'ik-r1', ?, ?)")
+        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('r1', 'restart_reaper', 'completed', 'ik-r1', $1, $2)")
             .bind(now - 10_000)
             .bind(now - 10_000)
             .execute(&pool).await.unwrap();
@@ -2259,7 +2276,7 @@ mod tests {
         });
 
         // A stale repair that predates the poison diagnostic must not clear it.
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, metadata_json, created_at_ms, updated_at_ms) VALUES ('rp0', 'repair_slot', 'completed', 'ik-rp0', ?, ?, ?)")
+        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, metadata_json, created_at_ms, updated_at_ms) VALUES ('rp0', 'repair_slot', 'completed', 'ik-rp0', $1, $2, $3)")
             .bind(serde_json::to_string(&repair_meta).unwrap())
             .bind(now - 7 * 60 * 1000)
             .bind(now - 7 * 60 * 1000)
@@ -2271,7 +2288,7 @@ mod tests {
             "target_slot_generation": 1,
             "failure_kind": "cas_retry_exhausted"
         });
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, metadata_json, created_at_ms, updated_at_ms) VALUES ('p1', 'repair_slot_poisoned', 'failed', 'ik-p1', ?, ?, ?)")
+        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, metadata_json, created_at_ms, updated_at_ms) VALUES ('p1', 'repair_slot_poisoned', 'failed', 'ik-p1', $1, $2, $3)")
             .bind(serde_json::to_string(&poisoned_meta).unwrap())
             .bind(now - 6 * 60 * 1000)
             .bind(now - 6 * 60 * 1000)
@@ -2285,7 +2302,7 @@ mod tests {
         );
 
         // Successful repair_slot for the same target_operation_id.
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, metadata_json, created_at_ms, updated_at_ms) VALUES ('rp1', 'repair_slot', 'completed', 'ik-rp1', ?, ?, ?)")
+        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, metadata_json, created_at_ms, updated_at_ms) VALUES ('rp1', 'repair_slot', 'completed', 'ik-rp1', $1, $2, $3)")
             .bind(serde_json::to_string(&repair_meta).unwrap())
             .bind(now - 60_000)
             .bind(now - 60_000)
@@ -2306,23 +2323,31 @@ mod tests {
         // Regression: promotion_budget_met must stay false when only a subset of
         // canonical governed surfaces has passing counters. Before this fix,
         // absent surfaces were ignored, making all_met=true for a partial set.
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now_ms = Utc::now().timestamp_millis();
         let old_enough = now_ms - (49 * 60 * 60 * 1000_i64); // > 48 hours ago
 
         // Insert passing rows for only 2 of 6 canonical surfaces
         for surface in ["runs.list", "tools.list"] {
-            sqlite_fixture::execute!(
-                &pool,
-                "INSERT OR REPLACE INTO hot_read_circuit_states
-                 (governed_surface, circuit_status, consecutive_successes, consecutive_failures,
-                  last_opened_at_ms, retry_after_ms, would_open, updated_at_ms,
-                  total_requests, total_would_open, last_state_change_at_ms, first_observed_at_ms)
-                 VALUES (?, 'closed', 0, 0, NULL, NULL, 0, ?, 500, 0, NULL, ?)",
-                surface,
-                now_ms,
-                old_enough,
-            );
+            sqlx::query(
+                "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS governed_surface, ('closed')::text AS circuit_status, (0)::bigint AS consecutive_successes, (0)::bigint AS consecutive_failures, (NULL)::bigint AS last_opened_at_ms, (NULL)::bigint AS retry_after_ms, (0)::bigint AS would_open, ($2)::bigint AS updated_at_ms, (500)::bigint AS total_requests, (0)::bigint AS total_would_open, (NULL)::bigint AS last_state_change_at_ms, ($3)::bigint AS first_observed_at_ms
+), changed AS (
+    UPDATE hot_read_circuit_states SET circuit_status=excluded.circuit_status, consecutive_successes=excluded.consecutive_successes, consecutive_failures=excluded.consecutive_failures, last_opened_at_ms=excluded.last_opened_at_ms, retry_after_ms=excluded.retry_after_ms, would_open=excluded.would_open, updated_at_ms=excluded.updated_at_ms, total_requests=excluded.total_requests, total_would_open=excluded.total_would_open, last_state_change_at_ms=excluded.last_state_change_at_ms, first_observed_at_ms=excluded.first_observed_at_ms
+    FROM proposed excluded WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface) RETURNING 1
+), added AS (
+    INSERT INTO hot_read_circuit_states (governed_surface,circuit_status,consecutive_successes,consecutive_failures,last_opened_at_ms,retry_after_ms,would_open,updated_at_ms,total_requests,total_would_open,last_state_change_at_ms,first_observed_at_ms)
+    SELECT excluded.governed_surface,excluded.circuit_status,excluded.consecutive_successes,excluded.consecutive_failures,excluded.last_opened_at_ms,excluded.retry_after_ms,excluded.would_open,excluded.updated_at_ms,excluded.total_requests,excluded.total_would_open,excluded.last_state_change_at_ms,excluded.first_observed_at_ms FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM hot_read_circuit_states WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added",
+            )
+            .bind(surface)
+            .bind(now_ms)
+            .bind(old_enough)
+            .execute(&pool)
+            .await
+            .unwrap();
         }
 
         let budget = compute_promotion_budget(&pool).await.unwrap();
@@ -2353,7 +2378,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_p087_rollout_readback_fields_returns_required_p087_keys() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let fields = p087_rollout_readback_fields(&pool).await;
 
         for key in [
@@ -2379,7 +2404,7 @@ mod tests {
     /// first_observed_at_ms is set to "now" by the record_success inserts, so flap_free_ms < 48h.
     #[tokio::test]
     async fn proposal_087_100_immediate_successes_do_not_bypass_48h_window() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
 
         // Record 100+ successes for every canonical surface right now
         for &surface in CANONICAL_HOT_READ_SURFACES {
@@ -2416,7 +2441,7 @@ mod tests {
     /// Before the fix, it returned "pass"/"ready" based on status=="active" alone.
     #[tokio::test]
     async fn proposal_087_rollout_contract_holds_when_promotion_budget_pending() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
 
         // Fresh DB: no traffic, promotion budget not met
         let fields = p087_rollout_readback_fields(&pool).await;
@@ -2448,25 +2473,33 @@ mod tests {
     /// could still satisfy total_requests, would_open rate, and 48h window criteria.
     #[tokio::test]
     async fn proposal_087_promotion_blocked_when_circuit_open() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now_ms = Utc::now().timestamp_millis();
         let old_enough = now_ms - (49 * 60 * 60 * 1000_i64); // > 48 hours ago
 
         // Insert passing rows for all canonical surfaces but with one circuit open.
         for (i, &surface) in CANONICAL_HOT_READ_SURFACES.iter().enumerate() {
             let circuit = if i == 0 { "open" } else { "closed" };
-            sqlite_fixture::execute!(
-                &pool,
-                "INSERT OR REPLACE INTO hot_read_circuit_states
-                 (governed_surface, circuit_status, consecutive_successes, consecutive_failures,
-                  last_opened_at_ms, retry_after_ms, would_open, updated_at_ms,
-                  total_requests, total_would_open, last_state_change_at_ms, first_observed_at_ms)
-                 VALUES (?, ?, 0, 0, NULL, NULL, 0, ?, 500, 0, NULL, ?)",
-                surface,
-                circuit,
-                now_ms,
-                old_enough,
-            );
+            sqlx::query(
+                "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS governed_surface, ($2)::text AS circuit_status, (0)::bigint AS consecutive_successes, (0)::bigint AS consecutive_failures, (NULL)::bigint AS last_opened_at_ms, (NULL)::bigint AS retry_after_ms, (0)::bigint AS would_open, ($3)::bigint AS updated_at_ms, (500)::bigint AS total_requests, (0)::bigint AS total_would_open, (NULL)::bigint AS last_state_change_at_ms, ($4)::bigint AS first_observed_at_ms
+), changed AS (
+    UPDATE hot_read_circuit_states SET circuit_status=excluded.circuit_status, consecutive_successes=excluded.consecutive_successes, consecutive_failures=excluded.consecutive_failures, last_opened_at_ms=excluded.last_opened_at_ms, retry_after_ms=excluded.retry_after_ms, would_open=excluded.would_open, updated_at_ms=excluded.updated_at_ms, total_requests=excluded.total_requests, total_would_open=excluded.total_would_open, last_state_change_at_ms=excluded.last_state_change_at_ms, first_observed_at_ms=excluded.first_observed_at_ms
+    FROM proposed excluded WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface) RETURNING 1
+), added AS (
+    INSERT INTO hot_read_circuit_states (governed_surface,circuit_status,consecutive_successes,consecutive_failures,last_opened_at_ms,retry_after_ms,would_open,updated_at_ms,total_requests,total_would_open,last_state_change_at_ms,first_observed_at_ms)
+    SELECT excluded.governed_surface,excluded.circuit_status,excluded.consecutive_successes,excluded.consecutive_failures,excluded.last_opened_at_ms,excluded.retry_after_ms,excluded.would_open,excluded.updated_at_ms,excluded.total_requests,excluded.total_would_open,excluded.last_state_change_at_ms,excluded.first_observed_at_ms FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM hot_read_circuit_states WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added",
+            )
+            .bind(surface)
+            .bind(circuit)
+            .bind(now_ms)
+            .bind(old_enough)
+            .execute(&pool)
+            .await
+            .unwrap();
         }
 
         let budget = compute_promotion_budget(&pool).await.unwrap();
@@ -2502,20 +2535,28 @@ mod tests {
     /// Before this fix, it was hard-coded to "active" regardless of open circuits.
     #[tokio::test]
     async fn proposal_087_per_tool_circuit_state_reflects_actual_circuit_data() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now_ms = Utc::now().timestamp_millis();
 
         // Insert an open circuit for one surface.
-        sqlite_fixture::execute!(
-            &pool,
-            "INSERT OR REPLACE INTO hot_read_circuit_states
-             (governed_surface, circuit_status, consecutive_successes, consecutive_failures,
-              last_opened_at_ms, retry_after_ms, would_open, updated_at_ms,
-              total_requests, total_would_open, last_state_change_at_ms, first_observed_at_ms)
-             VALUES ('runs.list', 'open', 0, 3, NULL, NULL, 0, ?, 10, 0, NULL, ?)",
-            now_ms,
-            now_ms,
-        );
+        sqlx::query(
+            "WITH proposed AS MATERIALIZED (
+    SELECT ('runs.list')::text AS governed_surface, ('open')::text AS circuit_status, (0)::bigint AS consecutive_successes, (3)::bigint AS consecutive_failures, (NULL)::bigint AS last_opened_at_ms, (NULL)::bigint AS retry_after_ms, (0)::bigint AS would_open, ($1)::bigint AS updated_at_ms, (10)::bigint AS total_requests, (0)::bigint AS total_would_open, (NULL)::bigint AS last_state_change_at_ms, ($2)::bigint AS first_observed_at_ms
+), changed AS (
+    UPDATE hot_read_circuit_states SET circuit_status=excluded.circuit_status, consecutive_successes=excluded.consecutive_successes, consecutive_failures=excluded.consecutive_failures, last_opened_at_ms=excluded.last_opened_at_ms, retry_after_ms=excluded.retry_after_ms, would_open=excluded.would_open, updated_at_ms=excluded.updated_at_ms, total_requests=excluded.total_requests, total_would_open=excluded.total_would_open, last_state_change_at_ms=excluded.last_state_change_at_ms, first_observed_at_ms=excluded.first_observed_at_ms
+    FROM proposed excluded WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface) RETURNING 1
+), added AS (
+    INSERT INTO hot_read_circuit_states (governed_surface,circuit_status,consecutive_successes,consecutive_failures,last_opened_at_ms,retry_after_ms,would_open,updated_at_ms,total_requests,total_would_open,last_state_change_at_ms,first_observed_at_ms)
+    SELECT excluded.governed_surface,excluded.circuit_status,excluded.consecutive_successes,excluded.consecutive_failures,excluded.last_opened_at_ms,excluded.retry_after_ms,excluded.would_open,excluded.updated_at_ms,excluded.total_requests,excluded.total_would_open,excluded.last_state_change_at_ms,excluded.first_observed_at_ms FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM hot_read_circuit_states WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added",
+        )
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let fields = p087_rollout_readback_fields(&pool).await;
         assert_eq!(
@@ -2530,20 +2571,22 @@ mod tests {
     /// 48-hour healthy window was never checked.
     #[tokio::test]
     async fn proposal_087_rollout_holds_when_projection_freshness_window_not_met() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now_ms = Utc::now().timestamp_millis();
 
         // Insert a cursor with first_healthy_at_ms set to only 1 hour ago (< 48h window).
         let one_hour_ago = now_ms - 60 * 60 * 1000;
-        sqlite_fixture::execute!(
-            &pool,
+        sqlx::query(
             "INSERT INTO projection_cursors
              (projection_name, source_name, watermark_ms, is_poisoned, updated_at_ms, first_healthy_at_ms)
-             VALUES ('run_summaries', 'runs', ?, 0, ?, ?)",
-            now_ms,
-            now_ms,
-            one_hour_ago,
-        );
+             VALUES ('run_summaries', 'runs', $1, 0, $2, $3)",
+        )
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(one_hour_ago)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let fields = p087_rollout_readback_fields(&pool).await;
 
@@ -2569,18 +2612,20 @@ mod tests {
     /// Regression: rollout must hold when a cursor has no first_healthy_at_ms (unproven freshness).
     #[tokio::test]
     async fn proposal_087_rollout_holds_when_projection_freshness_unproven() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let now_ms = Utc::now().timestamp_millis();
 
         // Insert a cursor with first_healthy_at_ms = NULL (never achieved healthy state).
-        sqlite_fixture::execute!(
-            &pool,
+        sqlx::query(
             "INSERT INTO projection_cursors
              (projection_name, source_name, watermark_ms, is_poisoned, updated_at_ms)
-             VALUES ('run_summaries', 'runs', ?, 0, ?)",
-            now_ms,
-            now_ms,
-        );
+             VALUES ('run_summaries', 'runs', $1, 0, $2)",
+        )
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let fields = p087_rollout_readback_fields(&pool).await;
 

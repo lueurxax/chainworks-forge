@@ -128,6 +128,8 @@ impl AcpAdapter for ClaudeAgentAdapter {
         "claude"
     }
 
+    fn source_executable(&self) -> Option<&str> { Some(&self.binary_path) }
+
     fn prepare_launch_spec(
         &self,
         req: &ExecutionRequest,

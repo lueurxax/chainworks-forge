@@ -10,7 +10,6 @@
 //! - Existing GraphQL mutation remains unchanged in v1
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{agent_executions, ideas, retry_operator_instructions, runs, stages, work_items};
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use domain::agent::{AgentExecution, AgentStatus};
@@ -63,8 +62,8 @@ fn agent_caller() -> CallerContext {
     }
 }
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
     db::writer::register_shared_writer(
         &pool,
         std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
@@ -74,7 +73,7 @@ async fn test_pool() -> sqlx::SqlitePool {
     pool
 }
 
-async fn setup_failed_stage(pool: &sqlx::SqlitePool) -> (RunId, IdeaId, StageExecutionId) {
+async fn setup_failed_stage(pool: &sqlx::PgPool) -> (RunId, IdeaId, StageExecutionId) {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     let stage_execution_id = StageExecutionId::new();
@@ -458,50 +457,53 @@ async fn p065_targeted_retry_with_instruction_creates_binding_and_child_delivery
     .await
     .unwrap();
 
-    // Create source InvokeAgent work item
+    // The failed source is retained history. A dispatch request may only
+    // introduce a pending invocation at attempt zero.
     let now = Utc::now();
-    work_items::enqueue(
-        &pool,
-        &WorkItem {
-            id: format!("p058-invoke:{}:0", old_stage_execution_id),
-            kind: WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "stage_id": "implementation",
-                "stage_execution_id": old_stage_execution_id.to_string(),
-                "agent_id": "code_writer",
-                "provider": "claude",
-                "model": "sonnet",
-                "prompt": "write code",
-                "task_name": "code",
-                "task_inputs": [],
-                "task_outputs": [],
-                "declared_outputs": [],
-                "requested_mcp_server_ids": [],
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "code_writer",
-                "worktree_write_enabled": false,
-                "p058_claimed": {
+    let failed = WorkItem {
+        id: format!("p058-invoke:{}:0", old_stage_execution_id),
+        kind: WorkItemKind::InvokeAgent,
+        payload_json: serde_json::json!({
+            "stage_id": "implementation",
+            "stage_execution_id": old_stage_execution_id.to_string(),
+            "agent_id": "code_writer",
+            "provider": "claude",
+            "model": "sonnet",
+            "prompt": "write code",
+            "task_name": "code",
+            "task_inputs": [],
+            "task_outputs": [],
+            "declared_outputs": [],
+            "requested_mcp_server_ids": [],
+            "session_reuse_scope": "same_agent_family_within_run",
+            "session_family_id": "code_writer",
+            "worktree_write_enabled": false,
+            "p058_claimed": {
+                "agent_execution_id": agent_execution_id.to_string(),
+                "artifact_claim_key": {
+                    "run_id": run_id.to_string(),
+                    "stage_execution_id": old_stage_execution_id.to_string(),
                     "agent_execution_id": agent_execution_id.to_string(),
-                    "artifact_claim_key": {
-                        "run_id": run_id.to_string(),
-                        "stage_execution_id": old_stage_execution_id.to_string(),
-                        "agent_execution_id": agent_execution_id.to_string(),
-                        "source_work_item_id": format!("p058-invoke:{}:0", old_stage_execution_id)
-                    }
+                    "source_work_item_id": format!("p058-invoke:{}:0", old_stage_execution_id)
                 }
-            })
-            .to_string(),
-            status: WorkItemStatus::Failed,
-            run_id: Some(run_id),
-            stage_id: Some("implementation".into()),
-            created_at: now,
-            scheduled_at: now,
-            attempt_count: 1,
-            last_error: Some("transport error".into()),
-        },
-    )
-    .await
-    .unwrap();
+            }
+        })
+        .to_string(),
+        status: WorkItemStatus::Failed,
+        run_id: Some(run_id),
+        stage_id: Some("implementation".into()),
+        created_at: now,
+        scheduled_at: now,
+        attempt_count: 1,
+        last_error: Some("transport error".into()),
+    };
+    let rejected = work_items::enqueue(&pool, &failed).await.unwrap_err();
+    assert!(rejected.to_string().contains("invalid_invoke_enqueue"));
+    let mut history = db::writer::begin_repository_transaction(&pool, "test.p065.failed_source")
+        .await
+        .unwrap();
+    work_items::enqueue_tx(&mut history, &failed).await.unwrap();
+    history.commit().await.unwrap();
 
     let handler = CommandHandler::new(
         pool.clone(),
@@ -758,5 +760,7 @@ async fn p065_mark_failed_sets_reason() {
     );
 }
 
-#[path = "../../domain/test-support/records.rs"]
-mod test_records;
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

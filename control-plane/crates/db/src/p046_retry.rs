@@ -1,6 +1,6 @@
-// P046: Bounded SQLite retry helper (db-owned per approved architecture contract).
+// P046: Bounded PostgreSQL retry helper (db-owned per approved architecture contract).
 //
-// Retries a P046 DB read on transient SQLite busy/locked errors with the
+// Retries a P046 DB read on transient PostgreSQL contention errors with the
 // pinned policy: 3 total attempts, 50ms then 150ms backoff, jitter ≤ 25ms,
 // total retry sleep ≤ 250ms, stops with 250ms headroom before the 2s deadline.
 // Non-transient errors are returned immediately.
@@ -10,9 +10,17 @@
 
 use tracing::{debug, warn};
 
+/// Retry only errors for which PostgreSQL unambiguously rejected the
+/// statement or transaction. In particular a lost commit reply, explicit
+/// cancellation, version conflict and application denial are never retried.
+pub fn is_contention(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref::<sqlx::Error>(),
+        Some(sqlx::Error::Database(db)) if matches!(db.code().as_deref(),
+            Some("40001" | "40P01" | "55P03")))
+}
+
 pub fn is_transient_db_error(e: &anyhow::Error) -> bool {
-    let msg = format!("{e:#}").to_lowercase();
-    msg.contains("locked") || msg.contains("busy") || msg.contains("pool timed out")
+    is_contention(e) || matches!(e.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::PoolTimedOut))
 }
 
 pub async fn p046_retry_db<F, Fut, T>(
@@ -81,7 +89,7 @@ where
                         attempt + 1
                     );
                     crate::metrics::increment_counter_with_label(
-                        "session_graphql_sqlite_retry_total",
+                        "session_graphql_database_retry_total",
                         &format!("{field}:success_after_retry"),
                     );
                 }
@@ -98,7 +106,7 @@ where
             Err(_timeout) => {
                 warn!("p046 db timeout for {field} attempt {}", attempt + 1);
                 crate::metrics::increment_counter_with_label(
-                    "session_graphql_sqlite_retry_total",
+                    "session_graphql_database_retry_total",
                     &format!("{field}:deadline_headroom_stop"),
                 );
                 last_err = anyhow::anyhow!("query timeout");
@@ -107,11 +115,11 @@ where
         }
     }
     crate::metrics::increment_counter_with_label(
-        "session_graphql_sqlite_retry_exhausted_total",
+        "session_graphql_database_retry_exhausted_total",
         field,
     );
     crate::metrics::increment_counter_with_label(
-        "session_graphql_sqlite_retry_total",
+        "session_graphql_database_retry_total",
         &format!("{field}:exhausted"),
     );
     Err(anyhow::anyhow!("transient_db_unavailable: {last_err}"))
@@ -136,7 +144,7 @@ mod tests {
             let cc = call_count_clone.clone();
             async move {
                 cc.fetch_add(1, Ordering::SeqCst);
-                Err::<(), _>(anyhow::anyhow!("database is locked: injected"))
+                Err::<(), _>(anyhow::Error::new(sqlx::Error::PoolTimedOut))
             }
         })
         .await;
@@ -156,9 +164,9 @@ mod tests {
     #[tokio::test]
     async fn p046_retry_success_after_retry_does_not_record_exhausted_outcome() {
         let field = "success_after_retry_metric_guard";
-        let exhausted_metric = format!("session_graphql_sqlite_retry_total:{field}:exhausted");
+        let exhausted_metric = format!("session_graphql_database_retry_total:{field}:exhausted");
         let success_after_retry_metric =
-            format!("session_graphql_sqlite_retry_total:{field}:success_after_retry");
+            format!("session_graphql_database_retry_total:{field}:success_after_retry");
         let exhausted_before = crate::metrics::get_counter(&exhausted_metric);
         let success_before = crate::metrics::get_counter(&success_after_retry_metric);
 
@@ -171,7 +179,7 @@ mod tests {
             async move {
                 let call = cc.fetch_add(1, Ordering::SeqCst);
                 if call == 0 {
-                    Err::<&'static str, _>(anyhow::anyhow!("database is locked: injected"))
+                    Err::<&'static str, _>(anyhow::Error::new(sqlx::Error::PoolTimedOut))
                 } else {
                     Ok("ok")
                 }

@@ -6,18 +6,18 @@ const SOURCE: &str = "00000000-0000-4000-8000-000000000039";
 const SUCCESSOR: &str = "00000000-0000-4000-8000-000000000040";
 const OPERATION: &str = "00000000-0000-4000-8000-000000000041";
 
-async fn fixture() -> (graphql_server::schema::AppSchema, sqlx::SqlitePool) {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+async fn fixture() -> (graphql_server::schema::AppSchema, sqlx::PgPool) {
+    let pool = pg_fixture::open("").await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .unwrap();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'P039','Body','2026-09-20T00:00:00Z')").bind(SOURCE).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'P039','Body','2026-09-20T00:00:00Z')").bind(SOURCE).execute(&pool).await.unwrap();
     for id in [SOURCE, SUCCESSOR] {
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'completed','w','Workflow','/private/workspace','/private/artifacts','2026-09-20T00:00:00Z')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'completed','w','Workflow','/private/workspace','/private/artifacts','2026-09-20T00:00:00Z')")
             .bind(id).bind(SOURCE).execute(&pool).await.unwrap();
     }
-    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2026-09-20T00:00:00Z')").bind(OPERATION).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,?,'private caller',?,?,'implementation_restart_v1','activated','/private/plan',?,'/private/target',?,'/private/manifest',?,?,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
+    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}','2026-09-20T00:00:00Z')").bind(OPERATION).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,$5,'private caller',$6,$7,'implementation_restart_v1','activated','/private/plan',$8,'/private/target',$9,'/private/manifest',$10,$11,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
         .bind(OPERATION).bind(SOURCE).bind(SOURCE).bind(SUCCESSOR).bind(SUCCESSOR).bind(OPERATION).bind("a".repeat(64)).bind("b".repeat(64)).bind("c".repeat(64)).bind("d".repeat(64)).bind(OPERATION).execute(&pool).await.unwrap();
     let events = engine::event_bus::new_bus(16);
     let handler = Arc::new(engine::command_handler::CommandHandler::new(
@@ -76,7 +76,7 @@ async fn p039_graphql_scoped_links_and_old_rows_are_null_without_disclosure() {
         response.data.into_json().unwrap()["run"],
         json!({"continuedFromRunId":null,"continuedAsRunId":null,"carryForwardReadback":null})
     );
-    sqlite_fixture::execute!(&pool, "DELETE FROM run_continuations");
+    pg_test_support::execute!(&pool, "DELETE FROM run_continuations");
     let response = schema.execute(Request::new(query).data(principal())).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(
@@ -89,8 +89,8 @@ async fn p039_graphql_scoped_links_and_old_rows_are_null_without_disclosure() {
 async fn p039_graphql_middle_run_keeps_incoming_and_held_outgoing_independent() {
     let (schema, pool) = fixture().await;
     let outgoing = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2026-09-20T00:00:00Z')").bind(&outgoing).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,holds_json,created_at,updated_at,deadline_at) VALUES (?,?,?,?,'fixture',?,?,'implementation_restart_v1','needs_reconciliation','missing-plan',?,'missing-target',?,?, '[\"effect_outcome_unknown\"]','2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
+    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}','2026-09-20T00:00:00Z')").bind(&outgoing).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,holds_json,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,'fixture',$5,$6,'implementation_restart_v1','needs_reconciliation','missing-plan',$7,'missing-target',$8,$9, '[\"effect_outcome_unknown\"]','2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
         .bind(&outgoing).bind(SUCCESSOR).bind(SOURCE).bind(uuid::Uuid::new_v4().to_string()).bind(&outgoing).bind("a".repeat(64)).bind("b".repeat(64)).bind("c".repeat(64)).bind(&outgoing).execute(&pool).await.unwrap();
     let response = schema.execute(Request::new(format!("{{ run(id:\"{SUCCESSOR}\") {{ continuedFromRunId continuedAsRunId carryForwardReadback }} }}"))
         .data(principal()).data(engine::run_carry_forward::readback::ReadbackConfig {enabled:false,reconcile_available:true})).await;
@@ -151,4 +151,9 @@ async fn p039_graphql_middle_run_keeps_incoming_and_held_outgoing_independent() 
     assert_eq!(historical.phase, "aborted");
     assert_eq!(historical.source_run_id, SUCCESSOR);
     assert!(historical.successor_run_id.is_none());
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

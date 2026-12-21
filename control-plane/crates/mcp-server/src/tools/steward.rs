@@ -1,5 +1,5 @@
 use anyhow::Result;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use db::repos::steward as steward_repo;
 use domain::commands::{Command, RunStewardAnalysisCmd};
@@ -55,7 +55,7 @@ pub fn tool_specs() -> Vec<McpTool> {
 pub async fn execute(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     cmd_handler: &CommandHandler,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -109,7 +109,7 @@ pub async fn execute(
 }
 
 async fn analysis_payload(
-    pool: &SqlitePool,
+    pool: &PgPool,
     analysis: domain::steward::StewardAnalysis,
 ) -> Result<serde_json::Value> {
     let analysis_id = analysis.id.clone();
@@ -128,7 +128,6 @@ mod tests {
     use crate::test_fixtures::pool::test_pool;
 
     use chrono::Utc;
-
     use db::repos::{ideas, runs, steward, work_items};
     use domain::idea::Idea;
     use domain::ids::{IdeaId, RunId};
@@ -140,7 +139,18 @@ mod tests {
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
 
-    fn make_command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
+    async fn test_pool() -> sqlx::PgPool {
+        let pool = crate::pg_fixture::open("")
+            .await
+            .expect("isolated PostgreSQL owner");
+        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+        db::writer::register_shared_writer(&pool, writer)
+            .await
+            .expect("register shared DbWriter for test pool");
+        pool
+    }
+
+    fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
         let events = event_bus::new_bus(64);
         let work_queue = WorkQueue::new(pool.clone());
         CommandHandler::new(pool, events, work_queue)
@@ -169,17 +179,14 @@ mod tests {
         .unwrap();
 
         assert_eq!(result["queued"], true);
-        // SQLite compares eligibility at whole-second precision.
-        let item = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if let Some(item) = work_items::claim_next(&pool).await.unwrap() {
-                    return item;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            }
-        })
-        .await
-        .expect("steward work item should become eligible");
+        // Enqueue is immediate, but claiming uses a whole-second due cutoff.
+        sqlx::query("UPDATE work_items SET scheduled_at=$1 WHERE kind='steward_analysis' AND status='pending'")
+            .bind((Utc::now()-chrono::Duration::seconds(3)).to_rfc3339())
+            .execute(&pool).await.unwrap();
+        let item = work_items::claim_next(&pool)
+            .await
+            .unwrap()
+            .expect("steward work item should be queued");
         assert_eq!(item.kind, db::work_item::WorkItemKind::StewardAnalysis);
     }
 

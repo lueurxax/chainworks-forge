@@ -100,7 +100,7 @@ async fn queued_abort_cannot_turn_lane_overload_into_a_new_service_fence() {
         .call("runs.continue_blocked", &principal, request)
         .await
         .unwrap();
-    let rows: (i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM run_continuations WHERE source_run_id=?1),(SELECT COUNT(*) FROM run_execution_fences WHERE source_run_id=?1)")
+    let rows: (i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM run_continuations WHERE source_run_id=$1),(SELECT COUNT(*) FROM run_execution_fences WHERE source_run_id=$1)")
         .bind(fresh.input.source_run_id.to_string()).fetch_one(&f.pool).await.unwrap();
     pause.resume.notify_one();
     ticket.wait().await.unwrap();
@@ -138,15 +138,15 @@ async fn stopped_lane_denies_service_prepare_without_a_reservation_or_fence() {
     );
     assert_eq!(result["denial"]["code"], "continuation_capacity");
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations"),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_execution_fences"),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM run_execution_fences"),
         0
     );
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             i64;
             &f.pool,
             "SELECT COUNT(*) FROM work_items WHERE kind='prepare_run_continuation'",
@@ -182,7 +182,7 @@ async fn durable_reservation_denials_release_every_preacquired_lane_permit() {
     drop(permits);
     assert!(service.lane.try_reserve().is_ok());
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             i64;
             &f.pool,
             "SELECT COUNT(*) FROM run_continuations WHERE source_run_id=?",
@@ -277,7 +277,7 @@ async fn service_reconcile_completes_settled_abort_and_replays_original_results(
         "blocked"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(
@@ -334,7 +334,7 @@ async fn service_reconcile_keeps_settled_unknown_abort_effects_fenced() {
     assert!(!current.worker_claimed);
     assert_eq!(current.phase, "aborting");
     assert!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             i64;
             &f.pool,
             "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=? AND status='unknown'",

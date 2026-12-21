@@ -1,16 +1,10 @@
 use anyhow::Result;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 use std::collections::VecDeque;
-use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::time::sleep;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
-pub const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(30);
-const SQLITE_BUSY_RETRY_ATTEMPTS: usize = 4;
-const SQLITE_BUSY_RETRY_BASE_DELAY: Duration = Duration::from_millis(25);
 const WRITE_LOCK_METRIC_LIMIT: usize = 1024;
 const BUSY_RETRY_WINDOW: Duration = Duration::from_secs(60);
 
@@ -87,115 +81,84 @@ fn percentile(mut values: Vec<u64>, percentile: usize) -> Option<u64> {
     values.get(idx).copied()
 }
 
-/// Open a writable SQLite pool after running the P042 preflight
-/// (`db::migrate::run_preflight`). Existing callers that expect "migrations
-/// just work" continue to work in development and test because clean
-/// installs go down the `MissingOrZeroByte` branch, and up-to-date DBs go
-/// down the `TrackedEqual` branch — both succeed silently.
-///
-/// The packaged daemon's `main.rs` calls `db::migrate::run_preflight`
-/// directly so it can intercept typed errors (§8.4) and drop into
-/// failed-serve mode (§8.7) instead of panicking. Use that entry point
-/// when you need typed migration outcomes.
-pub async fn create_pool(database_url: &str) -> Result<SqlitePool> {
-    // Run preflight so the DB is at the binary's schema version before we
-    // hand out a pool. Preflight errors surface here as anyhow errors; the
-    // daemon's `main.rs` handles the typed variants separately via
-    // `run_preflight` directly for failed-serve behavior.
-    crate::migrate::run_preflight(database_url, None)
-        .await
-        .map_err(|e| anyhow::anyhow!("migration preflight: {e}"))?;
-
-    let opts = SqliteConnectOptions::from_str(database_url)?
-        .create_if_missing(true)
-        .foreign_keys(true)
-        // WAL mode enables concurrent readers + one writer across processes.
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        // Busy timeout: wait long enough for short serialized writes.
-        .busy_timeout(SQLITE_BUSY_TIMEOUT);
-
-    let max_connections = if database_url.contains(":memory:") {
-        1
-    } else {
-        5
-    };
-
-    let mut pool_options = SqlitePoolOptions::new().max_connections(max_connections);
-    if !database_url.contains(":memory:") {
-        pool_options = pool_options.after_connect(|conn, _| {
-            Box::pin(crate::repos::review_source_access::install_history_read_guards(conn))
-        });
-    }
-    let pool = pool_options
-        .connect_with(opts)
-        .await?;
-
-    // In-memory SQLite DBs are per-connection: `run_preflight` applied
-    // migrations to a throwaway connection pool that's now closed. Re-run
-    // the migrator on the returned pool so tests and ephemeral workloads
-    // that use `sqlite::memory:` get a schema-populated DB. Idempotent for
-    // file-backed DBs (MIGRATOR records `_sqlx_migrations` and skips applied
-    // versions), so the file path is unchanged.
-    if database_url.contains(":memory:") {
-        crate::migrate::MIGRATOR
-            .run(&pool)
-            .await
-            .map_err(|e| anyhow::anyhow!("apply migrations to in-memory pool: {e}"))?;
-    }
-
-    Ok(pool)
+/// Keep the same per-operation accounting as the command queue. The
+/// hardware wait now covers PostgreSQL checkout and the admission locks.
+pub(crate) struct WriteAdmission<'a> {
+    operation: &'a str,
+    started: Instant,
+    retries: usize,
+    attempts: usize,
 }
 
-pub async fn begin_immediate_with_retry<'a>(
-    pool: &'a SqlitePool,
-    operation: &str,
-) -> Result<Transaction<'static, Sqlite>> {
-    let wait_started = Instant::now();
-    let mut retries = 0usize;
+impl<'a> WriteAdmission<'a> {
+    pub(crate) fn new(operation: &'a str) -> Self {
+        Self { operation, started: Instant::now(), retries: 0, attempts: 0 }
+    }
 
-    loop {
-        match pool.begin_with("BEGIN IMMEDIATE").await {
-            Ok(tx) => {
-                let wait_ms = wait_started.elapsed().as_millis() as u64;
-                record_write_lock_metrics(wait_ms, retries, false);
-                if retries > 0 || wait_ms >= 10 {
-                    info!(
-                        db_operation = operation,
-                        write_lock_wait_ms = wait_ms,
-                        busy_retries = retries,
-                        "sqlite write lock acquired"
-                    );
-                } else {
-                    debug!(
-                        db_operation = operation,
-                        write_lock_wait_ms = wait_ms,
-                        busy_retries = retries,
-                        "sqlite write lock acquired"
-                    );
-                }
-                return Ok(tx);
-            }
-            Err(error) if is_sqlite_busy_error(&error) && retries < SQLITE_BUSY_RETRY_ATTEMPTS => {
-                let delay = SQLITE_BUSY_RETRY_BASE_DELAY * (1u32 << retries);
-                retries += 1;
-                warn!(
-                    db_operation = operation,
-                    busy_retries = retries,
-                    backoff_ms = delay.as_millis() as u64,
-                    error = %error,
-                    "sqlite busy while acquiring write lock; retrying"
-                );
-                sleep(delay).await;
-            }
-            Err(error) => {
-                if is_sqlite_busy_error(&error) {
-                    let wait_ms = wait_started.elapsed().as_millis() as u64;
-                    record_write_lock_metrics(wait_ms, retries, true);
-                }
-                return Err(error.into());
-            }
+    pub(crate) fn acquired(self) {
+        let wait_ms = self.started.elapsed().as_millis() as u64;
+        if self.retries > 0 || wait_ms >= 10 {
+            info!(
+                db_operation = self.operation,
+                write_lock_wait_ms = wait_ms,
+                busy_retries = self.retries,
+                physical_attempts = self.attempts,
+                "PostgreSQL write lock acquired"
+            );
+        } else {
+            debug!(
+                db_operation = self.operation,
+                write_lock_wait_ms = wait_ms,
+                busy_retries = self.retries,
+                physical_attempts = self.attempts,
+                "PostgreSQL write lock acquired"
+            );
         }
     }
+}
+
+pub async fn begin_immediate_with_retry(
+    pool: &PgPool,
+    operation: &str,
+) -> Result<Transaction<'static, Postgres>> {
+    let admission = WriteAdmission::new(operation);
+    let tx = pool.begin().await?;
+    admit_checked_out(pool, admission, tx).await
+}
+
+/// No statement may precede the authority barrier on this transaction.
+/// Reserving a command connection must not fence independent publishers.
+pub(crate) async fn admit_checked_out(
+    pool: &PgPool,
+    mut admission: WriteAdmission<'_>,
+    mut tx: Transaction<'static, Postgres>,
+) -> Result<Transaction<'static, Postgres>> {
+    let operation = admission.operation;
+    admission.attempts += 1;
+    let store = crate::session_store::get(pool)
+        .ok_or_else(|| anyhow::anyhow!("execution_owner_required"))?;
+    crate::session_store::authority::native::require_confirmed(&store)?;
+    // The archive uses the exclusive form of key zero. Order all controls
+    // before native dispatch and take the frontier lock on the same connection
+    // as every subsequent authorization check, command and receipt.
+    store.lock_pg(&mut tx).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,1)),
+        pg_advisory_xact_lock(hashtextextended($1,3)),
+        set_config('lock_timeout','3s',true),set_config('statement_timeout','5s',true)")
+        .bind(&store.id).execute(&mut *tx).await?;
+    sqlx::query("SELECT 1 FROM public.execution_frontiers f
+        WHERE store_id=$1 AND applied_seq=$2 AND token=$3 AND NOT EXISTS (
+          SELECT 1 FROM public.publication_guards q
+          WHERE q.store_id=f.store_id AND q.relation='review_source_quarantine')
+        FOR UPDATE OF f")
+        .bind(&store.id).bind(store.execution_confirmed()).bind(store.execution_token())
+        .fetch_one(&mut *tx).await?;
+    let wait_ms = admission.started.elapsed().as_millis() as u64;
+    record_write_lock_metrics(wait_ms, 0, false);
+    debug!(db_operation=operation, physical_wait_ms=wait_ms, busy_retries=0,
+        "PostgreSQL command lock acquired");
+    admission.acquired();
+    Ok(tx)
 }
 
 pub fn log_write_transaction(operation: &str, transaction_started: Instant) {
@@ -204,24 +167,13 @@ pub fn log_write_transaction(operation: &str, transaction_started: Instant) {
         debug!(
             db_operation = operation,
             write_transaction_ms = elapsed_ms,
-            "sqlite write transaction committed"
+            "PostgreSQL write transaction committed"
         );
     } else {
         info!(
             db_operation = operation,
             write_transaction_ms = elapsed_ms,
-            "sqlite write transaction committed"
+            "PostgreSQL write transaction committed"
         );
     }
-}
-
-fn is_sqlite_busy_error(error: &sqlx::Error) -> bool {
-    let sqlx::Error::Database(database_error) = error else {
-        return false;
-    };
-    let code = database_error.code().map(|code| code.to_string());
-    let message = database_error.message().to_ascii_lowercase();
-    matches!(code.as_deref(), Some("5") | Some("6"))
-        || message.contains("database is locked")
-        || message.contains("database is busy")
 }

@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{ideas, projections, runs, stages};
 use domain::commands::{CallerContext, CancelRunCmd, Command, PrincipalClass, StartRunCmd};
 use domain::idea::Idea;
@@ -23,7 +22,7 @@ use parity_control::{
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 #[derive(Debug, Deserialize)]
 struct RuntimeEvents {
@@ -187,7 +186,7 @@ fn fixture_replay_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
-async fn fixture_pool(path: &Path) -> Result<SqlitePool> {
+async fn fixture_pool(path: &Path) -> Result<PgPool> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -201,7 +200,7 @@ async fn fixture_pool(path: &Path) -> Result<SqlitePool> {
                 .with_context(|| format!("remove stale {}", candidate.display()))?;
         }
     }
-    let pool = create_pool(&format!("sqlite://{}", path.to_string_lossy()))
+    let pool = crate::pg_fixture::open(&format!("{}", path.to_string_lossy()))
         .await
         .with_context(|| format!("create fixture DB {}", path.display()))?;
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
@@ -210,7 +209,7 @@ async fn fixture_pool(path: &Path) -> Result<SqlitePool> {
     Ok(pool)
 }
 
-fn make_handler(pool: SqlitePool) -> CommandHandler {
+fn make_handler(pool: PgPool) -> CommandHandler {
     CommandHandler::new(pool.clone(), event_bus::new_bus(64), WorkQueue::new(pool))
 }
 
@@ -1015,7 +1014,7 @@ fn compare_surface(
 }
 
 async fn annotate_fixture_report_artifact_metadata(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     expected_artifacts: &Value,
 ) -> Result<()> {
@@ -1027,13 +1026,18 @@ async fn annotate_fixture_report_artifact_metadata(
         let Some(name) = a["name"].as_str() else {
             continue;
         };
-        let rk = a["report_kind"].as_str();
-        sqlx::query("UPDATE artifacts SET contract_id = ?, report_kind = ?, report_version = CASE WHEN ? IS NULL THEN report_version ELSE 1 END WHERE run_id = ? AND name = ?")
-            .bind(a["contract_id"].as_str().unwrap_or("claude.output"))
-            .bind(rk).bind(rk).bind(run_id.to_string()).bind(name).execute(pool).await?;
-        if let Some(rk) = rk {
-            sqlx::query("UPDATE artifact_index SET report_kind = ? WHERE run_id = ? AND name = ?")
-                .bind(rk)
+        let report_kind = artifact["report_kind"].as_str();
+        sqlx::query("UPDATE artifacts SET contract_id = $1, report_kind = $2, report_version = CASE WHEN $3::text IS NULL THEN report_version ELSE 1 END WHERE run_id = $4 AND name = $5")
+            .bind(artifact["contract_id"].as_str().unwrap_or("claude.output"))
+            .bind(report_kind)
+            .bind(report_kind)
+            .bind(run_id.to_string())
+            .bind(name)
+            .execute(pool)
+            .await?;
+        if let Some(report_kind) = report_kind {
+            sqlx::query("UPDATE artifact_index SET report_kind = $1 WHERE run_id = $2 AND name = $3")
+                .bind(report_kind)
                 .bind(run_id.to_string())
                 .bind(name)
                 .execute(pool)
@@ -1045,7 +1049,7 @@ async fn annotate_fixture_report_artifact_metadata(
 
 async fn process_due_replay_item(
     executor: &engine::executor::BackgroundExecutor,
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
 ) -> Result<bool> {
     // The scheduler admits through the previous whole UTC second. A newly
@@ -1056,7 +1060,7 @@ async fn process_due_replay_item(
             return Ok(true);
         }
         let pending: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM work_items WHERE run_id=? AND status='pending')",
+            "SELECT EXISTS(SELECT 1 FROM work_items WHERE run_id=$1 AND status='pending')",
         )
         .bind(run.to_string())
         .fetch_one(pool)
@@ -1192,7 +1196,7 @@ async fn proposal_041_explicit_empty_task_records_discovery_but_missing_output_s
             sqlx::query_scalar("SELECT status FROM work_items WHERE kind='invoke_agent'")
                 .fetch_one(&pool)
                 .await?;
-        let (missing,rejected,stale):(i64,i64,i64)=sqlx::query_as("SELECT missing_required_output_count,rejected_output_count,stale_output_count FROM agent_execution_discovery_diagnostics WHERE agent_execution_id=?")
+        let (missing,rejected,stale):(i64,i64,i64)=sqlx::query_as("SELECT missing_required_output_count,rejected_output_count,stale_output_count FROM agent_execution_discovery_diagnostics WHERE agent_execution_id=$1")
             .bind(&agent).fetch_one(&pool).await?;
         if required {
             assert_eq!(status, "failed");
@@ -1202,7 +1206,7 @@ async fn proposal_041_explicit_empty_task_records_discovery_but_missing_output_s
             assert_eq!(status, "completed");
             assert_eq!(work, "completed");
             assert_eq!((missing, rejected, stale), (0, 0, 0));
-            let matching:i64=sqlx::query_scalar("SELECT COUNT(*) FROM artifact_source_generation_claims c JOIN work_items w ON w.id=c.source_work_item_id WHERE c.agent_execution_id=? AND c.run_id=w.run_id AND c.claim_state IN ('active','closed')")
+            let matching:i64=sqlx::query_scalar("SELECT COUNT(*) FROM artifact_source_generation_claims c JOIN work_items w ON w.id=c.source_work_item_id WHERE c.agent_execution_id=$1 AND c.run_id=w.run_id AND c.claim_state IN ('active','closed')")
                 .bind(&agent).fetch_one(&pool).await?;
             assert_eq!(
                 matching, 1,
@@ -1214,7 +1218,7 @@ async fn proposal_041_explicit_empty_task_records_discovery_but_missing_output_s
 }
 
 async fn drive_runtime_events_through_executor(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     runtime_events: &RuntimeEvents,
     operator_decisions: &Value,
@@ -2030,5 +2034,7 @@ fn proposal_041_gate_script_implements_reclaim_matrix_cases() -> Result<()> {
     Ok(())
 }
 
-#[path = "../../domain/test-support/records.rs"]
-mod test_records;
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

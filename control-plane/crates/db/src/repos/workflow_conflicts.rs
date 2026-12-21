@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 use uuid::Uuid;
 
 use domain::ids::RunId;
@@ -9,7 +9,13 @@ use domain::workflow_conflict::{
     WorkflowConflictStatus, WorkflowTransitionCursorRecord,
 };
 
-#[derive(Clone, Debug, PartialEq)]
+mod blocking;
+mod transition;
+#[cfg(test)]
+mod transition_tests;
+pub(crate) use transition::{decode as decode_cursor, transition_facts};
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize,serde::Deserialize)]
 pub struct WorkflowConflictMetricEvent {
     pub event_id: String,
     /// Owning run id. Nullable since migration 031 to support
@@ -25,7 +31,7 @@ pub struct WorkflowConflictMetricEvent {
 }
 
 pub async fn upsert_conflict_by_fingerprint(
-    pool: &SqlitePool,
+    pool: &PgPool,
     record: &WorkflowConflictRecord,
 ) -> Result<WorkflowConflictRecord> {
     let mut tx = crate::writer::begin_repository_transaction(
@@ -39,13 +45,13 @@ pub async fn upsert_conflict_by_fingerprint(
 }
 
 pub async fn upsert_conflict_by_fingerprint_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     record: &WorkflowConflictRecord,
 ) -> Result<WorkflowConflictRecord> {
     let existing = sqlx::query(
         r#"SELECT record_json
            FROM workflow_conflicts
-           WHERE run_id = ?1 AND current_state_id = ?2 AND conflict_fingerprint = ?3"#,
+           WHERE run_id = $1 AND current_state_id = $2 AND conflict_fingerprint = $3"#,
     )
     .bind(&record.run_id)
     .bind(&record.current_state_id)
@@ -80,7 +86,7 @@ pub async fn upsert_conflict_by_fingerprint_tx(
 }
 
 pub async fn insert_advisory_rejection(
-    pool: &SqlitePool,
+    pool: &PgPool,
     record: &WorkflowAdvisoryRejectionRecord,
 ) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(
@@ -94,7 +100,7 @@ pub async fn insert_advisory_rejection(
             selected_transition_id, selected_next_state_id, advisory_next_stage_hint,
             advisory_next_action, advisory_hint_hash, advisory_hint_provenance_json,
             graph_membership_result, created_at, record_json)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
     )
     .bind(&record.rejection_id)
     .bind(&record.run_id)
@@ -141,21 +147,38 @@ pub async fn insert_advisory_rejection(
 }
 
 pub async fn get_current_blocking_conflict(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Option<WorkflowConflictRecord>> {
-    let mut tx = crate::writer::begin_repository_transaction(
-        pool,
-        "workflow_conflicts.get_current_blocking_conflict",
+    if let Some(store) = super::command_journal::postgres::owner(pool).await? {
+        return blocking::read(pool, &store, run_id).await;
+    }
+    let statuses = current_blocking_statuses();
+    assert_eq!(
+        statuses.len(),
+        3,
+        "workflow_conflicts SQL expects exactly three current blocking statuses"
+    );
+    let row = sqlx::query(
+        r#"SELECT record_json
+           FROM workflow_conflicts
+           WHERE run_id = $1 AND status IN ($2, $3, $4)
+           ORDER BY updated_at DESC, created_at DESC
+           LIMIT 1"#,
     )
-    .await?;
-    let record = get_current_blocking_conflict_tx(&mut tx, run_id).await?;
-    tx.commit().await?;
-    Ok(record)
+    .bind(run_id.to_string())
+    .bind(statuses[0].to_string())
+    .bind(statuses[1].to_string())
+    .bind(statuses[2].to_string())
+    .fetch_optional(pool)
+    .await
+    .context("get current blocking workflow conflict")?;
+
+    row.map(|row| decode_conflict_row(&row)).transpose()
 }
 
 pub async fn get_current_blocking_conflict_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
 ) -> Result<Option<WorkflowConflictRecord>> {
     let statuses = current_blocking_statuses();
@@ -167,7 +190,7 @@ pub async fn get_current_blocking_conflict_tx(
     let row = sqlx::query(
         r#"SELECT record_json
            FROM workflow_conflicts
-           WHERE run_id = ?1 AND status IN (?2, ?3, ?4)
+           WHERE run_id = $1 AND status IN ($2, $3, $4)
            ORDER BY updated_at DESC, created_at DESC
            LIMIT 1"#,
     )
@@ -186,7 +209,7 @@ pub async fn get_current_blocking_conflict_tx(
 /// Returns a HashMap keyed by run_id string. Runs without a blocking conflict
 /// are absent from the map. Designed for the runs-list query to avoid N+1 lookups.
 pub async fn get_blocking_conflicts_for_runs(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_ids: &[String],
 ) -> Result<std::collections::HashMap<String, WorkflowConflictRecord>> {
     if run_ids.is_empty() {
@@ -198,14 +221,12 @@ pub async fn get_blocking_conflicts_for_runs(
     let placeholders = run_ids
         .iter()
         .enumerate()
-        .map(|(i, _)| format!("?{}", i + 1))
+        .map(|(i, _)| format!("${}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
     let status_start = run_ids.len() + 1;
     let sql = format!(
-        "SELECT run_id, record_json FROM workflow_conflicts \
-         WHERE run_id IN ({}) AND status IN (?{}, ?{}, ?{}) \
-         ORDER BY run_id, updated_at DESC, created_at DESC",
+        "SELECT run_id, record_json FROM workflow_conflicts WHERE run_id IN ({}) AND status IN (${}, ${}, ${}) ORDER BY run_id, updated_at DESC, created_at DESC",
         placeholders,
         status_start,
         status_start + 1,
@@ -237,13 +258,13 @@ pub async fn get_blocking_conflicts_for_runs(
 }
 
 pub async fn list_conflict_history_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Vec<WorkflowConflictRecord>> {
     let rows = sqlx::query(
         r#"SELECT record_json
            FROM workflow_conflicts
-           WHERE run_id = ?1
+           WHERE run_id = $1
            ORDER BY created_at ASC, updated_at ASC"#,
     )
     .bind(run_id.to_string())
@@ -255,13 +276,13 @@ pub async fn list_conflict_history_for_run(
 }
 
 pub async fn list_advisory_rejections_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Vec<WorkflowAdvisoryRejectionRecord>> {
     let rows = sqlx::query(
         r#"SELECT record_json
            FROM workflow_advisory_rejections
-           WHERE run_id = ?1
+           WHERE run_id = $1
            ORDER BY created_at ASC"#,
     )
     .bind(run_id.to_string())
@@ -273,24 +294,24 @@ pub async fn list_advisory_rejections_for_run(
 }
 
 pub async fn upsert_implementation_handoff_status(
-    pool: &SqlitePool,
+    pool: &PgPool,
     status: &ImplementationHandoffStatus,
 ) -> Result<()> {
     crate::execute_repository_write!(
         pool,
         "workflow_conflicts.upsert_implementation_handoff_status",
         sqlx::query(
-            r#"INSERT INTO implementation_handoff_statuses
-           (run_id, current_state_id, task_name, code_writer_start_status,
-            status, updated_at, record_json)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-           ON CONFLICT(run_id) DO UPDATE SET
-             current_state_id = excluded.current_state_id,
-             task_name = excluded.task_name,
-             code_writer_start_status = excluded.code_writer_start_status,
-             status = excluded.status,
-             updated_at = excluded.updated_at,
-             record_json = excluded.record_json"#,
+            r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::text AS current_state_id, ($3)::text AS task_name, ($4)::text AS code_writer_start_status, ($5)::text AS status, ($6)::text AS updated_at, ($7)::text AS record_json
+), changed AS (
+    UPDATE implementation_handoff_statuses SET current_state_id = excluded.current_state_id, task_name = excluded.task_name, code_writer_start_status = excluded.code_writer_start_status, status = excluded.status, updated_at = excluded.updated_at, record_json = excluded.record_json
+    FROM proposed excluded WHERE (implementation_handoff_statuses.run_id=excluded.run_id) RETURNING 1
+), added AS (
+    INSERT INTO implementation_handoff_statuses (run_id,current_state_id,task_name,code_writer_start_status,status,updated_at,record_json)
+    SELECT excluded.run_id,excluded.current_state_id,excluded.task_name,excluded.code_writer_start_status,excluded.status,excluded.updated_at,excluded.record_json FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM implementation_handoff_statuses WHERE (implementation_handoff_statuses.run_id=excluded.run_id)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         )
         .bind(&status.run_id)
         .bind(&status.current_state_id)
@@ -305,13 +326,13 @@ pub async fn upsert_implementation_handoff_status(
 }
 
 pub async fn get_implementation_handoff_status(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Option<ImplementationHandoffStatus>> {
     let row = sqlx::query(
         r#"SELECT record_json
            FROM implementation_handoff_statuses
-           WHERE run_id = ?1"#,
+           WHERE run_id = $1"#,
     )
     .bind(run_id.to_string())
     .fetch_optional(pool)
@@ -326,7 +347,7 @@ pub async fn get_implementation_handoff_status(
 }
 
 pub async fn upsert_transition_cursor(
-    pool: &SqlitePool,
+    pool: &PgPool,
     cursor: &WorkflowTransitionCursorRecord,
 ) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(
@@ -340,27 +361,21 @@ pub async fn upsert_transition_cursor(
 }
 
 pub async fn upsert_transition_cursor_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     cursor: &WorkflowTransitionCursorRecord,
 ) -> Result<()> {
     sqlx::query(
-        r#"INSERT INTO workflow_transition_cursors
-           (run_id, current_state_id, cursor_status, resume_policy, selected_transition_id,
-            selected_next_state_id, conflict_id, conflict_fingerprint, candidate_transition_hash,
-            terminal_failure_reason, updated_at, record_json)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-           ON CONFLICT(run_id) DO UPDATE SET
-             current_state_id = excluded.current_state_id,
-             cursor_status = excluded.cursor_status,
-             resume_policy = excluded.resume_policy,
-             selected_transition_id = excluded.selected_transition_id,
-             selected_next_state_id = excluded.selected_next_state_id,
-             conflict_id = excluded.conflict_id,
-             conflict_fingerprint = excluded.conflict_fingerprint,
-             candidate_transition_hash = excluded.candidate_transition_hash,
-             terminal_failure_reason = excluded.terminal_failure_reason,
-             updated_at = excluded.updated_at,
-             record_json = excluded.record_json"#,
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::text AS current_state_id, ($3)::text AS cursor_status, ($4)::text AS resume_policy, ($5)::text AS selected_transition_id, ($6)::text AS selected_next_state_id, ($7)::text AS conflict_id, ($8)::text AS conflict_fingerprint, ($9)::text AS candidate_transition_hash, ($10)::text AS terminal_failure_reason, ($11)::text AS updated_at, ($12)::text AS record_json
+), changed AS (
+    UPDATE workflow_transition_cursors SET current_state_id = excluded.current_state_id, cursor_status = excluded.cursor_status, resume_policy = excluded.resume_policy, selected_transition_id = excluded.selected_transition_id, selected_next_state_id = excluded.selected_next_state_id, conflict_id = excluded.conflict_id, conflict_fingerprint = excluded.conflict_fingerprint, candidate_transition_hash = excluded.candidate_transition_hash, terminal_failure_reason = excluded.terminal_failure_reason, updated_at = excluded.updated_at, record_json = excluded.record_json
+    FROM proposed excluded WHERE (workflow_transition_cursors.run_id=excluded.run_id) RETURNING 1
+), added AS (
+    INSERT INTO workflow_transition_cursors (run_id,current_state_id,cursor_status,resume_policy,selected_transition_id,selected_next_state_id,conflict_id,conflict_fingerprint,candidate_transition_hash,terminal_failure_reason,updated_at,record_json)
+    SELECT excluded.run_id,excluded.current_state_id,excluded.cursor_status,excluded.resume_policy,excluded.selected_transition_id,excluded.selected_next_state_id,excluded.conflict_id,excluded.conflict_fingerprint,excluded.candidate_transition_hash,excluded.terminal_failure_reason,excluded.updated_at,excluded.record_json FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM workflow_transition_cursors WHERE (workflow_transition_cursors.run_id=excluded.run_id)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"#,
     )
     .bind(&cursor.run_id)
     .bind(&cursor.current_state_id)
@@ -381,13 +396,16 @@ pub async fn upsert_transition_cursor_tx(
 }
 
 pub async fn get_transition_cursor(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Option<WorkflowTransitionCursorRecord>> {
+    if let Some(store) = super::command_journal::postgres::owner(pool).await? {
+        return transition::read(pool, &store, run_id).await;
+    }
     let row = sqlx::query(
         r#"SELECT record_json
            FROM workflow_transition_cursors
-           WHERE run_id = ?1"#,
+           WHERE run_id = $1"#,
     )
     .bind(run_id.to_string())
     .fetch_optional(pool)
@@ -402,14 +420,14 @@ pub async fn get_transition_cursor(
 }
 
 pub async fn list_metric_events_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Vec<WorkflowConflictMetricEvent>> {
     let rows = sqlx::query(
         r#"SELECT event_id, run_id, conflict_id, metric_name, labels_json,
                   value, unit, occurred_at
            FROM workflow_conflict_metric_events
-           WHERE run_id = ?1
+           WHERE run_id = $1
            ORDER BY occurred_at ASC, event_id ASC"#,
     )
     .bind(run_id.to_string())
@@ -421,7 +439,7 @@ pub async fn list_metric_events_for_run(
 }
 
 pub async fn record_recovery_action_chosen_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     conflict: &WorkflowConflictRecord,
     action_class: &str,
     source_surface: &str,
@@ -450,29 +468,35 @@ pub async fn record_recovery_action_chosen_tx(
 }
 
 pub async fn record_phase_c_validation_outcome_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
     outcome: &str,
     source: &str,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
-        tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(run_id.to_string()),
-            conflict_id: None,
-            metric_name: "phase_c_validation_outcome_total".to_string(),
-            labels_json: serde_json::json!({
-                "outcome": outcome,
-                "source": source,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
-    )
-    .await
+    let event = phase_c_validation_outcome_event(run_id, outcome, source, occurred_at);
+    insert_metric_event_tx(tx, &event).await
+}
+
+pub fn phase_c_validation_outcome_event(
+    run_id: RunId,
+    outcome: &str,
+    source: &str,
+    occurred_at: DateTime<Utc>,
+) -> WorkflowConflictMetricEvent {
+    WorkflowConflictMetricEvent {
+        event_id: Uuid::new_v4().to_string(),
+        run_id: Some(run_id.to_string()),
+        conflict_id: None,
+        metric_name: "phase_c_validation_outcome_total".to_string(),
+        labels_json: serde_json::json!({
+            "outcome": outcome,
+            "source": source,
+        }),
+        value: 1.0,
+        unit: "count".to_string(),
+        occurred_at,
+    }
 }
 
 /// OPS-001 (P017 R2 audit): record one `lead_mediation_attempt_total`
@@ -490,7 +514,7 @@ pub async fn record_phase_c_validation_outcome_tx(
 /// `mediation_record_id` keeps attempts grouped per-mediation so the
 /// metric remains bounded label-cardinality wise.
 pub async fn record_lead_mediation_attempt_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     conflict_id: Option<&str>,
     mediation_record_id: &str,
@@ -531,7 +555,7 @@ pub async fn record_lead_mediation_attempt_tx(
 /// `source_surface` indicates where the decision was recorded (e.g.
 /// `legacy_discovery_override`, `phase_c_inventory`).
 pub async fn record_external_catalog_warning_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     warning_kind: &str,
     decision: &str,
@@ -567,7 +591,7 @@ pub async fn record_external_catalog_warning_tx(
 /// specifically to support this daemon-level event without an FK
 /// violation.
 pub async fn record_phase_c_validation_failure_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     failure_kind: &str,
     workflow_path: Option<&str>,
     catalog_path: Option<&str>,
@@ -596,7 +620,7 @@ pub async fn record_phase_c_validation_failure_tx(
 }
 
 pub async fn record_phase_c_validation_failure(
-    pool: &SqlitePool,
+    pool: &PgPool,
     failure_kind: &str,
     workflow_path: Option<&str>,
     catalog_path: Option<&str>,
@@ -623,7 +647,7 @@ pub async fn record_phase_c_validation_failure(
 /// orchestrator finds an existing active mediation while attempting to
 /// create a new one for the same conflict (resume idempotency).
 pub async fn record_duplicate_mediation_session_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     conflict_id: &str,
     mediation_record_id: &str,
@@ -656,7 +680,7 @@ pub async fn record_duplicate_mediation_session_tx(
 ///
 /// `value` is a ratio in [0, 1] — fraction of expected fields present.
 pub async fn record_report_readback_completeness_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     conflict_id: Option<&str>,
     expected_fields: &[&str],
@@ -693,38 +717,51 @@ pub async fn record_report_readback_completeness_tx(
 /// daemon evaluates an executable catalog's external-catalog inventory
 /// and reaches an enforcement decision.
 pub async fn record_phase_c_lead_inventory_external_catalog_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: Option<&str>,
     inventory_result: &str,
     enforcement_decision: &str,
     catalog_path: Option<&str>,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
-        tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: run_id.map(|s| s.to_string()),
-            conflict_id: None,
-            metric_name: "phase_c_lead_inventory_external_catalog_total".to_string(),
-            labels_json: serde_json::json!({
-                "inventory_result": inventory_result,
-                "enforcement_decision": enforcement_decision,
-                "catalog_path": catalog_path,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
-    )
-    .await
+    let event = phase_c_lead_inventory_external_catalog_event(
+        run_id,
+        inventory_result,
+        enforcement_decision,
+        catalog_path,
+        occurred_at,
+    );
+    insert_metric_event_tx(tx, &event).await
+}
+
+pub fn phase_c_lead_inventory_external_catalog_event(
+    run_id: Option<&str>,
+    inventory_result: &str,
+    enforcement_decision: &str,
+    catalog_path: Option<&str>,
+    occurred_at: DateTime<Utc>,
+) -> WorkflowConflictMetricEvent {
+    WorkflowConflictMetricEvent {
+        event_id: Uuid::new_v4().to_string(),
+        run_id: run_id.map(|s| s.to_string()),
+        conflict_id: None,
+        metric_name: "phase_c_lead_inventory_external_catalog_total".to_string(),
+        labels_json: serde_json::json!({
+            "inventory_result": inventory_result,
+            "enforcement_decision": enforcement_decision,
+            "catalog_path": catalog_path,
+        }),
+        value: 1.0,
+        unit: "count".to_string(),
+        occurred_at,
+    }
 }
 
 /// OPS-002: emit `mediation_late_output_ignored_total` when a mediation
 /// completion arrives after the mediation is already terminal and the
 /// late output is ignored.
 pub async fn record_mediation_late_output_ignored_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     conflict_id: Option<&str>,
     mediation_record_id: &str,
@@ -754,7 +791,7 @@ pub async fn record_mediation_late_output_ignored_tx(
 /// advisory rejection record. Bounded labels: `current_state_id`,
 /// `graph_membership_result`.
 pub async fn record_advisory_rejection_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     current_state_id: &str,
     graph_membership_result: &str,
@@ -782,7 +819,7 @@ pub async fn record_advisory_rejection_tx(
 /// OPS-003: emit `invalid_next_stage_hint_non_blocking_total` when an
 /// advisory next-stage hint is rejected as non-blocking.
 pub async fn record_invalid_next_stage_hint_non_blocking_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     current_state_id: &str,
     advisory_next_action: Option<&str>,
@@ -811,7 +848,7 @@ pub async fn record_invalid_next_stage_hint_non_blocking_tx(
 /// when a blocking conflict is upserted. Lets dashboards count current
 /// conflicts by reason and status.
 pub async fn record_workflow_conflict_current_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     record: &WorkflowConflictRecord,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
@@ -837,7 +874,7 @@ pub async fn record_workflow_conflict_current_tx(
 /// OPS-003: emit `terminal_unverifiable_total` when a conflict
 /// transitions to `TerminalUnverifiable`, labeled by failure reason.
 pub async fn record_terminal_unverifiable_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     conflict_id: &str,
     terminal_failure_reason: Option<&str>,
@@ -864,7 +901,7 @@ pub async fn record_terminal_unverifiable_tx(
 /// OPS-002: emit `mediation_retry_budget_exhausted_total` when an
 /// owner-aware retry budget for a mediation is exhausted.
 pub async fn record_mediation_retry_budget_exhausted_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
     mediation_record_id: &str,
     provider_profile_id: Option<&str>,
@@ -894,7 +931,7 @@ pub async fn record_mediation_retry_budget_exhausted_tx(
 /// OPS-001: emit the Phase B dogfood mediation completion rate as a runtime
 /// metric event, keyed by the workflow/conflict dimensions promised by P017.
 pub async fn record_phase_b_dogfood_mediation_completion_rate_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: Option<&str>,
     workflow_id: &str,
     conflict_reason: &str,
@@ -903,31 +940,48 @@ pub async fn record_phase_b_dogfood_mediation_completion_rate_tx(
     evidence_source: &str,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
-        tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: run_id.map(ToString::to_string),
-            conflict_id: None,
-            metric_name: "phase_b_dogfood_mediation_completion_rate".to_string(),
-            labels_json: serde_json::json!({
-                "workflow_id": workflow_id,
-                "conflict_reason": conflict_reason,
-                "sample_size": sample_size,
-                "evidence_source": evidence_source,
-            }),
-            value: completion_rate,
-            unit: "ratio".to_string(),
-            occurred_at,
-        },
-    )
-    .await
+    let event = phase_b_dogfood_mediation_completion_rate_event(
+        run_id,
+        workflow_id,
+        conflict_reason,
+        completion_rate,
+        sample_size,
+        evidence_source,
+        occurred_at,
+    );
+    insert_metric_event_tx(tx, &event).await
+}
+
+pub fn phase_b_dogfood_mediation_completion_rate_event(
+    run_id: Option<&str>,
+    workflow_id: &str,
+    conflict_reason: &str,
+    completion_rate: f64,
+    sample_size: i64,
+    evidence_source: &str,
+    occurred_at: DateTime<Utc>,
+) -> WorkflowConflictMetricEvent {
+    WorkflowConflictMetricEvent {
+        event_id: Uuid::new_v4().to_string(),
+        run_id: run_id.map(ToString::to_string),
+        conflict_id: None,
+        metric_name: "phase_b_dogfood_mediation_completion_rate".to_string(),
+        labels_json: serde_json::json!({
+            "workflow_id": workflow_id,
+            "conflict_reason": conflict_reason,
+            "sample_size": sample_size,
+            "evidence_source": evidence_source,
+        }),
+        value: completion_rate,
+        unit: "ratio".to_string(),
+        occurred_at,
+    }
 }
 
 /// OPS-001: emit the Phase B dogfood operator-guidance sufficiency total as
 /// a runtime metric event, keyed by the action/result dimensions in P017.
 pub async fn record_phase_b_dogfood_operator_guidance_sufficient_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: Option<&str>,
     action_class: &str,
     result: &str,
@@ -935,34 +989,49 @@ pub async fn record_phase_b_dogfood_operator_guidance_sufficient_tx(
     evidence_source: &str,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
-        tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: run_id.map(ToString::to_string),
-            conflict_id: None,
-            metric_name: "phase_b_dogfood_operator_guidance_sufficient_total".to_string(),
-            labels_json: serde_json::json!({
-                "action_class": action_class,
-                "result": result,
-                "evidence_source": evidence_source,
-            }),
-            value: sufficient_count as f64,
-            unit: "count".to_string(),
-            occurred_at,
-        },
-    )
-    .await
+    let event = phase_b_dogfood_operator_guidance_sufficient_event(
+        run_id,
+        action_class,
+        result,
+        sufficient_count,
+        evidence_source,
+        occurred_at,
+    );
+    insert_metric_event_tx(tx, &event).await
+}
+
+pub fn phase_b_dogfood_operator_guidance_sufficient_event(
+    run_id: Option<&str>,
+    action_class: &str,
+    result: &str,
+    sufficient_count: i64,
+    evidence_source: &str,
+    occurred_at: DateTime<Utc>,
+) -> WorkflowConflictMetricEvent {
+    WorkflowConflictMetricEvent {
+        event_id: Uuid::new_v4().to_string(),
+        run_id: run_id.map(ToString::to_string),
+        conflict_id: None,
+        metric_name: "phase_b_dogfood_operator_guidance_sufficient_total".to_string(),
+        labels_json: serde_json::json!({
+            "action_class": action_class,
+            "result": result,
+            "evidence_source": evidence_source,
+        }),
+        value: sufficient_count as f64,
+        unit: "count".to_string(),
+        occurred_at,
+    }
 }
 
 pub async fn find_conflict_by_id_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     conflict_id: &str,
 ) -> Result<Option<WorkflowConflictRecord>> {
     let row = sqlx::query(
         r#"SELECT record_json
            FROM workflow_conflicts
-           WHERE conflict_id = ?1"#,
+           WHERE conflict_id = $1"#,
     )
     .bind(conflict_id)
     .fetch_optional(&mut **tx)
@@ -973,7 +1042,7 @@ pub async fn find_conflict_by_id_tx(
 }
 
 pub async fn transition_conflict_status(
-    pool: &SqlitePool,
+    pool: &PgPool,
     conflict_id: &str,
     status: WorkflowConflictStatus,
     transitioned_at: DateTime<Utc>,
@@ -1001,7 +1070,7 @@ pub async fn transition_conflict_status(
 }
 
 pub async fn transition_conflict_status_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     conflict_id: &str,
     status: WorkflowConflictStatus,
     transitioned_at: DateTime<Utc>,
@@ -1012,7 +1081,7 @@ pub async fn transition_conflict_status_tx(
     let row = sqlx::query(
         r#"SELECT record_json
            FROM workflow_conflicts
-           WHERE conflict_id = ?1"#,
+           WHERE conflict_id = $1"#,
     )
     .bind(conflict_id)
     .fetch_one(&mut **tx)
@@ -1052,7 +1121,7 @@ fn is_current_blocking_status(status: &WorkflowConflictStatus) -> bool {
 }
 
 async fn supersede_current_blocking_conflicts_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     current: &WorkflowConflictRecord,
 ) -> Result<()> {
     if !is_current_blocking_status(&current.status) {
@@ -1068,10 +1137,10 @@ async fn supersede_current_blocking_conflicts_tx(
     let rows = sqlx::query(
         r#"SELECT record_json
            FROM workflow_conflicts
-           WHERE run_id = ?1
-             AND current_state_id = ?2
-             AND conflict_id != ?3
-             AND status IN (?4, ?5, ?6)"#,
+           WHERE run_id = $1
+             AND current_state_id = $2
+             AND conflict_id != $3
+             AND status IN ($4, $5, $6)"#,
     )
     .bind(&current.run_id)
     .bind(&current.current_state_id)
@@ -1095,7 +1164,7 @@ async fn supersede_current_blocking_conflicts_tx(
 }
 
 async fn write_conflict_insert_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     record: &WorkflowConflictRecord,
 ) -> Result<()> {
     sqlx::query(
@@ -1106,7 +1175,7 @@ async fn write_conflict_insert_tx(
             mediation_record_id, created_at, updated_at, resolved_at,
             superseded_by_conflict_id, resolution_record_json, terminal_failure_reason,
             diagnostic_redaction_tier, record_json)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)"#,
     )
     .bind(&record.conflict_id)
     .bind(&record.conflict_fingerprint)
@@ -1137,7 +1206,7 @@ async fn write_conflict_insert_tx(
 }
 
 async fn write_conflict_update_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     record: &WorkflowConflictRecord,
 ) -> Result<()> {
     sqlx::query(conflict_update_sql())
@@ -1175,31 +1244,31 @@ async fn write_conflict_update_tx(
 
 fn conflict_update_sql() -> &'static str {
     r#"UPDATE workflow_conflicts
-       SET conflict_fingerprint = ?1,
-           run_id = ?2,
-           stage_execution_id = ?3,
-           lineage_id = ?4,
-           current_state_id = ?5,
-           reason = ?6,
-           operator_label = ?7,
-           status = ?8,
-           candidate_transitions_json = ?9,
-           candidate_transition_hash = ?10,
-           advisory_evidence_refs_json = ?11,
-           lead_agent_id = ?12,
-           mediation_record_id = ?13,
-           updated_at = ?14,
-           resolved_at = ?15,
-           superseded_by_conflict_id = ?16,
-           resolution_record_json = ?17,
-           terminal_failure_reason = ?18,
-           diagnostic_redaction_tier = ?19,
-           record_json = ?20
-       WHERE conflict_id = ?21"#
+       SET conflict_fingerprint = $1,
+           run_id = $2,
+           stage_execution_id = $3,
+           lineage_id = $4,
+           current_state_id = $5,
+           reason = $6,
+           operator_label = $7,
+           status = $8,
+           candidate_transitions_json = $9,
+           candidate_transition_hash = $10,
+           advisory_evidence_refs_json = $11,
+           lead_agent_id = $12,
+           mediation_record_id = $13,
+           updated_at = $14,
+           resolved_at = $15,
+           superseded_by_conflict_id = $16,
+           resolution_record_json = $17,
+           terminal_failure_reason = $18,
+           diagnostic_redaction_tier = $19,
+           record_json = $20
+       WHERE conflict_id = $21"#
 }
 
 async fn record_terminal_metric_events_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     record: &WorkflowConflictRecord,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
@@ -1301,15 +1370,15 @@ fn action_class(record: &WorkflowConflictRecord) -> String {
         .to_string()
 }
 
-async fn insert_metric_event_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+pub async fn insert_metric_event_tx(
+    tx: &mut Transaction<'_, Postgres>,
     event: &WorkflowConflictMetricEvent,
 ) -> Result<()> {
     sqlx::query(
         r#"INSERT INTO workflow_conflict_metric_events
            (event_id, run_id, conflict_id, metric_name, labels_json,
             value, unit, occurred_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
     )
     .bind(&event.event_id)
     .bind(&event.run_id)
@@ -1329,14 +1398,14 @@ async fn insert_metric_event_tx(
 /// to link it to a newly created mediation. Used by the orchestrator when Phase B
 /// mediation is initiated for an eligible conflict.
 pub async fn update_mediation_pointer(
-    pool: &SqlitePool,
+    pool: &PgPool,
     conflict_id: &str,
     lead_agent_id: &str,
     mediation_record_id: &str,
     status: WorkflowConflictStatus,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    let row = sqlx::query(r#"SELECT record_json FROM workflow_conflicts WHERE conflict_id = ?1"#)
+    let row = sqlx::query(r#"SELECT record_json FROM workflow_conflicts WHERE conflict_id = $1"#)
         .bind(conflict_id)
         .fetch_one(pool)
         .await
@@ -1361,14 +1430,14 @@ pub async fn update_mediation_pointer(
 /// Transaction variant of update_mediation_pointer for use inside an
 /// existing IMMEDIATE transaction (MF-PRE-ENABLE-002).
 pub async fn update_mediation_pointer_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     conflict_id: &str,
     lead_agent_id: &str,
     mediation_record_id: &str,
     status: WorkflowConflictStatus,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    let row = sqlx::query(r#"SELECT record_json FROM workflow_conflicts WHERE conflict_id = ?1"#)
+    let row = sqlx::query(r#"SELECT record_json FROM workflow_conflicts WHERE conflict_id = $1"#)
         .bind(conflict_id)
         .fetch_one(&mut **tx)
         .await
@@ -1384,12 +1453,12 @@ pub async fn update_mediation_pointer_tx(
     Ok(())
 }
 
-fn decode_conflict_row(row: &sqlx::sqlite::SqliteRow) -> Result<WorkflowConflictRecord> {
+fn decode_conflict_row(row: &sqlx::postgres::PgRow) -> Result<WorkflowConflictRecord> {
     let raw: String = row.get("record_json");
     serde_json::from_str(&raw).context("decode WorkflowConflictRecord")
 }
 
-fn decode_rejection_row(row: &sqlx::sqlite::SqliteRow) -> Result<WorkflowAdvisoryRejectionRecord> {
+fn decode_rejection_row(row: &sqlx::postgres::PgRow) -> Result<WorkflowAdvisoryRejectionRecord> {
     let raw: String = row.get("record_json");
     serde_json::from_str(&raw).context("decode WorkflowAdvisoryRejectionRecord")
 }

@@ -77,7 +77,7 @@ async fn assert_trust_admission(cancel_during_check: bool, fail_open: bool) {
     let trust_directory = dir.path().canonicalize().unwrap().join("project-trust");
     let trust = Arc::new(ProjectTrustStore::new(trust_directory.clone()));
     let database = dir.path().join("db.sqlite");
-    let pool = db::pool::create_pool(&format!("sqlite://{}?mode=rwc", database.display()))
+    let pool = pg_fixture::open(&format!("{}", database.display()))
         .await
         .unwrap();
     let writer = Arc::new(DbWriter::new(pool.clone()));
@@ -234,7 +234,7 @@ async fn assert_trust_admission(cancel_during_check: bool, fail_open: bool) {
         );
         assert_eq!(provider_prepare_calls.load(Ordering::SeqCst), 0);
         assert_eq!(
-            sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM xcode_project_holds"),
+            pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM xcode_project_holds"),
             1
         );
         drop((executor, runtime));
@@ -553,8 +553,8 @@ async fn assert_trust_admission(cancel_during_check: bool, fail_open: bool) {
     pool.close().await;
 }
 
-async fn make_pending_items_due(pool: &sqlx::SqlitePool, run_id: RunId) {
-    sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE run_id = ?2 AND status = 'pending'")
+async fn make_pending_items_due(pool: &sqlx::PgPool, run_id: RunId) {
+    sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE run_id = $2 AND status = 'pending'")
         .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
         .bind(run_id.to_string())
         .execute(pool)
@@ -563,7 +563,7 @@ async fn make_pending_items_due(pool: &sqlx::SqlitePool, run_id: RunId) {
 }
 
 async fn seed_run(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     stage_id: StageExecutionId,
     root: &domain::execution_root::ResolvedExecutionRoot,
@@ -739,7 +739,7 @@ impl HeadlessPeer for FixturePeer {
 // Interleave real cancellation persistence at the asynchronous trust boundary;
 // the trust decision itself still comes from the real, absent fixture store.
 struct CancelDuringTrustCheck {
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     store: Arc<ProjectTrustStore>,
 }
 #[async_trait::async_trait]
@@ -763,3 +763,8 @@ impl HeadlessProjectTrust for CancelDuringTrustCheck {
 
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

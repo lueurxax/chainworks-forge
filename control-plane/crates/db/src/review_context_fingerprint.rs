@@ -36,6 +36,13 @@ fn add_tree(root: &Path, path: &Path, digest: &mut Sha256, total: &mut u64) -> R
             add_tree(root, &entry.path(), digest, total)?;
         }
     } else if metadata.is_file() {
+        // Keep the shared build independent of the retired SQL archive.
+        if path.extension().is_some_and(|ext| ext == "sql")
+            && (path.parent() == Some(root.join("control-plane/crates/db/migrations").as_path())
+                || path.parent() == Some(root.join("control-plane/crates/db/historical-migrations").as_path()))
+        {
+            return Ok(());
+        }
         *total = total
             .checked_add(metadata.len())
             .ok_or(anyhow::anyhow!("review_context_gate_source_unavailable"))?;

@@ -2,9 +2,14 @@ use chrono::{Duration, Utc};
 use db::repos::work_items;
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 
-#[path = "fixtures/registered_pool.rs"]
-mod pool_fixture;
-use pool_fixture::registered_pool as test_pool;
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .expect("test shared DbWriter registration failed");
+    pool
+}
 
 fn work_item(id: &str, kind: WorkItemKind) -> WorkItem {
     let now = Utc::now();
@@ -78,4 +83,9 @@ async fn proposal_058_invoke_claim_helpers_select_then_mark_in_one_transaction()
         .unwrap();
     assert_eq!(persisted.len(), 1);
     assert_eq!(persisted[0].id, "invoke-1");
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

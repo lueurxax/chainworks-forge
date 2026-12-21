@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use anyhow::{ensure, Result};
 use domain::{ids::RunId, review_context::SourceReference};
 use serde_json::Value;
-use sqlx::SqliteConnection;
+use sqlx::PgConnection;
 
 use crate::repos::review_context::verify_source_tx;
 
@@ -126,7 +126,7 @@ pub(super) fn compare(expected: &Value, actual: &Value, run: RunId) -> (Value, V
 }
 
 pub(super) async fn verify_sources(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     value: &Value,
     run: RunId,
 ) -> Result<()> {

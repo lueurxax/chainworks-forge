@@ -56,7 +56,61 @@ impl BackgroundExecutor {
         Err(original.context(ProviderReconciliationRequired { diagnostic }))
     }
 
-    async fn ordinary_read_only_storage_retry(
+    // The restart retry proof and live, zero-output settlement both require
+    // the original running attempt and its active, unsuperseded claim. Only
+    // the latter may run inside the terminal writer transaction.
+    async fn active_versioned_attempt<'a>(
+        connection: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+        captured: &WorkItem,
+        expected: domain::ids::AgentExecutionId,
+    ) -> Result<Option<(String, String, Option<String>)>> {
+        Ok(sqlx::query_as(
+            "SELECT w.payload_json,r.workflow_snapshot_json,a.session_generation_id FROM work_items w
+             JOIN runs r ON r.id=w.run_id AND r.cancellation_requested_at IS NULL
+             JOIN stage_executions s ON s.id=forge.field(w.payload_json,'$.stage_execution_id')
+               AND s.run_id=r.id AND s.status='running' AND s.stage_id=w.stage_id AND s.stage_id=r.current_state
+             JOIN agent_executions a ON a.id=$2 AND a.stage_execution_id=s.id AND a.status='running'
+               AND a.agent_id=forge.field(w.payload_json,'$.agent_id')
+             JOIN artifact_source_generation_claims c ON c.run_id=r.id AND c.owner_kind='stage_execution'
+               AND c.owner_id=s.id AND c.stage_execution_id=s.id AND c.agent_execution_id=a.id
+               AND c.source_work_item_id=w.id AND c.claim_state='active' AND c.closed_at IS NULL
+               AND c.current_session_generation_id IS NOT DISTINCT FROM a.session_generation_id
+               AND c.superseding_work_item_id IS NULL AND c.superseded_at IS NULL AND c.superseded_by_agent_execution_id IS NULL
+             WHERE w.id=$1 AND w.kind='invoke_agent' AND w.status='running' AND w.attempt_count=$3
+               AND w.run_id=$4 AND w.stage_id IS NOT DISTINCT FROM $5 AND r.status IN ('running','waiting_approval')
+               AND forge.field(w.payload_json,'$.p058_claimed.agent_execution_id')=a.id
+               AND NOT EXISTS(SELECT 1 FROM host_interruption_affected_executions h WHERE h.agent_execution_id=a.id)
+               AND NOT EXISTS(SELECT 1 FROM workflow_output_generations g WHERE g.run_id=r.id AND g.agent_execution_id=a.id)",
+        ).bind(&captured.id).bind(expected.to_string()).bind(captured.attempt_count)
+            .bind(captured.run_id.map(|id| id.to_string())).bind(captured.stage_id.as_deref())
+            .fetch_optional(connection).await?)
+    }
+
+    pub(super) async fn check_empty_attempt(
+        tx: &mut db::writer::QueuedTransaction,
+        captured: &WorkItem,
+        expected: domain::ids::AgentExecutionId,
+        generation: i64,
+        session_generation: Option<&str>,
+    ) -> Result<()> {
+        let (current, _, bound_session) = Self::active_versioned_attempt(&mut ***tx, captured, expected)
+            .await?.context("empty_output_attempt_changed")?;
+        // The captured bytes already incorporate the successful session CAS.
+        // Only the three fields written by pin() may still differ.
+        let mut pinned: serde_json::Value = serde_json::from_str(&captured.payload_json)?;
+        pinned["workflow_data_plane"] = serde_json::json!("forge_api_v1");
+        pinned["workflow_output_execution"] = serde_json::json!(expected);
+        pinned["workflow_output_generation"] = serde_json::json!(generation);
+        anyhow::ensure!(
+            bound_session.as_deref() == session_generation
+                && pinned["task_outputs"].as_array().is_some_and(Vec::is_empty)
+                && serde_json::from_str::<serde_json::Value>(&current)? == pinned,
+            "empty_output_source_changed"
+        );
+        Ok(())
+    }
+
+    pub(super) async fn ordinary_read_only_storage_retry(
         &self,
         captured: &WorkItem,
         expected: Option<domain::ids::AgentExecutionId>,
@@ -67,26 +121,8 @@ impl BackgroundExecutor {
         }
         let captured_payload: serde_json::Value = serde_json::from_str(&captured.payload_json)?;
         if !ordinary_read_only_payload(&captured_payload) { return Ok(false); }
-        let current: Option<(String,String)> = sqlx::query_as(
-            "SELECT w.payload_json,r.workflow_snapshot_json FROM work_items w
-             JOIN runs r ON r.id=w.run_id AND r.cancellation_requested_at IS NULL
-             JOIN stage_executions s ON s.id=json_extract(w.payload_json,'$.stage_execution_id')
-               AND s.run_id=r.id AND s.status='running' AND s.stage_id=w.stage_id AND s.stage_id=r.current_state
-             JOIN agent_executions a ON a.id=?2 AND a.stage_execution_id=s.id AND a.status='running'
-               AND a.agent_id=json_extract(w.payload_json,'$.agent_id')
-             JOIN artifact_source_generation_claims c ON c.run_id=r.id AND c.owner_kind='stage_execution'
-               AND c.owner_id=s.id AND c.stage_execution_id=s.id AND c.agent_execution_id=a.id
-               AND c.source_work_item_id=w.id AND c.claim_state='active' AND c.closed_at IS NULL
-               AND c.superseding_work_item_id IS NULL AND c.superseded_at IS NULL AND c.superseded_by_agent_execution_id IS NULL
-             WHERE w.id=?1 AND w.kind='invoke_agent' AND w.status='running' AND w.attempt_count=?3
-               AND w.run_id=?4 AND w.stage_id IS ?5 AND r.status IN ('running','waiting_approval')
-               AND json_extract(w.payload_json,'$.p058_claimed.agent_execution_id')=a.id
-               AND NOT EXISTS(SELECT 1 FROM host_interruption_affected_executions h WHERE h.agent_execution_id=a.id)
-               AND NOT EXISTS(SELECT 1 FROM workflow_output_generations g WHERE g.run_id=r.id AND g.agent_execution_id=a.id)",
-        ).bind(&captured.id).bind(expected.to_string()).bind(captured.attempt_count)
-            .bind(captured.run_id.map(|id| id.to_string())).bind(captured.stage_id.as_deref())
-            .fetch_optional(&self.pool).await?;
-        let Some((current,workflow)) = current else { return Ok(false); };
+        let current = Self::active_versioned_attempt(&self.pool, captured, expected).await?;
+        let Some((current,workflow,_)) = current else { return Ok(false); };
         let current: serde_json::Value = serde_json::from_str(&current)?;
         let workflow: serde_json::Value = serde_json::from_str(&workflow)?;
         if !ordinary_read_only_payload(&current)

@@ -21,11 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{DiscoveredArtifact, DiscoveredArtifactSourceKind, ExecutionRequest};
 
-const NAMES: [&str; 3] = [
-    "proposal_current",
-    "proposal_revision_summary",
-    "proposal_feedback_coverage",
-];
+use domain::provider::OLLAMA_TEXT_REFINEMENT_OUTPUTS as NAMES;
 
 pub(super) struct PrivateFile {
     file: File,

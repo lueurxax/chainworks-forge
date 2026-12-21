@@ -1,6 +1,7 @@
-//! Opt-in, read-only diagnostics against the operator-selected live database.
-#![cfg(target_os = "macos")]
-
+//! Opt-in readback of an isolated restored diagnostic namespace.
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}
 use acp::{
     execution_root::resolve_execution_root, xcode_headless_host::TrustedProject,
     xcode_headless_runtime::HeadlessProjectTrust, xcode_project_trust::ProjectTrustStore,
@@ -11,18 +12,19 @@ use engine::{
 };
 
 #[tokio::test]
-#[ignore = "requires explicit CHAINWORKS_DIAGNOSTIC_DB and local run artifacts"]
+#[ignore = "requires an isolated restored PostgreSQL namespace and run artifacts"]
 async fn diagnose_saved_p070_admission_and_escalation() {
-    let path = std::env::var("CHAINWORKS_DIAGNOSTIC_DB").unwrap();
-    let options = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(&path)
-        .read_only(true)
-        .create_if_missing(false);
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .unwrap();
+    let path = std::env::var("CHAINWORKS_DIAGNOSTIC_OBJECTS").unwrap();
+    let owner = std::env::var("CHAINWORKS_DIAGNOSTIC_OWNER").unwrap().parse::<uuid::Uuid>().unwrap();
+    let fixture = pg_fixture::server().await.unwrap();
+    let options = (*fixture.connect_options()).clone().options([
+        ("default_transaction_read_only","on".to_owned()),
+        ("chainworks.store_id",owner.to_string()),
+        ("search_path","pg_catalog,forge,public".to_owned()),
+        ("chainworks.objects",path.clone())]);
+    let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2)
+        .connect_with(options).await.unwrap();
+    let _verified = db::session_store::Execution::inspect(pool.clone(),owner,std::path::Path::new(&path)).await.unwrap();
     let trust_path = std::path::Path::new(&path)
         .parent()
         .unwrap()
@@ -51,7 +53,7 @@ async fn diagnose_saved_p070_admission_and_escalation() {
             .unwrap()
             .unwrap();
         let plan = compile_run_plan_for_run(&run).unwrap().unwrap();
-        let raw: String = sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id = ?")
+        let raw: String = sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id = $1")
             .bind(format!("p058-invoke:{stage}:1"))
             .fetch_one(&pool)
             .await

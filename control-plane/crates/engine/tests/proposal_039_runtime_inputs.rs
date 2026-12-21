@@ -49,7 +49,7 @@ async fn activated() -> (Fixture, ManifestV1, Run) {
     (f, m, run)
 }
 
-fn make_executor(pool: &sqlx::SqlitePool) -> (BackgroundExecutor, Arc<Orchestrator>) {
+fn make_executor(pool: &sqlx::PgPool) -> (BackgroundExecutor, Arc<Orchestrator>) {
     let (ev, q) = (event_bus::new_bus(32), WorkQueue::new(pool.clone()));
     let orch = Arc::new(Orchestrator::new(pool.clone(), ev.clone(), q.clone()));
     let acp = Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![]));
@@ -131,7 +131,7 @@ async fn res_in(
 }
 
 async fn insert_stage_and_agent(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: domain::ids::RunId,
     stage_id: &str,
     label: &str,
@@ -145,8 +145,8 @@ async fn insert_stage_and_agent(
         AgentExecutionId::new(),
         chrono::Utc::now().to_rfc3339(),
     );
-    sqlite_fixture::execute!(pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES (?,?,?,?,?,0,1,?,?)", stage.to_string(), run_id.to_string(), stage_id, label, s_status, &now, &now);
-    sqlite_fixture::execute!(pool, "INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id) VALUES (?,?,?,?,?,?,?,'stage_execution',?)", agent.to_string(), stage.to_string(), agent_id, provider, a_status, &now, &now, stage.to_string());
+    pg_test_support::execute!(pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES (?,?,?,?,?,0,1,?,?)", stage.to_string(), run_id.to_string(), stage_id, label, s_status, &now, &now);
+    pg_test_support::execute!(pool, "INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id) VALUES (?,?,?,?,?,?,?,'stage_execution',?)", agent.to_string(), stage.to_string(), agent_id, provider, a_status, &now, &now, stage.to_string());
     (stage, agent)
 }
 
@@ -155,7 +155,7 @@ async fn installed_seed_and_human_findings_reach_review_and_planner_without_outp
     let (f, m, run) = activated().await;
     let mut task = m.target.plan.states["state_4_proposal_reviewed"].tasks[0].clone();
     task.inputs = vec!["proposal_current".into(), "audit_report".into()];
-    let before = sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts");
+    let before = pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts");
     let ctx = resolve_task_inputs(&f.pool, &run, &m.target.plan, &task)
         .await
         .unwrap()
@@ -219,7 +219,7 @@ async fn installed_seed_and_human_findings_reach_review_and_planner_without_outp
     .contains("scope undecided"));
     assert_eq!(
         before,
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts")
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts")
     );
 }
 
@@ -235,10 +235,10 @@ async fn provider_artifact(
         Uuid::new_v4().to_string(),
         Uuid::new_v4().to_string(),
     );
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,'state_5_proposal_refined','Refine','completed',0,1,'2026-09-20T02:00:00Z')", &stage, run.id.to_string());
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO agent_executions(id,stage_execution_id,agent_id,status,provider,started_at,completed_at) VALUES (?,?,'proposal_writer','completed','fixture','2026-09-20T02:00:00Z','2026-09-20T02:01:00Z')", &agent, &stage);
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO agent_execution_runtime_facts(agent_execution_id,output_settlement,valid_required_outputs,created_at,updated_at) VALUES (?,?,?,'2026-09-20T02:01:00Z','2026-09-20T02:01:00Z')", &agent, if valid {"valid_outputs_from_completed_execution"} else {"invalid_required_outputs"}, valid);
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,agent_execution_id,created_at) VALUES (?,?,'state_5_proposal_refined','proposal_writer','proposal_current','proposal_current','markdown',?,?,?,'fixture',?,?)", &id, run.id.to_string(), path.to_str().unwrap(), hex(&ContentDigest::of(bytes)), bytes.len() as i64, agent, if valid {"2026-09-20T02:01:00Z"} else {"2026-09-20T03:01:00Z"});
+    pg_test_support::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,'state_5_proposal_refined','Refine','completed',0,1,'2026-09-20T02:00:00Z')", &stage, run.id.to_string());
+    pg_test_support::execute!(&f.pool, "INSERT INTO agent_executions(id,stage_execution_id,agent_id,status,provider,started_at,completed_at) VALUES (?,?,'proposal_writer','completed','fixture','2026-09-20T02:00:00Z','2026-09-20T02:01:00Z')", &agent, &stage);
+    pg_test_support::execute!(&f.pool, "INSERT INTO agent_execution_runtime_facts(agent_execution_id,output_settlement,valid_required_outputs,created_at,updated_at) VALUES (?,?,?,'2026-09-20T02:01:00Z','2026-09-20T02:01:00Z')", &agent, if valid {"valid_outputs_from_completed_execution"} else {"invalid_required_outputs"}, valid);
+    pg_test_support::execute!(&f.pool, "INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,agent_execution_id,created_at) VALUES (?,?,'state_5_proposal_refined','proposal_writer','proposal_current','proposal_current','markdown',?,?,?,'fixture',?,?)", &id, run.id.to_string(), path.to_str().unwrap(), hex(&ContentDigest::of(bytes)), bytes.len() as i64, agent, if valid {"2026-09-20T02:01:00Z"} else {"2026-09-20T03:01:00Z"});
     id
 }
 
@@ -340,7 +340,7 @@ async fn production_declared_output_persistence_feeds_successor_input_without_me
         assert!(matches!(pred(&f, &run, &m, "proposal_current").await.unwrap(), OutputResolution::Missing));
         sqlx::query(sqlx::AssertSqlSafe(rst)).bind(agent.to_string()).execute(&f.pool).await.unwrap();
     }
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
         "UPDATE stage_executions SET stage_id='state_7_implementation_started' WHERE id=?",
         stage.to_string()
@@ -350,7 +350,7 @@ async fn production_declared_output_persistence_feeds_successor_input_without_me
         .unwrap_err()
         .to_string()
         .contains("undeclared plain output"));
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
         "UPDATE stage_executions SET stage_id='state_5_proposal_refined' WHERE id=?",
         stage.to_string()
@@ -469,7 +469,7 @@ async fn production_mixed_review_outputs_feed_the_gate_without_aggregate_fact_re
             .current_state;
         assert_eq!(next.as_deref(), Some("state_6_implementation_approval"));
         let artifact = resolved.artifact_id.unwrap();
-        sqlite_fixture::execute!(&f.pool, "DELETE FROM active_artifact_contracts WHERE run_id=? AND contract_id='proposal_review_summary_v2'", run.id.to_string());
+        pg_test_support::execute!(&f.pool, "DELETE FROM active_artifact_contracts WHERE run_id=? AND contract_id='proposal_review_summary_v2'", run.id.to_string());
         assert!(
             pred(&f, &run, &m, "proposal_review_summary").await.is_err(),
             "{artifact}"
@@ -499,7 +499,7 @@ async fn ordinary_frozen_provider_fallback_output_is_readable_only_with_bound_di
     db::repos::agent_execution_runtime_facts::upsert(&f.pool, &facts)
         .await
         .unwrap();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
         "UPDATE runs SET current_state='state_5_proposal_refined' WHERE id=?",
         run.id.to_string()
@@ -516,7 +516,7 @@ async fn ordinary_frozen_provider_fallback_output_is_readable_only_with_bound_di
         .iter()
         .any(|i| i.kind == db::work_item::WorkItemKind::InvokeAgent));
     let past = (chrono::Utc::now() - chrono::Duration::seconds(2)).to_rfc3339();
-    sqlite_fixture::execute!(&f.pool, "UPDATE work_items SET scheduled_at=? WHERE run_id=? AND kind='invoke_agent' AND status='pending'", past, run.id.to_string());
+    pg_test_support::execute!(&f.pool, "UPDATE work_items SET scheduled_at=? WHERE run_id=? AND kind='invoke_agent' AND status='pending'", past, run.id.to_string());
     let claimed = claim_next_invoke_agent_with_start(&f.pool)
         .await
         .unwrap()
@@ -589,7 +589,7 @@ async fn ordinary_frozen_provider_fallback_output_is_readable_only_with_bound_di
     ] {
         let mut changed = payload.clone();
         *changed.pointer_mut(ptr).unwrap() = json!("unbound");
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &f.pool,
             "UPDATE work_items SET payload_json=? WHERE id=?",
             changed.to_string(),
@@ -599,7 +599,7 @@ async fn ordinary_frozen_provider_fallback_output_is_readable_only_with_bound_di
             res_in(&f, &run, &m, "proposal_current").await.is_err(),
             "{ptr}"
         );
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &f.pool,
             "UPDATE work_items SET payload_json=? WHERE id=?",
             &item.payload_json,
@@ -670,7 +670,7 @@ async fn installed_input_tamper_and_reference_alias_cannot_become_normal_input()
     let reference = p039_fixture::input_by_role(&m, EntryRole::ReferenceOnly);
     sqlx::query("UPDATE run_continuation_inputs SET target_relative_path='proposals/current/proposal.md' WHERE input_id=?")
         .bind(reference.input_id.to_string()).execute(&f.pool).await.expect_err("unique operation path");
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
         "UPDATE run_continuation_inputs SET source_schema='unknown' WHERE input_id=?",
         reference.input_id.to_string()
@@ -729,7 +729,7 @@ async fn missing_uninstalled_changed_and_symlinked_seed_fail_closed() {
     );
     fs::remove_file(&path).unwrap();
     fs::write(&path, &original).unwrap();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
         "UPDATE run_continuation_inputs SET installed=0,successor_run_id=NULL WHERE input_id=?",
         seed.input_id.to_string()
@@ -753,7 +753,7 @@ async fn requested_valid_new_output_need_not_be_an_installed_logical_name() {
     let bytes = b"# Current implementation plan\nValidated in the successor.\n";
     fs::write(&path, bytes).unwrap();
     let id = provider_artifact(&f, &run, &path, bytes, true).await;
-    sqlite_fixture::execute!(&f.pool, "UPDATE artifacts SET name='implementation_plan',contract_id='implementation_plan' WHERE id=?", id);
+    pg_test_support::execute!(&f.pool, "UPDATE artifacts SET name='implementation_plan',contract_id='implementation_plan' WHERE id=?", id);
     let mut task = m.target.plan.states["state_7_implementation_started"].tasks[0].clone();
     task.inputs = vec!["implementation_plan".into(), "approved_proposal".into()];
     let ctx = resolve_task_inputs(&f.pool, &run, &m.target.plan, &task)

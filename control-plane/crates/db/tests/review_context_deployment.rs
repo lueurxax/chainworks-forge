@@ -10,7 +10,7 @@ use db::repos::review_context_admission as admission;
 #[ignore = "scripts/tests/review-context-deployment.sh builds and executes both configurations"]
 async fn exercise_deployment() -> Result<()> {
     let path = std::env::var("CHAINWORKS_DEPLOYMENT_FIXTURE_DB")?;
-    let pool = db::pool::create_pool(&format!("sqlite://{path}?mode=rwc")).await?;
+    let pool = crate::pg_fixture::open(&format!("{path}")).await?;
     db::writer::register_shared_writer(
         &pool,
         std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
@@ -77,4 +77,9 @@ async fn exercise_deployment() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

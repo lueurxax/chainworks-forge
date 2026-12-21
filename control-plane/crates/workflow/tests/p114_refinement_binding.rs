@@ -30,22 +30,16 @@ fn targeted_workflow() -> serde_yaml::Value {
     wf
 }
 
-fn compile_with_local_settings(wf: &serde_yaml::Value, settings: Value) -> anyhow::Result<RunPlan> {
-    let mut base_wf = wf.clone();
-    let selected = base_wf["workflow"]["execution"]
-        .as_mapping_mut()
-        .unwrap()
-        .remove(serde_yaml::Value::String(
-            "proposal_repair_backend_profile".into(),
-        ));
-    let baseline = compile(&base_wf)?;
-    let mut cat: Value = serde_json::from_str(&baseline.catalog_snapshot_json)?;
-    cat["backend_profiles"]["p114_local_text"] = json!({
-        "provider": "ollama_text",
-        "model": "frozen-model@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    });
-    for (k, v) in settings.as_object().unwrap() {
-        cat["backend_profiles"]["p114_local_text"][k] = v.clone();
+fn compile_with_local_settings(workflow: &serde_yaml::Value, settings: serde_json::Value) -> anyhow::Result<RunPlan> {
+    let mut baseline_workflow = workflow.clone();
+    let selected = baseline_workflow["workflow"]["execution"].as_mapping_mut().unwrap()
+        .remove(serde_yaml::Value::String("proposal_repair_backend_profile".into()));
+    let baseline = compile(&baseline_workflow)?;
+    let mut catalog: serde_json::Value = serde_json::from_str(&baseline.catalog_snapshot_json)?;
+    catalog["backend_profiles"]["p114_local_text"] = json!({"provider":"ollama_text",
+        "model":domain::provider::OLLAMA_TEXT_PINNED_MODEL});
+    for (key, value) in settings.as_object().unwrap() {
+        catalog["backend_profiles"]["p114_local_text"][key] = value.clone();
     }
     let mut frozen_wf: Value = serde_json::from_str(&baseline.workflow_snapshot_json)?;
     if let Some(sel) = selected {
@@ -57,32 +51,23 @@ fn compile_with_local_settings(wf: &serde_yaml::Value, settings: Value) -> anyho
 
 #[test]
 fn p114_backend_override_freezes_only_refinement_and_preserves_initial_writer() {
-    let mut wf = targeted_workflow();
-    wf["workflow"]["execution"]["proposal_repair_backend_profile"] = "p114_local_text".into();
-    let plan = compile_with_local_settings(&wf, json!({})).unwrap();
-    let t = &plan.states["state_5_proposal_refined"].tasks[0];
-    assert_eq!(t.agent.provider, "ollama_text");
-    assert_eq!(
-        t.agent.backend_profile_id.as_deref(),
-        Some("p114_local_text")
-    );
-    assert_eq!(
-        t.agent.model.as_deref(),
-        Some(
-            "frozen-model@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        )
-    );
-    assert!(!t.agent.worktree_write_enabled);
-    let init = &plan.states["state_2_proposal_drafted"].tasks[0];
-    assert!(init.agent.provider == "codex" && init.agent.worktree_write_enabled);
-    assert_eq!(init.outputs.len(), 2);
-    let r = resume(&plan.workflow_snapshot_json, &plan.catalog_snapshot_json).unwrap();
-    assert_eq!(
-        r.states["state_5_proposal_refined"].tasks[0].agent.provider,
-        "ollama_text"
-    );
-    assert_eq!(r.workflow_snapshot_hash, plan.workflow_snapshot_hash);
-    assert_eq!(r.catalog_snapshot_hash, plan.catalog_snapshot_hash);
+    let mut workflow = targeted_workflow();
+    workflow["workflow"]["execution"]["proposal_repair_backend_profile"] = "p114_local_text".into();
+    let plan = compile_with_local_profile(&workflow).unwrap();
+    let task = &plan.states["state_5_proposal_refined"].tasks[0];
+    assert_eq!(task.agent.provider, "ollama_text");
+    assert_eq!(task.agent.backend_profile_id.as_deref(), Some("p114_local_text"));
+    assert_eq!(task.agent.model.as_deref(), Some(domain::provider::OLLAMA_TEXT_PINNED_MODEL));
+    assert!(!task.agent.worktree_write_enabled);
+    let initial = &plan.states["state_2_proposal_drafted"].tasks[0];
+    assert_eq!(initial.agent.provider, "codex");
+    assert!(initial.agent.worktree_write_enabled);
+    assert_eq!(initial.outputs.len(), 2);
+    let resumed = compiler::compile_from_snapshot_json(&plan.workflow_snapshot_json,
+        &plan.catalog_snapshot_json, stock_catalog().to_str().unwrap()).unwrap();
+    assert_eq!(resumed.states["state_5_proposal_refined"].tasks[0].agent.provider, "ollama_text");
+    assert_eq!(resumed.workflow_snapshot_hash, plan.workflow_snapshot_hash);
+    assert_eq!(resumed.catalog_snapshot_hash, plan.catalog_snapshot_hash);
 }
 
 #[test]

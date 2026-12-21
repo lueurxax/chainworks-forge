@@ -92,7 +92,7 @@ async fn prepared_inputs_validate_immediate_source_without_fabricating_outputs()
     inputs::insert_tx(&mut tx, &op, &all).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             i64;
             &pool,
             "SELECT COUNT(*) FROM run_continuation_inputs WHERE installed=0",
@@ -100,11 +100,11 @@ async fn prepared_inputs_validate_immediate_source_without_fabricating_outputs()
         3
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM artifacts"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM artifacts"),
         3
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM active_artifact_contracts"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM active_artifact_contracts"),
         0
     );
     assert!(inputs::execution_seed(&pool, source, "proposal_current")
