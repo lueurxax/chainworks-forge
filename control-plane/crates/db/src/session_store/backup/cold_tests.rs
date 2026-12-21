@@ -753,15 +753,7 @@ async fn cold_archive_rejects_an_old_grant_a_missing_link_and_a_conflicting_writ
 async fn cold_pending_invocation_preserves_the_generation_before_a_retry() -> Result<()> {
     use crate::repos::artifact_contracts::ClaimedSession;
     use crate::repos::work_items::InvokeStart;
-    use crate::{
-        repos::{ideas::Creation, runs::Start, workflow_conflicts as metrics},
-        session_store::{AdvanceBatch, Execution},
-    };
-    use domain::{
-        commands::{CallerContext, Command, CreateIdeaCmd, PrincipalClass, StartRunCmd},
-        idea::{Idea, IdeaStatus},
-        run::Run,
-    };
+    use crate::session_store::{AdvanceBatch, Execution};
     use crate::work_item::{WorkItemKind, WorkItemStatus};
     use domain::agent::{AgentExecution, AgentExecutionRuntimeFacts};
     use domain::ids::AgentExecutionId;
@@ -1226,11 +1218,13 @@ async fn cold_retry_denies_substituted_target_and_requires_a_durable_ledger() ->
         let run_key = run.to_string();
         let stage_key = stage.to_string();
         let guards = [
-            ("ideas",&idea_key,json!({"id":idea,"title":"Review","body":"Idea"})),
-            ("review_source_access_policies",&run_key,json!({"run_id":run,"version":0,"rules_json":null})),
-            ("runs",&run_key,compact),("control_runs",&run_key,state),
-            ("control_run_snapshots",&run_key,snapshot),
-            ("stage_executions",&stage_key,attempt),("control_stage_executions",&stage_key,row),
+            ("ideas", idea_key.as_str(), json!({"id":idea,"title":"Review","body":"Idea"})),
+            ("review_source_access_policies", run_key.as_str(), json!({"run_id":run,"version":0,"rules_json":null})),
+            ("runs", run_key.as_str(), compact),
+            ("control_runs", run_key.as_str(), state),
+            ("control_run_snapshots", run_key.as_str(), snapshot),
+            ("stage_executions", stage_key.as_str(), attempt),
+            ("control_stage_executions", stage_key.as_str(), row),
         ];
         insert_guards(source, owner.id(), &guards).await?;
         let request=uuid::Uuid::new_v4().to_string();

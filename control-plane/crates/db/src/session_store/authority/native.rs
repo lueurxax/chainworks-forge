@@ -20,7 +20,7 @@ pub(crate) mod idea;
 pub(crate) mod manual_retry;
 pub(crate) mod network;
 pub(crate) mod observations;
-mod operator;
+pub(crate) mod operator;
 pub mod pin;
 pub(crate) mod policy;
 pub(crate) mod retry;
