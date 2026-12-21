@@ -983,25 +983,28 @@ mod tests {
         assert_eq!(decision.generation.id, "generation-1");
     }
 
+    async fn seed_lineage_and_generation(
+        pool: &PgPool,
+        lineage: &SessionLineage,
+        generation: &SessionGeneration,
+    ) {
+        sessions::insert_lineage(pool, lineage).await.unwrap();
+        sessions::insert_generation(pool, generation).await.unwrap();
+    }
+
     #[tokio::test]
     async fn maps_reset_end_reason_to_fresh_after_reset() {
         let pool = test_pool().await;
         seed_run(&pool).await;
         let now = chrono::Utc::now();
         let lineage = proposal_lineage("lineage-reset", None, now);
-        sessions::insert_lineage(&pool, &lineage).await.unwrap();
-        sessions::insert_generation(
-            &pool,
-            &SessionGeneration {
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
                 status: SessionGenerationStatus::Reset,
                 turn_count: 2,
                 ended_at: Some(now),
                 end_reason: Some("operator_reset".into()),
                 ..active_generation("generation-reset", &lineage.id, now)
-            },
-        )
-        .await
-        .unwrap();
+            }).await;
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
         assert_eq!(
@@ -1022,16 +1025,10 @@ mod tests {
             session_family_id: None,
             ..proposal_lineage("lineage-owner", Some("generation-owner"), now)
         };
-        sessions::insert_lineage(&pool, &lineage).await.unwrap();
-        sessions::insert_generation(
-            &pool,
-            &SessionGeneration {
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
                 invocation_owner_key: "different-owner".into(),
                 ..active_generation("generation-owner", &lineage.id, now)
-            },
-        )
-        .await
-        .unwrap();
+            }).await;
 
         let mut input = base_input();
         input.session_reuse_scope = Some("same_invocation_owner".into());
@@ -1056,16 +1053,10 @@ mod tests {
         seed_run(&pool).await;
         let now = chrono::Utc::now();
         let lineage = proposal_lineage("lineage-binding", Some("generation-binding"), now);
-        sessions::insert_lineage(&pool, &lineage).await.unwrap();
-        sessions::insert_generation(
-            &pool,
-            &SessionGeneration {
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
                 binding_fingerprint: "old-fingerprint".into(),
                 ..active_generation("generation-binding", &lineage.id, now)
-            },
-        )
-        .await
-        .unwrap();
+            }).await;
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
         assert_eq!(
@@ -1155,16 +1146,10 @@ mod tests {
         seed_run(&pool).await;
         let now = chrono::Utc::now();
         let lineage = proposal_lineage("lineage-family", Some("generation-family"), now);
-        sessions::insert_lineage(&pool, &lineage).await.unwrap();
-        sessions::insert_generation(
-            &pool,
-            &SessionGeneration {
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
                 invocation_owner_key: "different-owner".into(),
                 ..active_generation("generation-family", &lineage.id, now)
-            },
-        )
-        .await
-        .unwrap();
+            }).await;
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
         assert_eq!(decision.disposition, SessionReuseDisposition::Reused);
@@ -1181,16 +1166,10 @@ mod tests {
             Some("generation-missing-outputs"),
             now,
         );
-        sessions::insert_lineage(&pool, &lineage).await.unwrap();
-        sessions::insert_generation(
-            &pool,
-            &SessionGeneration {
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
                 turn_count: 2,
                 ..active_generation("generation-missing-outputs", &lineage.id, now)
-            },
-        )
-        .await
-        .unwrap();
+            }).await;
 
         let agent_execution_id =
             insert_failed_execution(&pool, &lineage, "generation-missing-outputs", now).await;
@@ -1258,16 +1237,10 @@ mod tests {
             Some("generation-long-context-credits"),
             now,
         );
-        sessions::insert_lineage(&pool, &lineage).await.unwrap();
-        sessions::insert_generation(
-            &pool,
-            &SessionGeneration {
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
                 turn_count: 2,
                 ..active_generation("generation-long-context-credits", &lineage.id, now)
-            },
-        )
-        .await
-        .unwrap();
+            }).await;
 
         let agent_execution_id =
             insert_failed_execution(&pool, &lineage, "generation-long-context-credits", now).await;
@@ -1326,10 +1299,7 @@ mod tests {
         let now = chrono::Utc::now();
         let checkpoint_artifact_id = domain::ids::ArtifactId::new().to_string();
         let lineage = proposal_lineage("lineage-checkpoint", None, now);
-        sessions::insert_lineage(&pool, &lineage).await.unwrap();
-        sessions::insert_generation(
-            &pool,
-            &SessionGeneration {
+        seed_lineage_and_generation(&pool, &lineage, &SessionGeneration {
                 status: SessionGenerationStatus::Closed,
                 turn_count: 20,
                 ended_at: Some(now),
@@ -1337,10 +1307,7 @@ mod tests {
                     "budget_compaction_checkpoint:{checkpoint_artifact_id}"
                 )),
                 ..active_generation("generation-checkpoint", &lineage.id, now)
-            },
-        )
-        .await
-        .unwrap();
+            }).await;
 
         let decision = ensure_policy(&pool, base_input()).await.unwrap();
         assert_eq!(

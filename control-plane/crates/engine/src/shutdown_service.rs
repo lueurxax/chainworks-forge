@@ -739,6 +739,27 @@ async fn has_unobserved_graceful_signal(
 /// Applies identity-checked OS signal dispatch with PID bounds checks, liveness probes,
 /// and identity verification per SEC-P083-HIGH-001. Non-fatal: individual failures are
 /// logged as warnings.
+async fn mark_signal_mismatch(
+    pool: &PgPool,
+    signal: &PlannedSignalDetail,
+    reason: &str,
+    warn_context: &str,
+) {
+    shutdown_receipts::mark_signal_identity_mismatch(
+        pool,
+        &signal.provider_session_id,
+        signal.shutdown_epoch,
+        &signal.signal_kind,
+        signal.generation,
+        Some(reason),
+    )
+    .await
+    .unwrap_or_else(|e| {
+        warn!(error = %e, "{warn_context}");
+        false
+    });
+}
+
 async fn dispatch_signal_batch(
     pool: &PgPool,
     planned: &[PlannedSignalDetail],
@@ -807,19 +828,7 @@ async fn dispatch_signal_batch(
                 pid,
                 "P083 dispatch: stored process_id is not a valid positive PID; skipping signal"
             );
-            shutdown_receipts::mark_signal_identity_mismatch(
-                pool,
-                &signal.provider_session_id,
-                signal.shutdown_epoch,
-                &signal.signal_kind,
-                signal.generation,
-                Some("invalid_pid_not_positive"),
-            )
-            .await
-            .unwrap_or_else(|e| {
-                warn!(error = %e, "P083 dispatch: failed to mark identity_mismatch for invalid PID");
-                false
-            });
+            mark_signal_mismatch(pool, &signal, "invalid_pid_not_positive", "P083 dispatch: failed to mark identity_mismatch for invalid PID").await;
             continue;
         }
 
@@ -834,19 +843,7 @@ async fn dispatch_signal_batch(
                 generation = signal.generation,
                 "P083 dispatch: process absent (ESRCH); marking identity_mismatch"
             );
-            shutdown_receipts::mark_signal_identity_mismatch(
-                pool,
-                &signal.provider_session_id,
-                signal.shutdown_epoch,
-                &signal.signal_kind,
-                signal.generation,
-                Some("process_absent_on_recovery"),
-            )
-            .await
-            .unwrap_or_else(|e| {
-                warn!(error = %e, "P083 dispatch: failed to mark identity_mismatch for absent process");
-                false
-            });
+            mark_signal_mismatch(pool, &signal, "process_absent_on_recovery", "P083 dispatch: failed to mark identity_mismatch for absent process").await;
             continue;
         }
 
@@ -860,19 +857,7 @@ async fn dispatch_signal_batch(
                     generation = signal.generation,
                     "P083 dispatch: process identity mismatch; not issuing signal"
                 );
-                shutdown_receipts::mark_signal_identity_mismatch(
-                    pool,
-                    &signal.provider_session_id,
-                    signal.shutdown_epoch,
-                    &signal.signal_kind,
-                    signal.generation,
-                    Some("identity_mismatch_on_recovery"),
-                )
-                .await
-                .unwrap_or_else(|e| {
-                    warn!(error = %e, "P083 dispatch: failed to mark identity_mismatch");
-                    false
-                });
+                mark_signal_mismatch(pool, &signal, "identity_mismatch_on_recovery", "P083 dispatch: failed to mark identity_mismatch").await;
                 // SEC-P083-MED-001: also update provider_sessions.process_fate and hold the
                 // active cancellation intent so the manual-check UI source state is populated.
                 mark_session_identity_ambiguous(pool, &signal.provider_session_id).await;
@@ -886,19 +871,7 @@ async fn dispatch_signal_batch(
                     generation = signal.generation,
                     "P083 dispatch: cannot verify process identity; holding for manual review"
                 );
-                shutdown_receipts::mark_signal_identity_mismatch(
-                    pool,
-                    &signal.provider_session_id,
-                    signal.shutdown_epoch,
-                    &signal.signal_kind,
-                    signal.generation,
-                    Some("identity_unverifiable_on_recovery"),
-                )
-                .await
-                .unwrap_or_else(|e| {
-                    warn!(error = %e, "P083 dispatch: failed to mark identity_mismatch for unverifiable");
-                    false
-                });
+                mark_signal_mismatch(pool, &signal, "identity_unverifiable_on_recovery", "P083 dispatch: failed to mark identity_mismatch for unverifiable").await;
                 // SEC-P083-MED-001: update process_fate and hold active cancellation intent.
                 mark_session_identity_ambiguous(pool, &signal.provider_session_id).await;
             }
@@ -1026,19 +999,7 @@ async fn dispatch_signal_batch(
                         generation = signal.generation,
                         "P083 dispatch: signal send failed (process died after liveness check)"
                     );
-                    shutdown_receipts::mark_signal_identity_mismatch(
-                        pool,
-                        &signal.provider_session_id,
-                        signal.shutdown_epoch,
-                        &signal.signal_kind,
-                        signal.generation,
-                        Some("signal_send_failed"),
-                    )
-                    .await
-                    .unwrap_or_else(|e| {
-                        warn!(error = %e, "P083 dispatch: failed to mark identity_mismatch after send failure");
-                        false
-                    });
+                    mark_signal_mismatch(pool, &signal, "signal_send_failed", "P083 dispatch: failed to mark identity_mismatch after send failure").await;
                 }
             }
         }

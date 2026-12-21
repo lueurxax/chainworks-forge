@@ -366,57 +366,37 @@ fn score_candidate(
         .count() as i64;
     terms.baseline_gap_matches = baseline_count;
 
+    let push_evidence = |refs: &mut Vec<RoutingEvidenceRef>, prefix: &str, evidence_type: &str, value: &str| {
+        refs.push(RoutingEvidenceRef {
+            evidence_id: format!("{prefix}:{value}"),
+            evidence_type: evidence_type.into(),
+            hash: hash_string(value),
+            normalized_value: Some(value.to_string()),
+            path: None,
+            symbol: None,
+            span: None,
+        });
+    };
+
     // Build evidence refs for matched items.
     for stack in &meta.stacks {
         if fingerprint.stacks.contains(stack) {
-            evidence_refs.push(RoutingEvidenceRef {
-                evidence_id: format!("stack:{}", stack),
-                evidence_type: "stack_match".into(),
-                hash: hash_string(stack),
-                normalized_value: Some(stack.clone()),
-                path: None,
-                symbol: None,
-                span: None,
-            });
+            push_evidence(&mut evidence_refs, "stack", "stack_match", stack);
         }
     }
     for surface in &meta.surfaces {
         if fingerprint.surfaces.contains(surface) {
-            evidence_refs.push(RoutingEvidenceRef {
-                evidence_id: format!("surface:{}", surface),
-                evidence_type: "surface_match".into(),
-                hash: hash_string(surface),
-                normalized_value: Some(surface.clone()),
-                path: None,
-                symbol: None,
-                span: None,
-            });
+            push_evidence(&mut evidence_refs, "surface", "surface_match", surface);
         }
     }
     for risk in &meta.risks {
         if fingerprint.risks.contains(risk) {
-            evidence_refs.push(RoutingEvidenceRef {
-                evidence_id: format!("risk:{}", risk),
-                evidence_type: "risk_match".into(),
-                hash: hash_string(risk),
-                normalized_value: Some(risk.clone()),
-                path: None,
-                symbol: None,
-                span: None,
-            });
+            push_evidence(&mut evidence_refs, "risk", "risk_match", risk);
         }
     }
     for keyword in keyword_tags {
         if fingerprint.strong_keywords.contains(keyword) {
-            evidence_refs.push(RoutingEvidenceRef {
-                evidence_id: format!("keyword:{}", keyword),
-                evidence_type: "strong_keyword_match".into(),
-                hash: hash_string(keyword),
-                normalized_value: Some((*keyword).clone()),
-                path: None,
-                symbol: None,
-                span: None,
-            });
+            push_evidence(&mut evidence_refs, "keyword", "strong_keyword_match", keyword);
         }
     }
     for signal in &fingerprint.repo_signals {
@@ -424,41 +404,17 @@ fn score_candidate(
             || (repo_signal_tags.is_empty()
                 && (meta.stacks.contains(signal) || meta.surfaces.contains(signal)))
         {
-            evidence_refs.push(RoutingEvidenceRef {
-                evidence_id: format!("repo:{}", signal),
-                evidence_type: "repo_signal_match".into(),
-                hash: hash_string(signal),
-                normalized_value: Some(signal.clone()),
-                path: None,
-                symbol: None,
-                span: None,
-            });
+            push_evidence(&mut evidence_refs, "repo", "repo_signal_match", signal);
         }
     }
     for dependency in &fingerprint.cross_stack_dependencies {
         if meta.stacks.contains(dependency) {
-            evidence_refs.push(RoutingEvidenceRef {
-                evidence_id: format!("cross_stack:{}", dependency),
-                evidence_type: "cross_stack_dependency_match".into(),
-                hash: hash_string(dependency),
-                normalized_value: Some(dependency.clone()),
-                path: None,
-                symbol: None,
-                span: None,
-            });
+            push_evidence(&mut evidence_refs, "cross_stack", "cross_stack_dependency_match", dependency);
         }
     }
     for gap in &fingerprint.baseline_gaps {
         if meta.capabilities.contains(gap) || meta.risks.contains(gap) {
-            evidence_refs.push(RoutingEvidenceRef {
-                evidence_id: format!("baseline_gap:{}", gap),
-                evidence_type: "baseline_gap_match".into(),
-                hash: hash_string(gap),
-                normalized_value: Some(gap.clone()),
-                path: None,
-                symbol: None,
-                span: None,
-            });
+            push_evidence(&mut evidence_refs, "baseline_gap", "baseline_gap_match", gap);
         }
     }
 
