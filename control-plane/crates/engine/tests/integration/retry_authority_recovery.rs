@@ -1598,6 +1598,44 @@ async fn seed_p092_stranded_retry_payload_case(
     (run_id, target_id, stale_id, invoke_id)
 }
 
+async fn single_p092_event(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+) -> db::repos::retry_payload_recovery_events::RetryPayloadRecoveryEvent {
+    let events = retry_payload_recovery_events::list_by_run(pool, run_id)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    events.into_iter().next().unwrap()
+}
+
+async fn assert_p092_enforced_advance(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    target_id: StageExecutionId,
+    invoke_id: &str,
+    advance_msg: &str,
+) {
+    let invoke = stored_work_item(pool, invoke_id).await;
+    assert_eq!(invoke.status, db::work_item::WorkItemStatus::Completed);
+    let advance = work_items::list_by_run(pool, run_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| {
+            item.kind == db::work_item::WorkItemKind::AdvanceRun
+                && item.status == db::work_item::WorkItemStatus::Pending
+        })
+        .expect(advance_msg);
+    let advance_payload =
+        domain::retry_authority::AdvanceRunPayloadV1::parse_json(&advance.payload_json).unwrap();
+    assert_eq!(advance_payload.target_stage_execution_id, Some(target_id));
+
+    let event = single_p092_event(pool, run_id).await;
+    assert_eq!(event.mode, "enforce");
+    assert!(event.repaired);
+}
+
 #[tokio::test]
 async fn p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeue() {
     let _env_lock = P092_ENV_LOCK.lock().await;
@@ -1612,18 +1650,15 @@ async fn p092_startup_diagnostic_records_stranded_retry_and_skips_generic_requeu
 
     let invoke = stored_work_item(&pool, &invoke_id).await;
     assert_eq!(invoke.status, db::work_item::WorkItemStatus::Running);
-    let events = retry_payload_recovery_events::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].mode, "diagnostic");
+    let event = single_p092_event(&pool, run_id).await;
+    assert_eq!(event.mode, "diagnostic");
     assert_eq!(
-        events[0].reason_code,
+        event.reason_code,
         "retry_payload_stale_target_stage_repaired"
     );
-    assert!(!events[0].repaired);
+    assert!(!event.repaired);
     assert_eq!(
-        events[0].repaired_fields_json.as_ref().unwrap(),
+        event.repaired_fields_json.as_ref().unwrap(),
         &serde_json::json!([
             "target_stage_execution_id",
             "source_stage_execution_id",
@@ -1737,7 +1772,6 @@ async fn p092_startup_enforce_completes_stranded_retry_and_enqueues_targeted_adv
     recovery.run_startup_repair().await.unwrap();
 
     let invoke = stored_work_item(&pool, &invoke_id).await;
-    assert_eq!(invoke.status, db::work_item::WorkItemStatus::Completed);
     let payload: serde_json::Value = serde_json::from_str(&invoke.payload_json).unwrap();
     assert_eq!(
         payload["target_stage_execution_id"],
@@ -1746,26 +1780,14 @@ async fn p092_startup_enforce_completes_stranded_retry_and_enqueues_targeted_adv
     assert!(payload.get("source_stage_execution_id").is_none());
     assert!(payload.get("source_agent_execution_id").is_none());
     assert!(payload.get("source_work_item_id").is_none());
-
-    let advance = work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|item| {
-            item.kind == db::work_item::WorkItemKind::AdvanceRun
-                && item.status == db::work_item::WorkItemStatus::Pending
-        })
-        .expect("P092 recovery should enqueue post-invoke AdvanceRun");
-    let advance_payload =
-        domain::retry_authority::AdvanceRunPayloadV1::parse_json(&advance.payload_json).unwrap();
-    assert_eq!(advance_payload.target_stage_execution_id, Some(target_id));
-
-    let events = retry_payload_recovery_events::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].mode, "enforce");
-    assert!(events[0].repaired);
+    assert_p092_enforced_advance(
+        &pool,
+        run_id,
+        target_id,
+        &invoke_id,
+        "P092 recovery should enqueue post-invoke AdvanceRun",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1791,27 +1813,14 @@ async fn p092_live_helper_promotes_existing_diagnostic_row_idempotently() {
         .unwrap();
 
     assert_eq!(repaired, 1);
-    let invoke = stored_work_item(&pool, &invoke_id).await;
-    assert_eq!(invoke.status, db::work_item::WorkItemStatus::Completed);
-    let advance = work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|item| {
-            item.kind == db::work_item::WorkItemKind::AdvanceRun
-                && item.status == db::work_item::WorkItemStatus::Pending
-        })
-        .expect("live helper should enqueue post-invoke AdvanceRun");
-    let advance_payload =
-        domain::retry_authority::AdvanceRunPayloadV1::parse_json(&advance.payload_json).unwrap();
-    assert_eq!(advance_payload.target_stage_execution_id, Some(target_id));
-
-    let events = retry_payload_recovery_events::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].mode, "enforce");
-    assert!(events[0].repaired);
+    assert_p092_enforced_advance(
+        &pool,
+        run_id,
+        target_id,
+        &invoke_id,
+        "live helper should enqueue post-invoke AdvanceRun",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1867,12 +1876,9 @@ async fn p092_live_helper_emits_source_provenance_reason_for_source_only_repair(
         .await
         .unwrap();
 
-    let events = retry_payload_recovery_events::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    assert_eq!(events.len(), 1);
+    let event = single_p092_event(&pool, run_id).await;
     assert_eq!(
-        events[0].reason_code,
+        event.reason_code,
         "retry_payload_source_provenance_ignored_for_target"
     );
 }
@@ -1913,12 +1919,9 @@ async fn p092_live_helper_emits_valid_recovery_reason_for_clean_stranded_retry()
         .await
         .unwrap();
 
-    let events = retry_payload_recovery_events::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    assert_eq!(events.len(), 1);
+    let event = single_p092_event(&pool, run_id).await;
     assert_eq!(
-        events[0].reason_code,
+        event.reason_code,
         "valid_retry_invoke_completion_recovered"
     );
 }
@@ -1941,16 +1944,13 @@ async fn p092_live_helper_disabled_records_excluded_counter() {
     assert_eq!(repaired, 0);
     let invoke = stored_work_item(&pool, &invoke_id).await;
     assert_eq!(invoke.status, db::work_item::WorkItemStatus::Running);
-    let events = retry_payload_recovery_events::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    assert_eq!(events.len(), 1);
+    let event = single_p092_event(&pool, run_id).await;
     assert_eq!(
-        events[0].diagnostic_json.as_ref().unwrap()["excluded_total"],
+        event.diagnostic_json.as_ref().unwrap()["excluded_total"],
         serde_json::json!(1)
     );
     assert_eq!(
-        events[0].diagnostic_json.as_ref().unwrap()["disabled"],
+        event.diagnostic_json.as_ref().unwrap()["disabled"],
         serde_json::json!(1)
     );
 }

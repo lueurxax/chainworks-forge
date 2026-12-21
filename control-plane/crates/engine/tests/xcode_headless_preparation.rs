@@ -697,6 +697,38 @@ impl Fixture {
             .prepare(self.project.clone(), self.request.clone(), self.journal.clone())
             .await
     }
+    async fn prepare_new_key(
+        &self,
+        project: Arc<TrustedProject>,
+    ) -> anyhow::Result<acp::xcode_headless::PreparedWorkspace> {
+        let mut request = self.request.clone();
+        request.operation_key = Uuid::new_v4();
+        self.controller
+            .prepare(project, request, self.journal.clone())
+            .await
+    }
+    fn other_project(&self) -> Arc<TrustedProject> {
+        let package = std::path::Path::new(&self.project.root().effective).join("Other.xcodeproj");
+        std::fs::create_dir(&package).unwrap();
+        std::fs::write(package.join("project.pbxproj"), "// another").unwrap();
+        Arc::new(
+            TrustedProject::resolve(self.project.root().clone(), Some("Other.xcodeproj"), 501)
+                .unwrap(),
+        )
+    }
+    async fn assert_read_denied_without_io(&self, ws: &mut acp::xcode_headless::PreparedWorkspace) {
+        assert!(ws
+            .read(json!({"filePath":"Fixture/Sentinel.txt"}))
+            .await
+            .is_err());
+        assert!(self.apple.calls.lock().await.reads.is_empty());
+    }
+    async fn assert_unknown_hold_blocks_retry(&self) {
+        assert_eq!(self.states().await, ["unknown"]);
+        assert_eq!(self.holds().await, 1);
+        assert!(self.prepare().await.is_err());
+        assert_eq!(self.apple.calls.lock().await.opens, 1);
+    }
     fn runtime(&self) -> Arc<acp::xcode_headless_runtime::HeadlessRuntime> {
         use acp::xcode_coordinator::*;
         let coordinator = WorkspaceAccessCoordinator::new(
@@ -1080,17 +1112,9 @@ async fn lost_open_response_preserves_hold_and_blocks_same_and_new_keys() {
     f.apple.calls.lock().await.error = true;
     assert!(f.prepare().await
         .is_err());
-    assert_eq!(f.states().await, ["unknown"]);
-    assert_eq!(f.holds().await, 1);
-    assert!(f.prepare().await
-        .is_err());
-    let mut another = f.request.clone();
-    another.operation_key = Uuid::new_v4();
-    assert!(f
-        .controller
-        .prepare(f.project.clone(), another, f.journal.clone())
-        .await
-        .is_err());
+    f.assert_unknown_hold_blocks_retry().await;
+    let other = f.prepare_new_key(f.project.clone()).await;
+    assert!(other.is_err());
     assert_eq!(f.apple.calls.lock().await.opens, 1);
     f.close().await;
 }
@@ -1131,11 +1155,7 @@ async fn incorrect_open_mapping_cannot_create_a_binding_or_clear_hold() {
         if let Some(path) = mapping["workspacePath"].as_str() {
             assert!(!evidence.contains(path));
         }
-        assert_eq!(f.states().await, ["unknown"]);
-        assert_eq!(f.holds().await, 1);
-        assert!(f.prepare().await
-            .is_err());
-        assert_eq!(f.apple.calls.lock().await.opens, 1);
+        f.assert_unknown_hold_blocks_retry().await;
         f.close().await;
     }
 }
@@ -1192,21 +1212,11 @@ async fn outcome_commit_failure_revokes_preexisting_bindings_before_releasing_ac
         .unwrap();
     let _fixture_reject_completion=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","UPDATE",
         "NEW.relation='record_xcode_effect_attempts' AND ((NEW.facts->>'state') = 'succeeded')","RAISE EXCEPTION 'fixture'").await.unwrap();
-    let mut request = f.request.clone();
-    request.operation_key = Uuid::new_v4();
-    assert!(f
-        .controller
-        .prepare(f.project.clone(), request, f.journal.clone())
-        .await
-        .is_err());
+    assert!(f.prepare_new_key(f.project.clone()).await.is_err());
     assert_eq!(f.states().await, ["succeeded", "dispatched"]);
     assert_eq!(f.holds().await, 1);
     assert_eq!(f.apple.calls.lock().await.opens, 2);
-    assert!(first
-        .read(json!({"filePath":"Fixture/Sentinel.txt"}))
-        .await
-        .is_err());
-    assert!(f.apple.calls.lock().await.reads.is_empty());
+    f.assert_read_denied_without_io(&mut first).await;
     drop(first);
     f.close().await;
 }
@@ -1230,11 +1240,7 @@ async fn lost_dispatch_ack_revokes_preexisting_bindings_without_sending_open() {
     assert_eq!(f.states().await, ["succeeded", "dispatched"]);
     assert_eq!(f.holds().await, 1);
     assert_eq!(f.apple.calls.lock().await.opens, 1);
-    assert!(first
-        .read(json!({"filePath":"Fixture/Sentinel.txt"}))
-        .await
-        .is_err());
-    assert!(f.apple.calls.lock().await.reads.is_empty());
+    f.assert_read_denied_without_io(&mut first).await;
     drop(first);
     f.close().await;
 }
@@ -1298,11 +1304,7 @@ async fn service_restart_or_project_disappearance_prevents_read_and_reopen() {
         } else {
             f.apple.host.lock().await.open_projects.clear();
         }
-        assert!(prepared
-            .read(json!({"filePath":"Fixture/Sentinel.txt"}))
-            .await
-            .is_err());
-        assert!(f.apple.calls.lock().await.reads.is_empty());
+        f.assert_read_denied_without_io(&mut prepared).await;
         assert_eq!(f.apple.calls.lock().await.opens, 1);
         drop(prepared);
         f.close().await;
@@ -1392,11 +1394,7 @@ async fn timeout_after_dispatch_is_unknown_and_shutdown_drains_the_driver() {
     assert!(failure.effect_attempt_id.is_some());
     f.controller.shutdown().await;
     assert_eq!(f.apple.calls.lock().await.opens, 1);
-    assert_eq!(f.states().await, ["unknown"]);
-    assert_eq!(f.holds().await, 1);
-    assert!(f.prepare().await
-        .is_err());
-    assert_eq!(f.apple.calls.lock().await.opens, 1);
+    f.assert_unknown_hold_blocks_retry().await;
     f.close().await;
 }
 
@@ -1437,26 +1435,11 @@ async fn same_generation_cannot_assign_one_observed_workspace_id_to_two_projects
     let f = Fixture::new().await;
     let mut first = f.prepare().await
         .unwrap();
-    let package = std::path::Path::new(&f.project.root().effective).join("Other.xcodeproj");
-    std::fs::create_dir(&package).unwrap();
-    std::fs::write(package.join("project.pbxproj"), "// another").unwrap();
-    let other = Arc::new(
-        TrustedProject::resolve(f.project.root().clone(), Some("Other.xcodeproj"), 501).unwrap(),
-    );
-    let mut request = f.request.clone();
-    request.operation_key = Uuid::new_v4();
-    assert!(f
-        .controller
-        .prepare(other, request, f.journal.clone())
-        .await
-        .is_err());
+    let other = f.other_project();
+    assert!(f.prepare_new_key(other).await.is_err());
     assert_eq!(f.states().await, ["succeeded", "unknown"]);
     assert_eq!(f.holds().await, 1);
-    assert!(first
-        .read(json!({"filePath":"Fixture/Sentinel.txt"}))
-        .await
-        .is_err());
-    assert!(f.apple.calls.lock().await.reads.is_empty());
+    f.assert_read_denied_without_io(&mut first).await;
     drop(first);
     f.close().await;
 }
@@ -1466,13 +1449,7 @@ async fn observed_close_revokes_every_binding_even_after_same_generation_reopen(
     let f = Fixture::new().await;
     let mut first = f.prepare().await
         .unwrap();
-    let mut second_request = f.request.clone();
-    second_request.operation_key = Uuid::new_v4();
-    let mut second = f
-        .controller
-        .prepare(f.project.clone(), second_request, f.journal.clone())
-        .await
-        .unwrap();
+    let mut second = f.prepare_new_key(f.project.clone()).await.unwrap();
     f.apple.host.lock().await.open_projects.clear();
     assert!(first
         .read(json!({"filePath":"Fixture/Sentinel.txt"}))
@@ -1484,11 +1461,7 @@ async fn observed_close_revokes_every_binding_even_after_same_generation_reopen(
         .await
         .open_projects
         .push(f.project.key().canonical_path.clone().into());
-    assert!(second
-        .read(json!({"filePath":"Fixture/Sentinel.txt"}))
-        .await
-        .is_err());
-    assert!(f.apple.calls.lock().await.reads.is_empty());
+    f.assert_read_denied_without_io(&mut second).await;
     drop((first, second));
     f.close().await;
 }
@@ -1498,26 +1471,11 @@ async fn conflicting_id_with_failed_post_open_status_still_revokes_old_binding()
     let f = Fixture::new().await;
     let mut first = f.prepare().await
         .unwrap();
-    let package = std::path::Path::new(&f.project.root().effective).join("Other.xcodeproj");
-    std::fs::create_dir(&package).unwrap();
-    std::fs::write(package.join("project.pbxproj"), "// another").unwrap();
-    let other = Arc::new(
-        TrustedProject::resolve(f.project.root().clone(), Some("Other.xcodeproj"), 501).unwrap(),
-    );
-    let mut request = f.request.clone();
-    request.operation_key = Uuid::new_v4();
+    let other = f.other_project();
     f.apple.calls.lock().await.hide_opened = true;
-    assert!(f
-        .controller
-        .prepare(other, request, f.journal.clone())
-        .await
-        .is_err());
+    assert!(f.prepare_new_key(other).await.is_err());
     assert_eq!(f.states().await, ["succeeded", "unknown"]);
-    assert!(first
-        .read(json!({"filePath":"Fixture/Sentinel.txt"}))
-        .await
-        .is_err());
-    assert!(f.apple.calls.lock().await.reads.is_empty());
+    f.assert_read_denied_without_io(&mut first).await;
     drop(first);
     f.close().await;
 }
@@ -1569,13 +1527,7 @@ async fn cancelling_queued_read_poisons_only_that_binding_without_losing_mapping
     let f = Fixture::new().await;
     let mut first = f.prepare().await
         .unwrap();
-    let mut request = f.request.clone();
-    request.operation_key = Uuid::new_v4();
-    let mut second = f
-        .controller
-        .prepare(f.project.clone(), request, f.journal.clone())
-        .await
-        .unwrap();
+    let mut second = f.prepare_new_key(f.project.clone()).await.unwrap();
     // Consume the preceding open notification before waiting for read inspection.
     f.apple.sent.notified().await;
     f.apple.calls.lock().await.pause_inspection = true;
@@ -1615,13 +1567,7 @@ async fn cancelling_in_flight_read_revokes_all_shared_bindings() {
         let f = Fixture::new().await;
         let mut first = f.prepare().await
             .unwrap();
-        let mut request = f.request.clone();
-        request.operation_key = Uuid::new_v4();
-        let mut second = f
-            .controller
-            .prepare(f.project.clone(), request, f.journal.clone())
-            .await
-            .unwrap();
+        let mut second = f.prepare_new_key(f.project.clone()).await.unwrap();
         {
             let mut calls = f.apple.calls.lock().await;
             calls.pause_read = !pause_inspection;
