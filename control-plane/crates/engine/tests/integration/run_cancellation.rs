@@ -41,10 +41,7 @@ async fn test_cancel_run_phase1_cancels_agent_executions_and_running_work_items(
     let handler = make_command_handler(pool.clone());
     fixture_command(
         &handler,
-        Command::CancelRun(domain::commands::CancelRunCmd {
-            run_id,
-            request_id: Some(uuid::Uuid::new_v4().to_string()),
-        }),
+        cancel_run_cmd(run_id),
     )
     .await
     .unwrap();
@@ -82,6 +79,26 @@ async fn test_cancel_run_phase1_cancels_agent_executions_and_running_work_items(
     assert_eq!(approval_after.decision, ApprovalDecision::Expired);
     assert_eq!(approval_after.comment.as_deref(), Some("run_cancelled"));
     assert!(approvals::list_pending(&pool).await.unwrap().is_empty());
+}
+
+
+async fn seed_cancel_idea_and_run(pool: &sqlx::PgPool, status: RunStatus) -> (IdeaId, RunId) {
+    let idea_id = IdeaId::new();
+    ideas::insert(pool, &make_idea(idea_id))
+        .await
+        .expect("insert idea");
+    let run_id = RunId::new();
+    runs::insert(pool, &make_run(run_id, idea_id, status))
+        .await
+        .expect("insert run");
+    (idea_id, run_id)
+}
+
+fn cancel_run_cmd(run_id: RunId) -> Command {
+    Command::CancelRun(domain::commands::CancelRunCmd {
+        run_id,
+        request_id: Some(uuid::Uuid::new_v4().to_string()),
+    })
 }
 
 #[tokio::test]
@@ -129,10 +146,7 @@ async fn test_cancel_run_marks_active_continuations_cancelling() {
     let handler = make_command_handler(pool.clone());
     fixture_command(
         &handler,
-        Command::CancelRun(domain::commands::CancelRunCmd {
-            run_id,
-            request_id: Some(uuid::Uuid::new_v4().to_string()),
-        }),
+        cancel_run_cmd(run_id),
     )
     .await
     .unwrap();
@@ -223,10 +237,7 @@ async fn test_cancel_run_eventually_finalizes_to_cancelled() {
     let handler = make_command_handler(pool.clone());
     fixture_command(
         &handler,
-        Command::CancelRun(domain::commands::CancelRunCmd {
-            run_id,
-            request_id: Some(uuid::Uuid::new_v4().to_string()),
-        }),
+        cancel_run_cmd(run_id),
     )
     .await
     .unwrap();
@@ -375,10 +386,7 @@ sys.exit(0)
     ));
     fixture_command(
         &handler,
-        Command::CancelRun(domain::commands::CancelRunCmd {
-            run_id,
-            request_id: Some(uuid::Uuid::new_v4().to_string()),
-        }),
+        cancel_run_cmd(run_id),
     )
     .await
     .unwrap();
@@ -447,14 +455,7 @@ async fn p082_cancel_run_with_unresolved_side_effect_stays_cancelling_until_reco
     let pool = test_pool().await;
     let now = Utc::now();
 
-    let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id))
-        .await
-        .expect("insert idea");
-    let run_id = RunId::new();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .expect("insert run");
+    let (idea_id, run_id) = seed_cancel_idea_and_run(&pool, RunStatus::Running).await;
     let stage_id = StageExecutionId::new();
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Running))
         .await
@@ -529,14 +530,7 @@ async fn p082_r11_begin_settlement_persists_readback_without_running_agent_execu
     let pool = test_pool().await;
     let now = Utc::now();
 
-    let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id))
-        .await
-        .expect("insert idea");
-    let run_id = RunId::new();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .expect("insert run");
+    let (idea_id, run_id) = seed_cancel_idea_and_run(&pool, RunStatus::Running).await;
     let stage_id = StageExecutionId::new();
     let mut stage = make_stage(stage_id, run_id, StageStatus::Running);
     stage.stage_id = "state_impl".into();
@@ -628,14 +622,7 @@ async fn p082_r14_begin_settlement_persists_startup_repair_summary() {
     let pool = test_pool().await;
     let now = Utc::now();
 
-    let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id))
-        .await
-        .expect("insert idea");
-    let run_id = RunId::new();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .expect("insert run");
+    let (idea_id, run_id) = seed_cancel_idea_and_run(&pool, RunStatus::Running).await;
 
     let source_work_item_id = "p082-r14-active-work";
     work_items::enqueue(
@@ -1439,14 +1426,7 @@ async fn p082_release_side_effect_retry_block_metric_uses_durable_status_label()
     let pool = test_pool().await;
     let now = Utc::now();
 
-    let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id))
-        .await
-        .expect("insert idea");
-    let run_id = RunId::new();
-    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
-        .await
-        .expect("insert run");
+    let (idea_id, run_id) = seed_cancel_idea_and_run(&pool, RunStatus::Running).await;
     let stage_id = StageExecutionId::new();
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Running))
         .await

@@ -6,9 +6,14 @@ use db::{
 };
 use domain::ids::RunId;
 use sqlx::PgPool;
+use std::path::Path;
 use tempfile::TempDir;
 
 const AT: &str = "2020-01-01T10:00:00+00:00";
+const PROGRESS_STATE: &str = "SELECT revision,applied_revision,current_state FROM public.run_progress
+     WHERE store_id=$1 AND run_id=$2";
+const PROGRESS_STATUS: &str = "SELECT revision,applied_revision,run_status FROM public.run_progress
+     WHERE store_id=$1 AND run_id=$2";
 struct Fixture {
     _root: TempDir,
     url: String,
@@ -21,6 +26,45 @@ async fn queue(url: &str) -> Result<PgPool> {
     crate::pg_fixture::registered(url).await
 }
 
+async fn insert_idea(db: &PgPool, id: &str, title: &str) -> Result<()> {
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,$2,'body',$3)")
+        .bind(id)
+        .bind(title)
+        .bind(AT)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+async fn insert_run(db: &PgPool, run: RunId, idea: &str, root: &Path, out: &str) -> Result<()> {
+    sqlx::query("INSERT INTO runs(id,idea_id,status,current_state,workflow_id,workflow_title,workspace_root,artifact_root,started_at)
+         VALUES($1,$2,'running','prepare','test','test',$3,$4,$5)")
+        .bind(run.to_string()).bind(idea)
+        .bind(root.to_str().unwrap()).bind(root.join(out).to_str().unwrap()).bind(AT)
+        .execute(db).await?;
+    Ok(())
+}
+
+async fn begin_complete(db: &PgPool) -> Result<writer::QueuedTransaction> {
+    let mut tx = writer::begin_repository_transaction(db, "work_items.complete").await?;
+    work_items::complete_attempt_tx(&mut tx, "active", None, &Default::default()).await?;
+    Ok(tx)
+}
+
+async fn hold_connections(db: &PgPool) -> Result<Vec<sqlx::pool::PoolConnection<sqlx::Postgres>>> {
+    let mut held = Vec::new();
+    for _ in 0..db.options().get_max_connections() {
+        held.push(db.acquire().await?);
+    }
+    Ok(held)
+}
+
+macro_rules! pending_invokes {
+    ($f:expr) => {
+        work_items::select_pending_invoke_agents_for_start(&$f.db, chrono::Utc::now(), 1).await?
+    };
+}
+
 impl Fixture {
     async fn seeded() -> Result<Self> {
         let root = tempfile::tempdir()?;
@@ -28,33 +72,20 @@ impl Fixture {
         let db = queue(&url).await?;
         let pg = crate::pg_fixture::server().await?;
         let run = RunId::new();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES('idea','test','body',$1)")
-            .bind(AT)
-            .execute(&db)
-            .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,current_state,workflow_id,workflow_title,workspace_root,artifact_root,started_at)
-           VALUES($1,'idea','running','prepare','test','test',$3,$4,$2)")
-           .bind(run.to_string()).bind(AT)
-           .bind(root.path().to_str().unwrap()).bind(root.path().join("output").to_str().unwrap())
-           .execute(&db).await?;
+        insert_idea(&db, "idea", "test").await?;
+        insert_run(&db, run, "idea", root.path(), "output").await?;
         sqlx::query("INSERT INTO work_items(id,kind,status,payload_json,run_id,attempt_count,created_at,scheduled_at)
            VALUES('old','settle_stage','running','{}',$1,2,$2,$2),
-                 ('active','settle_stage','running','{}',$1,3,$2,$2),
-                 ('later','settle_stage','pending','{}',$1,0,$2,$2)")
-           .bind(run.to_string()).bind(AT).execute(&db).await?;
+                  ('active','settle_stage','running','{}',$1,3,$2,$2),
+                  ('later','settle_stage','pending','{}',$1,0,$2,$2)")
+            .bind(run.to_string()).bind(AT).execute(&db).await?;
         sqlx::query("UPDATE work_items SET status='completed',completed_at=$1 WHERE id='old'")
             .bind(AT)
             .execute(&db)
             .await?;
         projections::publish_run_progress(&db, run).await?;
         session_store::flush_execution(&db).await?;
-        Ok(Self {
-            _root: root,
-            url,
-            db,
-            pg,
-            run,
-        })
+        Ok(Self { _root: root, url, db, pg, run })
     }
     async fn open(&self) -> Result<()> {
         crate::pg_fixture::require_owner(&self.db, self.pg.clone()).await
@@ -95,6 +126,46 @@ impl Fixture {
         )
         .fetch_one(&self.db)
         .await?)
+    }
+    async fn assert_active(&self, status: &str, receipts: i64) -> Result<()> {
+        assert_eq!(self.active().await?, (status.into(), None, receipts));
+        Ok(())
+    }
+    /// Executes a one-parameter (`$1` = store id) statement on the PostgreSQL server pool.
+    async fn pg_exec(&self, sql: &'static str, id: &str) -> Result<()> {
+        sqlx::query(sql).bind(id).execute(&self.pg).await?;
+        Ok(())
+    }
+    /// Counts rows with a one-parameter (`$1` = store id) query on the server pool.
+    async fn count(&self, sql: &'static str) -> Result<i64> {
+        Ok(sqlx::query_scalar(sql).bind(self.id().await?).fetch_one(&self.pg).await?)
+    }
+    async fn progress(&self, sql: &'static str, id: &str) -> Result<(i64, i64, String)> {
+        Ok(sqlx::query_as(sql).bind(id).bind(self.run.to_string()).fetch_one(&self.pg).await?)
+    }
+    async fn set_status(&self, status: &str) -> sqlx::Result<()> {
+        sqlx::query("UPDATE runs SET status=$1 WHERE id=$2")
+            .bind(status)
+            .bind(self.run.to_string())
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+    async fn relocate(&self, out: &str) -> Result<()> {
+        let root = self._root.path();
+        sqlx::query("UPDATE runs SET workspace_root=$1, artifact_root=$2 WHERE id=$3")
+            .bind(root.to_str().unwrap())
+            .bind(root.join(out).to_str().unwrap())
+            .bind(self.run.to_string())
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+    /// Asserts that reopening the local queue is refused with `needle`.
+    async fn refuses(&self, needle: &str) -> Result<()> {
+        let error = queue(&self.url).await.unwrap_err();
+        assert!(format!("{error:#}").contains(needle), "{error:#}");
+        Ok(())
     }
     async fn complete(&self, attempt: i64) -> Result<bool> {
         // Check the durable claim inside the same writer transaction whose
@@ -167,12 +238,11 @@ async fn completed_rows_and_progress_survive_repeated_restart() -> Result<()> {
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn interrupting_completion_before_commit_preserves_the_claim_on_restart() -> Result<()> {
     let mut f = Fixture::migrated().await?;
-    let mut tx = writer::begin_repository_transaction(&f.db, "work_items.complete").await?;
-    work_items::complete_attempt_tx(&mut tx, "active", None, &Default::default()).await?;
-    assert_eq!(f.active().await?, ("running".into(), None, 0));
+    let tx = begin_complete(&f.db).await?;
+    f.assert_active("running", 0).await?;
     drop(tx);
     f.reopen().await?;
-    assert_eq!(f.active().await?, ("running".into(), None, 0));
+    f.assert_active("running", 0).await?;
     assert!(f.complete(3).await?);
     f.finish().await
 }
@@ -184,10 +254,9 @@ async fn only_the_current_claim_can_complete_and_retries_cannot_double_settle() 
     assert!(!f.complete(2).await?);
     let (a, b) = tokio::join!(f.complete(3), f.complete(3));
     assert_ne!(a?, b?);
-    assert_eq!(f.active().await?, ("completed".into(), None, 1));
-    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM public.work_item_completions
-         WHERE store_id=$1 AND work_item_id='active' AND attempt_count=3 AND completed_at IS NOT NULL")
-        .bind(f.id().await?).fetch_one(&f.pg).await?;
+    f.assert_active("completed", 1).await?;
+    let count = f.count("SELECT COUNT(*) FROM public.work_item_completions
+         WHERE store_id=$1 AND work_item_id='active' AND attempt_count=3 AND completed_at IS NOT NULL").await?;
     assert_eq!(count, 1);
     f.finish().await
 }
@@ -196,8 +265,7 @@ async fn only_the_current_claim_can_complete_and_retries_cannot_double_settle() 
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn rollback_discards_completion_and_leaves_the_claim_intact() -> Result<()> {
     let f = Fixture::migrated().await?;
-    let mut tx = writer::begin_repository_transaction(&f.db, "work_items.complete").await?;
-    work_items::complete_attempt_tx(&mut tx, "active", None, &Default::default()).await?;
+    let mut tx = begin_complete(&f.db).await?;
     let reserved: i64 = sqlx::query_scalar(
         "SELECT attempt_count FROM public.work_item_completions WHERE store_id=current_setting('chainworks.store_id') AND work_item_id='active'",
     )
@@ -206,12 +274,8 @@ async fn rollback_discards_completion_and_leaves_the_claim_intact() -> Result<()
     assert_eq!(reserved, 3);
     tx.rollback().await?;
     session_store::flush_execution(&f.db).await?;
-    assert_eq!(f.active().await?, ("running".into(), None, 0));
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM public.work_item_completions WHERE store_id=$1")
-            .bind(f.id().await?)
-            .fetch_one(&f.pg)
-            .await?;
+    f.assert_active("running", 0).await?;
+    let count = f.count("SELECT COUNT(*) FROM public.work_item_completions WHERE store_id=$1").await?;
     assert_eq!(count, 1);
     f.finish().await
 }
@@ -226,22 +290,17 @@ async fn offline_owner_before_reservation_requires_original_attempt_after_restar
         .close()
         .await;
     assert!(f.complete(3).await.is_err());
-    assert_eq!(f.active().await?, ("running".into(), None, 0));
+    f.assert_active("running", 0).await?;
     assert!(work_items::claim_next_non_invoke(&f.db).await.is_err());
     f.reopen().await?;
-    assert_eq!(f.active().await?, ("running".into(), None, 0));
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM public.work_item_completions
-        WHERE store_id=$1 AND work_item_id='active'",
-    )
-    .bind(f.id().await?)
-    .fetch_one(&f.pg)
-    .await?;
+    f.assert_active("running", 0).await?;
+    let count = f.count("SELECT COUNT(*) FROM public.work_item_completions
+        WHERE store_id=$1 AND work_item_id='active'").await?;
     assert_eq!(count, 0);
     assert!(!f.complete(2).await?);
     assert!(f.complete(3).await?);
     assert!(!f.complete(3).await?);
-    assert_eq!(f.active().await?, ("completed".into(), None, 1));
+    f.assert_active("completed", 1).await?;
     f.finish().await
 }
 
@@ -249,8 +308,7 @@ async fn offline_owner_before_reservation_requires_original_attempt_after_restar
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn claim_waits_for_the_successor_receipt_and_replays_after_restart() -> Result<()> {
     let mut f = Fixture::migrated().await?;
-    let mut tx = writer::begin_repository_transaction(&f.db, "work_items.complete").await?;
-    work_items::complete_attempt_tx(&mut tx, "active", None, &Default::default()).await?;
+    let tx = begin_complete(&f.db).await?;
     {
         let mut next = Box::pin(work_items::claim_next_non_invoke(&f.db));
         assert!(
@@ -258,11 +316,11 @@ async fn claim_waits_for_the_successor_receipt_and_replays_after_restart() -> Re
                 .await
                 .is_err()
         );
-        assert_eq!(f.active().await?, ("running".into(), None, 0));
+        f.assert_active("running", 0).await?;
     }
     tx.commit().await?;
     f.reopen().await?;
-    assert_eq!(f.active().await?, ("completed".into(), None, 1));
+    f.assert_active("completed", 1).await?;
     assert!(!f.complete(3).await?);
     assert_eq!(
         work_items::claim_next_non_invoke(&f.db).await?.unwrap().id,
@@ -280,12 +338,10 @@ async fn pending_completion_blocks_selected_invocation_before_claim_and_skips_it
          VALUES ('blocked','invoke_agent','pending',json_build_object('run_id',$1::text)::text,NULL,0,$2,$2),
                 ('other','invoke_agent','pending','{}',NULL,0,$2,$2)")
         .bind(f.run.to_string()).bind(AT).execute(&f.db).await?;
-    let first =
-        work_items::select_pending_invoke_agents_for_start(&f.db, chrono::Utc::now(), 1).await?;
+    let first = pending_invokes!(f);
     assert_eq!(first[0].id, "blocked");
     let id = f.id().await?;
-    sqlx::query("UPDATE public.work_items SET status='completion_pending' WHERE store_id=$1 AND id='active'")
-        .bind(&id).execute(&f.pg).await?;
+    f.pg_exec("UPDATE public.work_items SET status='completion_pending' WHERE store_id=$1 AND id='active'", &id).await?;
     let mut tx = f.db.begin().await?;
     assert!(work_items::completion_blocks_claim_tx(&mut tx, &first[0].id).await?);
     let failed = work_items::mark_claimed_running_tx(&mut tx, &first[0].id, chrono::Utc::now())
@@ -293,15 +349,10 @@ async fn pending_completion_blocks_selected_invocation_before_claim_and_skips_it
         .unwrap_err();
     assert!(format!("{failed:#}").contains("completion_receipt_pending"));
     tx.rollback().await?;
-    let independent =
-        work_items::select_pending_invoke_agents_for_start(&f.db, chrono::Utc::now(), 1).await?;
+    let independent = pending_invokes!(f);
     assert_eq!(independent[0].id, "other");
-    sqlx::query("UPDATE public.work_items SET status='running' WHERE store_id=$1 AND id='active'")
-        .bind(&id)
-        .execute(&f.pg)
-        .await?;
-    let resumed =
-        work_items::select_pending_invoke_agents_for_start(&f.db, chrono::Utc::now(), 1).await?;
+    f.pg_exec("UPDATE public.work_items SET status='running' WHERE store_id=$1 AND id='active'", &id).await?;
+    let resumed = pending_invokes!(f);
     assert_eq!(resumed[0].id, "blocked");
     f.finish().await
 }
@@ -309,33 +360,14 @@ async fn pending_completion_blocks_selected_invocation_before_claim_and_skips_it
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn changed_attempt_or_missing_receipt_prevents_restart() -> Result<()> {
-    let mut f = Fixture::migrated().await?;
+    let f = Fixture::migrated().await?;
     let id = f.id().await?;
     f.stop().await;
-    sqlx::query("UPDATE public.work_items SET stage_id='wrong' WHERE store_id=$1 AND id='old'")
-        .bind(&id)
-        .execute(&f.pg)
-        .await?;
-    let error = queue(&f.url).await.unwrap_err();
-    assert!(
-        format!("{error:#}").contains("completion_receipt_mismatch"),
-        "{error:#}"
-    );
-    sqlx::query("UPDATE public.work_items SET stage_id=NULL WHERE store_id=$1 AND id='old'")
-        .bind(&id)
-        .execute(&f.pg)
-        .await?;
-    sqlx::query(
-        "DELETE FROM public.work_item_completions WHERE store_id=$1 AND work_item_id='old'",
-    )
-    .bind(&id)
-    .execute(&f.pg)
-    .await?;
-    let error = queue(&f.url).await.unwrap_err();
-    assert!(
-        format!("{error:#}").contains("missing_completion_receipt"),
-        "{error:#}"
-    );
+    f.pg_exec("UPDATE public.work_items SET stage_id='wrong' WHERE store_id=$1 AND id='old'", &id).await?;
+    f.refuses("completion_receipt_mismatch").await?;
+    f.pg_exec("UPDATE public.work_items SET stage_id=NULL WHERE store_id=$1 AND id='old'", &id).await?;
+    f.pg_exec("DELETE FROM public.work_item_completions WHERE store_id=$1 AND work_item_id='old'", &id).await?;
+    f.refuses("missing_completion_receipt").await?;
     f.finish().await
 }
 
@@ -347,7 +379,7 @@ async fn replay_is_exact_and_changed_receipt_blocks_startup() -> Result<()> {
     assert!(f.complete(3).await?);
     f.reopen().await?;
     assert!(!f.complete(3).await?);
-    assert_eq!(f.active().await?, ("completed".into(), None, 1));
+    f.assert_active("completed", 1).await?;
     f.stop().await;
     for set in [
         "completed_at='2001-01-01T10:00:00+00:00'",
@@ -360,16 +392,12 @@ async fn replay_is_exact_and_changed_receipt_blocks_startup() -> Result<()> {
         sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE public.work_item_completions SET {set} WHERE store_id=$1 AND work_item_id='active'")))
             .bind(&id).execute(&mut *tx).await?;
         tx.commit().await?;
-        let error = queue(&f.url).await.unwrap_err();
-        assert!(
-            format!("{error:#}").contains("completion_receipt_mismatch"),
-            "{error:#}"
-        );
+        f.refuses("completion_receipt_mismatch").await?;
         sqlx::query("UPDATE public.work_item_completions SET completed_at=$2,receipt_id=$3,attempt_count=3 WHERE store_id=$1 AND work_item_id='active'")
             .bind(&id).bind(&prior.0).bind(&prior.1).execute(&f.pg).await?;
     }
     f.db = queue(&f.url).await?;
-    assert_eq!(f.active().await?, ("completed".into(), None, 1));
+    f.assert_active("completed", 1).await?;
     f.finish().await
 }
 
@@ -394,10 +422,7 @@ async fn concurrent_progress_and_pending_restart_preserve_the_newest_revision() 
     let view: (i64, i64, String) = sqlx::query_as(sql).bind(&id).fetch_one(&f.pg).await?;
     assert_eq!(view, (3, 3, "review".into()));
     f.stop().await;
-    sqlx::query("UPDATE public.run_progress SET revision=4 WHERE store_id=$1")
-        .bind(&id)
-        .execute(&f.pg)
-        .await?;
+    f.pg_exec("UPDATE public.run_progress SET revision=4 WHERE store_id=$1", &id).await?;
     f.db = queue(&f.url).await?;
     f.open().await?;
     let view: (i64, i64, String) = sqlx::query_as(sql).bind(&id).fetch_one(&f.pg).await?;
@@ -422,10 +447,7 @@ async fn progress_handoff_includes_later_confirmed_revision_in_one_writer_commit
         "INSERT INTO @log@(entry) VALUES(NEW.run_id)",
     )
     .await?;
-    let mut held = Vec::new();
-    for _ in 0..f.db.options().get_max_connections() {
-        held.push(f.db.acquire().await?);
-    }
+    let held = hold_connections(&f.db).await?;
     projections::publish_run_progress(&f.db, f.run).await?;
     timeout(Duration::from_secs(2), async {
         while writer.heartbeat.snapshot().total_queued == 0 {
@@ -434,30 +456,18 @@ async fn progress_handoff_includes_later_confirmed_revision_in_one_writer_commit
     })
     .await
     .context("ordinary handoff did not reach the writer")?;
-    timeout(
-        Duration::from_secs(1),
-        projections::publish_run_progress(&f.db, f.run),
-    )
-    .await
-    .context("later PostgreSQL publication waited on a queued writer")??;
-    let progress = || {
-        sqlx::query_as::<_, (i64, i64, String)>(
-            "SELECT revision,applied_revision,current_state FROM public.run_progress
-         WHERE store_id=$1 AND run_id=$2",
-        )
-        .bind(&id)
-        .bind(f.run.to_string())
-        .fetch_one(&f.pg)
-    };
+    timeout(Duration::from_secs(1), projections::publish_run_progress(&f.db, f.run))
+        .await
+        .context("later PostgreSQL publication waited on a queued writer")??;
     assert_eq!(
-        progress().await?,
+        f.progress(PROGRESS_STATE, &id).await?,
         (3, 1, "prepare".into()),
         "no early acknowledgement"
     );
     drop(held);
     session_store::flush_execution(&f.db).await?;
     assert_eq!(
-        progress().await?,
+        f.progress(PROGRESS_STATE, &id).await?,
         (3, 3, "prepare".into()),
         "latest confirmed publication delivered"
     );
@@ -474,12 +484,7 @@ async fn progress_handoff_includes_later_confirmed_revision_in_one_writer_commit
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn progress_handoff_cannot_overwrite_an_unacknowledged_checkpoint() -> Result<()> {
     let mut f = Fixture::seeded().await?;
-    sqlx::query("UPDATE runs SET workspace_root=$1, artifact_root=$2 WHERE id=$3")
-        .bind(f._root.path().to_str().unwrap())
-        .bind(f._root.path().join("checkpoint").to_str().unwrap())
-        .bind(f.run.to_string())
-        .execute(&f.db)
-        .await?;
+    f.relocate("checkpoint").await?;
     f.open().await?;
     let id = f.id().await?;
     let trigger = crate::pg_fixture::WriteProbe::install(
@@ -490,13 +495,7 @@ async fn progress_handoff_cannot_overwrite_an_unacknowledged_checkpoint() -> Res
         "RAISE EXCEPTION 'checkpoint write unavailable'",
     )
     .await?;
-    let transition = |status: &'static str| {
-        sqlx::query("UPDATE runs SET status=$1 WHERE id=$2")
-            .bind(status)
-            .bind(f.run.to_string())
-            .execute(&f.db)
-    };
-    transition("waiting_approval").await?;
+    f.set_status("waiting_approval").await?;
     let failed = projections::publish_run_progress(&f.db, f.run)
         .await
         .unwrap_err();
@@ -504,37 +503,21 @@ async fn progress_handoff_cannot_overwrite_an_unacknowledged_checkpoint() -> Res
         format!("{failed:#}").contains("checkpoint write unavailable"),
         "{failed:#}"
     );
-    let held = transition("running").await.unwrap_err();
+    let held = f.set_status("running").await.unwrap_err();
     assert!(
         format!("{held:#}").contains("progress_checkpoint_source_changed"),
         "{held:#}"
     );
-    let pending = sqlx::query_as::<_, (i64, i64, String)>(
-        "SELECT revision,applied_revision,run_status FROM public.run_progress
-         WHERE store_id=$1 AND run_id=$2",
-    )
-    .bind(&id)
-    .bind(f.run.to_string())
-    .fetch_one(&f.pg)
-    .await?;
     assert_eq!(
-        pending,
+        f.progress(PROGRESS_STATUS, &id).await?,
         (2, 1, "waiting_approval".into()),
         "lost original checkpoint"
     );
     trigger.remove().await?;
     session_store::flush_execution(&f.db).await?;
     f.reopen().await?;
-    let applied = sqlx::query_as::<_, (i64, i64, String)>(
-        "SELECT revision,applied_revision,run_status FROM public.run_progress
-         WHERE store_id=$1 AND run_id=$2",
-    )
-    .bind(&id)
-    .bind(f.run.to_string())
-    .fetch_one(&f.pg)
-    .await?;
     assert_eq!(
-        applied,
+        f.progress(PROGRESS_STATUS, &id).await?,
         (2, 2, "waiting_approval".into()),
         "checkpoint must replay before new work"
     );
@@ -549,26 +532,9 @@ async fn blocked_checkpoint_does_not_hold_an_unrelated_advance() -> Result<()> {
     use tokio::time::{timeout, Duration};
     let f = Fixture::seeded().await?;
     let other = RunId::new();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES('other','other','body',$1)")
-        .bind(AT)
-        .execute(&f.db)
-        .await?;
-    sqlx::query(
-        "INSERT INTO runs(id,idea_id,status,current_state,workflow_id,workflow_title,workspace_root,artifact_root,started_at)
-         VALUES($1,'other','running','prepare','test','test',$2,$3,$4)",
-    )
-    .bind(other.to_string())
-    .bind(f._root.path().to_str().unwrap())
-    .bind(f._root.path().join("other").to_str().unwrap())
-    .bind(AT)
-    .execute(&f.db)
-    .await?;
-    sqlx::query("UPDATE runs SET workspace_root=$1, artifact_root=$2 WHERE id=$3")
-        .bind(f._root.path().to_str().unwrap())
-        .bind(f._root.path().join("first").to_str().unwrap())
-        .bind(f.run.to_string())
-        .execute(&f.db)
-        .await?;
+    insert_idea(&f.db, "other", "other").await?;
+    insert_run(&f.db, other, "other", f._root.path(), "other").await?;
+    f.relocate("first").await?;
     projections::publish_run_progress(&f.db, other).await?;
     session_store::flush_execution(&f.db).await?;
     f.open().await?;
@@ -631,10 +597,7 @@ async fn blocked_checkpoint_does_not_hold_an_unrelated_advance() -> Result<()> {
 async fn progress_reads_only_the_owner_and_rejects_a_divergent_guard() -> Result<()> {
     let f = Fixture::migrated().await?;
     let id = f.id().await?;
-    let mut held = Vec::new();
-    for _ in 0..f.db.options().get_max_connections() {
-        held.push(f.db.acquire().await?);
-    }
+    let held = hold_connections(&f.db).await?;
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
         projections::publish_run_progress(&f.db, f.run),

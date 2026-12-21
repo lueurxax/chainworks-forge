@@ -10,26 +10,17 @@ use domain::ids::{IdeaId, RunId, StageExecutionId};
 use domain::run::Run;
 use domain::stage::{StageExecution, StageStatus};
 use domain::workflow_conflict::{
-    candidate_transition_hash, workflow_conflict_fingerprint, AdvisoryHintExtraction,
-    CandidateTransitionEvaluation, CandidateTransitionResult, WorkflowAdvisoryRejectionRecord,
-    WorkflowConflictReason, WorkflowConflictRecord, WorkflowConflictStatus,
-    WorkflowTransitionCursorRecord,
+    AdvisoryHintExtraction, CandidateTransitionEvaluation, CandidateTransitionResult, WorkflowAdvisoryRejectionRecord,
+    WorkflowConflictReason, WorkflowConflictRecord, WorkflowConflictStatus, WorkflowTransitionCursorRecord,
+    candidate_transition_hash, workflow_conflict_fingerprint,
 };
 
-async fn file_backed_conflict_pool() -> (
-    tempfile::TempDir,
-    sqlx::PgPool,
-    std::sync::Arc<db::writer::DbWriter>,
-) {
+async fn file_backed_conflict_pool() -> (tempfile::TempDir, sqlx::PgPool, std::sync::Arc<db::writer::DbWriter>) {
     let root = tempfile::tempdir().unwrap();
     let database = root.path().join("conflicts.sqlite");
-    let pool = crate::pg_fixture::open(&format!("{}", database.display()))
-        .await
-        .unwrap();
+    let pool = crate::pg_fixture::open(&format!("{}", database.display())).await.unwrap();
     let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer.clone())
-        .await
-        .unwrap();
+    db::writer::register_shared_writer(&pool, writer.clone()).await.unwrap();
     (root, pool, writer)
 }
 
@@ -38,20 +29,26 @@ async fn workflow_conflict_read_returns_committed_record_while_unrelated_writer_
     let (_root, pool, writer) = file_backed_conflict_pool().await;
     let (run_id, stage_id) = seed_run_and_stage(&pool).await;
     let record = conflict_record(
-        run_id, stage_id, "committed-conflict", "Committed conflict",
-        WorkflowConflictStatus::Unresolved, 0,
+        run_id,
+        stage_id,
+        "committed-conflict",
+        "Committed conflict",
+        WorkflowConflictStatus::Unresolved,
+        0,
     );
-    let stored = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &record)
-        .await.unwrap();
-    let mut held = db::writer::begin_repository_transaction(
-        &pool, "test.workflow_conflict.unrelated_writer",
-    ).await.unwrap();
-    sqlx::query("UPDATE ideas SET title = 'Uncommitted unrelated write' WHERE id = (SELECT idea_id FROM runs WHERE id = $1)")
-        .bind(run_id.to_string()).execute(&mut **held).await.unwrap();
+    let stored = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &record).await.unwrap();
+    let mut held =
+        db::writer::begin_repository_transaction(&pool, "test.workflow_conflict.unrelated_writer").await.unwrap();
+    sqlx::query(
+        "UPDATE ideas SET title = 'Uncommitted unrelated write' WHERE id = (SELECT idea_id FROM runs WHERE id = $1)",
+    )
+    .bind(run_id.to_string())
+    .execute(&mut **held)
+    .await
+    .unwrap();
     let reader_pool = pool.clone();
-    let mut reader = tokio::spawn(async move {
-        workflow_conflicts::get_current_blocking_conflict(&reader_pool, run_id).await
-    });
+    let mut reader =
+        tokio::spawn(async move { workflow_conflicts::get_current_blocking_conflict(&reader_pool, run_id).await });
     // This is a bounded liveness guard while a known transaction is still held,
     // not a latency or throughput threshold. Always drain both operations first.
     let completed = tokio::time::timeout(std::time::Duration::from_secs(2), &mut reader).await;
@@ -60,13 +57,11 @@ async fn workflow_conflict_read_returns_committed_record_while_unrelated_writer_
         Ok(result) => (true, result.unwrap()),
         Err(_) => (false, reader.await.unwrap()),
     };
-    let absent = workflow_conflicts::get_current_blocking_conflict(&pool, RunId::new())
-        .await.unwrap();
+    let absent = workflow_conflicts::get_current_blocking_conflict(&pool, RunId::new()).await.unwrap();
     writer.shutdown().await;
     pool.close().await;
     assert!(returned_while_held, "standalone SELECT waited for an unrelated DbWriter transaction");
-    assert_eq!(serde_json::to_value(result.unwrap().unwrap()).unwrap(),
-        serde_json::to_value(stored).unwrap());
+    assert_eq!(serde_json::to_value(result.unwrap().unwrap()).unwrap(), serde_json::to_value(stored).unwrap());
     assert!(absent.is_none());
 }
 
@@ -75,39 +70,41 @@ async fn workflow_conflict_read_keeps_uncommitted_state_inside_its_transaction()
     let (_root, pool, writer) = file_backed_conflict_pool().await;
     let (run_id, stage_id) = seed_run_and_stage(&pool).await;
     let record = conflict_record(
-        run_id, stage_id, "snapshot-conflict", "Committed conflict",
-        WorkflowConflictStatus::LeadMediationPending, 0,
+        run_id,
+        stage_id,
+        "snapshot-conflict",
+        "Committed conflict",
+        WorkflowConflictStatus::LeadMediationPending,
+        0,
     );
-    let stored = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &record)
-        .await.unwrap();
+    let stored = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &record).await.unwrap();
     let mut changed = stored.clone();
     changed.operator_label = "Only visible inside the open transaction".into();
-    let mut held = db::writer::begin_repository_transaction(
-        &pool, "test.workflow_conflict.snapshot_writer",
-    ).await.unwrap();
+    let mut held =
+        db::writer::begin_repository_transaction(&pool, "test.workflow_conflict.snapshot_writer").await.unwrap();
     sqlx::query("UPDATE workflow_conflicts SET operator_label = $1, record_json = $2 WHERE conflict_id = $3")
-        .bind(&changed.operator_label).bind(serde_json::to_string(&changed).unwrap())
-        .bind(&changed.conflict_id).execute(&mut **held).await.unwrap();
-    let within = workflow_conflicts::get_current_blocking_conflict_tx(&mut held, run_id)
-        .await.unwrap().unwrap();
+        .bind(&changed.operator_label)
+        .bind(serde_json::to_string(&changed).unwrap())
+        .bind(&changed.conflict_id)
+        .execute(&mut **held)
+        .await
+        .unwrap();
+    let within = workflow_conflicts::get_current_blocking_conflict_tx(&mut held, run_id).await.unwrap().unwrap();
     let reader_pool = pool.clone();
-    let mut reader = tokio::spawn(async move {
-        workflow_conflicts::get_current_blocking_conflict(&reader_pool, run_id).await
-    });
+    let mut reader =
+        tokio::spawn(async move { workflow_conflicts::get_current_blocking_conflict(&reader_pool, run_id).await });
     let completed = tokio::time::timeout(std::time::Duration::from_secs(2), &mut reader).await;
     held.rollback().await.unwrap();
     let (returned_while_held, result) = match completed {
         Ok(result) => (true, result.unwrap()),
         Err(_) => (false, reader.await.unwrap()),
     };
-    let after_rollback = workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-        .await.unwrap().unwrap();
+    let after_rollback = workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().unwrap();
     writer.shutdown().await;
     pool.close().await;
     assert_eq!(serde_json::to_value(within).unwrap(), serde_json::to_value(changed).unwrap());
     assert!(returned_while_held, "committed snapshot read waited for the open writer");
-    assert_eq!(serde_json::to_value(result.unwrap().unwrap()).unwrap(),
-        serde_json::to_value(&stored).unwrap());
+    assert_eq!(serde_json::to_value(result.unwrap().unwrap()).unwrap(), serde_json::to_value(&stored).unwrap());
     assert_eq!(serde_json::to_value(after_rollback).unwrap(), serde_json::to_value(stored).unwrap());
 }
 
@@ -115,24 +112,21 @@ async fn workflow_conflict_read_keeps_uncommitted_state_inside_its_transaction()
 async fn workflow_conflict_read_preserves_decode_error_context() {
     let (_root, pool, writer) = file_backed_conflict_pool().await;
     let (run_id, stage_id) = seed_run_and_stage(&pool).await;
-    let record = conflict_record(
-        run_id, stage_id, "corrupt-conflict", "Malformed body",
-        WorkflowConflictStatus::Unresolved, 0,
-    );
+    let record =
+        conflict_record(run_id, stage_id, "corrupt-conflict", "Malformed body", WorkflowConflictStatus::Unresolved, 0);
     workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &record).await.unwrap();
-    let mut held = db::writer::begin_repository_transaction(
-        &pool, "test.workflow_conflict.corrupt_record",
-    ).await.unwrap();
+    let mut held =
+        db::writer::begin_repository_transaction(&pool, "test.workflow_conflict.corrupt_record").await.unwrap();
     sqlx::query("UPDATE workflow_conflicts SET record_json = '{' WHERE conflict_id = $1")
-        .bind(&record.conflict_id).execute(&mut **held).await.unwrap();
+        .bind(&record.conflict_id)
+        .execute(&mut **held)
+        .await
+        .unwrap();
     held.commit().await.unwrap();
-    let standalone_error = workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-        .await.unwrap_err();
-    let mut held = db::writer::begin_repository_transaction(
-        &pool, "test.workflow_conflict.decode_error",
-    ).await.unwrap();
-    let transaction_error = workflow_conflicts::get_current_blocking_conflict_tx(&mut held, run_id)
-        .await.unwrap_err();
+    let standalone_error = workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap_err();
+    let mut held =
+        db::writer::begin_repository_transaction(&pool, "test.workflow_conflict.decode_error").await.unwrap();
+    let transaction_error = workflow_conflicts::get_current_blocking_conflict_tx(&mut held, run_id).await.unwrap_err();
     held.rollback().await.unwrap();
     writer.shutdown().await;
     pool.close().await;
@@ -141,13 +135,9 @@ async fn workflow_conflict_read_preserves_decode_error_context() {
 }
 
 async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
+    let pool = crate::pg_fixture::open("").await.expect("isolated PostgreSQL owner");
     let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
+    db::writer::register_shared_writer(&pool, writer).await.expect("test shared DbWriter registration failed");
     pool
 }
 
@@ -242,10 +232,7 @@ fn conflict_record(
     }
 }
 
-fn advisory_rejection_record(
-    run_id: RunId,
-    stage_execution_id: StageExecutionId,
-) -> WorkflowAdvisoryRejectionRecord {
+fn advisory_rejection_record(run_id: RunId, stage_execution_id: StageExecutionId) -> WorkflowAdvisoryRejectionRecord {
     WorkflowAdvisoryRejectionRecord {
         rejection_id: "rejection-p017-1".into(),
         run_id: run_id.to_string(),
@@ -272,6 +259,28 @@ fn advisory_rejection_record(
     }
 }
 
+/// Fresh pool + seeded run/stage + one stored conflict (updated-at offset in seconds).
+async fn seeded_conflict(
+    id: &str,
+    label: &str,
+    status: WorkflowConflictStatus,
+    offset: i64,
+) -> (sqlx::PgPool, RunId, WorkflowConflictRecord) {
+    let pool = test_pool().await;
+    let (run_id, stage_id) = seed_run_and_stage(&pool).await;
+    let record = conflict_record(run_id, stage_id, id, label, status, offset);
+    let stored = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &record).await.unwrap();
+    (pool, run_id, stored)
+}
+
+macro_rules! transition {
+    ($pool:expr, $id:expr, $status:expr, $at:expr, $resolution:expr, $reason:expr) => {
+        workflow_conflicts::transition_conflict_status($pool, $id, $status, $at, $resolution, $reason, None)
+            .await
+            .unwrap()
+    };
+}
+
 #[tokio::test]
 async fn p017_workflow_conflict_upsert_is_stable_by_fingerprint() {
     let pool = test_pool().await;
@@ -293,23 +302,14 @@ async fn p017_workflow_conflict_upsert_is_stable_by_fingerprint() {
         30,
     );
 
-    let inserted = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &first)
-        .await
-        .unwrap();
-    let updated = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &second)
-        .await
-        .unwrap();
-    let history = workflow_conflicts::list_conflict_history_for_run(&pool, run_id)
-        .await
-        .unwrap();
+    let inserted = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &first).await.unwrap();
+    let updated = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &second).await.unwrap();
+    let history = workflow_conflicts::list_conflict_history_for_run(&pool, run_id).await.unwrap();
 
     assert_eq!(inserted.conflict_id, "conflict-original");
     assert_eq!(updated.conflict_id, "conflict-original");
     assert_eq!(updated.created_at, inserted.created_at);
-    assert_eq!(
-        updated.operator_label,
-        "No declarative transition matched on re-evaluation"
-    );
+    assert_eq!(updated.operator_label, "No declarative transition matched on re-evaluation");
     assert_eq!(history.len(), 1);
 }
 
@@ -336,15 +336,9 @@ async fn p017_new_current_state_conflict_supersedes_prior_blocking_conflict() {
     );
     second.conflict_fingerprint = "sha256:p017-second-current-conflict".into();
 
-    workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &first)
-        .await
-        .unwrap();
-    let stored_second = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &second)
-        .await
-        .unwrap();
-    let history = workflow_conflicts::list_conflict_history_for_run(&pool, run_id)
-        .await
-        .unwrap();
+    workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &first).await.unwrap();
+    let stored_second = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &second).await.unwrap();
+    let history = workflow_conflicts::list_conflict_history_for_run(&pool, run_id).await.unwrap();
     let current = workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
         .await
         .unwrap()
@@ -353,10 +347,7 @@ async fn p017_new_current_state_conflict_supersedes_prior_blocking_conflict() {
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].conflict_id, "conflict-first");
     assert_eq!(history[0].status, WorkflowConflictStatus::Superseded);
-    assert_eq!(
-        history[0].superseded_by_conflict_id.as_deref(),
-        Some("conflict-second")
-    );
+    assert_eq!(history[0].superseded_by_conflict_id.as_deref(), Some("conflict-second"));
     assert_eq!(history[1].conflict_id, "conflict-second");
     assert_eq!(history[1].status, WorkflowConflictStatus::Unresolved);
     assert_eq!(current.conflict_id, stored_second.conflict_id);
@@ -364,85 +355,53 @@ async fn p017_new_current_state_conflict_supersedes_prior_blocking_conflict() {
 
 #[tokio::test]
 async fn p017_current_blocking_conflict_ignores_resolved_status() {
-    let pool = test_pool().await;
-    let (run_id, stage_execution_id) = seed_run_and_stage(&pool).await;
-    let conflict = conflict_record(
-        run_id,
-        stage_execution_id,
+    let (pool, run_id, stored) = seeded_conflict(
         "conflict-current",
         "No declarative transition matched",
         WorkflowConflictStatus::Unresolved,
         0,
-    );
-    let stored = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(
-        workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .conflict_id,
+        workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().unwrap().conflict_id,
         stored.conflict_id
     );
 
-    workflow_conflicts::transition_conflict_status(
+    transition!(
         &pool,
         &stored.conflict_id,
         WorkflowConflictStatus::Resolved,
         Utc::now(),
         Some(serde_json::json!({"selected_transition_id": "review_failed_to_refinement"})),
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-
-    assert!(
-        workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-            .await
-            .unwrap()
-            .is_none()
+        None
     );
+
+    assert!(workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().is_none());
 }
 
 #[tokio::test]
 async fn p017_terminal_unverifiable_sets_resolved_at_for_terminal_conflicts() {
-    let pool = test_pool().await;
-    let (run_id, stage_execution_id) = seed_run_and_stage(&pool).await;
-    let conflict = conflict_record(
-        run_id,
-        stage_execution_id,
+    let (pool, run_id, stored) = seeded_conflict(
         "conflict-terminal",
         "Workflow conflict became terminal",
         WorkflowConflictStatus::Unresolved,
         0,
-    );
-    let stored = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-        .await
-        .unwrap();
+    )
+    .await;
     let transitioned_at = Utc::now();
 
-    let updated = workflow_conflicts::transition_conflict_status(
+    let updated = transition!(
         &pool,
         &stored.conflict_id,
         WorkflowConflictStatus::TerminalUnverifiable,
         transitioned_at,
         None,
-        Some("terminal_unverifiable".into()),
-        None,
-    )
-    .await
-    .unwrap();
+        Some("terminal_unverifiable".into())
+    );
 
     assert_eq!(updated.status, WorkflowConflictStatus::TerminalUnverifiable);
     assert_eq!(updated.resolved_at, Some(transitioned_at));
-    assert!(
-        workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -464,10 +423,7 @@ async fn p017_conflict_insert_rejects_invalid_redaction_tier() {
         .expect_err("invalid redaction tier should fail schema validation");
 
     let error_chain = format!("{error:#}");
-    assert!(
-        error_chain.contains("CHECK constraint failed"),
-        "unexpected error: {error_chain}"
-    );
+    assert!(error_chain.contains("CHECK constraint failed"), "unexpected error: {error_chain}");
 }
 
 #[tokio::test]
@@ -476,37 +432,24 @@ async fn p017_advisory_rejection_persists_selected_graph_transition() {
     let (run_id, stage_execution_id) = seed_run_and_stage(&pool).await;
     let rejection = advisory_rejection_record(run_id, stage_execution_id);
 
-    workflow_conflicts::insert_advisory_rejection(&pool, &rejection)
-        .await
-        .unwrap();
-    let stored = workflow_conflicts::list_advisory_rejections_for_run(&pool, run_id)
-        .await
-        .unwrap();
+    workflow_conflicts::insert_advisory_rejection(&pool, &rejection).await.unwrap();
+    let stored = workflow_conflicts::list_advisory_rejections_for_run(&pool, run_id).await.unwrap();
 
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].selected_next_state_id, "state_5_proposal_refined");
-    assert_eq!(
-        stored[0].advisory_next_stage_hint.as_deref(),
-        Some("state_3_proposal_drafted")
-    );
+    assert_eq!(stored[0].advisory_next_stage_hint.as_deref(), Some("state_3_proposal_drafted"));
     assert_eq!(stored[0].graph_membership_result, "absent_from_graph");
 }
 
 #[tokio::test]
 async fn p017_workflow_conflict_resolution_records_operator_feedback_metrics() {
-    let pool = test_pool().await;
-    let (run_id, stage_execution_id) = seed_run_and_stage(&pool).await;
-    let conflict = conflict_record(
-        run_id,
-        stage_execution_id,
+    let (pool, run_id, stored) = seeded_conflict(
         "conflict-metrics",
         "No declarative transition matched",
         WorkflowConflictStatus::Unresolved,
         -90,
-    );
-    let stored = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-        .await
-        .unwrap();
+    )
+    .await;
     let resolved_at = Utc::now();
 
     let mut tx = pool.begin().await.unwrap();
@@ -536,13 +479,8 @@ async fn p017_workflow_conflict_resolution_records_operator_feedback_metrics() {
     .unwrap();
     tx.commit().await.unwrap();
 
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
-    let names: Vec<&str> = events
-        .iter()
-        .map(|event| event.metric_name.as_str())
-        .collect();
+    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id).await.unwrap();
+    let names: Vec<&str> = events.iter().map(|event| event.metric_name.as_str()).collect();
 
     assert!(names.contains(&"workflow_conflict_time_to_resolution_seconds"));
     assert!(names.contains(&"conflict_reason_to_action_outcome_total"));
@@ -558,11 +496,7 @@ async fn p017_workflow_conflict_resolution_records_operator_feedback_metrics() {
 /// Exercise one metric emitter in its own transaction, then read the committed event.
 async fn recorded_metric(
     name: &str,
-    emit: impl AsyncFnOnce(
-        &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        RunId,
-        chrono::DateTime<Utc>,
-    ) -> anyhow::Result<()>,
+    emit: impl AsyncFnOnce(&mut sqlx::Transaction<'_, sqlx::Postgres>, RunId, chrono::DateTime<Utc>) -> anyhow::Result<()>,
 ) -> workflow_conflicts::WorkflowConflictMetricEvent {
     let pool = test_pool().await;
     let (run_id, _) = seed_run_and_stage(&pool).await;
@@ -587,16 +521,10 @@ async fn p017_phase_c_validation_outcome_metric_emits() {
     let now = Utc::now();
 
     let mut tx = pool.begin().await.unwrap();
-    workflow_conflicts::record_phase_c_validation_outcome_tx(
-        &mut tx, run_id, "pass", "compile", now,
-    )
-    .await
-    .unwrap();
+    workflow_conflicts::record_phase_c_validation_outcome_tx(&mut tx, run_id, "pass", "compile", now).await.unwrap();
     tx.commit().await.unwrap();
 
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
+    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id).await.unwrap();
     assert!(events.iter().any(|event| {
         event.metric_name == "phase_c_validation_outcome_total"
             && event.labels_json["outcome"] == "pass"
@@ -624,14 +552,8 @@ async fn p017_lead_mediation_attempt_metric_emits() {
     })
     .await;
     assert_eq!(attempt_event.conflict_id.as_deref(), Some("conflict-X"));
-    assert_eq!(
-        attempt_event.labels_json["result"],
-        "validated_awaiting_confirmation"
-    );
-    assert_eq!(
-        attempt_event.labels_json["mediation_record_id"],
-        "med-attempt-1"
-    );
+    assert_eq!(attempt_event.labels_json["result"], "validated_awaiting_confirmation");
+    assert_eq!(attempt_event.labels_json["mediation_record_id"], "med-attempt-1");
     assert_eq!(attempt_event.labels_json["attempt_number"], 2);
     assert_eq!(attempt_event.labels_json["lead_agent_id"], "lead-agent-1");
 }
@@ -640,28 +562,21 @@ async fn p017_lead_mediation_attempt_metric_emits() {
 /// warning kind, decision, and source surface labels.
 #[tokio::test]
 async fn p017_external_catalog_warning_metric_emits() {
-    let warning_event =
-        recorded_metric("external_catalog_warning_total", async |tx, run_id, now| {
-            workflow_conflicts::record_external_catalog_warning_tx(
-                tx,
-                &run_id.to_string(),
-                "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED",
-                "enabled",
-                "legacy_discovery_override",
-                now,
-            )
-            .await
-        })
-        .await;
-    assert_eq!(
-        warning_event.labels_json["warning_kind"],
-        "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED"
-    );
+    let warning_event = recorded_metric("external_catalog_warning_total", async |tx, run_id, now| {
+        workflow_conflicts::record_external_catalog_warning_tx(
+            tx,
+            &run_id.to_string(),
+            "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED",
+            "enabled",
+            "legacy_discovery_override",
+            now,
+        )
+        .await
+    })
+    .await;
+    assert_eq!(warning_event.labels_json["warning_kind"], "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED");
     assert_eq!(warning_event.labels_json["decision"], "enabled");
-    assert_eq!(
-        warning_event.labels_json["source_surface"],
-        "legacy_discovery_override"
-    );
+    assert_eq!(warning_event.labels_json["source_surface"], "legacy_discovery_override");
 }
 
 /// P017 R4 / OPS-002: Phase C compile failure path emits with NULL run_id.
@@ -701,20 +616,17 @@ async fn p017_phase_c_validation_failure_metric_emits_without_run() {
 /// resume / orchestrator replay finds an active mediation already exists.
 #[tokio::test]
 async fn p017_duplicate_mediation_session_metric_emits() {
-    let event = recorded_metric(
-        "duplicate_mediation_session_total",
-        async |tx, run_id, now| {
-            workflow_conflicts::record_duplicate_mediation_session_tx(
-                tx,
-                &run_id.to_string(),
-                "conflict-X",
-                "med-X",
-                "try_initiate",
-                now,
-            )
-            .await
-        },
-    )
+    let event = recorded_metric("duplicate_mediation_session_total", async |tx, run_id, now| {
+        workflow_conflicts::record_duplicate_mediation_session_tx(
+            tx,
+            &run_id.to_string(),
+            "conflict-X",
+            "med-X",
+            "try_initiate",
+            now,
+        )
+        .await
+    })
     .await;
     assert_eq!(event.conflict_id.as_deref(), Some("conflict-X"));
     assert_eq!(event.labels_json["mediation_record_id"], "med-X");
@@ -741,11 +653,7 @@ async fn p017_report_readback_completeness_metric_emits() {
     })
     .await;
     assert_eq!(event.unit, "ratio");
-    assert!(
-        (event.value - 0.75).abs() < 1e-6,
-        "ratio should be 3/4 = 0.75; got {}",
-        event.value
-    );
+    assert!((event.value - 0.75).abs() < 1e-6, "ratio should be 3/4 = 0.75; got {}", event.value);
     assert_eq!(event.labels_json["surface"], "mcp.workflow_conflict_json");
 }
 
@@ -753,49 +661,37 @@ async fn p017_report_readback_completeness_metric_emits() {
 /// emits with the inventory_result + enforcement_decision labels.
 #[tokio::test]
 async fn p017_phase_c_lead_inventory_external_catalog_metric_emits() {
-    let event = recorded_metric(
-        "phase_c_lead_inventory_external_catalog_total",
-        async |tx, run_id, now| {
-            workflow_conflicts::record_phase_c_lead_inventory_external_catalog_tx(
-                tx,
-                Some(&run_id.to_string()),
-                "zero_active_externals",
-                "waive_warning_window",
-                Some("examples/agents/test.yaml"),
-                now,
-            )
-            .await
-        },
-    )
+    let event = recorded_metric("phase_c_lead_inventory_external_catalog_total", async |tx, run_id, now| {
+        workflow_conflicts::record_phase_c_lead_inventory_external_catalog_tx(
+            tx,
+            Some(&run_id.to_string()),
+            "zero_active_externals",
+            "waive_warning_window",
+            Some("examples/agents/test.yaml"),
+            now,
+        )
+        .await
+    })
     .await;
-    assert_eq!(
-        event.labels_json["inventory_result"],
-        "zero_active_externals"
-    );
-    assert_eq!(
-        event.labels_json["enforcement_decision"],
-        "waive_warning_window"
-    );
+    assert_eq!(event.labels_json["inventory_result"], "zero_active_externals");
+    assert_eq!(event.labels_json["enforcement_decision"], "waive_warning_window");
 }
 
 /// P017 R4 / OPS-002: mediation_late_output_ignored_total emits with
 /// the per-mediation reason label.
 #[tokio::test]
 async fn p017_mediation_late_output_ignored_metric_emits() {
-    let event = recorded_metric(
-        "mediation_late_output_ignored_total",
-        async |tx, run_id, now| {
-            workflow_conflicts::record_mediation_late_output_ignored_tx(
-                tx,
-                &run_id.to_string(),
-                Some("conflict-Z"),
-                "med-Z",
-                "mediation_terminal_or_missing",
-                now,
-            )
-            .await
-        },
-    )
+    let event = recorded_metric("mediation_late_output_ignored_total", async |tx, run_id, now| {
+        workflow_conflicts::record_mediation_late_output_ignored_tx(
+            tx,
+            &run_id.to_string(),
+            Some("conflict-Z"),
+            "med-Z",
+            "mediation_terminal_or_missing",
+            now,
+        )
+        .await
+    })
     .await;
     assert_eq!(event.conflict_id.as_deref(), Some("conflict-Z"));
     assert_eq!(event.labels_json["mediation_record_id"], "med-Z");
@@ -806,20 +702,17 @@ async fn p017_mediation_late_output_ignored_metric_emits() {
 /// a focused metric-emission test, not only a helper definition.
 #[tokio::test]
 async fn p017_mediation_retry_budget_exhausted_metric_emits() {
-    let event = recorded_metric(
-        "mediation_retry_budget_exhausted_total",
-        async |tx, run_id, now| {
-            workflow_conflicts::record_mediation_retry_budget_exhausted_tx(
-                tx,
-                &run_id.to_string(),
-                "mediation-1",
-                Some("codex-default"),
-                "provider_quota",
-                now,
-            )
-            .await
-        },
-    )
+    let event = recorded_metric("mediation_retry_budget_exhausted_total", async |tx, run_id, now| {
+        workflow_conflicts::record_mediation_retry_budget_exhausted_tx(
+            tx,
+            &run_id.to_string(),
+            "mediation-1",
+            Some("codex-default"),
+            "provider_quota",
+            now,
+        )
+        .await
+    })
     .await;
     assert_eq!(event.unit, "count");
     assert_eq!(event.labels_json["mediation_record_id"], "mediation-1");
@@ -831,22 +724,19 @@ async fn p017_mediation_retry_budget_exhausted_metric_emits() {
 /// must be emitted as a runtime metric event with workflow/conflict labels.
 #[tokio::test]
 async fn p017_phase_b_dogfood_mediation_completion_rate_metric_emits() {
-    let event = recorded_metric(
-        "phase_b_dogfood_mediation_completion_rate",
-        async |tx, run_id, now| {
-            workflow_conflicts::record_phase_b_dogfood_mediation_completion_rate_tx(
-                tx,
-                Some(&run_id.to_string()),
-                "full-mvp-live",
-                "same_run_continue",
-                1.0,
-                10,
-                "phase_b_dogfood_exit_record",
-                now,
-            )
-            .await
-        },
-    )
+    let event = recorded_metric("phase_b_dogfood_mediation_completion_rate", async |tx, run_id, now| {
+        workflow_conflicts::record_phase_b_dogfood_mediation_completion_rate_tx(
+            tx,
+            Some(&run_id.to_string()),
+            "full-mvp-live",
+            "same_run_continue",
+            1.0,
+            10,
+            "phase_b_dogfood_exit_record",
+            now,
+        )
+        .await
+    })
     .await;
     assert_eq!(event.unit, "ratio");
     assert!((event.value - 1.0).abs() < 1e-6);
@@ -859,21 +749,18 @@ async fn p017_phase_b_dogfood_mediation_completion_rate_metric_emits() {
 /// must be emitted as a runtime metric event with action/result labels.
 #[tokio::test]
 async fn p017_phase_b_dogfood_operator_guidance_sufficient_metric_emits() {
-    let event = recorded_metric(
-        "phase_b_dogfood_operator_guidance_sufficient_total",
-        async |tx, run_id, now| {
-            workflow_conflicts::record_phase_b_dogfood_operator_guidance_sufficient_tx(
-                tx,
-                Some(&run_id.to_string()),
-                "lead_mediation_guidance",
-                "sufficient",
-                10,
-                "phase_b_dogfood_exit_record",
-                now,
-            )
-            .await
-        },
-    )
+    let event = recorded_metric("phase_b_dogfood_operator_guidance_sufficient_total", async |tx, run_id, now| {
+        workflow_conflicts::record_phase_b_dogfood_operator_guidance_sufficient_tx(
+            tx,
+            Some(&run_id.to_string()),
+            "lead_mediation_guidance",
+            "sufficient",
+            10,
+            "phase_b_dogfood_exit_record",
+            now,
+        )
+        .await
+    })
     .await;
     assert_eq!(event.unit, "count");
     assert_eq!(event.value, 10.0);
@@ -895,9 +782,7 @@ async fn p017_per_attempt_cost_and_transcript_persisted() {
         ..crate::test_records::test_execution(Some(stage_execution_id))
     };
     let _ = run_id; // run association via stage
-    db::repos::agent_executions::insert(&pool, &exec)
-        .await
-        .unwrap();
+    db::repos::agent_executions::insert(&pool, &exec).await.unwrap();
 
     // First call: cost only (transcript_artifact_id stays None — no
     // FK violation).
@@ -913,10 +798,8 @@ async fn p017_per_attempt_cost_and_transcript_persisted() {
     .await
     .unwrap();
 
-    let after = db::repos::agent_executions::find_by_id(&pool, exec_id)
-        .await
-        .unwrap()
-        .expect("execution must still exist");
+    let after =
+        db::repos::agent_executions::find_by_id(&pool, exec_id).await.unwrap().expect("execution must still exist");
     assert_eq!(after.total_cost_cents, Some(42));
     assert_eq!(after.input_tokens, Some(100));
     assert_eq!(after.output_tokens, Some(25));
@@ -937,29 +820,14 @@ async fn p017_per_attempt_cost_and_transcript_persisted() {
         ..crate::test_records::test_artifact(run_id)
     };
     let artifact_id = artifact.id.to_string();
-    db::repos::artifacts::insert(&pool, &artifact)
+    db::repos::artifacts::insert(&pool, &artifact).await.unwrap();
+
+    db::repos::agent_executions::update_attempt_attribution(&pool, exec_id, None, None, None, None, Some(&artifact_id))
         .await
         .unwrap();
-
-    db::repos::agent_executions::update_attempt_attribution(
-        &pool,
-        exec_id,
-        None,
-        None,
-        None,
-        None,
-        Some(&artifact_id),
-    )
-    .await
-    .unwrap();
-    let after2 = db::repos::agent_executions::find_by_id(&pool, exec_id)
-        .await
-        .unwrap()
-        .expect("execution must still exist");
-    assert_eq!(
-        after2.transcript_artifact_id.as_deref(),
-        Some(artifact_id.as_str())
-    );
+    let after2 =
+        db::repos::agent_executions::find_by_id(&pool, exec_id).await.unwrap().expect("execution must still exist");
+    assert_eq!(after2.transcript_artifact_id.as_deref(), Some(artifact_id.as_str()));
     // Cost values from the first call must still be there (COALESCE).
     assert_eq!(after2.total_cost_cents, Some(42));
 }
@@ -972,65 +840,38 @@ async fn p017_advisory_rejection_metrics_emit() {
     let pool = test_pool().await;
     let (run_id, stage_execution_id) = seed_run_and_stage(&pool).await;
     let rec = advisory_rejection_record(run_id, stage_execution_id);
-    workflow_conflicts::insert_advisory_rejection(&pool, &rec)
-        .await
-        .unwrap();
+    workflow_conflicts::insert_advisory_rejection(&pool, &rec).await.unwrap();
 
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
+    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id).await.unwrap();
     let names: Vec<&str> = events.iter().map(|e| e.metric_name.as_str()).collect();
     assert!(names.contains(&"advisory_rejection_total"));
     assert!(names.contains(&"invalid_next_stage_hint_non_blocking_total"));
 
-    let advisory = events
-        .iter()
-        .find(|e| e.metric_name == "advisory_rejection_total")
-        .unwrap();
-    assert_eq!(
-        advisory.labels_json["graph_membership_result"],
-        "absent_from_graph"
-    );
+    let advisory = events.iter().find(|e| e.metric_name == "advisory_rejection_total").unwrap();
+    assert_eq!(advisory.labels_json["graph_membership_result"], "absent_from_graph");
 
-    let invalid = events
-        .iter()
-        .find(|e| e.metric_name == "invalid_next_stage_hint_non_blocking_total")
-        .unwrap();
-    assert_eq!(
-        invalid.labels_json["advisory_next_action"],
-        "revise_proposal"
-    );
+    let invalid = events.iter().find(|e| e.metric_name == "invalid_next_stage_hint_non_blocking_total").unwrap();
+    assert_eq!(invalid.labels_json["advisory_next_action"], "revise_proposal");
 }
 
 /// P017 R5 / OPS-003: workflow_conflict_current_total emits per
 /// upsert with (reason, status) labels.
 #[tokio::test]
 async fn p017_workflow_conflict_current_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, stage_execution_id) = seed_run_and_stage(&pool).await;
-    let rec = conflict_record(
-        run_id,
-        stage_execution_id,
+    let (pool, run_id, _) = seeded_conflict(
         "conflict-current",
         "No declarative transition matched",
         WorkflowConflictStatus::Unresolved,
         0,
-    );
-    workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &rec)
-        .await
-        .unwrap();
+    )
+    .await;
 
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
+    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id).await.unwrap();
     let event = events
         .iter()
         .find(|e| e.metric_name == "workflow_conflict_current_total")
         .expect("workflow_conflict_current_total must exist");
-    assert_eq!(
-        event.labels_json["reason"],
-        "no_declarative_transition_matched"
-    );
+    assert_eq!(event.labels_json["reason"], "no_declarative_transition_matched");
     assert_eq!(event.labels_json["status"], "unresolved");
 }
 
@@ -1038,43 +879,29 @@ async fn p017_workflow_conflict_current_metric_emits() {
 /// conflict transitions to TerminalUnverifiable.
 #[tokio::test]
 async fn p017_terminal_unverifiable_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, stage_execution_id) = seed_run_and_stage(&pool).await;
-    let rec = conflict_record(
-        run_id,
-        stage_execution_id,
+    let (pool, run_id, stored) = seeded_conflict(
         "conflict-terminal",
         "No declarative transition matched",
         WorkflowConflictStatus::Unresolved,
         0,
-    );
-    let stored = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &rec)
-        .await
-        .unwrap();
+    )
+    .await;
 
-    workflow_conflicts::transition_conflict_status(
+    transition!(
         &pool,
         &stored.conflict_id,
         WorkflowConflictStatus::TerminalUnverifiable,
         Utc::now(),
         None,
-        Some("operator_abandoned_after_lead_failure".into()),
-        None,
-    )
-    .await
-    .unwrap();
+        Some("operator_abandoned_after_lead_failure".into())
+    );
 
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id)
-        .await
-        .unwrap();
+    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id).await.unwrap();
     let event = events
         .iter()
         .find(|e| e.metric_name == "terminal_unverifiable_total")
         .expect("terminal_unverifiable_total must exist");
-    assert_eq!(
-        event.labels_json["terminal_failure_reason"],
-        "operator_abandoned_after_lead_failure"
-    );
+    assert_eq!(event.labels_json["terminal_failure_reason"], "operator_abandoned_after_lead_failure");
 }
 
 #[tokio::test]
@@ -1099,9 +926,7 @@ async fn p017_transition_cursor_upserts_run_settlement_boundary() {
     let second = WorkflowTransitionCursorRecord {
         cursor_status: "graph_transition_selected".into(),
         resume_policy: "continue_from_selected_transition".into(),
-        selected_transition_id: Some(
-            "state_4_proposal_reviewed__to__state_5_proposal_refined__0".into(),
-        ),
+        selected_transition_id: Some("state_4_proposal_reviewed__to__state_5_proposal_refined__0".into()),
         selected_next_state_id: Some("state_5_proposal_refined".into()),
         conflict_id: None,
         conflict_fingerprint: None,
@@ -1110,12 +935,8 @@ async fn p017_transition_cursor_upserts_run_settlement_boundary() {
         ..first.clone()
     };
 
-    workflow_conflicts::upsert_transition_cursor(&pool, &first)
-        .await
-        .unwrap();
-    workflow_conflicts::upsert_transition_cursor(&pool, &second)
-        .await
-        .unwrap();
+    workflow_conflicts::upsert_transition_cursor(&pool, &first).await.unwrap();
+    workflow_conflicts::upsert_transition_cursor(&pool, &second).await.unwrap();
 
     let stored = workflow_conflicts::get_transition_cursor(&pool, run_id)
         .await
@@ -1123,10 +944,7 @@ async fn p017_transition_cursor_upserts_run_settlement_boundary() {
         .expect("transition cursor should be readable");
     assert_eq!(stored.cursor_status, "graph_transition_selected");
     assert_eq!(stored.resume_policy, "continue_from_selected_transition");
-    assert_eq!(
-        stored.selected_next_state_id.as_deref(),
-        Some("state_5_proposal_refined")
-    );
+    assert_eq!(stored.selected_next_state_id.as_deref(), Some("state_5_proposal_refined"));
     assert_eq!(stored.conflict_id, None);
 }
 

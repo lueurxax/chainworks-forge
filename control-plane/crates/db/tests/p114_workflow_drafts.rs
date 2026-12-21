@@ -33,6 +33,20 @@ fn replace(path: &str, value: Value) -> DraftOperation {
     }
 }
 
+async fn save_checks(f: &Fixture, draft_revision_id: &str, checks: Value) -> Result<()> {
+    record_checks(
+        &f.pool,
+        &RecordChecks {
+            basis: f.basis.clone(),
+            current_stage_execution_id: f.stage.clone(),
+            current_agent_execution_id: f.agent.clone(),
+            draft_revision_id: draft_revision_id.into(),
+            checks,
+        },
+    )
+    .await
+}
+
 /// A daemon restart reclaims the same work item; it does not leave a second
 /// historical work-item payload behind for the original execution.
 async fn restart_execution(f: &Fixture, previous: &str) -> Result<String> {
@@ -341,15 +355,10 @@ async fn two_immutable_edits_replay_after_restart_and_private_publication_bounda
             ["decision"],
         "second"
     );
-    record_checks(
-        &f.pool,
-        &RecordChecks {
-            basis: f.basis.clone(),
-            current_stage_execution_id: f.stage.clone(),
-            current_agent_execution_id: f.agent.clone(),
-            draft_revision_id: second.draft_revision_id.clone(),
-            checks: json!({"passed":true,"output_hashes":second.output_hashes,"output_results":[]}),
-        },
+    save_checks(
+        &f,
+        &second.draft_revision_id,
+        json!({"passed":true,"output_hashes":second.output_hashes,"output_results":[]}),
     )
     .await?;
     let checks: i64 = sqlx::query_scalar(
@@ -859,17 +868,7 @@ async fn settlement_rechecks_private_tip_inside_writer_transaction() -> Result<(
         json!({"passed":false,"output_hashes":child.output_hashes}),
         json!({"passed":true,"output_hashes":{}}),
     ] {
-        record_checks(
-            &f.pool,
-            &RecordChecks {
-                basis: f.basis.clone(),
-                current_stage_execution_id: f.stage.clone(),
-                current_agent_execution_id: f.agent.clone(),
-                draft_revision_id: child.draft_revision_id.clone(),
-                checks,
-            },
-        )
-        .await?;
+        save_checks(&f, &child.draft_revision_id, checks).await?;
         let mut tx = f.pool.begin().await?;
         assert!(verify_selected_revision_tx(
             &mut tx,
@@ -882,15 +881,10 @@ async fn settlement_rechecks_private_tip_inside_writer_transaction() -> Result<(
         .is_err());
         tx.rollback().await?;
     }
-    record_checks(
-        &f.pool,
-        &RecordChecks {
-            basis: f.basis.clone(),
-            current_stage_execution_id: f.stage.clone(),
-            current_agent_execution_id: f.agent.clone(),
-            draft_revision_id: child.draft_revision_id.clone(),
-            checks: json!({"passed":true,"output_hashes":child.output_hashes,"output_results":[]}),
-        },
+    save_checks(
+        &f,
+        &child.draft_revision_id,
+        json!({"passed":true,"output_hashes":child.output_hashes,"output_results":[]}),
     )
     .await?;
     let mut tx = f.pool.begin().await?;

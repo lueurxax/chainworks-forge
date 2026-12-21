@@ -19,8 +19,7 @@ async fn seed_minimal_continuation(pool: &sqlx::PgPool, continuation_id: &str) {
         .execute(pool)
         .await
         .unwrap();
-    pg_test_support::execute!(
-        pool,
+    sqlx::query(
         "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root)
          VALUES ('run-1','idea-1','running','wf','Workflow','/tmp/ws','/tmp/art',$1,'/tmp/cw-run')",
     )
@@ -121,8 +120,7 @@ async fn p086_side_effect_guard_detects_unresolved_stage_effects() {
         "stage should start with no unresolved P078 side effects"
     );
 
-    pg_test_support::execute!(
-        &pool,
+    sqlx::query(
         "INSERT INTO side_effects
          (id, run_id, stage_execution_id, effect_kind, target_key,
           idempotency_key, request_fingerprint, status, created_at, updated_at)
@@ -315,138 +313,94 @@ async fn p086_durable_metric_events_are_recorded_and_summarized() {
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-metrics").await;
 
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "continuation_settlement_total",
-        serde_json::json!({
-            "mode": "live_handle_continuation",
-            "trigger_kind": "operator_mcp",
-            "terminal_status": "succeeded"
-        }),
-        1,
-    )
-    .await
-    .unwrap();
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "provider_session_resurrection_prompt_sent_total",
-        serde_json::json!({"mode": "provider_session_resurrection", "outcome": "prompt_sent"}),
-        1,
-    )
-    .await
-    .unwrap();
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "continuation_fresh_session_avoided_total",
-        serde_json::json!({"outcome": "reused_existing_session"}),
-        1,
-    )
-    .await
-    .unwrap();
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "continuation_changed_files_total",
-        serde_json::json!({"terminal_status": "succeeded"}),
-        3,
-    )
-    .await
-    .unwrap();
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "continuation_tests_or_gates_total",
-        serde_json::json!({"terminal_status": "succeeded"}),
-        2,
-    )
-    .await
-    .unwrap();
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "continuation_tests_passed_total",
-        serde_json::json!({"terminal_status": "succeeded"}),
-        1,
-    )
-    .await
-    .unwrap();
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "continuation_useful_progress_total",
-        serde_json::json!({"terminal_status": "succeeded"}),
-        1,
-    )
-    .await
-    .unwrap();
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "continuation_followup_validation_total",
-        serde_json::json!({"validation_outcome": "success"}),
-        1,
-    )
-    .await
-    .unwrap();
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "continuation_time_saved_seconds",
-        serde_json::json!({"estimate_source": "fresh_retry_estimate_seconds"}),
-        120,
-    )
-    .await
-    .unwrap();
-    for (metric_name, budget_dimension, value) in [
+    for (metric_name, labels, value) in [
+        (
+            "continuation_settlement_total",
+            serde_json::json!({
+                "mode": "live_handle_continuation",
+                "trigger_kind": "operator_mcp",
+                "terminal_status": "succeeded"
+            }),
+            1,
+        ),
+        (
+            "provider_session_resurrection_prompt_sent_total",
+            serde_json::json!({"mode": "provider_session_resurrection", "outcome": "prompt_sent"}),
+            1,
+        ),
+        (
+            "continuation_fresh_session_avoided_total",
+            serde_json::json!({"outcome": "reused_existing_session"}),
+            1,
+        ),
+        (
+            "continuation_changed_files_total",
+            serde_json::json!({"terminal_status": "succeeded"}),
+            3,
+        ),
+        (
+            "continuation_tests_or_gates_total",
+            serde_json::json!({"terminal_status": "succeeded"}),
+            2,
+        ),
+        (
+            "continuation_tests_passed_total",
+            serde_json::json!({"terminal_status": "succeeded"}),
+            1,
+        ),
+        (
+            "continuation_useful_progress_total",
+            serde_json::json!({"terminal_status": "succeeded"}),
+            1,
+        ),
+        (
+            "continuation_followup_validation_total",
+            serde_json::json!({"validation_outcome": "success"}),
+            1,
+        ),
+        (
+            "continuation_time_saved_seconds",
+            serde_json::json!({"estimate_source": "fresh_retry_estimate_seconds"}),
+            120,
+        ),
         (
             "continuation_provider_session_budget_input_tokens_total",
-            "input_tokens",
+            serde_json::json!({"budget_dimension": "input_tokens"}),
             100,
         ),
         (
             "continuation_provider_session_budget_output_tokens_total",
-            "output_tokens",
+            serde_json::json!({"budget_dimension": "output_tokens"}),
             40,
         ),
         (
             "continuation_provider_session_budget_cached_input_tokens_total",
-            "cached_input_tokens",
+            serde_json::json!({"budget_dimension": "cached_input_tokens"}),
             20,
         ),
         (
             "continuation_provider_session_budget_cost_cents_total",
-            "cost_cents",
+            serde_json::json!({"budget_dimension": "cost_cents"}),
             7,
+        ),
+        (
+            "continuation_resurrection_total",
+            serde_json::json!({"resurrection_status": "unsupported"}),
+            1,
+        ),
+        (
+            "provider_session_resurrection_attach_success_total",
+            serde_json::json!({"mode": "provider_session_resurrection", "outcome": "attached"}),
+            1,
+        ),
+        (
+            "provider_session_resurrection_attach_failure_total",
+            serde_json::json!({
+                "mode": "provider_session_resurrection",
+                "failure_class": "actual_session_mismatch",
+                "outcome": "failed_closed"
+            }),
+            1,
         ),
     ] {
         agent_work_continuations::record_p086_continuation_metric_event(
@@ -456,52 +410,12 @@ async fn p086_durable_metric_events_are_recorded_and_summarized() {
             Some("agent-exec-1"),
             Some("cont-metrics"),
             metric_name,
-            serde_json::json!({"budget_dimension": budget_dimension}),
+            labels,
             value,
         )
         .await
         .unwrap();
     }
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "continuation_resurrection_total",
-        serde_json::json!({"resurrection_status": "unsupported"}),
-        1,
-    )
-    .await
-    .unwrap();
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "provider_session_resurrection_attach_success_total",
-        serde_json::json!({"mode": "provider_session_resurrection", "outcome": "attached"}),
-        1,
-    )
-    .await
-    .unwrap();
-    agent_work_continuations::record_p086_continuation_metric_event(
-        &pool,
-        Some("run-1"),
-        Some("stage-exec-1"),
-        Some("agent-exec-1"),
-        Some("cont-metrics"),
-        "provider_session_resurrection_attach_failure_total",
-        serde_json::json!({
-            "mode": "provider_session_resurrection",
-            "failure_class": "actual_session_mismatch",
-            "outcome": "failed_closed"
-        }),
-        1,
-    )
-    .await
-    .unwrap();
 
     let events =
         agent_work_continuations::list_p086_continuation_metric_events_for_run(&pool, "run-1", 50)

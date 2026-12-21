@@ -237,10 +237,7 @@ async fn preparation_failures_preserve_phase_without_raw_error_and_keep_unknown_
             calls.cold = true;
             calls.failure_phase = Some(phase);
         }
-        let error = f
-            .controller
-            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-            .await
+        let error = f.prepare().await
             .err()
             .expect("injected phase must fail");
         let diagnostic = format!("{error:#}");
@@ -294,10 +291,7 @@ async fn preparation_diagnostics_keep_typed_io_metadata_and_discard_unrecognized
             calls.connect_io_error = io_error;
             calls.connect_untrusted_error = io_error.is_none();
         }
-        let error = f
-            .controller
-            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-            .await
+        let error = f.prepare().await
             .err()
             .unwrap();
         let failure = error
@@ -334,10 +328,7 @@ async fn warm_preparation_failures_have_no_effect_attempt_and_do_not_dispatch() 
     ] {
         let f = Fixture::new().await;
         f.apple.calls.lock().await.failure_phase = Some(phase);
-        let error = f
-            .controller
-            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-            .await
+        let error = f.prepare().await
             .err()
             .unwrap();
         let failure = error
@@ -701,6 +692,11 @@ impl acp::xcode_coordinator::ProjectHoldCheck for Holds {
 }
 
 impl Fixture {
+    async fn prepare(&self) -> anyhow::Result<acp::xcode_headless::PreparedWorkspace> {
+        self.controller
+            .prepare(self.project.clone(), self.request.clone(), self.journal.clone())
+            .await
+    }
     fn runtime(&self) -> Arc<acp::xcode_headless_runtime::HeadlessRuntime> {
         use acp::xcode_coordinator::*;
         let coordinator = WorkspaceAccessCoordinator::new(
@@ -1039,10 +1035,7 @@ async fn active_invocation_can_read_after_preparation_budget_without_renewing_au
 #[tokio::test]
 async fn exact_open_is_fenced_and_settled_before_scoped_read() {
     let f = Fixture::new().await;
-    let mut prepared = f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    let mut prepared = f.prepare().await
         .unwrap();
     assert_eq!(f.states().await, ["succeeded"]);
     assert_eq!(f.holds().await, 0);
@@ -1071,15 +1064,10 @@ async fn exact_open_is_fenced_and_settled_before_scoped_read() {
 async fn repeated_terminal_operation_does_not_reopen_or_reconstruct_a_ticket() {
     let f = Fixture::new().await;
     drop(
-        f.controller
-            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-            .await
+        f.prepare().await
             .unwrap(),
     );
-    assert!(f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    assert!(f.prepare().await
         .is_err());
     assert_eq!(f.apple.calls.lock().await.opens, 1);
     assert_eq!(f.states().await, ["succeeded"]);
@@ -1090,17 +1078,11 @@ async fn repeated_terminal_operation_does_not_reopen_or_reconstruct_a_ticket() {
 async fn lost_open_response_preserves_hold_and_blocks_same_and_new_keys() {
     let f = Fixture::new().await;
     f.apple.calls.lock().await.error = true;
-    assert!(f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    assert!(f.prepare().await
         .is_err());
     assert_eq!(f.states().await, ["unknown"]);
     assert_eq!(f.holds().await, 1);
-    assert!(f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    assert!(f.prepare().await
         .is_err());
     let mut another = f.request.clone();
     another.operation_key = Uuid::new_v4();
@@ -1124,10 +1106,7 @@ async fn incorrect_open_mapping_cannot_create_a_binding_or_clear_hold() {
                 json!(f._dir.path().canonicalize().unwrap().join("db.sqlite"));
         }
         f.apple.calls.lock().await.open_mapping = Some(mapping.clone());
-        let error = f
-            .controller
-            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-            .await
+        let error = f.prepare().await
             .err()
             .unwrap();
         let failure = error
@@ -1154,10 +1133,7 @@ async fn incorrect_open_mapping_cannot_create_a_binding_or_clear_hold() {
         }
         assert_eq!(f.states().await, ["unknown"]);
         assert_eq!(f.holds().await, 1);
-        assert!(f
-            .controller
-            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-            .await
+        assert!(f.prepare().await
             .is_err());
         assert_eq!(f.apple.calls.lock().await.opens, 1);
         f.close().await;
@@ -1168,10 +1144,7 @@ async fn incorrect_open_mapping_cannot_create_a_binding_or_clear_hold() {
 async fn journal_failure_before_fence_sends_no_open() {
     let f = Fixture::new().await;
     f.writer.shutdown().await;
-    assert!(f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    assert!(f.prepare().await
         .is_err());
     assert_eq!(f.apple.calls.lock().await.opens, 0);
     assert!(f.states().await.is_empty());
@@ -1182,10 +1155,7 @@ async fn journal_failure_before_fence_sends_no_open() {
 async fn incompatible_schema_and_unaccepted_trust_send_no_open() {
     let f = Fixture::new().await;
     f.apple.calls.lock().await.schema_error = true;
-    assert!(f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    assert!(f.prepare().await
         .is_err());
     f.apple.calls.lock().await.schema_error = false;
     let mut untrusted = f.request.clone();
@@ -1205,17 +1175,11 @@ async fn outcome_commit_failure_never_returns_binding_or_replays_open() {
     let f = Fixture::new().await;
     let _fixture_reject_completion=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","UPDATE",
         "NEW.relation='record_xcode_effect_attempts' AND ((NEW.facts->>'state') = 'succeeded')","RAISE EXCEPTION 'fixture'").await.unwrap();
-    assert!(f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    assert!(f.prepare().await
         .is_err());
     assert_eq!(f.states().await, ["dispatched"]);
     assert_eq!(f.holds().await, 1);
-    assert!(f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    assert!(f.prepare().await
         .is_err());
     assert_eq!(f.apple.calls.lock().await.opens, 1);
     f.close().await;
@@ -1224,10 +1188,7 @@ async fn outcome_commit_failure_never_returns_binding_or_replays_open() {
 #[tokio::test]
 async fn outcome_commit_failure_revokes_preexisting_bindings_before_releasing_access() {
     let f = Fixture::new().await;
-    let mut first = f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    let mut first = f.prepare().await
         .unwrap();
     let _fixture_reject_completion=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","UPDATE",
         "NEW.relation='record_xcode_effect_attempts' AND ((NEW.facts->>'state') = 'succeeded')","RAISE EXCEPTION 'fixture'").await.unwrap();
@@ -1253,10 +1214,7 @@ async fn outcome_commit_failure_revokes_preexisting_bindings_before_releasing_ac
 #[tokio::test]
 async fn lost_dispatch_ack_revokes_preexisting_bindings_without_sending_open() {
     let f = Fixture::new().await;
-    let mut first = f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    let mut first = f.prepare().await
         .unwrap();
     let mut request = f.request.clone();
     request.operation_key = Uuid::new_v4();
@@ -1333,10 +1291,7 @@ async fn cancelled_waiter_does_not_cancel_outcome_persistence() {
 async fn service_restart_or_project_disappearance_prevents_read_and_reopen() {
     for restart in [false, true] {
         let f = Fixture::new().await;
-        let mut prepared = f
-            .controller
-            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-            .await
+        let mut prepared = f.prepare().await
             .unwrap();
         if restart {
             f.apple.host.lock().await.generation.start_usec += 1;
@@ -1366,10 +1321,7 @@ async fn generation_drift_before_or_after_open_and_read_stops_dispatch() {
     ] {
         let f = Fixture::new().await;
         f.apple.calls.lock().await.restart_at_inspection = Some(inspection);
-        let prepared = f
-            .controller
-            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-            .await;
+        let prepared = f.prepare().await;
         if inspection < 5 {
             assert!(prepared.is_err());
         } else {
@@ -1442,10 +1394,7 @@ async fn timeout_after_dispatch_is_unknown_and_shutdown_drains_the_driver() {
     assert_eq!(f.apple.calls.lock().await.opens, 1);
     assert_eq!(f.states().await, ["unknown"]);
     assert_eq!(f.holds().await, 1);
-    assert!(f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    assert!(f.prepare().await
         .is_err());
     assert_eq!(f.apple.calls.lock().await.opens, 1);
     f.close().await;
@@ -1455,10 +1404,7 @@ async fn timeout_after_dispatch_is_unknown_and_shutdown_drains_the_driver() {
 async fn changed_filesystem_identity_prevents_read_and_malformed_read_revokes_binding() {
     for replace in [false, true] {
         let f = Fixture::new().await;
-        let mut prepared = f
-            .controller
-            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-            .await
+        let mut prepared = f.prepare().await
             .unwrap();
         if replace {
             let path = std::path::Path::new(&f.project.key().canonical_path);
@@ -1489,10 +1435,7 @@ async fn changed_filesystem_identity_prevents_read_and_malformed_read_revokes_bi
 #[tokio::test]
 async fn same_generation_cannot_assign_one_observed_workspace_id_to_two_projects() {
     let f = Fixture::new().await;
-    let mut first = f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    let mut first = f.prepare().await
         .unwrap();
     let package = std::path::Path::new(&f.project.root().effective).join("Other.xcodeproj");
     std::fs::create_dir(&package).unwrap();
@@ -1521,10 +1464,7 @@ async fn same_generation_cannot_assign_one_observed_workspace_id_to_two_projects
 #[tokio::test]
 async fn observed_close_revokes_every_binding_even_after_same_generation_reopen() {
     let f = Fixture::new().await;
-    let mut first = f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    let mut first = f.prepare().await
         .unwrap();
     let mut second_request = f.request.clone();
     second_request.operation_key = Uuid::new_v4();
@@ -1556,10 +1496,7 @@ async fn observed_close_revokes_every_binding_even_after_same_generation_reopen(
 #[tokio::test]
 async fn conflicting_id_with_failed_post_open_status_still_revokes_old_binding() {
     let f = Fixture::new().await;
-    let mut first = f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    let mut first = f.prepare().await
         .unwrap();
     let package = std::path::Path::new(&f.project.root().effective).join("Other.xcodeproj");
     std::fs::create_dir(&package).unwrap();
@@ -1630,10 +1567,7 @@ async fn preparation_capacity_rejects_excess_waiters_immediately() {
 #[tokio::test]
 async fn cancelling_queued_read_poisons_only_that_binding_without_losing_mapping() {
     let f = Fixture::new().await;
-    let mut first = f
-        .controller
-        .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-        .await
+    let mut first = f.prepare().await
         .unwrap();
     let mut request = f.request.clone();
     request.operation_key = Uuid::new_v4();
@@ -1679,10 +1613,7 @@ async fn cancelling_queued_read_poisons_only_that_binding_without_losing_mapping
 async fn cancelling_in_flight_read_revokes_all_shared_bindings() {
     for pause_inspection in [false, true] {
         let f = Fixture::new().await;
-        let mut first = f
-            .controller
-            .prepare(f.project.clone(), f.request.clone(), f.journal.clone())
-            .await
+        let mut first = f.prepare().await
             .unwrap();
         let mut request = f.request.clone();
         request.operation_key = Uuid::new_v4();

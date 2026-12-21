@@ -54,19 +54,23 @@ async fn register_test_shared_writer_handle(
     writer
 }
 
-async fn insert_p017_run(pool: &sqlx::PgPool) -> RunId {
-    let idea = workflow::active_idea(IdeaId::new(), "P017", Utc::now());
+async fn seed_idea(title: &str, pool: &sqlx::PgPool) -> IdeaId {
+    let idea = workflow::active_idea(IdeaId::new(), title, Utc::now());
     ideas::insert(pool, &idea).await.unwrap();
-    let run = workflow::running_run(RunId::new(), idea.id, "wf-p017", "P017", Utc::now());
+    idea.id
+}
+
+async fn insert_p017_run(pool: &sqlx::PgPool) -> RunId {
+    let idea_id = seed_idea("P017", pool).await;
+    let run = workflow::running_run(RunId::new(), idea_id, "wf-p017", "P017", Utc::now());
     runs::insert(pool, &run).await.unwrap();
     run.id
 }
 
 async fn insert_p051_test_agent_execution(pool: &sqlx::PgPool) -> AgentExecutionId {
-    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
-    ideas::insert(pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Idea", pool).await;
 
-    let run = workflow::running_run(RunId::new(), idea.id, "wf-p051", "P051", Utc::now());
+    let run = workflow::running_run(RunId::new(), idea_id, "wf-p051", "P051", Utc::now());
     runs::insert(pool, &run).await.unwrap();
 
     let stage = StageExecution {
@@ -91,6 +95,39 @@ async fn insert_p051_test_agent_execution(pool: &sqlx::PgPool) -> AgentExecution
     agent_executions::insert(pool, &execution).await.unwrap();
 
     execution.id
+}
+
+fn spawned_broker_observation(lease_id: &str, prompt_cycle_index: i64) -> McpBrokerObservation {
+    McpBrokerObservation {
+        source: "xcode_mcp_broker".into(),
+        backend_start_disposition: "spawned".into(),
+        pool_id: Some("pool-1".into()),
+        lease_id: Some(lease_id.into()),
+        xcode_pid: Some("77907".into()),
+        backend_process_id: Some(24837),
+        http_endpoint: Some("127.0.0.1:<redacted>".into()),
+        xcode_home_disposition: Some("host_user_home".into()),
+        xcode_tmpdir_disposition: Some("host_user_temp".into()),
+        simulator_selection: None,
+        sibling_leases_at_spawn: Some(1),
+        backend_initialize_wait_ms: Some(420),
+        backend_startup_latency_ms: Some(23031),
+        http_session_startup_latency_ms: Some(42),
+        backend_failure_class: None,
+        originating_execution_id: None,
+        prompt_cycle_index: Some(prompt_cycle_index),
+        status_update: None,
+    }
+}
+
+async fn append_observation(
+    pool: &sqlx::PgPool,
+    execution_id: AgentExecutionId,
+    update: XcodeRuntimeObservationUpdate,
+) {
+    agent_executions::append_xcode_runtime_observation(pool, execution_id, update)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -247,12 +284,11 @@ async fn session_lineage_migration_renames_legacy_table_and_creates_canonical_ta
 #[tokio::test]
 async fn session_generation_usage_update_persists_budget_snapshot_fields() {
     let pool = test_pool().await;
-    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Idea", &pool).await;
 
     let run = workflow::running_run(
         RunId::new(),
-        idea.id,
+        idea_id,
         "wf-session-budget",
         "Session Budget",
         Utc::now(),
@@ -521,12 +557,11 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
 #[tokio::test]
 async fn agent_execution_provenance_round_trips_without_lineage_joins() {
     let pool = test_pool().await;
-    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Idea", &pool).await;
 
     let run = Run {
         cancellation_settlement_log: Some("[{\"agent_execution_id\":\"ae-1\"}]".into()),
-        ..workflow::running_run(RunId::new(), idea.id, "wf-session", "Session", Utc::now())
+        ..workflow::running_run(RunId::new(), idea_id, "wf-session", "Session", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -600,12 +635,11 @@ async fn agent_execution_provenance_round_trips_without_lineage_joins() {
 #[tokio::test]
 async fn proposal_048_persistence_fields_round_trip() {
     let pool = test_pool().await;
-    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Idea", &pool).await;
 
     let run = Run {
         delivery_preflight_json: Some(r#"{"passed":true}"#.into()),
-        ..workflow::running_run(RunId::new(), idea.id, "wf-p048", "P048", Utc::now())
+        ..workflow::running_run(RunId::new(), idea_id, "wf-p048", "P048", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -701,34 +735,16 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
     let pool = test_pool().await;
     let execution_id = insert_p051_test_agent_execution(&pool).await;
 
-    agent_executions::append_xcode_runtime_observation(
+    append_observation(
         &pool,
         execution_id,
-        XcodeRuntimeObservationUpdate::McpBrokerObservation(McpBrokerObservation {
-            source: "xcode_mcp_broker".into(),
-            backend_start_disposition: "spawned".into(),
-            pool_id: Some("pool-1".into()),
-            lease_id: Some("lease-1".into()),
-            xcode_pid: Some("77907".into()),
-            backend_process_id: Some(24837),
-            http_endpoint: Some("127.0.0.1:<redacted>".into()),
-            xcode_home_disposition: Some("host_user_home".into()),
-            xcode_tmpdir_disposition: Some("host_user_temp".into()),
-            simulator_selection: None,
-            sibling_leases_at_spawn: Some(1),
-            backend_initialize_wait_ms: Some(420),
-            backend_startup_latency_ms: Some(23031),
-            http_session_startup_latency_ms: Some(42),
-            backend_failure_class: None,
-            originating_execution_id: None,
-            prompt_cycle_index: Some(0),
-            status_update: None,
-        }),
+        XcodeRuntimeObservationUpdate::McpBrokerObservation(spawned_broker_observation(
+            "lease-1", 0,
+        )),
     )
-    .await
-    .unwrap();
+    .await;
 
-    agent_executions::append_xcode_runtime_observation(
+    append_observation(
         &pool,
         execution_id,
         XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::Warning(
@@ -741,8 +757,7 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
             },
         )),
     )
-    .await
-    .unwrap();
+    .await;
 
     let found = agent_executions::find_by_id(&pool, execution_id)
         .await
@@ -772,7 +787,7 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
     .await
     .unwrap();
 
-    agent_executions::append_xcode_runtime_observation(
+    append_observation(
         &pool,
         execution_id,
         XcodeRuntimeObservationUpdate::XcodeHostExecutorEvent(XcodeHostExecutorEvent {
@@ -788,10 +803,9 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
             duration_ms: 17,
         }),
     )
-    .await
-    .unwrap();
+    .await;
 
-    agent_executions::append_xcode_runtime_observation(
+    append_observation(
         &pool,
         execution_id,
         XcodeRuntimeObservationUpdate::McpBrokerStatusUpdate(
@@ -802,8 +816,7 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
             },
         ),
     )
-    .await
-    .unwrap();
+    .await;
 
     let recovered = agent_executions::find_by_id(&pool, execution_id)
         .await
@@ -902,32 +915,15 @@ async fn proposal_051_xcode_runtime_observation_append_enforces_event_and_byte_b
     let execution_id = insert_p051_test_agent_execution(&pool).await;
 
     for idx in 0..(XCODE_RUNTIME_OBSERVATION_MAX_EVENTS + 2) {
-        agent_executions::append_xcode_runtime_observation(
+        append_observation(
             &pool,
             execution_id,
-            XcodeRuntimeObservationUpdate::McpBrokerObservation(McpBrokerObservation {
-                source: "xcode_mcp_broker".into(),
-                backend_start_disposition: "spawned".into(),
-                pool_id: Some("pool-1".into()),
-                lease_id: Some(format!("lease-{idx}")),
-                xcode_pid: Some("77907".into()),
-                backend_process_id: Some(24837),
-                http_endpoint: Some("127.0.0.1:<redacted>".into()),
-                xcode_home_disposition: Some("host_user_home".into()),
-                xcode_tmpdir_disposition: Some("host_user_temp".into()),
-                simulator_selection: None,
-                sibling_leases_at_spawn: Some(1),
-                backend_initialize_wait_ms: Some(420),
-                backend_startup_latency_ms: Some(23031),
-                http_session_startup_latency_ms: Some(42),
-                backend_failure_class: None,
-                originating_execution_id: None,
-                prompt_cycle_index: Some(idx as i64),
-                status_update: None,
-            }),
+            XcodeRuntimeObservationUpdate::McpBrokerObservation(spawned_broker_observation(
+                &format!("lease-{idx}"),
+                idx as i64,
+            )),
         )
-        .await
-        .unwrap();
+        .await;
     }
 
     let found = agent_executions::find_by_id(&pool, execution_id)
@@ -990,12 +986,11 @@ async fn proposal_051_xcode_runtime_observation_append_enforces_event_and_byte_b
 #[tokio::test]
 async fn stage_projection_validation_flag_is_attempt_scoped() {
     let pool = test_pool().await;
-    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Idea", &pool).await;
 
     let run = workflow::running_run(
         RunId::new(),
-        idea.id,
+        idea_id,
         "wf-validation",
         "Validation",
         Utc::now(),
@@ -1148,12 +1143,11 @@ async fn test_idea_insert_and_find() {
 #[tokio::test]
 async fn test_run_insert_and_find() {
     let pool = test_pool().await;
-    let idea = workflow::active_idea(IdeaId::new(), "Idea for run", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Idea for run", &pool).await;
 
     let run = Run {
         status: RunStatus::Pending,
-        ..workflow::running_run(RunId::new(), idea.id, "wf1", "Workflow 1", Utc::now())
+        ..workflow::running_run(RunId::new(), idea_id, "wf1", "Workflow 1", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
     let found = runs::find_by_id(&pool, run.id).await.unwrap();
@@ -1164,12 +1158,11 @@ async fn test_run_insert_and_find() {
 #[tokio::test]
 async fn test_run_status_update() {
     let pool = test_pool().await;
-    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Idea", &pool).await;
     let run = Run {
         status: RunStatus::Pending,
         workspace_root: "/tmp".into(),
-        ..workflow::running_run(RunId::new(), idea.id, "wf1", "WF", Utc::now())
+        ..workflow::running_run(RunId::new(), idea_id, "wf1", "WF", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
     runs::update_status(&pool, run.id, RunStatus::Running)
@@ -1189,15 +1182,14 @@ async fn test_run_status_update() {
 async fn test_projection_parity_after_rebuild() {
     let pool = test_pool().await;
 
-    let idea = workflow::active_idea(IdeaId::new(), "Parity idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Parity idea", &pool).await;
 
     let run = Run {
         workspace_root: "/tmp/parity".into(),
         artifact_root: "/tmp/parity/art".into(),
         ..workflow::running_run(
             RunId::new(),
-            idea.id,
+            idea_id,
             "wf-parity",
             "Parity Workflow",
             Utc::now(),
@@ -1355,14 +1347,13 @@ fn projection_rebuild_survives_small_runtime_stack() {
 async fn test_projection_status_uses_canonical_run_when_summary_lags() {
     let pool = test_pool().await;
 
-    let idea = workflow::active_idea(IdeaId::new(), "Lagging summary idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Lagging summary idea", &pool).await;
 
     let run = Run {
         workspace_root: "/tmp/lag".into(),
         artifact_root: "/tmp/lag/art".into(),
         current_state: Some("review".into()),
-        ..workflow::running_run(RunId::new(), idea.id, "wf-lag", "Lag Workflow", Utc::now())
+        ..workflow::running_run(RunId::new(), idea_id, "wf-lag", "Lag Workflow", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
     projections::rebuild_all_for_run(&pool, run.id)
@@ -1380,7 +1371,7 @@ async fn test_projection_status_uses_canonical_run_when_summary_lags() {
     assert_eq!(active_row.status, "blocked");
     assert!(active_row.projection_lag);
 
-    let by_idea = projections::list_by_idea_projection(&pool, &idea.id.to_string())
+    let by_idea = projections::list_by_idea_projection(&pool, &idea_id.to_string())
         .await
         .unwrap();
     assert_eq!(by_idea[0].status, "blocked");
@@ -1418,8 +1409,7 @@ async fn test_projection_status_uses_canonical_run_when_summary_lags() {
 async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary_lags() {
     let pool = test_pool().await;
 
-    let idea = workflow::active_idea(IdeaId::new(), "Lagging approval summary idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Lagging approval summary idea", &pool).await;
 
     let run = Run {
         status: RunStatus::WaitingApproval,
@@ -1428,7 +1418,7 @@ async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary
         workspace_root: "/tmp/approval-lag".into(),
         artifact_root: "/tmp/approval-lag/art".into(),
         current_state: Some("manual_gate".into()),
-        ..crate::test_records::test_run(idea.id)
+        ..crate::test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -1464,7 +1454,7 @@ async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary
     assert_eq!(active_row.pending_approvals, 0);
     assert!(active_row.projection_lag);
 
-    let by_idea = projections::list_by_idea_projection(&pool, &idea.id.to_string())
+    let by_idea = projections::list_by_idea_projection(&pool, &idea_id.to_string())
         .await
         .unwrap();
     assert_eq!(by_idea[0].pending_approvals, 0);
@@ -1813,8 +1803,7 @@ async fn test_projection_parity_matches_canonical_repo_values() {
 async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
     let pool = test_pool().await;
 
-    let idea = workflow::active_idea(IdeaId::new(), "Cold idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Cold idea", &pool).await;
 
     let run = Run {
         status: RunStatus::Pending,
@@ -1822,7 +1811,7 @@ async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
         workflow_title: "Cold Workflow".into(),
         workspace_root: "/tmp/cold".into(),
         artifact_root: "/tmp/cold/art".into(),
-        ..crate::test_records::test_run(idea.id)
+        ..crate::test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -1841,8 +1830,7 @@ async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
 #[tokio::test]
 async fn run_projection_derives_cancellation_settlement_summary_from_canonical_log() {
     let pool = test_pool().await;
-    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Idea", &pool).await;
 
     let run = Run {
         status: RunStatus::Cancelled,
@@ -1875,7 +1863,7 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
             ])
             .to_string(),
         ),
-        ..crate::test_records::test_run(idea.id)
+        ..crate::test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
 
@@ -1896,14 +1884,13 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
 #[tokio::test]
 async fn rebuild_all_for_run_refreshes_run_state_projection_status() {
     let pool = test_pool().await;
-    let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
+    let idea_id = seed_idea("Idea", &pool).await;
 
     let run = Run {
         current_state: Some("state_1".into()),
         ..workflow::running_run(
             RunId::new(),
-            idea.id,
+            idea_id,
             "wf-status",
             "Status Projection",
             Utc::now(),

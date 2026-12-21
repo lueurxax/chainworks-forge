@@ -59,6 +59,36 @@ fn class_a_op(name: &'static str) -> WriteOperation {
     write_fixture::operation(WriteClass::A, name, format!("run-test/{name}"))
 }
 
+fn transcript_spool_ref(
+    id: &str,
+    run_id: &str,
+    stage_scoped: bool,
+    relative_path: String,
+    size_bytes: i64,
+    checksum_algorithm: String,
+    checksum: String,
+) -> EvidenceSpoolRef {
+    EvidenceSpoolRef {
+        id: id.to_string(),
+        metadata_version: 1,
+        run_id: run_id.to_string(),
+        stage_execution_id: stage_scoped.then(|| "se-1".to_string()),
+        stage_id: stage_scoped.then(|| "s-1".to_string()),
+        agent_execution_id: stage_scoped.then(|| "ae-1".to_string()),
+        agent_id: stage_scoped.then(|| "a-1".to_string()),
+        kind: EvidenceKind::Transcript,
+        relative_path,
+        size_bytes,
+        checksum_algorithm,
+        checksum,
+        producer_operation: "p075_evidence_spool_ref_insert".to_string(),
+        content_type: None,
+        summary_json: None,
+        created_at: chrono::Utc::now(),
+        status: EvidenceSpoolRefStatus::Available,
+    }
+}
+
 fn class_d_op(name: &'static str) -> WriteOperation {
     WriteOperation {
         batchable: true,
@@ -736,25 +766,10 @@ async fn evidence_spool_file_write_checksum_fsync_ordering() {
     let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool.clone()));
 
-    let spool_ref = EvidenceSpoolRef {
-        id: "evsp_ordering_001".to_string(),
-        metadata_version: 1,
-        run_id: "run-001".to_string(),
-        stage_execution_id: Some("se-1".to_string()),
-        stage_id: Some("s-1".to_string()),
-        agent_execution_id: Some("ae-1".to_string()),
-        agent_id: Some("a-1".to_string()),
-        kind: EvidenceKind::Transcript,
-        relative_path: output.relative_path.clone(),
-        size_bytes: output.size_bytes as i64,
-        checksum_algorithm: output.checksum_algorithm.to_string(),
-        checksum: output.checksum.clone(),
-        producer_operation: "p075_evidence_spool_ref_insert".to_string(),
-        content_type: None,
-        summary_json: None,
-        created_at: chrono::Utc::now(),
-        status: EvidenceSpoolRefStatus::Available,
-    };
+    let spool_ref = transcript_spool_ref(
+        "evsp_ordering_001", "run-001", true, output.relative_path.clone(),
+        output.size_bytes as i64, output.checksum_algorithm.to_string(), output.checksum.clone(),
+    );
 
     let result = insert_idempotent_via_dbwriter(&writer, spool_ref).await;
     assert!(
@@ -901,25 +916,10 @@ async fn high_volume_fake_stream_bounded_files_one_metadata_per_logical_object()
     let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool.clone()));
 
-    let spool_ref = EvidenceSpoolRef {
-        id: "evsp_hv_001".to_string(),
-        metadata_version: 1,
-        run_id: "run-hv".to_string(),
-        stage_execution_id: Some("se-1".to_string()),
-        stage_id: Some("s-1".to_string()),
-        agent_execution_id: Some("ae-1".to_string()),
-        agent_id: Some("a-1".to_string()),
-        kind: EvidenceKind::Transcript,
-        relative_path: output.relative_path.clone(),
-        size_bytes: output.size_bytes as i64,
-        checksum_algorithm: output.checksum_algorithm.to_string(),
-        checksum: output.checksum.clone(),
-        producer_operation: "p075_evidence_spool_ref_insert".to_string(),
-        content_type: None,
-        summary_json: None,
-        created_at: chrono::Utc::now(),
-        status: EvidenceSpoolRefStatus::Available,
-    };
+    let spool_ref = transcript_spool_ref(
+        "evsp_hv_001", "run-hv", true, output.relative_path.clone(),
+        output.size_bytes as i64, output.checksum_algorithm.to_string(), output.checksum.clone(),
+    );
 
     let result = insert_idempotent_via_dbwriter(&writer, spool_ref).await;
     assert!(
@@ -1097,25 +1097,11 @@ async fn sec_p075_001_cross_run_path_rejected_at_insert() {
     let writer = register_test_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await;
 
     // relative_path is under run-A, but the spool_ref claims run-B.
-    let cross_run_ref = EvidenceSpoolRef {
-        id: "evsp_sec001_cross".to_string(),
-        metadata_version: 1,
-        run_id: "run-B".to_string(), // claims to belong to run-B
-        stage_execution_id: None,
-        stage_id: None,
-        agent_execution_id: None,
-        agent_id: None,
-        kind: EvidenceKind::Transcript,
-        relative_path: "evidence/runs/run-A/stages/s-1/agents/a-1/transcripts/leak.bin".to_string(), // but path is under run-A
-        size_bytes: 4,
-        checksum_algorithm: "sha256".to_string(),
-        checksum: db::evidence_spool::sha256_hex(b"data"),
-        producer_operation: "p075_evidence_spool_ref_insert".to_string(),
-        content_type: None,
-        summary_json: None,
-        created_at: chrono::Utc::now(),
-        status: EvidenceSpoolRefStatus::Available,
-    };
+    let cross_run_ref = transcript_spool_ref(
+        "evsp_sec001_cross", "run-B", false,
+        "evidence/runs/run-A/stages/s-1/agents/a-1/transcripts/leak.bin".to_string(),
+        4, "sha256".to_string(), db::evidence_spool::sha256_hex(b"data"),
+    );
 
     let result = db::repos::evidence_spool_refs::insert_idempotent(&pool, &cross_run_ref).await;
     assert!(

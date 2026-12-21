@@ -81,24 +81,32 @@ async fn insert_minimal_run(pool: &sqlx::PgPool, run_id: RunId) {
     .unwrap();
 }
 
-#[tokio::test]
-async fn p058_escalation_ledger_insert_and_read_roundtrip() {
+
+async fn seed_minimal_run() -> (sqlx::PgPool, RunId) {
     let pool = crate::pg_fixture::open("").await.unwrap();
     let run_id = RunId::new();
     insert_minimal_run(&pool, run_id).await;
+    (pool, run_id)
+}
 
-    let now = Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-test-001".into(),
+fn base_ledger(
+    id: String,
+    run_id: RunId,
+    policy_id: String,
+    policy_hash: String,
+    now: chrono::DateTime<Utc>,
+) -> EscalationLedger {
+    EscalationLedger {
+        id,
         run_id,
-        stage_id: "state_3_implementation".into(),
+        stage_id: "state_3".into(),
         stage_execution_id: None,
         agent_id: "code_writer".into(),
-        policy_id: "code_writer_default_escalation".into(),
-        policy_hash: "sha256:testpolicyhash".into(),
+        policy_id,
+        policy_hash,
         status_raw: "active".into(),
-        current_tier_id: Some("primary_retry".into()),
-        current_tier_kind_raw: Some(EscalationTierKind::SameBackendRetry.to_string()),
+        current_tier_id: None,
+        current_tier_kind_raw: None,
         chain_attempt_index: 0,
         trigger_raw: None,
         pause_reason_raw: None,
@@ -106,6 +114,141 @@ async fn p058_escalation_ledger_insert_and_read_roundtrip() {
         runbook_anchor: None,
         created_at: now,
         updated_at: now,
+    }
+}
+
+fn base_event(
+    id: String,
+    escalation_ledger_id: String,
+    now: chrono::DateTime<Utc>,
+) -> EscalationEvent {
+    EscalationEvent {
+        id,
+        escalation_ledger_id,
+        event_kind_raw: "escalation.tier_selected".into(),
+        tier_id: None,
+        tier_kind_raw: None,
+        trigger_raw: None,
+        pause_reason_raw: None,
+        payload_json: None,
+        redaction_version: Some("redaction_v1".into()),
+        created_at: now,
+    }
+}
+
+fn base_execution_metadata(
+    agent_execution_id: AgentExecutionId,
+    escalation_ledger_id: String,
+    now: chrono::DateTime<Utc>,
+) -> EscalationExecutionMetadata {
+    EscalationExecutionMetadata {
+        agent_execution_id,
+        escalation_ledger_id,
+        tier_id: "primary_retry".into(),
+        tier_kind_raw: EscalationTierKind::SameBackendRetry.to_string(),
+        tier_attempt_index: 1,
+        trigger_raw: None,
+        digest_version: None,
+        capacity_probe_counter: 0,
+        created_at: now,
+        updated_at: now,
+        would_select_tier_id: None,
+        would_select_trigger_raw: None,
+        would_select_decision_json: None,
+    }
+}
+
+fn base_stage_execution(
+    id: domain::ids::StageExecutionId,
+    run_id: RunId,
+    now: chrono::DateTime<Utc>,
+) -> domain::stage::StageExecution {
+    domain::stage::StageExecution {
+        id,
+        run_id,
+        stage_id: "state_3".into(),
+        label: "Impl".into(),
+        status: domain::stage::StageStatus::Running,
+        iteration: 1,
+        attempt_number: 1,
+        settlement_kind: None,
+        started_at: now,
+        completed_at: None,
+        owner_agent: None,
+        provider: None,
+        model: None,
+        stage_type: None,
+        validation_failure_json: None,
+        evidence_packet_json: None,
+        recovery_snapshot_json: None,
+        retry_reason: None,
+    }
+}
+
+fn base_agent_execution(
+    id: AgentExecutionId,
+    stage_execution_id: Option<domain::ids::StageExecutionId>,
+    now: chrono::DateTime<Utc>,
+) -> AgentExecution {
+    AgentExecution {
+        id,
+        stage_execution_id,
+        agent_id: "code_writer".into(),
+        provider: "claude".into(),
+        model: Some("sonnet".into()),
+        started_at: now,
+        completed_at: None,
+        status: domain::agent::AgentStatus::Running,
+        owner_execution_lineage_id: None,
+        session_lineage_id: None,
+        session_generation_id: None,
+        rehydrated_from_checkpoint_artifact_id: None,
+        invocation_owner_key: Some("owner".into()),
+        session_reuse_scope: None,
+        session_family_id: None,
+        session_reuse_disposition: None,
+        session_reset_reason: None,
+        backend_profile_id: None,
+        requested_mcp_extensions_json: None,
+        predicted_mcp_extensions_json: None,
+        predicted_mcp_runtime_ids_json: None,
+        actual_mcp_extensions_json: None,
+        actual_mcp_runtime_ids_json: None,
+        denied_mcp_extensions_json: None,
+        mcp_blocking_issues_json: None,
+        actual_mcp_observation_json: None,
+        actual_xcode_runtime_observation_json: None,
+        mcp_session_startup_latency_ms: None,
+        owner_kind: None,
+        owner_id: None,
+        lead_mediation_record_id: None,
+        origin_stage_execution_id: None,
+        total_cost_cents: None,
+        input_tokens: None,
+        output_tokens: None,
+        cached_input_tokens: None,
+        transcript_artifact_id: None,
+        actual_toolchain_mapping_diagnostics_json: None,
+        escalation_policy_id: None,
+        escalation_policy_hash: None,
+        escalation_tier_id: None,
+        escalation_tier_kind_raw: None,
+        escalation_trigger_raw: None,
+        escalation_digest_version: None,
+        escalation_ledger_id: None,
+    }
+}
+
+#[tokio::test]
+async fn p058_escalation_ledger_insert_and_read_roundtrip() {
+    let (pool, run_id) = seed_minimal_run().await;
+
+    let now = Utc::now();
+    let ledger = EscalationLedger {
+        stage_id: "state_3_implementation".into(),
+        current_tier_id: Some("primary_retry".into()),
+        current_tier_kind_raw: Some(EscalationTierKind::SameBackendRetry.to_string()),
+        ..base_ledger("ledger-test-001".into(), run_id, "code_writer_default_escalation".into(), "sha256:testpolicyhash".into(), now)
     };
 
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
@@ -128,30 +271,19 @@ async fn p058_escalation_ledger_insert_and_read_roundtrip() {
 
 #[tokio::test]
 async fn p058_escalation_ledger_paused_chain_persists_pause_reason() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
     let pause_reason = EscalationPauseReason::EscalationChainExhausted.to_string();
     let ledger = EscalationLedger {
-        id: "ledger-paused-001".into(),
-        run_id,
-        stage_id: "state_3".into(),
         stage_execution_id: Some("stage-exec-idempotent".into()),
-        agent_id: "code_writer".into(),
-        policy_id: "policy-x".into(),
-        policy_hash: "sha256:test".into(),
         status_raw: "exhausted".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
         chain_attempt_index: 6,
         trigger_raw: Some("repeated_same_blocker_digest".into()),
         pause_reason_raw: Some(pause_reason.clone()),
         operator_action_hint: Some("Extend the chain or accept terminal pause.".into()),
         runbook_anchor: Some("escalation/chain-exhausted".into()),
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("ledger-paused-001".into(), run_id, "policy-x".into(), "sha256:test".into(), now)
     };
 
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
@@ -171,29 +303,13 @@ async fn p058_escalation_ledger_paused_chain_persists_pause_reason() {
 
 #[tokio::test]
 async fn p058_escalation_event_journal_insert_and_read() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
     let ledger = EscalationLedger {
-        id: "ledger-events-001".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-y".into(),
-        policy_hash: "sha256:y".into(),
-        status_raw: "active".into(),
         current_tier_id: Some("primary_retry".into()),
         current_tier_kind_raw: Some("same_backend_retry".into()),
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("ledger-events-001".into(), run_id, "policy-y".into(), "sha256:y".into(), now)
     };
     let mut tx = pool.begin().await.unwrap();
     escalation::insert_ledger_tx(&mut tx, &ledger)
@@ -201,16 +317,12 @@ async fn p058_escalation_event_journal_insert_and_read() {
         .unwrap();
 
     let event = EscalationEvent {
-        id: "event-001".into(),
-        escalation_ledger_id: "ledger-events-001".into(),
         event_kind_raw: "escalation.chain_exhausted".into(),
         tier_id: Some("primary_retry".into()),
         tier_kind_raw: Some("same_backend_retry".into()),
         trigger_raw: Some("contract_output_failure".into()),
         pause_reason_raw: Some("escalation_repeated_digest_no_progress".into()),
-        payload_json: None,
-        redaction_version: Some("redaction_v1".into()),
-        created_at: now,
+        ..base_event("event-001".into(), "ledger-events-001".into(), now)
     };
     let before_exhausted =
         db::metrics::get_counter("chain_exhausted_total_by_terminal_tier_kind:same_backend_retry");
@@ -245,46 +357,19 @@ async fn p058_escalation_event_journal_insert_and_read() {
 
 #[tokio::test]
 async fn p058_escalation_event_rejects_malformed_payload_json() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-json-bad-001".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-j".into(),
-        policy_hash: "sha256:j".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-json-bad-001".into(), run_id, "policy-j".into(), "sha256:j".into(), now);
     let mut tx = pool.begin().await.unwrap();
     escalation::insert_ledger_tx(&mut tx, &ledger)
         .await
         .unwrap();
 
     let bad_event = EscalationEvent {
-        id: "event-bad-json".into(),
-        escalation_ledger_id: "ledger-json-bad-001".into(),
-        event_kind_raw: "escalation.tier_selected".into(),
-        tier_id: None,
-        tier_kind_raw: None,
-        trigger_raw: None,
-        pause_reason_raw: None,
         payload_json: Some("{ not valid json ]]]".into()),
         redaction_version: None,
-        created_at: now,
+        ..base_event("event-bad-json".into(), "ledger-json-bad-001".into(), now)
     };
     let result = escalation::insert_event_tx(&mut tx, &bad_event).await;
     assert!(
@@ -300,44 +385,20 @@ async fn p058_escalation_event_rejects_malformed_payload_json() {
 
 #[tokio::test]
 async fn p058_escalation_event_accepts_valid_payload_json() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-json-good-001".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-jg".into(),
-        policy_hash: "sha256:jg".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-json-good-001".into(), run_id, "policy-jg".into(), "sha256:jg".into(), now);
     // Commit ledger first.
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
     let good_event = EscalationEvent {
-        id: "event-good-json".into(),
-        escalation_ledger_id: "ledger-json-good-001".into(),
         event_kind_raw: "escalation.tier_advanced".into(),
         tier_id: Some("frontier_profile".into()),
         tier_kind_raw: Some("backend_profile".into()),
         trigger_raw: Some("contract_output_failure".into()),
-        pause_reason_raw: None,
         payload_json: Some(r#"{"tier_id":"primary_retry","event_kind_raw":"escalation.tier_advanced","trigger_raw":"contract_output_failure"}"#.into()),
-        redaction_version: Some("redaction_v1".into()),
-        created_at: now,
+        ..base_event("event-good-json".into(), "ledger-json-good-001".into(), now)
     };
     let mut tx = pool.begin().await.unwrap();
     escalation::insert_event_tx(&mut tx, &good_event)
@@ -355,30 +416,10 @@ async fn p058_escalation_event_accepts_valid_payload_json() {
 
 #[tokio::test]
 async fn p058_escalation_execution_metadata_insert_and_read() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-meta-001".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-z".into(),
-        policy_hash: "sha256:z".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-meta-001".into(), run_id, "policy-z".into(), "sha256:z".into(), now);
 
     // Insert a minimal agent_execution to satisfy the FK.
     use db::repos::{agent_executions, stages};
@@ -390,24 +431,8 @@ async fn p058_escalation_execution_metadata_insert_and_read() {
     stages::insert(
         &pool,
         &StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "state_3".into(),
             label: "Implementation".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..base_stage_execution(stage_id, run_id, now)
         },
     )
     .await
@@ -415,51 +440,9 @@ async fn p058_escalation_execution_metadata_insert_and_read() {
     agent_executions::insert(
         &pool,
         &AgentExecution {
-            id: exec_id,
-            stage_execution_id: Some(stage_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            status: AgentStatus::Running,
-            started_at: now,
-            completed_at: None,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: Some("owner".into()),
             session_reuse_scope: Some("same_agent_family_within_run".into()),
             session_family_id: Some("code_writer".into()),
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..base_agent_execution(exec_id, Some(stage_id), now)
         },
     )
     .await
@@ -470,19 +453,9 @@ async fn p058_escalation_execution_metadata_insert_and_read() {
         .await
         .unwrap();
     let meta = EscalationExecutionMetadata {
-        agent_execution_id: exec_id,
-        escalation_ledger_id: "ledger-meta-001".into(),
-        tier_id: "primary_retry".into(),
-        tier_kind_raw: EscalationTierKind::SameBackendRetry.to_string(),
-        tier_attempt_index: 1,
         trigger_raw: Some("contract_output_failure".into()),
         digest_version: Some("escalation_blocker_digest_v1".into()),
-        capacity_probe_counter: 0,
-        created_at: now,
-        updated_at: now,
-        would_select_tier_id: None,
-        would_select_trigger_raw: None,
-        would_select_decision_json: None,
+        ..base_execution_metadata(exec_id, "ledger-meta-001".into(), now)
     };
     escalation::insert_execution_metadata_tx(&mut tx, &meta)
         .await
@@ -517,29 +490,14 @@ async fn p058_phase1b_shadow_readback_via_left_join() {
     use domain::ids::{AgentExecutionId, StageExecutionId};
     use domain::stage::{StageExecution, StageStatus};
 
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
     let now = Utc::now();
 
     let ledger = EscalationLedger {
-        id: "ledger-shadow-1b-001".into(),
-        run_id,
         stage_id: "state_impl".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "p_shadow_test".into(),
-        policy_hash: "sha256:shadow".into(),
-        status_raw: "active".into(),
         current_tier_id: Some("primary_retry".into()),
         current_tier_kind_raw: Some("same_backend_retry".into()),
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("ledger-shadow-1b-001".into(), run_id, "p_shadow_test".into(), "sha256:shadow".into(), now)
     };
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
@@ -548,24 +506,8 @@ async fn p058_phase1b_shadow_readback_via_left_join() {
     stages::insert(
         &pool,
         &StageExecution {
-            id: stage_id,
-            run_id,
             stage_id: "state_impl".into(),
-            label: "Impl".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..base_stage_execution(stage_id, run_id, now)
         },
     )
     .await
@@ -573,51 +515,9 @@ async fn p058_phase1b_shadow_readback_via_left_join() {
     agent_executions::insert(
         &pool,
         &AgentExecution {
-            id: exec_id,
-            stage_execution_id: Some(stage_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
             model: None,
-            status: AgentStatus::Running,
-            started_at: now,
-            completed_at: None,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
             invocation_owner_key: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            transcript_artifact_id: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..base_agent_execution(exec_id, Some(stage_id), now)
         },
     )
     .await
@@ -627,19 +527,8 @@ async fn p058_phase1b_shadow_readback_via_left_join() {
     escalation::insert_execution_metadata_tx(
         &mut tx,
         &EscalationExecutionMetadata {
-            agent_execution_id: exec_id,
-            escalation_ledger_id: "ledger-shadow-1b-001".into(),
-            tier_id: "primary_retry".into(),
-            tier_kind_raw: EscalationTierKind::SameBackendRetry.to_string(),
             tier_attempt_index: 0,
-            trigger_raw: None,
-            digest_version: None,
-            capacity_probe_counter: 0,
-            created_at: now,
-            updated_at: now,
-            would_select_tier_id: None,
-            would_select_trigger_raw: None,
-            would_select_decision_json: None,
+            ..base_execution_metadata(exec_id, "ledger-shadow-1b-001".into(), now)
         },
     )
     .await
@@ -684,29 +573,19 @@ async fn p058_phase1b_shadow_readback_via_left_join() {
 
 #[tokio::test]
 async fn p058_escalation_tables_accept_unknown_future_raw_values() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
     let ledger = EscalationLedger {
-        id: "ledger-future-001".into(),
-        run_id,
         stage_id: "state_x".into(),
-        stage_execution_id: None,
         agent_id: "future_agent_v99".into(),
-        policy_id: "policy-future".into(),
-        policy_hash: "sha256:future".into(),
         status_raw: "future_unknown_status".into(),
         current_tier_id: Some("future_tier".into()),
         current_tier_kind_raw: Some("future_tier_kind_v99".into()),
         chain_attempt_index: 99,
         trigger_raw: Some("future_unknown_trigger_v99".into()),
         pause_reason_raw: Some("future_unknown_pause_reason".into()),
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("ledger-future-001".into(), run_id, "policy-future".into(), "sha256:future".into(), now)
     };
 
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
@@ -733,46 +612,22 @@ async fn p058_escalation_tables_accept_unknown_future_raw_values() {
 
 #[tokio::test]
 async fn p058_escalation_event_rejects_missing_redaction_version() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-no-redact-001".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-nr".into(),
-        policy_hash: "sha256:nr".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-no-redact-001".into(), run_id, "policy-nr".into(), "sha256:nr".into(), now);
     let mut tx = pool.begin().await.unwrap();
     escalation::insert_ledger_tx(&mut tx, &ledger)
         .await
         .unwrap();
 
     let event_no_redaction = EscalationEvent {
-        id: "event-no-redact".into(),
-        escalation_ledger_id: "ledger-no-redact-001".into(),
-        event_kind_raw: "escalation.tier_selected".into(),
         tier_id: Some("primary_retry".into()),
         tier_kind_raw: Some("same_backend_retry".into()),
         trigger_raw: Some("contract_output_failure".into()),
-        pause_reason_raw: None,
         payload_json: Some(r#"{"tier_id":"primary_retry"}"#.into()),
         redaction_version: None,
-        created_at: now,
+        ..base_event("event-no-redact".into(), "ledger-no-redact-001".into(), now)
     };
     let result = escalation::insert_event_tx(&mut tx, &event_no_redaction).await;
     assert!(
@@ -844,9 +699,7 @@ async fn insert_runtime_facts_row(pool: &sqlx::PgPool, exec_id: AgentExecutionId
 
 #[tokio::test]
 async fn p058_shadow_update_rejects_malformed_decision_json() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     use chrono::Utc;
     use db::repos::{agent_executions, stages};
@@ -858,78 +711,13 @@ async fn p058_shadow_update_rejects_malformed_decision_json() {
     let exec_id = AgentExecutionId::new();
     stages::insert(
         &pool,
-        &StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "state_3".into(),
-            label: "Impl".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        },
+        &base_stage_execution(stage_id, run_id, now),
     )
     .await
     .unwrap();
     agent_executions::insert(
         &pool,
-        &AgentExecution {
-            id: exec_id,
-            stage_execution_id: Some(stage_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            status: AgentStatus::Running,
-            started_at: now,
-            completed_at: None,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: Some("owner".into()),
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
-        },
+        &base_agent_execution(exec_id, Some(stage_id), now),
     )
     .await
     .unwrap();
@@ -957,9 +745,7 @@ async fn p058_shadow_update_rejects_malformed_decision_json() {
 
 #[tokio::test]
 async fn p058_shadow_update_fails_for_missing_runtime_facts_row() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let nonexistent_id = AgentExecutionId::new();
     let mut tx = pool.begin().await.unwrap();
@@ -984,46 +770,20 @@ async fn p058_shadow_update_fails_for_missing_runtime_facts_row() {
 
 #[tokio::test]
 async fn p058_escalation_event_rejects_unknown_redaction_version() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = chrono::Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-bad-redact-001".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-br".into(),
-        policy_hash: "sha256:br".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-bad-redact-001".into(), run_id, "policy-br".into(), "sha256:br".into(), now);
     let mut tx = pool.begin().await.unwrap();
     escalation::insert_ledger_tx(&mut tx, &ledger)
         .await
         .unwrap();
 
     let event_unknown_redact = EscalationEvent {
-        id: "event-bad-redact".into(),
-        escalation_ledger_id: "ledger-bad-redact-001".into(),
-        event_kind_raw: "escalation.tier_selected".into(),
         tier_id: Some("primary_retry".into()),
         tier_kind_raw: Some("same_backend_retry".into()),
-        trigger_raw: None,
-        pause_reason_raw: None,
-        payload_json: None,
         redaction_version: Some("arbitrary_unknown_stamp".into()),
-        created_at: now,
+        ..base_event("event-bad-redact".into(), "ledger-bad-redact-001".into(), now)
     };
     let result = escalation::insert_event_tx(&mut tx, &event_unknown_redact).await;
     assert!(
@@ -1046,9 +806,7 @@ async fn p058_agent_execution_escalation_columns_roundtrip() {
     use domain::ids::StageExecutionId;
     use domain::stage::{StageExecution, StageStatus};
 
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
     let stage_id = StageExecutionId::new();
@@ -1056,24 +814,8 @@ async fn p058_agent_execution_escalation_columns_roundtrip() {
     stages::insert(
         &pool,
         &StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "state_3".into(),
             label: "Implementation".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..base_stage_execution(stage_id, run_id, now)
         },
     )
     .await
@@ -1179,18 +921,7 @@ async fn p058_escalation_event_fk_rejects_orphan_insert() {
     let pool = crate::pg_fixture::open("").await.unwrap();
     let now = chrono::Utc::now();
 
-    let orphan_event = domain::escalation::EscalationEvent {
-        id: "event-orphan".into(),
-        escalation_ledger_id: "nonexistent-ledger-id".into(),
-        event_kind_raw: "escalation.tier_selected".into(),
-        tier_id: None,
-        tier_kind_raw: None,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        payload_json: None,
-        redaction_version: Some("redaction_v1".into()),
-        created_at: now,
-    };
+    let orphan_event = base_event("event-orphan".into(), "nonexistent-ledger-id".into(), now);
     let mut tx = pool.begin().await.unwrap();
     let result = escalation::insert_event_tx(&mut tx, &orphan_event).await;
     assert!(
@@ -1202,30 +933,10 @@ async fn p058_escalation_event_fk_rejects_orphan_insert() {
 /// SEC-004: update_ledger_tx must enforce the same byte caps as insert_ledger_tx.
 #[tokio::test]
 async fn p058_update_ledger_tx_rejects_oversized_status_raw() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-update-cap-001".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-cap".into(),
-        policy_hash: "sha256:cap".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-update-cap-001".into(), run_id, "policy-cap".into(), "sha256:cap".into(), now);
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
     // status_raw is capped at FIELD_ENUM_RAW_MAX (256 bytes).
@@ -1247,29 +958,12 @@ async fn p058_update_ledger_tx_rejects_oversized_status_raw() {
 /// SEC-004: update_ledger_tx must enforce byte caps on operator_action_hint and runbook_anchor.
 #[tokio::test]
 async fn p058_update_ledger_tx_rejects_oversized_hint_fields() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
     let ledger = EscalationLedger {
-        id: "ledger-update-cap-002".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-cap2".into(),
-        policy_hash: "sha256:cap2".into(),
         status_raw: "paused".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("ledger-update-cap-002".into(), run_id, "policy-cap2".into(), "sha256:cap2".into(), now)
     };
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
@@ -1292,51 +986,19 @@ async fn p058_update_ledger_tx_rejects_oversized_hint_fields() {
 /// BLOCK-6: A chain is unique only within one concrete stage execution.
 #[tokio::test]
 async fn p058_escalation_ledger_unique_chain_constraint_rejects_duplicate() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
     let ledger_a = EscalationLedger {
-        id: "ledger-unique-001".into(),
-        run_id,
-        stage_id: "state_3".into(),
         stage_execution_id: Some("stage-exec-001".into()),
-        agent_id: "code_writer".into(),
-        policy_id: "policy-u".into(),
-        policy_hash: "sha256:u1".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("ledger-unique-001".into(), run_id, "policy-u".into(), "sha256:u1".into(), now)
     };
     escalation::insert_ledger(&pool, &ledger_a).await.unwrap();
 
     // Same concrete stage execution and chain identity — must be rejected.
     let ledger_b = EscalationLedger {
-        id: "ledger-unique-002".into(),
-        run_id,
-        stage_id: "state_3".into(),
         stage_execution_id: Some("stage-exec-001".into()),
-        agent_id: "code_writer".into(),
-        policy_id: "policy-u".into(),
-        policy_hash: "sha256:u2".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("ledger-unique-002".into(), run_id, "policy-u".into(), "sha256:u2".into(), now)
     };
     let result = escalation::insert_ledger(&pool, &ledger_b).await;
     assert!(
@@ -1359,30 +1021,10 @@ async fn p058_escalation_ledger_unique_chain_constraint_rejects_duplicate() {
 /// Oversized event_kind_raw strings must be rejected before they reach the database.
 #[tokio::test]
 async fn p058_insert_event_tx_rejects_oversized_event_kind_raw() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-evt-cap-001".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-evt-cap".into(),
-        policy_hash: "sha256:cap".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-evt-cap-001".into(), run_id, "policy-evt-cap".into(), "sha256:cap".into(), now);
     let mut tx = pool.begin().await.unwrap();
     escalation::insert_ledger_tx(&mut tx, &ledger)
         .await
@@ -1415,30 +1057,10 @@ async fn p058_insert_event_tx_rejects_oversized_event_kind_raw() {
 /// SEC-003: insert_event_tx must enforce byte caps on tier_id and trigger_raw.
 #[tokio::test]
 async fn p058_insert_event_tx_rejects_oversized_tier_and_trigger_fields() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-evt-cap-002".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-evt-cap2".into(),
-        policy_hash: "sha256:cap2".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-evt-cap-002".into(), run_id, "policy-evt-cap2".into(), "sha256:cap2".into(), now);
     let mut tx = pool.begin().await.unwrap();
     escalation::insert_ledger_tx(&mut tx, &ledger)
         .await
@@ -1446,16 +1068,8 @@ async fn p058_insert_event_tx_rejects_oversized_tier_and_trigger_fields() {
 
     // trigger_raw exceeds FIELD_ENUM_RAW_MAX (256)
     let bad_trigger_event = EscalationEvent {
-        id: "event-evt-cap-002".into(),
-        escalation_ledger_id: "ledger-evt-cap-002".into(),
-        event_kind_raw: "escalation.tier_selected".into(),
-        tier_id: None,
-        tier_kind_raw: None,
         trigger_raw: Some("t".repeat(300)),
-        pause_reason_raw: None,
-        payload_json: None,
-        redaction_version: Some("redaction_v1".into()),
-        created_at: now,
+        ..base_event("event-evt-cap-002".into(), "ledger-evt-cap-002".into(), now)
     };
     let result = escalation::insert_event_tx(&mut tx, &bad_trigger_event).await;
     assert!(
@@ -2131,9 +1745,7 @@ async fn p058_execution_metadata_idempotency_key_rejects_duplicate_attempt() {
     use domain::ids::StageExecutionId;
     use domain::stage::{StageExecution, StageStatus};
 
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
     let stage_id = StageExecutionId::new();
@@ -2141,48 +1753,14 @@ async fn p058_execution_metadata_idempotency_key_rejects_duplicate_attempt() {
     stages::insert(
         &pool,
         &StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "state_3".into(),
             label: "Implementation".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..base_stage_execution(stage_id, run_id, now)
         },
     )
     .await
     .unwrap();
 
-    let ledger = EscalationLedger {
-        id: "ledger-idem-001".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-idem".into(),
-        policy_hash: "sha256:idem".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-idem-001".into(), run_id, "policy-idem".into(), "sha256:idem".into(), now);
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
     // Insert two agent_executions so we have valid FKs for two metadata rows.
@@ -2192,51 +1770,8 @@ async fn p058_execution_metadata_idempotency_key_rejects_duplicate_attempt() {
         agent_executions::insert(
             &pool,
             &AgentExecution {
-                id: exec_id,
-                stage_execution_id: Some(stage_id),
-                agent_id: "code_writer".into(),
-                provider: "claude".into(),
-                model: Some("sonnet".into()),
-                status: AgentStatus::Running,
-                started_at: now,
-                completed_at: None,
-                owner_execution_lineage_id: None,
-                session_lineage_id: None,
-                session_generation_id: None,
-                rehydrated_from_checkpoint_artifact_id: None,
                 invocation_owner_key: None,
-                session_reuse_scope: None,
-                session_family_id: None,
-                session_reuse_disposition: None,
-                session_reset_reason: None,
-                backend_profile_id: None,
-                requested_mcp_extensions_json: None,
-                predicted_mcp_extensions_json: None,
-                predicted_mcp_runtime_ids_json: None,
-                actual_mcp_extensions_json: None,
-                actual_mcp_runtime_ids_json: None,
-                denied_mcp_extensions_json: None,
-                mcp_blocking_issues_json: None,
-                actual_mcp_observation_json: None,
-                actual_xcode_runtime_observation_json: None,
-                mcp_session_startup_latency_ms: None,
-                owner_kind: None,
-                owner_id: None,
-                lead_mediation_record_id: None,
-                origin_stage_execution_id: None,
-                total_cost_cents: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_input_tokens: None,
-                transcript_artifact_id: None,
-                actual_toolchain_mapping_diagnostics_json: None,
-                escalation_policy_id: None,
-                escalation_policy_hash: None,
-                escalation_tier_id: None,
-                escalation_tier_kind_raw: None,
-                escalation_trigger_raw: None,
-                escalation_digest_version: None,
-                escalation_ledger_id: None,
+                ..base_agent_execution(exec_id, Some(stage_id), now)
             },
         )
         .await
@@ -2246,19 +1781,8 @@ async fn p058_execution_metadata_idempotency_key_rejects_duplicate_attempt() {
     // Insert first metadata row (tier_id=primary_retry, tier_attempt_index=1).
     let mut tx = pool.begin().await.unwrap();
     let meta_1 = EscalationExecutionMetadata {
-        agent_execution_id: exec_id_1,
-        escalation_ledger_id: "ledger-idem-001".into(),
-        tier_id: "primary_retry".into(),
-        tier_kind_raw: EscalationTierKind::SameBackendRetry.to_string(),
-        tier_attempt_index: 1,
         trigger_raw: Some("contract_output_failure".into()),
-        digest_version: None,
-        capacity_probe_counter: 0,
-        created_at: now,
-        updated_at: now,
-        would_select_tier_id: None,
-        would_select_trigger_raw: None,
-        would_select_decision_json: None,
+        ..base_execution_metadata(exec_id_1, "ledger-idem-001".into(), now)
     };
     escalation::insert_execution_metadata_tx(&mut tx, &meta_1)
         .await
@@ -2292,34 +1816,14 @@ async fn p058_execution_metadata_idempotency_key_rejects_duplicate_attempt() {
 /// BLOCK-6: A different policy_id on the same run+stage+agent is a distinct chain and must succeed.
 #[tokio::test]
 async fn p058_escalation_ledger_unique_chain_allows_different_policy() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
     for (ledger_id, policy_id) in [
         ("ledger-diff-policy-001", "policy-a"),
         ("ledger-diff-policy-002", "policy-b"),
     ] {
-        let ledger = EscalationLedger {
-            id: ledger_id.into(),
-            run_id,
-            stage_id: "state_3".into(),
-            stage_execution_id: None,
-            agent_id: "code_writer".into(),
-            policy_id: policy_id.into(),
-            policy_hash: "sha256:hash".into(),
-            status_raw: "active".into(),
-            current_tier_id: None,
-            current_tier_kind_raw: None,
-            chain_attempt_index: 0,
-            trigger_raw: None,
-            pause_reason_raw: None,
-            operator_action_hint: None,
-            runbook_anchor: None,
-            created_at: now,
-            updated_at: now,
-        };
+        let ledger = base_ledger(ledger_id.into(), run_id, policy_id.into(), "sha256:hash".into(), now);
         escalation::insert_ledger(&pool, &ledger)
             .await
             .expect("different policy_id on same stage+agent must be a separate chain");
@@ -2441,30 +1945,10 @@ fn p058_validate_policy_structure_rejects_empty_applies_to() {
 /// credential strings after an approved prefix (e.g. sha256:sk-...).
 #[tokio::test]
 async fn p058_sec003_event_rejects_credential_bypass_in_ref_field() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = chrono::Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-sec003-cred".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-sec003".into(),
-        policy_hash: "sha256:abc".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-sec003-cred".into(), run_id, "policy-sec003".into(), "sha256:abc".into(), now);
     let mut tx = pool.begin().await.unwrap();
     escalation::insert_ledger_tx(&mut tx, &ledger)
         .await
@@ -2473,16 +1957,8 @@ async fn p058_sec003_event_rejects_credential_bypass_in_ref_field() {
     // sha256:sk-... looks like a credential prefixed with an approved algorithm name.
     let bypass_payload = r#"{"redacted_evidence_ref":"sha256:sk-abcdefghijklmnopqrstuvwxyz01234"}"#;
     let bad_event = EscalationEvent {
-        id: "event-sec003-cred".into(),
-        escalation_ledger_id: "ledger-sec003-cred".into(),
-        event_kind_raw: "escalation.tier_selected".into(),
-        tier_id: None,
-        tier_kind_raw: None,
-        trigger_raw: None,
-        pause_reason_raw: None,
         payload_json: Some(bypass_payload.into()),
-        redaction_version: Some("redaction_v1".into()),
-        created_at: now,
+        ..base_event("event-sec003-cred".into(), "ledger-sec003-cred".into(), now)
     };
     let result = escalation::insert_event_tx(&mut tx, &bad_event).await;
     assert!(
@@ -2496,30 +1972,10 @@ async fn p058_sec003_event_rejects_credential_bypass_in_ref_field() {
 /// after an approved prefix (e.g. sha256:https://...).
 #[tokio::test]
 async fn p058_sec003_event_rejects_url_bypass_in_ref_field() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = chrono::Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-sec003-url".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-sec003-url".into(),
-        policy_hash: "sha256:url".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-sec003-url".into(), run_id, "policy-sec003-url".into(), "sha256:url".into(), now);
     let mut tx = pool.begin().await.unwrap();
     escalation::insert_ledger_tx(&mut tx, &ledger)
         .await
@@ -2528,16 +1984,8 @@ async fn p058_sec003_event_rejects_url_bypass_in_ref_field() {
     // sha256:https://... looks like a URL prefixed with an approved algorithm name.
     let bypass_payload = r#"{"redacted_evidence_ref":"sha256:https://evil.example.com/path"}"#;
     let bad_event = EscalationEvent {
-        id: "event-sec003-url".into(),
-        escalation_ledger_id: "ledger-sec003-url".into(),
-        event_kind_raw: "escalation.tier_selected".into(),
-        tier_id: None,
-        tier_kind_raw: None,
-        trigger_raw: None,
-        pause_reason_raw: None,
         payload_json: Some(bypass_payload.into()),
-        redaction_version: Some("redaction_v1".into()),
-        created_at: now,
+        ..base_event("event-sec003-url".into(), "ledger-sec003-url".into(), now)
     };
     let result = escalation::insert_event_tx(&mut tx, &bad_event).await;
     assert!(
@@ -2551,30 +1999,10 @@ async fn p058_sec003_event_rejects_url_bypass_in_ref_field() {
 /// after an approved prefix (e.g. sha256:/Users/...).
 #[tokio::test]
 async fn p058_sec003_event_rejects_absolute_path_bypass_in_ref_field() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = chrono::Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-sec003-path".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-sec003-path".into(),
-        policy_hash: "sha256:path".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-sec003-path".into(), run_id, "policy-sec003-path".into(), "sha256:path".into(), now);
     let mut tx = pool.begin().await.unwrap();
     escalation::insert_ledger_tx(&mut tx, &ledger)
         .await
@@ -2583,16 +2011,8 @@ async fn p058_sec003_event_rejects_absolute_path_bypass_in_ref_field() {
     // sha256:/Users/... looks like an absolute path prefixed with an approved hash prefix.
     let bypass_payload = r#"{"redacted_evidence_ref":"sha256:/Users/attacker/secret.txt"}"#;
     let bad_event = EscalationEvent {
-        id: "event-sec003-path".into(),
-        escalation_ledger_id: "ledger-sec003-path".into(),
-        event_kind_raw: "escalation.tier_selected".into(),
-        tier_id: None,
-        tier_kind_raw: None,
-        trigger_raw: None,
-        pause_reason_raw: None,
         payload_json: Some(bypass_payload.into()),
-        redaction_version: Some("redaction_v1".into()),
-        created_at: now,
+        ..base_event("event-sec003-path".into(), "ledger-sec003-path".into(), now)
     };
     let result = escalation::insert_event_tx(&mut tx, &bad_event).await;
     assert!(
@@ -2605,46 +2025,18 @@ async fn p058_sec003_event_rejects_absolute_path_bypass_in_ref_field() {
 /// SEC-003: a well-formed sha256 hex digest must still be accepted after the fix.
 #[tokio::test]
 async fn p058_sec003_event_accepts_valid_sha256_ref() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = chrono::Utc::now();
-    let ledger = EscalationLedger {
-        id: "ledger-sec003-good".into(),
-        run_id,
-        stage_id: "state_3".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-sec003-good".into(),
-        policy_hash: "sha256:good".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = base_ledger("ledger-sec003-good".into(), run_id, "policy-sec003-good".into(), "sha256:good".into(), now);
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
     // A valid sha256 hex string — 64 hex characters.
     let valid_hash = "sha256:a3f1b2c4d5e6f7890123456789abcdef0123456789abcdef0123456789abcdef";
     let good_payload = format!(r#"{{"redacted_evidence_ref":"{valid_hash}"}}"#);
     let good_event = EscalationEvent {
-        id: "event-sec003-good".into(),
-        escalation_ledger_id: "ledger-sec003-good".into(),
-        event_kind_raw: "escalation.tier_selected".into(),
-        tier_id: None,
-        tier_kind_raw: None,
-        trigger_raw: None,
-        pause_reason_raw: None,
         payload_json: Some(good_payload),
-        redaction_version: Some("redaction_v1".into()),
-        created_at: now,
+        ..base_event("event-sec003-good".into(), "ledger-sec003-good".into(), now)
     };
     let mut tx = pool.begin().await.unwrap();
     let result = escalation::insert_event_tx(&mut tx, &good_event).await;
@@ -2661,9 +2053,7 @@ async fn p058_sec003_event_accepts_valid_sha256_ref() {
 /// P058-SEC-M1: shadow decision JSON validator rejects unknown top-level keys.
 #[tokio::test]
 async fn p058_shadow_decision_json_rejects_unknown_keys() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     use chrono::Utc;
     use db::repos::{agent_executions, stages};
@@ -2675,78 +2065,13 @@ async fn p058_shadow_decision_json_rejects_unknown_keys() {
     let exec_id = AgentExecutionId::new();
     stages::insert(
         &pool,
-        &StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "state_3".into(),
-            label: "Impl".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        },
+        &base_stage_execution(stage_id, run_id, now),
     )
     .await
     .unwrap();
     agent_executions::insert(
         &pool,
-        &AgentExecution {
-            id: exec_id,
-            stage_execution_id: Some(stage_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            status: AgentStatus::Running,
-            started_at: now,
-            completed_at: None,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: Some("owner".into()),
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
-        },
+        &base_agent_execution(exec_id, Some(stage_id), now),
     )
     .await
     .unwrap();
@@ -2776,9 +2101,7 @@ async fn p058_shadow_decision_json_rejects_unknown_keys() {
 /// P058-SEC-M1: shadow decision JSON validator accepts valid tier-metadata-only JSON.
 #[tokio::test]
 async fn p058_shadow_decision_json_accepts_valid_tier_metadata() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     use chrono::Utc;
     use db::repos::{agent_executions, stages};
@@ -2790,78 +2113,13 @@ async fn p058_shadow_decision_json_accepts_valid_tier_metadata() {
     let exec_id = AgentExecutionId::new();
     stages::insert(
         &pool,
-        &StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "state_3".into(),
-            label: "Impl".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        },
+        &base_stage_execution(stage_id, run_id, now),
     )
     .await
     .unwrap();
     agent_executions::insert(
         &pool,
-        &AgentExecution {
-            id: exec_id,
-            stage_execution_id: Some(stage_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            status: AgentStatus::Running,
-            started_at: now,
-            completed_at: None,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: Some("owner".into()),
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
-        },
+        &base_agent_execution(exec_id, Some(stage_id), now),
     )
     .await
     .unwrap();
@@ -2890,29 +2148,14 @@ async fn p058_insert_or_ignore_ledger_idempotent() {
     use chrono::Utc;
     use db::repos::escalation;
 
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
     let now = Utc::now();
 
     let ledger = EscalationLedger {
-        id: "ledger-idempotent-1".into(),
-        run_id,
-        stage_id: "state_3".into(),
         stage_execution_id: Some("stage-exec-idempotent".into()),
-        agent_id: "code_writer".into(),
-        policy_id: "policy_a".into(),
-        policy_hash: "sha256:abcdef1234".into(),
-        status_raw: "active".into(),
         current_tier_id: Some("primary_retry".into()),
         current_tier_kind_raw: Some("same_backend_retry".into()),
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("ledger-idempotent-1".into(), run_id, "policy_a".into(), "sha256:abcdef1234".into(), now)
     };
 
     // First insertion succeeds and returns the new id.
@@ -2959,77 +2202,16 @@ async fn setup_shadow_test_exec(pool: &sqlx::PgPool) -> AgentExecutionId {
     stages::insert(
         pool,
         &StageExecution {
-            id: stage_id,
-            run_id,
             stage_id: "state_sec".into(),
             label: "Sec".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..base_stage_execution(stage_id, run_id, now)
         },
     )
     .await
     .unwrap();
     agent_executions::insert(
         pool,
-        &domain::agent::AgentExecution {
-            id: exec_id,
-            stage_execution_id: Some(stage_id),
-            agent_id: "code_writer".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            status: AgentStatus::Running,
-            started_at: now,
-            completed_at: None,
-            owner_execution_lineage_id: None,
-            session_lineage_id: None,
-            session_generation_id: None,
-            rehydrated_from_checkpoint_artifact_id: None,
-            invocation_owner_key: Some("owner".into()),
-            session_reuse_scope: None,
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
-        },
+        &base_agent_execution(exec_id, Some(stage_id), now),
     )
     .await
     .unwrap();
@@ -3316,29 +2498,12 @@ async fn p058_shadow_column_rejects_tmp_and_opt_absolute_paths() {
 /// redaction_version must fail the NOT NULL constraint (no DEFAULT present).
 #[tokio::test]
 async fn p058_escalation_events_direct_insert_without_redaction_version_fails() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = chrono::Utc::now();
     let ledger = EscalationLedger {
-        id: "ledger-block4-001".into(),
-        run_id,
         stage_id: "state_block4".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-block4".into(),
-        policy_hash: "sha256:block4".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("ledger-block4-001".into(), run_id, "policy-block4".into(), "sha256:block4".into(), now)
     };
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
@@ -3359,29 +2524,12 @@ async fn p058_escalation_events_direct_insert_without_redaction_version_fails() 
 /// BLOCK-4 / MEDIUM-001: direct SQL INSERT with invalid redaction_version must fail CHECK.
 #[tokio::test]
 async fn p058_escalation_events_direct_insert_with_invalid_redaction_version_fails() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = chrono::Utc::now();
     let ledger = EscalationLedger {
-        id: "ledger-block4-002".into(),
-        run_id,
         stage_id: "state_block4b".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "policy-block4b".into(),
-        policy_hash: "sha256:block4b".into(),
-        status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("ledger-block4-002".into(), run_id, "policy-block4b".into(), "sha256:block4b".into(), now)
     };
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
@@ -3407,29 +2555,15 @@ async fn p058_escalation_events_direct_insert_with_invalid_redaction_version_fai
 /// the run plan, silently undermining escalation attribution audit invariants.
 #[tokio::test]
 async fn p058_insert_or_ignore_ledger_rejects_policy_hash_drift() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
     let original_ledger = EscalationLedger {
-        id: uuid::Uuid::new_v4().to_string(),
-        run_id,
         stage_id: "impl_stage".into(),
         stage_execution_id: Some("stage-exec-drift".into()),
-        agent_id: "code_writer".into(),
-        policy_id: "drift_test_policy".into(),
-        policy_hash: "sha256:aaaaaaaaaaaaaaaa".into(),
-        status_raw: "active".into(),
         current_tier_id: Some("retry_tier".into()),
         current_tier_kind_raw: Some("same_backend_retry".into()),
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger(uuid::Uuid::new_v4().to_string(), run_id, "drift_test_policy".into(), "sha256:aaaaaaaaaaaaaaaa".into(), now)
     };
 
     // First insert succeeds.
@@ -3494,29 +2628,15 @@ async fn p058_insert_or_ignore_ledger_rejects_policy_hash_drift() {
 /// ledger_id without error when the candidate's policy_hash matches the stored row.
 #[tokio::test]
 async fn p058_insert_or_ignore_ledger_returns_existing_id_on_matching_hash() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
 
     let now = Utc::now();
     let ledger = EscalationLedger {
-        id: "idempotent-ledger-001".into(),
-        run_id,
         stage_id: "idempotent_stage".into(),
         stage_execution_id: Some("stage-exec-matching".into()),
-        agent_id: "code_writer".into(),
-        policy_id: "idempotent_policy".into(),
-        policy_hash: "sha256:cccccccccccccccc".into(),
-        status_raw: "active".into(),
         current_tier_id: Some("tier_a".into()),
         current_tier_kind_raw: Some("same_backend_retry".into()),
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("idempotent-ledger-001".into(), run_id, "idempotent_policy".into(), "sha256:cccccccccccccccc".into(), now)
     };
 
     let id1 = escalation::insert_or_ignore_ledger(&pool, &ledger)
@@ -3553,29 +2673,14 @@ async fn p058_next_tier_attempt_index_increments_per_tier_prevents_idempotency_v
     use domain::ids::{AgentExecutionId, StageExecutionId};
     use domain::stage::{StageExecution, StageStatus};
 
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
+    let (pool, run_id) = seed_minimal_run().await;
     let now = Utc::now();
 
     let ledger = EscalationLedger {
-        id: "ledger-retry-idx-001".into(),
-        run_id,
         stage_id: "state_impl".into(),
-        stage_execution_id: None,
-        agent_id: "code_writer".into(),
-        policy_id: "test_policy".into(),
-        policy_hash: "sha256:aaaa".into(),
-        status_raw: "active".into(),
         current_tier_id: Some("primary_retry".into()),
         current_tier_kind_raw: Some("same_backend_retry".into()),
-        chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
-        created_at: now,
-        updated_at: now,
+        ..base_ledger("ledger-retry-idx-001".into(), run_id, "test_policy".into(), "sha256:aaaa".into(), now)
     };
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
@@ -3583,24 +2688,8 @@ async fn p058_next_tier_attempt_index_increments_per_tier_prevents_idempotency_v
     stages::insert(
         &pool,
         &StageExecution {
-            id: stage_id,
-            run_id,
             stage_id: "state_impl".into(),
-            label: "Impl".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..base_stage_execution(stage_id, run_id, now)
         },
     )
     .await
@@ -3617,51 +2706,9 @@ async fn p058_next_tier_attempt_index_increments_per_tier_prevents_idempotency_v
             agent_executions::insert(
                 &pool,
                 &AgentExecution {
-                    id: exec_id,
-                    stage_execution_id: Some(stage_id),
-                    agent_id: "code_writer".into(),
-                    provider: "claude".into(),
                     model: None,
-                    status: AgentStatus::Running,
-                    started_at: now,
-                    completed_at: None,
-                    owner_execution_lineage_id: None,
-                    session_lineage_id: None,
-                    session_generation_id: None,
-                    rehydrated_from_checkpoint_artifact_id: None,
                     invocation_owner_key: None,
-                    session_reuse_scope: None,
-                    session_family_id: None,
-                    session_reuse_disposition: None,
-                    session_reset_reason: None,
-                    backend_profile_id: None,
-                    requested_mcp_extensions_json: None,
-                    predicted_mcp_extensions_json: None,
-                    predicted_mcp_runtime_ids_json: None,
-                    actual_mcp_extensions_json: None,
-                    actual_mcp_runtime_ids_json: None,
-                    denied_mcp_extensions_json: None,
-                    mcp_blocking_issues_json: None,
-                    actual_mcp_observation_json: None,
-                    actual_xcode_runtime_observation_json: None,
-                    mcp_session_startup_latency_ms: None,
-                    owner_kind: None,
-                    owner_id: None,
-                    lead_mediation_record_id: None,
-                    origin_stage_execution_id: None,
-                    total_cost_cents: None,
-                    input_tokens: None,
-                    output_tokens: None,
-                    cached_input_tokens: None,
-                    actual_toolchain_mapping_diagnostics_json: None,
-                    transcript_artifact_id: None,
-                    escalation_policy_id: None,
-                    escalation_policy_hash: None,
-                    escalation_tier_id: None,
-                    escalation_tier_kind_raw: None,
-                    escalation_trigger_raw: None,
-                    escalation_digest_version: None,
-                    escalation_ledger_id: None,
+                    ..base_agent_execution(exec_id, Some(stage_id), now)
                 },
             )
             .await
@@ -3674,19 +2721,9 @@ async fn p058_next_tier_attempt_index_increments_per_tier_prevents_idempotency_v
             escalation::insert_execution_metadata_tx(
                 &mut tx,
                 &EscalationExecutionMetadata {
-                    agent_execution_id: exec_id,
-                    escalation_ledger_id: ledger_id,
                     tier_id,
-                    tier_kind_raw: EscalationTierKind::SameBackendRetry.to_string(),
                     tier_attempt_index: idx,
-                    trigger_raw: None,
-                    digest_version: None,
-                    capacity_probe_counter: 0,
-                    created_at: now,
-                    updated_at: now,
-                    would_select_tier_id: None,
-                    would_select_trigger_raw: None,
-                    would_select_decision_json: None,
+                    ..base_execution_metadata(exec_id, ledger_id, now)
                 },
             )
             .await

@@ -124,23 +124,37 @@ fn synthesize_with_reports(
 ) -> (CloseoutReadinessStatus, CloseoutReadinessDecision) {
     let g = gate(gate_status);
     let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-        run_id: "run-1",
-        stage_id: "state_9",
-        gate_result: &g,
-        mode_result: mode,
-        implementation_review_status: None,
         self_assessment: assessment,
         accepted_risks,
         loop_budget_remaining,
-        fingerprint: None,
-        fingerprint_latency_exceeded: false,
         controlled_reports_green,
-        previous_blocker_digest: None,
+        ..base_synthesizer_inputs(&g, mode)
     });
     (result.readiness.status, result.readiness.decision)
 }
 
 // ── (2) missing proposal gate => await_gate_definition ─────────────────────
+
+
+fn base_synthesizer_inputs<'a>(
+    gate_result: &'a ProposalGateResult,
+    mode_result: &'a CloseoutReadinessModeResult,
+) -> SynthesizerInputs<'a> {
+    SynthesizerInputs {
+        run_id: "run-1",
+        stage_id: "state_9",
+        gate_result,
+        mode_result,
+        implementation_review_status: None,
+        self_assessment: None,
+        accepted_risks: &[],
+        loop_budget_remaining: true,
+        fingerprint: None,
+        fingerprint_latency_exceeded: false,
+        controlled_reports_green: Some(true),
+        previous_blocker_digest: None,
+    }
+}
 
 #[test]
 fn p077_proof_gate_missing_gate_cannot_enter_manual_release() {
@@ -221,18 +235,10 @@ fn p077_proof_gate_no_code_blockers_exhausted_budget_awaits_operator_not_code_wr
     let g = gate(ProposalGateStatus::Failed);
     let assessment = green_assessment();
     let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-        run_id: "run-1",
-        stage_id: "state_9",
-        gate_result: &g,
-        mode_result: &advisory_mode(),
-        implementation_review_status: None,
         self_assessment: Some(&assessment),
-        accepted_risks: &[],
         loop_budget_remaining: false,
-        fingerprint: None,
-        fingerprint_latency_exceeded: false,
         controlled_reports_green: None,
-        previous_blocker_digest: None,
+        ..base_synthesizer_inputs(&g, &advisory_mode())
     });
     assert_eq!(
         result.readiness.decision,
@@ -332,18 +338,9 @@ fn p077_proof_gate_waived_gate_with_risks_accepted_enters_manual_release() {
 
     let mode = enforcement_mode();
     let result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-        run_id: "run-1",
-        stage_id: "state_9",
-        gate_result: &g,
-        mode_result: &mode,
-        implementation_review_status: None,
         self_assessment: Some(&assessment),
         accepted_risks: &risks,
-        loop_budget_remaining: true,
-        fingerprint: None,
-        fingerprint_latency_exceeded: false,
-        controlled_reports_green: Some(true),
-        previous_blocker_digest: None,
+        ..base_synthesizer_inputs(&g, &mode)
     });
     assert_eq!(
         result.readiness.decision,
@@ -377,18 +374,8 @@ fn p077_proof_gate_repeated_identical_blockers_trigger_soft_convergence_checkpoi
 
     // First invocation: no previous digest → returns to code refine.
     let r1 = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-        run_id: "run-1",
-        stage_id: "state_9",
-        gate_result: &g,
-        mode_result: &mode,
-        implementation_review_status: None,
         self_assessment: Some(&assessment),
-        accepted_risks: &[],
-        loop_budget_remaining: true,
-        fingerprint: None,
-        fingerprint_latency_exceeded: false,
-        controlled_reports_green: Some(true),
-        previous_blocker_digest: None,
+        ..base_synthesizer_inputs(&g, &mode)
     });
     assert_eq!(
         r1.readiness.decision,
@@ -446,18 +433,8 @@ fn p077_proof_gate_transition_evaluation_reads_active_truth_not_stale_json() {
     let mode = enforcement_mode();
 
     let synth_result = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
-        run_id: "run-1",
-        stage_id: "state_9",
-        gate_result: &g,
-        mode_result: &mode,
-        implementation_review_status: None,
         self_assessment: Some(&assessment),
-        accepted_risks: &[],
-        loop_budget_remaining: true,
-        fingerprint: None,
-        fingerprint_latency_exceeded: false,
-        controlled_reports_green: Some(true),
-        previous_blocker_digest: None,
+        ..base_synthesizer_inputs(&g, &mode)
     });
 
     // Build the summary through the single accessor (same path used in transition evaluation)
@@ -493,17 +470,8 @@ fn p077_proof_gate_accessor_exposes_same_fields_for_graphql_mcp_and_transition()
 
     let synth = synthesize_implementation_closeout_readiness_for_state9(SynthesizerInputs {
         run_id: "run-2",
-        stage_id: "state_9",
-        gate_result: &g,
-        mode_result: &mode,
-        implementation_review_status: None,
         self_assessment: Some(&assessment),
-        accepted_risks: &[],
-        loop_budget_remaining: true,
-        fingerprint: None,
-        fingerprint_latency_exceeded: false,
-        controlled_reports_green: Some(true),
-        previous_blocker_digest: None,
+        ..base_synthesizer_inputs(&g, &mode)
     });
 
     let summary =
