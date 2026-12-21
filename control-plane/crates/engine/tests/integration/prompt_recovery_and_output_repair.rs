@@ -1,3 +1,32 @@
+async fn pr_set_host_evidence_hidden(pool: &sqlx::PgPool, hidden: bool) {
+    let sql = if hidden {
+        "ALTER TABLE host_interruption_affected_executions RENAME TO fixture_host_evidence"
+    } else {
+        "ALTER TABLE fixture_host_evidence RENAME TO host_interruption_affected_executions"
+    };
+    pg_test_support::execute!(pool, sql);
+}
+
+async fn pr_generation_status(
+    pool: &sqlx::PgPool,
+    generation_id: &str,
+) -> domain::session::SessionGenerationStatus {
+    sessions::find_generation_by_id(pool, generation_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .status
+}
+
+async fn pr_make_item_due_now(pool: &sqlx::PgPool, item_id: &str) {
+    sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE id = $2")
+        .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
+        .bind(item_id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 #[derive(Default)]
 struct ActivePromptCloseOnceAdapter {
     attempts: AtomicUsize,
@@ -702,10 +731,7 @@ async fn assert_host_interruption_prompt_result(
             }
         }).await.unwrap();
         if fail_diagnostic_read {
-            pg_test_support::execute!(
-                &pool,
-                "ALTER TABLE host_interruption_affected_executions RENAME TO fixture_host_evidence",
-            );
+            pr_set_host_evidence_hidden(&pool, true).await;
         }
         adapter.return_closed.notify_one();
         old_outcome = Some(
@@ -718,10 +744,7 @@ async fn assert_host_interruption_prompt_result(
             .unwrap(),
         );
         if fail_diagnostic_read {
-            pg_test_support::execute!(
-                &pool,
-                "ALTER TABLE fixture_host_evidence RENAME TO host_interruption_affected_executions",
-            );
+            pr_set_host_evidence_hidden(&pool, false).await;
         }
         let before_settlement = stored_work_item(&pool, &running[0].id).await;
         let before_execution = stored_agent_execution(&pool, execution.id).await;
@@ -842,12 +865,7 @@ async fn assert_host_interruption_prompt_result(
                 epochs[0].affected_executions[0].cleanup_status,
                 "unknown_after_restart"
             );
-            sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE id = $2")
-                .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
-                .bind(&recovered.id)
-                .execute(&pool)
-                .await
-                .unwrap();
+            pr_make_item_due_now(&pool, &recovered.id).await;
             adapter.finish_retry.notify_one();
             assert!(executor.process_next_item().await.unwrap());
             assert_eq!(
@@ -887,10 +905,7 @@ async fn assert_host_interruption_prompt_result(
         let held = stored_work_item(&pool, &running[0].id).await;
         assert_eq!(held.status, WorkItemStatus::Running);
         if fail_diagnostic_read {
-            pg_test_support::execute!(
-                &pool,
-                "ALTER TABLE host_interruption_affected_executions RENAME TO fixture_host_evidence",
-            );
+            pr_set_host_evidence_hidden(&pool, true).await;
         }
         let outcome = if let Some(outcome) = old_outcome.take() {
             outcome
@@ -905,10 +920,7 @@ async fn assert_host_interruption_prompt_result(
             .unwrap()
         };
         if fail_diagnostic_read {
-            pg_test_support::execute!(
-                &pool,
-                "ALTER TABLE fixture_host_evidence RENAME TO host_interruption_affected_executions",
-            );
+            pr_set_host_evidence_hidden(&pool, false).await;
             assert!(format!("{:#}", outcome.unwrap_err()).contains("no such table"));
         } else {
             assert!(outcome.unwrap());
@@ -968,11 +980,7 @@ async fn assert_host_interruption_prompt_result(
             ArtifactSourceClaimState::Active
         );
         assert_eq!(
-            sessions::find_generation_by_id(&pool, old_generation)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
+            pr_generation_status(&pool, old_generation).await,
             domain::session::SessionGenerationStatus::Active
         );
         let epochs = scheduler::list_host_interruption_epochs_by_run(&pool, &run_id.to_string())
@@ -1004,23 +1012,14 @@ async fn assert_host_interruption_prompt_result(
         stage_execution_id.to_string()
     );
     assert_eq!(
-        sessions::find_generation_by_id(&pool, old_generation)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
+        pr_generation_status(&pool, old_generation).await,
         domain::session::SessionGenerationStatus::Invalidated,
         "host recovery must retire the closed generation before its retry is eligible"
     );
 
     let mut retry_processing = if progress != HostRetryProgress::Pending {
         // Make only the fixture's jittered retry eligible; Notify controls the race.
-        sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE id = $2")
-            .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
-            .bind(&pending.id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        pr_make_item_due_now(&pool, &pending.id).await;
         let retry_executor = executor.clone();
         let mut task = tokio::spawn(async move { retry_executor.process_next_item().await });
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -1052,10 +1051,7 @@ async fn assert_host_interruption_prompt_result(
     if fail_diagnostic_read {
         // Force the old worker's generic error finalizer after host ownership
         // transferred, without a production-only test hook or live DB access.
-        pg_test_support::execute!(
-            &pool,
-            "ALTER TABLE host_interruption_affected_executions RENAME TO fixture_host_evidence",
-        );
+        pr_set_host_evidence_hidden(&pool, true).await;
     }
 
     // The host transaction has committed before the old prompt can return.
@@ -1072,10 +1068,7 @@ async fn assert_host_interruption_prompt_result(
         .unwrap()
     };
     if fail_diagnostic_read {
-        pg_test_support::execute!(
-            &pool,
-            "ALTER TABLE fixture_host_evidence RENAME TO host_interruption_affected_executions",
-        );
+        pr_set_host_evidence_hidden(&pool, false).await;
     }
     let after = work_items::list_by_run(&pool, run_id).await.unwrap();
     let retry = after.iter().find(|item| item.id == pending.id).unwrap();
@@ -1144,12 +1137,7 @@ async fn assert_host_interruption_prompt_result(
                 .unwrap()
         );
     } else if progress == HostRetryProgress::Pending {
-        sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE id = $2")
-            .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
-            .bind(&pending.id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        pr_make_item_due_now(&pool, &pending.id).await;
         adapter.finish_retry.notify_one();
         assert!(tokio::time::timeout(
             std::time::Duration::from_secs(10),

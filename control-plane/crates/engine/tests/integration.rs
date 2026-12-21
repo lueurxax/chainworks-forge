@@ -1,3 +1,4 @@
+// boundary-no-op: K10 dedup of engine integration test setup helpers only; no auth or policy change.
 #[cfg(unix)]
 #[path = "fixtures/acp_session.rs"]
 mod acp_session;
@@ -2215,11 +2216,7 @@ async fn run_advancement_recovers_checkpoint_files_after_the_summary_committed()
     assert!(failed.is_err(), "admitted a checkpoint with an unavailable export path");
     std::fs::remove_file(meta).unwrap();
     let pool = file_backed_test_pool(&db).await;
-    while projections::drain_oldest_pending_invalidation(&pool)
-        .await
-        .unwrap()
-        .is_some()
-    {}
+    drain_pending_invalidations(&pool).await;
     let snapshot = artifact_contracts::find_run_state_projection(&pool, run.id)
         .await
         .unwrap()
@@ -2307,11 +2304,7 @@ async fn run_advancement_dispatches_work_while_projection_consumer_is_down() {
         unavailable_run_state.remove()
             .await
             .unwrap();
-        while projections::drain_oldest_pending_invalidation(&pool)
-            .await
-            .unwrap()
-            .is_some()
-        {}
+        drain_pending_invalidations(&pool).await;
         let refreshed = projections::list_stages_projection(&pool, &run.id.to_string())
             .await
             .unwrap();
@@ -2387,11 +2380,7 @@ async fn run_advancement_keeps_operator_state_and_recovers_deferred_projections_
     unavailable_health.remove()
         .await
         .unwrap();
-    while projections::drain_oldest_pending_invalidation(&pool)
-        .await
-        .unwrap()
-        .is_some()
-    {}
+    drain_pending_invalidations(&pool).await;
     let updated: i64 =
         sqlx::query_scalar("SELECT updated_at_ms FROM runtime_health_summary WHERE id = 1")
             .fetch_one(&pool)
@@ -2571,12 +2560,34 @@ async fn approval_checkpoint_order(fail_export: bool) -> anyhow::Result<()> {
         )
     );
     projections::publish_run_progress(&pool, run_id).await?;
-    handler.db_writer().shutdown().await;
-    pool.close().await;
-    pg.close().await;
+    shutdown_test_handles(&handler, pool, pg).await;
     Ok(())
 }
 
+
+async fn acquire_all_local_readers(
+    pool: &sqlx::PgPool,
+) -> anyhow::Result<Vec<sqlx::pool::PoolConnection<sqlx::Postgres>>> {
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await?);
+    }
+    Ok(held)
+}
+
+async fn shutdown_test_handles(handler: &CommandHandler, pool: sqlx::PgPool, pg: sqlx::PgPool) {
+    handler.db_writer().shutdown().await;
+    pool.close().await;
+    pg.close().await;
+}
+
+async fn drain_pending_invalidations(pool: &sqlx::PgPool) {
+    while projections::drain_oldest_pending_invalidation(pool)
+        .await
+        .unwrap()
+        .is_some()
+    {}
+}
 
 async fn imported_manual_fixture(
     failed: bool,
@@ -2783,9 +2794,7 @@ async fn concurrent_manual_commands(reuse_request: bool) -> anyhow::Result<()> {
         .fetch_one(&pg)
         .await?;
         assert_eq!(count, 0);
-        handler.db_writer().shutdown().await;
-        pool.close().await;
-        pg.close().await;
+        shutdown_test_handles(&handler, pool, pg).await;
         return Ok(());
     }
     let response = early.expect("independent retry blocked on the approval advisory lock")?;
@@ -2812,9 +2821,7 @@ async fn concurrent_manual_commands(reuse_request: bool) -> anyhow::Result<()> {
     assert_eq!(rows[1].0, first.to_string());
     assert_eq!(rows[1].1, grant.journal_id);
     assert!(rows[0].2 < rows[1].2 && rows[0].3 < rows[1].3);
-    handler.db_writer().shutdown().await;
-    pool.close().await;
-    pg.close().await;
+    shutdown_test_handles(&handler, pool, pg).await;
     Ok(())
 }
 
@@ -2829,10 +2836,7 @@ async fn approval_imported_manual_gate_publishes_once_and_replays_with_every_loc
     db::session_store::flush_execution(&pool).await?;
     projections::rebuild_after_recovery(&pool, run_id).await?;
     let handler = make_command_handler(pool.clone());
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
+    let held = acquire_all_local_readers(&pool).await?;
     let req = uuid::Uuid::new_v4().to_string();
     let cmd = Command::ResolveApproval(ResolveApprovalCmd {
         rationale: Some("operator decision".into()),
@@ -2861,9 +2865,7 @@ async fn approval_imported_manual_gate_publishes_once_and_replays_with_every_loc
     assert_eq!(status, (true, true, true, 1, 1));
     drop(held);
     db::session_store::flush_execution(&pool).await?;
-    handler.db_writer().shutdown().await;
-    pool.close().await;
-    pg.close().await;
+    shutdown_test_handles(&handler, pool, pg).await;
     Ok(())
 }
 
@@ -2875,10 +2877,7 @@ async fn retry_failed_manual_gate_preserves_authority_and_replays_with_every_loc
     db::session_store::flush_execution(&pool).await?;
     projections::rebuild_after_recovery(&pool, run_id).await?;
     let handler = make_command_handler(pool.clone());
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
+    let held = acquire_all_local_readers(&pool).await?;
     let req = uuid::Uuid::new_v4().to_string();
     let cmd = Command::RetryStage(RetryStageCmd {
         request_id: Some(req.clone()),
@@ -2956,9 +2955,7 @@ async fn retry_failed_manual_gate_preserves_authority_and_replays_with_every_loc
     assert!(authorities::find_by_id(&pool, &authority_id).await.is_err());
     assert!(authorities::find_active_by_target(&pool, source).await.is_err());
     assert!(authorities::list_by_run(&pool, run_id).await.is_err());
-    handler.db_writer().shutdown().await;
-    pool.close().await;
-    pg.close().await;
+    shutdown_test_handles(&handler, pool, pg).await;
     Ok(())
 }
 
@@ -3053,10 +3050,7 @@ async fn create_idea_and_read_shared_origins_with_every_local_reader_busy() -> a
         workspace_root_path: None,
         project_key: None,
     });
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
+    let held = acquire_all_local_readers(&pool).await?;
     let (created,journal)=tokio::time::timeout(std::time::Duration::from_secs(8),async {
         let response=handler.handle(cmd.clone(),caller.clone()).await?;
         let CommandResult::IdeaCreated {idea:new}=response.result else{
@@ -3162,9 +3156,7 @@ async fn create_idea_and_read_shared_origins_with_every_local_reader_busy() -> a
           WHERE i.id=$1 AND j.id=$2")
         .bind(created.to_string()).bind(&journal).fetch_one(&pool).await?;
     assert_eq!(check, ("Another seed".into(), journal, "{}".into()));
-    handler.db_writer().shutdown().await;
-    pool.close().await;
-    pg.close().await;
+    shutdown_test_handles(&handler, pool, pg).await;
     Ok(())
 }
 
@@ -3175,10 +3167,7 @@ async fn search_disable_advances_the_release_frontier_without_a_local_connection
     let (_root, pool, pg, store, _, _) = imported_manual_fixture(true).await?;
     db::session_store::flush_execution(&pool).await?;
     let handler = make_command_handler(pool.clone());
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
+    let held = acquire_all_local_readers(&pool).await?;
     let deadline = db::review_storage::REMOTE_DEADLINE;
     tokio::time::timeout(deadline, async {
         let lock = db::review_storage::search::admission::attestation_lock_base(&pool).await?;
@@ -3206,9 +3195,7 @@ async fn search_disable_advances_the_release_frontier_without_a_local_connection
     assert_eq!(sqlx::query_scalar::<_, String>(
         "SELECT search_reason FROM review_storage_admission WHERE singleton=1")
         .fetch_one(&pool).await?, "operator_disabled");
-    handler.db_writer().shutdown().await;
-    pool.close().await;
-    pg.close().await;
+    shutdown_test_handles(&handler, pool, pg).await;
     Ok(())
 }
 
@@ -3222,10 +3209,7 @@ async fn start_run_freezes_the_plan_and_first_advance_with_every_local_reader_bu
     db::session_store::flush_execution(&pool).await?;
     let handler = make_command_handler(pool.clone());
     let command = Command::StartRun(base_start_run_cmd(idea.id, "wf-test".into(), "Test Workflow".into(), root.path().display().to_string(), root.path().join("artifacts").display().to_string(), root.path().join("manual.yaml").display().to_string(), root.path().join("agents.yaml").display().to_string()));
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
+    let held = acquire_all_local_readers(&pool).await?;
     let key = uuid::Uuid::new_v4().to_string();
     let mut caller = operator_mcp_caller("runs.start");
     caller.mcp_idempotency_key = Some(key.clone());
@@ -3311,10 +3295,7 @@ async fn start_run_freezes_the_plan_and_first_advance_with_every_local_reader_bu
         "publication_guards","INSERT OR UPDATE",
         "NEW.relation='control_stage_executions' AND (TG_OP='INSERT' OR OLD.facts->>'status' IS DISTINCT FROM NEW.facts->>'status')",
         "INSERT INTO @log@(entry) VALUES(NEW.facts->>'status')").await?;
-    let mut held = Vec::new();
-    for _ in 0..restarted.options().get_max_connections() {
-        held.push(restarted.acquire().await?);
-    }
+    let held = acquire_all_local_readers(&restarted).await?;
     tokio::time::timeout(std::time::Duration::from_secs(5), prepared.claim().owner.scope(async {
         db::session_store::transition::with_parent(item, orchestrator.advance_run(run_id)).await?;
         assert!(db::repos::work_items::finish_advance_attempt(
@@ -3427,10 +3408,7 @@ async fn compute_start_dispatches_once_with_every_local_reader_busy() -> anyhow:
         "publication_guards","INSERT OR UPDATE",
         "NEW.relation='control_stage_executions' AND (TG_OP='INSERT' OR OLD.facts->>'status' IS DISTINCT FROM NEW.facts->>'status')",
         "INSERT INTO @log@(entry) VALUES(NEW.facts->>'status')").await?;
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
+    let held = acquire_all_local_readers(&pool).await?;
     let outcome=tokio::time::timeout(std::time::Duration::from_secs(5), prepared.claim().owner.scope(async {
         db::session_store::transition::with_parent(item, orchestrator.advance_run(run_id)).await?;
         assert!(db::repos::work_items::finish_advance_attempt(
@@ -3467,9 +3445,7 @@ async fn compute_start_dispatches_once_with_every_local_reader_busy() -> anyhow:
         WHERE run_id=$1 AND kind='invoke_agent') FROM runs WHERE id=$1")
         .bind(run_id.to_string()).fetch_one(&pool).await?;
     assert_eq!(mirror,("running".to_string(),1));
-    handler.db_writer().shutdown().await;
-    pool.close().await;
-    pg.close().await;
+    shutdown_test_handles(&handler, pool, pg).await;
     Ok(())
 }
 
