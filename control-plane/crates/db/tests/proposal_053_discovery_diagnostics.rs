@@ -39,11 +39,9 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     }
 }
 
-async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, AgentExecutionId) {
+async fn seed_run(pool: &sqlx::PgPool) -> RunId {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-    let agent_execution_id = AgentExecutionId::new();
     ideas::insert(
         pool,
         &Idea {
@@ -56,6 +54,63 @@ async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, AgentExecutionId) {
     runs::insert(pool, &make_run(run_id, idea_id))
         .await
         .unwrap();
+    run_id
+}
+
+async fn seed_retry_stage(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    status: StageStatus,
+    attempt_number: i64,
+) -> StageExecutionId {
+    let id = StageExecutionId::new();
+    stages::insert(
+        pool,
+        &StageExecution {
+            status,
+            attempt_number,
+            retry_reason: Some("operator_retry".into()),
+            ..workflow::running_stage(id, run_id, "state_1", "State 1", Utc::now())
+        },
+    )
+    .await
+    .unwrap();
+    id
+}
+
+async fn record_override_journal(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    command: &str,
+    source: &str,
+) -> String {
+    let journal_id = uuid::Uuid::new_v4().to_string();
+    let run_id_str = run_id.to_string();
+    command_journal::record(
+        pool,
+        &journal_id,
+        command,
+        "{}",
+        Some(&run_id_str),
+        Utc::now(),
+        Some("mcp"),
+        Some("operator-1"),
+        Some("operator"),
+        Some(source),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    journal_id
+}
+
+async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, AgentExecutionId) {
+    let run_id = seed_run(pool).await;
+    let stage_execution_id = StageExecutionId::new();
+    let agent_execution_id = AgentExecutionId::new();
     stages::insert(
         pool,
         &workflow::running_stage(stage_execution_id, run_id, "state_1", "State 1", Utc::now()),
@@ -380,52 +435,9 @@ async fn proposal_053_discovery_diagnostics_readback_marks_reconciliation_pendin
 #[tokio::test]
 async fn proposal_053_discovery_diagnostics_legacy_override_binds_and_consumes_pending_retry() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(
-        &pool,
-        &Idea {
-            body: "Body".into(),
-            ..workflow::active_idea(idea_id, "Idea", Utc::now())
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-    let stage_execution_id = StageExecutionId::new();
-    stages::insert(
-        &pool,
-        &StageExecution {
-            status: StageStatus::Pending,
-            attempt_number: 2,
-            retry_reason: Some("operator_retry".into()),
-            ..workflow::running_stage(stage_execution_id, run_id, "state_1", "State 1", Utc::now())
-        },
-    )
-    .await
-    .unwrap();
-    let journal_id = uuid::Uuid::new_v4().to_string();
-    let run_id_str = run_id.to_string();
-    command_journal::record(
-        &pool,
-        &journal_id,
-        "RetryStage",
-        "{}",
-        Some(&run_id_str),
-        Utc::now(),
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("stages.retry"),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let run_id = seed_run(&pool).await;
+    let stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Pending, 2).await;
+    let journal_id = record_override_journal(&pool, run_id, "RetryStage", "stages.retry").await;
 
     let mut tx = pool.begin().await.unwrap();
     let created = legacy_discovery_overrides::create_for_pending_retry_tx(
@@ -478,96 +490,23 @@ async fn proposal_053_discovery_diagnostics_legacy_override_binds_and_consumes_p
 async fn proposal_053_discovery_diagnostics_legacy_override_rejects_duplicate_and_started_retry_targets(
 ) {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(
+    let run_id = seed_run(&pool).await;
+    let pending_stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Pending, 2).await;
+    let started_stage_execution_id = seed_retry_stage(&pool, run_id, StageStatus::Running, 3).await;
+    let journal_id = record_override_journal(
         &pool,
-        &Idea {
-            body: "Body".into(),
-            ..workflow::active_idea(idea_id, "Idea", Utc::now())
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(&pool, &make_run(run_id, idea_id))
-        .await
-        .unwrap();
-
-    let pending_stage_execution_id = StageExecutionId::new();
-    stages::insert(
-        &pool,
-        &StageExecution {
-            status: StageStatus::Pending,
-            attempt_number: 2,
-            retry_reason: Some("operator_retry".into()),
-            ..workflow::running_stage(
-                pending_stage_execution_id,
-                run_id,
-                "state_1",
-                "State 1",
-                Utc::now(),
-            )
-        },
-    )
-    .await
-    .unwrap();
-    let started_stage_execution_id = StageExecutionId::new();
-    stages::insert(
-        &pool,
-        &StageExecution {
-            attempt_number: 3,
-            retry_reason: Some("operator_retry".into()),
-            ..workflow::running_stage(
-                started_stage_execution_id,
-                run_id,
-                "state_1",
-                "State 1",
-                Utc::now(),
-            )
-        },
-    )
-    .await
-    .unwrap();
-
-    let journal_id = uuid::Uuid::new_v4().to_string();
-    let run_id_str = run_id.to_string();
-    command_journal::record(
-        &pool,
-        &journal_id,
+        run_id,
         "OverrideLegacyDiscoveryPolicy",
-        "{}",
-        Some(&run_id_str),
-        Utc::now(),
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("legacy_discovery_override_create"),
-        None,
-        None,
-        None,
-        None,
+        "legacy_discovery_override_create",
     )
-    .await
-    .unwrap();
-    let started_journal_id = uuid::Uuid::new_v4().to_string();
-    command_journal::record(
+    .await;
+    let started_journal_id = record_override_journal(
         &pool,
-        &started_journal_id,
+        run_id,
         "OverrideLegacyDiscoveryPolicy",
-        "{}",
-        Some(&run_id_str),
-        Utc::now(),
-        Some("mcp"),
-        Some("operator-1"),
-        Some("operator"),
-        Some("legacy_discovery_override_create"),
-        None,
-        None,
-        None,
-        None,
+        "legacy_discovery_override_create",
     )
-    .await
-    .unwrap();
+    .await;
 
     let mut tx = pool.begin().await.unwrap();
     let input = LegacyDiscoveryOverrideInput {

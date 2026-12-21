@@ -39,6 +39,31 @@ async fn lease(
     Ok(())
 }
 
+async fn seed_lease(
+    pool: &PgPool,
+    principal: &str,
+    request: &str,
+    command: &str,
+    intent: &str,
+    generation: i64,
+    state: &str,
+) {
+    lease(pool, principal, request, command, intent, generation, state)
+        .await
+        .unwrap();
+}
+
+async fn find_committed(
+    pool: &PgPool,
+    principal: &str,
+    command: &str,
+    intent: &str,
+) -> Option<command_idempotency::CommandIdempotencyLease> {
+    command_idempotency::find_committed_by_intent(pool, principal, command, intent)
+        .await
+        .unwrap()
+}
+
 async fn lookup_steps(
     pool: &PgPool,
     intent: &str,
@@ -79,32 +104,10 @@ async fn add_history(pool: &PgPool) {
 #[tokio::test]
 async fn committed_intent_lookup_does_not_scan_unrelated_and_retired_history() {
     let pool = pool().await;
-    lease(
-        &pool,
-        "p",
-        "zz-target",
-        "stages.retry",
-        "wanted",
-        1,
-        "abandoned",
-    )
-    .await
-    .unwrap();
-    lease(
-        &pool,
-        "p",
-        "zz-target",
-        "stages.retry",
-        "wanted",
-        7,
-        "committed",
-    )
-    .await
-    .unwrap();
+    seed_lease(&pool, "p", "zz-target", "stages.retry", "wanted", 1, "abandoned").await;
+    seed_lease(&pool, "p", "zz-target", "stages.retry", "wanted", 7, "committed").await;
     // Warm the actual repository statement before counting its work.
-    command_idempotency::find_committed_by_intent(&pool, "p", "stages.retry", "wanted")
-        .await
-        .unwrap();
+    find_committed(&pool, "p", "stages.retry", "wanted").await;
     let (found, small) = lookup_steps(&pool, "wanted").await;
     assert_canonical(found);
     add_history(&pool).await;
@@ -118,9 +121,7 @@ async fn committed_intent_lookup_does_not_scan_unrelated_and_retired_history() {
 #[tokio::test]
 async fn committed_intent_lookup_miss_does_not_scan_history() {
     let pool = pool().await;
-    command_idempotency::find_committed_by_intent(&pool, "p", "stages.retry", "fresh-intent")
-        .await
-        .unwrap();
+    find_committed(&pool, "p", "stages.retry", "fresh-intent").await;
     let (found, small) = lookup_steps(&pool, "fresh-intent").await;
     assert!(found.is_none());
     add_history(&pool).await;
@@ -137,97 +138,20 @@ async fn committed_intent_lookup_miss_does_not_scan_history() {
 #[tokio::test]
 async fn committed_intent_lookup_preserves_scope_state_generation_and_conflicts() {
     let pool = pool().await;
-    lease(
-        &pool,
-        "p",
-        "zz-target",
-        "stages.retry",
-        "wanted",
-        1,
-        "abandoned",
-    )
-    .await
-    .unwrap();
-    lease(
-        &pool,
-        "p",
-        "zz-target",
-        "stages.retry",
-        "wanted",
-        7,
-        "committed",
-    )
-    .await
-    .unwrap();
-    lease(
-        &pool,
-        "p",
-        "old-failed",
-        "stages.retry",
-        "wanted",
-        1,
-        "failed",
-    )
-    .await
-    .unwrap();
-    lease(
-        &pool,
-        "p",
-        "pending",
-        "stages.retry",
-        "pending-only",
-        1,
-        "pending",
-    )
-    .await
-    .unwrap();
-    lease(
-        &pool,
-        "p",
-        "failed",
-        "stages.retry",
-        "failed-only",
-        1,
-        "failed",
-    )
-    .await
-    .unwrap();
-    lease(
-        &pool,
-        "p",
-        "retired",
-        "stages.retry",
-        "retired-only",
-        1,
-        "abandoned",
-    )
-    .await
-    .unwrap();
-    lease(
-        &pool,
-        "other",
-        "other-target",
-        "stages.retry",
-        "wanted",
-        1,
-        "committed",
-    )
-    .await
-    .unwrap();
-    lease(
-        &pool,
-        "p",
-        "other-command",
-        "runs.cancel",
-        "wanted",
-        1,
-        "committed",
-    )
-    .await
-    .unwrap();
-    let found = command_idempotency::find_committed_by_intent(&pool, "p", "stages.retry", "wanted")
+    for (principal, request, command, intent, generation, state) in [
+        ("p", "zz-target", "stages.retry", "wanted", 1, "abandoned"),
+        ("p", "zz-target", "stages.retry", "wanted", 7, "committed"),
+        ("p", "old-failed", "stages.retry", "wanted", 1, "failed"),
+        ("p", "pending", "stages.retry", "pending-only", 1, "pending"),
+        ("p", "failed", "stages.retry", "failed-only", 1, "failed"),
+        ("p", "retired", "stages.retry", "retired-only", 1, "abandoned"),
+        ("other", "other-target", "stages.retry", "wanted", 1, "committed"),
+        ("p", "other-command", "runs.cancel", "wanted", 1, "committed"),
+    ] {
+        seed_lease(&pool, principal, request, command, intent, generation, state).await;
+    }
+    let found = find_committed(&pool, "p", "stages.retry", "wanted")
         .await
-        .unwrap()
         .unwrap();
     assert_eq!(
         (
@@ -245,62 +169,40 @@ async fn committed_intent_lookup_preserves_scope_state_generation_and_conflicts(
         ("p", "stages.retry", "failed-only"),
         ("p", "stages.retry", "retired-only"),
     ] {
-        assert!(
-            command_idempotency::find_committed_by_intent(&pool, principal, command, intent)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(find_committed(&pool, principal, command, intent)
+            .await
+            .is_none());
     }
     assert_eq!(
-        command_idempotency::find_committed_by_intent(&pool, "other", "stages.retry", "wanted")
+        find_committed(&pool, "other", "stages.retry", "wanted")
             .await
-            .unwrap()
             .unwrap()
             .request_id,
         "other-target"
     );
     assert_eq!(
-        command_idempotency::find_committed_by_intent(&pool, "p", "runs.cancel", "wanted")
+        find_committed(&pool, "p", "runs.cancel", "wanted")
             .await
-            .unwrap()
             .unwrap()
             .request_id,
         "other-command"
     );
-    assert!(lease(
-        &pool,
-        "p",
-        "new-conflict",
-        "stages.retry",
-        "wanted",
-        1,
-        "pending"
-    )
-    .await
-    .unwrap_err()
-    .as_database_error()
-    .unwrap()
-    .is_unique_violation());
-    assert!(lease(
-        &pool,
-        "p",
-        "zz-target",
-        "stages.retry",
-        "different",
-        8,
-        "pending"
-    )
-    .await
-    .unwrap_err()
-    .as_database_error()
-    .unwrap()
-    .is_unique_violation());
-    let replay =
-        command_idempotency::find_committed_by_intent(&pool, "p", "stages.retry", "wanted")
-            .await
-            .unwrap()
-            .unwrap();
+    for (request, intent, generation) in [
+        ("new-conflict", "wanted", 1),
+        ("zz-target", "different", 8),
+    ] {
+        assert!(
+            lease(&pool, "p", request, "stages.retry", intent, generation, "pending")
+                .await
+                .unwrap_err()
+                .as_database_error()
+                .unwrap()
+                .is_unique_violation()
+        );
+    }
+    let replay = find_committed(&pool, "p", "stages.retry", "wanted")
+        .await
+        .unwrap();
     assert_eq!(
         (replay.request_id, replay.lease_generation),
         ("zz-target".into(), 7)
