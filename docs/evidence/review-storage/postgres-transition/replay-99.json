@@ -1,0 +1,75 @@
+{
+  "binary_sha256": "6b2c71d7e1324ff4a0314c6c800afd46d81d24ee299cca2b3d545f2dfe5c75d2",
+  "control_files_seen": [
+    "direct_lookup",
+    "failed_connection_lookup",
+    "post_crash_open",
+    "worker_open",
+    "worker_write"
+  ],
+  "control_gaps": [
+    "api_including_memory_and_pre_vfs",
+    "api_probes_not_observed",
+    "es_sequence_gap",
+    "es_start_unverified",
+    "es_type_prefix_missing",
+    "es_type_sequence_gap"
+  ],
+  "control_missing_in_range": 31,
+  "declaration_sha256": "9f6665c255ae849311a583b929cdc9fe819bd23a07dff34a080a72b6a0bf3adb",
+  "diagnostics": [
+    "execution_trace_incomplete"
+  ],
+  "evidence_errors": [],
+  "execution_reproduced": true,
+  "execution_sha256": "1e387c41e6b217383ad2f2a72cd659ff4308332e1d0af94528bf4405c30fe2fc",
+  "holds": [],
+  "isolated_receipt_refused": true,
+  "matrix": {
+    "passed": true,
+    "placement_failures": [],
+    "qualification_owners_sha256": "4629c8b9de93a0296266a4447ff288b8df6f9dbe0201a2b1af164d3734430adb",
+    "qualification_sha256": "d0d5d9f926cbc647fe88bc3c9fed0d1d599d8738fb723d781349a5271cbe670b",
+    "reference_sha256": "dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267",
+    "regressions": [],
+    "response_diagnostics": [],
+    "revision": "review-storage-postgresql-only-v6",
+    "runtime_failures": [],
+    "runtime_verified_windows": 20,
+    "windows": 20
+  },
+  "product_event_counts": {
+    "attempts": 0,
+    "descendants": 19921,
+    "independent_peer_pids": 4844,
+    "lifetimes": 49614,
+    "missing_in_range": 668,
+    "missing_while_live": 182,
+    "records": 4917435
+  },
+  "product_gaps_by_scope_count": {
+    "api_including_memory_and_pre_vfs": 28,
+    "es_missing_start_or_exit": 23,
+    "es_sequence_gap": 28,
+    "es_start_unverified": 28,
+    "es_type_prefix_missing": 28,
+    "es_type_sequence_gap": 28,
+    "outside_process_lifetime": 18,
+    "timed_file_events_limited": 20,
+    "unclassified_database_file": 3,
+    "unobserved_exec": 23
+  },
+  "product_scopes": 28,
+  "product_scopes_with_unclassified_database_files": [
+    "installation",
+    "packaged-initial",
+    "packaged-credential"
+  ],
+  "production_eligible": false,
+  "receipt_sha256": "e472f1e116017ba0fd01f257fddb91015ca7a0d92ba23c9b034c4ed47b1d3424",
+  "rehearsal": "pass",
+  "revision": "review-storage-postgresql-only-v6",
+  "source_sha256": "5956e486961f907c5360f1bd9f00dc339633cdba1186141e06b3c3ae8684faa7",
+  "terminal_error": null,
+  "trace_complete": false
+}

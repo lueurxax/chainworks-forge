@@ -1,0 +1,503 @@
+{
+  "diagnostic_only": true,
+  "receipt_sha256": "e472f1e116017ba0fd01f257fddb91015ca7a0d92ba23c9b034c4ed47b1d3424",
+  "scope": "All daemon claims including setup and drain",
+  "totals": {
+    "1": {
+      "claims": 1470,
+      "commands_us": 40076834,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 561079,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 1470
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 4488632
+      },
+      "worker_us_by_phase": {
+        "dispatch": 16742,
+        "draining_children": 14443,
+        "processing": 4107256,
+        "settlement": 350191
+      }
+    },
+    "10": {
+      "claims": 7410,
+      "commands_us": 48475844,
+      "commands_worker_us_by_origin": {
+        "after_invoke": 31383,
+        "command.ResolveApproval": 10461,
+        "command.RetryStage": 20922,
+        "workflow.transition.commit": 20922
+      },
+      "commands_worker_us_by_phase": {
+        "dispatch": 659,
+        "draining_children": 360,
+        "processing": 52963,
+        "settlement": 29706
+      },
+      "full_us": 702860,
+      "full_with_commands_us": 10461,
+      "outcomes": {
+        "changed": 7410
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "after_invoke": 93528,
+        "command.ResolveApproval": 15399,
+        "command.RetryStage": 20922,
+        "work_queue.enqueue": 5434822,
+        "workflow.transition.commit": 58209
+      },
+      "worker_us_by_phase": {
+        "dispatch": 20826,
+        "draining_children": 22118,
+        "processing": 5110302,
+        "settlement": 469634
+      }
+    }
+  },
+  "trial": "fb2ce0d37ebb49b4a13345241f1aae2e",
+  "windows": {
+    "1-1-P": {
+      "claims": 147,
+      "commands_us": 4091459,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 41671,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 147
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 333368
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1517,
+        "draining_children": 1226,
+        "processing": 300287,
+        "settlement": 30338
+      }
+    },
+    "1-10-P": {
+      "claims": 147,
+      "commands_us": 4041352,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 53494,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 147
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 427952
+      },
+      "worker_us_by_phase": {
+        "dispatch": 2126,
+        "draining_children": 1033,
+        "processing": 377289,
+        "settlement": 47504
+      }
+    },
+    "1-2-P": {
+      "claims": 147,
+      "commands_us": 3980685,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 31300,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 147
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 250400
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1159,
+        "draining_children": 1000,
+        "processing": 219245,
+        "settlement": 28996
+      }
+    },
+    "1-3-P": {
+      "claims": 147,
+      "commands_us": 4146426,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 63172,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 147
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 505376
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1158,
+        "draining_children": 1653,
+        "processing": 485136,
+        "settlement": 17429
+      }
+    },
+    "1-4-P": {
+      "claims": 147,
+      "commands_us": 3980904,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 64875,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 147
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 519000
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1281,
+        "draining_children": 999,
+        "processing": 496146,
+        "settlement": 20574
+      }
+    },
+    "1-5-P": {
+      "claims": 147,
+      "commands_us": 3926994,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 41743,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 147
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 333944
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1496,
+        "draining_children": 1555,
+        "processing": 299591,
+        "settlement": 31302
+      }
+    },
+    "1-6-P": {
+      "claims": 147,
+      "commands_us": 3993188,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 76451,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 147
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 611608
+      },
+      "worker_us_by_phase": {
+        "dispatch": 2226,
+        "draining_children": 1576,
+        "processing": 578174,
+        "settlement": 29632
+      }
+    },
+    "1-7-P": {
+      "claims": 147,
+      "commands_us": 4039434,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 45003,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 147
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 360024
+      },
+      "worker_us_by_phase": {
+        "dispatch": 2092,
+        "draining_children": 1432,
+        "processing": 316498,
+        "settlement": 40002
+      }
+    },
+    "1-8-P": {
+      "claims": 147,
+      "commands_us": 3942562,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 78438,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 147
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 627504
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1877,
+        "draining_children": 1891,
+        "processing": 570685,
+        "settlement": 53051
+      }
+    },
+    "1-9-P": {
+      "claims": 147,
+      "commands_us": 3933830,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 64932,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 147
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 519456
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1810,
+        "draining_children": 2078,
+        "processing": 464205,
+        "settlement": 51363
+      }
+    },
+    "10-1-P": {
+      "claims": 741,
+      "commands_us": 4885505,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 59590,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 741
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 476720
+      },
+      "worker_us_by_phase": {
+        "dispatch": 2631,
+        "draining_children": 2520,
+        "processing": 423663,
+        "settlement": 47906
+      }
+    },
+    "10-10-P": {
+      "claims": 741,
+      "commands_us": 4861662,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 52098,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 741
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 416784
+      },
+      "worker_us_by_phase": {
+        "dispatch": 2678,
+        "draining_children": 2453,
+        "processing": 353761,
+        "settlement": 57892
+      }
+    },
+    "10-2-P": {
+      "claims": 741,
+      "commands_us": 4841705,
+      "commands_worker_us_by_origin": {
+        "after_invoke": 31383,
+        "command.ResolveApproval": 10461,
+        "command.RetryStage": 20922,
+        "workflow.transition.commit": 20922
+      },
+      "commands_worker_us_by_phase": {
+        "dispatch": 659,
+        "draining_children": 360,
+        "processing": 52963,
+        "settlement": 29706
+      },
+      "full_us": 85812,
+      "full_with_commands_us": 10461,
+      "outcomes": {
+        "changed": 741
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "after_invoke": 31383,
+        "command.ResolveApproval": 10461,
+        "command.RetryStage": 20922,
+        "work_queue.enqueue": 602808,
+        "workflow.transition.commit": 20922
+      },
+      "worker_us_by_phase": {
+        "dispatch": 3836,
+        "draining_children": 3296,
+        "processing": 574871,
+        "settlement": 104493
+      }
+    },
+    "10-3-P": {
+      "claims": 741,
+      "commands_us": 4808679,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 45597,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 741
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 364776
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1236,
+        "draining_children": 1680,
+        "processing": 336785,
+        "settlement": 25075
+      }
+    },
+    "10-4-P": {
+      "claims": 741,
+      "commands_us": 4962866,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 71429,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 741
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 571432
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1029,
+        "draining_children": 959,
+        "processing": 548759,
+        "settlement": 20685
+      }
+    },
+    "10-5-P": {
+      "claims": 741,
+      "commands_us": 4781364,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 73997,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 741
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "after_invoke": 62145,
+        "command.ResolveApproval": 4938,
+        "work_queue.enqueue": 487606,
+        "workflow.transition.commit": 37287
+      },
+      "worker_us_by_phase": {
+        "dispatch": 2164,
+        "draining_children": 1653,
+        "processing": 542465,
+        "settlement": 45694
+      }
+    },
+    "10-6-P": {
+      "claims": 741,
+      "commands_us": 4893476,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 97226,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 741
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 777808
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1218,
+        "draining_children": 2260,
+        "processing": 749633,
+        "settlement": 24697
+      }
+    },
+    "10-7-P": {
+      "claims": 741,
+      "commands_us": 4795302,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 94179,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 741
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 753432
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1484,
+        "draining_children": 1964,
+        "processing": 707605,
+        "settlement": 42379
+      }
+    },
+    "10-8-P": {
+      "claims": 741,
+      "commands_us": 4764132,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 59534,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 741
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 476272
+      },
+      "worker_us_by_phase": {
+        "dispatch": 1505,
+        "draining_children": 2215,
+        "processing": 442942,
+        "settlement": 29610
+      }
+    },
+    "10-9-P": {
+      "claims": 741,
+      "commands_us": 4881153,
+      "commands_worker_us_by_origin": {},
+      "commands_worker_us_by_phase": {},
+      "full_us": 63398,
+      "full_with_commands_us": 0,
+      "outcomes": {
+        "changed": 741
+      },
+      "peak": 8,
+      "worker_us_by_origin": {
+        "work_queue.enqueue": 507184
+      },
+      "worker_us_by_phase": {
+        "dispatch": 3045,
+        "draining_children": 3118,
+        "processing": 429818,
+        "settlement": 71203
+      }
+    }
+  }
+}
