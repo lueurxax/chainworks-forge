@@ -7,6 +7,44 @@
 /// RecoveryService must mark stuck-Running stages as Blocked and re-enqueue
 /// AdvanceRun, mirroring Swift ResumeManager.normalizeInterruptedRunsForManualResume.
 
+async fn seed_completed_stage_run(
+    pool: &sqlx::PgPool,
+    status: RunStatus,
+    state: &str,
+) -> RunId {
+    let (idea_id, run_id, stage_id) = new_stage_ids();
+    seed_run_at(pool, idea_id, run_id, status, state).await;
+    stages::insert(pool, &make_stage(stage_id, run_id, StageStatus::Completed))
+        .await
+        .unwrap();
+    run_id
+}
+
+async fn enqueue_running_advance_item(pool: &sqlx::PgPool, id: &str, run_id: RunId) {
+    let now = Utc::now();
+    work_items::enqueue(
+        pool,
+        &db::work_item::WorkItem {
+            id: id.into(),
+            kind: db::work_item::WorkItemKind::AdvanceRun,
+            payload_json: serde_json::json!({
+                "run_id": run_id.to_string(),
+                "reason": "startup_catchup"
+            })
+            .to_string(),
+            status: db::work_item::WorkItemStatus::Running,
+            run_id: Some(run_id),
+            stage_id: None,
+            created_at: now,
+            scheduled_at: now,
+            attempt_count: 1,
+            last_error: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
 fn base_cursor(
     run_id: String,
     current_state_id: String,
@@ -472,13 +510,7 @@ async fn proposal_017_startup_repair_requeues_abandoned_steward_analysis() {
 #[tokio::test]
 async fn proposal_017_startup_repair_respects_conflict_cursor_resume_policy() {
     let pool = test_pool().await;
-
-    let (idea_id, run_id, stage_id) = new_stage_ids();
-
-    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "stage_test").await;
-    stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
-        .await
-        .unwrap();
+    let run_id = seed_completed_stage_run(&pool, RunStatus::Blocked, "stage_test").await;
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
@@ -490,9 +522,7 @@ async fn proposal_017_startup_repair_respects_conflict_cursor_resume_policy() {
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let recovery = RecoveryService::new(pool.clone(), work_queue, events);
+    let recovery = test_recovery_service(&pool, 64);
 
     let summary = recovery.run_startup_repair().await.unwrap();
 
@@ -523,13 +553,7 @@ async fn proposal_017_startup_repair_respects_conflict_cursor_resume_policy() {
 #[tokio::test]
 async fn proposal_017_startup_repair_cancels_stale_advance_for_conflict_cursor() {
     let pool = test_pool().await;
-
-    let (idea_id, run_id, stage_id) = new_stage_ids();
-
-    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "stage_test").await;
-    stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
-        .await
-        .unwrap();
+    let run_id = seed_completed_stage_run(&pool, RunStatus::Blocked, "stage_test").await;
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
@@ -540,27 +564,7 @@ async fn proposal_017_startup_repair_cancels_stale_advance_for_conflict_cursor()
     )
     .await
     .unwrap();
-    work_items::enqueue(
-        &pool,
-        &db::work_item::WorkItem {
-            id: "stale-advance-cursor".into(),
-            kind: db::work_item::WorkItemKind::AdvanceRun,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "reason": "startup_catchup"
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Running,
-            run_id: Some(run_id),
-            stage_id: None,
-            created_at: Utc::now(),
-            scheduled_at: Utc::now(),
-            attempt_count: 1,
-            last_error: None,
-        },
-    )
-    .await
-    .unwrap();
+    enqueue_running_advance_item(&pool, "stale-advance-cursor", run_id).await;
 
     let recovery = test_recovery_service(&pool, 64);
     let summary = recovery.run_startup_repair().await.unwrap();
@@ -579,13 +583,7 @@ async fn proposal_017_startup_repair_cancels_stale_advance_for_conflict_cursor()
 #[tokio::test]
 async fn proposal_017_startup_repair_respects_terminal_failure_cursor() {
     let pool = test_pool().await;
-
-    let (idea_id, run_id, stage_id) = new_stage_ids();
-
-    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "review").await;
-    stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
-        .await
-        .unwrap();
+    let run_id = seed_completed_stage_run(&pool, RunStatus::Blocked, "review").await;
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
@@ -600,9 +598,7 @@ async fn proposal_017_startup_repair_respects_terminal_failure_cursor() {
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let recovery = RecoveryService::new(pool.clone(), work_queue, events);
+    let recovery = test_recovery_service(&pool, 64);
 
     let summary = recovery.run_startup_repair().await.unwrap();
 
@@ -638,13 +634,7 @@ async fn proposal_017_startup_repair_respects_terminal_failure_cursor() {
 #[tokio::test]
 async fn proposal_017_startup_repair_resumes_selected_transition_cursor() {
     let pool = test_pool().await;
-
-    let (idea_id, run_id, stage_id) = new_stage_ids();
-
-    seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "review").await;
-    stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
-        .await
-        .unwrap();
+    let run_id = seed_completed_stage_run(&pool, RunStatus::Running, "review").await;
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
@@ -658,9 +648,7 @@ async fn proposal_017_startup_repair_resumes_selected_transition_cursor() {
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let recovery = RecoveryService::new(pool.clone(), work_queue, events);
+    let recovery = test_recovery_service(&pool, 64);
 
     let summary = recovery.run_startup_repair().await.unwrap();
 
@@ -679,34 +667,8 @@ async fn proposal_017_startup_repair_resumes_selected_transition_cursor() {
 #[tokio::test]
 async fn proposal_017_startup_repair_requeues_abandoned_advance_without_blocking_cursor() {
     let pool = test_pool().await;
-
-    let (idea_id, run_id, stage_id) = new_stage_ids();
-
-    seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "review").await;
-    stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Completed))
-        .await
-        .unwrap();
-    work_items::enqueue(
-        &pool,
-        &db::work_item::WorkItem {
-            id: "abandoned-advance".into(),
-            kind: db::work_item::WorkItemKind::AdvanceRun,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "reason": "startup_catchup"
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Running,
-            run_id: Some(run_id),
-            stage_id: None,
-            created_at: Utc::now(),
-            scheduled_at: Utc::now(),
-            attempt_count: 1,
-            last_error: None,
-        },
-    )
-    .await
-    .unwrap();
+    let run_id = seed_completed_stage_run(&pool, RunStatus::Running, "review").await;
+    enqueue_running_advance_item(&pool, "abandoned-advance", run_id).await;
 
     let recovery = test_recovery_service(&pool, 64);
     let summary = recovery.run_startup_repair().await.unwrap();
