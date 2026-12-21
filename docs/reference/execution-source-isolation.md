@@ -44,10 +44,10 @@ Only ACP's live opaque observation can establish a confined root. Checks bind th
 actual kernel process identity, start time, lifetime label, executable and audit
 token, including the PID version. Same-user outsiders, endpoint/config copies,
 PID reuse, stale epochs and exited roots cannot substitute for that observation.
-Durable SQLite receipts diagnose a scope; deserializing one grants no authority.
+PostgreSQL retains scope receipts for diagnosis. Reading a receipt grants no authority.
 
 Before the first protected prompt character, Forge prepares the encoded ACP
-frame outside the writer. It waits for pipe readiness outside SQLite, then checks
+frame outside the writer. It waits for pipe readiness before the transaction, then checks
 the exact execution claim, epoch, current Agent policy and live native proof under
 the registered writer. A bounded nonblocking write crosses the protected boundary.
 Framing-only short writes and backpressure require another current check before
@@ -77,12 +77,12 @@ of the genuinely observed execution.
 Every source release and submission, including replay, rechecks the current Agent
 source basis and active claim. Protected broker responses use the same serialized
 first-byte fence as ACP prompts. Body fetch, JSON serialization, readiness waits
-and slow transfer remain outside SQLite transactions. Requests are bounded by
+and slow transfer remain outside PostgreSQL transactions. Requests are bounded by
 stream/operation budgets, framing, metadata, nesting, token and output limits.
 Malformed input produces fixed diagnostics without raw prompt/error payloads.
 
 Successful first staging commits publish the original first-frame-byte timing
-marker from the independent SQLite writer before acknowledging the caller.
+marker from the independent PostgreSQL writer before acknowledging the caller.
 Cancellation after commit preserves that timing origin. Replay emits no new
 marker. Host fixtures cannot submit for a provider after its prompt completes.
 

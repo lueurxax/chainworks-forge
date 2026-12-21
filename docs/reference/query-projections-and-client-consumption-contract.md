@@ -93,7 +93,7 @@ The client must not infer:
 | Scheduler health | `schedulerHealthSummary` | `scheduler_health_snapshots` projection | Deferred; client contract gap | Swift requests this field, but no resolver is exposed. Future readback must provide capacity, pressure, latency, and freshness. |
 | Startup recovery | `startupRecoverySummary` | `startup_recovery_readbacks` projection | Implemented | Render startup recovery progress, counts, and backpressure state. |
 | Command latency | `commandLatencySummary` | `scheduler_health_snapshots` projection | Deferred; not exposed | Future dedicated p95 latency readback for operator commands (approve, retry, cancel); existing latency metrics remain available. |
-| DB contention | `dbWriterContentionSummary` | `scheduler_health_snapshots` projection | Deferred; not exposed | Future dedicated SQLite write-wait p95 and contention readback; current `storageHealth` diagnostics remain available. |
+| DB contention | `dbWriterContentionSummary` | `scheduler_health_snapshots` projection | Deferred | Use `storageHealth` for current diagnostics. The dedicated write-wait field is unavailable. |
 | Provider capacity | `activeExecutionCountsByProvider` | `agent_executions` active counts | Deferred; client contract gap | Swift requests this field, but no resolver is exposed. Future readback must provide active counts per canonical provider family. |
 | Global queue depth | `oldestQueuedAge` and `queuedBackpressuredCountsByProviderAndReason` | `scheduler_queue_summaries` | Deferred; not exposed | Future readback must provide oldest queued item age and counts by provider/reason. Swift requests the counts field, but no resolver is exposed. |
 | Run/Stage queue | `runQueueSummary(runId:)` and `stageQueueSummary(stageExecutionId:)` | `work_items` status counts | Implemented | Render pending, running, completed, failed, cancelled, and total counts; provider/reason summaries remain deferred. |
@@ -135,7 +135,7 @@ The `storageHealth` query returns a `GqlStorageHealth` object, providing a compr
 |---|---|---|
 | `GqlStorageHealth` | `dbState` | Overall health status of the database (e.g., `HEALTHY`, `DEGRADED`, `STALE`). |
 | | `writer` | Details about the DbWriter, including alive status, queue depths for different write classes, and latency metrics. |
-| | `wal` | Status of the SQLite Write-Ahead Log, including availability, size, and checkpointing information. |
+| | `wal` | PostgreSQL WAL directory size when permitted. A failed `pg_ls_waldir()` probe reports `wal_size_probe_failed`. Checkpoint timestamps and duration p95 remain null. |
 | | `projections` | Health metrics for the projection subsystem, including pending invalidations and projection lag. |
 | | `evidenceSpool` | Summary of the evidence spooling mechanism, including file counts and orphan status. |
 | | `killSwitches` | State of various storage-related kill switches (e.g., disabled write classes, evidence spool kinds). |

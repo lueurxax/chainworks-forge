@@ -27,7 +27,7 @@ open "Chainworks Forge.xcodeproj"
 
 Sign in with `agy acp --login` as the daemon user for Antigravity. [Account setup](docs/reference/provider-platform.md#antigravity-account-setup)
 
-Run the app from Xcode and open **Settings** to check readiness. The packaged daemon provisions its own PostgreSQL service. For startup, GraphQL and MCP access, see the [Rust control-plane guide](docs/reference/rust-control-plane.md).
+Run the app from Xcode and open **Settings** to check readiness. The packaged daemon [installs and manages PostgreSQL](docs/reference/review-storage.md#native-configuration-and-credentials) for execution and recovery. For startup, GraphQL and MCP access, see the [Rust control-plane guide](docs/reference/rust-control-plane.md).
 
 ## Test gates
 

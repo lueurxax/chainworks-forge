@@ -79,7 +79,7 @@ Produced by comparing the replayed canonical state against the fixture's golden 
 | `fixture_revision` | `Integer` | Monotonic fixture revision from `fixture.json`. |
 | `client_snapshot_ref` | `String` | Repo-relative path to the fixture's `fixture.json`. |
 | `server_replay_ref` | `String` | Repo-relative path to the matching `server-replay.json`. |
-| `database_ref` | `String` | Repo-relative path to the replay SQLite DB. Cross-binary consumers (e.g., GraphQL readback) reopen this DB to verify their own surface. |
+| `database_ref` | `String` | Repo-relative replay fixture key. The historical `parity.sqlite` suffix remains in the report. The [fixture helper](../../control-plane/crates/db/src/test_postgres.rs) binds a PostgreSQL owner and instance using the adjacent `.postgresql/identity` record. Verify that the consumer actually ran its readback before counting coverage. |
 | `executable_inputs` | `ExecutableInputs` | Repo-relative `*_ref` paths to: `frozen_workflow_snapshot_ref`, `frozen_agent_catalog_snapshot_ref`, `provider_profile_ref`, `runtime_events_ref`, `operator_decisions_ref`. |
 | `comparison_surface` | `[String]` | Surfaces compared (the six required surfaces: `canonical_domain_state`, `projections`, `graphql_readback`, `mcp_report_readback`, `artifact_identity`, `operator_summary`). |
 | `normalization_rules` | `[String]` | Normalization rules applied before comparison (sourced from the fixture). |

@@ -1,6 +1,6 @@
 # Agent Work Continuation
 
-This document is the canonical contract for server-owned agent work continuation: MCP admission commands, read-only GraphQL/macOS readback, durable SQLite state, continuation evidence artifacts, lead-directed continuation, and provider-session continuity behavior.
+This document is the canonical contract for server-owned agent work continuation: MCP admission commands, read-only GraphQL/macOS readback, durable PostgreSQL state, continuation evidence artifacts, lead-directed continuation, and provider-session continuity behavior.
 
 `P086`, `proposal-086`, `p086-continuation-*`, and `docs/reference/p086/schemas/` remain as retained historical aliases for the implemented continuation baseline, gates, evidence, migration names, and schema paths. This reference document owns the current continuation and provider-session resurrection contract.
 
@@ -92,7 +92,13 @@ Schemas adhere to Draft 2020-12 JSON Schema specifications, with `additionalProp
 
 ## Implemented Behavior
 
-The MCP command surface, atomic admission, idempotency conflict handling (`-32044`), saturation backpressure (`-32051`), and the request/response/artifact schemas listed above are implemented in the Rust control plane. Persistence lives in SQLite migrations `control-plane/crates/db/migrations/065_p086_agent_work_continuations.sql` (tables `agent_work_continuations`, `agent_external_side_effect_ledger`, `supervised_workers_continuation`), `control-plane/crates/db/migrations/066_p086_supervised_worker_provider_process.sql` (durable provider pid/process-group binding for restart recovery), and `control-plane/crates/db/migrations/067_p086_continuation_metric_events.sql` (bounded durable metric events and run-level rollups). The proposal referenced filename slot `046` for the main migration; on the implementation branch slots 046-064 were already occupied, so the file landed at slot `065` with identical schema content. Test gates and tooling reference the on-disk filename.
+The Rust control plane handles atomic MCP admission, idempotency conflicts
+(`-32044`) and saturation backpressure (`-32051`). The
+[PostgreSQL execution catalog](../../control-plane/crates/db/src/session_store/relational/catalog.json)
+stores continuations, external side-effect evidence, worker bindings and
+bounded metric events. Restart recovery checks the durable provider PID
+and process group before acting on a worker. See [execution ownership and
+recovery](review-storage.md#storage-ownership-and-placement).
 
 Phase gating at admission:
 

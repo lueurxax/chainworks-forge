@@ -156,7 +156,7 @@ Current live adapters do not enforce source-specific filesystem read confinement
 Dispatch therefore also holds when another run is protected by a review contract,
 source policy or durable review records. An empty projection directory does not
 prove that a protected run cannot publish bytes after a foreign agent starts.
-A foreign protected run in file-backed SQLite is sufficient: its initial Idea
+The same rule applies to another protected run in the [PostgreSQL store](review-storage.md). Its initial Idea
 and frozen inputs exist before the first output. Completing that run does not
 remove this restriction. Reusing the durable database for another unconfined
 run or steward dispatch remains held while that protection exists.

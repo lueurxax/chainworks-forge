@@ -1,6 +1,11 @@
 # Domain model
 
-The daemon owns run state in SQLite. The macOS operator app reads projections and submits commands. Use the [domain types](../../control-plane/crates/domain/src) for serialized fields and status values, and the [migrations](../../control-plane/crates/db/migrations) for stored columns, constraints and indexes.
+The daemon owns run state in the [PostgreSQL execution store](review-storage.md#storage-ownership-and-placement).
+The macOS operator app reads projections and submits commands. See the
+[domain types](../../control-plane/crates/domain/src) for serialized fields and
+status values, the [execution catalog](../../control-plane/crates/db/src/session_store/relational/catalog.json)
+for logical fields and constraints, and the [PostgreSQL schema](../../control-plane/crates/db/src/session_store/postgres.sql)
+for the storage tables.
 
 ## Models
 

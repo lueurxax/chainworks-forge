@@ -582,7 +582,7 @@ Repository methods enforce write ownership. The queue, publication and recovery 
 
 PostgreSQL manages physical WAL and checkpoints. The [health query](../../control-plane/crates/db/src/repos/storage_health.rs) sums segment sizes via `pg_ls_waldir()`. When the runtime role cannot inspect that directory, health reports `wal_size_probe_failed` and leaves the measurement unavailable. The daemon does not elevate its privileges.
 
-The review-storage gate reports directory size, WAL generated during a window and the distance from the checkpoint redo position separately. The historical control measures its own WAL file. A workflow progress checkpoint records a durable run revision independently of physical WAL recycling.
+The review-storage gate reports directory size, WAL generated during a window and the distance from the checkpoint redo position separately. The [registered limit](../../scripts/review-storage-load.py) applies to the peak in each window. A peak of 128 MiB or more fails qualification. A workflow progress checkpoint records a durable run revision independently of physical WAL recycling.
 
 ### Provider runtime homes and toolchain caches
 

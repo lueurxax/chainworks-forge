@@ -19,7 +19,7 @@ Chainworks Forge can create substantial temporary directories during gate runs, 
 
 The managed temporary artifact inventory provides a robust, **read-only and dry-run-only** capability to discover and categorize these temporary artifact roots. To guarantee maximum stability and prevent accidental data loss:
 - No deletion, cleanup mutation, pruning, compaction, manifest migration, chmod, or file rewrite capability exists in this slice.
-- No durable database table, SQLite inventory table, or SwiftData inventory model is utilized; scans are performed purely on demand and exposed as transient readback.
+- Scans run on demand. The inventory is transient and has no database table or SwiftData model.
 - No global diagnostics panel is used; the UI presentation is strictly scoped to the **Run Report Diagnostics** panel of the packaged macOS app.
 
 ### 1.1 Implementation Status by Lane (Current Slice)

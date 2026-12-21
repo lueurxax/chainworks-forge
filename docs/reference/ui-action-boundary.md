@@ -20,7 +20,7 @@ SwiftUI may use:
 SwiftUI must not use:
 
 - MCP tools,
-- direct SQLite access,
+- direct database access,
 - local workflow mutation fallback,
 - Swift-local workflow truth,
 - broad GraphQL command mutations,
@@ -39,7 +39,7 @@ The app also resolves the daemon endpoint from the packaged endpoint/port files 
 |---|---|---|---|---|
 | `P081-UI-APPROVAL-APPROVE` | Approval inbox / approval detail | GraphQL mutation | `approveApproval` only when durable approval state is pending/requested and caller policy allows it | start/cancel/retry/reset/compact/clone/recovery/runtime-profile/context-strategy/experiment |
 | `P081-UI-APPROVAL-REJECT` | Approval inbox / approval detail | GraphQL mutation | `rejectApproval` only when durable approval state is pending/requested and caller policy allows it | start/cancel/retry/reset/compact/clone/recovery/runtime-profile/context-strategy/experiment |
-| `P081-UI-READ-ONLY` | Runs, stages, artifacts, diagnostics, freshness badges | GraphQL query/subscription | read-only projection display | all mutations and all direct SQLite/local workflow writes |
+| `P081-UI-READ-ONLY` | Runs, stages, artifacts, diagnostics, freshness badges | GraphQL query/subscription | read-only projection display | all mutations and all direct database or local workflow writes |
 | `P081-UI-EXTERNAL-COMMANDS` | Command placeholders and guidance | MCP/control-plane outside governed SwiftUI | none from SwiftUI | all non-approval command/control operations from GraphQL or local Swift state |
 
 ## Forbidden UI Mutations
@@ -95,15 +95,15 @@ diagnostic tools. That does not make MCP part of the governed SwiftUI surface.
 ## Agent And Automation Boundary
 
 Agents and automations must use MCP/control-plane tools for operational actions.
-They must not use GraphQL mutations or direct SQLite writes as a control path.
+They must not use GraphQL mutations or direct database writes as a control path.
 
 For governed SwiftUI, GraphQL is for UI reads, UI subscriptions, and the two
 approval mutations only. The execution-truth operator GraphQL lifecycle mutations
 (`providerSessionShutdown`, `p083MarkProviderSessionProcessAbsent`,
 `p083RollbackExecution`, `p083SetEnforcementMode`, `runsRetry`) are
 non-UI command surface for explicitly authorized operator callers and
-are not accessible from governed SwiftUI. SQLite is internal daemon
-storage, not an automation API.
+are not accessible from governed SwiftUI. The daemon owns
+[PostgreSQL access](review-storage.md#storage-ownership-and-placement).
 
 ## Owner References
 

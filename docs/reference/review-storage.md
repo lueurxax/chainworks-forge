@@ -1,4 +1,4 @@
-# Review storage and authorized history search
+# PostgreSQL execution, recovery and authorized review search
 
 | Field | Current state |
 |---|---|
@@ -9,7 +9,10 @@
 | Search quality acceptance | The fixed RU/EN corpus checks recall, citations and access. User-facing admission remains a separate decision. |
 | Gate | `./scripts/test-gate.sh review-storage` |
 
-This document describes the storage contract and operator behavior. [Native acceptance](../evidence/review-storage/README.md) records the exact executed candidate and its placement verdict; a reference document cannot attest a different source tree or executable. An unsigned candidate cannot enable production admission. Qualification of a retained signed artifact does not install it or enable a running operator service.
+The [qualification record](../evidence/review-storage/README.md) binds the
+tested source tree, signed executable and placement decision. Deployment
+and activation require separate authorization. An isolated run cannot
+enable a working operator service.
 
 ## Storage ownership and placement
 

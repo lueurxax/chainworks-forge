@@ -63,14 +63,26 @@ It is never written back to `principals.json` as a persisted identity field.
 | `ui_operator` | `graphql_mutation` | `p081.ui_operator.graphql_mutation.approval_action` | `approveApproval`, `rejectApproval` | `approval_record` | FORBIDDEN with NON_APPROVAL_MUTATION or APPROVAL_NOT_ACTIONABLE | `allowed_approval`, `denied_non_approval`, `no_journal_write_on_deny`, `approval_idempotency` |
 | `agent_operator` | `mcp_initialize` | `p081.agent_operator.mcp_initialize.capability` | `initialize` | `none` | auth failure without capability inventory | `mcp_initialize_boundary_policy_capability` |
 | `agent_operator` | `mcp_tools_list` | `p081.agent_operator.mcp_tools_list.discovery` | `tools/list`, `resources.list`, `resources.templates.list` | `none` | denied known tools omitted; no command_journal write | `mcp_tools_list_filters_denied_tools` |
-| `agent_operator` | `mcp_tools_call` | `p081.agent_operator.mcp_tools_call.command` | `runs.*`, `ideas.*`, `approvals.*`, `stages.*`, `reports.*`, `artifacts.*`, `steward.*`, `storage.*`, `runtime.*`, `boundary.*`, `effects.*`, `resources.*`, `temp_artifacts.*` (allow.wildcard=true) | `command_journal` | JSON-RPC -32004 with CAPABILITY_OUT_OF_SCOPE or MATRIX_NO_ROW | `allowed_mcp_command`, `denied_graphql_mutation`, `denied_out_of_scope_tool`, `mcp_command_idempotency` |
+| `agent_operator` | `mcp_tools_call` | `p081.agent_operator.mcp_tools_call.command` | `runs.*`, `ideas.*`, `approvals.*`, `stages.*`, `reports.*`, `review_evidence.read.v1`, `review_context.get.v1`, `review_history.list.v1`, `review_history.search.v1`, `artifacts.*`, `workflow_outputs.submit`, `workflow_outputs.amend_draft.v1`, `review_source_access.configure.v1`, `review_storage.get.v1`, `review_storage.route.v1`, `review_storage.transfer.v1`, `review_storage.backup.v1`, `review_storage.admission.get.v1`, `review_storage.admission.attest.v1`, `review_storage.admission.disable.v1`, `p114.rollout.manage.v1`, `review_context.admission.get.v1`, `review_context.admission.attest.v1`, `review_context.admission.enable.v1`, `review_context.admission.disable.v1`, `steward.*`, `storage.*`, `runtime.*`, `boundary.*`, `effects.*`, `resources.*`, `temp_artifacts.*` (allow.wildcard=true) | `command_journal` | JSON-RPC -32004 with CAPABILITY_OUT_OF_SCOPE or MATRIX_NO_ROW | `allowed_mcp_command`, `denied_graphql_mutation`, `denied_out_of_scope_tool`, `mcp_command_idempotency` |
 | `automation` | `mcp_tools_list` | `p081.automation.mcp_tools_list.discovery` | `tools/list`, `resources.list`, `resources.templates.list` | `none` | tools outside automation_capabilities omitted | `automation_tools_list_scope` |
-| `automation` | `mcp_tools_call` | `p081.automation.mcp_tools_call.command` | `runs.*`, `ideas.*`, `approvals.*`, `stages.*`, `reports.*`, `artifacts.*`, `steward.*`, `storage.*`, `runtime.*`, `boundary.*`, `effects.*`, `resources.*`, `temp_artifacts.*` (allow.wildcard=true) | `command_journal` | JSON-RPC -32004 with CAPABILITY_OUT_OF_SCOPE | `token_scope_matrix`, `denial_side_effect_test`, `mcp_command_idempotency` |
-| `observer` | `mcp_tools_call` | `p081.observer.mcp_tools_call.compact_read` | `runtime.health`, `boundary.runtime.get`, `runs.list`, `runs.get`, `approvals.list`, `approvals.get`, `stages.list`, `stages.get`, `artifacts.list`, `artifacts.get`, `reports.list`, `reports.get`, `steward.status`, `resources.list`, `resources.read` (allow.wildcard=false; redaction mode `actionability_false`) | `projection_read_model` | OBSERVER_SCOPE for mutations; actionability forced false | `observer_cannot_mutate`, `observer_compact_read_only` |
+| `automation` | `mcp_tools_call` | `p081.automation.mcp_tools_call.command` | `runs.*`, `ideas.*`, `approvals.*`, `stages.*`, `reports.*`, `review_evidence.read.v1`, `review_context.get.v1`, `review_history.list.v1`, `review_history.search.v1`, `artifacts.*`, `steward.*`, `storage.*`, `runtime.*`, `boundary.*`, `effects.*`, `resources.*`, `temp_artifacts.*` (allow.wildcard=true) | `command_journal` | JSON-RPC -32004 with CAPABILITY_OUT_OF_SCOPE | `token_scope_matrix`, `denial_side_effect_test`, `mcp_command_idempotency` |
+| `observer` | `mcp_tools_call` | `p081.observer.mcp_tools_call.compact_read` | `runtime.health`, `boundary.runtime.get`, `runs.list`, `runs.get`, `runs.continuation_preview`, `runs.continuation_get`, `approvals.list`, `approvals.get`, `stages.list`, `stages.get`, `artifacts.list`, `artifacts.get`, `reports.list`, `reports.get`, `review_evidence.read.v1`, `review_context.get.v1`, `review_history.list.v1`, `review_history.search.v1`, `steward.status`, `resources.list`, `resources.read` (allow.wildcard=false, redaction mode `actionability_false`) | `projection_read_model` | OBSERVER_SCOPE for mutations; actionability forced false | `observer_cannot_mutate`, `observer_compact_read_only` |
 | `observer` | `graphql_query` | `p081.observer.graphql_query.read_only_opt_in` | `graphql.read_only` explicit opt-in | `projection_read_model` | FORBIDDEN or redaction with OBSERVER_SCOPE; actionability forced false | `observer_graphql_default_denied`, `opt_in_redaction_parity`, `accessibility_redaction_parity` |
 | `developer_break_glass` | `debug_endpoint` | `p081.developer_break_glass.debug_endpoint.disabled` | `debug.preflight` (allow.enabled=false until env gate set) | `audit_log` | BREAK_GLASS_DISABLED; E_AUDIT_UNAVAILABLE if audit row cannot commit | `env_gate_test`, `audit_event_assertion`, `no_projection_write_test`, `audit_unavailable_fail_closed` |
 
-A caller-class wildcard is necessary but not sufficient: the principal-class capability check runs independently and can be narrower. `temp_artifacts.*` (the read-only inventory preview) is boundary-scoped to `agent_operator` and `automation`, but `auth::tool_allowed_for_class` admits only the `Operator` principal class — `Observer`, `Agent`, and `ReadOnlyOperator` are denied. It is also a direct tool: it writes no `command_journal` row despite sitting in a `command_journal` matrix row. See [managed-temporary-artifact-inventory.md](managed-temporary-artifact-inventory.md).
+The [JSON matrix](boundary-first-api-auth-contract.json) lists the exact action patterns
+in the [embedded policy](../../control-plane/crates/auth/src/boundary/embedded_fixture.json).
+A valid deployed policy at `CHAINWORKS_BOUNDARY_POLICY_PATH` takes precedence.
+Keep the deployment's own restrictions. An invalid override puts the daemon in
+`read_only_safe_mode` with the embedded policy.
+
+For [review history](../../control-plane/crates/mcp-server/src/tools/review_storage.rs),
+both list and search check the principal's run scope and use the caller and run
+to identify the recipient. The [storage owner](review-storage.md) enforces source
+access. Listing accepted items works independently of text search. Search also
+requires current search admission.
+
+The principal-class capability check runs independently and can narrow a caller-class wildcard. `temp_artifacts.*` (the read-only inventory preview) is boundary-scoped to `agent_operator` and `automation`, but `auth::tool_allowed_for_class` admits only the `Operator` principal class — `Observer`, `Agent`, and `ReadOnlyOperator` are denied. It is also a direct tool: it writes no `command_journal` row despite sitting in a `command_journal` matrix row. See [managed-temporary-artifact-inventory.md](managed-temporary-artifact-inventory.md).
 
 ---
 
@@ -88,7 +100,7 @@ A caller-class wildcard is necessary but not sufficient: the principal-class cap
 | `MATRIX_NO_ROW` | 500 | No matrix row matched the request; fail closed. |
 | `E_AUDIT_UNAVAILABLE` | 503 | Required durable audit row could not be committed. |
 | `E_FIXTURE_DIGEST_MISMATCH` | 500 | Deployed fixture digest does not match embedded fixture. |
-| `SQLITE_CONTENTION_RETRY_EXHAUSTED` | 503 | SQLite busy timeout exceeded under bounded retry. |
+| `SQLITE_CONTENTION_RETRY_EXHAUSTED` | 503 | Retained client error code for unavailable idempotency storage. MCP refuses dispatch if the PostgreSQL lookup fails. |
 | `IDEMPOTENCY_CONFLICT` | 409 | Same key with different canonical request hash, or replayed by a different caller fingerprint. The conflict envelope never echoes the original `approval_id` or journal id. |
 | `IDEMPOTENCY_IN_FLIGHT` | — | MCP retry against a pending sentinel younger than 30 s; the caller must wait for the in-flight request to complete before retrying. |
 
@@ -240,20 +252,18 @@ suppression, and app restarts until a terminal outcome):
 
 ## Durable Idempotency Contract
 
-Command write units are built on `db::pool::begin_immediate_with_retry(...)`:
-`BEGIN IMMEDIATE`, policy decision recorded, `command_journal` appended (with
-`caller_class`, `row_id`, `request_id`, and idempotency key where present)
-**before** other durable domain writes in the same unit, then settlement /
-idempotency / audit rows, and success is acknowledged only after COMMIT returns
-successfully. SIGTERM or failure before COMMIT rolls back without ACK; SIGTERM
-after COMMIT but before ACK is committed-unack, and a post-restart retry returns
-the original result through the idempotency table. Post-commit projection
-rebuild is not part of the write-unit guarantee.
+The [write admission path](../../control-plane/crates/db/src/pool.rs)
+opens a PostgreSQL transaction, confirms the execution owner, acquires
+store-scoped locks and checks the committed frontier. A stale binding or
+quarantine blocks the write. The command records the policy decision and
+journal identity before its domain changes. Settlement, idempotency and audit
+rows share the write unit. A successful response requires a confirmed commit.
+An interrupted response after commit requires journal readback on retry.
 
 Allowed MCP state-changing calls use a single-transaction command write-unit contract:
 
 1. Before dispatch, the MCP server looks up `mcp_command_idempotency` by key. If a row exists with the same canonical request hash, the cached result is replayed. A pending sentinel younger than 30 s returns `IDEMPOTENCY_IN_FLIGHT`; an older pending sentinel triggers committed-unack recovery against `command_journal`. A hash mismatch returns `IDEMPOTENCY_CONFLICT`.
-2. The command write unit opens a `BEGIN IMMEDIATE` SQLite transaction and inserts the pending sentinel via `mcp_command_idempotency::insert_pending_tx`. The same transaction stamps `idempotency_key`, request hash, caller class, BoundaryPolicy row id, and request id into `command_journal`, writes any durable domain rows owned by that command unit, and appends required audit rows.
+2. The command write unit opens an admitted PostgreSQL transaction and inserts the pending sentinel via `mcp_command_idempotency::insert_pending_tx`. The same transaction stamps `idempotency_key`, request hash, caller class, BoundaryPolicy row id, and request id into `command_journal`, writes any durable domain rows owned by that command unit, and appends required audit rows.
 3. After the transaction commits, the MCP server updates the sentinel with the result JSON and committed `command_journal_id`. Rollback before commit removes the sentinel along with the rest of the write unit.
 4. Committed-unack recovery checks `command_journal` for the same idempotency key. A committed journal row returns a recovery response and updates the sentinel; no command is re-executed. If no committed journal row exists, the retry fails closed with `SQLITE_CONTENTION_RETRY_EXHAUSTED` or `IDEMPOTENCY_COMMITTED_UNACK` instead of guessing.
 
@@ -281,9 +291,9 @@ durability rules (implemented in `control-plane/crates/db/src/repos/audit_log.rs
   `{diagnostic_truncated: true, payload_sha256, original_size_bytes,
   allowed_keys}` where `payload_sha256` hashes the untruncated canonical payload
   when available.
-- **Write paths**: `append_tx` writes audit rows inside an existing caller
-  `BEGIN IMMEDIATE` transaction (allowed mutating paths); a bounded standalone
-  append path exists for deny-only durable audit rows. The repo owns row-hash,
+- `append_tx` writes the audit row in the same PostgreSQL
+  transaction as the allowed mutation. A bounded standalone append records
+  durable denials. The repository owns row-hash,
   prev-hash, checkpoint linkage, and truncation envelope construction, and never
   logs bearer tokens. Duplicate audit ids, hash-chain write failures, or
   inability to commit a required audit transaction fail the request closed.
@@ -360,19 +370,16 @@ fixture, or drift against
 
 ## Migrations
 
-P081 storage lands as eight additive migrations under
-`control-plane/crates/db/migrations/`:
+The [PostgreSQL execution catalog](../../control-plane/crates/db/src/session_store/relational/catalog.json)
+defines the boundary records. Migration numbers 068–075 identify the historical
+schema changes. A new installation uses the catalog directly.
 
-| File | Purpose |
+| Record | Durable contract |
 |---|---|
-| `068_p081_audit_log.sql` | `audit_log` table with hash-chained row_hash/prev_hash columns and indexes |
-| `069_p081_audit_log_checkpoints.sql` | `audit_log_checkpoints` window-verification table |
-| `070_p081_caller_class.sql` | Adds `caller_class` to `command_journal` and supporting indexes |
-| `071_p081_approval_idempotency.sql` | `approval_mutation_idempotency` table backing Phase 5 `approveApproval` / `rejectApproval` retry contract |
-| `072_p081_fix_payload_length_check.sql` | Rebuilds `audit_log` so the `payload` CHECK measures BLOB byte length (matches the Rust 16 KiB guard for multibyte payloads) |
-| `073_p081_approval_idempotency_request_hash.sql` | Adds nullable `request_hash` column to `approval_mutation_idempotency` so replays (same key, same hash) are distinguishable from `IDEMPOTENCY_CONFLICT` (same key, different hash) without re-settling |
-| `074_p081_mcp_command_idempotency.sql` | `mcp_command_idempotency` table backing the state-changing MCP tool retry contract (one record per `idempotency_key` with 7-day retention) |
-| `075_p081_command_journal_idempotency.sql` | Adds nullable `mcp_idempotency_key` and `boundary_row_id` columns (plus partial index on `mcp_idempotency_key`) to `command_journal` so MCP state-changing writes bind the durable command row to the boundary-derived idempotency key and matched matrix row |
+| `audit_log`, `audit_log_checkpoints` | `prev_hash` and `row_hash` link decisions across verification windows. PostgreSQL measures each nonempty payload in UTF-8 bytes and enforces the same 16 KiB limit as the Rust writer. |
+| `command_journal` | `caller_class`, `mcp_idempotency_key` and `boundary_row_id` associate state changes with the caller, retry key and matched policy row. |
+| `approval_mutation_idempotency` | Approval and rejection retries use the original journal ID. A different request hash under the same key returns `IDEMPOTENCY_CONFLICT` without settling the approval again. |
+| `mcp_command_idempotency` | State-changing tools keep a record per key for seven days. The dispatcher links the command before committing a successful result. |
 
 Repository code lives at `control-plane/crates/db/src/repos/audit_log.rs`,
 `control-plane/crates/db/src/repos/approval_mutation_idempotency.rs`, and

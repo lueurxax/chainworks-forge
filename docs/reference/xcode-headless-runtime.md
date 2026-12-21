@@ -208,13 +208,15 @@ The installed daemon binary accepts this exact one-shot interface:
 control-plane --xcode-admin ACTION REQUEST.json
 ```
 
-Set `CONTROL_PLANE` below to the selected deployed binary. Use the same `MODE`,
-database, host account, and principal table as the daemon being administered.
-`MODE=packaged-app` and `MODE=packaged-helper` use
-`~/Library/Application Support/Chainworks Forge/control-plane.db` and ignore
-`DATABASE_URL`. Development mode accepts `DATABASE_URL`; use an explicit absolute
-database URL rather than relying on its cwd-relative default. Do not point a
-different mode at the same database and assume its trust-store path is identical.
+Set `CONTROL_PLANE` below to the deployed binary. Use the same `MODE`,
+host account, principal table and PostgreSQL owner as the installation.
+The [administrative entry point](../../control-plane/crates/daemon/src/main.rs)
+opens an existing authenticated profile through
+`CHAINWORKS_REVIEW_STORAGE_CONFIG` and claims the execution lease. The
+[packaged startup path](review-storage.md#native-configuration-and-credentials)
+manages normal service startup separately. A database filename or
+`DATABASE_URL` cannot select an owner. Changing mode can select a different
+trust store.
 
 Authentication requires an existing principal table (normally
 `~/.chainworks/auth/principals.json`) and an existing valid token supplied through
@@ -284,11 +286,11 @@ JSON object. Duplicate keys and unknown fields are rejected. **Do not include an
 and substitute real persisted identities for every `<placeholder>` below.
 These examples are templates, not permission or completion evidence.
 
-The CLI opens an existing database without creating it or running migrations.
-Reconciliation writes the effect journal. Authority enrollment opens a write-capable
-connection only to retain a writer reservation; it rolls back without changing
-database rows. Explicit trust operations write the separate trust store, and
-bootstrap/enrollment publish authority records.
+The CLI claims the existing store and verifies admission. Reconciliation
+writes the effect journal. Inspection reads the journal without changing it.
+Enrollment takes the control lock and rolls back its database transaction
+after publishing the authority record. Explicit project grants and revocations
+update the separate trust store.
 
 ## Bootstrap and Migration
 
@@ -300,8 +302,9 @@ missing or invalid; it does not silently enable a legacy execution route.
 For the first authority transition, stop the old app and daemon through their
 normal lifecycle controls and verify that their work is settled. Do not use a
 forced kill or delete a lock/journal file to manufacture proof. The bootstrap
-checks the legacy database lock, same-user app/daemon process inventory, database
-identity, unsettled legacy effects, and Xcode holds/nonterminal dispatched effects.
+checks the lock on the owner marker, same-user app and daemon processes,
+marker identity, unsettled legacy effects, Xcode holds and nonterminal
+dispatched effects.
 
 `bootstrap.json`:
 
@@ -317,9 +320,10 @@ Success returns `{"bootstrapped":true}`. The confirmation flag alone is not
 sufficient. `legacy_transition_unproven`, `authority_busy`, or an insecure or
 mismatched authority requires investigation, not a bypass. The authority is
 host-user-global at
-`~/Library/Application Support/Chainworks Forge/xcode-runtime`, pins one canonical
-database identity, and uses private files plus a retained coordinator lock.
-Do not remove it to switch databases or reset an unknown effect.
+`~/Library/Application Support/Chainworks Forge/xcode-runtime`. It pins the
+[owner-specific marker](../../control-plane/crates/daemon/src/xcode_admin.rs)
+in the execution directory and retains the coordinator lock. Deleting the
+marker cannot authorize a different store or resolve an unknown outcome.
 
 After successful bootstrap, start the new daemon normally so journal recovery
 runs before admission. Keep old app/daemon versions from restarting concurrently.
@@ -432,10 +436,9 @@ diagnostic storage migration.
    identities; an old failure record alone is not current trust authority.
 2. Review the private request file against those identities and obtain an
    explicit operator decision for that exact project/root. The selector is
-   relative to the effective root. Use the same deployed binary, `MODE`, database,
-   host account, and principal table as the daemon. Packaged modes ignore
-   `DATABASE_URL`; development mode needs the daemon's explicit database URL
-   and retains its separate development trust store.
+   relative to the effective root. Use the deployed binary, `MODE`, PostgreSQL
+   owner, host account and principal table established above. Development
+   mode retains its separate trust store.
 3. With the existing authorized token supplied privately in the environment,
    run this template once after approval. `DAEMON_MODE` and `TRUST_REQUEST`
    denote the verified mode and private request-file path; no token belongs in
@@ -574,25 +577,23 @@ Unchanged path/inode and a newly observed volume UUID cannot prove continuity.
 Normal startup does not rewrite the record. `bootstrap-authority` keeps its
 original requirement for settled effects and no holds; it is not a rebind command.
 
-For reviewed administrative enrollment, the separate operator protocol is:
+Both [authority recovery actions](../../control-plane/crates/daemon/src/xcode_authority_recovery.rs)
+require an unscoped Operator with `XcodeGlobalAdmin` and `XcodeProjectTrust`.
+The CLI holds the store's exclusive execution lease.
 
-1. Stop the app/daemon and close other SQLite connections before
-   `authority-inspect`. Inspection acquires a nonblocking macOS open-file-description
-   lock over SQLite's database lock range and copies the database and any WAL into
-   a private temporary directory. It opens only that copy with SQLite, leaving the
-   source database, WAL and SHM unchanged. A busy source, unsupported lock or
-   rollback journal blocks inspection. No migration or grant occurs. The plan
-   binds the original authority digest, current filesystem identity, schema and
-   complete bounded journal/trust inventory; enrollment rechecks the live inventory.
-2. Review its blockers and exact plan digest. Legacy v1 continuity remains
-   `continuity_unproven`; enrollment is a **new trust decision** for the current
-   database, not a claim that historical identity has been proved.
-3. `authority-enroll` requires the exact approved plan, global Operator authority,
-   stopped app/daemon writers, retained singleton/coordinator/trust locks and a
-   SQLite writer reservation. Both inspection and enrollment require WAL mode;
-   the plan binds that mode, and enrollment validates it inside its transaction.
-   Changed records, identity, inventory or plans fail closed. A missing or insecure
-   existing trust lock blocks enrollment.
+1. Stop the app and daemon through normal lifecycle controls. Keep the
+   PostgreSQL service available. Run `authority-inspect` with the authorized
+   profile. Inspection pins the owner marker and reads a repeatable, read-only
+   journal snapshot. It checks the trust files and returns the bounded
+   inventory, a plan when available and any blockers. It grants no trust.
+2. Review the blockers and exact plan digest. A legacy v1 record remains
+   `continuity_unproven`. Enrollment records a new trust decision for the
+   current owner.
+3. `authority-enroll` requires the approved plan digest, proof that writers
+   have stopped and the singleton, coordinator and project trust locks. It acquires the PostgreSQL control lock with
+   a 100 ms lock timeout. The marker, journal inventory, trust files and
+   plan must still match. Missing trust state or expired stop evidence
+   blocks publication.
 4. Publication preserves the old authority and a durable audit receipt before
    atomically activating the new record. Database attempts, outcomes, revisions,
    holds and project grants are not migrated or reconciled by enrollment.

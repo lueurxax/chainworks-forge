@@ -34,7 +34,7 @@ If you need a current-head orientation first, start with [current-system-baselin
 
 ## Control Plane
 
-- [review-storage.md](review-storage.md) — Opt-in review-history placement, accepted publication, source-authorized search, verified logical recovery, protected native credentials, and pending PostgreSQL admission acceptance
+- [review-storage.md](review-storage.md) — Managed PostgreSQL for execution and review history, publication, source-authorized search, backup, cold recovery and admission checks
 - [rust-control-plane.md](rust-control-plane.md) — Rust + PostgreSQL local control-plane daemon: architecture, crate layout, workflow engine, ACP transport, persistence model, side-effect ledger, targeted retry authority and retry payload recovery, boundary shape, configuration, capacity-aware scheduling, DbWriter gateway, write serialization, evidence spooling, provider toolchain homes, **mediation settlement**, and generated-state housekeeping
 - [escalation-policies.md](escalation-policies.md) — Configurable agent escalation chains, policy definition, runtime behavior, and operational controls
 - [local-daemon-lifecycle-supervision-and-packaging.md](local-daemon-lifecycle-supervision-and-packaging.md) — Local daemon lifecycle, supervision, health/readiness, packaged-mode paths, PostgreSQL startup safety, failed-serve behavior, diagnostics, and packaging proof lanes

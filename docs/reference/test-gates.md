@@ -138,6 +138,18 @@ working installation. Admission requires current source and binary bindings,
 a provisioned credential proof and a valid receipt for the active revision.
 See [review storage](review-storage.md).
 
+### Storage identifiers in older gates
+
+Some test selectors, status messages and counters retain their original
+names. The `proposal-027` and `proposal-061` log labels, the P041
+`parity.sqlite` fixture key and P046 retry metric names are examples.
+The [PostgreSQL test helper](../../control-plane/crates/db/src/test_postgres.rs)
+requires an isolated loopback server and a matching instance marker.
+The `review-storage` gate provisions disposable instances. Standalone
+repository tests that use the helper require `REVIEW_STORAGE_TEST_DATABASE_URL`
+and `REVIEW_STORAGE_TEST_INSTANCE` for that disposable server. Never supply
+a working profile. A missing fixture or skipped readback provides no proof.
+
 ### `agent-context-skills`
 
 Provider-free contract gate for default-on mission context and frozen local
@@ -330,9 +342,9 @@ On the approved remote host at the revision under review, verify segmented pane 
 
 ### `proposal-027`
 
-Rust + SQLite local control-plane daemon gate. Runs the full `control-plane` Rust workspace test suite, covering:
+The local control-plane gate runs the Rust workspace test suite. Its coverage includes the following areas.
 
-- SQLite repository layer (ideas, runs, stages, approvals, artifacts), plus execution-truth ownership surfaces: command idempotency, shutdown interrupted receipts, signal side effects, post-cancel late-output overflow, enforcement-mode state/audit, rollback audit, durable monotonic clock samples, and provider cancellation intents.
+- PostgreSQL repository layer (ideas, runs, stages, approvals, artifacts), plus execution-truth ownership surfaces: command idempotency, shutdown interrupted receipts, signal side effects, post-cancel late-output overflow, enforcement-mode state/audit, rollback audit, durable monotonic clock samples, and provider cancellation intents.
 - Projection rebuild and parity verification (`run_summaries`, `stage_summaries`, `approval_inbox`, `artifact_index`).
 - Domain engine transitions and command handler semantics (approve, reject, retry, cancel).
 - RecoveryService startup-repair for stuck-Running stages, plus shutdown recovery scan (`engine::shutdown_service::recover_shutdown_state`) over unresolved signal side-effects and identity-ambiguous provider sessions.
@@ -351,7 +363,7 @@ Use when:
 Host policy:
 
 - local Rust toolchain required; no iOS/macOS simulator needed
-- executes in-process with SQLite in-memory databases; no daemon process required
+- database tests use isolated PostgreSQL fixtures and do not require a running operator service
 
 Command:
 
@@ -374,7 +386,7 @@ Scope:
 
 - stable evidence corpus under `docs/evidence/083/` and retained rollout-contract
   `p083` fixtures under `docs/evidence/rollout-contract/`
-- additive SQLite migrations 087-094 and readback descriptors
+- PostgreSQL execution invariants and historical migration descriptors 087–094
 - command idempotency, retry/TTL policy, rollback target, and enforcement-mode contracts
 - shutdown recovery, durable monotonic baseline correlation, provider cancellation
   intents, and late-output overflow latches
@@ -442,7 +454,7 @@ Scope:
 
 - runs `cargo test -p graphql-server --test proposal_046_session_graphql` plus the `p046_retry_db` unit-test lane in `graphql-server` for the pinned retry policy; these test names are retained historical aliases
 - verifies the operator readback fixture under `docs/evidence/rollout-contract/operator-readback/`, the session observability negative fixtures under `docs/evidence/rollout-contract/negative/`, and the retained historical alias P046 metric inventory in `graphql-server` source
-- covers SDL snapshots (Connection/Edge/PageInfo shape, cursor nullability, absence of `resetSession` and any equivalent session-control mutation), explicit disabled-schema behavior, operator-read authorization across `runId`- and ID-based resolvers, parent-run/lineage ownership lookup with not-found-or-not-visible behavior, cursor pagination and `limit+1` `hasNextPage` semantics, sanitized invalid-cursor errors, derived non-secret replacements for `providerSessionId`/`bindingFingerprint`/`invocationOwnerKey`/`workingDirectory`, the pinned transient sqlite retry policy (3 attempts, 50/150 ms backoff, <=250 ms sleep budget, >=250 ms resolver headroom, deterministic `db_unavailable` or `UNKNOWN/transient_db_unavailable` on exhaustion), event-details redaction (`p046_event_details_redaction_v1` allowlist, unknown-shape fail-closed), and `sessionStatusChanged` run-filtering, per-emission authorization recheck, 64-payload per-subscriber buffer, at-most-once `resyncRequired`, and slow-consumer disconnect; `p046_*` labels are retained historical aliases
+- covers SDL snapshots (Connection/Edge/PageInfo shape, cursor nullability, absence of `resetSession` and any equivalent session-control mutation), explicit disabled-schema behavior, operator-read authorization across `runId`- and ID-based resolvers, parent-run/lineage ownership lookup with not-found-or-not-visible behavior, cursor pagination and `limit+1` `hasNextPage` semantics, sanitized invalid-cursor errors, derived non-secret replacements for `providerSessionId`/`bindingFingerprint`/`invocationOwnerKey`/`workingDirectory`, the [bounded PostgreSQL read retry policy](../../control-plane/crates/db/src/p046_retry.rs) (3 attempts, 50/150 ms backoff, <=250 ms sleep budget, >=250 ms resolver headroom, deterministic `db_unavailable` or `UNKNOWN/transient_db_unavailable` on exhaustion), event-details redaction (`p046_event_details_redaction_v1` allowlist, unknown-shape fail-closed), and `sessionStatusChanged` run-filtering, per-emission authorization recheck, 64-payload per-subscriber buffer, at-most-once `resyncRequired`, and slow-consumer disconnect; `p046_*` labels are retained historical aliases
 
 Host policy:
 
@@ -478,7 +490,7 @@ satisfy it. Passing this offline gate does not establish live rollout acceptance
 
 Provider-free first experiment for blocked-run carry-forward. Runs the domain
 evidence/approval contracts, closed workflow profile, read-only inventory,
-independent materialization, and temporary SQLite composition tests through the
+independent materialization, and isolated PostgreSQL composition tests through the
 managed Cargo environment. Uses disposable Git repositories and no production
 DB, provider, Apple service, daemon restart or UI tests.
 
@@ -642,7 +654,7 @@ Scope:
 - server parity `GoldenRunFixture` inventory and schema validation
 - capture/regeneration lifecycle validation through `scripts/parity/capture-golden-run.sh --validate`
 - deterministic offline replay over every required parity fixture
-- per-fixture replay databases under `control-plane/target/parity/work/<generation_id>/<fixture_id>/parity.sqlite` (generation id comes from `P041_PUBLICATION_GENERATION_ID`, exported by the gate as `p041-<utc_iso>-<rand8>`; bare `cargo test` runs outside the gate use the sentinel `unscoped-fixture-replay`)
+- per-fixture [replay keys](p041-generated-artifact-schemas.md) under `control-plane/target/parity/work/<generation_id>/<fixture_id>/parity.sqlite`. The gate sets `P041_PUBLICATION_GENERATION_ID` to `p041-<utc_iso>-<rand8>`. The standalone sentinel is `unscoped-fixture-replay`.
 - per-fixture `BehavioralDiffReport` under `control-plane/target/parity/reports/<generation_id>/<fixture_id>/behavioral-diff-report.json` and `server-replay.json` under `control-plane/target/parity/work/<generation_id>/<fixture_id>/`
 - per-fixture live-shadow reports under `control-plane/target/parity/shadow/<generation_id>/<fixture_id>/live-shadow-report.json` (schema `live-shadow-report.v1`)
 - fixture-bound `surface_comparisons` for canonical state, projections, GraphQL readback, MCP report readback, artifact identity, and operator summary
@@ -667,7 +679,7 @@ Host policy:
 
 - local Rust toolchain required
 - no macOS UI target, simulator, daemon process, or live ACP/provider adapter required
-- offline replay runs in per-fixture SQLite databases and temporary artifact roots
+- offline replay uses per-fixture PostgreSQL owners and temporary artifact roots
 
 Command:
 
@@ -925,7 +937,7 @@ Important:
 
 ### `proposal-042|p042`
 
-Implemented local daemon lifecycle, supervision, health/readiness, packaging, SQLite startup safety, failed-serve, diagnostics, and request-correlation gate.
+Implemented local daemon lifecycle, supervision, health/readiness, packaging, storage startup safety, failed-serve, diagnostics, and request-correlation gate.
 
 The original proposal document has been retired after implementation. The gate name remains `proposal-042` because the Rust/Swift focused inventories, saved proof logs, and downstream prerequisite checks use that identifier.
 
@@ -937,7 +949,7 @@ Scope:
   contract where `starting` is live on `/health` but not ready on `/ready`
 - GraphQL `daemonStatus` and `daemonStatusChanged` query/subscription auth and shape
 - packaged-mode PID lock, crash-budget helpers, loopback enforcement, `daemon.port`, cwd, and build-SHA behavior
-- SQLite migration preflight, backup, no-downgrade safety, and migration-error mapping
+- startup failures and diagnostics. The [managed PostgreSQL checks](#review-storage) cover installation, upgrade, backup and recovery separately.
 - failed-serve status readback, GraphQL auth, and MCP JSON-RPC error envelopes
 - log redaction, log retention, request-id middleware, MCP request-context propagation, and command-journal correlation
 - Swift daemon lifecycle client, diagnostics bundle, packaged binary checks, supervisor behavior, and crash-budget reset tests
@@ -1080,7 +1092,7 @@ Scope (what this gate actually covers):
 
 NOT covered by this gate (require additional integration gates or manual evidence):
 
-- integrated orchestrator transition guard against live SQLite (state_9 real run)
+- integrated orchestrator transition guard against an isolated PostgreSQL store (state_9 real run)
 - Swift workspace tests
 
 Use when:
@@ -1416,7 +1428,7 @@ identifier.
 Scope:
 
 - typed artifact contract status normalization for machine-consumed reports
-- active-index SQLite owner and exported `active-index.json` projection semantics
+- PostgreSQL owns the active index. The file `active-index.json` is an exported projection. The [gate checker](../../scripts/gate_check.py) retains the historical label `active-index SQLite owner` for this assertion.
 - generated run-state projection from DB truth plus active contracts
 - degraded output policy default-deny / explicit-allow contract
 - typed operator overrides with capability-gated MCP ownership
@@ -1452,10 +1464,10 @@ Prerequisite posture:
 Important:
 
 - `p057` is accepted as an alias
-- the active artifact index is canonical in SQLite; `active-index.json` is only an exported projection and stale/partial exports must never drive transition truth
+- transitions read the active contract rows from PostgreSQL even if the exported index is stale or incomplete
 - degraded partial-output settlement is denied by default and requires explicit compiled stage policy before `valid_outputs_from_failed_execution` can satisfy transitions
 - typed operator overrides are separate from raw report files, require operator capability, write command journal evidence, expire at `expires_at_stage`, and remain visible in readback after expiry
-- the gate fails closed if canonical status normalization, active-index SQLite ownership, stale export rebuild, raw artifact fallback denial, degraded policy, typed overrides, or GraphQL/MCP readback parity evidence is missing
+- the gate fails closed if canonical status normalization, PostgreSQL ownership of the active index, stale export rebuild, raw artifact fallback denial, degraded policy, typed overrides, or GraphQL/MCP readback parity evidence is missing
 
 ### `proposal-058|p058`
 
@@ -1538,12 +1550,10 @@ Important:
 
 ### `proposal-061|p061`
 
-SQLite write serialization and executor backpressure gate.
-
-The `proposal-061|p061` names are retained historical aliases for the implemented
-SQLite write-serialization, scheduler-backpressure, host-interruption, and
-generated-state housekeeping contract documented in
-[`rust-control-plane.md`](rust-control-plane.md).
+The retained aliases `proposal-061|p061` cover PostgreSQL write admission,
+scheduler backpressure, host interruption and generated-state housekeeping.
+See the [Rust control plane](rust-control-plane.md#postgresql-execution-store)
+for storage ownership and transaction boundaries.
 
 Scope:
 
@@ -1559,12 +1569,12 @@ Scope:
 - Sustained-backpressure domain-event fire/clear behavior; existing GraphQL run/stage-count and MCP notification fixtures are outside those empty filters
 - Simulated host sleep/wake and network migration classification, process cleanup, jittered retry under caps, and quota exemption
 - DB contention instrumentation in runtime health logs and projections
-- Generated-state housekeeping safety for active/blocked run outputs, managed worktree targets, source files, run artifacts, SQLite database files, stale ACP homes, and unmanaged worktrees
+- Generated-state housekeeping safety for active/blocked run outputs, managed worktree targets, source files, run artifacts, protected database files, stale ACP homes, and unmanaged worktrees
 
 Use when:
 
 - changing scheduler capacity, fairness, or backpressure logic
-- changing SQLite transaction boundaries or write coordination for operator commands
+- changing PostgreSQL transaction boundaries or write coordination for operator commands
 - changing host-interruption detection, classification, or recovery
 - changing scheduler-health or queue-summary readback surfaces
 
@@ -1769,7 +1779,7 @@ Important:
 
 ### `proposal-087|p087`
 
-Retained historical alias for the local storage tiering, read-path liveness, and SQLite exit-criteria gate. Operational truth lives in [query-projections-and-client-consumption-contract.md](query-projections-and-client-consumption-contract.md) and [rust-control-plane.md](rust-control-plane.md).
+The historical alias covers storage tiering and read-path liveness. See the [projection contract](query-projections-and-client-consumption-contract.md) for readback and the [storage gate](#review-storage) for PostgreSQL qualification.
 
 Scope:
 
@@ -1796,7 +1806,7 @@ Contract-aware output repair and fallback-substrate gate. P079 closeout scope is
 
 Scope (what this gate proves today):
 
-- the `p079_output_contract_repair_v1` SQLite migration creates `output_contract_repair_events`, `output_contract_repair_leases`, and `output_contract_repair_fallback_parent_links` with the required columns, uniqueness, and dispatch-commit invariants
+- the [repair catalog](output-contracts-failure-evidence-and-recovery.md#repair-storage) defines events, leases and fallback parent links with the required columns, uniqueness and dispatch-commit invariants
 - domain types, enums, presentation projection, and schema constants exposed by `crates/domain/src/output_contract_repair.rs`
 - DB repository slices for repair events and leases
 - engine fail-closed advisory posture, provider-support checks, plan-evidence redaction, SEC-002 transcript-recovery bounds, and accepted transport-attributed provider-envelope recovery
@@ -2404,7 +2414,7 @@ Focused Rust proving path for [retained proposal drafts and targeted repair](ret
 ./scripts/test-gate.sh proposal-114
 ```
 
-It checks declaration fixtures, frozen permissions and budgets, immutable revisions and receipts, current source/input authority, atomic grants, per-ID coverage counts, external waits, diagnostic redaction, registered semantic counterexamples, file publication and pinned readers, MCP schemas/authorization, four-lane admission readback, populated database upgrade and executor recovery. Executor tests cover ordinary retries with the same selected child and spent budget, recorded-response reuse, unknown-send holds, atomic work completion and SIGKILL after repaired acceptance. An explicit `p114-crash-proof` build drives the actual native executor through four owned-child SIGKILL points: a partially written second private file, the durable catalog before acceptance, accepted SQLite metadata before pointer publication, and the published pointer. Its pause hooks are absent from ordinary daemon builds. The earlier helper-based file-control regression remains as additional coverage.
+It checks declaration fixtures, frozen permissions and budgets, immutable revisions and receipts, current source/input authority, atomic grants, per-ID coverage counts, external waits, diagnostic redaction, registered semantic counterexamples, file publication and pinned readers, MCP schemas/authorization, four-lane admission readback, populated database upgrade and executor recovery. Executor tests cover ordinary retries with the same selected child and spent budget, recorded-response reuse, unknown-send holds, atomic work completion and SIGKILL after repaired acceptance. An explicit `p114-crash-proof` build drives the actual native executor through four owned-child SIGKILL points: a partially written second private file, the durable catalog before acceptance, accepted PostgreSQL metadata before pointer publication, and the published pointer. Its pause hooks are absent from ordinary daemon builds. The earlier helper-based file-control regression remains as additional coverage.
 
 The gate exercises the production `ollama_text` adapter against local HTTP fixtures. It checks digest pinning, admission before send, strict JSON parsing, private-file writes and completion under the typed `bounded_model_api` receipt. The gate also exercises synthetic ACP peers under the macOS kernel boundary and checks detached-descendant lifetime before restoration. Those peers prove kernel enforcement in isolation. P114 holds stock Codex before automatic dispatch. The isolated recovery fixtures disable catalog escalation. Separate cases prove that active stock escalation permits accounted staging and holds unaccounted provider state.
 

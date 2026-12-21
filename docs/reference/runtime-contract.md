@@ -4,7 +4,7 @@
 
 The [workflow compiler](../../control-plane/crates/workflow/src/compiler.rs) freezes workflow and catalog inputs for a new run. The engine reads the stored snapshot to continue it. Existing invocations retain their permission, mission and output bindings. See the [engine contract](workflow-execution-engine.md) for transitions, approvals, retry authority and recovery.
 
-The [domain model](domain-model.md) defines distinct lifecycles for runs, stages, agent attempts, system tasks, approvals and side effects. SQLite stores these records and their projections. The operator app reads state through the daemon.
+The [domain model](domain-model.md) defines distinct lifecycles for runs, stages, agent attempts, system tasks, approvals and side effects. The [PostgreSQL execution store](review-storage.md) holds these records and their projections. The operator app reads state through the daemon.
 
 ## Artifacts and workspaces
 
