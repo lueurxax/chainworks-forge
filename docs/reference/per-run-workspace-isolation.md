@@ -183,7 +183,7 @@ Implementation: `control-plane/crates/engine/src/orchestrator.rs` (resolver fall
 | Surface | Field | Notes |
 |---|---|---|
 | `domain::Run` | `chainworks_meta_root: Option<String>` | Core domain model |
-| SQLite `runs` table | `chainworks_meta_root TEXT` | Nullable for legacy rows |
+| PostgreSQL `runs` relation | `chainworks_meta_root TEXT` | Nullable for legacy rows |
 | GraphQL `Run` | `chainworksMetaRoot: String` (nullable) | Single-run and list/projection reads |
 | MCP `runs.get` | `chainworks_meta_root` in JSON | Full `Run` serialization |
 | MCP `runs.list` | `chainworks_meta_root` in projection rows | List and detail surfaces agree |

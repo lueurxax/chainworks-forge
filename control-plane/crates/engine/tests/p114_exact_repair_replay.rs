@@ -105,7 +105,7 @@ async fn p114_replay_exact_recorded_provider_outcome() -> Result<()> {
         workflow_outputs::current_generation(&pool, owner.basis.run_id).await? == generation,
         "replay unexpectedly published accepted output"
     );
-    engine::parity_control::write_atomic_json(
+    crate::parity_control::write_atomic_json(
         &PathBuf::from(result),
         &json!({
             "schema_version":1,
@@ -124,3 +124,6 @@ async fn p114_replay_exact_recorded_provider_outcome() -> Result<()> {
 mod pg_fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
+
+#[path = "support/parity_control_bridge.rs"]
+mod parity_control;

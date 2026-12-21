@@ -302,7 +302,7 @@ The northbound contract:
 
 ## Side-Effect Schema
 
-The durable ledger uses three primary tables in the SQLite database:
+The durable ledger uses three primary tables in PostgreSQL:
 
 | Table | Purpose |
 |---|---|
@@ -315,7 +315,7 @@ The durable ledger uses three primary tables in the SQLite database:
 | File | Role |
 |---|---|
 | `control-plane/crates/domain/src/side_effect.rs` | Domain models, statuses, and idempotency logic |
-| `control-plane/crates/db/src/repos/side_effects.rs` | SQLite persistence for the side-effect ledger |
+| `control-plane/crates/db/src/repos/side_effects.rs` | PostgreSQL persistence for the side-effect ledger |
 | `control-plane/crates/engine/src/side_effects.rs` | Engine-side orchestration and reconciliation logic |
 | `control-plane/crates/mcp-server/src/tools/effects.rs` | MCP tools for side-effect management (`effects.*`) |
 | `control-plane/crates/workflow/src/compiler.rs` | N-phase assignment for `sequence` and `then` blocks |

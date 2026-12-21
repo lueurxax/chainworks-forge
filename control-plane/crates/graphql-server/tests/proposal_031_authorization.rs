@@ -3,20 +3,8 @@ mod pool_fixture;
 #[path = "support/schema.rs"]
 mod schema_fixture;
 
-use async_graphql::{futures_util::StreamExt, Request};
-use engine::command_handler::CommandHandler;
-use engine::event_bus;
-use engine::lifecycle_reporter::LifecycleReporter;
-use engine::work_queue::WorkQueue;
-use graphql_server::schema::{build_schema, AppSchema};
-
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
+use pool_fixture::test_pool;
+use schema_fixture::make_schema;
 
 use async_graphql::{futures_util::StreamExt, Request};
 use graphql_server::schema::AppSchema;
@@ -202,9 +190,4 @@ async fn proposal_031_sensitive_subscriptions_require_operator_read() {
         "subscription { daemonStatusChanged { state } }",
     )
     .await;
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

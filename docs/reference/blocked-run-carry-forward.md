@@ -175,16 +175,14 @@ The service is shared by both northbound transports.
 
 Disabling admission prevents new preparation and activation. It does not disable
 persisted fences, readers, reconciliation, lineage or successor protection.
-Migration requires a SQLite-consistent, verified backup; an older incompatible
-daemon refuses the upgraded schema. Rollback uses a compatible diagnostic build,
-not schema downgrade, source reactivation or restoring an old database over
-newer unrelated work.
+Before an upgrade, verify the [managed backup](review-storage.md#native-configuration-and-credentials).
+The daemon checks the execution schema revision and refuses an incompatible
+store. Use a compatible diagnostic build for rollback. Preserve source fences,
+historical run snapshots and unrelated work.
 
-Migration 102 widens only the installed-input ordinal bound to 0..512. It rebuilds
-the table losslessly, retaining input identities, installation state, provenance,
-foreign keys and uniqueness constraints. Migration 101 is unchanged; a schema-101
-binary cannot serve the upgraded database. This schema change does not modify
-historical run snapshots or automatically retry any held operation.
+The installed-input ordinal range is 0..512. Input identity, installation
+state, provenance and uniqueness survive the upgrade. A schema upgrade does
+not retry a held operation.
 
 The retained `proposal-039|p039` gate covers offline integration; the narrower
 `proposal-039-i1|p039-i1` alias covers only the first provider-free experiment.

@@ -78,6 +78,37 @@ pub(crate) async fn compact_fields(
     readback::public_fields(&readback::authorized_links(pool, run_id, principal, config).await?)
 }
 
+/// Keep the projection order and the existing behavior for null or non-run rows.
+pub(crate) async fn attach_compact_rows(
+    pool: &PgPool,
+    rows: &mut [Value],
+    principal: &Principal,
+    config: engine::run_carry_forward::readback::ReadbackConfig,
+) -> Result<()> {
+    use db::writer::owner::trace_mono_us;
+    let start = trace_mono_us();
+    let (positions, ids): (Vec<_>, Vec<_>) = rows.iter().enumerate()
+        .filter_map(|(i, row)| Some((i, row["id"].as_str()?.parse::<domain::ids::RunId>().ok()?)))
+        .unzip();
+    let fields = engine::run_carry_forward::readback::authorized_fields_for_runs(
+        pool, &ids, principal, config,
+    ).await?;
+    anyhow::ensure!(positions.len() == fields.len(), "continuation readback length");
+    for (position, value) in positions.into_iter().zip(fields) {
+        let Value::Object(fields) = value else {
+            anyhow::bail!("invalid continuation readback");
+        };
+        if let Some(row) = rows[position].as_object_mut() {
+            row.extend(fields);
+        }
+    }
+    if let Some(ingress_us) = graphql_server::request_id::ingress_us() {
+        tracing::debug!(target:"db::pool", ingress_us, links_start_us=start,
+            links_end_us=trace_mono_us(), links_count=ids.len(), "run continuation intervals");
+    }
+    Ok(())
+}
+
 fn map_engine_error(error: anyhow::Error) -> anyhow::Error {
     use engine::run_carry_forward::ServiceError;
     match error.downcast_ref::<ServiceError>() {

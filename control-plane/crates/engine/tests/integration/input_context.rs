@@ -417,12 +417,17 @@ async fn assert_input_context_failure_stays_terminal(
         "session_reuse_scope": "same_agent_family_within_run", "session_family_id": "p049-review"
     })).await.unwrap();
 
-    if reject_diagnostic_write {
-        sqlx::query("CREATE TRIGGER p049_reject_diagnostics BEFORE INSERT ON agent_execution_runtime_facts WHEN NEW.supervision_classification = 'input_context_preflight_failed' BEGIN SELECT RAISE(FAIL, 'database is locked: injected diagnostic failure'); END")
-            .execute(&pool).await.unwrap();
-    }
+    let fault = if reject_diagnostic_write {
+        Some(crate::pg_fixture::WriteProbe::install(
+            &pool, "publication_guards", "INSERT",
+            "NEW.relation='control_agent_execution_runtime_facts' AND NEW.facts->>'supervision_classification'='input_context_preflight_failed'",
+            "RAISE EXCEPTION 'database is locked: injected diagnostic failure'",
+        ).await.unwrap())
+    } else {
+        None
+    };
     // The queue's indexable due cutoff intentionally trails wall time by a second.
-    sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE run_id = ?2 AND status = 'pending'")
+    sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE run_id = $2 AND status = 'pending'")
         .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
         .bind(run_id.to_string())
         .execute(&pool)
@@ -539,7 +544,7 @@ async fn assert_input_context_failure_stays_terminal(
     assert!(items.iter().any(
         |item| item.kind == WorkItemKind::AdvanceRun && item.status == WorkItemStatus::Pending
     ));
-    sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE run_id = ?2 AND kind = 'advance_run' AND status = 'pending'")
+    sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE run_id = $2 AND kind = 'advance_run' AND status = 'pending'")
         .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
         .bind(run_id.to_string())
         .execute(&pool)
@@ -579,6 +584,9 @@ async fn assert_input_context_failure_stays_terminal(
         calls.load(Ordering::SeqCst),
         usize::from(fixture_message.is_some())
     );
+    if let Some(probe) = fault {
+        probe.remove().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -668,9 +676,9 @@ async fn p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_
             .await
             .unwrap();
         let now = Utc::now().to_rfc3339();
-        sqlx::query("INSERT INTO session_lineages (id,run_id,agent_id,lineage_id,session_reuse_scope,created_at) VALUES ('p049-lineage',?1,'code_writer','p049-lineage','stage',?2)")
+        sqlx::query("INSERT INTO session_lineages (id,run_id,agent_id,lineage_id,session_reuse_scope,created_at) VALUES ('p049-lineage',$1,'code_writer','p049-lineage','stage',$2)")
             .bind(run_id.to_string()).bind(&now).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO session_generations (id,lineage_id,generation,invocation_owner_key,binding_fingerprint,working_directory,workspace_mode,runtime_provider,runtime_model,provider_session_id,status,turn_count,created_at) VALUES ('p049-session','p049-lineage',1,'owner','binding',?1,'shared','claude','sonnet','provider-session','closed',1,?2)")
+        sqlx::query("INSERT INTO session_generations (id,lineage_id,generation,invocation_owner_key,binding_fingerprint,working_directory,workspace_mode,runtime_provider,runtime_model,provider_session_id,status,turn_count,created_at) VALUES ('p049-session','p049-lineage',1,'owner','binding',$1,'shared','claude','sonnet','provider-session','closed',1,$2)")
             .bind(&run.workspace_root).bind(&now).execute(&pool).await.unwrap();
         let mut execution = make_agent_execution(stage_id, AgentStatus::Completed);
         execution.agent_id = "code_writer".into();
@@ -702,7 +710,7 @@ async fn p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_
         };
         let payload = serde_json::json!({"stage_execution_id": stage_id, "p058_claimed": {"agent_execution_id": execution.id}, "prompt": source_prompt});
         if scenario != "missing_source" {
-            sqlx::query("INSERT INTO work_items (id,kind,payload_json,status,run_id,created_at,scheduled_at) VALUES ('p049-source','invoke_agent',?1,'completed',?2,?3,?3)")
+            sqlx::query("INSERT INTO work_items (id,kind,payload_json,status,run_id,created_at,scheduled_at) VALUES ('p049-source','invoke_agent',$1,'completed',$2,$3,$3)")
                 .bind(payload.to_string()).bind(run_id.to_string()).bind(&now).execute(&pool).await.unwrap();
         }
         if scenario == "ambiguous_source" {
@@ -714,7 +722,7 @@ async fn p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_
         } else {
             "Continue".into()
         };
-        sqlx::query("INSERT INTO agent_work_continuations (id,run_id,stage_execution_id,agent_execution_id,mode,trigger_kind,status,idempotency_scope,idempotency_key,request_fingerprint_sha256,budget_json,created_at,updated_at) VALUES ('p049-cont',?1,?2,?3,'provider_session_resurrection','operator_mcp','queued','scope','key',?4,?5,?6,?6)")
+        sqlx::query("INSERT INTO agent_work_continuations (id,run_id,stage_execution_id,agent_execution_id,mode,trigger_kind,status,idempotency_scope,idempotency_key,request_fingerprint_sha256,budget_json,created_at,updated_at) VALUES ('p049-cont',$1,$2,$3,'provider_session_resurrection','operator_mcp','queued','scope','key',$4,$5,$6,$6)")
             .bind(run_id.to_string()).bind(stage_id.to_string()).bind(execution.id.to_string())
             .bind("a".repeat(64)).bind(serde_json::json!({"operator_instruction": instruction}).to_string())
             .bind(&now).execute(&pool).await.unwrap();
@@ -734,7 +742,7 @@ async fn p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_
             )
             .await
             .unwrap();
-        sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE kind = 'process_continuation'")
+        sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE kind = 'process_continuation'")
             .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
             .execute(&pool)
             .await

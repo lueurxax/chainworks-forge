@@ -46,6 +46,10 @@ impl Reader {
     }
 
     pub(super) async fn begin(store: &Store) -> Result<Self> {
+        Self::begin_snapshot(store, None).await
+    }
+
+    async fn begin_snapshot(store: &Store, namespace_revision: Option<i64>) -> Result<Self> {
         ensure!(
             !store.failed.load(Ordering::Acquire),
             "session_store_restart_required"
@@ -63,9 +67,12 @@ impl Reader {
         crate::review_storage::bounded(
             sqlx::query(
                 "SELECT pg_advisory_xact_lock_shared(hashtextextended(s.store_id,0)),
-                    set_config('statement_timeout','2s',TRUE)
+                    set_config('statement_timeout','2s',TRUE),
+                    CASE WHEN $4::bigint IS NOT NULL THEN set_config('chainworks.store_id',s.store_id,true) END,
+                    CASE WHEN $4::bigint IS NOT NULL THEN set_config('search_path','pg_catalog,forge',true) END
              FROM public.session_stores s JOIN public.execution_frontiers f USING(store_id)
              WHERE s.store_id=$1 AND s.import_sha256=$2 AND f.applied_seq >= $3
+               AND ($4::bigint IS NULL OR (forge.revision()=$4 AND NOT pg_is_in_recovery()))
                AND current_setting('synchronous_commit')='on'
                AND NOT EXISTS(SELECT 1 FROM public.publication_guards q
                    WHERE q.store_id=s.store_id AND q.relation='review_source_quarantine')",
@@ -73,6 +80,7 @@ impl Reader {
             .bind(&store.id)
             .bind(&store.digest)
             .bind(store.execution_confirmed())
+            .bind(namespace_revision)
             .fetch_one(&mut *tx),
         )
         .await
@@ -81,6 +89,17 @@ impl Reader {
             tx,
             id: store.id.clone(),
         })
+    }
+
+    /// Continuation guards share the committed operator snapshot. They must
+    /// be readable even when all ordinary repository connections are busy.
+    /// The namespace is local to this read-only transaction on the owner pool.
+    pub(crate) async fn continuation_snapshot(pool: &PgPool) -> Result<Transaction<'static, Postgres>> {
+        let store = super::operator_owner(pool).await?.context("continuation_owner_required")?;
+        let reader = Self::begin_snapshot(&store, Some(super::connection::REVISION))
+            .await
+            .context("continuation_owner_unavailable")?;
+        Ok(reader.tx)
     }
 
     pub(crate) async fn sessions(mut self, filter: Sessions<'_>) -> Result<Vec<ProviderSession>> {

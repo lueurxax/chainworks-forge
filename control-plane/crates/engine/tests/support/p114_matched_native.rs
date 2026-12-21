@@ -49,7 +49,7 @@ impl acp::adapters::AcpAdapter for ExperimentAdapter {
             );
             let send = self.wire.join(format!("send-{sequence}.json"));
             ensure!(!send.exists(), "preserve an earlier send; never resend");
-            engine::parity_control::write_atomic_json(
+            crate::parity_control::write_atomic_json(
                 &send,
                 &json!({
                     "prompt": request.prompt, "engine_send_utc": started,
@@ -95,7 +95,7 @@ impl acp::adapters::AcpAdapter for ExperimentAdapter {
                 source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
             })
             .collect();
-        engine::parity_control::write_atomic_json(
+        crate::parity_control::write_atomic_json(
             &self.wire.join(format!("fixture-return-{sequence}.json")),
             &json!({"engine_adapter_begin_utc":started,"engine_adapter_return_utc":chrono::Utc::now()}),
         )?;
@@ -333,7 +333,7 @@ async fn p114_matched_native_bridge() -> Result<()> {
         Ok(receipt) => json!({"ok":true,"receipt":receipt}),
         Err(error) => json!({"ok":false,"error":format!("{error:#}")}),
     };
-    engine::parity_control::write_atomic_json(&response_path, &response)?;
+    crate::parity_control::write_atomic_json(&response_path, &response)?;
     ensure!(response["ok"] == true, "{}", response["error"]);
     Ok(())
 }

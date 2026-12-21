@@ -1,3 +1,6 @@
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 

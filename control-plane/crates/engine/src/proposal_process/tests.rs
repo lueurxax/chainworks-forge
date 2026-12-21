@@ -211,6 +211,7 @@ async fn actual_provider_child_reads_its_durable_binding_from_first_prompt() -> 
         model: None,
         effort: None,
         workspace_root: temp.path().display().to_string(),
+        approved_metadata_root: None,
         prompt: "verify recorded process binding".into(),
         worktree_root: None,
         worktree_write_enabled: false,

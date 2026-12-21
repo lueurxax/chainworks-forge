@@ -1,3 +1,4 @@
+use std::path::Path;
 use super::*;
 use db::repos::rollout_contract_checks::{RolloutContractEnforcementMode, RolloutContractLifecycleState};
 use domain::{
@@ -285,7 +286,7 @@ fn cancelled_check_holds_even_under_permissive() {
 #[tokio::test]
 async fn missing_contract_record_allows_in_permissive_with_would_block() {
     let ctx = TestCtx::new().await;
-    let check = record_preflight_outcome(&ctx.pool, &ctx.run, None, RolloutContractEnforcementMode::Permissive, 0, PreflightOutcome::Missing).await.unwrap();
+    let check = upsert_missing_contract_check(&ctx.pool, &ctx.run, None, RolloutContractEnforcementMode::Permissive, 0).await.unwrap();
     let eval = evaluate_terminal_check(check);
     assert_eq!(eval.action, RolloutContractPreflightAction::Allow);
     assert!(eval.would_block);
@@ -309,7 +310,7 @@ async fn missing_contract_holds_under_stamped_enforce_policy() {
 #[tokio::test]
 async fn timeout_record_holds_under_enforce() {
     let ctx = TestCtx::new().await;
-    let check = record_preflight_outcome(&ctx.pool, &ctx.run, None, RolloutContractEnforcementMode::Enforce, 0, PreflightOutcome::Timeout).await.unwrap();
+    let check = upsert_timeout_contract_check(&ctx.pool, &ctx.run, None, RolloutContractEnforcementMode::Enforce).await.unwrap();
     let eval = evaluate_terminal_check(check);
     assert_eq!(eval.action, RolloutContractPreflightAction::Hold);
     assert!(eval.would_block);
@@ -351,7 +352,7 @@ fn rollout_contract_projection_path_preserves_legacy_artifact_root_fallback() {
 async fn retry_exhausted_record_holds_under_enforce_and_counts_attempts() {
     let ctx = TestCtx::new().await;
     let err = anyhow::anyhow!("upsert rollout_contract_checks: database is locked");
-    let check = record_preflight_outcome(&ctx.pool, &ctx.run, None, RolloutContractEnforcementMode::Enforce, PREFLIGHT_INFRA_RETRY_BACKOFF_MS.len() as i64, PreflightOutcome::RetryExhausted(&err)).await.unwrap();
+    let check = upsert_retry_exhausted_contract_check(&ctx.pool, &ctx.run, None, RolloutContractEnforcementMode::Enforce, PREFLIGHT_INFRA_RETRY_BACKOFF_MS.len() as i64, &err).await.unwrap();
     let eval = evaluate_terminal_check(check);
     assert_eq!(eval.action, RolloutContractPreflightAction::Hold);
     assert!(eval.would_block);
@@ -809,7 +810,7 @@ async fn stale_check_without_prior_green_recomputes_after_operator_repair() {
     assert_eq!(missing.check.status, RolloutContractStatus::MissingContract);
 
     let artifact = ctx.write_p084_contract(valid_rollout_contract());
-    let drift = current_contract_identity(&ctx.run, Some(&artifact)).unwrap().unwrap().drift_from(&missing.check).unwrap();
+    let drift = current_contract_identity(&ctx.pool, &ctx.run, Some(&artifact)).await.unwrap().unwrap().drift_from(&missing.check).unwrap();
     let stale = upsert_hash_drift_contract_check(&ctx.pool, &missing.check, &drift, 0).await.unwrap();
     assert_eq!(stale.status, RolloutContractStatus::Stale);
 
@@ -977,4 +978,404 @@ async fn stale_existing_projection_allows_but_marks_would_block_under_permissive
     assert_eq!(eval.check.projection_integrity, ProjectionIntegrity::Stale);
     assert_eq!(eval.check.failure_reasons, vec!["stale_rollout_contract_projection"]);
     assert!(eval.check.diagnostics.iter().any(|d| d == "metric:rollout_contract_tamper_or_stale_projection_total{proposal_id=\"proposal-084\",projection_integrity=\"stale\"}=1"));
+}
+
+#[tokio::test]
+async fn p117_readback_uses_saved_transport_and_one_accepted_generation() {
+    let dir = TempDir::new().unwrap();
+    let pool = crate::pg_fixture::registered("").await.unwrap();
+    for mode in ["versioned_api", "files"] {
+        let mut run = test_run();
+        run.workflow_snapshot_json = Some(serde_json::json!({"workflow":{"execution":{"artifact_transport":mode}}}).to_string());
+        db::repos::ideas::insert(&pool, &domain::idea::Idea {
+            id: run.idea_id, title: "P117 readback".into(), body: "fixture".into(),
+            workspace_root_path: None, project_key: None,
+            status: domain::idea::IdeaStatus::Active, created_at: Utc::now(), archived_at: None,
+        }).await.unwrap();
+        db::repos::runs::insert(&pool, &run).await.unwrap();
+        let stage = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'presentation','presentation','running','2026-12-10T00:00:00Z')")
+            .bind(&stage).bind(run.id.to_string()).execute(&pool).await.unwrap();
+        for base in 0..2 {
+            db::repos::workflow_outputs::commit(&pool, &db::repos::workflow_outputs::CommitOutputs {
+                run_id: run.id, stage_execution_id: &stage, agent_execution_id: None,
+                expected_generation: base, idempotency_key: &format!("readback-{base}"), inputs: &[],
+                outputs: &std::collections::BTreeMap::from([("proof".into(), format!("proof-{base}"))]),
+            }).await.unwrap();
+        }
+        let mut check = stored_check(RolloutContractStatus::Pass, RolloutContractDecision::Release, RolloutContractEnforcementMode::Enforce);
+        check.run_id = run.id.inner();
+        check.proposal_id = "p117".into();
+        check.cutover_policy_revision = Some("p117-versioned-workflow-api-v1".into());
+        for lane in ["run_report", "mcp", "release_receipt", "graphql"] {
+            let got = rollout_contract_readback_for_lane(&pool, run.id, &check, lane).await.unwrap();
+            let (transport, input, accepted, behavior, cutover, missing) = if lane == "graphql" {
+                ("artifactTransport", "inputGeneration", "acceptedGeneration", "p117BehavioralGateStatus", "p117FullCutoverStatus", "p117MissingProofs")
+            } else {
+                ("artifact_transport", "input_generation", "accepted_generation", "p117_behavioral_gate_status", "p117_full_cutover_status", "p117_missing_proofs")
+            };
+            assert_eq!(got[transport], mode, "{lane}: transport must come from the saved run");
+            assert_eq!(got[input], 1);
+            assert_eq!(got[accepted], 2);
+            assert_eq!(got[behavior], "not_run", "a valid declaration cannot attest runtime tests");
+            assert_eq!(got[cutover], "hold");
+            assert!(got[missing].as_array().unwrap().iter().any(|v| v == "E1"));
+        }
+    }
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn review_context_approved_sidecar_passes_real_enforce_preflight() {
+    let dir = TempDir::new().unwrap();
+    let pool = crate::pg_fixture::registered("").await.unwrap();
+    let mut run = test_run();
+    run.workspace_root = dir.path().to_string_lossy().into_owned();
+    run.artifact_root = dir.path().join("artifacts").to_string_lossy().into_owned();
+    apply_enforce_policy(&mut run);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    for name in [
+        "docs/evidence/rollout-contract/review-context/rollout-contract.json",
+        "docs/evidence/rollout-contract/review-context/operator-readback.fixture.json",
+        "docs/evidence/rollout-contract/review-context/failure-cases.fixture.json",
+    ] {
+        let dest = dir.path().join(name);
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::copy(root.join(name), dest).unwrap();
+    }
+    assert!(!dir.path().join("docs/proposals").exists());
+    let proposal_path = dir.path().join("approved.json");
+    let artifact = test_artifact(&run, proposal_path.to_string_lossy().into_owned());
+    for sidecar in [
+        "docs/evidence/rollout-contract/review-context/rollout-contract.json",
+        // A frozen payload remains valid after its proposal is retired.
+        "docs/proposals/113/rollout-contract.json",
+    ] {
+        let proposal = serde_json::json!({
+            "proposal_id": "review-context",
+            "proposal_revision_id": "review-context-enforce-fixture",
+            "rollout_contract_sidecar": sidecar,
+        });
+        std::fs::write(&proposal_path, serde_json::to_vec(&proposal).unwrap()).unwrap();
+        let check = upsert_linted_contract_check(&pool, &run, &artifact, &test_effective_policy(RolloutContractEnforcementMode::Enforce), 0).await.unwrap().unwrap();
+        assert_eq!(check.status, RolloutContractStatus::Pass, "{sidecar}: {:?}", check.failure_reasons);
+        assert_eq!(check.decision, RolloutContractDecision::Release);
+        assert_eq!(evaluate_terminal_check(check).action, RolloutContractPreflightAction::Allow);
+    }
+    // Missing the actual declared fixture cannot stay a green scheduling
+    // preflight under enforce, including through the compatibility alias.
+    std::fs::remove_file(dir.path().join("docs/evidence/rollout-contract/review-context/failure-cases.fixture.json")).unwrap();
+    let check = upsert_linted_contract_check(&pool, &run, &artifact, &test_effective_policy(RolloutContractEnforcementMode::Enforce), 0).await.unwrap().unwrap();
+    assert_eq!(check.status, RolloutContractStatus::Fail);
+    assert_eq!(check.decision, RolloutContractDecision::Hold);
+    assert_eq!(evaluate_terminal_check(check).action, RolloutContractPreflightAction::Hold);
+}
+
+#[test]
+fn review_context_retired_sidecar_alias_is_exact_and_preserves_safety() {
+    let dir = TempDir::new().unwrap();
+    let canonical = dir.path().join("docs/evidence/rollout-contract/review-context/rollout-contract.json");
+    std::fs::create_dir_all(canonical.parent().unwrap()).unwrap();
+    let expected = valid_rollout_contract();
+    std::fs::write(&canonical, serde_json::to_vec(&expected).unwrap()).unwrap();
+    let proposal_path = dir.path().join("approved.json");
+    let workspace = dir.path().to_str().unwrap();
+    let load = |sidecar: &str| {
+        extract_rollout_contract_source(
+            &serde_json::json!({"rollout_contract_sidecar": sidecar}),
+            &proposal_path,
+            workspace,
+        ).unwrap().unwrap()
+    };
+    let legacy = "docs/proposals/113/rollout-contract.json";
+    let loaded = load(legacy);
+    assert!(loaded.extraction_failures.is_empty());
+    assert_eq!(loaded.contract, expected);
+    assert_eq!(loaded.source, legacy);
+    for lookalike in [
+        "docs/proposals/113/other.json",
+        "docs/proposals/113/rollout-contract.json.bak",
+        "docs/proposals/113/../113/rollout-contract.json",
+    ] {
+        assert!(!load(lookalike).extraction_failures.is_empty(), "{lookalike}");
+    }
+    // Existing workspaces keep their own frozen declaration. A moved
+    // canonical declaration must not replace an explicitly present legacy
+    // contract, including when that workspace has no canonical asset.
+    let legacy_path = dir.path().join(legacy);
+    std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+    let mut legacy_contract = expected.clone();
+    legacy_contract["operator_message"] = serde_json::json!("Workspace-specific legacy contract");
+    std::fs::write(&legacy_path, serde_json::to_vec(&legacy_contract).unwrap()).unwrap();
+    assert_eq!(load(legacy).contract, legacy_contract);
+    std::fs::remove_file(&canonical).unwrap();
+    let loaded = load(legacy);
+    assert!(loaded.extraction_failures.is_empty());
+    assert_eq!(loaded.contract, legacy_contract);
+    std::fs::write(&canonical, serde_json::to_vec(&expected).unwrap()).unwrap();
+    std::fs::write(&legacy_path, b"invalid legacy JSON").unwrap();
+    assert!(!load(legacy).extraction_failures.is_empty());
+    std::fs::remove_file(&legacy_path).unwrap();
+    #[cfg(unix)]
+    {
+        let outside = TempDir::new().unwrap();
+        let target = outside.path().join("rollout-contract.json");
+        std::fs::write(&target, serde_json::to_vec(&legacy_contract).unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &legacy_path).unwrap();
+        assert!(!load(legacy).extraction_failures.is_empty());
+        std::fs::remove_file(&legacy_path).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("missing.json"), &legacy_path).unwrap();
+        assert!(!load(legacy).extraction_failures.is_empty());
+        std::fs::remove_file(&legacy_path).unwrap();
+        std::fs::remove_dir(legacy_path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(outside.path(), legacy_path.parent().unwrap()).unwrap();
+        assert!(!load(legacy).extraction_failures.is_empty());
+        std::fs::remove_file(legacy_path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("missing-directory"), legacy_path.parent().unwrap()).unwrap();
+        assert!(!load(legacy).extraction_failures.is_empty());
+        std::fs::remove_file(legacy_path.parent().unwrap()).unwrap();
+        std::fs::write(legacy_path.parent().unwrap(), b"not a directory").unwrap();
+        assert!(!load(legacy).extraction_failures.is_empty());
+        std::fs::remove_file(legacy_path.parent().unwrap()).unwrap();
+    }
+    std::fs::remove_file(&canonical).unwrap();
+    assert!(!load(legacy).extraction_failures.is_empty());
+    #[cfg(unix)]
+    {
+        let outside = TempDir::new().unwrap();
+        let target = outside.path().join("rollout-contract.json");
+        std::fs::write(&target, serde_json::to_vec(&expected).unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, &canonical).unwrap();
+        assert!(!load(legacy).extraction_failures.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn review_storage_approved_sidecar_enforce_preflight_and_four_lane_parity() {
+    let dir = TempDir::new().unwrap();
+    let pool = crate::pg_fixture::registered("").await.unwrap();
+    crate::pg_fixture::require_postgres(&pool)
+        .await
+        .unwrap();
+    let mut run = test_run();
+    run.workspace_root = dir.path().to_string_lossy().into_owned();
+    run.artifact_root = dir.path().join("artifacts").to_string_lossy().into_owned();
+    apply_enforce_policy(&mut run);
+
+    let idea_id = IdeaId::new();
+    db::repos::ideas::insert(
+        &pool,
+        &domain::idea::Idea {
+            id: idea_id,
+            title: "P115".into(),
+            body: "review-storage".into(),
+            workspace_root_path: None,
+            project_key: None,
+            status: domain::idea::IdeaStatus::Active,
+            created_at: Utc::now(),
+            archived_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut persisted_run = run.clone();
+    persisted_run.idea_id = idea_id;
+    db::repos::runs::insert(&pool, &persisted_run)
+        .await
+        .unwrap();
+    let run = persisted_run;
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    for name in [
+        "docs/evidence/rollout-contract/review-storage/rollout-contract.json",
+        "docs/evidence/rollout-contract/review-storage/operator-readback.fixture.json",
+        "docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json",
+    ] {
+        let dest = dir.path().join(name);
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::copy(root.join(name), dest).unwrap();
+    }
+
+    // 1. Missing contract holds under enforce with 4-lane parity.
+    let missing_eval = implementation_run_start_rollout_contract_preflight(&pool, &run, None)
+        .await
+        .unwrap();
+    assert_eq!(missing_eval.action, RolloutContractPreflightAction::Hold);
+    assert_eq!(missing_eval.check.status, RolloutContractStatus::MissingContract);
+    assert_eq!(missing_eval.check.decision, RolloutContractDecision::Hold);
+    for lane in ["run_report", "mcp", "release_receipt", "graphql"] {
+        let readback = rollout_contract_readback_for_lane(&pool, run.id, &missing_eval.check, lane)
+            .await
+            .unwrap();
+        if lane == "graphql" {
+            assert_eq!(readback["status"], "missing_contract");
+            assert_eq!(readback["backendDecision"], "hold");
+            assert_eq!(readback["sourceLane"], "graphql");
+        } else {
+            assert_eq!(readback["status"], "missing_contract");
+            assert_eq!(readback["backend_decision"], "hold");
+            assert_eq!(readback["source_lane"], lane);
+        }
+    }
+
+    // 2. Valid review-storage sidecar passes enforce preflight with admissions closed and 15 P115 fields in all 4 lanes.
+    let proposal = serde_json::json!({
+        "proposal_id": "review-storage",
+        "proposal_revision_id": "review-storage-enforce-fixture",
+        "rollout_contract_sidecar": "docs/evidence/rollout-contract/review-storage/rollout-contract.json"
+    });
+    let proposal_path = dir.path().join("approved.json");
+    std::fs::write(&proposal_path, serde_json::to_vec(&proposal).unwrap()).unwrap();
+    let artifact = test_artifact(&run, proposal_path.to_string_lossy().into_owned());
+
+    let pass_eval = implementation_run_start_rollout_contract_preflight(&pool, &run, Some(&artifact))
+        .await
+        .unwrap();
+    assert_eq!(
+        pass_eval.action,
+        RolloutContractPreflightAction::Allow,
+        "{:?}",
+        pass_eval.check.failure_reasons
+    );
+    assert_eq!(pass_eval.check.status, RolloutContractStatus::Pass);
+    assert_eq!(pass_eval.check.decision, RolloutContractDecision::Release);
+
+    assert_eq!(
+        pass_eval.check.cutover_policy_revision.as_deref(),
+        Some("review-storage-postgresql-only-v6")
+    );
+    let mut by_revision = pass_eval.check.clone();
+    by_revision.proposal_id = "custom-approved-proposal".into();
+    assert!(is_review_storage_rollout_contract(&by_revision));
+    by_revision.cutover_policy_revision = Some("review-storage-postgresql-only-v3".into());
+    assert!(is_review_storage_rollout_contract(&by_revision));
+    by_revision.cutover_policy_revision = Some("review-storage-postgresql-only-v2".into());
+    assert!(is_review_storage_rollout_contract(&by_revision));
+    by_revision.cutover_policy_revision = Some("review-storage-placement-v1".into());
+    assert!(is_review_storage_rollout_contract(&by_revision));
+    by_revision.cutover_policy_revision = None;
+    assert!(!is_review_storage_rollout_contract(&by_revision));
+
+    for lane in ["run_report", "mcp", "release_receipt", "graphql"] {
+        let readback = rollout_contract_readback_for_lane(&pool, run.id, &pass_eval.check, lane)
+            .await
+            .unwrap();
+        if lane == "graphql" {
+            assert_eq!(readback["status"], "pass");
+            assert_eq!(readback["backendDecision"], "release");
+            assert_eq!(readback["sourceLane"], "graphql");
+            assert_eq!(readback["storageBackend"], "postgresql_v1");
+            assert_eq!(readback["routeEpoch"], 1);
+            assert_eq!(readback["routeAdmissionState"], "open");
+            assert_eq!(readback["newPostgresqlAdmissionEnabled"], false);
+            assert_eq!(readback["historySearchAdmissionEnabled"], false);
+            assert_eq!(readback["nativeBehavioralGateStatus"], "not_run");
+            assert_eq!(readback["placementTrialStatus"], "not_run");
+            for field in REVIEW_STORAGE_READBACK_FIELDS {
+                let camel = review_storage_readback_camel_key(field);
+                assert!(
+                    readback.as_object().unwrap().contains_key(camel),
+                    "graphql lane missing {camel}"
+                );
+            }
+        } else {
+            assert_eq!(readback["status"], "pass");
+            assert_eq!(readback["backend_decision"], "release");
+            assert_eq!(readback["source_lane"], lane);
+            assert_eq!(readback["storage_backend"], "postgresql_v1");
+            assert_eq!(readback["route_epoch"], 1);
+            assert_eq!(readback["route_admission_state"], "open");
+            assert_eq!(readback["new_postgresql_admission_enabled"], false);
+            assert_eq!(readback["history_search_admission_enabled"], false);
+            assert_eq!(readback["native_behavioral_gate_status"], "not_run");
+            assert_eq!(readback["placement_trial_status"], "not_run");
+            for field in REVIEW_STORAGE_READBACK_FIELDS {
+                assert!(
+                    readback.as_object().unwrap().contains_key(*field),
+                    "{lane} lane missing {field}"
+                );
+            }
+        }
+    }
+
+    // Reject stale evidence and even a same-revision sidecar with different bytes.
+    let declaration = dir.path().join(proposal["rollout_contract_sidecar"].as_str().unwrap());
+    let approved = std::fs::read_to_string(&declaration).unwrap();
+    for changed in [
+        approved.replace("review-storage-postgresql-only-v6","review-storage-postgresql-only-v5"),
+        approved.replace("review-storage-postgresql-only-v6","review-storage-postgresql-only-v4"),
+        format!("{approved} "),
+    ] {
+        std::fs::write(&declaration, changed).unwrap();
+        let check = upsert_linted_contract_check(
+            &pool, &run, &artifact,
+            &test_effective_policy(RolloutContractEnforcementMode::Enforce), 0,
+        ).await.unwrap().unwrap();
+        assert!(check.failure_reasons.iter().any(|r| r.contains("review_storage_declaration_mismatch")));
+        assert_eq!(evaluate_terminal_check(check).action, RolloutContractPreflightAction::Hold);
+    }
+    std::fs::write(&declaration, &approved).unwrap();
+
+    // 3. Invalid negative fixture holds under enforce with 4-lane parity.
+    let neg_path = dir.path().join("docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json");
+    std::fs::write(&neg_path, b"{not valid json").unwrap();
+    let invalid_check = upsert_linted_contract_check(
+        &pool,
+        &run,
+        &artifact,
+        &test_effective_policy(RolloutContractEnforcementMode::Enforce),
+        0,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(invalid_check.status, RolloutContractStatus::Fail);
+    assert_eq!(invalid_check.decision, RolloutContractDecision::Hold);
+    assert!(invalid_check
+        .failure_reasons
+        .iter()
+        .any(|r| r.contains("invalid_fixture_json")));
+    assert_eq!(
+        evaluate_terminal_check(invalid_check.clone()).action,
+        RolloutContractPreflightAction::Hold
+    );
+    for lane in ["run_report", "mcp", "release_receipt", "graphql"] {
+        let readback = rollout_contract_readback_for_lane(&pool, run.id, &invalid_check, lane)
+            .await
+            .unwrap();
+        if lane == "graphql" {
+            assert_eq!(readback["status"], "fail");
+            assert_eq!(readback["backendDecision"], "hold");
+            assert_eq!(readback["newPostgresqlAdmissionEnabled"], false);
+            assert_eq!(readback["historySearchAdmissionEnabled"], false);
+        } else {
+            assert_eq!(readback["status"], "fail");
+            assert_eq!(readback["backend_decision"], "hold");
+            assert_eq!(readback["new_postgresql_admission_enabled"], false);
+            assert_eq!(readback["history_search_admission_enabled"], false);
+        }
+    }
+
+    // 4. Missing negative fixture holds under enforce with 4-lane parity.
+    std::fs::remove_file(&neg_path).unwrap();
+    let missing_neg_check = upsert_linted_contract_check(
+        &pool,
+        &run,
+        &artifact,
+        &test_effective_policy(RolloutContractEnforcementMode::Enforce),
+        0,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(missing_neg_check.status, RolloutContractStatus::Fail);
+    assert_eq!(missing_neg_check.decision, RolloutContractDecision::Hold);
+    assert!(missing_neg_check
+        .failure_reasons
+        .iter()
+        .any(|r| r.contains("missing_fixture_path")));
+    assert_eq!(
+        evaluate_terminal_check(missing_neg_check).action,
+        RolloutContractPreflightAction::Hold
+    );
 }

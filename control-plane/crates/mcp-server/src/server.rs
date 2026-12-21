@@ -1297,39 +1297,34 @@ impl McpServer {
             .or_else(|| uri.strip_prefix("report://"))
             .or_else(|| uri.strip_prefix("chainworks://runs/"))
             .and_then(|id| id.parse::<domain::ids::RunId>().ok());
-        let rows = if uri == "chainworks://runs" {
-            value
-                .as_array_mut()
-                .expect("run resource collection")
-                .as_mut_slice()
-        } else if resource_run.is_some() {
-            std::slice::from_mut(&mut value)
-        } else {
+        if uri == "chainworks://runs" {
+            let rows = value.as_array_mut().expect("run resource collection");
+            tools::run_continuations::attach_compact_rows(
+                &self.pool, rows, principal, self.continuation_readback_config(),
+            ).await?;
             return Ok(value);
-        };
-        for row in rows {
-            let run_id = resource_run.or_else(|| row["id"].as_str().and_then(|id| id.parse().ok()));
-            if let Some(run_id) = run_id {
-                let fields = tools::run_continuations::compact_fields(
-                    &self.pool,
-                    run_id,
-                    principal,
-                    self.continuation_readback_config(),
-                )
-                .await?;
-                let fields = fields.as_object().expect("compact fields");
-                if uri.starts_with("report://") {
-                    if let Some(artifacts) = row["artifacts"].as_array_mut() {
-                        for artifact in artifacts {
-                            if let Some(object) = artifact.as_object_mut() {
-                                object.extend(fields.clone());
-                            }
+        }
+        if let Some(run_id) = resource_run {
+            let row = &mut value;
+            let fields = tools::run_continuations::compact_fields(
+                &self.pool,
+                run_id,
+                principal,
+                self.continuation_readback_config(),
+            )
+            .await?;
+            let fields = fields.as_object().expect("compact fields");
+            if uri.starts_with("report://") {
+                if let Some(artifacts) = row["artifacts"].as_array_mut() {
+                    for artifact in artifacts {
+                        if let Some(object) = artifact.as_object_mut() {
+                            object.extend(fields.clone());
                         }
                     }
                 }
-                if let Some(object) = row.as_object_mut() {
-                    object.extend(fields.clone());
-                }
+            }
+            if let Some(object) = row.as_object_mut() {
+                object.extend(fields.clone());
             }
         }
         Ok(value)

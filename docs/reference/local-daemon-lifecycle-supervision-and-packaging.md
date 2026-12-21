@@ -23,7 +23,7 @@ The local daemon contract covers:
 - macOS packaged-app and packaged-helper supervision;
 - singleton PID locking, crash-loop budget handling, and graceful shutdown;
 - packaged-mode path resolution, loopback binding, `daemon.port`, and `build-sha.txt`;
-- SQLite migration preflight, backups, no-downgrade safety, and failed-serve mode;
+- PostgreSQL profile and owner checks, recovery, and failed-serve mode
 - log routing, redaction, retention, diagnostics export, and request-id correlation;
 - implementation and release-host proof lanes.
 
@@ -39,13 +39,13 @@ It does not cover:
 
 | Mode | Owner | Paths | Restart behavior |
 |---|---|---|---|
-| `dev` | Developer process | Repo-relative defaults, stderr logs | Manual restart |
+| `dev` | Developer process | Packaged storage and authentication paths | Manual restart |
 | `packaged-app` | Chainworks Forge app using `SMAppService.Agent` | `$HOME/Library/Application Support/Chainworks Forge/` and `$HOME/Library/Logs/Chainworks Forge/` | App-owned supervision |
 | `packaged-helper` | Per-user LaunchAgent | Same app-support and log roots as packaged app | launchd `KeepAlive` plus daemon-side crash budget |
-| `test` | Test harness | In-memory or temporary roots | Harness-owned |
-| `mcp` | Legacy MCP stdio compatibility path | Dev-style paths | Caller-owned |
+| `test` | Test harness | Isolated PostgreSQL profile and temporary roots | Harness-owned |
+| `mcp` | MCP stdio transport | Packaged storage and authentication paths | Caller-owned |
 
-Packaged modes chdir to `$HOME` before serving so relative defaults cannot reach back into a source checkout or launcher's working directory. Dev, test, and MCP modes keep the caller's cwd.
+Packaged modes chdir to `$HOME` before serving so relative defaults cannot reach back into a source checkout or launcher's working directory. [Execution mode selection](../../control-plane/crates/daemon/src/main.rs) maps dev and stdio transports to packaged execution. The isolated test transport keeps its own paths.
 
 ## Lifecycle state
 
@@ -123,8 +123,8 @@ SIGTERM and SIGINT trigger a two-phase shutdown:
 2. Signal in-progress temporary artifact inventory scans to cancel cooperatively (`scanner::request_global_shutdown()`; see [managed-temporary-artifact-inventory.md](managed-temporary-artifact-inventory.md#8-scanner-reliability-and-resource-bounds)).
 3. Drain in-flight background work with a 5-second deadline.
 4. Gracefully stop HTTP servers with a 5-second deadline.
-5. Close the SQLite pool.
-6. Release the PID lock by dropping the guard.
+5. Close the PostgreSQL execution pool.
+6. Release the PID lock and execution lease by dropping their guards.
 
 Exit code 0 means clean drain. Exit code 75 means drain timeout.
 
@@ -153,22 +153,35 @@ Stop outgoing dispatch and settle owned processes, continuations and leases thro
 
 If an old app overwrites migrated settings, stop it, restore the saved copy and let the restored application reapply version-2 cleanup. Remove only files owned by Gemini CLI; Antigravity’s account state under `~/.gemini/` is shared replacement state. This is forward recovery; retired-provider execution support is absent.
 
-## SQLite startup safety
+## PostgreSQL startup safety
 
-Startup runs migration preflight before normal pool open.
+The packaged LaunchAgent starts the signed daemon in `packaged-app` mode.
+The [packaging step](../../scripts/review-storage-embed-postgresql.sh) supplies
+a relocatable PostgreSQL component in `Contents/Resources/ForgePostgreSQL`.
+The [managed service](../../control-plane/crates/daemon/src/review_storage/managed.rs)
+verifies the package, embedded tools and signed daemon before enrollment.
+The user needs no shell profile, external database server or container runtime.
+For manual deployments see [native configuration](review-storage.md#native-configuration-and-credentials).
 
-| DB state | Behavior |
-|---|---|
-| Missing or zero-byte DB | Clean install; apply migrations from scratch. |
-| Existing DB without `_sqlx_migrations` | Fail closed with `MigrationFailed`; do not mutate. |
-| Applied versions equal binary versions | No-op and continue. |
-| Applied versions are a strict subset | Write a backup, then apply migrations under exclusive lock. |
-| Applied versions are newer than binary | Fail closed with `SchemaNewerThanBinary`; do not downgrade. |
-| Applied versions diverge from binary | Fail closed with `MigrationFailed`; do not mutate. |
+The service takes an exclusive preparation lock, reserves space, enrolls
+a loopback TLS endpoint and checks the owner before opening the execution
+lease. The daemon then acquires its PID lock and enforces the P113 quarantine.
+The normal service profile lives in `ManagedPostgreSQL/profile.json` under
+the app support directory. A missing bound cluster, incorrect profile or
+untrusted signing identity holds startup before a listener can serve work.
+Keep the original data and protected accounts intact during recovery.
 
-Backups are written only for the tracked-subset branch, because that is the only branch that mutates an existing populated database.
-
-Every migration startup failure enters failed-serve mode instead of panicking or exiting. `/health`, `/ready`, and `daemonStatus` remain available so the operator can read the typed failure and any backup path.
+`postgresql-status.json` in the same app support directory records service
+health, the last verified physical copy, WAL use, checkpoints and the last
+startup refusal. App updates with an unchanged daemon identity verify a
+restored copy before continuing. A changed daemon CodeDirectory hash requires
+authorized credential rebinding. Unsupported major upgrades hold startup.
+The [service proof](../../scripts/review-storage-installation.py) uses a
+dedicated signed test shell and a separate temporary keychain. It stops
+the test service, moves its original data aside and reopens the verified
+copy with the original profile. It then reads the idea through the API
+and repeats the command with its original idempotency key. A different
+receipt, missing idea or duplicate fails the check.
 
 ## Failed-serve mode
 

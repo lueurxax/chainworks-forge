@@ -35,7 +35,7 @@ It does not define:
 
 The implemented reference truth is the control-plane discovery and settlement model plus durable readback. The macOS operator UI for discovery diagnostics is intentionally owned separately.
 
-Proposal 069 owns the UI surfaces for missing/stale/rejected outputs, discovery mode, startup timing, cap warnings, source changes, Copy Path, Open Location, accessibility labels, and Dynamic Type behavior. That UI must build on the canonical thin UI boundary and consume GraphQL read projections only. The macOS UI must not use MCP, direct SQLite reads, local artifact scanning, or Swift-local workflow truth for discovery diagnostics.
+Proposal 069 owns the UI surfaces for missing/stale/rejected outputs, discovery mode, startup timing, cap warnings, source changes, Copy Path, Open Location, accessibility labels, and Dynamic Type behavior. That UI must build on the canonical thin UI boundary and consume GraphQL read projections only. The macOS UI must not use MCP, direct database reads, local artifact scanning, or Swift-local workflow truth for discovery diagnostics.
 
 ## Bounded Discovery Model
 
@@ -75,7 +75,7 @@ Denylist includes:
 
 High-volume runtime evidence such as transcripts, tool traces, and raw runtime events are spooled directly to files under the run's `chainworks_meta_root/evidence/` directory.
 
-- **SQLite Metadata**: The engine records `EvidenceSpoolRef` pointers in the `evidence_spool_refs` table.
+- The engine records `EvidenceSpoolRef` pointers in PostgreSQL in `evidence_spool_refs`.
 - **Settlement Integration**: Spooled evidence is discovered and settled via the same engine-owned pipeline as other artifacts, but with a `Class C` write priority (metadata-only DB update after file fsync).
 - **Consistency**: The fsync-before-metadata ordering ensures that if the metadata exists in the DB, the corresponding evidence file is guaranteed to be durable on disk.
 

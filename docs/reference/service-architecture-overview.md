@@ -28,7 +28,7 @@ flowchart TB
     end
 
     subgraph Truth["Local durable truth"]
-        DB[("SQLite\ncanonical execution truth")]
+        DB[("PostgreSQL\ncanonical execution truth")]
         Files["Run workspaces\nartifacts, reports, receipts"]
         Worktrees["Run-owned git worktrees"]
     end
@@ -68,8 +68,9 @@ mutations (provider shutdown, process-absent confirmation, rollback execution,
 enforcement-mode changes, and run retry) reserved for explicitly authorized
 non-UI operator callers.
 
-Inside the daemon, command handling, scheduling, execution, recovery, artifact
-settlement, and projections all converge on SQLite as canonical truth.
+Command handling, scheduling, recovery and artifact settlement use the
+[managed PostgreSQL store](review-storage.md). GraphQL and MCP expose
+projections of committed state. The daemon rebuilds them during recovery.
 
 ```mermaid
 flowchart TB
@@ -92,7 +93,7 @@ flowchart TB
     Executor --> Runtime["ACP runtime adapters"]
     Executor --> Toolchains["Toolchain cache mapping"]
 
-    Queries --> DB[("SQLite")]
+    Queries --> DB[("PostgreSQL")]
     Journal --> DB
     Engine --> DB
     Approvals --> DB
@@ -151,7 +152,7 @@ flowchart TD
 | `Report` | Operator-facing receipts, summaries, diagnostics, and evidence. |
 | `Command journal` | Durable audit trail for MCP/command-handler mutations. |
 | `Side-effect ledger` | Durable guard for externally visible operations such as push, upload, and release. |
-| `SQLite` | Canonical local execution truth. |
+| [PostgreSQL](review-storage.md) | Execution state, work queue, accepted generations and recovery records. |
 | `GraphQL projection` | Read model consumed by the macOS UI. |
 | `MCP tool` | Command/control and diagnostics surface for agents, CLI, and automation. |
 
@@ -160,7 +161,7 @@ flowchart TD
 - SwiftUI reads workflow truth through GraphQL projections.
 - SwiftUI writes are limited to approval settlement.
 - MCP owns create/start/cancel/retry/recovery/report/control operations.
-- SQLite is internal daemon storage, not an operator API.
+- The daemon owns PostgreSQL access. Operators use the authenticated APIs.
 - Provider execution happens through ACP runtime adapters.
 - External side effects must be represented in durable service truth before they
   are retried or reconciled.

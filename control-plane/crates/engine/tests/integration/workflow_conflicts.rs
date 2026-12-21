@@ -876,7 +876,7 @@ async fn p017_mediation_execution_fields_equivalence() {
     // ── Property 1: direct identity ─────────────────────────────────────
     // For stage-owned execution, run_id is recoverable via stage_executions.
     let stage_run_id_via_join =
-        sqlx::query_scalar::<_, String>("SELECT run_id FROM stage_executions WHERE id = ?")
+        sqlx::query_scalar::<_, String>("SELECT run_id FROM stage_executions WHERE id = $1")
             .bind(stage_id.to_string())
             .fetch_one(&pool)
             .await
@@ -890,7 +890,7 @@ async fn p017_mediation_execution_fields_equivalence() {
     // For mediation-owned execution(s), run_id is recoverable via
     // lead_conflict_mediations.run_id keyed on lead_mediation_record_id.
     let med_run_id_via_join =
-        sqlx::query_scalar::<_, String>("SELECT run_id FROM lead_conflict_mediations WHERE id = ?")
+        sqlx::query_scalar::<_, String>("SELECT run_id FROM lead_conflict_mediations WHERE id = $1")
             .bind(&mediation_id)
             .fetch_one(&pool)
             .await

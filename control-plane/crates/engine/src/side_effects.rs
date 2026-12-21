@@ -1046,6 +1046,12 @@ mod tests {
         crate::pg_fixture::registered("").await.expect("pool failed")
     }
 
+    async fn test_coord() -> (PgPool, DurableEffectCoordinator) {
+        let pool = test_pool().await;
+        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
+        (pool, coord)
+    }
+
     fn test_intent(
         run_id: RunId,
         stage_execution_id: StageExecutionId,

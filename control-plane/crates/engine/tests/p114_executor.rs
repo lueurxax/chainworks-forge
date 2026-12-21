@@ -277,7 +277,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
                     marker["point"] = "during_second_file".into();
                     marker["source_agent_execution_id"] = execution.to_string().into();
                     marker["private_paths"] = serde_json::to_value(&req.expected_output_paths)?;
-                    engine::parity_control::write_atomic_json(&path, &marker)?;
+                    crate::parity_control::write_atomic_json(&path, &marker)?;
                     std::fs::File::open(path.parent().unwrap())?.sync_all()?;
                     std::future::pending::<()>().await;
                 }
@@ -362,7 +362,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
             }
             if let Some((path, mut marker)) = self.crash_marker.lock().unwrap().clone() {
                 marker["source_agent_execution_id"] = execution.to_string().into();
-                engine::parity_control::write_atomic_json(&path, &marker)?;
+                crate::parity_control::write_atomic_json(&path, &marker)?;
                 std::fs::File::open(path.parent().unwrap())?.sync_all()?;
             }
             self.staged.notify_one();
@@ -1545,7 +1545,7 @@ async fn p114_ollama_text_real_stock_task_api_and_native_file() -> Result<()> {
         println!("P114 real default-manager stock task file_control={file}: generation=2, all three exact outputs");
     }
     if let Some(path) = std::env::var_os("CHAINWORKS_P114_REAL_PROVIDER_EVIDENCE") {
-        engine::parity_control::write_atomic_json(Path::new(&path), &json!({"cases":receipts}))?;
+        crate::parity_control::write_atomic_json(Path::new(&path), &json!({"cases":receipts}))?;
     }
     Ok(())
 }
@@ -2119,7 +2119,7 @@ async fn p114_native_file_crash_child() -> Result<()> {
     *h.adapter.call_log.lock().unwrap() = Some(parent.join("provider-calls.jsonl"));
     let setup = json!({"database_url":h.database_url,"run_id":h.run,"stage_execution_id":h.stage,
         "invoke_id":h.invoke_id,"expected_outputs":expected});
-    engine::parity_control::write_atomic_json(&parent.join("setup.json"), &setup)?;
+    crate::parity_control::write_atomic_json(&parent.join("setup.json"), &setup)?;
     if point == "during_second_file" {
         h.adapter.file_result_mode.store(3, Ordering::SeqCst);
         *h.adapter.crash_marker.lock().unwrap() = Some((parent.join("checkpoint.json"), setup));
@@ -2235,7 +2235,7 @@ async fn p114_executor_crash_child() -> Result<()> {
         let expected = h.configure_notes_repair(0)?;
         h.invoke().await?;
         h.accepted_reply(&expected, 2).await?;
-        engine::parity_control::write_atomic_json(&parent.join("accepted.json"), &json!({
+        crate::parity_control::write_atomic_json(&parent.join("accepted.json"), &json!({
             "database_url":h.database_url,"run_id":h.run,"stage_execution_id":h.stage,
             "invoke_id":h.invoke_id,"expected_outputs":expected,
         }))?;
@@ -2441,3 +2441,6 @@ mod p114_transport_cost;
 mod pg_fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
+
+#[path = "support/parity_control_bridge.rs"]
+mod parity_control;

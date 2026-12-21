@@ -857,3 +857,6 @@ async fn p058_exhausted_chain_resume_requires_operator_at_engine_boundary() {
 mod pg_fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

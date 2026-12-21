@@ -142,9 +142,14 @@ class CancellationTests(unittest.TestCase):
             signal.raise_signal(signal.SIGTERM)
             return finish_status(child, status, *args, **kwargs)
 
-        def maintenance(*_args):
+        cleanup = run.__globals__['shutil'].rmtree
+
+        def maintenance(*args, **kwargs):
+            # Main runs cache maintenance before starting Cargo. Exercise the
+            # actual post-reap cleanup while the wrapper still owns the handlers.
             injected.append('maintenance')
             signal.raise_signal(signal.SIGHUP)
+            return cleanup(*args, **kwargs)
 
         def group_sender(_pgid, sig):
             if sig == 0:
@@ -152,7 +157,7 @@ class CancellationTests(unittest.TestCase):
             forwarded.append((injected[-1], signal.Signals(sig).name))
 
         with patch.dict(os.environ, {'CHAINWORKS_QUALIFICATION_SESSION_REGISTRIES': '[]'}), \
-                patch.dict(run.__globals__, {'run_cache_maintenance': maintenance}), \
+                patch.object(run.__globals__['shutil'], 'rmtree', maintenance), \
                 patch.object(subprocess.Popen, '_handle_exitstatus', between_reap_and_returncode), \
                 patch.object(os, 'killpg', group_sender):
             os.environ.pop('CHAINWORKS_RUN_SCRATCH', None)

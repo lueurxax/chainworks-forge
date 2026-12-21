@@ -11,8 +11,6 @@ use pool_fixture::test_pool;
 
 use std::sync::Arc;
 
-use async_graphql::Request;
-use chrono::Utc;
 use db::repos::{agent_executions, ideas, runs, stages};
 use domain::agent::AgentExecution;
 use domain::idea::Idea;
@@ -26,112 +24,6 @@ use engine::lifecycle_reporter::LifecycleReporter;
 use engine::work_queue::WorkQueue;
 use graphql_server::schema::build_schema;
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
-
-// ── Seeding helpers ───────────────────────────────────────────────────────────
-
-fn make_run_record(run_id: RunId, idea_id: IdeaId) -> Run {
-    Run {
-        id: run_id,
-        idea_id,
-        status: RunStatus::Running,
-        workflow_id: "wf-p066-drill".into(),
-        workflow_title: "P066 Migration Drill".into(),
-        workspace_root: "/tmp/ws".into(),
-        artifact_root: "/tmp/artifacts".into(),
-        started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
-        current_state: Some("state_1".into()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
-        delivery_preflight_json: None,
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
-    }
-}
-
-fn make_execution(stage_id: StageExecutionId) -> AgentExecution {
-    AgentExecution {
-        id: AgentExecutionId::new(),
-        stage_execution_id: Some(stage_id),
-        agent_id: "drill_agent".to_string(),
-        provider: "claude".to_string(),
-        model: Some("claude-sonnet-4-6".to_string()),
-        started_at: Utc::now(),
-        completed_at: None,
-        status: AgentStatus::Running,
-        owner_execution_lineage_id: None,
-        session_lineage_id: None,
-        session_generation_id: None,
-        rehydrated_from_checkpoint_artifact_id: None,
-        invocation_owner_key: None,
-        session_reuse_scope: None,
-        session_family_id: None,
-        session_reuse_disposition: None,
-        session_reset_reason: None,
-        backend_profile_id: None,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
-        owner_kind: None,
-        owner_id: None,
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        // insert() does not include this column; call update_toolchain_mapping_diagnostics
-        // separately to simulate the post-migration write path.
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
-    }
-}
-
-/// Seed the database with the drill corpus:
-/// - `legacy_count` executions with NULL diagnostics (pre-migration rows).
-/// - `post_count` executions with diagnostics JSON (post-migration rows).
-///
-/// Returns (stage_id_for_legacy, stage_id_for_post).
 async fn seed_drill_corpus(
     pool: &sqlx::PgPool,
     legacy_count: usize,
@@ -299,9 +191,4 @@ fn p066_migration_drill_counts_meet_phase_0_floor() {
     const POST_USED: usize = 12;
     assert!(LEGACY_USED >= MIN_LEGACY);
     assert!(POST_USED >= MIN_POST);
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

@@ -437,12 +437,20 @@ class PostTimingBackupEvidence(unittest.TestCase):
 
 
 class NativeFixtureEvidence(unittest.TestCase):
+    def test_isolated_catalog_uses_only_registered_confinement_providers(self):
+        catalog = json.loads(LOAD.generic_catalog({"review": ".json"}))
+        backends = catalog["backend_profiles"]
+        self.assertEqual({profile["provider"] for profile in backends.values()},
+                         {"codex_acp", "claude", "antigravity"})
+        self.assertEqual([backends[role["backend_profile"]]["provider"] for role in catalog["agents"]],
+                         ["codex_acp", "claude"])
+
     def test_saturation_requires_each_registered_run_and_observed_role_provider(self):
         self.assertTrue(hasattr(LOAD,"saturation_evidence"),"observed native saturation proof missing")
-        for tier,counts in [(1,{"codex":1,"claude":1}),(10,{"codex":10,"claude":8,"gemini":2})]:
+        for tier,counts in [(1,{"codex":1,"claude":1}),(10,{"codex":10,"claude":8,"antigravity":2})]:
             runs = [f"run-{i}" for i in range(tier)]
             events = [{"run_id":run,"task":"wave_0_"+role,"pid":100+2*i+lane,
-                       "provider":"codex" if role=="alpha" else ("claude" if i<8 else "gemini"),
+                       "provider":"codex" if role=="alpha" else ("claude" if i<8 else "antigravity"),
                        "scope_id":f"scope-{i}-{lane}","agent_execution_id":f"aid-{i}-{lane}"}
                       for i,run in enumerate(runs) for lane,role in enumerate(("alpha","beta"))]
             live = {e["scope_id"]:(e["run_id"],e["agent_execution_id"],e["provider"],e["pid"]) for e in events}

@@ -40,6 +40,7 @@ pub struct Continuation {
     pub manifest_sha256: Option<String>,
     pub journal_id: String,
     pub holds_json: String,
+    #[sqlx(rename = "claimed_flag")]
     pub worker_claimed: bool,
     pub created_at: String,
     pub updated_at: String,
@@ -48,14 +49,14 @@ pub struct Continuation {
 
 pub async fn find(pool: &PgPool, operation_id: &str) -> Result<Option<Continuation>> {
     Ok(
-        sqlx::query_as("SELECT * FROM run_continuations WHERE operation_id=$1")
+        sqlx::query_as("SELECT *, worker_claimed=1 AS claimed_flag FROM run_continuations WHERE operation_id=$1")
             .bind(operation_id)
             .fetch_optional(pool)
             .await?,
     )
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct ContinuationLinks {
     pub incoming: Option<Continuation>,
     pub outgoing: Option<Continuation>,
@@ -64,29 +65,69 @@ pub struct ContinuationLinks {
 /// Direction, not timestamp, is authority. An aborted outgoing operation remains
 /// addressable by ID but does not hide this run's activated incoming lineage.
 pub async fn links(pool: &PgPool, run_id: &str) -> Result<ContinuationLinks> {
-    let mut tx = pool.begin().await?;
-    let incoming = sqlx::query_as(
-        "SELECT * FROM run_continuations WHERE successor_run_id=$1 AND phase='activated'",
-    )
-    .bind(run_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let outgoing = sqlx::query_as(
-        "SELECT * FROM run_continuations WHERE source_run_id=$1 AND phase<>'aborted'",
-    )
-    .bind(run_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    links_by_run(pool, &[run_id.to_owned()])
+        .await?
+        .remove(run_id)
+        .context("missing continuation readback")
+}
+
+/// Resolve both directions from one authenticated snapshot. Restrict results
+/// to the requested keys even if a link also names a run outside this page.
+pub async fn links_by_run(
+    pool: &PgPool,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, ContinuationLinks>> {
+    let mut result = std::collections::HashMap::with_capacity(ids.len());
+    if ids.is_empty() {
+        return Ok(result);
+    }
+    let mut tx = crate::session_store::reader::Reader::continuation_snapshot(pool).await?;
+    for chunk in ids.chunks(64) {
+        let mut keys = Vec::with_capacity(chunk.len());
+        for id in chunk {
+            if !result.contains_key(id) {
+                result.insert(id.clone(), ContinuationLinks::default());
+                keys.push(id.as_str());
+            }
+        }
+        if keys.is_empty() {
+            continue;
+        }
+        let operations: Vec<Continuation> = sqlx::query_as(
+            "SELECT *, worker_claimed=1 AS claimed_flag FROM run_continuations
+             WHERE (source_run_id=ANY($1::text[]) AND phase<>'aborted')
+                OR (successor_run_id=ANY($1::text[]) AND phase='activated')",
+        )
+        .bind(&keys)
+        .fetch_all(&mut *tx)
+        .await?;
+        for op in operations {
+            if op.phase == "activated" {
+                if let Some(id) = op.successor_run_id.as_deref().filter(|id| keys.contains(id)) {
+                    let links = result.get_mut(id).context("missing continuation successor")?;
+                    ensure!(links.incoming.is_none(), "ambiguous incoming continuation");
+                    links.incoming = Some(op.clone());
+                }
+            }
+            if keys.contains(&op.source_run_id.as_str()) {
+                let links = result.get_mut(&op.source_run_id).context("missing continuation source")?;
+                ensure!(links.outgoing.is_none(), "ambiguous outgoing continuation");
+                links.outgoing = Some(op);
+            }
+        }
+    }
     tx.commit().await?;
-    Ok(ContinuationLinks { incoming, outgoing })
+    Ok(result)
 }
 
 pub async fn check_source_guard(pool: &PgPool, run_id: &str) -> Result<()> {
+    let mut tx = crate::session_store::reader::Reader::continuation_snapshot(pool).await?;
     let disposition: Option<String> =
         sqlx::query_scalar("SELECT disposition FROM run_execution_fences WHERE source_run_id=$1")
             .bind(run_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+    tx.commit().await?;
     check_disposition(disposition.as_deref())
 }
 
@@ -296,7 +337,7 @@ async fn reserve_impl(
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "run_continuations.reserve").await?;
     let previous: Option<Continuation> = sqlx::query_as(
-        "SELECT * FROM run_continuations WHERE caller_fingerprint=$1 AND caller_request_id=$2",
+        "SELECT *, worker_claimed=1 AS claimed_flag FROM run_continuations WHERE caller_fingerprint=$1 AND caller_request_id=$2",
     )
     .bind(&request.caller_fingerprint)
     .bind(&request.caller_request_id)
@@ -396,7 +437,7 @@ async fn reserve_impl(
         .bind(&timestamp).bind(&timestamp).execute(&mut **tx).await?;
     super::command_journal::complete_entry_tx(&mut tx, &journal_id, now).await?;
     let result: Continuation =
-        sqlx::query_as("SELECT * FROM run_continuations WHERE operation_id=$1")
+        sqlx::query_as("SELECT *, worker_claimed=1 AS claimed_flag FROM run_continuations WHERE operation_id=$1")
             .bind(&operation_id)
             .fetch_one(&mut **tx)
             .await?;
@@ -426,7 +467,7 @@ async fn reserve_impl(
 
 async fn get_tx(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<Continuation> {
     Ok(
-        sqlx::query_as("SELECT * FROM run_continuations WHERE operation_id=$1")
+        sqlx::query_as("SELECT *, worker_claimed=1 AS claimed_flag FROM run_continuations WHERE operation_id=$1")
             .bind(id)
             .fetch_one(&mut **tx)
             .await?,
@@ -454,7 +495,7 @@ async fn claim_preparation_matching(
     if busy {
         return Ok(None);
     }
-    let candidate: Option<Continuation> = sqlx::query_as("SELECT * FROM run_continuations c WHERE phase='preparing' AND worker_claimed=0 AND ($1::text IS NULL OR operation_id=$1) AND EXISTS(SELECT 1 FROM work_items w WHERE w.kind='prepare_run_continuation' AND w.status='pending' AND forge.field(w.payload_json,'$.operation_id')=c.operation_id) ORDER BY created_at,operation_id LIMIT 1")
+    let candidate: Option<Continuation> = sqlx::query_as("SELECT *, worker_claimed=1 AS claimed_flag FROM run_continuations c WHERE phase='preparing' AND worker_claimed=0 AND ($1::text IS NULL OR operation_id=$1) AND EXISTS(SELECT 1 FROM work_items w WHERE w.kind='prepare_run_continuation' AND w.status='pending' AND forge.field(w.payload_json,'$.operation_id')=c.operation_id) ORDER BY created_at,operation_id LIMIT 1")
         .bind(id).fetch_optional(&mut **tx).await?;
     let Some(candidate) = candidate else {
         return Ok(None);

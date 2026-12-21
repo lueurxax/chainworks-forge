@@ -246,6 +246,35 @@ class TraceReplay(unittest.TestCase):
     def check(self):
         return observer["replay"](self.raw,self.meta,self.launches,[21],self.api)
 
+    def test_matrix_checks_each_timed_observer_binding_against_its_subscription(self):
+        timing = {"driver_exit_ns": 10, "target_exits": [{"exit_ns": 8}]}
+        stamp = {"start_ns": 1, "end_ns": 9, "binary_sha256": "a"*64}
+        trial = {"source_sha256": "b"*64}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(rules["PIPELINE"], verify_marker=lambda *_: None), \
+                patch.dict(rules["OBSERVER"], timeline=lambda *_: timing, capture_digest=lambda *_: "c"*64):
+            directory = Path(tmp).resolve()
+            (directory/"observation").mkdir()
+            for name in rules["schedule"]():
+                label = name.lower()
+                events = observer["events_for"](label)
+                binding = dict(scope=label, events=events, source_sha256=trial["source_sha256"],
+                               declaration_sha256=rules["DECLARATION"], started_ns=2,
+                               binary_sha256="a"*64, end_binary_sha256="a"*64,
+                               es_sha256="c"*64, records=4, launch="d"*32)
+
+                def check(**changes):
+                    meta = directory/"observation"/(label+".json")
+                    meta.write_text(json.dumps({**binding, **changes}))
+                    return rules["observation"](directory, directory/name, stamp, trial,
+                                                {"effect_clock_zero": 5e-9})
+
+                self.assertEqual(check()["records"], 4)
+                for change in ({"events": observer["EVENTS"]}, {"events": events.split(",", 1)[1]},
+                               {"started_ns": 6}, {"es_sha256": "e"*64}, {"scope": "operator"}):
+                    with self.assertRaisesRegex(ValueError, "observer, workload or input changed"):
+                        check(**change)
+
     def test_timed_windows_keep_process_and_file_evidence_with_a_fixed_subscription(self):
         for label in ("identity-initial", "denial-control", "operator", "outage",
                       "installation", "10-11-p", "10-0-p", "10-1-p-other"):

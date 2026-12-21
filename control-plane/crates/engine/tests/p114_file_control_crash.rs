@@ -156,7 +156,7 @@ impl Fixture {
 }
 
 fn persist_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    engine::parity_control::write_atomic_json(path, value)?;
+    crate::parity_control::write_atomic_json(path, value)?;
     File::open(path.parent().context("marker parent")?)?.sync_all()?;
     Ok(())
 }
@@ -683,3 +683,6 @@ fn native_file_transport_remains_unavailable_for_targeted_repair() -> Result<()>
 mod pg_fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
+
+#[path = "support/parity_control_bridge.rs"]
+mod parity_control;

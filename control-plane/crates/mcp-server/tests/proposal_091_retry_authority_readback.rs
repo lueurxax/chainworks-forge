@@ -22,14 +22,6 @@ use engine::event_bus;
 use engine::work_queue::WorkQueue;
 use mcp_server::tools::{reports, runs as mcp_runs};
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
-
 fn command_handler(pool: sqlx::PgPool) -> CommandHandler {
     let events = event_bus::new_bus(64);
     CommandHandler::new(pool.clone(), events, WorkQueue::new(pool))
@@ -260,9 +252,4 @@ async fn retry_authority_history_and_current_readback_include_active_authority()
         run_payload["p091_orphan_repair_readback"]["latest_pass"]["would_repair_total"],
         1
     );
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

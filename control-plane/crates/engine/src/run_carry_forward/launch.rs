@@ -43,7 +43,7 @@ pub async fn approve_metadata_root(pool: &PgPool, req: &mut ExecutionRequest) ->
     // the request. Mediation and ordinary stage ownership keep their DB meaning.
     let owned: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM agent_executions a WHERE a.id=$1 AND a.status='running'
-         AND a.agent_id=$2 AND a.provider=$3 AND a.stage_execution_id IS $4
+         AND a.agent_id=$2 AND a.provider=$3 AND a.stage_execution_id IS NOT DISTINCT FROM $4
          AND (EXISTS(SELECT 1 FROM stage_executions s WHERE s.id=a.stage_execution_id AND s.run_id=$5)
            OR EXISTS(SELECT 1 FROM lead_conflict_mediations m WHERE m.id=a.lead_mediation_record_id AND m.run_id=$6)))",
     )

@@ -70,7 +70,7 @@ pub struct PreparedSourceConfinedLaunch {
 }
 pub(super) fn validate_request(req: &ExecutionRequest) -> Result<()> {
     ensure!(
-        matches!(req.provider.as_str(), "codex" | "claude" | "gemini")
+        matches!(req.provider.as_str(), "codex" | "claude" | "antigravity")
             && req.owner_kind == "stage_execution"
             && req.agent_execution_id.is_some()
             && req
@@ -267,11 +267,8 @@ impl PreparedSourceConfinedLaunch {
             closure::check_native(&binary)?;
             binary.path.clone()
         };
-        if req.provider == "gemini" {
-            args.push("--acp".into());
-            if let Some(model) = &req.model {
-                args.extend(["--model".into(), model.clone()]);
-            }
+        if req.provider == "antigravity" {
+            args.push("acp".into());
         }
         let mut env = BTreeMap::<String, String>::new();
         env.insert(
@@ -290,7 +287,7 @@ impl PreparedSourceConfinedLaunch {
         let provider_home = match req.provider.as_str() {
             "codex" => "CODEX_HOME",
             "claude" => "CLAUDE_CONFIG_DIR",
-            "gemini" => "GEMINI_CLI_HOME",
+            "antigravity" => "XDG_CONFIG_HOME",
             _ => anyhow::bail!("unsupported provider"),
         };
         env.insert(

@@ -52,6 +52,8 @@ The [P111 proof archive](https://github.com/lueurxax/chainworks-forge/blob/b07ff
 
 The [reference index](reference/README.md) lists implemented subsystems and their contracts. Use these entry points for a particular task.
 
+[PostgreSQL execution and review storage](reference/review-storage.md) describes the managed installation, durable commands, recovery and authorized search. [Qualification results](evidence/review-storage/postgres-transition/README.md) identify the exact tested builds and their admission status.
+
 ### Foundations
 
 Start with the [domain types, YAML and architecture decisions](reference/README.md#foundation-layer).
@@ -106,11 +108,11 @@ Design intent and work-in-progress lives under [`proposals/`](proposals). When a
 
 - [P112 — Enforce role permissions for ACP execution](proposals/112-acp-role-permission-enforcement.md) — Deferred security work extracted from P111; independent of the Antigravity replacement.
 
-- [P115 — PostgreSQL execution, recovery and review storage](proposals/115-postgresql-review-storage-and-search.md) uses a managed local PostgreSQL installation. [Production admission](reference/review-storage.md) remains on hold. [P119](proposals/119-postgresql-execution-admission.md) tracks search performance, reboot and signed daemon replacement.
+- P116 covers immutable approval presentations. The [December replay and storage measurements](evidence/2026-12-07-agent-data/README.md) capture the original workload.
 
-- [P116 — Immutable human approval presentations](proposals/116-immutable-human-approval-presentations.md) covers the version shown to an operator. The proposals share the [December replay and storage measurements](evidence/2026-12-07-agent-data/README.md); implementation evidence and live admission remain separate.
+- [P117 — Replace intermediate workflow files with versioned data through the Forge API](proposals/117-versioned-forge-api-without-intermediate-files.md) combines the implemented [review-context contract](reference/review-context.md), retained drafts, [review storage](reference/review-storage.md) and approval presentations. New `full-mvp-live` runs use the versioned transport from `idea_brief`. P116 and P117 propose a Files view for materials published for people, with a scoped list and on-demand opening. The [default-preset replay and ten-run measurements](evidence/2026-12-09-p117-default-api/README.md) cover retry, crash recovery, the Connect receiver, command latency and historical WAL growth.
 
-- [P117 — Replace intermediate workflow files with versioned data through the Forge API](proposals/117-versioned-forge-api-without-intermediate-files.md) combines the implemented [review-context contract](reference/review-context.md), retained drafts, review storage and approval presentations. New `full-mvp-live` runs use the versioned transport from `idea_brief`. P116 and P117 propose a Files view for materials published for people, with a scoped list and on-demand opening. The [default-preset replay and ten-run measurements](evidence/2026-12-09-p117-default-api/README.md) cover retry, crash recovery, the Connect receiver, command latency and SQLite WAL growth.
+- [P119 — Search latency and production admission](proposals/119-postgresql-execution-admission.md) covers search performance, a physical macOS restart and upgrades that change the daemon signature.
 
 The durable thin UI boundary lives in [`reference/query-projections-and-client-consumption-contract.md`](reference/query-projections-and-client-consumption-contract.md). New macOS UI proposals should depend on that reference contract and the UI action boundary, not on retired proposal text.
 

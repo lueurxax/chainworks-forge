@@ -187,7 +187,7 @@ class Lab(Fixture):
             return {}
         digest = sha(self.provider.read_bytes())
         pins = {'schema':'execution_source_provider_pins_v1', 'providers':[
-            {'provider':provider, 'peer_sha256':digest} for provider in ('codex','claude','gemini')]}
+            {'provider':provider, 'peer_sha256':digest} for provider in ('codex','claude','antigravity')]}
         return {'CHAINWORKS_SOURCE_PROVIDER_PINS':json.dumps(pins)}
 
     def start_relay(self):
@@ -313,10 +313,9 @@ def generic_catalog(artifacts, *, profiles=None, matrix_path=None):
     matrix = read(matrix_path or REPO / 'examples/agents/codex-model-variant-matrix.v1.json')
     backends = {p['backend_profile_id']: {'provider': matrix['provider'], 'model': p['model_id'], 'effort': p['effort']}
                 for p in matrix['production_profiles']}
-    backends['fixture'] = {'provider': 'auggie', 'mcp': []}
     backends['fixture_claude'] = {'provider': 'claude', 'mcp': []}
-    backends['fixture_gemini'] = {'provider': 'gemini', 'mcp': []}
-    profiles = profiles or {'alpha': 'fixture', 'beta': 'fixture'}
+    backends['fixture_antigravity'] = {'provider': 'antigravity', 'mcp': []}
+    profiles = profiles or {'alpha': 'codex_writer_high', 'beta': 'fixture_claude'}
     agents = [{'id': role, 'backend_profile': profile, 'prompt': 'Complete the assigned isolated archive replay.'}
               for role, profile in profiles.items()]
     agents[0].update(system_role='lead', permission_profile='LOCAL', lead_resolution_contract='LeadResolutionContract')

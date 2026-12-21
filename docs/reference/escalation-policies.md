@@ -8,9 +8,9 @@ Current head implements the P058 escalation-policy foundation and the first sche
 
 - Domain enums (`EscalationTierKind`, `EscalationTrigger`, `EscalationPauseReason`) and the `escalation_policy_v1` YAML schema with strict compile validation (`escalation_policy_unknown_backend_profile`, `escalation_policy_ambiguous_at_compile`, `escalation_policy_unsafe_for_side_effect_stage`).
 - `policy_hash` and binding data frozen into `RunPlan` at compile time.
-- Durable SQLite tables created by migrations `076_p058_escalation_schema.sql` (`escalation_ledger`, `escalation_execution_metadata`, `escalation_events`) and `077_p058_escalation_redaction_version.sql` (`redaction_version` enforced at insert time), with repository-layer JSON validation that holds even without sqlite json1.
-- Idempotency enforced at the persistence layer by migration `078_p058_escalation_idempotency.sql`: a unique index on `escalation_ledger(run_id, stage_id, agent_id, policy_id)` prevents duplicate chain creation, and a unique index on `escalation_execution_metadata(escalation_ledger_id, tier_id, tier_attempt_index)` enforces the proposal idempotency key (`run_id`, `stage_id`, `ledger_id`, `tier_id`, `tier_attempt_index`) at the tier-attempt grain.
-- Runtime resolution at agent-execution start (`control-plane/crates/engine/src/executor.rs`) reads the frozen `RunPlan` snapshot only — no live YAML fallback — and commits the `escalation_ledger` (insert-or-ignore), `agent_executions` row with escalation columns populated, and the first `escalation_execution_metadata` row inside a single SQLite transaction (per *Scheduler Transaction* below). A snapshot, repo, or policy-resolution error fails the agent execution closed rather than starting with null escalation fields.
+- The [execution catalog](../../control-plane/crates/db/src/session_store/relational/catalog.json) defines `escalation_ledger`, `escalation_execution_metadata` and `escalation_events`. Event writes require a valid `redaction_version` and repository JSON validation.
+- Ledger uniqueness covers `run_id`, `stage_id`, `stage_execution_id`, `agent_id` and `policy_id`. Metadata uniqueness covers `escalation_ledger_id`, `tier_id` and `tier_attempt_index`.
+- At execution start the [executor](../../control-plane/crates/engine/src/executor.rs) resolves policy from the frozen `RunPlan`. One PostgreSQL transaction records the ledger, agent execution and first metadata row. Missing or invalid policy inputs block execution. Live YAML cannot supply a replacement.
 - Policy matching prefers the InvokeAgent payload's `backend_profile_id` (the actual invoked agent's profile) over the stage owner binding, so non-owner tasks, retries, dynamic reviewers, and mediation invokes attribute to a `backend_profile`-bound policy correctly.
 - GraphQL `runEscalationReadback` query and MCP `runs.get` escalation-readback projection share field shape (see *Readback shape and authorization* below).
 - Pause-reason vocabulary (13 catalog entries) with `operator_action_hint` and `runbook_anchor` surfaced through readback; runbook stubs live under [`docs/runbooks/escalation/`](../runbooks/escalation/).
@@ -70,7 +70,7 @@ The system persists escalation data across several tables:
 `agent_execution_runtime_facts.would_select_tier_id`, `agent_execution_runtime_facts.would_select_trigger_raw`, `agent_execution_runtime_facts.would_select_decision_json`
 
 **JSON Validation:**
-Repository layer rejects malformed JSON even without sqlite json1. `escalation_events.payload_json` is additionally enforced against an allowlist before commit:
+The repository rejects malformed JSON. Before commit it also checks the allowlist for `escalation_events.payload_json`.
 
 - Top level must be a JSON object. Permitted keys: `digest_inputs`, `redacted_evidence_ref`, `tier_id`, `tier_kind_raw`, `trigger_raw`, `pause_reason_raw`, `event_kind_raw`, `policy_id`, `chain_attempt_index`, `digest_version`. Unknown keys (including alternate spellings) are rejected.
 - `digest_inputs` sub-object accepts only `failure_kind`, `output_settlement_state`, `validation_evidence_kind`, and `redacted_message_fragment_hash`.
@@ -93,7 +93,7 @@ Recovery-inconsistent triggers pause fail-closed with `escalation_recovery_incon
 
 ### Scheduler Transaction
 
-Settlement, trigger selection, digest calculation, frozen policy lookup, ledger lookup, readiness validation, capacity validation, ledger/event/metadata updates, and work-queue insert commit in one SQLite transaction. Provider launch occurs only after commit. Housekeeping uses the same compare-and-swap path and is idempotent.
+Settlement, trigger selection, digest calculation, frozen policy lookup, ledger lookup, readiness validation, capacity validation, ledger/event/metadata updates, and work-queue insert commit in one PostgreSQL transaction. Provider launch occurs only after commit. Housekeeping uses the same compare-and-swap path and is idempotent.
 
 ## Policy Schema
 
@@ -189,7 +189,7 @@ The system emits various metrics to monitor the health and performance of the es
 -   **`tier_dwell_share_of_chain`**: Source: `agent_execution_runtime_facts` tier dwell divided by remaining chain budget. Surface: GraphQL/report.
 -   **`chain_exhausted_total_by_terminal_tier_kind`**: Source: `escalation_chain_exhausted` grouped by final `tier_kind`. Surface: GraphQL/report counter.
 -   **`escalation_repeated_digest_no_progress_total`**: Source: `repeated_digest_no_progress` reaching per-tier or chain ceiling, labelled by `terminal_tier_kind` and `trigger_raw`. Surface: GraphQL/report; informs v2 default for `abort_after_repeated_digest_tier_count`.
--   **`escalation_commit_contention_total`**: Source: scheduler transaction `SQLITE_BUSY`/`LOCKED` bounded retries. Surface: `runtime_facts` -> GraphQL/report.
+-   For write contention, use the [storage health projection](query-projections-and-client-consumption-contract.md) to inspect writer waits and pressure. A delayed commit alone does not establish a provider failure.
 -   **`escalation_retry_after_parse_anomaly_total`**: Source: `Retry-After` parse anomaly runtime facts. Surface: GraphQL/report.
 -   **`escalation_provider_late_frame_after_detach_total`**: Source: late provider frames dropped after force-detached commit. Surface: event journal/report.
 
@@ -227,7 +227,7 @@ Default chains entering an Antigravity tier pause immediately after its allowed 
 -   **`retry_after_parser_order`**: numeric seconds, then HTTP-date, then `parse_anomaly` runtime fact with lower-bound clamp; past-due values clamp to 5s.
 -   **`retry_after_precedence`**: chain, human, and per-tier deadlines win over provider `Retry-After`; if clamped `Retry-After` plus outage credit exceeds a deadline, pause immediately with `escalation_deadline_elapsed` or `human_tier_deadline_elapsed` instead of waiting.
 -   **`shutdown_drain_seconds`**: 30.
--   **`sqlite_busy_retry`**: max 8 scheduler-transaction retries on `SQLITE_BUSY` or `SQLITE_LOCKED`, exponential backoff with full jitter, total contention wait <= 200ms, non-attempt-consuming, emits `escalation.commit_contention.retry` and `escalation_commit_contention_total`.
+-   The execution owner bounds lock and statement waits during [write admission](../../control-plane/crates/db/src/pool.rs). Check committed state before retrying an interrupted operation.
 
 ## Problem Statement
 
@@ -318,7 +318,7 @@ Chainworks currently has isolated conflict mediation and same-profile implementa
 
 ## Migration Evidence Plan
 
-- **Drill:** populated SQLite fixture with mixed pre/post-escalation runs, forward migration, projection rebuild, MCP/GraphQL/report parity assertions, no row-count drift on `agent_executions`, `escalation_ledger` empty for pre-escalation runs, `redaction_version` stamped
+- For the recovery drill, use an isolated PostgreSQL store with runs from before and after escalation support. Rebuild projections, compare MCP, GraphQL and report readback, verify unchanged execution counts, and check that older runs have no escalation ledger and new events include `redaction_version`.
 - **Phase 3 Artifact Drill:** release evidence keeps fixtures proving recovery does not silently discard settled `mediation_response` or `human_decision` artifacts before broad GA
 - **Phase 3 Shutdown Drill:** implementation tests prove startup force-detach replay for a running escalation execution, no `InvokeAgent` relaunch, paused ledger, runtime facts, failed stage, and blocked run; release evidence may add a live SIGTERM soak showing `force_detach_replay` and `late_frame_after_detach` metrics under operator restart conditions
 - **Resume:** pre-escalation snapshots read null `policy_id` as inactive ledger; later `escalation_policies` edits produce `escalation_policy_drift` requiring external operator acknowledgement
@@ -351,7 +351,7 @@ Raw event names are authoritative; clients must round-trip unknown values throug
 - `escalation.compile_failed`
 - `escalation.provider_late_frame_after_detach`
 - `escalation.retry_after.parse_anomaly`
-- `escalation.commit_contention.retry`
+- `escalation.commit_contention.retry` is a historical event identifier. Use writer diagnostics for the current store.
 - `escalation.drift.pending_ack_dwell_threshold`
 
 ### GraphQL
@@ -398,7 +398,7 @@ The `rollout_contract_v1` defines the requirements and behavior for the P058 rol
 The proposal addresses numerous review feedback items, categorized by source (e.g., APPLE, REL, MAC, UI). Resolutions include:
 - Removing governed macOS server mutations and making `DriftReviewSheet` read-only.
 - Pinning `EscalationReadAdapter` ownership and `EscalationPresentationStyle` for UI consistency.
-- Specifying shutdown drain handoff, SQLite `BUSY/LOCKED` retry logic, and recovery-cancelled marker commits.
+- Specifying shutdown drain handoff, bounded PostgreSQL write admission, and recovery-cancelled marker commits.
 - Adding specific metrics (`escalation_repeated_digest_no_progress_total`).
 - Clarifying human-tier outage credit.
 - Pinning SF Symbols resolution, `NSApp.requestUserAttention`, `DriftReviewSheet` dismissal policy, Dock badge derivation, `MenuBarExtra` compact item rendering, pause card behavior, full keyboard access tab order, and `NSPasteboard` writes.

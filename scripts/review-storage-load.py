@@ -128,10 +128,9 @@ class StorageLab(Lab):
             "GIT_CONFIG_NOSYSTEM":"1", "GIT_TERMINAL_PROMPT":"0",
             "CHAINWORKS_INVOKE_AGENT_GLOBAL_CAP":"20",
             "CHAINWORKS_INVOKE_AGENT_PER_RUN_CAP":"2",
-            "CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_AUGGIE":"20",
             "RUST_LOG":"info,db::writer=debug,db::pool=debug",
         }
-        for provider in ("CODEX", "CLAUDE", "AUGGIE", "ANTIGRAVITY", "GEMINI", "JUNIE"):
+        for provider in ("CODEX", "CLAUDE", "ANTIGRAVITY"):
             env[f"CHAINWORKS_{provider}_ACP_BINARY"] = str(self.provider)
         if (hasattr(self, "registered_peer_sha256")
                 and hashlib.sha256(self.provider.read_bytes()).hexdigest() != self.registered_peer_sha256):
@@ -407,7 +406,7 @@ def fixture(lab, ordinal, backend, waves=PUBLICATION_WAVES):
 def ready_fixture(lab, ordinal, backend, waves=PUBLICATION_WAVES):
     names = ("proposal_review_alpha", "proposal_review_beta")
     catalog = generic_catalog({name:".json" for name in names},
-        profiles={"alpha":"codex_writer_high","beta":"fixture_claude" if ordinal<8 else "fixture_gemini"})
+        profiles={"alpha":"codex_writer_high","beta":"fixture_claude" if ordinal<8 else "fixture_antigravity"})
     stages = {"ready":{"type":"manual_gate","label":"Ready for placement","owner":"alpha",
                        "approval":"required","transitions":[{"to":"wave_0","when":"approval.granted == true"}]}}
     specifications = {}
@@ -847,7 +846,7 @@ def saturation_evidence(run_ids, begins):
     if tier not in TIERS or len(set(run_ids)) != tier or len(begins) != 2*tier:
         raise ValueError("incomplete native saturation population")
     expected = {(run,"wave_0_"+role):provider for ordinal,run in enumerate(run_ids)
-                for role,provider in (("alpha","codex"),("beta","claude" if ordinal<8 else "gemini"))}
+                for role,provider in (("alpha","codex"),("beta","claude" if ordinal<8 else "antigravity"))}
     peers = []
     counts = {}
     for event in begins:

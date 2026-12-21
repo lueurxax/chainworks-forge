@@ -92,7 +92,7 @@ Readers must use this precedence:
 2.  supporting evidence such as `outcomeEnvelopeJSON`, `providerReceiptJSON`, and validation payloads,
 3.  coarse legacy fields like `AgentStatus` only when canonical columns are absent.
 
-**Data Authority Rule**: SQLite rows are authoritative. GraphQL, MCP, filesystem artifacts, report JSON, and SwiftData projections are readback or evidence surfaces only.
+**Data authority**. The [PostgreSQL execution store](review-storage.md#storage-ownership-and-placement) holds the committed outcome. GraphQL, MCP, filesystem artifacts, report JSON and SwiftData projections provide readback and evidence.
 
 Raw receipts or transcripts must never silently override canonical persisted outcome truth.
 
@@ -208,9 +208,9 @@ Readers must therefore interpret agent-level execution truth in this order:
 Two escalation invariants directly affect recovery readers:
 
 - **Overlap-free tier**: `escalation.tier_advanced` is emitted only after the previous tier reaches a settled terminal outcome, and no ledger holds more than one active tier. Force-detach windows therefore cannot double-charge provider quota.
-- **Single scheduler transaction**: settlement, trigger selection, digest calculation, frozen policy lookup, readiness/capacity validation, and all `escalation_ledger` / `escalation_events` / `escalation_execution_metadata` updates commit in one SQLite transaction. Provider launch occurs only after commit.
+- **Single scheduler transaction**: settlement, trigger selection, digest calculation, frozen policy lookup, readiness/capacity validation, and all `escalation_ledger` / `escalation_events` / `escalation_execution_metadata` updates commit in one PostgreSQL transaction. Provider launch occurs only after commit.
 
-Full policy schema, pause-reason catalog, and Phase 2+ recovery contracts (force-detach replay, shutdown drain, SQLITE_BUSY retry budget) live in [escalation-policies.md](escalation-policies.md).
+Full policy schema, pause-reason catalog, and Phase 2+ recovery contracts (force-detach replay, shutdown drain, bounded write admission) live in [escalation-policies.md](escalation-policies.md).
 
 ### Rust ACP runtime facts are durable execution truth
 
@@ -606,7 +606,7 @@ High-signal proof owners include:
 -   `ResumeManagerTests` for interrupted-run classification and approval restore behavior,
 -   `RecoveryCoordinatorTests` for narrow recovery action ownership,
 -   failed-stage evidence and report/recovery fallback suites,
--   `control-plane/crates/db/tests/proposal_083_migrations.rs` for additive SQLite execution-truth migrations,
+-   `control-plane/crates/db/tests/proposal_083_migrations.rs` for execution schema invariants and historical migration descriptors,
 -   `docs/evidence/083/` fixtures for command idempotency, shutdown, cancellation, late output, UI, metrics, and macOS behavior,
 -   `./scripts/test-gate.sh proposal-083` / `./scripts/test-gate.sh p083` for the retained execution-truth ownership proof gate,
 -   `./scripts/test-gate.sh proposal-058` for Rust ACP runtime facts, claim/start ownership,

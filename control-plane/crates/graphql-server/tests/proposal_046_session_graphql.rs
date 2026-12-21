@@ -39,16 +39,12 @@ use graphql_server::types::session::{
     P046LiveCredential, P046LivePrincipalHandle,
 };
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
-
-fn make_schema(pool: sqlx::PgPool) -> AppSchema {
-    let events = event_bus::new_bus(16);
+fn build_p046_schema(
+    pool: sqlx::PgPool,
+    bus_cap: usize,
+    config: Option<P046Config>,
+) -> (AppSchema, engine::event_bus::EventSender) {
+    let events = event_bus::new_bus(bus_cap);
     let handler = Arc::new(CommandHandler::new(
         pool.clone(),
         events.clone(),
@@ -1096,43 +1092,16 @@ async fn proposal_046_emit_lag_metric_is_recorded_on_subscription_delivery() {
             .data(table_operator_principal()),
     );
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-    // Seed an actual event row so the DB lookup finds something.
-    sqlx::query(
+    pg_test_support::execute!(
+        &pool,
         "INSERT INTO session_events (id, lineage_id, generation_id, event_type, recorded_at) VALUES ($1, $2, $3, 'created', datetime('now'))",
-    )
-    .bind("evt-lag-001")
-    .bind(lineage_id)
-    .bind(gen_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    // Emit a session event to trigger a subscription delivery.
-    let run_id_parsed: RunId = run_id.parse().unwrap();
-    events
-        .send(DomainEvent::SessionEventRecorded {
-            run_id: run_id_parsed,
-        })
-        .ok();
-
-    // Wait briefly for the subscription to deliver.
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while let Some(_) = stream.next().await {
-            break;
-        }
-    })
-    .await
-    .ok();
-
-    // Verify the emit-lag metric was recorded.
-    // We only need to verify the counter was incremented, not the exact value.
-    // Use get_p046_emit_lag_p95 as a proxy — if it's Some, at least one sample was recorded.
-    // This test is best-effort: DB-side timing is nondeterministic.
-    let sample = db::metrics::get_p046_emit_lag_p95();
-    // The emit-lag p95 may or may not be Some depending on whether the event was processed
-    // before timeout. If it is Some, verify it's a plausible value (< 1000ms).
-    if let Some(p95) = sample {
+        "evt-lag-001",
+        &lineage.id,
+        &gen.id,
+    );
+    let _ = events.send(DomainEvent::SessionEventRecorded { run_id: run_id.parse().unwrap() });
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await;
+    if let Some(p95) = db::metrics::get_p046_emit_lag_p95() {
         assert!(p95 < 1000, "emit-lag p95 must be < 1000ms; got {p95}ms");
     }
 }
@@ -1395,12 +1364,6 @@ async fn proposal_046_file_backed_principal_revocation_observed_by_live_handle()
     assert!(live_handle.auth_ok("other-operator").await);
 }
 
-// ── Positive generation_without_lineage health test ───────────────────────────
-//
-// Inserts a session_generation whose lineage_id references a lineage scoped to this run
-// (via agent_executions → stage_executions.run_id) but for which NO session_lineage row
-// exists in this run. Verifies that sessionHealth produces a generation_without_lineage warning.
-
 #[tokio::test]
 async fn proposal_046_health_generation_without_lineage_detected() {
     let run_id = "00000000-0000-0000-0000-000000000701";
@@ -1413,47 +1376,12 @@ async fn proposal_046_health_generation_without_lineage_detected() {
         run_id,
     );
     let orphan_lineage_id = "orphan-lineage-id-health-test";
-    let agent_exec_id = "agent-exec-orphan-test";
-    sqlx::query(
-        r#"INSERT INTO agent_executions
-           (id, stage_execution_id, agent_id, provider, model, status, started_at,
-            session_lineage_id, invocation_owner_key, session_reuse_scope)
-           VALUES ($1, $2, 'agent-a', 'codex', 'gpt-5', 'completed', '2026-01-01T00:00:00Z',
-                   $3, 'stage:test-key', 'run')"#,
-    )
-    .bind(agent_exec_id)
-    .bind(stage_exec_id)
-    .bind(orphan_lineage_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    // A lineage belonging to another run must not satisfy this run's check.
-    let other="00000000-0000-0000-0000-000000000702";
-    seed_run(&pool,other).await;
-    sqlx::query("INSERT INTO session_lineages(id,run_id,agent_id,lineage_id,session_reuse_scope,created_at)
-        VALUES($1,$2,'test-agent',$1,'run','2026-01-01T00:00:00Z')")
-        .bind(orphan_lineage_id).bind(other).execute(&pool).await.unwrap();
-    sqlx::query(
-        r#"INSERT INTO session_generations
-           (id, lineage_id, generation, invocation_owner_key, provider_session_id,
-            binding_fingerprint, working_directory, workspace_mode, runtime_provider, runtime_model,
-            status, turn_count, estimated_input_tokens, cumulative_prompt_tokens, cumulative_cost_cents,
-            created_at)
-           VALUES ($1, $2, 1, 'stage:test-key', NULL, 'bp-fingerprint', '/ws', 'worktree',
-                   'codex', 'gpt-5', 'active', 0, 0, 0, 0, '2026-01-01T00:00:00Z')"#,
-    )
-    .bind("orphan-generation-id")
-    .bind(orphan_lineage_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let schema = make_schema_with_p046(pool);
-    let query = format!(
-        r#"{{ sessionHealth(runId: "{run_id}") {{
-            state
-            warnings {{ reasonCode severity }}
-        }} }}"#
+    pg_test_support::execute!(
+        &pool,
+        "INSERT INTO agent_executions (id, stage_execution_id, agent_id, provider, model, status, started_at, session_lineage_id, invocation_owner_key, session_reuse_scope) VALUES ($1, $2, 'agent-a', 'codex', 'gpt-5', 'completed', '2026-01-01T00:00:00Z', $3, 'stage:test-key', 'run')",
+        "agent-exec-orphan-test",
+        stage_exec_id,
+        orphan_lineage_id,
     );
     pg_test_support::execute!(&pool, "PRAGMA foreign_keys = OFF");
     pg_test_support::execute!(
@@ -1584,9 +1512,4 @@ async fn proposal_046_agent_execution_schema_excludes_raw_sensitive_fields() {
     let rf = type_field_names(&schema, "AgentExecutionRuntimeFacts").await;
     assert!(!rf.contains(&"invocationOwnerKey".to_string()));
     assert!(!rf.contains(&"providerSessionId".to_string()));
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

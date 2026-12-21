@@ -26053,15 +26053,15 @@ fn merge_contract_repair_result(initial: &mut acp::ExecutionResult, repair: acp:
 }
 
 #[cfg(test)]
-#[path = "executor_p039_readback_tests.rs"]
+#[path = "executor/tests/p039_readback.rs"]
 mod p039_readback_tests;
 
 #[cfg(test)]
-#[path = "executor_direct_file_ref_tests.rs"]
+#[path = "executor/tests/direct_file_ref.rs"]
 mod direct_file_ref_tests;
 
 #[cfg(test)]
-#[path = "executor_run_state_tests.rs"]
+#[path = "executor/tests/run_state.rs"]
 mod run_state_output_tests;
 
 #[cfg(test)]

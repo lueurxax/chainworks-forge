@@ -50,7 +50,7 @@ async fn fixture() -> anyhow::Result<Fixture> {
         body: "source".into(),
         workspace_root_path: None,
         project_key: None,
-        status: IdeaStatus::Active,
+        status: domain::idea::IdeaStatus::Active,
         created_at: Utc::now(),
         archived_at: None,
     };

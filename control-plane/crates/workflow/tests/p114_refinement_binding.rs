@@ -46,14 +46,14 @@ fn compile_with_local_settings(workflow: &serde_yaml::Value, settings: serde_jso
         frozen_wf["workflow"]["execution"]["proposal_repair_backend_profile"] =
             serde_json::to_value(sel)?;
     }
-    resume(&frozen_wf.to_string(), &cat.to_string())
+    resume(&frozen_wf.to_string(), &catalog.to_string())
 }
 
 #[test]
 fn p114_backend_override_freezes_only_refinement_and_preserves_initial_writer() {
     let mut workflow = targeted_workflow();
     workflow["workflow"]["execution"]["proposal_repair_backend_profile"] = "p114_local_text".into();
-    let plan = compile_with_local_profile(&workflow).unwrap();
+    let plan = compile_with_local_settings(&workflow, json!({})).unwrap();
     let task = &plan.states["state_5_proposal_refined"].tasks[0];
     assert_eq!(task.agent.provider, "ollama_text");
     assert_eq!(task.agent.backend_profile_id.as_deref(), Some("p114_local_text"));

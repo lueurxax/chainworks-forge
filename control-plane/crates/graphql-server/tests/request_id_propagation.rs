@@ -40,14 +40,6 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use uuid;
 
-async fn test_pool() -> PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
-
 async fn make_idea(pool: &PgPool, id: IdeaId) {
     let idea = Idea {
         id,
@@ -296,9 +288,4 @@ async fn request_id_propagates_through_graphql_and_mcp_and_journal() {
     assert_eq!(persisted.as_deref(), Some(inbound));
     assert_eq!(surface.as_deref(), Some("graphql"));
     assert_eq!(echoed.as_deref(), Some(inbound));
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

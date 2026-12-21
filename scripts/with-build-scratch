@@ -12,6 +12,8 @@ import time
 
 
 def signal_group(process, signum):
+    if signum and getattr(process, 'group_relay_closed', False):
+        return False
     try:
         os.killpg(process.pid, signum)
         return True
@@ -71,7 +73,19 @@ def run(mode, reports, command):
                 CARGO_LLVM_COV_BUILD_DIR=str(scratch / "cargo-coverage-build"),
                 LLVM_PROFILE_FILE=str(profiles / "%p-%m.profraw"),
             )
-        process = subprocess.Popen(command, env=env, start_new_session=True)
+        launcher = subprocess.Popen
+        options = {}
+        if "CHAINWORKS_QUALIFICATION_SESSION_REGISTRIES" in os.environ:
+            import runpy
+            launcher = runpy.run_path(str(Path(__file__).with_name("review-storage-process.py")))["SessionProcess"]
+            gate = str(Path(__file__).resolve().with_name("test-gate.sh"))
+            if (mode == "gate" and command == [gate, "review-storage"]
+                    and "CHAINWORKS_REVIEW_STORAGE_CONTAINER_OWNER" in env):
+                if ("CHAINWORKS_TEST_GATE_ROOT_DIR" in env or "BASH_ENV" in env or "ENV" in env
+                        or any(k.startswith("CHAINWORKS_XCODE_SHIM_") for k in env)):
+                    raise ValueError("attestation gate entry override")
+                options["relay_attestation_gate"] = True
+        process = launcher(command, env=env, start_new_session=True, **options)
         if received is not None:
             signal_group(process, received)
         status = process.wait()

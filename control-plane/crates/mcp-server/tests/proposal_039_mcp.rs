@@ -400,6 +400,44 @@ async fn p039_existing_run_and_report_reads_receive_compact_scoped_links() {
 }
 
 #[tokio::test]
+async fn p039_list_readback_matches_detail_order_and_scope_across_batch_boundaries() -> anyhow::Result<()> {
+    use engine::run_carry_forward::readback;
+    let (_mcp, pool) = server().await;
+    seed(&pool, true).await;
+    let mut principal = operator();
+    let config = readback::ReadbackConfig { enabled: true, reconcile_available: true };
+    let source = SOURCE.parse::<domain::ids::RunId>()?;
+    let successor = SUCCESSOR.parse::<domain::ids::RunId>()?;
+    let mut ids = vec![successor];
+    ids.extend((0..65).map(|_| domain::ids::RunId::new()));
+    ids.extend([source, successor, source]);
+    let fields = readback::authorized_fields_for_runs(&pool, &ids, &principal, config).await?;
+    assert_eq!(fields.len(), ids.len());
+    for (id, value) in ids.iter().zip(&fields) {
+        let detail = readback::authorized_links(&pool, *id, &principal, config).await?;
+        assert_eq!(*value, readback::public_fields(&detail)?);
+    }
+    assert_eq!(fields[0]["continued_from_run_id"], SOURCE);
+    assert_eq!(fields[66]["continued_as_run_id"], SUCCESSOR);
+    assert_eq!(fields[66], fields[68]);
+    assert!(fields[1]["carry_forward_readback"].is_null());
+
+    for allowed in [SOURCE, SUCCESSOR] {
+        principal.run_scope = Some(vec![allowed.into()]);
+        let scoped = readback::authorized_fields_for_runs(&pool, &ids, &principal, config).await?;
+        assert_eq!(scoped.len(), ids.len());
+        assert!(scoped.iter().all(|row| row == &json!({
+            "continued_from_run_id":null,"continued_as_run_id":null,"carry_forward_readback":null
+        })));
+    }
+    principal.run_scope = Some(vec![SOURCE.into(), SUCCESSOR.into()]);
+    assert_eq!(readback::authorized_fields_for_runs(&pool, &ids, &principal, config).await?, fields);
+    pool.close().await;
+    assert!(readback::authorized_fields_for_runs(&pool, &[source], &principal, config).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn p039_resources_preserve_middle_chain_parity_scope_and_abort() {
     async fn resource(mcp: &McpServer, uri: &str, p: &auth::Principal) -> Value {
         let req = serde_json::from_value(json!({"jsonrpc":"2.0","id":39,"method":"resources/read","params":{"uri":uri}})).unwrap();

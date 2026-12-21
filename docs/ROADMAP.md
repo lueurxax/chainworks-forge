@@ -23,7 +23,7 @@ These are not active workstreams:
   - Do not expand scope.
 - **P066** provider toolchain cache mapping.
   - Treat as completed / reference prerequisite.
-  - Do not reopen it for settlement, retry, SQLite pressure, or control-plane boundary work.
+  - Do not reopen it for settlement, retry, database pressure, or control-plane boundary work.
 - **P073** freeze mode.
   - Operating mode, not a product feature.
 - **P084** executable rollout-gate template and proposal readiness contract.
@@ -39,9 +39,10 @@ These are not active workstreams:
 - **P046** session observability via GraphQL.
   - Stable truth lives in [rust-control-plane.md](reference/rust-control-plane.md#graphql) and [test-gates.md](reference/test-gates.md#session-observability-graphql).
   - The GraphQL schema includes the P046 read/subscription surface by default; disabled-schema mode is retained only for rollback and compatibility proof.
-- **P087** local storage tiering, read-path liveness, and SQLite exit criteria.
-  - Operational truth lives in [query-projections-and-client-consumption-contract.md](reference/query-projections-and-client-consumption-contract.md) and [rust-control-plane.md](reference/rust-control-plane.md).
-  - SQLite remains compact canonical state; high-volume evidence is file-spooled.
+- [PostgreSQL execution and recovery](reference/review-storage.md) cover the managed store, publication, backup and restart.
+  - The [qualification register](evidence/review-storage/postgres-transition/README.md) records results for individual builds. [Search performance and production admission](proposals/119-postgresql-execution-admission.md) remain separate decisions.
+- **P087** covers [storage tiering and read-path liveness](reference/query-projections-and-client-consumption-contract.md).
+  - The daemon spools high-volume evidence to files and commits its metadata in PostgreSQL.
 - **Durable side-effect ledger / P078**.
   - Treated as implemented baseline in [rust-control-plane.md](reference/rust-control-plane.md).
   - Release settlement, retry blocking, and reconciliation remain outside normal retry/continuation.
@@ -59,7 +60,7 @@ These are not active workstreams:
 - **P083** execution-truth ownership invariants.
   - Durable run/stage/agent/approval/artifact/side-effect ownership and recovery truth lives in [execution-truth-and-recovery.md](reference/execution-truth-and-recovery.md).
 - **P079** contract-aware output repair and provider fallback.
-  - Implemented for the current safe repair/recovery scope. Wired pieces include the SQLite migration, domain types, repair-event/lease repos, GraphQL/MCP/run-report readback, Swift DTO/presenter support, read-only macOS inspector surfacing, MCP runtime receipt sanitization, crash-consistent materialization, Junie plan-evidence capture/redaction, bounded transcript/provider-envelope recovery, deterministic-fixture same-session repair, and the retained `proposal-079`/`p079` gate aliases.
+  - Implemented for the current safe repair/recovery scope. The [repair catalog](reference/output-contracts-failure-evidence-and-recovery.md#repair-storage) supports the domain types, repair-event and lease repositories, GraphQL/MCP/run-report readback, Swift DTO/presenter support, read-only macOS inspector surfacing, MCP runtime receipt sanitization, crash-consistent materialization, Junie plan-evidence capture/redaction, bounded transcript/provider-envelope recovery, deterministic-fixture same-session repair, and the retained `proposal-079`/`p079` gate aliases.
   - Controlled provider fallback dispatch, projection artifact rebuild/recovery sweep, independent plan-evidence purge, and production same-session repair for advisory-only providers remain future work.
   - Operational truth lives in [output-contracts-failure-evidence-and-recovery.md](reference/output-contracts-failure-evidence-and-recovery.md#p079-output-contract-repair-and-fallback-details).
   - Keep scoped to contract-output repair/fallback.

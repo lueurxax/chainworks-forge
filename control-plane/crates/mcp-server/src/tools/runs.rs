@@ -453,15 +453,7 @@ pub async fn execute_with_readback_config(
             serde_json::Value::Array(rows) => rows.as_mut_slice(),
             other => std::slice::from_mut(other),
         };
-        for row in rows {
-            if let Some(id) = row["id"].as_str().and_then(|s| s.parse::<RunId>().ok()) {
-                let fields =
-                    super::run_continuations::compact_fields(pool, id, principal, config).await?;
-                if let Some(object) = row.as_object_mut() {
-                    object.extend(fields.as_object().expect("compact object").clone());
-                }
-            }
-        }
+        super::run_continuations::attach_compact_rows(pool, rows, principal, config).await?;
     }
     Ok(value)
 }
@@ -2289,13 +2281,26 @@ mod tests {
         assert_eq!(rollout["p117_full_cutover_status"], "hold");
         assert!(rollout["p083_shutdown_queue_rank"].is_null());
         let migrations = rollout["applied_migrations"].as_array().unwrap();
-        assert_eq!(migrations.len(), 8);
-        for migration in migrations {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../..")
-                .join(migration["filename"].as_str().unwrap());
-            let bytes = std::fs::read(path)?;
-            assert_eq!(migration["sha256"], db::evidence_spool::sha256_hex(&bytes));
+        // Logical migration_plan_v1 identities survive the PostgreSQL cutover.
+        // Keep the original digests independent of the installed ledger and
+        // descriptor constants. The deployment has no archived DDL to open.
+        let definitions = [
+            ("087_p083_001_artifact_lineage_report_kind.sql", "3ccb22b756dcd9dad5d651f2cb0c0ce4b6d50e6baf2fcd160dc28ede7eb41994"),
+            ("088_p083_002_command_idempotency_generations.sql", "4ec5aff57d1abe698393c2b05636022b7830545bdc8b686eb2142a49bd182581"),
+            ("089_p083_003_shutdown_receipts_and_signals.sql", "5f17e34f887dbc1236d9e38ffda292e32040a693fda44619fc74410e5d9ec22c"),
+            ("090_p083_004_cancel_late_output_overflow.sql", "7813d51d4a9ec8e93d1840e6618a91bf888abd461caa26a3d68c7e29d4e0a2f3"),
+            ("091_p083_005_enforcement_and_rollback.sql", "b4bf841234167746e553f460dfca9f3d43706a7fa206a2514900dd30a18f0707"),
+            ("092_p083_006_durable_monotonic_clock.sql", "cbde9e6662cfe55cbda5cd13b120bf6029eafbbed2eee4d6d3fa3a9c2e44e46a"),
+            ("093_p083_007_provider_cancellation_intent_and_process_fate.sql", "85f89614adfe72cd251ae30faa53a07938e342d8667094ec7569606955702900"),
+            ("094_p083_008_signal_dispatching_state.sql", "749d02ae23713f4a6e0a31ef9a2516d6ae0cf5d3d7db5a93089a5de48ece5356"),
+        ];
+        assert_eq!(migrations.len(), definitions.len());
+        for (migration, (name, digest)) in migrations.iter().zip(definitions) {
+            assert_eq!(migration["filename"], format!("control-plane/crates/db/migrations/{name}"));
+            assert_eq!(migration["logical_id"], name[4..].trim_end_matches(".sql"));
+            assert_eq!(migration["sha256"], digest);
+            assert_eq!(migration["schema_version"], "migration_plan_v1");
+            assert!(migration["applied_at"].as_str().is_some_and(|s| !s.is_empty()));
             assert_eq!(migration["state"], "applied");
             assert_eq!(migration["verification_query_result"], "zero_rows");
         }

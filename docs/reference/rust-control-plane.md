@@ -1,6 +1,6 @@
 # Rust Control Plane
 
-Stable reference for the Rust + SQLite local control-plane daemon.
+The local Rust daemon requires PostgreSQL for workflow execution. The [qualification register](../evidence/review-storage/postgres-transition/README.md) records the current candidate and production admission separately. The gate uses only PostgreSQL, including for comparison and cold recovery.
 
 This document describes the implemented system at `control-plane/`. It is not a proposal or future-state design.
 
@@ -25,7 +25,7 @@ The Rust control-plane daemon is a server-side parity replica of the orchestrati
 - **escalation policy resolution, trigger classification, blocker digest calculation, and policy lifecycle management**
 - projection updates for read models
 - ACP runtime adapter coordination
-- escalation ledger persistence (domain enums, three SQLite tables, repo-layer redaction enforcement, `run_escalation_readback` GraphQL query) and P058 tier selection writer (`engine/src/shadow_escalation.rs`) populating `would_select_*` diagnostics while advancing durable ledger/event readback for owned active tiers
+- escalation ledger persistence (domain enums, three PostgreSQL tables, repo-layer redaction enforcement, `run_escalation_readback` GraphQL query) and P058 tier selection writer (`engine/src/shadow_escalation.rs`) populating `would_select_*` diagnostics while advancing durable ledger/event readback for owned active tiers
 
 The daemon runs alongside the desktop application on the same machine. During the current phase, the SwiftUI client remains the canonical user-facing owner. The daemon provides shadow truth through GraphQL and MCP, validated before any authority transfer.
 
@@ -34,7 +34,7 @@ The daemon runs alongside the desktop application on the same machine. During th
 This reference covers:
 
 - the Rust workspace structure and crate responsibilities
-- the persistence model (SQLite schema, WAL mode, projections)
+- the persistence model (PostgreSQL schema, recovery and projections)
 - the workflow engine (state machine, transitions, fan-out, loops)
 - the ACP transport layer and provider adapters
 - the northbound boundary (GraphQL + MCP)
@@ -45,7 +45,7 @@ It does not cover the SwiftUI operator shell or the implemented thin-client read
 
 ## Architecture
 
-The `control-plane/` workspace contains nine production crates and test-only SQLite and frozen-fixture support crates. It builds a single daemon binary.
+The `control-plane/` workspace contains nine production crates and test-only PostgreSQL and frozen-fixture support crates. It builds a single daemon binary.
 
 ```text
                    GraphQL clients           MCP clients
@@ -76,7 +76,7 @@ The `control-plane/` workspace contains nine production crates and test-only SQL
                |              |                             |
                +-------+------+------+------+---------------+
                        |             |      |
-                    SQLite         ACP    local FS
+                  PostgreSQL       ACP    local FS
                   (db crate)    adapters  (artifacts)
 ```
 
@@ -85,7 +85,7 @@ The `control-plane/` workspace contains nine production crates and test-only SQL
 | Crate | Path | Role |
 |---|---|---|
 | `domain` | `crates/domain/src/lib.rs` | Value types, status enums, commands, events, and escalation ledger models. No I/O. |
-| `db` | `crates/db/src/lib.rs` | SQLite pool, migrations, repository modules (including escalation, output contract repair), work item types. |
+| `db` | `crates/db/src/lib.rs` | PostgreSQL pool, schema verification, repository modules (including escalation, output contract repair), work item types. |
 | `auth` | `crates/auth/src/lib.rs` | Bearer principals, principal-table loading, caller-class derivation, and shared boundary authorization helpers. |
 | `workflow` | `crates/workflow/src/lib.rs` | YAML workflow definition parsing, agent catalog loading, `RunPlan` compilation, and `PhaseBLeadResolver` compatibility mapping. |
 | `acp` | `crates/acp/src/lib.rs` | ACP runtime manager, per-provider adapters, JSON-RPC 2.0 stdio transport. |
@@ -237,7 +237,7 @@ Note: Main sync and knowledge capsule logic is currently in **Phase 0 contract f
 
 ## Durable side-effect ledger
 
-The daemon uses a durable side-effect ledger for irreversible or externally visible release operations such as `git_push` and `connect_upload`. Native release services create compact SQLite intent before an external write and store large evidence in the file spool, so retry, recovery, and operator readback can distinguish "not started" from "started but unsettled."
+The daemon uses a durable side-effect ledger for irreversible or externally visible release operations such as `git_push` and `connect_upload`. Native release services create a compact PostgreSQL intent before an external write and store large evidence in the file spool, so retry, recovery, and operator readback can distinguish "not started" from "started but unsettled."
 
 ### Lifecycle and safety rules
 
@@ -252,7 +252,7 @@ Statuses that block ordinary mutation are `prepared`, `executing`, `externally_o
 
 ### Evidence and settlement
 
-Side-effect settlement records compact lifecycle truth in SQLite and stores bulky evidence under the run artifact root using the evidence spool. The release evidence manifest covers:
+Side-effect settlement records compact lifecycle state in PostgreSQL and stores bulky evidence under the run artifact root using the evidence spool. The release evidence manifest covers:
 
 - `release-receipt.json`
 - `stdout.log`
@@ -443,7 +443,7 @@ Escalation state is persisted in three main tables:
 2. `escalation_execution_metadata`: Stores per-attempt attribution (tier_id, trigger, digest_version).
 3. `escalation_events`: A journal of transitions (tier_advanced, chain_exhausted, pause_reason).
 
-The system's persistence model is designed to keep SQLite as a compact canonical state, storing high-volume evidence in file-backed storage, and facilitating hot operator reads on projections or bounded snapshots.
+The daemon commits workflow state in PostgreSQL. Read APIs use scoped projections and bounded snapshots. The file spool holds large execution evidence.
 
 Flat repository records use their canonical Rust struct fields as the source for DB adapters.
 `crates/db/build-support/records.rs` reads those fields; `record_policies.rs` selects
@@ -456,20 +456,15 @@ valid values, SQL error causes, strict/relaxed dates and legacy defaults remain 
 Security checks and exceptional structured records stay handwritten.
 Use managed Cargo for builds and direct crate tests; relocation tests exercise the actual build entry point.
 
-### SQLite configuration
+### PostgreSQL execution store
 
-The `db` crate creates the pool at `crates/db/src/pool.rs`:
+The [packaged daemon](local-daemon-lifecycle-supervision-and-packaging.md#postgresql-startup-safety) installs and restarts the bundled PostgreSQL server. The [storage service](../../control-plane/crates/daemon/src/review_storage.rs) checks the authenticated binding, schema revision and exclusive lease before starting workers. Missing bound data, incompatible schema, an unavailable server or a competing owner block startup. See [recovery and operator controls](review-storage.md#routes-backup-and-recovery).
 
-- WAL journal mode (concurrent readers + one writer)
-- 30-second busy timeout
-- Up to 5 connections
-- Auto-create database file if missing
-- Migrations applied automatically on pool creation
+Commands, revocation, progress, sessions, queue ownership, publication, projections and source-authorized search use the same PostgreSQL store. A cold restore verifies the store identity, snapshot, pinned objects and archive before exposing restored work. See [review storage](review-storage.md) for the operator boundary.
 
 ### Capacity-aware scheduling and backpressure
 
-The active local target keeps SQLite as the source of truth and scales by bounding
-work rather than by adding external infrastructure:
+The daemon limits active work independently of the number of open runs.
 
 - 5 active runs should be stable without operator babysitting.
 - 10 active runs are allowed only when executor backpressure keeps active agent executions bounded.
@@ -480,10 +475,9 @@ work rather than by adding external infrastructure:
 - Capacity pressure leaves work pending/backpressured; capacity alone must not mark work failed.
 - Capacity state is durable, visible to operators, and supports backpressure alerts via GraphQL subscriptions and MCP notifications.
 
-### SQLite write serialization and gateway (DbWriter)
+### PostgreSQL write coordination and DbWriter
 
-The engine enforces a single-writer model for all domain mutations through a dedicated
-write coordination layer, the `DbWriter`. `DbWriter` owns write classification
+The engine coordinates queued writes through `DbWriter`. `DbWriter` owns write classification
 (`WriteClass`, `WriteLane`, `WriteOperation`, `WriteResult`), bounded per-lane
 queues, priority drain, enqueue-to-commit deadline accounting, busy-error
 classification, a 1 Hz heartbeat, lane-starvation counters, Class B coalescing,
@@ -501,7 +495,7 @@ gate alias fails closed on malformed write-bypass and operation-registry state, 
 DbWriter-owned entrypoints, missing Class D rollup producer/retention wiring, or
 missing duplicate-window telemetry merge proof.
 
-- **Single Bounded Gateway**: Non-test runtime writes enter through `DbWriter` or DbWriter-owned registered transaction helpers for multi-row invariants. The source-controlled write-bypass allowlist rejects rollout inventory entries; it is limited to permanent infrastructure scopes (migrations, tests, startup repair, and evidence-spool orphan repair).
+- **Write ordering.** Queued writes use the bounded gateway. The [transaction helpers](../../control-plane/crates/db/src/pool.rs) check the owner and order control writes against publication. Native claims and settlements use their own PostgreSQL transactions and check the same execution authority.
 - **Write Classification**: Every write operation declares a class and priority lane:
     - **Class A (Barrier)**: Synchronous, durable, never dropped. Used for canonical state transitions and side-effect intent.
     - **Class B (Coalesced state)**: May be merged, delayed, or replaced (last-writer-wins). Used for noisy status updates and projection invalidations.
@@ -512,8 +506,7 @@ missing duplicate-window telemetry merge proof.
 - **Class A Deadline Override**: `WriteOperation.deadline` defaults to the per-class default (Class A: 2 s) and is hard-capped at `MAX_CLASS_A_DEADLINE` (5 s). Callers requesting a longer Class A deadline must set `WriteOperation.deadline_reason` to a static justification string; unannotated long deadlines are rejected with `WriteRejected{reason="deadline_exceeds_policy"}`.
 - **Idempotency Key Discipline**: `WriteOperation.idempotency_key` rejects NUL and ASCII control characters at validation time (`WriteRejected{reason="idempotency_key_invalid"}`). DbWriter logs emit only an 8-byte SHA-256 fingerprint (`idempotency_key_hash`), never the raw key, so producer-derived path or run identifiers cannot leak into structured logs.
 - **Fail-Closed Admission Validation**: `WriteOperation::validate()` rejects misclassified writes before admission with explicit `WriteRejected` reasons: `class_lane_incompatible` (lane does not accept the declared class), `class_a_barrier_required` (Class A write missing `barrier=true`), and `replay_policy_class_mismatch` (replay policy not permitted for the declared class — e.g. Class A requires `NaturalKey` or `CallerGuarded`, Class B requires `LastWriterWins`, Class C requires `ChecksumIdempotent`, Class D requires `TelemetryMerge`). This prevents a misclassified telemetry or coalesced write from being admitted into a barrier lane.
-- **Transaction Scope**: Multi-row invariants run in a single DbWriter-owned
-  transaction under `BEGIN IMMEDIATE` with bounded retry (P061 primitive).
+- **Transaction scope.** A command commits its journal result, decision or attempt and durable continuation together. An ambiguous commit fences new work until reconciliation.
 - **Atomic Supersession**: Operations like `RetryStage` atomically supersede old
   stage attempts, active agent executions, work items, and artifact source claims
   to prevent stale running work.
@@ -523,13 +516,13 @@ missing duplicate-window telemetry merge proof.
   semantics, while `db` exposes transaction-scoped repository methods and the `DbWriter` actor.
 - **Command Latency**: The system targets p95 command latency (approve, retry, cancel)
   below 2 seconds even under saturated agent load.
-- **Contention Monitoring**: DB write lock wait time, busy retry rate, transaction duration, and WAL file size are instrumented through DbWriter/pool metrics and storage write-pressure snapshots. `storageHealth.writer` exposes the current writer/readback state, `lastHeartbeatAt`, `lastDrainAt`, lane shape, write-lock p50/p95, transaction p50/p95, thresholds, and freshness fields used by GraphQL and MCP diagnostics. The daemon also records live Class D write-pressure rollups from the shared `DbWriterHeartbeat`; `storageHealth.telemetryRollup` reports the memory cap, sample cap, flush cadence, 24-hour TTL, and latest-288 retention limit.
+- **Contention Monitoring**: DB write lock wait time, busy retry rate and transaction duration are instrumented through DbWriter/pool metrics and storage write-pressure snapshots. `storageHealth.writer` exposes the current writer/readback state, `lastHeartbeatAt`, `lastDrainAt`, lane shape, write-lock p50/p95, transaction p50/p95, thresholds, and freshness fields used by GraphQL and MCP diagnostics. The daemon also records live Class D write-pressure rollups from the shared `DbWriterHeartbeat`; `storageHealth.telemetryRollup` reports the memory cap, sample cap, flush cadence, 24-hour TTL, and latest-288 retention limit.
 
 ### Evidence spooling
 
 The `evidence_spool_refs` and `storage_write_pressure_snapshots` schemas and metadata
 repositories support high-volume evidence storage without row-by-row payload insertion
-into SQLite. The evidence file spool module (`db::evidence_spool::write_spool_file` /
+into PostgreSQL. The evidence file spool module (`db::evidence_spool::write_spool_file` /
 `verify_spool_file`) writes to a temporary file, computes a SHA-256 checksum,
 `fsync`s the file, commits with atomic no-replace rename, and `fsync`s the parent
 directory before the Class C metadata write is admitted.
@@ -547,8 +540,7 @@ remaining byte budget is skipped without being read and truncates the pass.
 `storage.reconcile_evidence_orphans` exposes the sweep through MCP with camelCase
 `runId`, `dryRun`, and `maxFiles` parameters. `runId` is required for non-dry-run calls
 so recovered metadata is bound to a real run, and `artifact_root` is resolved
-server-side from `CHAINWORKS_META_ROOT` or the `DATABASE_URL` parent rather than from
-client-supplied paths.
+server-side from `CHAINWORKS_META_ROOT` or the daemon’s `.chainworks` directory.
 
 GraphQL `storageHealth` returns a typed `StorageHealth` SDL
 object (`writer`, `wal`, `projections`, `evidenceSpool`, `killSwitches`, `thresholds`, `projectionFreshness`, `projectionFreshnessBySource`,
@@ -560,14 +552,14 @@ readback. MCP storage diagnostics return typed error envelopes for `invalid_inpu
 `storageHealth` and MCP storage diagnostic tools are operator-only because they expose
 WAL, queue pressure, orphan counts, and kill-switch state.
 
-High-volume runtime evidence is spooled to the local filesystem instead of being inserted row-by-row into SQLite:
+The daemon spools high-volume evidence to the filesystem.
 
-- **Metadata Pointers**: SQLite stores compact metadata (path, checksum, size, kind, owner) in the `evidence_spool_refs` table.
+- **Metadata Pointers**: PostgreSQL stores compact metadata (path, checksum, size, kind, owner) in the `evidence_spool_refs` table.
 - **Path Containment**: `relative_path` is enforced both in Rust (`validate_relative_path`) and at SQL level (migration `048_p075_evidence_path_constraints.sql`): no absolute paths, no `..`/`.` traversal segments, no backslash separators, no empty segments, length capped at 2048 bytes; identity fields (run/stage/agent ids) capped at 512 bytes; checksum capped at 256 bytes. The same path validation is applied symmetrically on reads (`find_by_run_and_path`) so a backslash-spelled path cannot be silently coerced to a forward-slash equivalent on lookup.
 - **Run-Ownership Binding** (P075-SEC-001 / H-002): `validate_spool_ref_fields` runs `validate_path_ownership` at metadata insert time, and `write_spool_file` runs the same check against its `run_id` argument before any directory or temp-file creation. A producer with the wrong `run_id` cannot leave orphan bytes under another run's subtree, and metadata for a misowned path is also rejected.
 - **Metadata String Hardening**: All producer-supplied identity and label strings (`id`, `run_id`, `stage_execution_id`, `stage_id`, `agent_execution_id`, `agent_id`, `content_type`) reject NUL and ASCII control characters before insertion. `checksum_algorithm = sha256` requires exactly 64 lowercase hex digits. `producer_operation` must be a registry-style ASCII token (letters, digits, `_`, `.`, `-`). Conflict errors emit only `run_id` length and a 12-character checksum prefix, never the raw value.
 - **`summary_json` Compact-Fact Allowlist**: Only a closed set of bounded scalar fields is accepted: `line_count`, `chunk_count`, `byte_count` (non-negative integer), `truncated` (boolean), `started_at`/`finished_at`/`first_timestamp`/`last_timestamp` (string ≤ 64 chars), and `producer_label`/`producer` (string ≤ 256 chars). Nested objects, arrays, unknown keys, oversized strings, and negative counts are rejected. Validation errors never echo raw producer-supplied keys or values — only key length and a fixed field-category token — so transcript fragments or log-injection payloads cannot reach diagnostics output.
-- **`summary_json` Canonicalization**: The persisted form is the re-serialized output of the parsed JSON object (`canonicalize_summary_json`), not the raw producer string. This neutralizes duplicate-key smuggling — a payload like `{"line_count":1,"line_count":"<raw transcript>"}` would otherwise round-trip its second value through SQLite even though `serde_json::Map` parsing keeps only the last key. Both `insert_tx` and `insert_idempotent` bind the canonical form.
+- **`summary_json` Canonicalization**: The persisted form is the re-serialized output of the parsed JSON object (`canonicalize_summary_json`), not the raw producer string. This neutralizes duplicate-key smuggling — a payload like `{"line_count":1,"line_count":"<raw transcript>"}` would otherwise round-trip its second value through PostgreSQL even though `serde_json::Map` parsing keeps only the last key. Both `insert_tx` and `insert_idempotent` bind the canonical form.
 - **Canonical Layout Enforcement** (P075-SEC-002): `write_spool_file` rejects any `relative_path` that does not start with `evidence/runs/` (`evidence/runs/{run_id}/stages/{stage_id}/agents/{agent_id}/{kind}/...`). Producers cannot write spool files outside this layout.
 - **Symlink-Escape Prevention** (P075-SEC-H001): `artifact_root` is canonicalized via `tokio::fs::canonicalize` before path joining, and parent directories are created by a per-segment symlink-safe walk (`create_spool_parent_safe`). Each path component is checked with `symlink_metadata` (no-follow) **before** any `mkdir`, so a symlinked intermediate directory is rejected without ever creating a directory through the symlink — filesystem state outside the canonical root is never mutated. `verify_spool_file` and `sweep_evidence_orphans` use `symlink_metadata` (no-follow) on candidates and treat any symlink as missing/skipped, so orphan recovery cannot follow a symlink to leak fingerprints of files outside the spool tree.
 - **Restrictive Permissions** (P075-SEC-H002, Unix): Spool files are created with mode `0o600` and parent directories with mode `0o700` regardless of the process umask, so spooled transcripts and tool traces are not group- or world-readable.
@@ -580,7 +572,7 @@ High-volume runtime evidence is spooled to the local filesystem instead of being
 
 ### Repository boundary and guardrails
 
-The system enforces the single-writer model through a strict repository boundary. All runtime writes must be approved and registered.
+Repository methods enforce write ownership. The queue, publication and recovery paths also use scoped PostgreSQL transactions with explicit owner and version checks.
 
 - **Write-Bypass Allowlist**: A checked-in TOML file at `control-plane/crates/db/write-bypass-allowlist.toml` tracks only permanent direct DB write exemptions: migrations, tests, startup repair, and evidence-spool orphan repair. Temporary rollout bypasses are rejected by the gate. Every entry requires an owner, reason, scope, retirement criteria, and an expiration phase.
 - **Write Operation Registry**: A checked-in TOML file at `control-plane/crates/db/write-operation-registry.toml` maps every `WriteOperation.operation_name` to its class, replay policy, and idempotency key kind.
@@ -588,11 +580,9 @@ The system enforces the single-writer model through a strict repository boundary
 
 ### WAL and checkpoint policy
 
-The system explicitly manages the SQLite Write-Ahead Log (WAL) to prevent unbound growth:
+PostgreSQL manages physical WAL and checkpoints. The [health query](../../control-plane/crates/db/src/repos/storage_health.rs) sums segment sizes via `pg_ls_waldir()`. When the runtime role cannot inspect that directory, health reports `wal_size_probe_failed` and leaves the measurement unavailable. The daemon does not elevate its privileges.
 
-- **PASSIVE Checkpoint**: Requested by a low-priority maintenance task when WAL exceeds `WARN_WAL_SIZE_BYTES` (128 MiB) and no Class A write is waiting.
-- **CRITICAL Threshold**: `CRITICAL_WAL_SIZE_BYTES` (512 MiB) drives the `storageHealth.wal` warn/critical bands. The storage policy authorises only PASSIVE above 128 MiB and TRUNCATE on shutdown or explicit maintenance — no hard barrier-coordinated upper bound is wired.
-- **Shutdown Checkpoint**: A TRUNCATE checkpoint is performed on graceful shutdown after the Class A drain, or via an explicit maintenance command.
+The review-storage gate reports directory size, WAL generated during a window and the distance from the checkpoint redo position separately. The [registered limit](../../scripts/review-storage-load.py) applies to the peak in each window. A peak of 128 MiB or more fails qualification. A workflow progress checkpoint records a durable run revision independently of physical WAL recycling.
 
 ### Provider runtime homes and toolchain caches
 
@@ -746,20 +736,20 @@ The control plane declares the full P058 metric inventory in `db::metrics::P058_
 
 ## Work queue
 
-The work queue (`crates/engine/src/work_queue.rs`) wraps the `work_items` SQLite table with claim-next / complete / fail semantics.
+The work queue (`crates/engine/src/work_queue.rs`) wraps the PostgreSQL `work_items` table with claim-next / complete / fail semantics.
 
 ### Work item kinds
 
 | Kind | Behavior |
 |---|---|
 | `InvokeAgent` | Spawns ACP session via the runtime manager. Concurrent (tokio::spawn). If no explicit tasks, the owner agent runs as a single task. Upon completion of an `InvokeAgent` task, the workflow engine's output settlement process is enhanced by P079 (Contract-Aware Output Repair and Provider Fallback): deterministic fixture same-session repair can repair eligible missing/invalid required outputs before marking the stage as `Blocked`, and bounded transcript/provider-envelope recovery can accept transport-attributed current-execution output. Production same-session repair remains fail-closed for advisory-only providers until enforceable sandbox/permission restrictions exist. Controlled provider fallback dispatch remains deferred; fallback rows remain readback/idempotency substrate only. |
-| `AdvanceRun` | Re-evaluates run state through the orchestrator. Inline. |
-| `TriggerNextStage` | Alias for AdvanceRun. Inline. |
-| `SettleStage` | Alias for AdvanceRun. Inline. |
+| `AdvanceRun` | Re-evaluates run state in a bounded worker with an owned claim. |
+| `TriggerNextStage` | Re-evaluates run state through the orchestrator. |
+| `SettleStage` | Re-evaluates run state through the orchestrator. |
 | `RebuildProjection` | Rebuilds all projections for a run. Inline. |
 | `StartupRepair` | Runs the recovery service. Inline. |
 
-The background executor (`crates/engine/src/executor.rs`) polls the queue in a loop with 100ms sleep when idle. `InvokeAgent` items are spawned as concurrent tasks; all other kinds run inline on the executor loop.
+The [background executor](../../control-plane/crates/engine/src/executor.rs) admits provider work separately from advancement. Up to eight [AdvanceRun workers](../../control-plane/crates/engine/src/executor/advance_ownership.rs) may hold claims. Each claim retains its attempt and lease through settlement. Completion after an accepted native publication follows the durable continuation for that publication.
 
 ## Targeted retry authority
 
@@ -864,10 +854,10 @@ The service returns a `RecoverySummary` with counts of inspected runs, repaired 
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_URL` | `sqlite://./chainworks-control-plane.db` | SQLite connection string |
-| `GRAPHQL_ADDR` | `0.0.0.0:4000` | Bind address for the HTTP server |
+| `CHAINWORKS_REVIEW_STORAGE_CONFIG` | Managed by the packaged app | Standalone deployments supply a verified PostgreSQL profile. The embedded service rejects overrides. |
+| `GRAPHQL_ADDR` | `127.0.0.1:4000` | Packaged HTTP bind address. Only loopback addresses are allowed. |
 | `RUST_LOG` | `info` | Tracing filter (standard `tracing-subscriber` env filter) |
-| `MODE` | `daemon` | `daemon` for HTTP server, `mcp` for stdio MCP server |
+| `MODE` | `dev` | Packaged HTTP service or `mcp` for stdio. Both the default and stdio require packaged storage authentication. |
 | `CHAINWORKS_INVOKE_AGENT_GLOBAL_CAP` | `20` | Global active agent execution cap |
 | `CHAINWORKS_INVOKE_AGENT_PER_RUN_CAP` | `4` | Per-run active agent execution cap |
 | `CHAINWORKS_INVOKE_AGENT_PROVIDER_CAP_{PROVIDER}` | varies | Provider-specific active execution caps (e.g. `_CLAUDE`, `_CODEX`) |
@@ -881,53 +871,22 @@ Provider binary paths (required when executing agents):
 
 ### Startup sequence
 
-1. Initialize tracing (stderr writer, env filter).
-2. Read config from environment.
-3. Create SQLite pool (runs migrations).
-4. Create event bus (broadcast channel, capacity 1024).
-5. Create work queue.
-6. Create command handler.
-7. Create ACP runtime manager (registers all adapters).
-8. Create orchestrator.
-9. Create and start background executor.
-10. Run startup recovery.
-11. Mode dispatch: daemon mode starts HTTP server; MCP mode starts stdio loop.
+1. Resolve the transport, application support paths, loopback binding and logging.
+2. Validate the PostgreSQL profile and authenticated store identity. Acquire the exclusive execution lease.
+3. Load principals and boundary policy. Verify the installed schema, execution state and audit integrity before admitting commands.
+4. Initialize the writer, work queue, ACP manager, scopes, command handler and orchestrator. Recover outstanding work before advertising readiness.
+5. Serve GraphQL and MCP over HTTP, or run the MCP stdio loop. Shutdown drains outstanding owners before releasing the lease.
 
-### Typical commands
+### Building and verifying the daemon
+
+Use the managed build from a checkout. Qualification uses disposable databases and the signed candidate.
 
 ```bash
-# Build and run in daemon mode
-cd control-plane
-cargo run
-
-# Run with explicit database path
-DATABASE_URL="sqlite:///tmp/test.db" cargo run
-
-# Run in MCP stdio mode (for Claude Code .mcp.json integration)
-MODE=mcp cargo run --quiet
-
-# Run with debug logging
-RUST_LOG=debug cargo run
+(cd control-plane && ../scripts/cargo-managed build -p daemon)
+./scripts/test-gate.sh review-storage
 ```
 
-### Claude Code integration
-
-Add to `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "chainworks-control-plane": {
-      "command": "cargo",
-      "args": ["run", "--quiet", "--manifest-path", "/path/to/control-plane/Cargo.toml"],
-      "env": {
-        "MODE": "mcp",
-        "DATABASE_URL": "sqlite:///path/to/chainworks-control-plane.db"
-      }
-    }
-  }
-}
-```
+For an installed service, use the authenticated MCP endpoint of the existing daemon. Launching another stdio process against an occupied store fails the execution lease check. The profile path selects the provisioned identity. `DATABASE_URL` has no role in execution or artifact discovery.
 
 ## Test gate
 
@@ -939,7 +898,7 @@ The proposal-027 gate verifies the full Rust workspace test suite:
 
 This runs `cargo test --workspace` inside `control-plane/`. The gate covers:
 
-- SQLite repository layer (ideas, runs, stages, approvals, artifacts)
+- PostgreSQL repository layer (ideas, runs, stages, approvals, artifacts)
 - Projection rebuild and parity verification
 - Command handling (start, approve, reject, retry, cancel)
 - Startup repair and recovery
@@ -958,34 +917,34 @@ Integration tests are located in:
 Additional focused gates:
 
 - `./scripts/test-gate.sh proposal-058` for ACP failure classification and runtime facts.
-- `./scripts/test-gate.sh proposal-061` for SQLite write serialization, executor backpressure, host-interruption recovery, scheduler-health readback, and generated-state housekeeping safety. The `proposal-061|p061` names are retained historical gate aliases for this implemented contract.
+- `./scripts/test-gate.sh proposal-061` for historical write serialization, executor backpressure, host-interruption recovery, scheduler-health readback, and generated-state housekeeping safety. The `proposal-061|p061` names are retained historical gate aliases for this implemented contract.
 - `./scripts/test-gate.sh proposal-084` (retained historical alias `p084`) for the rollout-contract template, linter, fixtures, run-start preflight, parity-lane operator readback, and Swift read-only presentation slice. See [executable-rollout-gate-template.md](executable-rollout-gate-template.md).
 
 ## Key design decisions
 
 These decisions are fixed for the baseline and are not under reconsideration. Active proposals may add bounded targets without changing these baseline choices:
 
-1. **Local-first topology.** One daemon, one SQLite database, one local file store. No external orchestration platform, no distributed deployment.
+1. **Execution ownership.** One daemon holds the PostgreSQL execution lease for the store and manages the artifact files.
 
 2. **Single-process monolith.** GraphQL and MCP run on the same port in the same process. No service mesh, no sidecar.
 
 3. **Application-owned orchestration.** The workflow engine is product-owned, not delegated to Temporal or any other external workflow platform. This trades platform power for direct control over semantics and simpler local deployment.
 
-4. **SQLite as source of truth.** Both canonical domain state and materialized projections live in the same SQLite database. Execution-truth ownership is defined in [execution-truth-and-recovery.md](execution-truth-and-recovery.md). No separate event store.
+4. **PostgreSQL authority.** Committed records determine workflow state. Materialized projections can be rebuilt in the same store. Execution-truth ownership is defined in [execution-truth-and-recovery.md](execution-truth-and-recovery.md). No separate event store.
 
-5. **Artifact contents on local filesystem.** SQLite stores metadata (paths, checksums, provenance). File contents remain on disk.
+5. **Artifact transport.** The frozen plan selects versioned API publication or file-backed artifacts. PostgreSQL owns publication metadata, checksums and provenance. The file spool holds large evidence.
 
 6. **Lazy stage creation.** Stages are created only when the orchestrator enters a state, not upfront when the run starts.
 
 7. **Client remained canonical during parity.** The SwiftUI app owned user-visible behavior during parity. The implemented thin-client boundary now consumes daemon-owned GraphQL projections for governed workflow truth.
 
-8. **WAL mode for concurrent access.** Enables concurrent readers with one writer, with a 30-second busy timeout. The daemon keeps SQLite as the source of truth and uses explicit write serialization plus executor backpressure instead of relying on more writer concurrency.
+8. **Concurrent access.** PostgreSQL transactions, execution ownership and bounded scheduling protect command ordering and durable progress.
 
 9. **Bounded local concurrency target.** The local daemon target is 5 active runs stable, 10 active runs only with bounded scheduling, and up to 20 active agent executions. Excess work should queue visibly instead of starting every fan-out task immediately.
 
 ## Local daemon lifecycle and packaging
 
-The control-plane daemon is a product-owned local macOS component, not just a developer process. Its typed lifecycle state, health/readiness surfaces, packaged supervision, PID lock, crash budget, SQLite startup safety, failed-serve behavior, diagnostics, and packaging proof lanes are documented in [local-daemon-lifecycle-supervision-and-packaging.md](local-daemon-lifecycle-supervision-and-packaging.md).
+The control-plane daemon is a product-owned local macOS component, not just a developer process. Its typed lifecycle state, health/readiness surfaces, packaged supervision, PID lock, crash budget, startup safety, failed-serve behavior, diagnostics, and packaging proof lanes are documented in [local-daemon-lifecycle-supervision-and-packaging.md](local-daemon-lifecycle-supervision-and-packaging.md).
 
 The retained gate aliases are operational:
 

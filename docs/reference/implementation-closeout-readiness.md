@@ -4,7 +4,7 @@ Implementation closeout readiness is the active authority for moving a proposal-
 
 ## Authority
 
-`implementation_closeout_readiness_v1` is the state-9 manual-release decision contract. Transition evaluation reads the active SQLite contract rows and never treats exported JSON, GraphQL projections, MCP projections, or raw artifact files as transition authority.
+`implementation_closeout_readiness_v1` is the state-9 manual-release decision contract. Transition evaluation reads the active PostgreSQL contract rows and never treats exported JSON, GraphQL projections, MCP projections, or raw artifact files as transition authority.
 
 The active contracts are:
 
@@ -58,7 +58,7 @@ Crash behavior is fail-closed:
 
 - A crash before commit leaves the previous active truth authoritative.
 - A crash after commit exposes a coherent gate/readiness pair.
-- Projection rebuild failures are logged and retried from active SQLite truth.
+- A failed projection rebuild is logged and retried from the committed PostgreSQL records.
 
 ## Fingerprint And Risk Lineage
 
@@ -72,7 +72,7 @@ Accepted lineage sources are controlled risk rows, release-owner decisions, gove
 
 All readers use the same closeout readiness accessor:
 
-- Transition evaluation reads active SQLite truth.
+- Transition evaluation reads active contract rows from PostgreSQL.
 - GraphQL exposes `implementationCloseoutReadinessSummary` and compatibility `closeoutReadinessSummaryJson`.
 - MCP run detail/list/report readbacks expose `implementation_closeout_readiness_summary` and compatibility `closeout_readiness_summary`.
 - Run-state projections include the current summary and an operator-facing `fingerprint_hash`.

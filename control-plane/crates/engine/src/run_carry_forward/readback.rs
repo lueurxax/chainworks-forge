@@ -72,6 +72,13 @@ pub async fn links_with_config(
     config: ReadbackConfig,
 ) -> Result<RunCarryForwardLinksV1> {
     let values = run_continuations::links(pool, &run_id.to_string()).await?;
+    compact_links(&values, config)
+}
+
+fn compact_links(
+    values: &run_continuations::ContinuationLinks,
+    config: ReadbackConfig,
+) -> Result<RunCarryForwardLinksV1> {
     Ok(RunCarryForwardLinksV1 {
         schema_version: LinksSchema::V1,
         incoming: values
@@ -107,7 +114,14 @@ pub async fn authorized_links(
         can_read_run(principal, &run_id.to_string()),
         "continuation access denied"
     );
-    let mut value = links_with_config(pool, run_id, config).await?;
+    let value = links_with_config(pool, run_id, config).await?;
+    Ok(visible_directions(value, principal))
+}
+
+fn visible_directions(
+    mut value: RunCarryForwardLinksV1,
+    principal: &auth::Principal,
+) -> RunCarryForwardLinksV1 {
     for direction in [&mut value.incoming, &mut value.outgoing] {
         if direction.as_ref().is_some_and(|op| {
             !can_read_run(principal, &op.source_run_id.as_uuid().to_string())
@@ -119,7 +133,31 @@ pub async fn authorized_links(
             *direction = None;
         }
     }
-    Ok(value)
+    value
+}
+
+/// The caller checks the existing run-read capability. Only readable runs
+/// reach storage. Recheck both endpoints of each link just as for detail.
+pub async fn authorized_fields_for_runs(
+    pool: &PgPool,
+    ids: &[RunId],
+    principal: &auth::Principal,
+    config: ReadbackConfig,
+) -> Result<Vec<serde_json::Value>> {
+    let visible: Vec<_> = ids.iter().map(|id| {
+        let key = id.to_string();
+        can_read_run(principal, &key).then_some(key)
+    }).collect();
+    let permitted: Vec<_> = visible.iter().flatten().cloned().collect();
+    let links = run_continuations::links_by_run(pool, &permitted).await?;
+    let empty = run_continuations::ContinuationLinks::default();
+    visible.iter().map(|key| {
+        let row = match key {
+            Some(id) => links.get(id).ok_or_else(|| anyhow::anyhow!("missing continuation readback"))?,
+            None => &empty,
+        };
+        public_fields(&visible_directions(compact_links(row, config)?, principal))
+    }).collect()
 }
 
 pub fn public_fields(links: &RunCarryForwardLinksV1) -> Result<serde_json::Value> {

@@ -307,10 +307,16 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
 
     pg_test_support::execute!(
         &pool,
-        r#"INSERT OR REPLACE INTO artifact_noise_summary
-           (run_id, artifact_count, superseded_count, duplicate_candidate_count,
-            archive_eligible_count, updated_at_ms)
-           VALUES ($1, 0, 0, 0, 0, 1)"#,
+        r#"WITH changed AS (
+               UPDATE artifact_noise_summary
+               SET artifact_count=0, superseded_count=0, duplicate_candidate_count=0,
+                   archive_eligible_count=0, updated_at_ms=1
+               WHERE run_id=$1 RETURNING run_id
+           )
+           INSERT INTO artifact_noise_summary
+               (run_id, artifact_count, superseded_count, duplicate_candidate_count,
+                archive_eligible_count, updated_at_ms)
+           SELECT $1,0,0,0,0,1 WHERE NOT EXISTS (SELECT 1 FROM changed)"#,
         run_id.to_string(),
     );
     pg_test_support::execute!(
@@ -333,6 +339,9 @@ async fn proposal_087_projection_cache_rebuilds_after_restart() {
         "startup catchup AdvanceRun should be queued before the P087 runtime projection rebuild"
     );
 
+    // Startup exposes operator availability before rebuilding derived summaries.
+    // Wait for that same work without scheduling another rebuild.
+    recovery.drain_startup_read_projections().await.unwrap();
     let artifact_noise = sqlx::query(
         r#"SELECT artifact_count, superseded_count, duplicate_candidate_count,
                   archive_eligible_count, updated_at_ms

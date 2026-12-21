@@ -1282,8 +1282,8 @@ fn p083_metric_domain_conformance_valid_labels_do_not_collapse() {
         "overflow_kind=message_count must not collapse to unknown"
     );
     assert_label_recorded!(
-        "cancel_late_output_dropped_total:provider=gemini,scope=run,overflow_kind=session_bytes",
-        record_p083_cancel_late_output_dropped("gemini", "run", "session_bytes"),
+        "cancel_late_output_dropped_total:provider=antigravity,scope=run,overflow_kind=session_bytes",
+        record_p083_cancel_late_output_dropped("antigravity", "run", "session_bytes"),
         "overflow_kind=session_bytes must not collapse to unknown"
     );
     // When failure_reason is None (status=pass), the label is omitted from the key.

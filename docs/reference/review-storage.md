@@ -1,15 +1,18 @@
-# Review storage and authorized history search
+# PostgreSQL execution, recovery and authorized review search
 
 | Field | Current state |
 |---|---|
 | Contract | `review_storage_v1` |
-| Implementation | Packaged execution and review storage require PostgreSQL. Production qualification is pending. |
+| Implementation | Forge manages a local PostgreSQL store for execution and review storage. |
 | Review body placement | `postgresql_v1` with scoped objects and PostgreSQL metadata |
-| PostgreSQL acceptance | HOLD. [Trial 94](../evidence/review-storage/postgres-transition/trial-94.md) passed behavior, installation, recovery and normalization. Six ten-run windows missed the publication limit. |
+| PostgreSQL acceptance | The [evidence register](../evidence/review-storage/postgres-transition/README.md) tracks qualification for each build. Production activation requires a provisioned receipt. |
 | Search quality acceptance | The fixed RU/EN corpus checks recall, citations and access. User-facing admission remains a separate decision. |
 | Gate | `./scripts/test-gate.sh review-storage` |
 
-This document describes the storage contract and operator behavior. [Native acceptance](../evidence/review-storage/README.md) records the exact executed candidate and its placement verdict; a reference document cannot attest a different source tree or executable. An unsigned candidate cannot enable production admission. Qualification of a retained signed artifact does not install it or enable a running operator service.
+The [qualification record](../evidence/review-storage/README.md) binds the
+tested source tree, signed executable and placement decision. Deployment
+and activation require separate authorization. An isolated run cannot
+enable a working operator service.
 
 ## Storage ownership and placement
 
@@ -21,7 +24,12 @@ recovery uses the execution lease, a pinned owner marker, a journal snapshot
 and verified project trust before explicit enrollment.
 
 The [evidence register](../evidence/review-storage/postgres-transition/README.md)
-identifies the measured builds, pending checks and the production hold.
+identifies each registration, its result and the limits of the evidence.
+
+Execution has no database selector, SQLite fallback, mirror or in-memory
+database. A missing owner stops dispatch. The same rule covers background
+work, operator commands, search and cold recovery. Changing the route epoch
+fences older review candidates and leaves session ownership unchanged.
 
 ## Execution and publication
 
@@ -53,6 +61,12 @@ Raw review bodies are addressed by access scope and SHA-256, with length and MIM
 
 The [session reader](../../control-plane/crates/db/src/session_store/reader.rs) loads lineages, active generations, usage counters, provider identity and cancellation state on a verified PostgreSQL snapshot. A lost owner blocks even an empty result. [Command views](../../control-plane/crates/db/src/session_store/relational.rs) resolve to the same execution namespace. The [backup](../../control-plane/crates/db/src/session_store/backup.rs) includes the session, queue and policy records required to verify it.
 
+Registration binds the provider to its session generation before prompt
+delivery. The source release checks current authorization at handoff.
+A lost reply requires reconciliation against the original receipt before
+a turn can be delivered or charged again. Recovery reconciles provider
+identities and pending cancellation intents before accepting more work.
+
 ## AdvanceRun dispatch
 
 The [ordinary claim transaction](../../control-plane/crates/db/src/session_store/authority/native/claim.rs) rechecks the selected attempt, run, stage, cancellation and pending holds. It creates the active agent, source claim and runtime facts with the queue update. An existing preclaim requires a live execution with the same generation. [Session binding](../../control-plane/crates/db/src/repos/artifact_contracts/session.rs) updates both work item generation fields together with the agent and source claim. The escalation ledger still uses the shared writer. Cold restore checks exercise a pending retry in the independent PostgreSQL component.
@@ -76,6 +90,12 @@ The [executor](../../control-plane/crates/engine/src/executor/advance_ownership.
 [Settlement and recovery](../../control-plane/crates/db/src/session_store/authority/advance_lifecycle.rs) match the claimed attempt. A stale completion cannot replace a later claim. Restart and cold verification require one matching PostgreSQL receipt for each completed native continuation. This check covers the item, attempt, run, stage and completion time. [Run lookup](../../control-plane/crates/db/src/repos/runs/postgres.rs) checks the bound PostgreSQL store, run identity, execution frontier, policy guard and frozen plan hashes. The [operator lists and details](../../control-plane/crates/db/src/repos/projections/postgres.rs) read the same store and track live approvals and outstanding summary invalidations. Both paths reject a lost owner.
 
 [Control commands](../../control-plane/crates/db/src/session_store/authority/native.rs) reserve exclusive publication admission before waiting for a PostgreSQL connection. Background progress delivery can wait for a connection before taking admission. Projection delivery checks the shared advisory lock and the durable backup window. A busy snapshot leaves the invalidation and its watermark intact for retry.
+
+[Continuation guards](../../control-plane/crates/db/src/repos/run_continuations.rs)
+use the bound owner's read-only snapshot, including the store identity,
+execution frontier and quarantine check. This lets approvals and advances
+make progress when all ordinary readers are busy. The reservation and source
+fence still apply at the write boundary.
 
 ## Progress and successful work attempts
 
@@ -398,29 +418,14 @@ The gate requires the native [execution source-isolation proof](execution-source
 including signed bridge and restart checks. It validates the
 [rollout declaration](../evidence/rollout-contract/review-storage/rollout-contract.json),
 checks the dependency graph and exercises storage, publication, lifecycle,
-API, credential, installation and recovery paths. Missing observation
-through cold startup and shutdown blocks admission independently of any
-observed forbidden access.
+API, credential, installation and recovery paths. The [coverage rules](#postgresql-qualification-under-v6)
+distinguish observer limitations from missing or inconsistent proof.
 
 Attestation currently supports exactly the live lifecycle limits below. Different budgets are rejected with `operating_budget_exceeded`; the service does not attest limits it cannot enforce.
 
 The [operating budget](../evidence/review-storage/trial-budgets.json) requires
 RPO 60 seconds, RTO 120 seconds, a backup pause of at most 60 seconds,
 10 GiB of free space and no new paid services.
-
-### Replaying v5 evidence
-
-The retained v5 receipt
-covers a single candidate on disposable stores. Replay
-confirmed all 4,400 settlements and a single effect for each of 800 commands.
-All 220 interrupted items resumed. The worst ten-run p95 for a fresh
-publication was 434 ms against a strict limit of 439 ms.
-The readback
-retains the response, effect, WAL and search measurements.
-Replay also reproduced the remaining hold. Process and file records have gaps.
-The independent SQLite call stream is absent, including memory and pre-VFS
-calls. No attempted SQLite access was recorded. The coverage gap prevents
-a conclusion about all attempts. The original [v5 declaration](../evidence/review-storage/postgres-transition/trial-92-contract-v5.json) required full coverage.
 
 ### PostgreSQL qualification under v6
 
@@ -446,13 +451,25 @@ compares both digests on the same signed file.
 The [verifier](../../scripts/review-storage-v6.py) computes all 16 comparisons
 from raw windows. The eight effect limits are inclusive. Relative reply
 overruns are diagnostic. Each window must pass the absolute latency limits.
+Each profile includes ten windows with twenty waves per window.
+The ten-run profile precedes the single-run profile. Each wave includes a
+retry and an approval. For each command and profile the verifier takes
+the 190th and 198th sorted observations out of 200 for p95 and p99.
+A retry must reach a new pending approval. An approval must complete its run.
+The observer checks for each effect every 25 ms and reconciles its request,
+attempt, journal entry and receipt against one durable transition.
+
+Each window requires separate retry and approval response p95 values below
+2,000 ms. List, queue and write-lock p95 values must each stay below 500 ms.
 At ten runs each fresh-publication p95 must be strictly below 439 ms.
 The registered reference remains unchanged after a candidate run.
 
 The [load peer](../../control-plane/crates/acp/examples/review_storage_peer.rs)
 is a managed Cargo example. The gate retains one copy with its digest in
 `trial.json`. All 20 windows pin that executable through the source broker.
-The peer receives only the current role's outputs and controls. The relay
+The ten-run profile uses ten Codex, eight Claude and two Antigravity roles.
+The single run uses one Codex and one Claude role. Each process runs the
+local peer under the corresponding source policy. The peer receives only the current role's outputs and controls. The relay
 checks its private bootstrap, task and process identity, staged receipt,
 repeat and terminal event. Replay matches the peer process IDs to the
 registered code identity in every P window. The [Python peer](../evidence/2026-12-08-p117/native-cutover/peer.py)
@@ -471,6 +488,14 @@ rows concurrently. Restricted scopes keep serial checks. The list sampler
 runs through publication after the last command effect. Each P window
 records request and page timings in `list-intervals.json`. Overlapping
 checks contribute their elapsed critical path to response time.
+
+For `runs.list` and the runs resource, [continuation readback](../../control-plane/crates/engine/src/run_carry_forward/readback.rs)
+filters the page by run scope before querying either direction of a link.
+It reads up to 64 keys per query in one read-only owner snapshot, checks
+visibility of both endpoints and attaches the same compact fields as the
+detail request in the original row order. The snapshot requires a matching
+store, digest, revision and confirmed frontier, synchronous commit, a primary
+server and a clear quarantine check.
 
 After measurement, the [shutdown exercise](../../scripts/review-storage-shutdown.py)
 waits for two in-flight tasks per run and complete receipts for prior
@@ -511,7 +536,7 @@ The collector discards environment, arguments and raw paths. If the
 recorder is unavailable at preflight, the gate records this explicitly and
 launches the command once. No fabricated file stream or event time is used.
 
-From trial 95, timed windows subscribe to process events, open, close,
+Timed windows subscribe to process events, open, close,
 create, access, stat, mmap, rename, unlink, truncate, clone, copyfile,
 link and exchangedata. They omit lookup, getattrlist, readlink, readdir
 and individual write events. Replay checks the exact subscription and
@@ -539,13 +564,3 @@ distinguish isolated qualification from production enablement. The attestation
 owner replays a successful provisioned receipt before release. The service
 checks revision, hash bindings, budgets, both execution verdicts and placement
 again before the revision-fenced admission transaction.
-
-The v3 replay
-confirmed 13 of 16 relative comparisons. Three one-run response quantiles
-and 21 ten-run list windows exceeded their limits. The loss controls
-detected extra omissions in signed product recordings that already had
-coverage gaps. Trial 76 used isolated credentials. Its 6 h 34 min from
-registration through the last measurement exceeds the five-hour deadline
-of the provisioned attestation job.
-
-Implementation owners: [storage](../../control-plane/crates/db/src/review_storage.rs), [publication](../../control-plane/crates/db/src/repos/workflow_outputs.rs), [search/recovery](../../control-plane/crates/db/src/review_storage), [native credentials](../../control-plane/crates/daemon/src/review_storage.rs), [admission](../../control-plane/crates/engine/src/review_storage_activation.rs), and [MCP controls](../../control-plane/crates/mcp-server/src/tools/review_storage.rs).

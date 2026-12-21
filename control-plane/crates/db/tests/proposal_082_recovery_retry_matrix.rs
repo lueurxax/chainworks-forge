@@ -8,63 +8,9 @@ use db::repos::{command_journal, side_effects, startup_repairs, work_items};
 use domain::ids::RunId;
 use domain::recovery_matrix;
 
-async fn setup_db() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
-
-/// Inserts a minimal idea + run row so stage_executions FKs are satisfied.
-async fn insert_test_run(pool: &sqlx::PgPool, run_id: &str, ts: &str) {
-    let idea_id = format!("idea-for-{run_id}");
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ('test')::text AS title, ('test')::text AS body, ('active')::text AS status, ($2)::text AS created_at
-)
-INSERT INTO ideas (id,title,body,status,created_at)
-    SELECT excluded.id,excluded.title,excluded.body,excluded.status,excluded.created_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM ideas WHERE (ideas.id=excluded.id))"#,
-    )
-    .bind(&idea_id)
-    .bind(ts)
-    .execute(pool)
-    .await
-    .expect("insert idea for test run");
-
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ($2)::text AS idea_id, ('running')::text AS status, ('wf-test')::text AS workflow_id, ('Test Run')::text AS workflow_title, ('/')::text AS workspace_root, ('/')::text AS artifact_root, ($3)::text AS started_at
-)
-INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at)
-    SELECT excluded.id,excluded.idea_id,excluded.status,excluded.workflow_id,excluded.workflow_title,excluded.workspace_root,excluded.artifact_root,excluded.started_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM runs WHERE (runs.id=excluded.id))"#,
-    )
-    .bind(run_id)
-    .bind(&idea_id)
-    .bind(ts)
-    .execute(pool)
-    .await
-    .expect("insert test run");
-}
-
-// ── P082-R01: Startup requeue reason codes and constants ───────────────────
-
-#[tokio::test]
-async fn p082_r01_startup_requeue_constants_are_defined() {
-    assert_eq!(
-        recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
-        "startup_requeue_once"
-    );
-    assert_eq!(
-        recovery_matrix::REASON_STARTUP_REQUEUE_EXHAUSTED,
-        "startup_requeue_exhausted"
-    );
-}
+#[path = "fixtures/p082_recovery.rs"]
+mod fixtures;
+use fixtures::*;
 
 // ── P082-R02: Rejected command stores typed envelope in command_journal.error ─
 
@@ -1718,23 +1664,7 @@ async fn p082_tampered_stage_snapshot_fallback_row_validates_readback_shape() {
         "p082_recovery_matrix_readback": readback,
     });
 
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ($2)::text AS run_id, ('implement')::text AS stage_id, ('impl')::text AS label, ('completed')::text AS status, (1)::bigint AS iteration, (1)::bigint AS attempt_number, ($3)::text AS started_at, ('agent-1')::text AS owner_agent, ('provider-1')::text AS provider, ('model-1')::text AS model, ('standard')::text AS stage_type, ($4)::text AS recovery_snapshot_json
-)
-INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at,owner_agent,provider,model,stage_type,recovery_snapshot_json)
-    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.label,excluded.status,excluded.iteration,excluded.attempt_number,excluded.started_at,excluded.owner_agent,excluded.provider,excluded.model,excluded.stage_type,excluded.recovery_snapshot_json FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM stage_executions WHERE (stage_executions.id=excluded.id))"#,
-    )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
-    .await
-    .expect("insert stage_execution with tampered recovery_snapshot_json");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.insert_stage_snapshot(&stage_exec_id, "completed", snapshot.to_string())
         .await
         .expect("insert stage_execution with tampered recovery_snapshot_json");
 
@@ -2225,23 +2155,7 @@ async fn p082_r03_stage_recovery_snapshot_json_accessor_reads_readback() {
         "p082_recovery_matrix_readback": readback_with_settlement,
     });
 
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ($2)::text AS run_id, ('implement')::text AS stage_id, ('impl')::text AS label, ('completed')::text AS status, (1)::bigint AS iteration, (1)::bigint AS attempt_number, ($3)::text AS started_at, ('agent-1')::text AS owner_agent, ('provider-1')::text AS provider, ('model-1')::text AS model, ('standard')::text AS stage_type, ($4)::text AS recovery_snapshot_json
-)
-INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at,owner_agent,provider,model,stage_type,recovery_snapshot_json)
-    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.label,excluded.status,excluded.iteration,excluded.attempt_number,excluded.started_at,excluded.owner_agent,excluded.provider,excluded.model,excluded.stage_type,excluded.recovery_snapshot_json FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM stage_executions WHERE (stage_executions.id=excluded.id))"#,
-    )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
-    .await
-    .expect("insert stage_execution with recovery_snapshot_json");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.insert_stage_snapshot(&stage_exec_id, "completed", snapshot.to_string())
         .await
         .expect("insert stage_execution with recovery_snapshot_json");
 
@@ -2296,23 +2210,7 @@ async fn p082_r03_tampered_stage_recovery_snapshot_produces_valid_tamper_fallbac
         "p082_recovery_matrix_readback": tampered_readback,
     });
 
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ($2)::text AS run_id, ('implement')::text AS stage_id, ('impl')::text AS label, ('completed')::text AS status, (1)::bigint AS iteration, (1)::bigint AS attempt_number, ($3)::text AS started_at, ('agent-1')::text AS owner_agent, ('provider-1')::text AS provider, ('model-1')::text AS model, ('standard')::text AS stage_type, ($4)::text AS recovery_snapshot_json
-)
-INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at,owner_agent,provider,model,stage_type,recovery_snapshot_json)
-    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.label,excluded.status,excluded.iteration,excluded.attempt_number,excluded.started_at,excluded.owner_agent,excluded.provider,excluded.model,excluded.stage_type,excluded.recovery_snapshot_json FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM stage_executions WHERE (stage_executions.id=excluded.id))"#,
-    )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
-    .await
-    .expect("insert stage_execution with tampered recovery_snapshot_json");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.insert_stage_snapshot(&stage_exec_id, "completed", snapshot.to_string())
         .await
         .expect("insert stage_execution with tampered recovery_snapshot_json");
 
@@ -2629,23 +2527,7 @@ async fn p082_r17_cancelled_provider_late_output_accessor_reads_readback() {
     );
     let snapshot = serde_json::json!({ "p082_recovery_matrix_readback": readback });
 
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ($2)::text AS run_id, ('implement')::text AS stage_id, ('impl')::text AS label, ('cancelled')::text AS status, (1)::bigint AS iteration, (1)::bigint AS attempt_number, ($3)::text AS started_at, ('agent-1')::text AS owner_agent, ('provider-1')::text AS provider, ('model-1')::text AS model, ('standard')::text AS stage_type, ($4)::text AS recovery_snapshot_json
-)
-INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at,owner_agent,provider,model,stage_type,recovery_snapshot_json)
-    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.label,excluded.status,excluded.iteration,excluded.attempt_number,excluded.started_at,excluded.owner_agent,excluded.provider,excluded.model,excluded.stage_type,excluded.recovery_snapshot_json FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM stage_executions WHERE (stage_executions.id=excluded.id))"#,
-    )
-    .bind(&stage_exec_id)
-    .bind(&run_id_str)
-    .bind(now.to_rfc3339())
-    .bind(snapshot.to_string())
-    .execute(&pool)
-    .await
-    .expect("insert stage_execution with R17 recovery_snapshot_json");
-
-    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
+    case.insert_stage_snapshot(&stage_exec_id, "cancelled", snapshot.to_string())
         .await
         .expect("insert stage_execution with R17 recovery_snapshot_json");
 
@@ -4160,7 +4042,14 @@ async fn p082_r16_exhausted_hold_not_classified_as_r15_crash_resume() {
     );
 }
 
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+#[tokio::test]
+async fn p082_r01_startup_requeue_constants_are_defined() {
+    assert_eq!(
+        recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
+        "startup_requeue_once"
+    );
+    assert_eq!(
+        recovery_matrix::REASON_STARTUP_REQUEUE_EXHAUSTED,
+        "startup_requeue_exhausted"
+    );
 }

@@ -55,7 +55,7 @@ The workflow definition selects `workflow.execution.artifact_transport`. Forge f
 
 The executor binds each invocation to a run, a stage attempt and an input generation. An ACP provider receives declared inputs as `forge_workflow_input` blocks with a logical name, producing generation, SHA-256 and UTF-8 content. It can return its outputs in the ACP `CHAINWORKS_OUTPUT` envelope. A client with the operator submission capability and matching run scope can stage the same values through `workflow_outputs.submit`. The bound invocation supplies `run_id`, `stage_execution_id`, `agent_execution_id` and `expected_generation`. The caller supplies an idempotency key and an `outputs` object mapping names to exact UTF-8 strings.
 
-A staging receipt identifies a private draft. The executor checks the current claim, declared contracts and input versions before accepting the whole output set in the transaction that settles the invocation. Competing edits to the same output conflict. Independent publications from a shared input generation can both succeed. Read accepted bytes and their provenance with MCP `resources/read` at `chainworks://runs/{run_id}/workflow-outputs/{generation}/{name}`. A numeric generation fixes the snapshot across reads. The `latest` selector follows new acceptances. The input and artifact indexes carry references. SQLite stores bodies up to 2 KiB inline and references larger bodies in the daemon's private, content-addressed store.
+A staging receipt identifies a private draft. The executor checks the current claim, declared contracts and input versions before accepting the whole output set in the transaction that settles the invocation. Competing edits to the same output conflict. Independent publications from a shared input generation can both succeed. Read accepted bytes and their provenance with MCP `resources/read` at `chainworks://runs/{run_id}/workflow-outputs/{generation}/{name}`. A numeric generation fixes the snapshot across reads. The `latest` selector follows new acceptances. The input and artifact indexes carry references. For ordinary workflow outputs, PostgreSQL stores bodies up to 2 KiB inline and references larger objects in the daemon's private, content-addressed store. [Review bodies](review-storage.md#execution-and-publication) use scoped PostgreSQL storage.
 
 After an interruption, a read-only invocation can recover its complete staged response on the same queued work item and input generation. Forge revalidates the draft and records the source execution. An operator retry can use rejected values as a draft for correction. The approval inbox exposes the presented proposal version. Each request captures both that version and the run generation at the time of presentation, so a new approval can endorse the same proposal twice. Implementation handoff retrieves the bytes pinned by the granted request. In record mode, Claude sends its diagnostic events over ACP and Forge reads provider output from the bound transport or staged submission.
 
@@ -281,11 +281,10 @@ This keeps aggregate transition truth tied to validated stage artifacts instead 
 ### Canonical artifact contracts drive transition truth
 
 Machine-consumed workflow artifacts are represented as canonical artifact contracts.
-Agents may still write raw JSON or Markdown reports, but raw files are evidence, not
-decision truth. The control-plane validates and normalizes declared outputs into
-SQLite-owned artifact generations, chooses active contract pointers, and then exports
-`artifacts/active-index.json` and `state/run-state.json` as readback projections after
-the SQLite transaction commits.
+The daemon normalizes declared outputs into validated artifact generations
+and selects the active pointers in a PostgreSQL transaction. After commit
+it exports `artifacts/active-index.json` and `state/run-state.json` for
+readback. Raw JSON and Markdown remain evidence.
 
 The current controlled contracts are:
 
@@ -329,7 +328,7 @@ normalizes that assessment into `blocker_boundary_status_v1`, records canonical
 dimensions, and exposes the same truth through GraphQL, MCP run detail, operator
 reports, and runtime health readback.
 
-Workflow-consumed fields for the boundary are SQLite-owned extracted fields. The
+Workflow-consumed fields for the boundary are extracted fields in PostgreSQL. The
 runtime must fail closed rather than parse raw JSON when an unregistered field is
 used in `artifact.field` transitions. The controlled field set includes:
 
@@ -452,7 +451,7 @@ After the state-9 closeout transaction commits the active gate/readiness pair,
 the orchestrator rebuilds run-state projections so transition evaluation,
 GraphQL `runs.get`, and MCP `runs.get` see current closeout readiness truth in
 the same `AdvanceRun` cycle. A rebuild failure is logged and retried on the
-next cycle: active SQLite truth remains authoritative and projections are
+next cycle. Active PostgreSQL records remain authoritative and projections are
 eventually consistent. The exported run-state projection includes a derived
 `fingerprint_hash` short hash for each closeout readiness row, sourced from
 `fingerprint_json` via `CloseoutFingerprint::short_hash`; it is the
@@ -481,7 +480,7 @@ GraphQL exposes a nullable `implementationSelfAssessmentSummary` field on run re
 responses expose the same projection as `implementation_self_assessment_summary`. `null` means no v2/v1 projection
 exists yet; raw artifact readback remains available for evidence inspection.
 
-Transition evaluation must read SQLite active contract values. If a controlled artifact
+Transition evaluation reads active contract values from PostgreSQL. If a controlled artifact
 such as `prepush_review_report.status`, `implementation_self_assessment_v2.implementation_complete`,
 or `tests_result_v1.status` has no active validated contract row, evaluation fails
 closed instead of falling back to the raw file, even when a matching file exists under
@@ -492,13 +491,13 @@ Invalid or missing controlled artifacts block with structured evidence, includin
 contract id, path, and validation errors. A status such as `PASSISH` is evidence of an
 invalid report, not a string to coerce or patch by hand.
 
-The active artifact index is canonical in SQLite:
+PostgreSQL owns the active artifact index and its related records.
 
 - `artifact_contract_generations` stores each imported generation and its validation result.
 - `active_artifact_contracts` stores the current generation pointer per run and contract.
 - `run_state_projections` stores the DB-owned generated run-state projection.
 - `artifact_contract_overrides` stores typed operator overrides.
-- JSON exports are diagnostic projections only and are rebuilt from SQLite when missing, stale, malformed, or partially written.
+- JSON exports are diagnostic projections only and are rebuilt from committed PostgreSQL rows when missing, stale, malformed, or partially written.
 
 Artifact import and projection rebuild are one transaction up to the DB commit:
 
@@ -511,10 +510,10 @@ Artifact import and projection rebuild are one transaction up to the DB commit:
 7. commit,
 8. export `artifacts/active-index.json` and `state/run-state.json` from committed DB truth.
 
-Crash behavior is fail-closed. A crash before commit leaves the previous active truth
-authoritative. A crash after commit but before export leaves SQLite authoritative; the
-next read, daemon startup, or projection rebuild re-exports JSON. The runtime must not
-use exported JSON to drive transition truth.
+A crash before commit leaves the previous generation active. After commit
+the PostgreSQL pointers select the new generation, even if export failed.
+The next read, daemon startup or projection rebuild regenerates JSON.
+Transition evaluation uses the active records throughout recovery.
 
 ### Generated run-state projection
 
@@ -529,7 +528,7 @@ no schema or `run_state_projection_v1`, is treated as control-plane owned. The
 frozen mission and its output lists remain unchanged. The final invocation
 instruction makes that file read-only for the provider.
 
-Before output acceptance, the executor rebuilds the projection from SQLite and
+Before output acceptance, the executor rebuilds the projection from PostgreSQL and
 captures its bytes under the current run identity. A missing or modified export
 is restored through the protected output writer. Provider envelopes, direct-file
 manifests and filesystem bytes cannot replace this captured projection, including
@@ -558,7 +557,7 @@ readback.
 
 ### Typed operator overrides
 
-Operator overrides are typed records in SQLite. They can affect canonical transition
+Operator overrides are typed records in PostgreSQL. They can affect canonical transition
 truth while active, remain visible in GraphQL/MCP readback after expiry, and never mutate
 raw agent report files.
 
@@ -905,7 +904,14 @@ Operator guidance for inspecting and rolling back P079 lives in [../runbooks/orc
 
 ### Implementation status
 
-P079 is implemented for the current safe repair/recovery scope. Wired today: the SQLite migration, domain schema/enums, repair-event and lease repositories, GraphQL/MCP/run-report readback, Swift DTO decode/presentation helpers, read-only macOS inspector surfacing, repair admission and lease/evidence lifecycle without automatic second-prompt dispatch, MCP runtime receipt sanitization (SEC-P079-MCP-001), crash-consistent materialization (SEC-P079-SETTLEMENT-001), historical Junie plan-evidence readback, and bounded transcript/provider-envelope recovery for transport-attributed current-execution output. Raw transcript JSON and unattributed provider envelopes fail closed with typed evidence.
+The PostgreSQL repair catalog records attempts and leases. GraphQL, MCP
+and run reports expose bounded evidence. The macOS inspector is read-only.
+Admission and evidence capture do not dispatch a second prompt automatically.
+The runtime sanitizes receipts (SEC-P079-MCP-001), materializes accepted
+outputs consistently across crashes (SEC-P079-SETTLEMENT-001) and preserves
+historical Junie plan evidence. Transcript and provider-envelope recovery
+requires attribution to the current execution through the transport.
+Unattributed envelopes and raw transcript JSON fail closed with typed evidence.
 
 Current hardening includes GraphQL/MCP readback rejection of URL-encoded traversal
 in evidence and plan-evidence paths, including mixed literal/encoded forms validated
@@ -922,7 +928,12 @@ collector, its private content redactor and directory-creation helper no longer 
 Stored redacted files, `ProviderPlanEvidence` JSON and their existing path sanitizers
 remain readable; the shared run-meta retention and purge behavior is unchanged.
 
-Per SEC-P079-HIGH-003, production same-session repair remains fail-closed for advisory-only providers until enforceable sandbox/permission restrictions exist; that fail-closed posture is part of the P079 acceptance boundary, not a remaining P079 blocker. `p079_advisory_posture_opt_in` is currently hard-wired to `false`. Historical Junie provider-mode mismatch receipts can carry `blocked_provider_mode_mismatch` as `final_output_settlement` and `manual_investigation` as `recommended_next_action`. Advisory fail-closed skips record `final_output_settlement = NULL` rather than an unchecked synthetic enum value so SQLite CHECK constraints remain authoritative.
+Production same-session repair stays disabled for advisory-only providers
+(SEC-P079-HIGH-003). `p079_advisory_posture_opt_in` is fixed at `false`.
+Historical Junie receipts can carry `blocked_provider_mode_mismatch` as
+`final_output_settlement` and `manual_investigation` as
+`recommended_next_action`. Advisory skips record a null settlement,
+preserving the allowed values in the execution catalog.
 
 Out-of-scope future work: controlled provider fallback dispatch from frozen YAML policy, production same-session repair for providers whose permission posture is only advisory, projection artifact rebuild/recovery sweep, and independent plan-evidence purge on source-generation retirement or permanent archive. Current P079 keeps fallback schema, lease, parent-link, metric vocabulary, projection-health fields, and bounded plan-evidence readback as compatibility substrate but does not dispatch fallback child executions or own projection/retention lifecycle jobs. The retained diagnostic repair prompt, recovery attribution, and adapter idempotency/readback contracts are split into [p079-repair-prompt-template.md](p079-repair-prompt-template.md), [p079-recovery-attribution.md](p079-recovery-attribution.md), and [p079-adapter-idempotency.md](p079-adapter-idempotency.md).
 
@@ -945,7 +956,7 @@ P079's rollout contract specifies its applicability and enforcement mechanisms. 
 -   **Applicability**: Required for specific contexts.
 -   **Gate Aliases**: `proposal-079` and `p079`.
 -   **Commands**: Allowlisted commands for gate checks, such as `./scripts/test-gate.sh proposal-079`.
--   **Migrations**: Requires a SQLite migration (`p079_output_contract_repair_v1`) to create tables for events, leases, and fallback parent links.
+-   The [execution catalog](#repair-storage) defines the event, lease and fallback parent records.
 -   **Metrics**: Defines the contract inventory for adoption and operational monitoring. Core DB repair lifecycle events emit bounded P079 counters/gauges for repair attempts, terminal outcomes, transcript-recovery evidence, repair/fallback budget exhaustion, invalid repairs, provider-mode mismatch, and recovery-bound exceedance. Full rollout readback for future controlled provider-fallback dispatch remains deferred with that dispatch lane.
 
 ### Key Schema Purposes
@@ -1092,7 +1103,7 @@ In the event of a rollback or disablement of P079-adjacent optional capabilities
 - **Data Loss Risk**: `none`
 - **Rollback Steps**:
     1.  Disable optional transcript-recovery and provider-fallback rollout flags, if they are enabled.
-    2.  Keep `output_contract_repair.v1` SQLite rows and rebuilt evidence artifacts readable through run report, MCP, and GraphQL.
+    2.  Keep `output_contract_repair.v1` PostgreSQL rows and rebuilt evidence artifacts readable through run report, MCP, and GraphQL.
     3.  Stop scheduling new optional fallback leases while leaving existing source-generation, repair, and artifact-settlement history untouched.
     4.  Allow the recovery sweep to continue reclaiming stale leases so optional-capability-disabled runs do not leave hanging rows.
     5.  Keep eligible output failures on the always-on repair path; unrecoverable failures still block with retained evidence.
@@ -1118,16 +1129,18 @@ The `OutputContractRepairEvidence` is exposed via GraphQL and MCP for readback a
     -   For older runs, `output_contract_repair` is null, and `output_contract_repair_status` is `not_attempted` in flattened operator report views.
     -   MCP and run report JSON use the `output_contract_repair.v1` readback object described in this section, the report serializer, and the operator-readback fixture under `docs/evidence/rollout-contract/operator-readback/`.
 
-### P079 SQLite Migration Appendix
+### Repair storage
 
-P079 introduces a new SQLite migration (`p079_output_contract_repair_v1`) to persist the state and evidence related to output contract repair and fallback.
+The [PostgreSQL execution catalog](../../control-plane/crates/db/src/session_store/relational/catalog.json)
+defines three relations for repair and fallback.
 
--   **Tables Created**:
-    -   `output_contract_repair_events`: Stores authoritative per-(repair_attempt, parent agent execution) evidence rows.
-    -   `output_contract_repair_leases`: Manages single-flight scheduling authority for repair/fallback dispatch.
-    -   `output_contract_repair_fallback_parent_links`: Provides explicit forward and reverse linkage for fallback agent executions.
--   **Schema Versioning**: Each JSON column embeds its own schema_version for forward compatibility.
--   **Family upgrade**: Migration 103 widens both family CHECK constraints for `antigravity`, preserving historical Gemini strings, IDs, event/lease and fallback links, indexes and triggers. Published migration 095 remains byte-identical. Daemon migration preflight prevents schema downgrade.
+- `output_contract_repair_events` records evidence per repair attempt and parent execution.
+- `output_contract_repair_leases` controls single-flight dispatch.
+- `output_contract_repair_fallback_parent_links` connects fallback executions to their parents in both directions.
+
+The provider and adapter constraints accept `antigravity` and preserve
+historical family names on existing records. The daemon checks the execution
+schema revision before serving requests. See [schema and role preparation](review-storage.md#schema-and-role-preparation).
 
 ### P079 Retained Gate Aliases
 

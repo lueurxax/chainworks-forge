@@ -113,7 +113,7 @@ fn fixture_task_is(item: &db::work_item::WorkItem, task_name: &str) -> bool {
 // These fixtures exercise dispatch immediately after enqueue, not scheduler timing.
 async fn make_fixture_work_due(pool: &sqlx::PgPool, run_id: Option<RunId>, kind: WorkItemKind) {
     let changed = sqlx::query(
-        "UPDATE work_items SET scheduled_at = $1 WHERE run_id IS $2 AND kind = $3 AND status = 'pending'",
+        "UPDATE work_items SET scheduled_at = $1 WHERE run_id IS NOT DISTINCT FROM $2 AND kind = $3 AND status = 'pending'",
     )
     .bind((Utc::now() - chrono::Duration::seconds(3)).to_rfc3339())
     .bind(run_id.map(|id| id.to_string()))
@@ -1400,6 +1400,12 @@ async fn test_resolve_approval_readback_and_replay_without_full_rebuild() {
     let sibling = make_approval(run_id, "another_gate", ApprovalDecision::Pending);
     approvals::insert(&pool, &approval).await.unwrap();
     approvals::insert(&pool, &sibling).await.unwrap();
+    // A real running workflow already published this run's initial
+    // progress. Otherwise the restart scanner correctly discovers an
+    // unreported run and schedules a first projection after approval.
+    projections::publish_run_progress(&pool, run_id).await.unwrap();
+    db::session_store::flush_execution(&pool).await.unwrap();
+    projections::rebuild_run_summary(&pool, run_id).await.unwrap();
     projections::rebuild_stage_summaries(&pool, run_id)
         .await
         .unwrap();
@@ -1408,13 +1414,9 @@ async fn test_resolve_approval_readback_and_replay_without_full_rebuild() {
         .unwrap();
 
     // An unrelated read model can be unavailable while operator writes are healthy.
-    sqlx::query(
-        "CREATE TRIGGER unavailable_health_summary BEFORE UPDATE ON runtime_health_summary
-                 BEGIN SELECT RAISE(ABORT, 'unrelated health projection unavailable'); END",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    let _unavailable_health_summary=crate::pg_fixture::WriteProbe::install(&pool,
+             "publication_guards","UPDATE","NEW.relation='control_runtime_health_summary'",
+             "RAISE EXCEPTION 'unrelated health projection unavailable'").await.unwrap();
     let cmd = Command::ResolveApproval(base_resolve_approval_cmd(approval.id, run_id, stage.stage_id.clone()));
     let committed = make_command_handler(pool.clone())
         .handle(cmd.clone(), operator_mcp_caller("approvals.resolve"))
@@ -1464,7 +1466,7 @@ async fn test_resolve_approval_readback_and_replay_without_full_rebuild() {
         .count();
     assert_eq!(advances, 1);
     let journal_rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM command_journal WHERE run_id = ? AND command_type = 'ResolveApproval'",
+        "SELECT COUNT(*) FROM command_journal WHERE run_id = $1 AND command_type = 'ResolveApproval'",
     ).bind(run_id.to_string()).fetch_one(&pool).await.unwrap();
     assert_eq!(journal_rows, 1);
 }
@@ -1489,13 +1491,9 @@ async fn test_resolve_approval_rolls_back_with_its_operator_readback() {
     projections::rebuild_approval_inbox(&pool, run_id)
         .await
         .unwrap();
-    sqlx::query(
-        "CREATE TRIGGER unavailable_inbox BEFORE DELETE ON approval_inbox
-                 BEGIN SELECT RAISE(ABORT, 'inbox unavailable'); END",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    let unavailable_inbox=crate::pg_fixture::WriteProbe::install(&pool,
+             "publication_guards","DELETE","OLD.relation='control_approval_inbox'",
+             "RAISE EXCEPTION 'inbox unavailable'").await.unwrap();
     let cmd = Command::ResolveApproval(base_resolve_approval_cmd(approval.id, run_id, stage.stage_id.clone()));
     let handler = make_command_handler(pool.clone());
     assert!(handler
@@ -1522,8 +1520,7 @@ async fn test_resolve_approval_rolls_back_with_its_operator_readback() {
         .await
         .unwrap()
         .is_empty());
-    sqlx::query("DROP TRIGGER unavailable_inbox")
-        .execute(&pool)
+    unavailable_inbox.remove()
         .await
         .unwrap();
     handler
@@ -2615,7 +2612,7 @@ async fn imported_manual_fixture(
         matrix,
     )?;
     let matrix: serde_json::Value = serde_json::from_str(matrix)?;
-    let mut profiles = serde_json::json!({"fixture":{"provider":"auggie","mcp":[]}});
+    let mut profiles = serde_json::json!({"fixture":{"provider":"antigravity","mcp":[]}});
     for p in matrix["production_profiles"].as_array().unwrap() {
         profiles[p["backend_profile_id"].as_str().unwrap()] = serde_json::json!({
             "provider":matrix["provider"],"model":p["model_id"],"effort":p["effort"]

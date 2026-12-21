@@ -134,12 +134,14 @@ pub async fn list_by_idea(pool: &PgPool, idea_id: IdeaId) -> Result<Vec<Run>> {
 /// Reject known continuation reservations before StartRun probes caller paths.
 /// The insert trigger remains the authority for a reservation racing this read.
 pub async fn check_continuation_start_guard(pool: &PgPool, idea_id: IdeaId) -> Result<()> {
+    let mut tx = crate::session_store::reader::Reader::continuation_snapshot(pool).await?;
     let reserved: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM run_continuations WHERE idea_id=$1 AND phase IN ('preparing','prepared','needs_reconciliation','aborting'))",
     )
     .bind(idea_id.to_string())
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
     if reserved {
         crate::metrics::record_continuation_guard_denied();
         anyhow::bail!("continuation_in_progress");
