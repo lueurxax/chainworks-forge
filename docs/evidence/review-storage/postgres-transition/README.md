@@ -45,3 +45,21 @@ The gate checks for a SQLite execution dependency. Incomplete OS tracing is
 diagnostic under v6. The absence of observed calls cannot establish complete
 process coverage. The [P119 follow-up](../../../proposals/119-postgresql-execution-admission.md)
 includes a real OS reboot and replacement of a signed daemon.
+
+## Documentation verification
+
+After the reference update in `a5585302d`, the trial 99 replay and four
+measurement reports matched the recorded files byte for byte. The verifier
+checked the storage source fingerprint, daemon hash and 14 original report
+hashes. The [boundary matrix](../../../reference/boundary-first-api-auth-contract.json)
+matches all 11 embedded policy rows. The rollout declaration lint, boundary
+canaries and `guardrails` passed.
+
+The update resolved three missing links. The repository checks still report
+two unrelated machine-local paths and 26 historical mentions in 16 unchanged
+files. All 68 local links added by the reference update resolved, including
+16 section links.
+
+This replay checks the original registration. The separate
+[review-context build fingerprint](../../../../control-plane/crates/db/src/review_context_fingerprint.rs)
+includes `docs/reference`. A rebuilt daemon requires its own evidence.
