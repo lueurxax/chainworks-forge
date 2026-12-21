@@ -1,3 +1,54 @@
+async fn load_first_cancellation_settlement_entry(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+) -> (Run, serde_json::Value) {
+    let run = runs::find_by_id(pool, run_id)
+        .await
+        .expect("load run")
+        .expect("run exists");
+    let log: serde_json::Value = serde_json::from_str(
+        run.cancellation_settlement_log
+            .as_deref()
+            .expect("cancellation settlement log"),
+    )
+    .expect("parse cancellation settlement log");
+    let entry = log
+        .as_array()
+        .and_then(|entries| entries.first())
+        .cloned()
+        .expect("cancellation settlement entry");
+    (run, entry)
+}
+
+async fn enqueue_cancel_invoke_item(
+    pool: &sqlx::PgPool,
+    id: &str,
+    run_id: RunId,
+    stage_id: &str,
+    status: db::work_item::WorkItemStatus,
+    attempt_count: i64,
+    payload: serde_json::Value,
+    now: chrono::DateTime<Utc>,
+) {
+    work_items::enqueue(
+        pool,
+        &db::work_item::WorkItem {
+            id: id.into(),
+            kind: db::work_item::WorkItemKind::InvokeAgent,
+            payload_json: payload.to_string(),
+            status,
+            run_id: Some(run_id),
+            stage_id: Some(stage_id.into()),
+            created_at: now,
+            scheduled_at: now,
+            attempt_count,
+            last_error: None,
+        },
+    )
+    .await
+    .expect("insert invoke work item");
+}
+
 #[tokio::test]
 async fn test_cancel_run_phase1_cancels_agent_executions_and_running_work_items() {
     let pool = test_pool().await;
@@ -473,31 +524,15 @@ async fn p082_cancel_run_with_unresolved_side_effect_stays_cancelling_until_reco
         .await
         .expect("begin settlement");
 
-    let run = runs::find_by_id(&pool, run_id)
-        .await
-        .expect("load run")
-        .expect("run exists");
+    let (run, entry) = load_first_cancellation_settlement_entry(&pool, run_id).await;
     assert_eq!(
         run.status,
         RunStatus::Cancelling,
         "P082-R13: unresolved side effects keep cancellation in cancelling until reconciliation"
     );
-
-    let log: serde_json::Value = serde_json::from_str(
-        run.cancellation_settlement_log
-            .as_deref()
-            .expect("cancellation settlement log"),
-    )
-    .expect("parse cancellation settlement log");
-    let readback = log
-        .as_array()
-        .and_then(|entries| entries.first())
-        .and_then(|entry| entry.get("p082_recovery_matrix_readback"))
+    let readback = entry
+        .get("p082_recovery_matrix_readback")
         .expect("P082 cancellation readback");
-    let entry = log
-        .as_array()
-        .and_then(|entries| entries.first())
-        .expect("cancellation settlement entry");
     let action_id = entry
         .get("action_id")
         .and_then(|value| value.as_str())
@@ -536,48 +571,28 @@ async fn p082_r11_begin_settlement_persists_readback_without_running_agent_execu
     stage.stage_id = "state_impl".into();
     stages::insert(&pool, &stage).await.expect("insert stage");
 
-    work_items::enqueue(
+    enqueue_cancel_invoke_item(
         &pool,
-        &db::work_item::WorkItem {
-            id: "p082-r11-running-invoke-no-agent-exec".into(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "state_impl",
-                "stage_execution_id": stage_id.to_string(),
-                "agent_id": "worker"
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Running,
-            run_id: Some(run_id),
-            stage_id: Some("state_impl".into()),
-            created_at: now,
-            scheduled_at: now,
-            attempt_count: 1,
-            last_error: None,
-        },
+        "p082-r11-running-invoke-no-agent-exec",
+        run_id,
+        "state_impl",
+        db::work_item::WorkItemStatus::Running,
+        1,
+        serde_json::json!({
+            "run_id": run_id.to_string(),
+            "stage_id": "state_impl",
+            "stage_execution_id": stage_id.to_string(),
+            "agent_id": "worker"
+        }),
+        now,
     )
-    .await
-    .expect("insert running invoke work item");
+    .await;
 
     engine::cancellation::begin_settlement(&pool, run_id, now)
         .await
         .expect("begin settlement");
 
-    let run = runs::find_by_id(&pool, run_id)
-        .await
-        .expect("load run")
-        .expect("run exists");
-    let log: serde_json::Value = serde_json::from_str(
-        run.cancellation_settlement_log
-            .as_deref()
-            .expect("cancellation settlement log"),
-    )
-    .expect("parse cancellation settlement log");
-    let entry = log
-        .as_array()
-        .and_then(|entries| entries.first())
-        .expect("synthetic P082 cancellation entry");
+    let (_run, entry) = load_first_cancellation_settlement_entry(&pool, run_id).await;
     let synthetic_agent_execution_id = format!("p082-cancellation-readback:{run_id}");
     assert_eq!(
         entry
@@ -625,28 +640,21 @@ async fn p082_r14_begin_settlement_persists_startup_repair_summary() {
     let (idea_id, run_id) = seed_cancel_idea_and_run(&pool, RunStatus::Running).await;
 
     let source_work_item_id = "p082-r14-active-work";
-    work_items::enqueue(
+    enqueue_cancel_invoke_item(
         &pool,
-        &db::work_item::WorkItem {
-            id: source_work_item_id.into(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "state_impl",
-                "stage_execution_id": StageExecutionId::new().to_string(),
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Pending,
-            run_id: Some(run_id),
-            stage_id: Some("state_impl".into()),
-            created_at: now,
-            scheduled_at: now,
-            attempt_count: 0,
-            last_error: None,
-        },
+        source_work_item_id,
+        run_id,
+        "state_impl",
+        db::work_item::WorkItemStatus::Pending,
+        0,
+        serde_json::json!({
+            "run_id": run_id.to_string(),
+            "stage_id": "state_impl",
+            "stage_execution_id": StageExecutionId::new().to_string(),
+        }),
+        now,
     )
-    .await
-    .expect("insert active startup repair work item");
+    .await;
 
     let repair_id = format!("p082-requeue:cj-r14:{source_work_item_id}:1");
     let notes = serde_json::json!({
@@ -675,25 +683,10 @@ async fn p082_r14_begin_settlement_persists_startup_repair_summary() {
         .await
         .expect("begin settlement");
 
-    let run = runs::find_by_id(&pool, run_id)
-        .await
-        .expect("load run")
-        .expect("run exists");
-    let log: serde_json::Value = serde_json::from_str(
-        run.cancellation_settlement_log
-            .as_deref()
-            .expect("cancellation settlement log"),
-    )
-    .expect("parse cancellation settlement log");
-    let readback = log
-        .as_array()
-        .and_then(|entries| entries.first())
-        .and_then(|entry| entry.get("p082_recovery_matrix_readback"))
+    let (_run, entry) = load_first_cancellation_settlement_entry(&pool, run_id).await;
+    let readback = entry
+        .get("p082_recovery_matrix_readback")
         .expect("P082 cancellation readback");
-    let entry = log
-        .as_array()
-        .and_then(|entries| entries.first())
-        .expect("cancellation settlement entry");
     let action_id = entry
         .get("action_id")
         .and_then(|value| value.as_str())
@@ -807,29 +800,22 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
         .expect("insert cancelled agent execution");
 
     let work_item_id = "p082-r17-cancelled-late-output-import";
-    work_items::enqueue(
+    enqueue_cancel_invoke_item(
         &pool,
-        &db::work_item::WorkItem {
-            id: work_item_id.into(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "state_impl",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "agent_id": "worker"
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Running,
-            run_id: Some(run_id),
-            stage_id: Some("state_impl".into()),
-            created_at: now,
-            scheduled_at: now,
-            attempt_count: 1,
-            last_error: None,
-        },
+        work_item_id,
+        run_id,
+        "state_impl",
+        db::work_item::WorkItemStatus::Running,
+        1,
+        serde_json::json!({
+            "run_id": run_id.to_string(),
+            "stage_id": "state_impl",
+            "stage_execution_id": stage_execution_id.to_string(),
+            "agent_id": "worker"
+        }),
+        now,
     )
-    .await
-    .expect("insert running late-output work item");
+    .await;
 
     let claim_key = ArtifactSourceGenerationClaimKey {
         run_id,
@@ -1159,33 +1145,26 @@ async fn assert_successful_import_respects_host_fence(host_fenced: bool) {
         .expect("insert running agent execution");
 
     let work_item_id = "p082-successful-import-complete";
-    work_items::enqueue(
+    enqueue_cancel_invoke_item(
         &pool,
-        &db::work_item::WorkItem {
-            id: work_item_id.into(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "state_impl",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "agent_id": "code_writer",
-                "p058_claimed": {
-                    "agent_execution_id": agent_execution_id.to_string(),
-                    "session_generation_id": "generation-success"
-                }
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Running,
-            run_id: Some(run_id),
-            stage_id: Some("state_impl".into()),
-            created_at: now,
-            scheduled_at: now,
-            attempt_count: 1,
-            last_error: None,
-        },
+        work_item_id,
+        run_id,
+        "state_impl",
+        db::work_item::WorkItemStatus::Running,
+        1,
+        serde_json::json!({
+            "run_id": run_id.to_string(),
+            "stage_id": "state_impl",
+            "stage_execution_id": stage_execution_id.to_string(),
+            "agent_id": "code_writer",
+            "p058_claimed": {
+                "agent_execution_id": agent_execution_id.to_string(),
+                "session_generation_id": "generation-success"
+            }
+        }),
+        now,
     )
-    .await
-    .expect("insert running invoke work item");
+    .await;
 
     let claim_key = ArtifactSourceGenerationClaimKey {
         run_id,

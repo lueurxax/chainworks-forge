@@ -1,3 +1,71 @@
+async fn enqueue_completed_invoke(
+    pool: &sqlx::PgPool,
+    id: String,
+    run_id: RunId,
+    stage_id: &str,
+    payload: serde_json::Value,
+) {
+    let now = Utc::now();
+    work_items::enqueue(
+        pool,
+        &db::work_item::WorkItem {
+            id,
+            kind: db::work_item::WorkItemKind::InvokeAgent,
+            payload_json: payload.to_string(),
+            status: db::work_item::WorkItemStatus::Completed,
+            run_id: Some(run_id),
+            stage_id: Some(stage_id.into()),
+            created_at: now,
+            scheduled_at: now,
+            attempt_count: 1,
+            last_error: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn pending_run_work_items(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+) -> Vec<db::work_item::WorkItem> {
+    work_items::list_by_run(pool, run_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.status == db::work_item::WorkItemStatus::Pending)
+        .collect()
+}
+
+async fn record_timeout_missing_outputs_facts(
+    pool: &sqlx::PgPool,
+    agent_execution_id: AgentExecutionId,
+) {
+    agent_execution_runtime_facts::upsert(
+        pool,
+        &AgentExecutionRuntimeFacts {
+            agent_execution_id,
+            failure_kind: Some(AgentFailureKind::ProviderTimeout),
+            output_settlement: AgentOutputSettlement::MissingRequiredOutputs,
+            ..AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, Utc::now())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn seed_settled_cancelled_blocked_run(pool: &sqlx::PgPool, stage_id: &str) -> RunId {
+    let idea_id = IdeaId::new();
+    let run_id = RunId::new();
+    ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
+    run.current_state = Some(stage_id.into());
+    run.cancellation_requested_at = Some(Utc::now() - chrono::Duration::minutes(10));
+    run.cancellation_settled_at = Some(Utc::now() - chrono::Duration::minutes(9));
+    runs::insert(pool, &run).await.unwrap();
+    run_id
+}
+
 #[tokio::test]
 async fn test_retry_stage_creates_missing_run_meta_root_before_new_attempt() {
     let pool = test_pool().await;
@@ -560,47 +628,37 @@ async fn test_retry_stage_with_agent_execution_id_schedules_single_invoke_attemp
     )
     .await
     .unwrap();
-    work_items::enqueue(
+    enqueue_completed_invoke(
         &pool,
-        &db::work_item::WorkItem {
-            id: source_work_item_id.clone(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "review",
-                "stage_execution_id": old_stage_exec_id.to_string(),
-                "task_name": "aggregate_proposal_reviews",
-                "agent_id": "lead_orchestrator",
-                "provider": "claude",
-                "model": "opus",
-                "task_index": 4,
-                "total_tasks": 5,
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "orchestration_loop",
-                "declared_outputs": [],
-                "p058_claimed": {
+        source_work_item_id.clone(),
+        run_id,
+        "review",
+        serde_json::json!({
+            "run_id": run_id.to_string(),
+            "stage_id": "review",
+            "stage_execution_id": old_stage_exec_id.to_string(),
+            "task_name": "aggregate_proposal_reviews",
+            "agent_id": "lead_orchestrator",
+            "provider": "claude",
+            "model": "opus",
+            "task_index": 4,
+            "total_tasks": 5,
+            "session_reuse_scope": "same_agent_family_within_run",
+            "session_family_id": "orchestration_loop",
+            "declared_outputs": [],
+            "p058_claimed": {
+                "agent_execution_id": failed_lead_id.to_string(),
+                "artifact_claim_key": {
+                    "run_id": run_id.to_string(),
+                    "stage_execution_id": old_stage_exec_id.to_string(),
                     "agent_execution_id": failed_lead_id.to_string(),
-                    "artifact_claim_key": {
-                        "run_id": run_id.to_string(),
-                        "stage_execution_id": old_stage_exec_id.to_string(),
-                        "agent_execution_id": failed_lead_id.to_string(),
-                        "source_work_item_id": source_work_item_id
-                    },
-                    "session_policy_decision": {}
-                }
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Completed,
-            run_id: Some(run_id),
-            stage_id: Some("review".into()),
-            created_at: Utc::now(),
-            scheduled_at: Utc::now(),
-            attempt_count: 1,
-            last_error: None,
-        },
+                    "source_work_item_id": source_work_item_id
+                },
+                "session_policy_decision": {}
+            }
+        }),
     )
-    .await
-    .unwrap();
+    .await;
 
     let handler = make_command_handler(pool.clone());
     fixture_command(
@@ -733,51 +791,31 @@ async fn test_retry_stage_on_blocked_implementation_review_targets_single_failed
     agent_executions::insert(&pool, &failed_auditor)
         .await
         .unwrap();
-    agent_execution_runtime_facts::upsert(
-        &pool,
-        &AgentExecutionRuntimeFacts {
-            agent_execution_id: failed_auditor_id,
-            failure_kind: Some(AgentFailureKind::ProviderTimeout),
-            output_settlement: AgentOutputSettlement::MissingRequiredOutputs,
-            ..AgentExecutionRuntimeFacts::defaults_for(failed_auditor_id, Utc::now())
-        },
-    )
-    .await
-    .unwrap();
+    record_timeout_missing_outputs_facts(&pool, failed_auditor_id).await;
 
     let source_work_item_id = format!("p058-invoke:{old_stage_exec_id}:2");
-    work_items::enqueue(
+    enqueue_completed_invoke(
         &pool,
-        &db::work_item::WorkItem {
-            id: source_work_item_id.clone(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "state_9_implementation_reviewed",
-                "stage_execution_id": old_stage_exec_id.to_string(),
-                "task_name": "audit_implementation",
-                "agent_id": "proposal_implementation_auditor",
-                "provider": "codex_acp",
-                "model": "gpt-5.6",
-                "task_index": 2,
-                "total_tasks": 4,
-                "declared_outputs": [],
-                "p058_claimed": {
-                    "agent_execution_id": failed_auditor_id.to_string()
-                }
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Completed,
-            run_id: Some(run_id),
-            stage_id: Some("state_9_implementation_reviewed".into()),
-            created_at: Utc::now(),
-            scheduled_at: Utc::now(),
-            attempt_count: 1,
-            last_error: None,
-        },
+        source_work_item_id.clone(),
+        run_id,
+        "state_9_implementation_reviewed",
+        serde_json::json!({
+            "run_id": run_id.to_string(),
+            "stage_id": "state_9_implementation_reviewed",
+            "stage_execution_id": old_stage_exec_id.to_string(),
+            "task_name": "audit_implementation",
+            "agent_id": "proposal_implementation_auditor",
+            "provider": "codex_acp",
+            "model": "gpt-5.6",
+            "task_index": 2,
+            "total_tasks": 4,
+            "declared_outputs": [],
+            "p058_claimed": {
+                "agent_execution_id": failed_auditor_id.to_string()
+            }
+        }),
     )
-    .await
-    .unwrap();
+    .await;
 
     let handler = make_command_handler(pool.clone());
     fixture_command(
@@ -806,12 +844,7 @@ async fn test_retry_stage_on_blocked_implementation_review_targets_single_failed
         Some("operator_targeted_retry:proposal_implementation_auditor")
     );
 
-    let pending_items = work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| item.status == db::work_item::WorkItemStatus::Pending)
-        .collect::<Vec<_>>();
+    let pending_items = pending_run_work_items(&pool, run_id).await;
     assert_eq!(
         pending_items.len(),
         1,
@@ -889,52 +922,32 @@ async fn test_retry_stage_on_blocked_review_stage_retries_only_failed_reviewer()
     agent_executions::insert(&pool, &failed_prepush)
         .await
         .unwrap();
-    agent_execution_runtime_facts::upsert(
-        &pool,
-        &AgentExecutionRuntimeFacts {
-            agent_execution_id: failed_prepush_id,
-            failure_kind: Some(AgentFailureKind::ProviderTimeout),
-            output_settlement: AgentOutputSettlement::MissingRequiredOutputs,
-            ..AgentExecutionRuntimeFacts::defaults_for(failed_prepush_id, Utc::now())
-        },
-    )
-    .await
-    .unwrap();
+    record_timeout_missing_outputs_facts(&pool, failed_prepush_id).await;
 
     let source_work_item_id = format!("p058-invoke:{old_stage_exec_id}:3");
-    work_items::enqueue(
+    enqueue_completed_invoke(
         &pool,
-        &db::work_item::WorkItem {
-            id: source_work_item_id.clone(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "state_9_implementation_reviewed",
-                "stage_execution_id": old_stage_exec_id.to_string(),
-                "task_name": "prepush_review",
-                "agent_id": "prepush_code_reviewer",
-                "provider": "codex_acp",
-                "model": "gpt-5.6",
-                "output_contract": "prepush_review_v1",
-                "task_index": 3,
-                "total_tasks": 4,
-                "declared_outputs": [],
-                "p058_claimed": {
-                    "agent_execution_id": failed_prepush_id.to_string()
-                }
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Completed,
-            run_id: Some(run_id),
-            stage_id: Some("state_9_implementation_reviewed".into()),
-            created_at: Utc::now(),
-            scheduled_at: Utc::now(),
-            attempt_count: 1,
-            last_error: None,
-        },
+        source_work_item_id.clone(),
+        run_id,
+        "state_9_implementation_reviewed",
+        serde_json::json!({
+            "run_id": run_id.to_string(),
+            "stage_id": "state_9_implementation_reviewed",
+            "stage_execution_id": old_stage_exec_id.to_string(),
+            "task_name": "prepush_review",
+            "agent_id": "prepush_code_reviewer",
+            "provider": "codex_acp",
+            "model": "gpt-5.6",
+            "output_contract": "prepush_review_v1",
+            "task_index": 3,
+            "total_tasks": 4,
+            "declared_outputs": [],
+            "p058_claimed": {
+                "agent_execution_id": failed_prepush_id.to_string()
+            }
+        }),
     )
-    .await
-    .unwrap();
+    .await;
 
     let handler = make_command_handler(pool.clone());
     fixture_command(
@@ -961,12 +974,7 @@ async fn test_retry_stage_on_blocked_review_stage_retries_only_failed_reviewer()
         Some("operator_targeted_retry:prepush_code_reviewer")
     );
 
-    let pending_items = work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| item.status == db::work_item::WorkItemStatus::Pending)
-        .collect::<Vec<_>>();
+    let pending_items = pending_run_work_items(&pool, run_id).await;
     assert_eq!(
         pending_items.len(),
         1,
@@ -1009,38 +1017,28 @@ async fn test_retry_stage_with_dead_target_generation_keeps_targeted_retry() {
     agent_executions::insert(&pool, &failed_lead).await.unwrap();
 
     let source_work_item_id = format!("p058-invoke:{old_stage_exec_id}:4");
-    work_items::enqueue(
+    enqueue_completed_invoke(
         &pool,
-        &db::work_item::WorkItem {
-            id: source_work_item_id.clone(),
-            kind: db::work_item::WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "review",
-                "stage_execution_id": old_stage_exec_id.to_string(),
-                "task_name": "aggregate_proposal_reviews",
-                "agent_id": "lead_orchestrator",
-                "provider": "claude",
-                "model": "opus",
-                "task_index": 4,
-                "total_tasks": 5,
-                "declared_outputs": [],
-                "p058_claimed": {
-                    "agent_execution_id": failed_lead_id.to_string()
-                }
-            })
-            .to_string(),
-            status: db::work_item::WorkItemStatus::Completed,
-            run_id: Some(run_id),
-            stage_id: Some("review".into()),
-            created_at: Utc::now(),
-            scheduled_at: Utc::now(),
-            attempt_count: 1,
-            last_error: None,
-        },
+        source_work_item_id.clone(),
+        run_id,
+        "review",
+        serde_json::json!({
+            "run_id": run_id.to_string(),
+            "stage_id": "review",
+            "stage_execution_id": old_stage_exec_id.to_string(),
+            "task_name": "aggregate_proposal_reviews",
+            "agent_id": "lead_orchestrator",
+            "provider": "claude",
+            "model": "opus",
+            "task_index": 4,
+            "total_tasks": 5,
+            "declared_outputs": [],
+            "p058_claimed": {
+                "agent_execution_id": failed_lead_id.to_string()
+            }
+        }),
     )
-    .await
-    .unwrap();
+    .await;
 
     let events = event_bus::new_bus(64);
     let work_queue = WorkQueue::new(pool.clone());
@@ -1074,12 +1072,7 @@ async fn test_retry_stage_with_dead_target_generation_keeps_targeted_retry() {
         Some("operator_targeted_retry:lead_orchestrator")
     );
 
-    let pending_items = work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| item.status == db::work_item::WorkItemStatus::Pending)
-        .collect::<Vec<_>>();
+    let pending_items = pending_run_work_items(&pool, run_id).await;
     assert_eq!(pending_items.len(), 1);
     assert_eq!(
         pending_items[0].kind,
@@ -1701,16 +1694,7 @@ async fn test_retry_stage_rejects_active_latest_attempt() {
 #[tokio::test]
 async fn retry_stage_rejects_cancelled_run_even_when_stage_is_blocked() {
     let pool = test_pool().await;
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("flaky_stage".into());
-    run.cancellation_requested_at = Some(Utc::now() - chrono::Duration::minutes(10));
-    run.cancellation_settled_at = Some(Utc::now() - chrono::Duration::minutes(9));
-    runs::insert(&pool, &run).await.unwrap();
+    let run_id = seed_settled_cancelled_blocked_run(&pool, "flaky_stage").await;
 
     let mut blocked = make_stage(StageExecutionId::new(), run_id, StageStatus::Blocked);
     blocked.stage_id = "flaky_stage".into();
@@ -1749,16 +1733,9 @@ async fn retry_stage_rejects_cancelled_run_even_when_stage_is_blocked() {
 #[tokio::test]
 async fn retry_stage_targeted_rejects_settled_cancelled_run_even_when_status_regressed() {
     let pool = test_pool().await;
-
-    let (idea_id, run_id, stage_id) = new_stage_ids();
+    let stage_id = StageExecutionId::new();
     let agent_id = AgentExecutionId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("flaky_stage".into());
-    run.cancellation_requested_at = Some(Utc::now() - chrono::Duration::minutes(10));
-    run.cancellation_settled_at = Some(Utc::now() - chrono::Duration::minutes(9));
-    runs::insert(&pool, &run).await.unwrap();
+    let run_id = seed_settled_cancelled_blocked_run(&pool, "flaky_stage").await;
 
     let mut blocked = make_stage(stage_id, run_id, StageStatus::Blocked);
     blocked.stage_id = "flaky_stage".into();
@@ -1805,16 +1782,7 @@ async fn retry_stage_targeted_rejects_settled_cancelled_run_even_when_status_reg
 #[tokio::test]
 async fn retry_run_rejects_settled_cancelled_run_even_when_status_regressed() {
     let pool = test_pool().await;
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("flaky_stage".into());
-    run.cancellation_requested_at = Some(Utc::now() - chrono::Duration::minutes(10));
-    run.cancellation_settled_at = Some(Utc::now() - chrono::Duration::minutes(9));
-    runs::insert(&pool, &run).await.unwrap();
+    let run_id = seed_settled_cancelled_blocked_run(&pool, "flaky_stage").await;
 
     let handler = make_command_handler(pool.clone());
     let result = fixture_command(
