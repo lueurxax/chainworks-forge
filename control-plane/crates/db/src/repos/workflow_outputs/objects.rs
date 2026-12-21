@@ -617,7 +617,7 @@ mod validation_tests {
         db_name: &str,
         key: &str,
         values: &BTreeMap<String, String>,
-    ) -> Result<(PgPool, RunId, String)> {
+    ) -> Result<(sqlx::PgPool, RunId, String)> {
         let pool = crate::pg_fixture::open(&format!("{}", dir.path().join(db_name).display())).await?;
         register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
         let (run, idea, stage) = (
