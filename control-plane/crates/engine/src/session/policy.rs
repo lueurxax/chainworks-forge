@@ -984,7 +984,7 @@ mod tests {
     }
 
     async fn seed_lineage_and_generation(
-        pool: &PgPool,
+        pool: &sqlx::PgPool,
         lineage: &SessionLineage,
         generation: &SessionGeneration,
     ) {

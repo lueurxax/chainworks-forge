@@ -366,7 +366,7 @@ fn gate_routed_readiness(
     generation_id: String,
     route: GateRouted,
 ) -> CloseoutReadiness {
-    let (status, decision, reason, unblock) = match route {
+    let (status, decision, reason, unblock): (_, _, _, Option<String>) = match route {
         GateRouted::AwaitGateDefinition => (
             CloseoutReadinessStatus::Unknown,
             CloseoutReadinessDecision::AwaitGateDefinition,
