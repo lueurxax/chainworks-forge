@@ -798,7 +798,8 @@ async fn record_admission_outcome_tx(
         }),
         1,
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 async fn insert_admission_command_journal_tx(
