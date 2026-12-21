@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
 use db::{
-    pool::create_pool,
     writer::{register_shared_writer, DbWriter},
 };
 
 /// A fresh migrated in-memory pool with its own registered write queue.
-pub(crate) async fn registered_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
+pub(crate) async fn registered_pool() -> sqlx::PgPool {
+    let pool = pg_fixture::open("")
         .await
         .expect("create in-memory test pool");
     let writer = Arc::new(DbWriter::new(pool.clone()));
@@ -15,4 +14,9 @@ pub(crate) async fn registered_pool() -> sqlx::SqlitePool {
         .await
         .expect("register shared test writer");
     pool
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

@@ -8,18 +8,18 @@ use engine::run_carry_forward::{CarryForwardService, ServiceConfig, ServiceError
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-async fn fixture() -> (sqlx::SqlitePool, RunId, Principal, tempfile::TempDir) {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+async fn fixture() -> (sqlx::PgPool, RunId, Principal, tempfile::TempDir) {
+    let pool = pg_fixture::open("").await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .unwrap();
     let (source, idea) = (RunId::new(), uuid::Uuid::new_v4().to_string());
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
-        "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'I','B','2026-09-20T00:00:00Z')",
+        "INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'I','B','2026-09-20T00:00:00Z')",
         &idea
     );
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','w','W','/repo','/meta','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'blocked','w','W','/repo','/meta','2026-09-20T00:00:00Z')")
         .bind(source.to_string()).bind(&idea).execute(&pool).await.unwrap();
     let mut operator = Principal::new("p039-operator", PrincipalClass::Operator);
     operator.tool_capabilities.extend([
@@ -34,7 +34,7 @@ async fn fixture() -> (sqlx::SqlitePool, RunId, Principal, tempfile::TempDir) {
 }
 
 fn fixture_service(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     dir: &tempfile::TempDir,
     enabled: bool,
 ) -> CarryForwardService {
@@ -47,7 +47,7 @@ fn fixture_service(
     )
 }
 
-async fn reserve_default(pool: &sqlx::SqlitePool, source: RunId) -> c::Continuation {
+async fn reserve_default(pool: &sqlx::PgPool, source: RunId) -> c::Continuation {
     c::reserve(
         pool,
         &c::Reservation {
@@ -156,7 +156,7 @@ async fn service_preview_returns_typed_hold_without_a_write_or_invented_plan() {
     assert_eq!(result["source_run_id"], source.to_string());
     assert!(result.get("plan_sha256").is_none());
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuation_commands"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuation_commands"),
         0
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -231,7 +231,7 @@ async fn missing_prepared_material_is_a_readback_hold_not_internal_or_repair() {
         .await
         .is_err());
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -267,7 +267,7 @@ async fn disabled_service_can_abort_queued_work_and_replay_after_fence_release()
         .await
         .unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT status FROM runs WHERE id=?")
+        sqlx::query_scalar::<_, String>("SELECT status FROM runs WHERE id=$1")
             .bind(source.to_string())
             .fetch_one(&pool)
             .await
@@ -275,7 +275,7 @@ async fn disabled_service_can_abort_queued_work_and_replay_after_fence_release()
         "blocked"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')"),
         0
     );
 }
@@ -306,7 +306,12 @@ async fn scoped_identity_cannot_read_foreign_operations_or_mutate_even_with_exac
         }
     }
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuation_commands"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuation_commands"),
         0
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

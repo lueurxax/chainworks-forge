@@ -1,14 +1,11 @@
 //! Admission is changed only after the fixed native gate executes successfully.
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result};
-use db::{
-    write_class::WriteLane,
-    writer::{begin_registered_immediate_transaction, class_a_operation},
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use db::review_storage::search::admission;
+use sqlx::PgPool;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ActivationError {
@@ -16,6 +13,8 @@ pub enum ActivationError {
     ProofRequired,
     #[error("review_storage_gate_failed")]
     GateFailed,
+    #[error("review_storage_attestation_cleanup_unconfirmed")]
+    CleanupUnconfirmed,
     #[error("review_storage_source_changed")]
     SourceChanged,
     #[error("review_storage_admission_conflict")]
@@ -30,12 +29,7 @@ pub enum ActivationError {
     SearchQualityProofRequired,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AdmissionTarget {
-    Placement,
-    Search,
-}
+pub use admission::Target as AdmissionTarget;
 
 pub fn parse_target(raw: Option<&str>) -> Result<AdmissionTarget> {
     match raw {
@@ -97,6 +91,15 @@ pub fn validate_operating_budgets(budgets: &OperatingBudgets) -> Result<()> {
             return Err(ActivationError::OperatingBudgetExceeded.into());
         }
     }
+    db::review_storage::recovery::validate_supported_operating_budgets(
+        budgets.rpo_seconds,
+        budgets.rto_seconds,
+        budgets.backup_pause_seconds,
+        budgets.minimum_free_disk_bytes,
+        budgets.new_paid_services_allowed,
+        budgets.max_recurring_cost_usd,
+    )
+    .map_err(|_| ActivationError::OperatingBudgetExceeded)?;
     Ok(())
 }
 
@@ -143,67 +146,154 @@ pub fn validate_measured_budgets_against_recovery(
     Ok(())
 }
 
-pub fn validate_placement_comparison_json(comparison: &Value) -> Result<()> {
-    if comparison.get("passed").and_then(|v| v.as_bool()) != Some(true) {
-        return Err(ActivationError::PlacementMetricRegression.into());
-    }
-    let Some(windows) = comparison.get("windows").and_then(|v| v.as_array()) else {
-        return Err(ActivationError::PlacementMetricRegression.into());
-    };
-    let mut control_tier10 = Vec::new();
-    let mut trial_tier10 = Vec::new();
-    for window in windows {
-        if window.get("concurrency").and_then(|v| v.as_u64()) != Some(10) {
-            continue;
+pub(crate) const REVISION: &str = "review-storage-postgresql-only-v6";
+pub(crate) const DECLARATION: &str = "9f6665c255ae849311a583b929cdc9fe819bd23a07dff34a080a72b6a0bf3adb";
+const REFERENCE_SHA: &str = "dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267";
+const REFERENCE: &[u8] = include_bytes!("../../../../docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json");
+
+fn digest_shape(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// The owner replays the raw observations before returning. Independently
+/// enforce the registered population and all terminal comparisons in Rust.
+pub fn validate_placement_comparison_json(report: &Value) -> Result<()> {
+    fn valid(report: &Value) -> Option<()> {
+        if report["schema_version"] != "review_storage_comparison_v6"
+            || report["phase"] != "load" || report["passed"] != true
+            || report["revision"] != REVISION || report["declaration_sha256"] != DECLARATION
+            || report["failures"].as_array()?.len() != 0 || report["regressions"].as_array()?.len() != 0
+            || report["reference_sha256"] != REFERENCE_SHA || report["metrics"].as_object()?.len() != 16
+        {
+            return None;
         }
-        let Some(p95) = window
-            .get("fresh_publication_p95_ms")
-            .and_then(|v| v.as_f64())
-        else {
-            return Err(ActivationError::PlacementMetricRegression.into());
-        };
-        if !p95.is_finite() {
-            return Err(ActivationError::PlacementMetricRegression.into());
+        let windows = report["windows"].as_array()?;
+        use sha2::{Digest, Sha256};
+        if windows.len() != 20 || format!("{:x}", Sha256::digest(REFERENCE)) != REFERENCE_SHA { return None; }
+        let reference: Value = serde_json::from_slice(REFERENCE).ok()?;
+        let mut rows = windows.iter();
+        let mut identities = std::collections::HashSet::new();
+        let mut reply_diagnostics = Vec::new();
+        let mut last_end = 0;
+        for tier in [10_u64, 1] {
+            for pair in 1..=10 {
+                let row = rows.next()?;
+                let start = row["started_ns"].as_u64()?;
+                let end = row["ended_ns"].as_u64()?;
+                if row["directory"] != format!("{tier}-{pair}-P") || row["backend"] != "postgresql_v1"
+                    || row["concurrency"] != tier || row["active_acp"] != tier*2
+                    || start <= last_end || end <= start || !identities.insert(row["instance"].as_str()?)
+                    || !digest_shape(&row["window_sha256"])
+                { return None; }
+                last_end = end;
+                let observed = |ms: f64, bound: f64| {
+                    ms.is_finite() && ms >= 0.0 && ms < bound
+                };
+                if row["errors"] != 0 { return None; }
+                for v in [&row["writer_queue"]["p95_ms"], &row["writer_lock"]["p95_ms"],
+                          &row["run_list_p95_ms"], &row["global_lock_p95_max_ms"]] {
+                    if !observed(v.as_f64()?, 500.0) { return None; }
+                }
+                for kind in ["retry","approve"] {
+                    let command = &row["operator"][kind];
+                    if !observed(command["response"]["p95_ms"].as_f64()?, 2000.0) { return None; }
+                    for key in ["effect","response"] {
+                        let interval = &command[key];
+                        let mut prior = 0.0;
+                        if interval["count"] != 20 { return None; }
+                        for stat in ["p50_ms","p95_ms","p99_ms","max_ms"] {
+                            let duration = interval[stat].as_f64()?;
+                            if !duration.is_finite() || duration < prior { return None; }
+                            prior = duration;
+                        }
+                    }
+                }
+                let latency = row["fresh_publication_p95_ms"].as_f64()?;
+                if !latency.is_finite() || latency < 0.0 { return None; }
+                if tier == 10 && latency >= reference["publication_p95_limit_ms"].as_f64()? { return None; }
+                let shutdown = &row["shutdown"];
+                if shutdown["passed"] != true || shutdown["interrupted"] != tier*2
+                    || shutdown["resumed_receipts"] != tier*2 || shutdown["rejected_without_effect"] != 1
+                    || shutdown["accepted"] != tier*40 || row["runtime_events"]["blocking"] != json!([])
+                    || row["wal_peak_bytes"].as_u64()? >= 128 * 1024 * 1024
+                { return None; }
+            }
+            for kind in ["retry","approve"] {
+                for endpoint in ["response","effect"] {
+                    for rank in [95,99] {
+                        let key = format!("{tier}:{kind}:{endpoint}:p{rank}");
+                        let metric = &report["metrics"][&key];
+                        let baseline = &reference["metrics"][&key];
+                        let control = baseline["reference_ms"].as_f64()?;
+                        let measured = metric["candidate_ms"].as_f64()?;
+                        let spread = baseline["spread_ms"].as_f64()?;
+                        let limit = baseline["limit_ms"].as_f64()?;
+                        let required = endpoint == "effect";
+                        if metric["count"] != 200 || metric["required"] != required
+                            || metric["reference_ms"] != baseline["reference_ms"]
+                            || metric["spread_ms"] != baseline["spread_ms"] || baseline["required"] != required
+                            || [control, measured, spread, limit].iter().any(|t| !t.is_finite() || *t < 0.0)
+                            || metric["within"] != (measured <= limit)
+                            || metric["limit_ms"].as_f64()? != limit
+                            || metric["difference_ms"].as_f64()? != measured - control { return None; }
+                        if measured > limit {
+                            if required { return None; }
+                            reply_diagnostics.push(format!("{tier}:{kind}:response:p{rank}"));
+                        }
+                    }
+                }
+            }
         }
-        match window.get("backend").and_then(|v| v.as_str()) {
-            Some("sqlite_indexed_v1") => control_tier10.push(p95),
-            Some("postgresql_v1") => trial_tier10.push(p95),
-            _ => {}
-        }
+        (report["response_diagnostics"] == json!(reply_diagnostics)).then_some(())
     }
-    if control_tier10.len() < 3 || trial_tier10.len() < 3 {
-        return Err(ActivationError::PlacementMetricRegression.into());
-    }
-    let max_control_p95 = control_tier10
-        .into_iter()
-        .fold(f64::NEG_INFINITY, f64::max);
-    // Primary publication interval strictly controls placement; faster metadata commit cannot override regression.
-    if trial_tier10
-        .into_iter()
-        .any(|p95| p95 >= max_control_p95)
-    {
-        return Err(ActivationError::PlacementMetricRegression.into());
-    }
-    Ok(())
+    valid(report).ok_or_else(|| ActivationError::PlacementMetricRegression.into())
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GateReceipt {
     schema_version: String,
+    revision: String,
+    declaration_sha256: String,
+    credential_mode: String,
+    registration_sha256: String,
+    reference_sha256: String,
+    installation: String,
+    installation_sha256: String,
+    normalization_sha256: String,
+    dependency_tree_sha256: String,
+    matrices_sha256: String,
+    execution_sha256: String,
+    accepted_manifest_sha256: String,
+    behavior_counts: Value,
+    normalization: String,
     source_sha256: String,
     binary_sha256: String,
     behavior: String,
     load: String,
     recovery: String,
     production_eligible: bool,
+    bilingual_search_sha256: String,
     budgets: OperatingBudgets,
     evidence_directory: String,
 }
 
 mod fingerprint;
+mod gate_job;
+pub fn request_gate_shutdown() {
+    gate_job::JOBS.stop();
+}
+
+pub async fn drain_gate_jobs() -> Result<()> {
+    gate_job::JOBS.shutdown().await
+}
 use fingerprint::digest_file;
 pub use fingerprint::source_fingerprint;
+
+/// Identity of the P115 source set recorded by engine/build.rs at compilation.
+pub fn compiled_source_fingerprint() -> &'static str {
+    env!("CHAINWORKS_REVIEW_STORAGE_COMPILED_SOURCE")
+}
 
 fn source_root() -> Result<&'static Path> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -212,38 +302,120 @@ fn source_root() -> Result<&'static Path> {
         .context("review storage source root")
 }
 
+fn production_scopes() -> impl Iterator<Item = String> {
+    [
+        "operator", "denial-control", "installation", "identity-initial", "identity-final",
+        "outage", "packaged-initial", "packaged-final",
+    ]
+    .into_iter()
+    .map(String::from)
+    .chain([10, 1].into_iter().flat_map(|tier| (1..=10).map(move |window| format!("{tier}-{window}-p"))))
+}
+
+// Python has replayed and compared the retained recordings before attestation.
+// Independently reject a stale or contradictory verdict at the activation boundary.
+fn verified_execution_boundary(trace: &Value) -> bool {
+    let (Some(gaps), Some(scopes)) = (trace["trace_gaps"].as_array(), trace["observations"].as_object()) else {
+        return false;
+    };
+    let allowed: Vec<&str> = serde_json::from_str(include_str!(
+        "../../../../scripts/review-storage-coverage-gaps.json"
+    )).expect("compiled list of observation gaps");
+    trace["schema_version"] == "review_storage_execution_boundary_final_v6"
+        && trace["passed"] == true
+        && trace["operator_verified"] == true
+        && trace.get("evidence_error").is_none()
+        && trace["evidence_errors"] == json!([])
+        && trace["hold_reasons"] == json!([])
+        && trace["sqlite_physical_lock_count"].as_u64() == Some(0)
+        && scopes.len() == production_scopes().count()
+        && production_scopes().all(|scope| scopes.get(&scope).is_some_and(|row| row["attempts"].as_u64() == Some(0)))
+        && gaps.iter().all(|gap| gap.as_str().and_then(|s| s.rsplit(':').next()).is_some_and(|code| allowed.contains(&code)))
+        && trace["trace_complete"] == gaps.is_empty()
+        && trace["diagnostics"] == if gaps.is_empty() { json!([]) } else { json!(["execution_trace_incomplete"]) }
+}
+
 fn proof_matches_current_build(proof: &Value) -> Result<bool> {
     let root = source_root()?;
-    Ok(proof["source_sha256"].as_str() == Some(env!("CHAINWORKS_REVIEW_STORAGE_COMPILED_SOURCE"))
+    Ok(proof["revision"] == REVISION && proof["declaration_sha256"] == DECLARATION
+        && proof["behavior"] == "pass" && proof["recovery"] == "pass"
+        && proof["normalization"] == "pass" && proof["load"] == "pass"
+        && proof["installation"] == "pass" && proof["reference_sha256"] == REFERENCE_SHA
+        && ["registration_sha256","installation_sha256","normalization_sha256","dependency_tree_sha256","matrices_sha256","execution_sha256"]
+            .iter().all(|key| digest_shape(&proof[*key]))
+        && proof["source_sha256"].as_str() == Some(env!("CHAINWORKS_REVIEW_STORAGE_COMPILED_SOURCE"))
         && proof["source_sha256"].as_str() == Some(source_fingerprint(root)?.as_str())
         && proof["binary_sha256"].as_str() == Some(digest_file(&std::env::current_exe()?)?.as_str()))
 }
 
-async fn search_enrollment_verified(pool: &SqlitePool, proof_raw: Option<&str>) -> Result<bool> {
+async fn search_proof_work<F>(
+    permits: std::sync::Arc<tokio::sync::Semaphore>,
+    work: F,
+) -> Result<bool>
+where
+    F: FnOnce() -> Result<bool> + Send + 'static,
+{
+    let permit = permits.try_acquire_owned().map_err(|_| anyhow::anyhow!("search_overloaded"))?;
+    let job = tokio::task::spawn_blocking(move || {
+        // The physical verifier owns capacity, including after its caller
+        // times out or is cancelled. No unbounded blocking-job queue is built.
+        let _permit = permit;
+        work()
+    });
+    tokio::time::timeout(db::review_storage::REMOTE_DEADLINE, job).await
+        .map_err(|_| anyhow::anyhow!("search_overloaded"))?
+        .map_err(|_| anyhow::anyhow!("search_overloaded"))?
+}
+
+async fn search_enrollment_verified(pool: &PgPool, proof_raw: Option<&str>) -> Result<bool> {
     if !db::review_storage::backend_is_production_verified(pool).await? {
         return Ok(false);
     }
     let Some(proof) = proof_raw.and_then(|text| serde_json::from_str::<Value>(text).ok()) else {
         return Ok(false);
     };
-    if !proof_matches_current_build(&proof)? {
-        return Ok(false);
-    }
-    Ok(proof["bilingual_search_quality"]["passed"].as_bool() == Some(true))
+    static PROOF_WORK: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    let permits = PROOF_WORK.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(1))).clone();
+    search_proof_work(permits, move || {
+        let Some(raw) = proof["bilingual_search_evidence"].as_str() else { return Ok(false); };
+        if raw.len() > 65_536
+            || proof["bilingual_search_sha256"].as_str()
+                != Some(db::evidence_spool::sha256_hex(raw.as_bytes()).as_str())
+            || !proof_matches_current_build(&proof)?
+        {
+            return Ok(false);
+        }
+        let Ok(report) = db::review_storage::search::verify_bilingual_quality(raw.as_bytes())
+            else { return Ok(false); };
+        Ok(serde_json::to_value(report)? == proof["bilingual_search_quality"])
+    }).await
 }
 
-pub async fn readback(pool: &SqlitePool) -> Result<Value> {
-    let row = sqlx::query(
-        "SELECT revision,enabled,reason,proof_json,search_enabled,search_reason,search_proof_json FROM review_storage_admission WHERE singleton=1",
-    )
-    .fetch_one(pool)
-    .await?;
-    let proof_raw: Option<String> = row.try_get("proof_json")?;
-    let stored_enabled: bool = row.try_get("enabled")?;
-    let effective_enabled = stored_enabled && enrollment_revision(pool).await?.is_some();
+/// A server-owned permit for the public delivery path. The DB layer repeats
+/// this revision check under its final source-policy release transaction.
+pub async fn require_search_admission(pool: &PgPool) -> Result<i64> {
+    if std::env::var("MODE").as_deref() == Ok("test")
+        && db::review_storage::is_fixture_backend(pool).await?
+    {
+        // Only the daemon's validated, explicitly isolated fixture binding can
+        // use this sentinel. A request or stored success flag cannot select it.
+        return Ok(-1);
+    }
+    let row = admission::read(pool).await?;
+    anyhow::ensure!(row.search_enabled
+        && search_enrollment_verified(pool, row.search_proof_json.as_deref()).await?,
+        ActivationError::SearchQualityProofRequired);
+    Ok(row.revision)
+}
 
-    let search_proof_raw: Option<String> = row.try_get("search_proof_json")?;
-    let stored_search_enabled: bool = row.try_get("search_enabled")?;
+pub async fn readback(pool: &PgPool) -> Result<Value> {
+    let row = admission::read(pool).await?;
+    let effective_enabled = verified_revision(pool, &row).await?.is_some();
+    let proof_raw = row.proof_json;
+    let stored_enabled = row.enabled;
+
+    let search_proof_raw = row.search_proof_json;
+    let stored_search_enabled = row.search_enabled;
     let effective_search_enabled = stored_search_enabled
         && search_enrollment_verified(pool, search_proof_raw.as_deref()).await?;
 
@@ -287,19 +459,19 @@ pub async fn readback(pool: &SqlitePool) -> Result<Value> {
 
     Ok(json!({
         "contract_version": "review_storage_v1",
-        "revision": row.try_get::<i64, _>("revision")?,
+        "revision": row.revision,
         "new_postgresql_admission_enabled": effective_enabled,
         "reason": if stored_enabled && !effective_enabled {
             "native_proof_stale".to_owned()
         } else {
-            row.try_get::<String, _>("reason")?
+            row.reason
         },
         "proof": parsed_proof,
         "history_search_admission_enabled": effective_search_enabled,
         "search_reason": if stored_search_enabled && !effective_search_enabled {
             "search_quality_proof_stale".to_owned()
         } else {
-            row.try_get::<String, _>("search_reason")?
+            row.search_reason
         },
         "search_proof": parsed_search_proof,
         "native_behavioral_gate_status": native_behavioral_gate_status,
@@ -307,91 +479,53 @@ pub async fn readback(pool: &SqlitePool) -> Result<Value> {
     }))
 }
 
-pub async fn disable(pool: &SqlitePool, expected: i64) -> Result<Value> {
+pub async fn disable(pool: &PgPool, expected: i64) -> Result<Value> {
     disable_target(pool, expected, AdmissionTarget::Placement).await
 }
 
 pub async fn disable_target(
-    pool: &SqlitePool,
+    pool: &PgPool,
     expected: i64,
     target: AdmissionTarget,
 ) -> Result<Value> {
-    let op_key = match target {
-        AdmissionTarget::Placement => expected.to_string(),
-        AdmissionTarget::Search => format!("{expected}:search"),
-    };
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        class_a_operation(
-            "review_storage.admission_disable",
-            WriteLane::OperatorCommand,
-            op_key,
-        ),
-        "review_storage.admission_disable",
-    )
-    .await?;
-    let sql = match target {
-        AdmissionTarget::Placement => {
-            "UPDATE review_storage_admission SET revision=revision+1,enabled=0,reason='operator_disabled' WHERE singleton=1 AND revision=?"
-        }
-        AdmissionTarget::Search => {
-            "UPDATE review_storage_admission SET revision=revision+1,search_enabled=0,search_reason='operator_disabled' WHERE singleton=1 AND revision=?"
-        }
-    };
-    let changed = sqlx::query(sql)
-        .bind(expected)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected();
-    if changed != 1 {
-        return Err(ActivationError::Conflict.into());
-    }
-    tx.commit().await?;
+    let changed = admission::commit_owned(pool, expected, admission::Change::Disable(target)).await?;
+    anyhow::ensure!(changed, ActivationError::Conflict);
     readback(pool).await
 }
 
-/// Verify immutable executable and current source outside the SQLite writer.
-/// The returned revision is rechecked in the run-insertion transaction.
-pub async fn enrollment_revision(pool: &SqlitePool) -> Result<Option<i64>> {
-    let row = sqlx::query(
-        "SELECT revision,proof_json FROM review_storage_admission WHERE singleton=1 AND enabled=1",
-    )
-    .fetch_optional(pool)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    if !db::review_storage::backend_is_production_verified(pool).await? {
+/// Verify the immutable executable and current source outside the command
+/// transaction. The new run rechecks this revision during insertion.
+pub async fn enrollment_revision(pool: &PgPool) -> Result<Option<i64>> {
+    let row = admission::read(pool).await?;
+    verified_revision(pool, &row).await
+}
+
+async fn verified_revision(pool: &PgPool, row: &admission::Admission) -> Result<Option<i64>> {
+    if !row.enabled || !db::review_storage::backend_is_production_verified(pool).await? {
         return Ok(None);
     }
-    let proof: Option<String> = row.try_get("proof_json")?;
-    let Some(proof) = proof.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
+    let Some(proof) = row.proof_json.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()) else {
         return Ok(None);
     };
     if !proof_matches_current_build(&proof)? {
         return Ok(None);
     }
-    Ok(Some(row.try_get("revision")?))
+    Ok(Some(row.revision))
 }
 
-pub async fn enroll_new_run_tx(
-    conn: &mut SqliteConnection,
-    run_id: domain::ids::RunId,
-    verified_revision: Option<i64>,
-) -> Result<()> {
-    let Some(revision) = verified_revision else {
-        return Ok(());
-    };
-    if !db::review_storage::backend_is_production_verified_conn(conn).await? {
-        return Ok(());
+pub async fn start_permit(pool: &PgPool) -> Result<admission::StartPermit> {
+    let row = admission::read(pool).await?;
+    if std::env::var("MODE").as_deref() != Ok("test")
+        || !db::review_storage::is_fixture_backend(pool).await?
+    {
+        anyhow::ensure!(verified_revision(pool, &row).await? == Some(row.revision),
+            ActivationError::ProofRequired);
     }
-    sqlx::query("UPDATE review_storage_routes SET backend='postgresql_v1' WHERE run_id=? AND EXISTS(SELECT 1 FROM review_storage_admission WHERE singleton=1 AND enabled=1 AND revision=?)")
-        .bind(run_id.to_string()).bind(revision).execute(conn).await?;
-    Ok(())
+    admission::StartPermit::bind(pool, row).await
 }
 
 pub async fn attest_and_enable_from_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     expected: i64,
     raw_budgets: Value,
     target: AdmissionTarget,
@@ -401,7 +535,7 @@ pub async fn attest_and_enable_from_json(
 }
 
 pub async fn attest_and_enable(
-    pool: &SqlitePool,
+    pool: &PgPool,
     expected: i64,
     budgets: OperatingBudgets,
 ) -> Result<Value> {
@@ -409,7 +543,7 @@ pub async fn attest_and_enable(
 }
 
 pub async fn attest_and_enable_target(
-    pool: &SqlitePool,
+    pool: &PgPool,
     expected: i64,
     budgets: OperatingBudgets,
     target: AdmissionTarget,
@@ -426,157 +560,173 @@ pub async fn attest_and_enable_target(
     let executable = std::env::current_exe()?;
     let binary = digest_file(&executable)?;
 
-    match target {
-        AdmissionTarget::Placement => {
-            let directory = std::env::temp_dir().join(format!(
-                "review-storage-attestation-{}",
-                uuid::Uuid::new_v4()
-            ));
-            std::fs::create_dir(&directory)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
-            }
-            let budget_path = directory.join("budgets.json");
-            std::fs::write(&budget_path, serde_json::to_vec(&budgets)?)?;
-            let mut child = tokio::process::Command::new(root.join("scripts/test-gate.sh"));
-            child
-                .arg("review-storage")
-                .env("CHAINWORKS_REVIEW_STORAGE_REPORT_DIR", &directory)
-                .env("CHAINWORKS_REVIEW_STORAGE_BUDGETS", &budget_path)
-                .env("CHAINWORKS_REVIEW_STORAGE_BINARY", &executable)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true);
-            let status = tokio::time::timeout(Duration::from_secs(5 * 60 * 60), child.status())
-                .await
-                .map_err(|_| ActivationError::GateFailed)??;
-            if !status.success() {
-                return Err(ActivationError::GateFailed.into());
-            }
-            if before != source_fingerprint(root)? {
-                return Err(ActivationError::SourceChanged.into());
-            }
-            let path = directory.join("receipt.json");
-            anyhow::ensure!(
-                std::fs::metadata(&path)?.len() <= 65536,
-                "invalid_gate_receipt"
-            );
-            let receipt: GateReceipt = serde_json::from_slice(&std::fs::read(path)?)?;
-            if receipt.schema_version != "review_storage_gate_receipt_v1"
-                || receipt.source_sha256 != before
-                || receipt.binary_sha256 != binary
-                || receipt.behavior != "pass"
-                || receipt.load != "pass"
-                || receipt.recovery != "pass"
-                || !receipt.production_eligible
-                || serde_json::to_value(&receipt.budgets)? != serde_json::to_value(&budgets)?
-                || receipt.evidence_directory != directory.to_string_lossy()
-            {
-                return Err(ActivationError::ProofRequired.into());
-            }
-            let comparison_path = directory.join("load/comparison.json");
-            if comparison_path.exists() {
-                let comparison: Value = serde_json::from_slice(&std::fs::read(&comparison_path)?)?;
-                validate_placement_comparison_json(&comparison)?;
-            }
-            let recovery_path = directory.join("recovery-measurements.json");
-            if recovery_path.exists() {
-                let recovery: Value = serde_json::from_slice(&std::fs::read(&recovery_path)?)?;
-                validate_measured_budgets_against_recovery(&budgets, &recovery)?;
-            }
-            if !db::review_storage::backend_is_production_verified(pool).await? {
-                return Err(ActivationError::ProofRequired.into());
-            }
-            let proof = json!({
-                "source_sha256": before,
-                "binary_sha256": binary,
-                "evidence_directory": directory,
-                "budgets": budgets,
-                "behavior": receipt.behavior,
-                "load": receipt.load,
-                "recovery": receipt.recovery,
-            });
-            let mut tx = begin_registered_immediate_transaction(
-                pool,
-                class_a_operation(
-                    "review_storage.admission_attest",
-                    WriteLane::OperatorCommand,
-                    expected.to_string(),
-                ),
-                "review_storage.admission_attest",
-            )
-            .await?;
-            // Placement attestation never auto-enables history_search_admission_enabled.
-            let changed = sqlx::query(
-                "UPDATE review_storage_admission SET revision=revision+1,enabled=1,reason='native_proof_verified',proof_json=? WHERE singleton=1 AND revision=?",
-            )
-            .bind(proof.to_string())
-            .bind(expected)
-            .execute(&mut **tx)
-            .await?
-            .rows_affected();
-            if changed != 1 {
-                return Err(ActivationError::Conflict.into());
-            }
-            tx.commit().await?;
-            readback(pool).await
-        }
-        AdmissionTarget::Search => {
-            let pg = db::review_storage::backend_for(pool)
-                .await?
-                .ok_or(ActivationError::ProofRequired)?;
-            let quality_report =
-                db::review_storage::search::evaluate_bilingual_p113_search_quality(&pg)
-                    .await
-                    .map_err(|_| ActivationError::SearchQualityProofRequired)?;
-            if !quality_report.passed || !quality_report.manifest_verified {
-                return Err(ActivationError::SearchQualityProofRequired.into());
-            }
-            if before != source_fingerprint(root)? {
-                return Err(ActivationError::SourceChanged.into());
-            }
-            if !db::review_storage::backend_is_production_verified(pool).await? {
-                return Err(ActivationError::ProofRequired.into());
-            }
-            let search_proof = json!({
-                "source_sha256": before,
-                "binary_sha256": binary,
-                "budgets": budgets,
-                "bilingual_search_quality": quality_report,
-            });
-            let mut tx = begin_registered_immediate_transaction(
-                pool,
-                class_a_operation(
-                    "review_storage.admission_attest",
-                    WriteLane::OperatorCommand,
-                    format!("{expected}:search"),
-                ),
-                "review_storage.admission_attest",
-            )
-            .await?;
-            let changed = sqlx::query(
-                "UPDATE review_storage_admission SET revision=revision+1,search_enabled=1,search_reason='search_quality_proof_verified',search_proof_json=? WHERE singleton=1 AND revision=?",
-            )
-            .bind(search_proof.to_string())
-            .bind(expected)
-            .execute(&mut **tx)
-            .await?
-            .rows_affected();
-            if changed != 1 {
-                return Err(ActivationError::Conflict.into());
-            }
-            tx.commit().await?;
-            readback(pool).await
-        }
+    let directory = std::env::temp_dir().join(format!(
+        "review-storage-attestation-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir(&directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
     }
+    let budget_path = directory.join("budgets.json");
+    std::fs::write(&budget_path, serde_json::to_vec(&budgets)?)?;
+    let lock = admission::attestation_lock_base(pool).await?;
+    gate_job::JOBS.run(root, &directory, &executable, Duration::from_secs(5 * 60 * 60), &lock).await?;
+    if before != source_fingerprint(root)? {
+        return Err(ActivationError::SourceChanged.into());
+    }
+    let path = directory.join("receipt.json");
+    anyhow::ensure!(
+        std::fs::metadata(&path)?.len() <= 65536,
+        "invalid_gate_receipt"
+    );
+    let receipt: GateReceipt = serde_json::from_slice(&std::fs::read(path)?)?;
+    if receipt.schema_version != "review_storage_gate_receipt_v6"
+        || receipt.revision != REVISION || receipt.declaration_sha256 != DECLARATION
+        || receipt.credential_mode != "provisioned-read-only" || receipt.normalization != "pass"
+        || receipt.accepted_manifest_sha256.len() != 64
+        || receipt.behavior_counts.as_object().is_none_or(|v| v.len() != 1)
+        || !receipt.behavior_counts["postgresql"].as_object()
+            .is_some_and(|map| !map.is_empty() && map.values().all(|v| v.as_u64().unwrap_or(0) > 0))
+        || receipt.registration_sha256 != digest_file(&directory.join("trial.json"))?
+        || receipt.reference_sha256 != REFERENCE_SHA || receipt.installation != "pass"
+        || receipt.installation_sha256 != digest_file(&directory.join("installation.json"))?
+        || receipt.normalization_sha256 != digest_file(&directory.join("normalization-measurements.json"))?
+        || receipt.dependency_tree_sha256 != digest_file(&directory.join("dependency-tree.log"))?
+        || receipt.matrices_sha256 != digest_file(&directory.join("matrix-replay.json"))?
+        || receipt.execution_sha256 != digest_file(&directory.join("execution-boundary-final.json"))?
+        || receipt.source_sha256 != before
+        || receipt.binary_sha256 != binary
+        || receipt.behavior != "pass"
+        || receipt.load != "pass"
+        || receipt.recovery != "pass"
+        || !receipt.production_eligible
+        || serde_json::to_value(&receipt.budgets)? != serde_json::to_value(&budgets)?
+        || receipt.evidence_directory != directory.to_string_lossy()
+    {
+        return Err(ActivationError::ProofRequired.into());
+    }
+    let comparison: Value = serde_json::from_slice(
+        &std::fs::read(directory.join("load/comparison.json"))?)?;
+    let replay: Value = serde_json::from_slice(&std::fs::read(directory.join("matrix-replay.json"))?)?;
+    let trace: Value = serde_json::from_slice(&std::fs::read(directory.join("execution-boundary-final.json"))?)?;
+    let registration: Value = serde_json::from_slice(&std::fs::read(directory.join("trial.json"))?)?;
+    let installation: Value = serde_json::from_slice(&std::fs::read(directory.join("installation.json"))?)?;
+    anyhow::ensure!(registration["revision"] == REVISION && registration["declaration_sha256"] == DECLARATION
+        && registration["binary_sha256"] == binary && registration["source_sha256"] == before
+        && registration["peer_sha256"] == digest_file(&directory.join("load-peer"))?
+        && registration["profile"]["peer"] == "confined_native_load_peer_v1"
+        && registration["profile"]["postgresql_isolation"] == "fresh_initdb_per_window"
+        && registration["profile"]["server_schedule"] == "before_initdb_wait_while_1m_load_at_or_above_logical_cpus"
+        && registration["seeds"]["P"] == receipt.accepted_manifest_sha256
+        && registration["reference_sha256"] == REFERENCE_SHA && replay["reference_sha256"] == REFERENCE_SHA
+        && registration["profile"]["windows_per_profile"] == 10
+        && installation["passed"] == true && installation["binary_sha256"] == binary
+        && installation["source_sha256"] == before && installation["revision"] == REVISION
+        && replay["qualification_owners_sha256"] == digest_file(&directory.join("load-owners.json"))?
+        && comparison["response_diagnostics"] == replay["response_diagnostics"]
+        && comparison["registration_sha256"] == digest_file(&directory.join("load/registration.json"))?
+        && comparison["reference_sha256"] == REFERENCE_SHA
+        && replay["qualification_sha256"] == digest_file(&directory.join("load/comparison.json"))?
+        && replay["revision"] == REVISION && replay["passed"] == true && replay["windows"] == 20
+        && replay["runtime_verified_windows"] == 20 && replay["runtime_failures"] == json!([])
+        && trace["source_sha256"] == before && trace["binary_sha256"] == binary
+        && verified_execution_boundary(&trace),
+        ActivationError::ProofRequired);
+    validate_placement_comparison_json(&comparison)?;
+    let recovery: Value = serde_json::from_slice(
+        &std::fs::read(directory.join("recovery-measurements.json"))?)?;
+    validate_measured_budgets_against_recovery(&budgets, &recovery)?;
+    if !db::review_storage::backend_is_production_verified(pool).await? {
+        return Err(ActivationError::ProofRequired.into());
+    }
+    let mut proof = json!({
+        "revision": REVISION,
+        "declaration_sha256": DECLARATION,
+        "normalization": receipt.normalization,
+        "registration_sha256": receipt.registration_sha256,
+        "reference_sha256": receipt.reference_sha256,
+        "installation": receipt.installation,
+        "installation_sha256": receipt.installation_sha256,
+        "normalization_sha256": receipt.normalization_sha256,
+        "dependency_tree_sha256": receipt.dependency_tree_sha256,
+        "matrices_sha256": receipt.matrices_sha256,
+        "execution_sha256": receipt.execution_sha256,
+        "source_sha256": before,
+        "binary_sha256": binary,
+        "evidence_directory": directory,
+        "budgets": budgets,
+        "behavior": receipt.behavior,
+        "load": receipt.load,
+        "recovery": receipt.recovery,
+        "bilingual_search_sha256": receipt.bilingual_search_sha256,
+    });
+    let quality = directory.join("bilingual-search.json");
+    let metadata = std::fs::symlink_metadata(&quality)?;
+    anyhow::ensure!(metadata.is_file() && metadata.len()<=65_536,
+        ActivationError::SearchQualityProofRequired);
+    let bytes = std::fs::read(&quality)?;
+    anyhow::ensure!(bytes.len()<=65_536 &&
+        db::evidence_spool::sha256_hex(&bytes) == receipt.bilingual_search_sha256,
+        ActivationError::SearchQualityProofRequired);
+    let report = db::review_storage::search::verify_bilingual_quality(&bytes)
+        .map_err(|_| ActivationError::SearchQualityProofRequired)?;
+    if matches!(target, AdmissionTarget::Search) {
+        proof["bilingual_search_quality"] = serde_json::to_value(report)?;
+        proof["bilingual_search_evidence"] = String::from_utf8(bytes)?.into();
+    }
+    if !proof_matches_current_build(&proof)? {
+        return Err(ActivationError::SourceChanged.into());
+    }
+    let changed = admission::commit_owned(pool, expected, admission::Change::Attest(target,&proof)).await?;
+    anyhow::ensure!(changed, ActivationError::Conflict);
+    readback(pool).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_observation_loss_is_diagnostic_for_the_current_production_proof() {
+        let mut records = serde_json::Map::new();
+        for name in production_scopes() {
+            records.insert(name, json!({"attempts":0}));
+        }
+        let mut evidence = json!({
+            "schema_version":"review_storage_execution_boundary_final_v6",
+            "passed":true, "operator_verified":true, "sqlite_physical_lock_count":0,
+            "observations":records, "evidence_errors":[], "hold_reasons":[],
+            "trace_complete":false, "trace_gaps":["operator:api_including_memory_and_pre_vfs"],
+            "diagnostics":["execution_trace_incomplete"]
+        });
+        assert!(verified_execution_boundary(&evidence));
+        for (field, invalid) in [
+            ("schema_version", json!("review_storage_execution_boundary_final_v5")),
+            ("passed", json!(false)),
+            ("operator_verified", json!(false)),
+            ("sqlite_physical_lock_count", json!(1)),
+            ("evidence_errors", json!(["matrix_replay_unverified"])),
+            ("hold_reasons", json!(["sqlite_execution_dependency"])),
+            ("diagnostics", json!([])),
+            ("trace_complete", json!(true)),
+            ("trace_gaps", json!(["operator:es_digest_mismatch"])),
+            ("trace_gaps", json!(["outage:unknown"])),
+            ("observations", json!({})),
+        ] {
+            let mut changed = evidence.clone();
+            changed[field] = invalid;
+            assert!(!verified_execution_boundary(&changed), "{field}");
+        }
+        evidence["trace_gaps"] = json!([]);
+        evidence["trace_complete"] = true.into();
+        evidence["diagnostics"] = json!([]);
+        assert!(verified_execution_boundary(&evidence));
+        evidence["observations"]["10-1-p"]["attempts"] = 1.into();
+        assert!(!verified_execution_boundary(&evidence));
+    }
 
     fn budgets() -> OperatingBudgets {
         OperatingBudgets {
@@ -590,8 +740,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn review_storage_search_proof_keeps_runtime_available() -> Result<()> {
+        let pool = crate::pg_fixture::registered("").await?;
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let task = tokio::spawn(search_proof_work(std::sync::Arc::new(tokio::sync::Semaphore::new(1)), move || {
+            let _ = entered.send(());
+            Ok(blocked.recv_timeout(std::time::Duration::from_secs(5)).is_ok())
+        }));
+        waiting.await?;
+        // This must complete while the verifier still waits. On a current-thread
+        // runtime an inline verifier instead waits for its five-second fallback.
+        let value: i64 = sqlx::query_scalar("SELECT 1::bigint").fetch_one(&pool).await?;
+        assert_eq!(value, 1);
+        let _ = release.send(());
+        assert!(task.await??, "the proof verifier blocked an independent PostgreSQL request");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn review_storage_search_proof_retains_capacity_after_caller_abort() -> Result<()> {
+        let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let task = tokio::spawn(search_proof_work(permits.clone(), move || {
+            let _ = entered.send(());
+            let _ = blocked.recv_timeout(std::time::Duration::from_secs(5));
+            Ok(true)
+        }));
+        waiting.await?;
+        task.abort();
+        let _ = task.await;
+        let starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for _ in 0..16 {
+            let starts = starts.clone();
+            let result = search_proof_work(permits.clone(), move || {
+                starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(true)
+            }).await;
+            assert_eq!(result.unwrap_err().to_string(), "search_overloaded");
+        }
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let _ = release.send(());
+        let permit = tokio::time::timeout(std::time::Duration::from_secs(2), permits.acquire()).await??;
+        drop(permit);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn review_storage_admission_requires_native_backend_before_running_gate() -> Result<()> {
-        let pool = db::pool::create_pool("sqlite::memory:").await?;
+        let pool = crate::pg_fixture::registered("").await?;
         for target in [AdmissionTarget::Placement, AdmissionTarget::Search] {
             let error = attest_and_enable_target(&pool, 0, budgets(), target)
                 .await
@@ -611,7 +809,7 @@ mod tests {
 
     #[tokio::test]
     async fn review_storage_stored_success_cannot_enable_unverified_backend() -> Result<()> {
-        let pool = db::pool::create_pool("sqlite::memory:").await?;
+        let pool = crate::pg_fixture::registered("").await?;
         sqlx::query(
             "UPDATE review_storage_admission SET enabled=1,proof_json='{}',search_enabled=1,search_proof_json='{}'",
         )
@@ -630,7 +828,7 @@ mod tests {
 
     #[tokio::test]
     async fn review_storage_disable_is_revision_fenced_for_both_targets() -> Result<()> {
-        let pool = db::pool::create_pool("sqlite::memory:").await?;
+        let pool = crate::pg_fixture::registered("").await?;
         let status = disable(&pool, 0).await?;
         assert_eq!(status["revision"], 1);
         assert_eq!(status["new_postgresql_admission_enabled"], false);
@@ -644,6 +842,23 @@ mod tests {
         assert_eq!(search_disabled["revision"], 2);
         assert_eq!(search_disabled["search_reason"], "operator_disabled");
         Ok(())
+    }
+
+    #[test]
+    fn review_storage_attestation_rejects_budgets_not_enforced_by_live_lifecycle() {
+        for field in ["rpo_seconds", "rto_seconds", "backup_pause_seconds", "minimum_free_disk_bytes"] {
+            let mut raw = serde_json::to_value(budgets()).unwrap();
+            raw[field] = json!(1);
+            let error = parse_and_validate_operating_budgets(&raw)
+                .expect_err("unsupported lifecycle budget must not be attested");
+            assert!(matches!(error.downcast_ref::<ActivationError>(),
+                Some(ActivationError::OperatingBudgetExceeded)), "{field}: {error}");
+        }
+        let mut larger_reserve = budgets();
+        larger_reserve.minimum_free_disk_bytes *= 2;
+        assert!(validate_operating_budgets(&larger_reserve).is_err(),
+            "live backup must not attest a disk reserve it does not enforce");
+        assert!(validate_operating_budgets(&budgets()).is_ok());
     }
 
     #[test]
@@ -708,18 +923,17 @@ mod tests {
 
     #[test]
     fn fast_metadata_commit_with_regressed_fresh_publication_holds() {
-        let comparison = json!({
-            "passed": true,
-            "postgresql_metadata_commit_faster": true,
-            "windows": [
-                {"concurrency": 10, "backend": "sqlite_indexed_v1", "fresh_publication_p95_ms": 10.0},
-                {"concurrency": 10, "backend": "sqlite_indexed_v1", "fresh_publication_p95_ms": 12.0},
-                {"concurrency": 10, "backend": "sqlite_indexed_v1", "fresh_publication_p95_ms": 11.0},
-                {"concurrency": 10, "backend": "postgresql_v1", "fresh_publication_p95_ms": 45.0},
-                {"concurrency": 10, "backend": "postgresql_v1", "fresh_publication_p95_ms": 48.0},
-                {"concurrency": 10, "backend": "postgresql_v1", "fresh_publication_p95_ms": 47.0}
-            ]
-        });
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap();
+        let output = std::process::Command::new("python3")
+            .args(["-B", "-c", "import json,runpy,sys; print(json.dumps(runpy.run_path(sys.argv[1])['native_reader_fixture']()))"])
+            .arg(root.join("scripts/review-storage-v6-test.py"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let mut comparison: Value = serde_json::from_slice(&output.stdout).unwrap();
+        validate_placement_comparison_json(&comparison).expect("Python v6 comparison");
+        comparison["postgresql_metadata_commit_faster"] = true.into();
+        comparison["windows"][0]["fresh_publication_p95_ms"] = 439.into();
         let err = validate_placement_comparison_json(&comparison).unwrap_err();
         assert!(matches!(
             err.downcast_ref::<ActivationError>(),
@@ -728,25 +942,55 @@ mod tests {
     }
 
     #[test]
+    fn review_storage_python_and_native_fingerprints_match() -> Result<()> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap();
+        let output = std::process::Command::new("python3").arg("-c")
+            .arg("import runpy,sys; print(runpy.run_path(sys.argv[1])['fingerprint']())")
+            .arg(root.join("scripts/review-storage-gate.py")).output()?;
+        anyhow::ensure!(output.status.success(), "Python fingerprint failed: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8(output.stdout)?.trim(), source_fingerprint(root)?,
+            "the gate receipt must attest the same source set as the compiled native admission boundary");
+        Ok(())
+    }
+
+    #[test]
     fn review_storage_fingerprint_binds_imported_native_harness() -> Result<()> {
         let root = tempfile::tempdir()?;
-        for path in [
-            "control-plane",
-            "scripts",
-            "docs/evidence/2026-12-08-p117/native-cutover",
-            "docs/evidence/2026-12-08-p117/db",
-            "docs/evidence/2026-12-08-p117/native",
-            "docs/evidence/2026-12-08-p117/replay",
-        ] {
-            std::fs::create_dir_all(root.path().join(path))?;
+        for directory in ["control-plane", "scripts"] {
+            std::fs::create_dir(root.path().join(directory))?;
         }
-        let fixture = root
-            .path()
-            .join("docs/evidence/2026-12-08-p117/db/forge_fixture.py");
-        std::fs::write(&fixture, "original harness")?;
-        let before = source_fingerprint(root.path())?;
-        std::fs::write(&fixture, "changed harness")?;
-        assert_ne!(before, source_fingerprint(root.path())?);
+        // Every live Python import and the pre-registered numerical control
+        // participates even when there are no historical worktrees or results.
+        for input in [
+            "scripts/review_storage_fixture.py",
+            "scripts/review_storage_pg/approval.py",
+            "scripts/review-storage-installation.py",
+            "docs/evidence/2026-12-08-p117/native-cutover/source_fixture.py",
+            "control-plane/crates/db/src/session_store/reader/migration_checks.sql",
+            "control-plane/crates/db/src/session_store/relational/catalog.json",
+            "control-plane/crates/db/src/repos/rollout_contract_checks.rs",
+            "docs/evidence/2026-12-08-p117/native-cutover/peer.py",
+            "docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json",
+        ] {
+            let path = root.path().join(input);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(&path, "original")?;
+            let before = source_fingerprint(root.path())?;
+            std::fs::write(&path, "changed")?;
+            assert_ne!(before, source_fingerprint(root.path())?, "{input}");
+        }
+        let current = source_fingerprint(root.path())?;
+        for retired in [
+            "docs/evidence/2026-12-08-p117/db/forge_fixture.py",
+            "control-plane/crates/db/migrations/087_p083_001_artifact_lineage_report_kind.sql",
+            "control-plane/crates/db/historical-migrations/137_human_files.sql",
+            "docs/evidence/review-storage/postgres-advance/gate-76/receipt.json",
+        ] {
+            let path = root.path().join(retired);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(&path, "inert historical fixture")?;
+            assert_eq!(current, source_fingerprint(root.path())?, "{retired}");
+        }
         Ok(())
     }
 }

@@ -15,3 +15,8 @@ mod test_records;
 #[cfg(test)]
 #[path = "../../../test-support/northbound/mod.rs"]
 mod test_fixtures;
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

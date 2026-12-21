@@ -1,5 +1,5 @@
 use anyhow::Result;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use domain::commands::{Command, OverrideArtifactContractCmd};
 use domain::ids::RunId;
@@ -36,7 +36,7 @@ pub fn tool_specs() -> Vec<McpTool> {
 pub async fn execute(
     tool_name: &str,
     params: serde_json::Value,
-    _pool: &SqlitePool,
+    _pool: &PgPool,
     cmd_handler: &CommandHandler,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {

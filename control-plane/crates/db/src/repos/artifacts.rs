@@ -1,11 +1,11 @@
 use anyhow::{Context, Result};
 
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
 use domain::artifact::{Artifact, ArtifactFormat};
 use domain::ids::{ArtifactId, RunId};
 
-pub async fn insert(pool: &SqlitePool, artifact: &Artifact) -> Result<()> {
+pub async fn insert(pool: &PgPool, artifact: &Artifact) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(pool, "artifacts.insert")
         .await
         .context("begin insert artifact")?;
@@ -14,7 +14,7 @@ pub async fn insert(pool: &SqlitePool, artifact: &Artifact) -> Result<()> {
     Ok(())
 }
 
-pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, artifact: &Artifact) -> Result<()> {
+pub async fn insert_tx(tx: &mut Transaction<'_, Postgres>, artifact: &Artifact) -> Result<()> {
     insert_artifact_query(artifact)
         .execute(&mut **tx)
         .await
@@ -22,13 +22,13 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, artifact: &Artifact) ->
     Ok(())
 }
 
-pub async fn find_by_id(pool: &SqlitePool, id: ArtifactId) -> Result<Option<Artifact>> {
+pub async fn find_by_id(pool: &PgPool, id: ArtifactId) -> Result<Option<Artifact>> {
     let id_str = id.to_string();
     let row = sqlx::query(
         r#"SELECT id, run_id, stage_id, agent_id, name, contract_id, format, file_path,
                   checksum_sha256, size_bytes, provider, model, created_at, is_pinned,
                   report_kind, report_version, agent_execution_id
-           FROM artifacts WHERE id = ?1"#,
+           FROM artifacts WHERE id = $1"#,
     )
     .bind(id_str)
     .fetch_optional(pool)
@@ -38,13 +38,13 @@ pub async fn find_by_id(pool: &SqlitePool, id: ArtifactId) -> Result<Option<Arti
     row.map(|r| parse_artifact_row(&r)).transpose()
 }
 
-pub async fn list_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<Artifact>> {
+pub async fn list_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<Artifact>> {
     let run_id_str = run_id.to_string();
     let rows = sqlx::query(
         r#"SELECT id, run_id, stage_id, agent_id, name, contract_id, format, file_path,
                   checksum_sha256, size_bytes, provider, model, created_at, is_pinned,
                   report_kind, report_version, agent_execution_id
-           FROM artifacts WHERE run_id = ?1 ORDER BY created_at ASC"#,
+           FROM artifacts WHERE run_id = $1 ORDER BY created_at ASC"#,
     )
     .bind(run_id_str)
     .fetch_all(pool)
@@ -55,7 +55,7 @@ pub async fn list_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<Artifac
 }
 
 pub async fn list_by_stage(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     stage_id: &str,
 ) -> Result<Vec<Artifact>> {
@@ -64,7 +64,7 @@ pub async fn list_by_stage(
         r#"SELECT id, run_id, stage_id, agent_id, name, contract_id, format, file_path,
                   checksum_sha256, size_bytes, provider, model, created_at, is_pinned,
                   report_kind, report_version, agent_execution_id
-           FROM artifacts WHERE run_id = ?1 AND stage_id = ?2 ORDER BY created_at ASC"#,
+           FROM artifacts WHERE run_id = $1 AND stage_id = $2 ORDER BY created_at ASC"#,
     )
     .bind(run_id_str)
     .bind(stage_id)
@@ -81,14 +81,14 @@ pub async fn list_by_stage(
 /// `execution_attempts.artifacts` so retries by the same lead agent
 /// don't cross-attach artifacts.
 pub async fn list_by_agent_execution(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_execution_id: &str,
 ) -> Result<Vec<Artifact>> {
     let rows = sqlx::query(
         r#"SELECT id, run_id, stage_id, agent_id, name, contract_id, format, file_path,
                   checksum_sha256, size_bytes, provider, model, created_at, is_pinned,
                   report_kind, report_version, agent_execution_id
-           FROM artifacts WHERE agent_execution_id = ?1 ORDER BY created_at ASC"#,
+           FROM artifacts WHERE agent_execution_id = $1 ORDER BY created_at ASC"#,
     )
     .bind(agent_execution_id)
     .fetch_all(pool)

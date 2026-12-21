@@ -12,10 +12,10 @@ use std::fs;
 use std::time::Duration;
 
 use chrono::Utc;
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = db::pool::create_pool("sqlite::memory:")
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
         .await
-        .expect("in-memory pool failed");
+        .expect("isolated PostgreSQL owner");
     db::writer::register_shared_writer(
         &pool,
         std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
@@ -39,7 +39,7 @@ fn make_old_dir(path: &std::path::Path) {
 // A thin wrapper that exposes the sweep function with a configurable threshold.
 // In production, the threshold is 30 minutes — here we use 0 to bypass age checks.
 async fn sweep_with_zero_threshold(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     toolchain_home: &std::path::Path,
     sweep_started_at: chrono::DateTime<Utc>,
     live_go_ids: &std::collections::HashSet<String>,
@@ -103,7 +103,7 @@ async fn sweep_with_zero_threshold(
             };
             // Check active run in DB
             let status: Option<String> =
-                sqlx::query_scalar("SELECT status FROM runs WHERE id = ?1")
+                sqlx::query_scalar("SELECT status FROM runs WHERE id = $1")
                     .bind(&run_id_str)
                     .fetch_optional(pool)
                     .await
@@ -243,16 +243,16 @@ async fn p066_t14_xcode_root_for_active_run_is_quarantined() {
 
     // Insert an active run into the DB.
     let idea_id = uuid::Uuid::new_v4().to_string();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
-        "INSERT INTO ideas (id, title, body, status, created_at) VALUES (?1, 'T', 'B', 'draft', ?2)",
+        "INSERT INTO ideas (id, title, body, status, created_at) VALUES ($1, 'T', 'B', 'draft', $2)",
         &idea_id,
         Utc::now().to_rfc3339(),
     );
     let run_id = uuid::Uuid::new_v4().to_string();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
-        "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES (?1, ?2, 'running', 'wf-test', 'Test', '/workspace', '/artifacts', ?3)",
+        "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, $2, 'running', 'wf-test', 'Test', '/workspace', '/artifacts', $3)",
         &run_id,
         &idea_id,
         Utc::now().to_rfc3339(),
@@ -297,16 +297,16 @@ async fn p066_t14_xcode_root_for_terminal_run_is_not_quarantined() {
 
     // Insert a completed run.
     let idea_id = uuid::Uuid::new_v4().to_string();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
-        "INSERT INTO ideas (id, title, body, status, created_at) VALUES (?1, 'T', 'B', 'draft', ?2)",
+        "INSERT INTO ideas (id, title, body, status, created_at) VALUES ($1, 'T', 'B', 'draft', $2)",
         &idea_id,
         Utc::now().to_rfc3339(),
     );
     let run_id = uuid::Uuid::new_v4().to_string();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
-        "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES (?1, ?2, 'completed', 'wf-test', 'Test', '/workspace', '/artifacts', ?3)",
+        "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, $2, 'completed', 'wf-test', 'Test', '/workspace', '/artifacts', $3)",
         &run_id,
         &idea_id,
         Utc::now().to_rfc3339(),
@@ -376,4 +376,9 @@ async fn p066_t14_toolchain_cache_readback_fields_populated() {
         !readback.is_empty(),
         "readback must not be empty after a sweep"
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

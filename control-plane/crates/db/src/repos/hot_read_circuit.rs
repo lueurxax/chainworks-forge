@@ -1,7 +1,7 @@
 use anyhow::Result;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum CircuitStatus {
@@ -30,11 +30,11 @@ impl CircuitStatus {
 }
 
 pub async fn get_circuit_state(
-    pool: &SqlitePool,
+    pool: &PgPool,
     governed_surface: &str,
 ) -> Result<(CircuitStatus, i32, i32, Option<i64>, Option<i64>, bool)> {
     let row = sqlx::query(
-        "SELECT circuit_status, consecutive_successes, consecutive_failures, last_opened_at_ms, retry_after_ms, would_open FROM hot_read_circuit_states WHERE governed_surface = ?"
+        "SELECT circuit_status, consecutive_successes, consecutive_failures, last_opened_at_ms, retry_after_ms, would_open FROM hot_read_circuit_states WHERE governed_surface = $1"
     )
     .bind(governed_surface)
     .fetch_optional(pool)
@@ -42,11 +42,11 @@ pub async fn get_circuit_state(
 
     if let Some(row) = row {
         let status: String = row.get("circuit_status");
-        let successes: i32 = row.get("consecutive_successes");
-        let failures: i32 = row.get("consecutive_failures");
+        let successes: i32 = row.try_get::<i64, _>("consecutive_successes")?.try_into()?;
+        let failures: i32 = row.try_get::<i64, _>("consecutive_failures")?.try_into()?;
         let last_opened: Option<i64> = row.get("last_opened_at_ms");
         let retry_after: Option<i64> = row.get("retry_after_ms");
-        let would_open: i32 = row.get("would_open");
+        let would_open: i64 = row.try_get("would_open")?;
         Ok((
             CircuitStatus::from_str(&status)?,
             successes,
@@ -63,11 +63,11 @@ pub async fn get_circuit_state(
 /// Returns (total_requests, total_would_open, last_state_change_at_ms, first_observed_at_ms) for
 /// observe-to-enforce promotion budget evaluation.
 pub async fn get_promotion_budget(
-    pool: &SqlitePool,
+    pool: &PgPool,
     governed_surface: &str,
 ) -> Result<(i64, i64, Option<i64>, Option<i64>)> {
     let row = sqlx::query(
-        "SELECT total_requests, total_would_open, last_state_change_at_ms, first_observed_at_ms FROM hot_read_circuit_states WHERE governed_surface = ?"
+        "SELECT total_requests, total_would_open, last_state_change_at_ms, first_observed_at_ms FROM hot_read_circuit_states WHERE governed_surface = $1"
     )
     .bind(governed_surface)
     .fetch_optional(pool)
@@ -86,7 +86,7 @@ pub async fn get_promotion_budget(
 }
 
 pub async fn record_violation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     governed_surface: &str,
     violation_kind: &str,
 ) -> Result<()> {
@@ -103,37 +103,36 @@ pub async fn record_violation(
         (status, None, None, false)
     };
 
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"hot_read_circuit.record_violation").await?;
     sqlx::query(
-        "INSERT INTO hot_read_circuit_states (governed_surface, circuit_status, consecutive_successes, consecutive_failures, last_violation_kind, last_opened_at_ms, retry_after_ms, would_open, total_requests, last_state_change_at_ms, first_observed_at_ms, updated_at_ms)
-         VALUES (?, ?, 0, ?, ?, ?, ?, 0, 1, ?, ?, ?)
-         ON CONFLICT(governed_surface) DO UPDATE SET
-            circuit_status = excluded.circuit_status,
-            consecutive_successes = 0,
-            consecutive_failures = excluded.consecutive_failures,
-            last_violation_kind = excluded.last_violation_kind,
-            last_opened_at_ms = COALESCE(excluded.last_opened_at_ms, last_opened_at_ms),
-            retry_after_ms = excluded.retry_after_ms,
-            would_open = 0,
-            total_requests = total_requests + 1,
-            last_state_change_at_ms = CASE WHEN excluded.circuit_status != circuit_status THEN excluded.last_state_change_at_ms ELSE last_state_change_at_ms END,
-            first_observed_at_ms = COALESCE(first_observed_at_ms, excluded.first_observed_at_ms),
-            updated_at_ms = excluded.updated_at_ms"
+        "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS governed_surface, ($2)::text AS circuit_status, (0)::bigint AS consecutive_successes, ($3)::bigint AS consecutive_failures, ($4)::text AS last_violation_kind, ($5)::bigint AS last_opened_at_ms, ($6)::bigint AS retry_after_ms, (0)::bigint AS would_open, (1)::bigint AS total_requests, ($7)::bigint AS last_state_change_at_ms, ($8)::bigint AS first_observed_at_ms, ($9)::bigint AS updated_at_ms
+), changed AS (
+    UPDATE hot_read_circuit_states SET circuit_status = excluded.circuit_status, consecutive_successes = 0, consecutive_failures = excluded.consecutive_failures, last_violation_kind = excluded.last_violation_kind, last_opened_at_ms = COALESCE(excluded.last_opened_at_ms, hot_read_circuit_states.last_opened_at_ms), retry_after_ms = excluded.retry_after_ms, would_open = 0, total_requests = hot_read_circuit_states.total_requests + 1, last_state_change_at_ms = CASE WHEN excluded.circuit_status != hot_read_circuit_states.circuit_status THEN excluded.last_state_change_at_ms ELSE hot_read_circuit_states.last_state_change_at_ms END, first_observed_at_ms = COALESCE(hot_read_circuit_states.first_observed_at_ms, excluded.first_observed_at_ms), updated_at_ms = excluded.updated_at_ms
+    FROM proposed excluded WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface) RETURNING 1
+), added AS (
+    INSERT INTO hot_read_circuit_states (governed_surface,circuit_status,consecutive_successes,consecutive_failures,last_violation_kind,last_opened_at_ms,retry_after_ms,would_open,total_requests,last_state_change_at_ms,first_observed_at_ms,updated_at_ms)
+    SELECT excluded.governed_surface,excluded.circuit_status,excluded.consecutive_successes,excluded.consecutive_failures,excluded.last_violation_kind,excluded.last_opened_at_ms,excluded.retry_after_ms,excluded.would_open,excluded.total_requests,excluded.last_state_change_at_ms,excluded.first_observed_at_ms,excluded.updated_at_ms FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM hot_read_circuit_states WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"
     )
     .bind(governed_surface)
     .bind(next_status.as_str())
-    .bind(next_failures)
+    .bind(i64::from(next_failures))
     .bind(violation_kind)
     .bind(next_last_opened)
     .bind(next_retry_after)
     .bind(if circuit_opened { Some(now) } else { None::<i64> })
     .bind(now)
     .bind(now)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await?;
+    command_tx.commit().await?;
     Ok(())
 }
 
-pub async fn record_success(pool: &SqlitePool, governed_surface: &str) -> Result<()> {
+pub async fn record_success(pool: &PgPool, governed_surface: &str) -> Result<()> {
     let now = Utc::now().timestamp_millis();
     let (status, successes, _, _, _, _) = get_circuit_state(pool, governed_surface).await?;
 
@@ -151,33 +150,34 @@ pub async fn record_success(pool: &SqlitePool, governed_surface: &str) -> Result
 
     let state_changed = new_status != status;
 
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"hot_read_circuit.record_success").await?;
     sqlx::query(
-        "INSERT INTO hot_read_circuit_states (governed_surface, circuit_status, consecutive_successes, consecutive_failures, retry_after_ms, would_open, total_requests, last_state_change_at_ms, first_observed_at_ms, updated_at_ms)
-         VALUES (?, ?, ?, 0, NULL, 0, 1, ?, ?, ?)
-         ON CONFLICT(governed_surface) DO UPDATE SET
-            circuit_status = excluded.circuit_status,
-            consecutive_successes = excluded.consecutive_successes,
-            consecutive_failures = 0,
-            retry_after_ms = NULL,
-            would_open = 0,
-            total_requests = total_requests + 1,
-            last_state_change_at_ms = CASE WHEN excluded.circuit_status != circuit_status THEN excluded.last_state_change_at_ms ELSE last_state_change_at_ms END,
-            first_observed_at_ms = COALESCE(first_observed_at_ms, excluded.first_observed_at_ms),
-            updated_at_ms = excluded.updated_at_ms"
+        "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS governed_surface, ($2)::text AS circuit_status, ($3)::bigint AS consecutive_successes, (0)::bigint AS consecutive_failures, (NULL)::bigint AS retry_after_ms, (0)::bigint AS would_open, (1)::bigint AS total_requests, ($4)::bigint AS last_state_change_at_ms, ($5)::bigint AS first_observed_at_ms, ($6)::bigint AS updated_at_ms
+), changed AS (
+    UPDATE hot_read_circuit_states SET circuit_status = excluded.circuit_status, consecutive_successes = excluded.consecutive_successes, consecutive_failures = 0, retry_after_ms = NULL, would_open = 0, total_requests = hot_read_circuit_states.total_requests + 1, last_state_change_at_ms = CASE WHEN excluded.circuit_status != hot_read_circuit_states.circuit_status THEN excluded.last_state_change_at_ms ELSE hot_read_circuit_states.last_state_change_at_ms END, first_observed_at_ms = COALESCE(hot_read_circuit_states.first_observed_at_ms, excluded.first_observed_at_ms), updated_at_ms = excluded.updated_at_ms
+    FROM proposed excluded WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface) RETURNING 1
+), added AS (
+    INSERT INTO hot_read_circuit_states (governed_surface,circuit_status,consecutive_successes,consecutive_failures,retry_after_ms,would_open,total_requests,last_state_change_at_ms,first_observed_at_ms,updated_at_ms)
+    SELECT excluded.governed_surface,excluded.circuit_status,excluded.consecutive_successes,excluded.consecutive_failures,excluded.retry_after_ms,excluded.would_open,excluded.total_requests,excluded.last_state_change_at_ms,excluded.first_observed_at_ms,excluded.updated_at_ms FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM hot_read_circuit_states WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"
     )
     .bind(governed_surface)
     .bind(new_status.as_str())
-    .bind(new_successes)
+    .bind(i64::from(new_successes))
     .bind(if state_changed { Some(now) } else { None::<i64> })
     .bind(now)
     .bind(now)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await?;
+    command_tx.commit().await?;
     Ok(())
 }
 
 pub async fn record_would_open(
-    pool: &SqlitePool,
+    pool: &PgPool,
     governed_surface: &str,
     violation_kind: &str,
 ) -> Result<()> {
@@ -188,40 +188,42 @@ pub async fn record_would_open(
     let next_failures = failures + 1;
     let (next_would_open, would_open_increment) = if next_failures >= 3 {
         crate::metrics::increment_counter("hot_read_circuit_would_open_total");
-        (1i32, 1i64)
+        (1i64, 1i64)
     } else {
         (0, 0)
     };
 
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"hot_read_circuit.record_would_open").await?;
     sqlx::query(
-        "INSERT INTO hot_read_circuit_states (governed_surface, circuit_status, consecutive_successes, consecutive_failures, last_violation_kind, would_open, total_requests, total_would_open, first_observed_at_ms, updated_at_ms)
-         VALUES (?, 'closed', 0, ?, ?, ?, 1, ?, ?, ?)
-         ON CONFLICT(governed_surface) DO UPDATE SET
-            consecutive_successes = 0,
-            consecutive_failures = excluded.consecutive_failures,
-            last_violation_kind = excluded.last_violation_kind,
-            would_open = excluded.would_open,
-            total_requests = total_requests + 1,
-            total_would_open = total_would_open + excluded.total_would_open,
-            first_observed_at_ms = COALESCE(first_observed_at_ms, excluded.first_observed_at_ms),
-            updated_at_ms = excluded.updated_at_ms"
+        "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS governed_surface, ('closed')::text AS circuit_status, (0)::bigint AS consecutive_successes, ($2)::bigint AS consecutive_failures, ($3)::text AS last_violation_kind, ($4)::bigint AS would_open, (1)::bigint AS total_requests, ($5)::bigint AS total_would_open, ($6)::bigint AS first_observed_at_ms, ($7)::bigint AS updated_at_ms
+), changed AS (
+    UPDATE hot_read_circuit_states SET consecutive_successes = 0, consecutive_failures = excluded.consecutive_failures, last_violation_kind = excluded.last_violation_kind, would_open = excluded.would_open, total_requests = hot_read_circuit_states.total_requests + 1, total_would_open = hot_read_circuit_states.total_would_open + excluded.total_would_open, first_observed_at_ms = COALESCE(hot_read_circuit_states.first_observed_at_ms, excluded.first_observed_at_ms), updated_at_ms = excluded.updated_at_ms
+    FROM proposed excluded WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface) RETURNING 1
+), added AS (
+    INSERT INTO hot_read_circuit_states (governed_surface,circuit_status,consecutive_successes,consecutive_failures,last_violation_kind,would_open,total_requests,total_would_open,first_observed_at_ms,updated_at_ms)
+    SELECT excluded.governed_surface,excluded.circuit_status,excluded.consecutive_successes,excluded.consecutive_failures,excluded.last_violation_kind,excluded.would_open,excluded.total_requests,excluded.total_would_open,excluded.first_observed_at_ms,excluded.updated_at_ms FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM hot_read_circuit_states WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"
     )
     .bind(governed_surface)
-    .bind(next_failures)
+    .bind(i64::from(next_failures))
     .bind(violation_kind)
     .bind(next_would_open)
     .bind(would_open_increment)
     .bind(now)
     .bind(now)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await?;
+    command_tx.commit().await?;
     Ok(())
 }
 
 pub fn public_violation_kind(raw: &str) -> &'static str {
     match raw {
         "timeout" | "hot_read_timeout" => "timeout",
-        "busy" | "database_busy" | "sqlite_busy" => "busy",
+        "busy" | "database_busy" | "postgresql_busy" => "busy",
         "unavailable" | "storage_unavailable" => "unavailable",
         "stale" | "storage_stale" => "stale",
         "projection_unavailable" => "projection_unavailable",
@@ -247,7 +249,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_promotion_budget_tracks_total_requests_and_would_open() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::registered("").await.unwrap();
         let surface = "runs.list";
 
         // Initial state: no data
@@ -288,14 +290,14 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_hot_read_violation_kind_never_persists_raw_error_text() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::registered("").await.unwrap();
         let raw = "timeout opening /Users/user/private/control-plane.db with token sk-secret";
 
         record_violation(&pool, "storage.health", raw)
             .await
             .unwrap();
 
-        let stored: String = sqlite_fixture::scalar!(
+        let stored: String = pg_test_support::scalar!(
             &pool,
             "SELECT last_violation_kind FROM hot_read_circuit_states WHERE governed_surface = 'storage.health'",
         );

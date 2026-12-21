@@ -4,10 +4,10 @@ use anyhow::Result;
 use auth::Principal;
 use db::repos::{review_source_access::AccessError, side_effects};
 use domain::{ids::RunId, side_effect::SideEffect};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::collections::HashSet;
 
-pub async fn visible(pool: &SqlitePool, run: RunId, principal: &Principal) -> Result<bool> {
+pub async fn visible(pool: &PgPool, run: RunId, principal: &Principal) -> Result<bool> {
     match super::can_project_idea_seed(pool, run, principal).await {
         Ok(()) => Ok(true),
         Err(error)
@@ -23,7 +23,7 @@ pub async fn visible(pool: &SqlitePool, run: RunId, principal: &Principal) -> Re
 }
 
 pub async fn unresolved(
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &Principal,
     run: Option<&str>,
     first: u32,

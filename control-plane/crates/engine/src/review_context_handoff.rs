@@ -12,7 +12,7 @@ use db::repos::{
 use domain::{ids::RunId, stage::StageExecution};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use workflow::plan::{CompiledTask, RunPlan};
 
 pub(crate) const CORPUS: &str = "review_corpus_bundle_v2";
@@ -85,7 +85,7 @@ mod inventory;
 pub(crate) use inventory::source_issues;
 
 pub(crate) async fn exact(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     reference: &InputRef,
 ) -> Result<OutputVersion> {
@@ -101,7 +101,7 @@ pub(crate) async fn exact(
 }
 
 pub(crate) async fn verified_corpus(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     record: &OutputVersion,
 ) -> Result<Value> {
@@ -165,7 +165,7 @@ pub(crate) fn corpus_sources(manifest: &Value) -> Result<Vec<InputRef>> {
 /// Called before accepting any v1 agent output publication. Summary and backlog
 /// must be one transaction and explicitly address the pinned engine manifest.
 pub(crate) async fn validate_review_acceptance(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage_execution_id: &str,
     input_generation: i64,
@@ -294,7 +294,7 @@ fn validate_pass(
 /// Build the complete immutable input set before enqueue. Failure is persisted
 /// as a stage hold by the orchestrator and never reaches a provider.
 pub(crate) async fn prepare_writer_handoff(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &StageExecution,
     plan: &RunPlan,
@@ -476,7 +476,7 @@ pub(crate) async fn prepare_writer_handoff(
 
 /// Reconstruct bytes exclusively from the persisted exact manifest on retry or restart.
 pub(crate) async fn verified_inputs(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     handoff: &WriterHandoff,
 ) -> Result<Vec<acp::input_context::WorkflowInput>> {
@@ -502,7 +502,7 @@ pub(crate) async fn verified_inputs(
 }
 
 async fn verified_inputs_inner(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     handoff: &WriterHandoff,
 ) -> Result<Vec<acp::input_context::WorkflowInput>> {
@@ -604,40 +604,10 @@ async fn verified_inputs_inner(
     Ok(inputs)
 }
 
-/// Engine-owned pre-dispatch assignment. Every item is origin-qualified; a
-/// latest backlog is never authority to discard an older accepted obligation.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ReviewScopeAssignment {
-    pub schema_version: String,
-    pub policy_id: String,
-    pub run_id: RunId,
-    pub review_pass_id: String,
-    pub source_review_pass_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_review_pass_id: Option<String>,
-    pub reviewed_proposal: domain::review_context::SourceReference,
-    pub selected_agent_ids: Vec<String>,
-    pub items: Vec<AssignedReviewItem>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AssignedReviewItem {
-    pub source_review_pass_id: String,
-    pub item_id: String,
-    pub item_revision: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub previous_item_revision: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub obligation: Option<domain::review_context::ReviewObligation>,
-    pub required_criterion_ids: Vec<String>,
-    pub criteria: Vec<domain::review_context::ReviewCriterion>,
-    pub assigned_agent_ids: Vec<String>,
-}
+pub(crate) use db::repos::review_context::reviewer_assignments::{assignment_sources, AssignedReviewItem, ReviewScopeAssignment};
 
 pub(crate) async fn reviewer_assignment(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &StageExecution,
     selection: &domain::routing::AgentSelectionPlanV1,
@@ -685,7 +655,7 @@ pub(crate) async fn reviewer_assignment(
 /// The same durable snapshot is rebuilt at fan-in before any new scope head is
 /// published, so a changed origin/cohort cannot silently replace the dispatch.
 pub(crate) async fn reviewer_assignment_conn(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::PgConnection,
     run: RunId,
     stage: &str,
     owners: &[String],
@@ -771,89 +741,10 @@ pub(crate) async fn reviewer_assignment_conn(
     })
 }
 
-pub(crate) fn assignment_sources(
-    assignment: &ReviewScopeAssignment,
-    run: RunId,
-    stage: &str,
-    role: &str,
-) -> Result<Vec<domain::review_context::SourceReference>> {
-    ensure!(
-        assignment.schema_version == "review_scope_assignment_v1"
-            && assignment.policy_id == "selected_reviewers_all_required"
-            && assignment.run_id == run
-            && assignment.review_pass_id == stage
-            && assignment.selected_agent_ids.iter().any(|id| id == role),
-        "P113: reviewer assignment scope mismatch"
-    );
-    let origins: BTreeSet<_> = assignment.source_review_pass_ids.iter().collect();
-    ensure!(
-        origins.len() == assignment.source_review_pass_ids.len()
-            && origins.iter().all(|id| !id.is_empty()),
-        "P113: invalid retained origins"
-    );
-    ensure!(
-        assignment.source_review_pass_id
-            == if assignment.source_review_pass_ids.len() == 1 {
-                assignment.source_review_pass_ids.first().cloned()
-            } else {
-                None
-            },
-        "P113: ambiguous assignment compatibility origin"
-    );
-    let mut sources = BTreeMap::new();
-    let mut add = |source: &domain::review_context::SourceReference| -> Result<()> {
-        source.validate()?;
-        ensure!(source.run_id == run, "P113: foreign retained source");
-        let key = (source.name.clone(), source.producing_generation);
-        if let Some(previous) = sources.insert(key, source.clone()) {
-            ensure!(
-                previous == *source,
-                "P113: conflicting retained source identity"
-            );
-        }
-        Ok(())
-    };
-    add(&assignment.reviewed_proposal)?;
-    let mut identities = BTreeSet::new();
-    for item in &assignment.items {
-        ensure!(
-            origins.contains(&item.source_review_pass_id)
-                && identities.insert((
-                    &item.source_review_pass_id,
-                    &item.item_id,
-                    item.item_revision
-                ))
-                && item.assigned_agent_ids == assignment.selected_agent_ids,
-            "P113: invalid origin-qualified item assignment"
-        );
-        ensure!(
-            item.required_criterion_ids
-                == item
-                    .criteria
-                    .iter()
-                    .filter(|criterion| criterion.required)
-                    .map(|criterion| criterion.criterion_id.clone())
-                    .collect::<Vec<_>>(),
-            "P113: required criterion assignment mismatch"
-        );
-        for criterion in &item.criteria {
-            for evidence in &criterion.sources {
-                add(&evidence.source)?;
-            }
-            for issue in &criterion.source_issue_ids {
-                add(&issue.source)?;
-            }
-        }
-    }
-    Ok(sources.into_values().collect())
-}
-
-async fn latest_stage(pool: &SqlitePool, run: RunId, state: &str) -> Result<StageExecution> {
-    let id:String=sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=? AND stage_id=? ORDER BY iteration DESC,attempt_number DESC,started_at DESC,rowid DESC LIMIT 1")
-        .bind(run.to_string()).bind(state).fetch_optional(pool).await?.context("P113: transition source stage missing")?;
-    db::repos::stages::find_by_id(pool, id.parse()?)
+async fn latest_stage(pool: &PgPool, run: RunId, state: &str) -> Result<StageExecution> {
+    db::repos::stages::latest_transition_source(pool, run, state)
         .await?
-        .context("P113: transition stage missing")
+        .context("P113: transition source stage missing")
 }
 
 fn validate_split(content: &str) -> Result<()> {
@@ -872,58 +763,96 @@ fn validate_split(content: &str) -> Result<()> {
     Ok(())
 }
 
+/// The stock writer can consume its declared split input independently of P113.
+pub(crate) async fn conditional_writer_input(
+    pool: &PgPool,
+    run: RunId,
+    stage: &StageExecution,
+    plan: &RunPlan,
+    task: &CompiledTask,
+) -> Result<Option<(i64, InputRef)>> {
+    if !plan.versioned_outputs || enabled(plan) || task.conditional_inputs.is_empty() {
+        return Ok(None);
+    }
+    let Some(cursor) = workflow_conflicts::get_transition_cursor(pool, run).await? else {
+        ensure!(stage.stage_id == plan.initial_state && stage.iteration <= 1, "writer transition cursor missing");
+        return Ok(None);
+    };
+    ensure!(
+        cursor.selected_next_state_id.as_deref() == Some(&stage.stage_id),
+        "writer transition cursor targets a different stage"
+    );
+    let Some(binding) = task
+        .conditional_inputs
+        .iter()
+        .find(|c| c.from_state == cursor.current_state_id)
+    else {
+        return Ok(None);
+    };
+    let selected = cursor
+        .selected_transition_id
+        .context("missing selected transition")?;
+    let applies = plan.states[&binding.from_state]
+        .transitions
+        .iter()
+        .enumerate()
+        .any(|(i, t)| {
+            t.to == stage.stage_id
+                && t.condition == binding.when
+                && selected == format!("{}__to__{}__{}", binding.from_state, stage.stage_id, i)
+        });
+    if !applies {
+        return Ok(None);
+    }
+    let source = latest_stage(pool, run, &binding.from_state).await?;
+    let packet: Value = serde_json::from_str(
+        source
+            .evidence_packet_json
+            .as_deref()
+            .context("required writer input was never bound")?,
+    )?;
+    let pinned = &packet["p113_writer_transitions"][selected];
+    let input: InputRef = serde_json::from_value(pinned["input"].clone())?;
+    ensure!(
+        input.name == binding.name
+            && input.stage_execution_id == source.id.to_string()
+            && pinned["to_state_id"] == stage.stage_id,
+        "conditional input binding mismatch"
+    );
+    let frontier = pinned["snapshot_generation"]
+        .as_i64()
+        .context("missing conditional frontier")?;
+    let record = workflow_outputs::read_at(pool, run, &input.name, frontier)
+        .await?
+        .context("pinned conditional input unavailable")?;
+    ensure!(
+        input == InputRef::from(&record),
+        "conditional input version changed"
+    );
+    Ok(Some((frontier, input)))
+}
+
 /// Pin the transition's exact required evidence when the graph accepts it,
 /// before moving the run cursor. A replay may never replace this binding.
 pub(crate) async fn pin_writer_transition(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     from: &str,
     to: &str,
     selected: &str,
     plan: &RunPlan,
 ) -> Result<()> {
-    if !enabled(plan) {
-        return Ok(());
-    }
-    let Some(task) = plan.states.get(to).and_then(|state| {
-        state
-            .tasks
-            .iter()
-            .find(|task| task.task_name == "refine_proposal")
-    }) else {
+    let Some(pinned) = writer_transition(pool, run, from, to, selected, plan).await? else {
         return Ok(());
     };
-    let stage = latest_stage(pool, run, from).await?;
-    let frontier = workflow_outputs::current_generation(pool, run).await?;
-    let input = if let Some(binding) = task
-        .conditional_inputs
-        .iter()
-        .find(|binding| binding.from_state == from)
-    {
-        let record = workflow_outputs::read_at(pool, run, &binding.name, frontier)
-            .await?
-            .context("P113: split plan missing at transition selection")?;
-        ensure!(
-            record.stage_execution_id == stage.id.to_string(),
-            "P113: split transition plan belongs to another attempt"
-        );
-        validate_split(&record.content)?;
-        Some(InputRef::from(&record))
-    } else {
-        None
-    };
-    let summary = workflow_outputs::read_at(pool, run, "proposal_review_summary", frontier)
-        .await?
-        .context("P113: review summary missing at transition selection")?;
-    let pinned = json!({"selected_transition_id":selected,"source_stage_execution_id":stage.id,"to_state_id":to,"snapshot_generation":frontier,
-        "review_summary":InputRef::from(&summary),"input":input});
+    let stage = pinned["source_stage_execution_id"].as_str().context("missing pin source")?;
     let mut tx =
         db::writer::begin_repository_transaction(pool, "stages.update_evidence_packet_json")
             .await?;
     let packet: Option<String> = sqlx::query_scalar(
-        "SELECT evidence_packet_json FROM stage_executions WHERE id=? AND run_id=?",
+        "SELECT evidence_packet_json FROM stage_executions WHERE id=$1 AND run_id=$2",
     )
-    .bind(stage.id.to_string())
+    .bind(stage)
     .bind(run.to_string())
     .fetch_one(&mut **tx)
     .await?;
@@ -942,10 +871,10 @@ pub(crate) async fn pin_writer_transition(
         if packet["p113_writer_transitions"].is_null() {
             packet["p113_writer_transitions"] = json!({});
         }
-        packet["p113_writer_transitions"][selected] = pinned;
-        sqlx::query("UPDATE stage_executions SET evidence_packet_json=? WHERE id=? AND run_id=?")
+        packet["p113_writer_transitions"][selected] = pinned.clone();
+        sqlx::query("UPDATE stage_executions SET evidence_packet_json=$1 WHERE id=$2 AND run_id=$3")
             .bind(packet.to_string())
-            .bind(stage.id.to_string())
+            .bind(stage)
             .bind(run.to_string())
             .execute(&mut **tx)
             .await?;
@@ -954,10 +883,77 @@ pub(crate) async fn pin_writer_transition(
     Ok(())
 }
 
+pub(crate) async fn writer_transition(
+    pool: &PgPool,
+    run: RunId,
+    from: &str,
+    to: &str,
+    selected: &str,
+    plan: &RunPlan,
+) -> Result<Option<Value>> {
+    if !plan.versioned_outputs && !enabled(plan) {
+        return Ok(None);
+    }
+    let Some(task) = plan.states.get(to).and_then(|state| {
+        state
+            .tasks
+            .iter()
+            .find(|task| task.task_name == "refine_proposal")
+    }) else {
+        return Ok(None);
+    };
+    let binding = task.conditional_inputs.iter().find(|binding| {
+        binding.from_state == from
+            && plan.states[from]
+                .transitions
+                .iter()
+                .enumerate()
+                .any(|(i, t)| {
+                    t.to == to
+                        && t.condition == binding.when
+                        && selected == format!("{from}__to__{to}__{i}")
+                })
+    });
+    if !enabled(plan) && binding.is_none() {
+        return Ok(None);
+    }
+    let stage = latest_stage(pool, run, from).await?;
+    let frontier = match crate::workflow_records::ReadSnapshot::active(run) {
+        Some(snapshot) => snapshot.generation,
+        None => workflow_outputs::current_generation(pool, run).await?,
+    };
+    let input = if let Some(binding) = binding {
+        let record = workflow_outputs::read_at(pool, run, &binding.name, frontier)
+            .await?
+            .context("required input missing at transition selection")?;
+        ensure!(
+            record.stage_execution_id == stage.id.to_string(),
+            "conditional input belongs to another producing attempt"
+        );
+        if enabled(plan) {
+            validate_split(&record.content)?;
+        }
+        Some(InputRef::from(&record))
+    } else {
+        None
+    };
+    let summary = if enabled(plan) {
+        let record = workflow_outputs::read_at(pool, run, "proposal_review_summary", frontier)
+            .await?
+            .context("P113: review summary missing at transition selection")?;
+        Some(InputRef::from(&record))
+    } else {
+        None
+    };
+    let pinned = json!({"selected_transition_id":selected,"source_stage_execution_id":stage.id,
+        "to_state_id":to,"snapshot_generation":frontier,"review_summary":summary,"input":input});
+    Ok(Some(pinned))
+}
+
 /// Repair an absent index row only. The original generation/producer and the
 /// immutable object must still exist and verify; no accepted bytes are replaced.
 async fn restore_source_projection(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     corpus: &OutputVersion,
     reference: &InputRef,
@@ -970,7 +966,7 @@ async fn restore_source_projection(
         "selection_manifest_mismatch",
     )
     .await?;
-    let packet: Option<String> = sqlx::query_scalar("SELECT validation_failure_json FROM stage_executions WHERE id=? AND run_id=? AND attempt_number=?")
+    let packet: Option<String> = sqlx::query_scalar("SELECT validation_failure_json FROM stage_executions WHERE id=$1 AND run_id=$2 AND attempt_number=$3")
         .bind(&corpus.stage_execution_id).bind(run.to_string()).bind(corpus.attempt_number).fetch_one(&mut **tx).await?;
     let mut packet: Value = packet
         .map(|value| serde_json::from_str(&value))
@@ -991,7 +987,7 @@ async fn restore_source_projection(
     if !sources.contains(&source) {
         sources.push(source);
     }
-    sqlx::query("UPDATE stage_executions SET validation_failure_json=? WHERE id=? AND run_id=?")
+    sqlx::query("UPDATE stage_executions SET validation_failure_json=$1 WHERE id=$2 AND run_id=$3")
         .bind(packet.to_string())
         .bind(&corpus.stage_execution_id)
         .bind(run.to_string())
@@ -1002,12 +998,12 @@ async fn restore_source_projection(
 }
 
 async fn restore_source_projection_tx(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::PgConnection,
     run: RunId,
     reference: &InputRef,
     retained: &str,
 ) -> Result<()> {
-    let producer:Option<(String,Option<String>)>=sqlx::query_as("SELECT stage_execution_id,agent_execution_id FROM workflow_output_generations WHERE run_id=? AND generation=?")
+    let producer:Option<(String,Option<String>)>=sqlx::query_as("SELECT stage_execution_id,agent_execution_id FROM workflow_output_generations WHERE run_id=$1 AND generation=$2")
         .bind(run.to_string()).bind(reference.producing_generation).fetch_optional(&mut *conn).await?;
     ensure!(
         producer
@@ -1018,7 +1014,7 @@ async fn restore_source_projection_tx(
         "P113: pinned source original producer unavailable"
     );
     let object_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_output_objects WHERE sha256=?)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_output_objects WHERE sha256=$1)")
             .bind(&reference.source_sha256)
             .fetch_one(&mut *conn)
             .await?;
@@ -1026,7 +1022,12 @@ async fn restore_source_projection_tx(
         object_exists,
         "P113: pinned source immutable object unavailable"
     );
-    sqlx::query("INSERT INTO workflow_output_versions(run_id,generation,name,sha256) VALUES(?,?,?,?) ON CONFLICT(run_id,name,generation) DO NOTHING")
+    sqlx::query("WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::bigint AS generation, ($3)::text AS name, ($4)::text AS sha256
+)
+INSERT INTO workflow_output_versions (run_id,generation,name,sha256)
+    SELECT excluded.run_id,excluded.generation,excluded.name,excluded.sha256 FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM workflow_output_versions WHERE (workflow_output_versions.run_id=excluded.run_id AND workflow_output_versions.name=excluded.name AND workflow_output_versions.generation=excluded.generation))")
         .bind(run.to_string()).bind(reference.producing_generation).bind(&reference.name).bind(&reference.source_sha256).execute(&mut *conn).await?;
     let restored = workflow_outputs::read_at_conn(
         &mut *conn,
@@ -1043,23 +1044,31 @@ async fn restore_source_projection_tx(
     Ok(())
 }
 
+async fn retained_source_origin(
+    conn: &mut sqlx::PgConnection,
+    source: &domain::review_context::SourceReference,
+) -> Result<(String, i64)> {
+    let producer:String=sqlx::query_scalar("SELECT stage_execution_id FROM workflow_output_generations WHERE run_id=$1 AND generation=$2")
+        .bind(source.run_id.to_string()).bind(source.producing_generation).fetch_optional(&mut *conn).await?.context("P113: retained source producer missing")?;
+    let generation:i64=sqlx::query_scalar("SELECT v.generation FROM workflow_output_versions v JOIN workflow_output_generations g USING(run_id,generation) WHERE v.run_id=$1 AND v.name=$2 AND g.stage_execution_id=$3 AND g.agent_execution_id IS NULL ORDER BY v.generation DESC LIMIT 1")
+        .bind(source.run_id.to_string()).bind(CORPUS).bind(&producer).fetch_optional(&mut *conn).await?.context("P113: original retained-source system manifest missing")?;
+    Ok((producer, generation))
+}
+
 /// Recover only an exact accepted source whose original engine corpus retains
 /// its bytes. The producing stage comes from immutable generation metadata,
 /// never a caller's origin string or a mutable latest-name lookup.
 async fn recover_retained_source_tx(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::PgConnection,
     source: &domain::review_context::SourceReference,
 ) -> Result<bool> {
-    if db::repos::review_context::verify_source_tx(conn, source)
+    if db::repos::review_context::verify_source_metadata_tx(conn, source)
         .await
         .is_ok()
     {
         return Ok(false);
     }
-    let producer:String=sqlx::query_scalar("SELECT stage_execution_id FROM workflow_output_generations WHERE run_id=? AND generation=?")
-        .bind(source.run_id.to_string()).bind(source.producing_generation).fetch_optional(&mut *conn).await?.context("P113: retained source producer missing")?;
-    let generation:i64=sqlx::query_scalar("SELECT v.generation FROM workflow_output_versions v JOIN workflow_output_generations g USING(run_id,generation) WHERE v.run_id=? AND v.name=? AND g.stage_execution_id=? AND g.agent_execution_id IS NULL ORDER BY v.generation DESC LIMIT 1")
-        .bind(source.run_id.to_string()).bind(CORPUS).bind(&producer).fetch_optional(&mut *conn).await?.context("P113: original retained-source system manifest missing")?;
+    let (producer, generation) = retained_source_origin(conn, source).await?;
     let corpus = workflow_outputs::read_at_conn(conn, source.run_id, CORPUS, generation)
         .await?
         .context("P113: original retained-source manifest unavailable")?;
@@ -1103,7 +1112,7 @@ async fn recover_retained_source_tx(
 }
 
 pub(crate) async fn ensure_assignment_sources_tx(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::PgConnection,
     assignment: &ReviewScopeAssignment,
 ) -> Result<()> {
     let role = assignment
@@ -1129,7 +1138,7 @@ pub(crate) async fn ensure_assignment_sources_tx(
         )
         .await?;
         let packet: Option<String> = sqlx::query_scalar(
-            "SELECT validation_failure_json FROM stage_executions WHERE id=? AND run_id=?",
+            "SELECT validation_failure_json FROM stage_executions WHERE id=$1 AND run_id=$2",
         )
         .bind(&assignment.review_pass_id)
         .bind(assignment.run_id.to_string())
@@ -1146,7 +1155,7 @@ pub(crate) async fn ensure_assignment_sources_tx(
             .saturating_add(repaired));
         packet["retained_source_reconstruction_reason"] = json!("selection_manifest_reconstructed");
         sqlx::query(
-            "UPDATE stage_executions SET validation_failure_json=? WHERE id=? AND run_id=?",
+            "UPDATE stage_executions SET validation_failure_json=$1 WHERE id=$2 AND run_id=$3",
         )
         .bind(packet.to_string())
         .bind(&assignment.review_pass_id)
@@ -1158,7 +1167,7 @@ pub(crate) async fn ensure_assignment_sources_tx(
 }
 
 pub(crate) async fn ensure_assignment_sources(
-    pool: &SqlitePool,
+    pool: &PgPool,
     assignment: &ReviewScopeAssignment,
 ) -> Result<()> {
     let started = std::time::Instant::now();
@@ -1173,20 +1182,48 @@ pub(crate) async fn ensure_assignment_sources(
         role,
     )?;
     let mut conn = pool.acquire().await?;
-    let mut missing = false;
+    let mut missing = Vec::new();
     for source in &sources {
-        missing |= db::repos::review_context::verify_source_tx(&mut conn, source)
-            .await
-            .is_err();
+        if db::repos::review_context::verify_source_metadata_tx(&mut conn, source).await.is_err() {
+            missing.push(source);
+        }
     }
     drop(conn);
-    if missing {
-        let mut tx =
-            db::writer::begin_repository_transaction(pool, "workflow_outputs.commit").await?;
-        match ensure_assignment_sources_tx(&mut tx, assignment).await {
-            Ok(()) => tx.commit().await?,
+    if !missing.is_empty() {
+        // Cold recovery has no validation cache. A generic prefetch cannot
+        // discover a deleted version. Pin the original accepted location and
+        // its system manifest before taking the writer, then repeat every
+        // source, producer and hash check inside the repair transaction.
+        let pins = db::review_storage::body_cache::preflight(async {
+            let mut reader = pool.acquire().await?;
+            for source in missing {
+                let (_, generation) = retained_source_origin(&mut reader, source).await?;
+                let record = workflow_outputs::read_at_conn(
+                    &mut reader, source.run_id, CORPUS, generation,
+                ).await?.context("P113: missing original retained-source manifest")?;
+                ensure!(record.generation == generation, "P113: retained manifest generation changed");
+                if db::review_storage::is_review_output(&source.name) {
+                    workflow_outputs::pin_retained_review_body(&mut reader, source).await?;
+                }
+            }
+            Ok(())
+        }).await;
+        let repaired = match pins {
+            Ok(((), _pins)) => {
+                let mut tx = db::writer::begin_repository_transaction(pool, "workflow_outputs.commit").await?;
+                match ensure_assignment_sources_tx(&mut tx, assignment).await {
+                    Ok(()) => tx.commit().await.map_err(anyhow::Error::from),
+                    Err(error) => {
+                        tx.rollback().await?;
+                        Err(error)
+                    }
+                }
+            }
+            Err(error) => Err(error),
+        };
+        match repaired {
+            Ok(()) => (),
             Err(error) => {
-                tx.rollback().await?;
                 db::repos::review_context_admission::disable_admission(
                     pool,
                     "selection_manifest_mismatch",
@@ -1380,7 +1417,7 @@ mod historical_tests {
 /// Persist measured package work and safe hold codes in the same canonical
 /// stage projection consumed by report/API. Never persist provider/source text.
 pub(crate) async fn observe_package_phase(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage_id: &str,
     phase: &str,

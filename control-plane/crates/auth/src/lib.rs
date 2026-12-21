@@ -1727,15 +1727,11 @@ where
 
 fn capability_tool_id_for_name(name: &str) -> Option<CapabilityToolId> {
     match name {
+        "review_history.list.v1" => Some(CapabilityToolId::ReviewContextGet),
         "review_history.search.v1" => Some(CapabilityToolId::ReviewHistorySearch),
         "p114.rollout.manage.v1" => Some(CapabilityToolId::P114RolloutManage),
         "review_storage.get.v1" => Some(CapabilityToolId::ReviewStorageRead),
-        "review_storage.route.v1"
-        | "review_storage.transfer.v1"
-        | "review_storage.backup.v1"
-        | "review_storage.admission.get.v1"
-        | "review_storage.admission.attest.v1"
-        | "review_storage.admission.disable.v1" => Some(CapabilityToolId::ReviewStorageManage),
+        "review_storage.route.v1" | "review_storage.backup.v1" | "review_storage.backup.cancel.v1" | "review_storage.archive.v1" | "review_storage.restore.v1" | "review_storage.admission.get.v1" | "review_storage.admission.attest.v1" | "review_storage.admission.disable.v1" => Some(CapabilityToolId::ReviewStorageManage),
         "review_evidence.read.v1" => Some(CapabilityToolId::ReviewEvidenceRead),
         "review_context.get.v1" => Some(CapabilityToolId::ReviewContextGet),
         "review_context.admission.get.v1"

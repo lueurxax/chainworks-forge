@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use db::writer::DbWriterHeartbeat;
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::protocol::McpTool;
 
@@ -271,7 +271,7 @@ pub fn tool_specs() -> Vec<McpTool> {
 pub async fn execute(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
     request_id: Option<&str>,
 ) -> Result<serde_json::Value> {
@@ -290,7 +290,7 @@ pub async fn execute(
 pub async fn execute_with_writer(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     writer_heartbeat: Option<&DbWriterHeartbeat>,
     principal: &auth::Principal,
     cancel: tokio_util::sync::CancellationToken,
@@ -477,7 +477,7 @@ pub async fn execute_with_writer(
                         "storage.reconcile_evidence_orphans",
                         ERR_MAINTENANCE_DISABLED,
                         "artifact root could not be resolved; \
-                         set CHAINWORKS_META_ROOT or DATABASE_URL",
+                         set CHAINWORKS_META_ROOT",
                         request_id,
                     ));
                 }
@@ -664,29 +664,11 @@ pub async fn execute_with_writer(
 ///
 /// Resolution order:
 /// 1. `CHAINWORKS_META_ROOT` env var (canonical override used by the Swift app).
-/// 2. Parent directory of the SQLite database file derived from `DATABASE_URL`.
-/// 3. `.chainworks` relative to the current working directory (dev fallback).
+/// 2. `.chainworks` relative to the current working directory (dev fallback).
 fn resolve_artifact_root() -> Result<PathBuf> {
     if let Ok(root) = std::env::var("CHAINWORKS_META_ROOT") {
         if !root.is_empty() {
             return Ok(PathBuf::from(root));
-        }
-    }
-    if let Ok(db_url) = std::env::var("DATABASE_URL") {
-        // Strip the sqlite:// scheme prefix and the ?... query string.
-        let path_str = db_url.strip_prefix("sqlite://").unwrap_or(&db_url);
-        let path_str = if let Some(pos) = path_str.find('?') {
-            &path_str[..pos]
-        } else {
-            path_str
-        };
-        if !path_str.is_empty() && path_str != ":memory:" && !path_str.starts_with(':') {
-            let db_path = PathBuf::from(path_str);
-            if let Some(parent) = db_path.parent() {
-                if parent != std::path::Path::new("") {
-                    return Ok(parent.to_path_buf());
-                }
-            }
         }
     }
     Ok(PathBuf::from(".chainworks"))
@@ -699,6 +681,17 @@ mod tests {
 
     use super::*;
     use db::write_class::{ReplayPolicy, WriteClass, WriteLane, WriteOperation, WriteResult};
+
+    async fn test_pool() -> sqlx::PgPool {
+        let pool = crate::pg_fixture::open("").await.unwrap();
+        db::writer::register_shared_writer(
+            &pool,
+            std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
+        )
+        .await
+        .unwrap();
+        pool
+    }
 
     #[tokio::test]
     async fn storage_write_pressure_honors_include_lanes_and_window() {
@@ -761,12 +754,12 @@ mod tests {
                         db::pool::begin_immediate_with_retry(&pool, "mcp_storage_health_live_writer_test")
                             .await?;
                     sqlx::query(
-                        "CREATE TABLE IF NOT EXISTS p075_mcp_storage_health_probe (id TEXT PRIMARY KEY)",
+                        "CREATE TEMP TABLE p075_mcp_storage_health_probe (id TEXT PRIMARY KEY) ON COMMIT DROP",
                     )
                     .execute(&mut *tx)
                     .await?;
                     sqlx::query(
-                        "INSERT OR REPLACE INTO p075_mcp_storage_health_probe (id) VALUES ('probe')",
+                        "INSERT INTO p075_mcp_storage_health_probe (id) VALUES ('probe') ON CONFLICT(id) DO NOTHING",
                     )
                     .execute(&mut *tx)
                     .await?;
@@ -874,7 +867,7 @@ mod tests {
     /// when no live writer is injected, so the 'stale' code must appear.
     #[tokio::test]
     async fn storage_health_returns_typed_stale_error_when_is_stale_true() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let principal = auth::Principal::new("test-op", auth::PrincipalClass::Operator);
         let result = execute(
             "storage.health",
@@ -947,7 +940,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_repair_slot_redacts_internal_operation_ids() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let principal = auth::Principal::new("test-op", auth::PrincipalClass::Operator);
         let result = execute(
             "storage.maintenance.repair_slot",
@@ -978,18 +971,17 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_repair_slot_success_returns_public_dto() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let principal = auth::Principal::new("test-op", auth::PrincipalClass::Operator);
         let now = chrono::Utc::now().timestamp_millis();
-        sqlite_fixture::execute!(
-            &pool,
-            "INSERT INTO maintenance_operations \
-             (id, operation_kind, status, idempotency_key, slot_generation, metadata_json, created_at_ms, updated_at_ms) \
-             VALUES ('p087-sensitive-target-op', 'projection_rebuild', 'completed', \
-                     'target-secret-idempotency-key', 7, '{\"internal\":\"metadata\"}', ?, ?)",
-            now,
-            now,
-        );
+        sqlx::query(
+            "INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, slot_generation, metadata_json, created_at_ms, updated_at_ms) VALUES ('p087-sensitive-target-op', 'projection_rebuild', 'completed', 'target-secret-idempotency-key', 7, '{\"internal\":\"metadata\"}', $1, $2)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let result = execute(
             "storage.maintenance.repair_slot",
@@ -1021,7 +1013,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_repair_slot_invalid_inputs_return_typed_errors() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let principal = auth::Principal::new("test-op", auth::PrincipalClass::Operator);
 
         for params in [
@@ -1080,7 +1072,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_clear_backlog_executes_with_success() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let principal = auth::Principal::new("test-op", auth::PrincipalClass::Operator);
 
         let result = execute(
@@ -1101,7 +1093,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_clear_poison_executes_with_success() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let principal = auth::Principal::new("test-op", auth::PrincipalClass::Operator);
 
         let result = execute(

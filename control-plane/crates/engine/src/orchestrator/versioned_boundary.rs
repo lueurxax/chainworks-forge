@@ -11,7 +11,7 @@ use domain::ids::{ApprovalId, RunId, StageExecutionId};
 use domain::run::RunStatus;
 use domain::stage::{StageExecution, StageSettlementKind, StageStatus};
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use super::Orchestrator;
 use crate::quality_gate_boundary::BoundaryEvaluation;
@@ -21,7 +21,7 @@ const STATUS: &str = "blocker_boundary_status";
 const REQUEST: &str = "blocker_boundary_approval_request";
 
 pub(super) async fn assessment_at(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     frontier: i64,
 ) -> Result<Option<(String, Value)>> {
@@ -38,7 +38,7 @@ pub(super) async fn assessment_at(
 }
 
 pub(super) async fn system_output_at(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     name: &str,
     frontier: i64,
@@ -79,12 +79,12 @@ fn requires_approval(status: &str) -> bool {
 }
 
 async fn require_current_stage(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     stage: &StageExecution,
 ) -> Result<()> {
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM runs r JOIN stage_executions s ON s.run_id=r.id
-        WHERE r.id=? AND s.id=? AND s.stage_id=r.current_state AND r.cancellation_requested_at IS NULL
+        WHERE r.id=$1 AND s.id=$2 AND s.stage_id=r.current_state AND r.cancellation_requested_at IS NULL
           AND s.id=(SELECT id FROM stage_executions WHERE run_id=r.id AND stage_id=r.current_state
                     ORDER BY iteration DESC,attempt_number DESC,started_at DESC,rowid DESC LIMIT 1))",
     )
@@ -115,13 +115,20 @@ pub(super) async fn settle(
         request["blocker_boundary_status_sha256"] = json!(hash);
         outputs.insert(REQUEST.to_owned(), serde_json::to_string(&request)?);
     }
+    // On the first evaluation no previous status contributed to the decision.
+    // On subsequent evaluations pin the status visible at this same frontier.
+    let mut inputs = vec![ASSESSMENT.to_owned()];
+    if workflow_outputs::read_at_metadata(&orchestrator.pool, stage.run_id, STATUS, frontier)
+        .await?.is_some() {
+        inputs.push(STATUS.to_owned());
+    }
     let req = CommitOutputs {
         run_id: stage.run_id,
         stage_execution_id: &id,
         agent_execution_id: None,
         expected_generation: frontier,
         idempotency_key: &key,
-        inputs: &[ASSESSMENT.into(), STATUS.into()],
+        inputs: &inputs,
         outputs: &outputs,
     };
     let prepared = match workflow_outputs::prepare(&orchestrator.pool, &req).await {
@@ -147,8 +154,8 @@ pub(super) async fn settle(
     if current.status == StageStatus::Completed {
         let accepted: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM workflow_output_generations g JOIN workflow_output_versions v
-             ON v.run_id=g.run_id AND v.generation=g.generation WHERE g.run_id=? AND g.stage_execution_id=?
-             AND g.agent_execution_id IS NULL AND g.idempotency_key=? AND v.name=?)",
+             ON v.run_id=g.run_id AND v.generation=g.generation WHERE g.run_id=$1 AND g.stage_execution_id=$2
+             AND g.agent_execution_id IS NULL AND g.idempotency_key=$3 AND v.name=$4)",
         ).bind(stage.run_id.to_string()).bind(&id).bind(&key).bind(STATUS).fetch_one(&mut **tx).await?;
         ensure!(accepted, "P094: completed evaluator has no accepted status");
     } else {
@@ -165,7 +172,7 @@ pub(super) async fn settle(
         crate::workflow_records::index_system_json(&mut tx, &req, generation, &contracts).await?;
         let now = Utc::now();
         stages::settle_tx(&mut tx, stage.id, StageSettlementKind::Completed, now).await?;
-        work_items::enqueue_tx(
+        work_items::enqueue_coupled(
             &mut tx,
             &WorkItem {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -200,7 +207,7 @@ pub(super) fn link_fields(payload: &mut Value, approval: &Approval, stage: Stage
 }
 
 async fn linked_approval(
-    pool: &SqlitePool,
+    pool: &PgPool,
     stage: &StageExecution,
     payload: &Value,
 ) -> Result<Approval> {
@@ -316,7 +323,7 @@ pub(super) async fn enter_approval(
         // A concurrent AdvanceRun may have won the writer barrier after this
         // caller observed the unlinked request. Read that exact publication,
         // never a newly built request with a different approval identity.
-        let generation:i64=sqlx::query_scalar("SELECT v.generation FROM workflow_output_generations g JOIN workflow_output_versions v USING(run_id,generation) WHERE g.run_id=? AND g.stage_execution_id=? AND g.agent_execution_id IS NULL AND g.idempotency_key=? AND v.name=?")
+        let generation:i64=sqlx::query_scalar("SELECT v.generation FROM workflow_output_generations g JOIN workflow_output_versions v USING(run_id,generation) WHERE g.run_id=$1 AND g.stage_execution_id=$2 AND g.agent_execution_id IS NULL AND g.idempotency_key=$3 AND v.name=$4")
             .bind(stage.run_id.to_string()).bind(&id).bind(&key).bind(REQUEST)
             .fetch_optional(&mut **tx).await?.context("P094: waiting approval has no accepted linked request")?;
         let accepted = workflow_outputs::read_at_conn(&mut tx, stage.run_id, REQUEST, generation)
@@ -345,6 +352,10 @@ pub(super) async fn enter_approval(
     );
     let generation = workflow_outputs::commit_prepared_tx(&mut tx, &prepared?).await?;
     approvals::insert_tx(&mut tx, &approval).await?;
+    db::repos::human_files::register_output_tx(
+        &mut tx, stage.run_id, generation, REQUEST, "Blocker boundary approval",
+        "application/json", &format!("approval:{}:boundary", approval.id), Some(&approval.id.to_string()),
+    ).await?;
     stages::update_status_tx(&mut tx, stage.id, StageStatus::WaitingApproval).await?;
     runs::update_status_tx(&mut tx, stage.run_id, RunStatus::WaitingApproval).await?;
     crate::workflow_records::index_system_json(

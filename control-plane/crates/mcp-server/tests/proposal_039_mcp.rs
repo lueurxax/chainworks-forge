@@ -12,8 +12,8 @@ const OPERATION: &str = "00000000-0000-4000-8000-000000000040";
 const REQUEST: &str = "00000000-0000-4000-8000-000000000041";
 const SUCCESSOR: &str = "00000000-0000-4000-8000-000000000042";
 
-async fn server() -> (McpServer, sqlx::SqlitePool) {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+async fn server() -> (McpServer, sqlx::PgPool) {
+    let pool = pg_fixture::open("").await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .unwrap();
@@ -274,19 +274,19 @@ impl ContinuationService for DenyService {
     }
 }
 
-async fn seed(pool: &sqlx::SqlitePool, activated: bool) {
-    sqlite_fixture::execute!(
+async fn seed(pool: &sqlx::PgPool, activated: bool) {
+    pg_test_support::execute!(
         pool,
-        "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20')",
+        "INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20')",
         SOURCE,
     );
     for run in [SOURCE, SUCCESSOR] {
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,?,'w','Workflow','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,$3,'w','Workflow','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
             .bind(run).bind(SOURCE).bind(if run == SOURCE { "blocked" } else { "completed" }).execute(pool).await.unwrap();
     }
-    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2026-09-20')")
+    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}','2026-09-20')")
         .bind(OPERATION).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,?,'fixture',?,?,'implementation_restart_v1',?,'plan.json',?,'target.json',?,'manifest.json',?,?,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
+    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,$5,'fixture',$6,$7,'implementation_restart_v1',$8,'plan.json',$9,'target.json',$10,'manifest.json',$11,$12,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
         .bind(OPERATION).bind(SOURCE).bind(SOURCE).bind(SUCCESSOR).bind(activated.then_some(SUCCESSOR))
         .bind(REQUEST).bind("a".repeat(64)).bind(if activated {"activated"} else {"preparing"})
         .bind("b".repeat(64)).bind("c".repeat(64)).bind("d".repeat(64)).bind(OPERATION)
@@ -402,13 +402,13 @@ async fn p039_resources_preserve_middle_chain_parity_scope_and_abort() {
     let (mcp, pool) = server().await;
     let p = auth::Principal::new("resource-reader", auth::PrincipalClass::Operator);
     let outgoing = uuid::Uuid::new_v4().to_string();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
-        "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20')",
+        "INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20')",
         SOURCE,
     );
     for (id, status) in [(SOURCE, "completed"), (SUCCESSOR, "blocked")] {
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,?,'w','W','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,$3,'w','W','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
             .bind(id).bind(SOURCE).bind(status).execute(&pool).await.unwrap();
         db::repos::projections::rebuild_all_for_run(&pool, id.parse().unwrap())
             .await
@@ -429,15 +429,15 @@ async fn p039_resources_preserve_middle_chain_parity_scope_and_abort() {
         }
     }
     // Existing report metadata, not a fabricated provider execution or release.
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at,report_kind) VALUES (?,?, 'fixture','fixture','run_report','run_report','json','/fixture/meta/report.json','fixture','2026-09-20T00:00:00Z','run')")
+    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at,report_kind) VALUES ($1,$2, 'fixture','fixture','run_report','run_report','json','/fixture/meta/report.json','fixture','2026-09-20T00:00:00Z','run')")
         .bind(uuid::Uuid::new_v4().to_string()).bind(SUCCESSOR).execute(&pool).await.unwrap();
     for (op, source, successor, phase) in [
         (OPERATION, SOURCE, Some(SUCCESSOR), "activated"),
         (outgoing.as_str(), SUCCESSOR, None, "needs_reconciliation"),
     ] {
-        sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2026-09-20T00:00:00Z')")
+        sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}','2026-09-20T00:00:00Z')")
             .bind(op).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,holds_json,created_at,updated_at,deadline_at) VALUES (?,?,?,?,?,'fixture',?,?,'implementation_restart_v1',?,'private-plan',?,'private-target',?,'private-manifest',?,?,?,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
+        sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,holds_json,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,$5,'fixture',$6,$7,'implementation_restart_v1',$8,'private-plan',$9,'private-target',$10,'private-manifest',$11,$12,$13,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
             .bind(op).bind(source).bind(SOURCE).bind(successor.map(str::to_owned).unwrap_or_else(||uuid::Uuid::new_v4().to_string())).bind(successor)
             .bind(op).bind("a".repeat(64)).bind(phase).bind("b".repeat(64)).bind("c".repeat(64)).bind("d".repeat(64)).bind(op)
             .bind(if successor.is_some() {"[]"} else {"[\"effect_outcome_unknown\"]"}).execute(&pool).await.unwrap();
@@ -660,15 +660,15 @@ async fn p039_explicit_v4_mutations_delegate_canonical_name_but_never_fake_accep
     }
     drop(calls);
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM command_journal"),
+        pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM command_journal"),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM run_continuation_commands"),
+        pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM run_continuation_commands"),
         0
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM work_items"),
+        pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM work_items"),
         0
     );
 }
@@ -945,19 +945,19 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
         value
     }
 
-    async fn counts(pool: &sqlx::SqlitePool) -> (i64, i64, i64) {
+    async fn counts(pool: &sqlx::PgPool) -> (i64, i64, i64) {
         sqlx::query_as("SELECT (SELECT COUNT(*) FROM run_continuation_commands), (SELECT COUNT(*) FROM command_journal), (SELECT COUNT(*) FROM work_items)")
             .fetch_one(pool).await.unwrap()
     }
 
     for prepared in [false, true] {
         let (mcp, pool) = server().await;
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
-            "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20')",
+            "INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20')",
             SOURCE,
         );
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','w','Workflow','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'blocked','w','Workflow','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
             .bind(SOURCE).bind(SOURCE).execute(&pool).await.unwrap();
         let mut op = operations::reserve(
             &pool,
@@ -1037,9 +1037,9 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
             assert_eq!(denied["denial"]["code"], code);
             assert_eq!(denied["operation"]["phase"], op.phase);
             assert_eq!(denied["operation"]["version"], op.version);
-            let stored: String = sqlite_fixture::scalar!(
+            let stored: String = pg_test_support::scalar!(
                 &pool,
-                "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=?",
+                "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=$1",
                 args["caller_request_id"].as_str().unwrap(),
             );
             assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), denied);
@@ -1072,9 +1072,9 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
         assert_eq!(accepted["operation"]["version"], op.version + 2);
         assert!(accepted["operation"]["successor_run_id"].is_null());
         assert!(accepted["journal_id"].is_string());
-        let stored: String = sqlite_fixture::scalar!(
+        let stored: String = pg_test_support::scalar!(
             &pool,
-            "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=?",
+            "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=$1",
             args["caller_request_id"].as_str().unwrap(),
         );
         assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), accepted);
@@ -1087,7 +1087,7 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
         );
         let final_counts = (baseline.0 + 3, baseline.1 + 1, baseline.2);
         assert_eq!(counts(&pool).await, final_counts);
-        let work_status: String = sqlite_fixture::scalar!(
+        let work_status: String = pg_test_support::scalar!(
             &pool,
             "SELECT status FROM work_items WHERE kind='prepare_run_continuation'",
         );
@@ -1095,7 +1095,7 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
             work_status,
             if prepared { "completed" } else { "cancelled" }
         );
-        let durable: (i64, i64, String) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM runs), (SELECT COUNT(*) FROM run_execution_fences), (SELECT status FROM runs WHERE id=?)")
+        let durable: (i64, i64, String) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM runs), (SELECT COUNT(*) FROM run_execution_fences), (SELECT status FROM runs WHERE id=$1)")
             .bind(SOURCE).fetch_one(&pool).await.unwrap();
         assert_eq!(durable, (1, 0, "blocked".into()));
 
@@ -1209,7 +1209,7 @@ mod activation_lost_ack {
 
     struct Fixture {
         _temp: tempfile::TempDir,
-        pool: sqlx::SqlitePool,
+        pool: sqlx::PgPool,
         db_url: String,
         owned: PathBuf,
         preview: Value,
@@ -1268,8 +1268,8 @@ mod activation_lost_ack {
                 "base_branch":"HEAD","worktree_base_path":owned,"target_branch":"fixture-delivery",
                 "release_target_id":"fixture","release_mode":"sandbox"})
             .to_string();
-            let db_url = format!("sqlite://{}?mode=rwc", base.join("fixture.db").display());
-            let pool = db::pool::create_pool(&db_url).await.unwrap();
+            let db_url = format!("{}", base.join("fixture.db").display());
+            let pool = pg_fixture::open(&db_url).await.unwrap();
             db::writer::register_shared_writer(
                 &pool,
                 Arc::new(db::writer::DbWriter::new(pool.clone())),
@@ -1278,9 +1278,9 @@ mod activation_lost_ack {
             .unwrap();
             // Historical blocked source is a fixture. Reservation, preparation,
             // activation, command receipts and successor rows below are all real.
-            sqlx::query("INSERT INTO ideas(id,title,body,workspace_root_path,created_at) VALUES (?,'Source','Body',?,'2026-09-20T00:00:00Z')")
+            sqlx::query("INSERT INTO ideas(id,title,body,workspace_root_path,created_at) VALUES ($1,'Source','Body',$2,'2026-09-20T00:00:00Z')")
                 .bind(SOURCE).bind(root.to_str().unwrap()).execute(&pool).await.unwrap();
-            sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,worktree_root,chainworks_meta_root,workflow_yaml_path,agent_catalog_yaml_path,delivery_configuration_json) VALUES (?,?,'blocked','proposal_to_release','Workflow',?,?,'2026-09-20T00:00:00Z','state_7_implementation_started',?,?,?,?,?)")
+            sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,worktree_root,chainworks_meta_root,workflow_yaml_path,agent_catalog_yaml_path,delivery_configuration_json) VALUES ($1,$2,'blocked','proposal_to_release','Workflow',$3,$4,'2026-09-20T00:00:00Z','state_7_implementation_started',$5,$6,$7,$8,$9)")
                 .bind(SOURCE).bind(SOURCE).bind(root.to_str().unwrap()).bind(metadata.to_str().unwrap())
                 .bind(root.to_str().unwrap()).bind(&metadata_relative).bind(workflow.to_str().unwrap())
                 .bind(catalog.to_str().unwrap()).bind(&delivery).execute(&pool).await.unwrap();
@@ -1291,7 +1291,7 @@ mod activation_lost_ack {
             let frozen = engine::command_handler::compile_run_plan_for_run(&source)
                 .unwrap()
                 .unwrap();
-            sqlx::query("UPDATE runs SET workflow_snapshot_json=?,catalog_snapshot_json=?,workflow_snapshot_hash=?,catalog_snapshot_hash=? WHERE id=?")
+            sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,catalog_snapshot_json=$2,workflow_snapshot_hash=$3,catalog_snapshot_hash=$4 WHERE id=$5")
                 .bind(&frozen.workflow_snapshot_json).bind(&frozen.catalog_snapshot_json)
                 .bind(&frozen.workflow_snapshot_hash).bind(&frozen.catalog_snapshot_hash).bind(SOURCE)
                 .execute(&pool).await.unwrap();
@@ -1321,19 +1321,19 @@ mod activation_lost_ack {
                 ],
             );
             let head = git(&root, &["rev-parse", "HEAD"]);
-            sqlx::query("UPDATE runs SET base_branch='HEAD',base_revision=? WHERE id=?")
+            sqlx::query("UPDATE runs SET base_branch='HEAD',base_revision=$1 WHERE id=$2")
                 .bind(head)
                 .bind(SOURCE)
                 .execute(&pool)
                 .await
                 .unwrap();
             fs::write(root.join("product.txt"), "dirty source\n").unwrap();
-            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,'state_7_implementation_started','Implementation','blocked',0,1,'2026-09-20T00:00:00Z')")
+            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES ($1,$2,'state_7_implementation_started','Implementation','blocked',0,1,'2026-09-20T00:00:00Z')")
                 .bind(uuid::Uuid::new_v4().to_string()).bind(SOURCE).execute(&pool).await.unwrap();
-            sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_6_implementation_approval','granted','2026-09-19T00:00:00Z','2026-09-19T01:00:00Z')")
+            sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,'state_6_implementation_approval','granted','2026-09-19T00:00:00Z','2026-09-19T01:00:00Z')")
                 .bind(uuid::Uuid::new_v4().to_string()).bind(SOURCE).execute(&pool).await.unwrap();
             let seed_id = uuid::Uuid::new_v4().to_string();
-            sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES (?,?,'historical','fixture','proposal_current','proposal_current','markdown',?,?,?,'fixture','2026-09-20T00:00:00Z')")
+            sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES ($1,$2,'historical','fixture','proposal_current','proposal_current','markdown',$3,$4,$5,'fixture','2026-09-20T00:00:00Z')")
                 .bind(&seed_id).bind(SOURCE).bind(seed_path.to_str().unwrap())
                 .bind(ContentDigest::of(&seed).as_str().strip_prefix("sha256:").unwrap()).bind(seed.len() as i64)
                 .execute(&pool).await.unwrap();
@@ -1350,7 +1350,7 @@ mod activation_lost_ack {
         }
     }
 
-    fn mcp(pool: &sqlx::SqlitePool, service: Arc<dyn ContinuationService>) -> Arc<McpServer> {
+    fn mcp(pool: &sqlx::PgPool, service: Arc<dyn ContinuationService>) -> Arc<McpServer> {
         let (events, _) = tokio::sync::broadcast::channel(16);
         let handler = Arc::new(engine::command_handler::CommandHandler::new(
             pool.clone(),
@@ -1376,8 +1376,8 @@ mod activation_lost_ack {
         serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
     }
 
-    async fn durable_counts(pool: &sqlx::SqlitePool) -> (i64, i64, i64, i64, i64) {
-        sqlx::query_as("SELECT (SELECT count(*) FROM runs WHERE id<>?1), (SELECT count(*) FROM work_items WHERE kind='advance_run'), (SELECT count(*) FROM run_continuation_commands WHERE command='runs.continuation_activate'), (SELECT count(*) FROM command_journal), (SELECT count(*) FROM agent_executions)")
+    async fn durable_counts(pool: &sqlx::PgPool) -> (i64, i64, i64, i64, i64) {
+        sqlx::query_as("SELECT (SELECT count(*) FROM runs WHERE id<>$1), (SELECT count(*) FROM work_items WHERE kind='advance_run'), (SELECT count(*) FROM run_continuation_commands WHERE command='runs.continuation_activate'), (SELECT count(*) FROM command_journal), (SELECT count(*) FROM agent_executions)")
             .bind(SOURCE).fetch_one(pool).await.unwrap()
     }
 
@@ -1446,9 +1446,9 @@ mod activation_lost_ack {
             "code":"command_outcome_unknown","next_action":"replay_same_request"})
         );
         let committed = service.committed.lock().unwrap().clone().unwrap();
-        let stored: String = sqlite_fixture::scalar!(
+        let stored: String = pg_test_support::scalar!(
             &fixture.pool,
-            "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=?",
+            "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=$1",
             activation["caller_request_id"].as_str().unwrap(),
         );
         assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), committed);
@@ -1465,7 +1465,7 @@ mod activation_lost_ack {
             .await
             .unwrap();
 
-        let pool = db::pool::create_pool(&fixture.db_url).await.unwrap();
+        let pool = pg_fixture::open(&fixture.db_url).await.unwrap();
         db::writer::register_shared_writer(
             &pool,
             Arc::new(db::writer::DbWriter::new(pool.clone())),
@@ -1498,9 +1498,9 @@ mod activation_lost_ack {
             assert_eq!(replay, expected);
             assert_eq!(durable_counts(&pool).await, (1, 1, 1, 2, 0));
         }
-        let reopened: String = sqlite_fixture::scalar!(
+        let reopened: String = pg_test_support::scalar!(
             &pool,
-            "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=?",
+            "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=$1",
             activation["caller_request_id"].as_str().unwrap(),
         );
         assert_eq!(
@@ -1795,4 +1795,9 @@ async fn p039_preview_hold_cannot_substitute_another_source() {
         .await;
     assert!(response.result.is_none());
     assert_eq!(response.error.unwrap().code, -32603);
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

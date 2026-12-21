@@ -377,16 +377,16 @@ impl ReleaseExecution<'_> {
 
 impl BackgroundExecutor {
     pub(crate) async fn mark_release_agent_outputs_valid_tx(
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         agent_exec_id: domain::ids::AgentExecutionId,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<()> {
         let updated = sqlx::query(
             r#"UPDATE agent_execution_runtime_facts
-               SET output_settlement = ?1,
+               SET output_settlement = $1,
                    valid_required_outputs = 1,
-                   updated_at = ?2
-               WHERE agent_execution_id = ?3"#,
+                   updated_at = $2
+               WHERE agent_execution_id = $3"#,
         )
         .bind(AgentOutputSettlement::ValidOutputsFromCompletedExecution.to_string())
         .bind(now.to_rfc3339())

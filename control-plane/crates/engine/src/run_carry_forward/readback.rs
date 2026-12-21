@@ -6,7 +6,7 @@ use domain::run_carry_forward::MAX_CARRIED_INPUTS;
 use domain::{ids::RunId, run_carry_forward::ContentDigest, run_carry_forward_api::*};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 /// Runtime facts, injected by the composition root; never inferred from a request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -67,7 +67,7 @@ pub fn compact_with_config(
 }
 
 pub async fn links_with_config(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     config: ReadbackConfig,
 ) -> Result<RunCarryForwardLinksV1> {
@@ -98,7 +98,7 @@ pub fn can_read_run(principal: &auth::Principal, run_id: &str) -> bool {
 /// The transport must first authorize its existing run-read capability. This
 /// helper only narrows that access; it never grants a new continuation tool.
 pub async fn authorized_links(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     principal: &auth::Principal,
     config: ReadbackConfig,
@@ -161,7 +161,7 @@ pub struct ReportInputBinding {
 
 /// Durable report/receipt writers only. No manifest contents or paths are read.
 pub async fn report_fields(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     config: ReadbackConfig,
 ) -> Result<ReportFields> {
@@ -169,7 +169,7 @@ pub async fn report_fields(
     let links = links_with_config(pool, run_id, config).await?;
     let mut fields: ReportFields = serde_json::from_value(public_fields(&links)?)?;
     for op in [&links.incoming, &links.outgoing].into_iter().flatten() {
-        let rows = sqlx::query("SELECT input_id,source_schema,content_sha256 FROM run_continuation_inputs WHERE operation_id=? AND installed=1 ORDER BY ordinal LIMIT ?")
+        let rows = sqlx::query("SELECT input_id,source_schema,content_sha256 FROM run_continuation_inputs WHERE operation_id=$1 AND installed=1 ORDER BY ordinal LIMIT $2")
             .bind(op.operation_id.as_uuid().to_string()).bind((MAX_CARRIED_INPUTS + 1) as i64).fetch_all(pool).await?;
         ensure!(
             rows.len() <= MAX_CARRIED_INPUTS,

@@ -31,7 +31,7 @@ impl V1FallbackRetirementCheck {
 }
 
 pub async fn persist_implementation_self_assessment_summary(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     artifact_id: ArtifactId,
     source_contract_id: &str,
@@ -56,7 +56,7 @@ pub async fn persist_implementation_self_assessment_summary(
 }
 
 pub async fn persist_implementation_self_assessment_summary_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
     artifact_id: ArtifactId,
     source_contract_id: &str,
@@ -71,7 +71,7 @@ pub async fn persist_implementation_self_assessment_summary_tx(
     let active = sqlx::query(
         r#"SELECT artifact_id, artifact_path, source_kind, source_precedence
            FROM artifact_contract_summaries
-           WHERE run_id = ?1 AND contract_id = ?2 AND is_active = 1"#,
+           WHERE run_id = $1 AND contract_id = $2 AND is_active = 1"#,
     )
     .bind(&run_id_str)
     .bind(&summary.contract_id)
@@ -95,47 +95,17 @@ pub async fn persist_implementation_self_assessment_summary_tx(
     let status = summary.status.to_string();
     let created_at_str = created_at.to_rfc3339();
     sqlx::query(
-        r#"
-        INSERT INTO artifact_contract_summaries (
-          artifact_id, run_id, contract_id, artifact_path, source_contract_id,
-          source_kind, source_precedence, status, implementation_complete,
-          verification_green, remaining_code_task_count,
-          blocking_remaining_code_task_count, handoff_task_count,
-          blocking_review_handoff_task_count, owner_class_counts_json,
-          target_stage_summaries_json, remaining_code_tasks_json,
-          handoff_tasks_json, known_risks_json, tests_run_json,
-          docs_impacted_json, validation_errors_json, warnings_json,
-          raw_artifact_available, is_active, created_at
-        )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, 0, ?25)
-        ON CONFLICT(artifact_id) DO UPDATE SET
-          run_id = excluded.run_id,
-          contract_id = excluded.contract_id,
-          artifact_path = excluded.artifact_path,
-          source_contract_id = excluded.source_contract_id,
-          source_kind = excluded.source_kind,
-          source_precedence = excluded.source_precedence,
-          status = excluded.status,
-          implementation_complete = excluded.implementation_complete,
-          verification_green = excluded.verification_green,
-          remaining_code_task_count = excluded.remaining_code_task_count,
-          blocking_remaining_code_task_count = excluded.blocking_remaining_code_task_count,
-          handoff_task_count = excluded.handoff_task_count,
-          blocking_review_handoff_task_count = excluded.blocking_review_handoff_task_count,
-          owner_class_counts_json = excluded.owner_class_counts_json,
-          target_stage_summaries_json = excluded.target_stage_summaries_json,
-          remaining_code_tasks_json = excluded.remaining_code_tasks_json,
-          handoff_tasks_json = excluded.handoff_tasks_json,
-          known_risks_json = excluded.known_risks_json,
-          tests_run_json = excluded.tests_run_json,
-          docs_impacted_json = excluded.docs_impacted_json,
-          validation_errors_json = excluded.validation_errors_json,
-          warnings_json = excluded.warnings_json,
-          raw_artifact_available = excluded.raw_artifact_available,
-          is_active = 0,
-          created_at = excluded.created_at
-        "#,
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS artifact_id, ($2)::text AS run_id, ($3)::text AS contract_id, ($4)::text AS artifact_path, ($5)::text AS source_contract_id, ($6)::text AS source_kind, ($7)::bigint AS source_precedence, ($8)::text AS status, ($9)::bigint AS implementation_complete, ($10)::bigint AS verification_green, ($11)::bigint AS remaining_code_task_count, ($12)::bigint AS blocking_remaining_code_task_count, ($13)::bigint AS handoff_task_count, ($14)::bigint AS blocking_review_handoff_task_count, ($15)::text AS owner_class_counts_json, ($16)::text AS target_stage_summaries_json, ($17)::text AS remaining_code_tasks_json, ($18)::text AS handoff_tasks_json, ($19)::text AS known_risks_json, ($20)::text AS tests_run_json, ($21)::text AS docs_impacted_json, ($22)::text AS validation_errors_json, ($23)::text AS warnings_json, ($24)::bigint AS raw_artifact_available, (0)::bigint AS is_active, ($25)::text AS created_at
+), changed AS (
+    UPDATE artifact_contract_summaries SET run_id = excluded.run_id, contract_id = excluded.contract_id, artifact_path = excluded.artifact_path, source_contract_id = excluded.source_contract_id, source_kind = excluded.source_kind, source_precedence = excluded.source_precedence, status = excluded.status, implementation_complete = excluded.implementation_complete, verification_green = excluded.verification_green, remaining_code_task_count = excluded.remaining_code_task_count, blocking_remaining_code_task_count = excluded.blocking_remaining_code_task_count, handoff_task_count = excluded.handoff_task_count, blocking_review_handoff_task_count = excluded.blocking_review_handoff_task_count, owner_class_counts_json = excluded.owner_class_counts_json, target_stage_summaries_json = excluded.target_stage_summaries_json, remaining_code_tasks_json = excluded.remaining_code_tasks_json, handoff_tasks_json = excluded.handoff_tasks_json, known_risks_json = excluded.known_risks_json, tests_run_json = excluded.tests_run_json, docs_impacted_json = excluded.docs_impacted_json, validation_errors_json = excluded.validation_errors_json, warnings_json = excluded.warnings_json, raw_artifact_available = excluded.raw_artifact_available, is_active = 0, created_at = excluded.created_at
+    FROM proposed excluded WHERE (artifact_contract_summaries.artifact_id=excluded.artifact_id) RETURNING 1
+), added AS (
+    INSERT INTO artifact_contract_summaries (artifact_id,run_id,contract_id,artifact_path,source_contract_id,source_kind,source_precedence,status,implementation_complete,verification_green,remaining_code_task_count,blocking_remaining_code_task_count,handoff_task_count,blocking_review_handoff_task_count,owner_class_counts_json,target_stage_summaries_json,remaining_code_tasks_json,handoff_tasks_json,known_risks_json,tests_run_json,docs_impacted_json,validation_errors_json,warnings_json,raw_artifact_available,is_active,created_at)
+    SELECT excluded.artifact_id,excluded.run_id,excluded.contract_id,excluded.artifact_path,excluded.source_contract_id,excluded.source_kind,excluded.source_precedence,excluded.status,excluded.implementation_complete,excluded.verification_green,excluded.remaining_code_task_count,excluded.blocking_remaining_code_task_count,excluded.handoff_task_count,excluded.blocking_review_handoff_task_count,excluded.owner_class_counts_json,excluded.target_stage_summaries_json,excluded.remaining_code_tasks_json,excluded.handoff_tasks_json,excluded.known_risks_json,excluded.tests_run_json,excluded.docs_impacted_json,excluded.validation_errors_json,excluded.warnings_json,excluded.raw_artifact_available,excluded.is_active,excluded.created_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM artifact_contract_summaries WHERE (artifact_contract_summaries.artifact_id=excluded.artifact_id)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"#,
     )
     .bind(&artifact_id_str)
     .bind(&run_id_str)
@@ -182,7 +152,7 @@ pub async fn persist_implementation_self_assessment_summary_tx(
         sqlx::query(
             r#"UPDATE artifact_contract_summaries
                SET is_active = 0
-               WHERE run_id = ?1 AND contract_id = ?2"#,
+               WHERE run_id = $1 AND contract_id = $2"#,
         )
         .bind(&run_id_str)
         .bind(&summary.contract_id)
@@ -193,7 +163,7 @@ pub async fn persist_implementation_self_assessment_summary_tx(
         sqlx::query(
             r#"UPDATE artifact_contract_summaries
                SET is_active = 1
-               WHERE artifact_id = ?1"#,
+               WHERE artifact_id = $1"#,
         )
         .bind(&artifact_id_str)
         .execute(&mut **tx)
@@ -204,14 +174,14 @@ pub async fn persist_implementation_self_assessment_summary_tx(
     Ok(())
 }
 
-pub async fn v1_fallback_retirement_check(pool: &SqlitePool) -> Result<V1FallbackRetirementCheck> {
+pub async fn v1_fallback_retirement_check(pool: &PgPool) -> Result<V1FallbackRetirementCheck> {
     let rows = sqlx::query(
         r#"
-        SELECT DISTINCT r.id
+        SELECT DISTINCT r.id, r.started_at
         FROM runs r
         INNER JOIN artifact_contract_summaries s ON s.run_id = r.id
         WHERE r.status NOT IN ('completed', 'failed', 'cancelled')
-          AND s.contract_id = ?1
+          AND s.contract_id = $1
           AND s.is_active = 1
           AND s.source_kind = 'legacy_v1'
         ORDER BY r.started_at DESC, r.id ASC
@@ -239,18 +209,30 @@ pub async fn v1_fallback_retirement_check(pool: &SqlitePool) -> Result<V1Fallbac
 }
 
 pub async fn find_active_implementation_self_assessment_summary(
-    pool: &SqlitePool,
+    pool: &PgPool,
+    run_id: RunId,
+) -> Result<Option<StoredImplementationSelfAssessmentSummary>> {
+    if let Some(reader) = Reader::operator(pool).await? {
+        return reader.assessment(&run_id.to_string()).await?
+            .as_ref().map(|facts| decode_assessment(Record::Facts(facts))).transpose();
+    }
+    find_active_implementation_self_assessment_summary_conn(&mut *pool.acquire().await?, run_id)
+        .await
+}
+
+pub async fn find_active_implementation_self_assessment_summary_conn(
+    conn: &mut sqlx::PgConnection,
     run_id: RunId,
 ) -> Result<Option<StoredImplementationSelfAssessmentSummary>> {
     let run_id_str = run_id.to_string();
     let row = sqlx::query(
         r#"SELECT *
            FROM artifact_contract_summaries
-           WHERE run_id = ?1 AND contract_id = ?2 AND is_active = 1"#,
+           WHERE run_id = $1 AND contract_id = $2 AND is_active = 1"#,
     )
     .bind(run_id_str)
     .bind(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID)
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await
     .context("find active implementation self-assessment summary")?;
 
@@ -312,47 +294,53 @@ fn from_json<T: DeserializeOwned>(value: String, field: &str) -> Result<T> {
     serde_json::from_str(&value).with_context(|| format!("parse {field} json"))
 }
 
+use crate::session_store::reader::{Reader, diagnostics::Record};
+
 fn parse_record(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &sqlx::postgres::PgRow,
 ) -> Result<StoredImplementationSelfAssessmentSummary> {
-    let artifact_id: String = row.get("artifact_id");
-    let run_id: String = row.get("run_id");
-    let status: String = row.get("status");
-    let created_at: String = row.get("created_at");
-    let warnings_json: String = row.get("warnings_json");
+    decode_assessment(Record::Local(row))
+}
+
+fn decode_assessment(row: Record<'_>) -> Result<StoredImplementationSelfAssessmentSummary> {
+    let artifact_id: String = row.field("artifact_id")?;
+    let run_id: String = row.field("run_id")?;
+    let status: String = row.field("status")?;
+    let created_at: String = row.field("created_at")?;
+    let warnings_json: String = row.field("warnings_json")?;
 
     let summary = ImplementationSelfAssessmentSummary {
-        contract_id: row.get("contract_id"),
-        artifact_path: row.get("artifact_path"),
+        contract_id: row.field("contract_id")?,
+        artifact_path: row.field("artifact_path")?,
         status: status
             .parse::<ImplementationSelfAssessmentStatus>()
             .map_err(|error| anyhow::anyhow!(error))?,
-        implementation_complete: optional_i64_to_bool(row.get("implementation_complete")),
-        verification_green: optional_i64_to_bool(row.get("verification_green")),
-        remaining_code_task_count: count_i64_to_usize(row.get("remaining_code_task_count")),
+        implementation_complete: optional_i64_to_bool(row.field("implementation_complete")?),
+        verification_green: optional_i64_to_bool(row.field("verification_green")?),
+        remaining_code_task_count: count_i64_to_usize(row.field("remaining_code_task_count")?),
         blocking_remaining_code_task_count: count_i64_to_usize(
-            row.get("blocking_remaining_code_task_count"),
+            row.field("blocking_remaining_code_task_count")?,
         ),
-        handoff_task_count: count_i64_to_usize(row.get("handoff_task_count")),
+        handoff_task_count: count_i64_to_usize(row.field("handoff_task_count")?),
         blocking_review_handoff_task_count: count_i64_to_usize(
-            row.get("blocking_review_handoff_task_count"),
+            row.field("blocking_review_handoff_task_count")?,
         ),
-        owner_class_counts: from_json(row.get("owner_class_counts_json"), "owner_class_counts")?,
+        owner_class_counts: from_json(row.field("owner_class_counts_json")?, "owner_class_counts")?,
         target_stage_summaries: from_json(
-            row.get("target_stage_summaries_json"),
+            row.field("target_stage_summaries_json")?,
             "target_stage_summaries",
         )?,
         remaining_code_tasks: from_json(
-            row.get("remaining_code_tasks_json"),
+            row.field("remaining_code_tasks_json")?,
             "remaining_code_tasks",
         )?,
-        handoff_tasks: from_json(row.get("handoff_tasks_json"), "handoff_tasks")?,
-        known_risks: from_json(row.get("known_risks_json"), "known_risks")?,
-        tests_run: from_json(row.get("tests_run_json"), "tests_run")?,
-        docs_impacted: from_json(row.get("docs_impacted_json"), "docs_impacted")?,
-        validation_errors: from_json(row.get("validation_errors_json"), "validation_errors")?,
+        handoff_tasks: from_json(row.field("handoff_tasks_json")?, "handoff_tasks")?,
+        known_risks: from_json(row.field("known_risks_json")?, "known_risks")?,
+        tests_run: from_json(row.field("tests_run_json")?, "tests_run")?,
+        docs_impacted: from_json(row.field("docs_impacted_json")?, "docs_impacted")?,
+        validation_errors: from_json(row.field("validation_errors_json")?, "validation_errors")?,
         warnings: from_json(warnings_json, "warnings")?,
-        raw_artifact_available: row.get::<i64, _>("raw_artifact_available") != 0,
+        raw_artifact_available: row.field::<i64>("raw_artifact_available")? != 0,
     };
 
     Ok(StoredImplementationSelfAssessmentSummary {
@@ -364,13 +352,13 @@ fn parse_record(
             .parse::<uuid::Uuid>()
             .context("parse artifact contract run_id")?
             .into(),
-        source_contract_id: row.get("source_contract_id"),
-        source_kind: row.get("source_kind"),
-        source_precedence: row.get("source_precedence"),
+        source_contract_id: row.field("source_contract_id")?,
+        source_kind: row.field("source_kind")?,
+        source_precedence: row.field("source_precedence")?,
         created_at: DateTime::parse_from_rfc3339(&created_at)
             .context("parse artifact contract created_at")?
             .with_timezone(&Utc),
-        is_active: row.get::<i64, _>("is_active") != 0,
+        is_active: row.field::<i64>("is_active")? != 0,
         summary,
     })
 }

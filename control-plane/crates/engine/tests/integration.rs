@@ -15,7 +15,6 @@ use std::sync::{
 };
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{
     agent_execution_runtime_facts, agent_execution_runtime_receipts, agent_executions,
     agent_retry_budget_ledger, approvals, artifact_contracts, artifacts,
@@ -91,24 +90,20 @@ impl Drop for EnvVarRestore {
     }
 }
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
         .await
-        .expect("in-memory pool failed");
+        .expect("isolated PostgreSQL owner");
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .expect("test shared DbWriter registration failed");
     pool
 }
 
-async fn file_backed_test_pool(db_path: &std::path::Path) -> sqlx::SqlitePool {
-    let pool = create_pool(&format!("sqlite://{}", db_path.to_string_lossy()))
+async fn file_backed_test_pool(db_path: &std::path::Path) -> sqlx::PgPool {
+    crate::pg_fixture::registered(&db_path.to_string_lossy())
         .await
-        .expect("file-backed pool failed");
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
+        .expect("PostgreSQL owner and shared writer")
 }
 
 fn fixture_task_is(item: &db::work_item::WorkItem, task_name: &str) -> bool {
@@ -116,9 +111,9 @@ fn fixture_task_is(item: &db::work_item::WorkItem, task_name: &str) -> bool {
 }
 
 // These fixtures exercise dispatch immediately after enqueue, not scheduler timing.
-async fn make_fixture_work_due(pool: &sqlx::SqlitePool, run_id: Option<RunId>, kind: WorkItemKind) {
+async fn make_fixture_work_due(pool: &sqlx::PgPool, run_id: Option<RunId>, kind: WorkItemKind) {
     let changed = sqlx::query(
-        "UPDATE work_items SET scheduled_at = ?1 WHERE run_id IS ?2 AND kind = ?3 AND status = 'pending'",
+        "UPDATE work_items SET scheduled_at = $1 WHERE run_id IS $2 AND kind = $3 AND status = 'pending'",
     )
     .bind((Utc::now() - chrono::Duration::seconds(3)).to_rfc3339())
     .bind(run_id.map(|id| id.to_string()))
@@ -134,7 +129,7 @@ async fn make_fixture_work_due(pool: &sqlx::SqlitePool, run_id: Option<RunId>, k
 }
 
 async fn insert_fixture_closed_source_claim(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     stage_id: StageExecutionId,
     agent_execution_id: AgentExecutionId,
@@ -237,7 +232,7 @@ fn freeze_legacy_profile_fixture(run: &mut Run) {
 // Legacy ACP/session fixtures explicitly own output-empty tasks. This does not
 // admit unscoped payloads or overwrite any already-frozen run contract.
 async fn freeze_empty_output_fixture_tasks(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     tasks: &[(&str, &str)],
 ) {
@@ -284,8 +279,8 @@ async fn freeze_empty_output_fixture_tasks(
         assert!(task.outputs.is_empty());
     }
     let frozen = sqlx::query(
-        "UPDATE runs SET workflow_snapshot_json=?1, workflow_snapshot_hash=?2,
-        catalog_snapshot_json=?3, catalog_snapshot_hash=?4 WHERE id=?5
+        "UPDATE runs SET workflow_snapshot_json=$1, workflow_snapshot_hash=$2,
+        catalog_snapshot_json=$3, catalog_snapshot_hash=$4 WHERE id=$5
         AND workflow_snapshot_json IS NULL AND workflow_snapshot_hash IS NULL
         AND catalog_snapshot_json IS NULL AND catalog_snapshot_hash IS NULL",
     )
@@ -346,7 +341,7 @@ fn analysis_root(base: &std::path::Path, analysis_id: &str) -> std::path::PathBu
 }
 
 async fn insert_steward_completed_run(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     idea_id: IdeaId,
     completed_at: chrono::DateTime<Utc>,
     lead_time_seconds: i64,
@@ -386,7 +381,7 @@ fn make_approval(run_id: RunId, stage_id: &str, decision: ApprovalDecision) -> A
 }
 
 async fn seed_workspace_stage(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     workspace: &str,
     (workflow_id, workflow_title): (&str, &str),
     (stage_id, stage_label): (&str, &str),
@@ -414,7 +409,7 @@ async fn seed_workspace_stage(
 }
 
 fn executor_and_queue(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     acp: Arc<acp::AcpRuntimeManager>,
 ) -> (WorkQueue, engine::executor::BackgroundExecutor) {
     let (events, queue, orchestrator) = runtime_parts(pool);
@@ -433,7 +428,7 @@ fn new_stage_ids() -> (IdeaId, RunId, StageExecutionId) {
 }
 
 async fn seed_run_at(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     idea_id: IdeaId,
     run_id: RunId,
     status: RunStatus,
@@ -446,7 +441,7 @@ async fn seed_run_at(
 }
 
 async fn seed_pending_approval(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     stage_execution_id: StageExecutionId,
     stage_id: &str,
@@ -462,7 +457,7 @@ async fn seed_pending_approval(
 }
 
 async fn work_of_kind(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     kind: WorkItemKind,
 ) -> impl Iterator<Item = db::work_item::WorkItem> {
@@ -474,7 +469,7 @@ async fn work_of_kind(
 }
 
 fn runtime_parts(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
 ) -> (event_bus::EventSender, WorkQueue, Arc<Orchestrator>) {
     let events = event_bus::new_bus(64);
     let queue = WorkQueue::new(pool.clone());
@@ -486,14 +481,14 @@ fn runtime_parts(
     (events, queue, orchestrator)
 }
 
-fn test_orchestrator(pool: &sqlx::SqlitePool) -> Orchestrator {
+fn test_orchestrator(pool: &sqlx::PgPool) -> Orchestrator {
     let events = event_bus::new_bus(64);
     let queue = WorkQueue::new(pool.clone());
     Orchestrator::new(pool.clone(), events, queue)
 }
 
 async fn seed_idea_and_run(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     idea_id: IdeaId,
     run_id: RunId,
     status: RunStatus,
@@ -525,26 +520,26 @@ async fn fixture_command(
     handler.handle(command, CallerContext::test_fixture()).await
 }
 
-async fn stored_stage(pool: &sqlx::SqlitePool, id: StageExecutionId) -> StageExecution {
+async fn stored_stage(pool: &sqlx::PgPool, id: StageExecutionId) -> StageExecution {
     stages::find_by_id(pool, id).await.unwrap().unwrap()
 }
 
-async fn stored_approval(pool: &sqlx::SqlitePool, id: ApprovalId) -> Approval {
+async fn stored_approval(pool: &sqlx::PgPool, id: ApprovalId) -> Approval {
     approvals::find_by_id(pool, id).await.unwrap().unwrap()
 }
 
-async fn stored_agent_execution(pool: &sqlx::SqlitePool, id: AgentExecutionId) -> AgentExecution {
+async fn stored_agent_execution(pool: &sqlx::PgPool, id: AgentExecutionId) -> AgentExecution {
     agent_executions::find_by_id(pool, id)
         .await
         .unwrap()
         .unwrap()
 }
 
-async fn stored_work_item(pool: &sqlx::SqlitePool, id: &str) -> db::work_item::WorkItem {
+async fn stored_work_item(pool: &sqlx::PgPool, id: &str) -> db::work_item::WorkItem {
     work_items::find_by_id(pool, id).await.unwrap().unwrap()
 }
 
-fn test_recovery_service(pool: &sqlx::SqlitePool, event_capacity: usize) -> RecoveryService {
+fn test_recovery_service(pool: &sqlx::PgPool, event_capacity: usize) -> RecoveryService {
     RecoveryService::new(
         pool.clone(),
         WorkQueue::new(pool.clone()),
@@ -552,7 +547,7 @@ fn test_recovery_service(pool: &sqlx::SqlitePool, event_capacity: usize) -> Reco
     )
 }
 
-fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {
+fn make_command_handler(pool: sqlx::PgPool) -> Arc<CommandHandler> {
     let events = event_bus::new_bus(64);
     let work_queue = WorkQueue::new(pool.clone());
     Arc::new(CommandHandler::new(pool, events, work_queue))
@@ -952,7 +947,7 @@ for line in sys.stdin:
         let ux_item = item_for(UX);
         let macos_item = item_for(MACOS);
         // Keep UX pending until the sibling has settled its own invocation.
-        sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE id = ?2")
+        sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE id = $2")
             .bind((Utc::now() - chrono::Duration::minutes(1)).to_rfc3339())
             .bind(&macos_item.id)
             .execute(&pool)
@@ -1187,7 +1182,7 @@ for line in sys.stdin:
         };
         // Exercise the readback of a repaired review without enabling any provider repair.
         sqlx::query(
-            "UPDATE agent_execution_runtime_facts SET output_settlement = ?1 WHERE agent_execution_id = ?2",
+            "UPDATE agent_execution_runtime_facts SET output_settlement = $1 WHERE agent_execution_id = $2",
         )
         .bind(AgentOutputSettlement::ValidOutputsFromRepair.to_string())
         .bind(ux.id.to_string())
@@ -1206,7 +1201,7 @@ for line in sys.stdin:
                 "ux_reconciliation_pending": repaired_pending,
             })
         );
-        sqlx::query("UPDATE artifacts SET agent_execution_id = ?1 WHERE id = ?2")
+        sqlx::query("UPDATE artifacts SET agent_execution_id = $1 WHERE id = $2")
             .bind(sibling.id.to_string())
             .bind(artifact.id.to_string())
             .execute(&pool)
@@ -1215,13 +1210,13 @@ for line in sys.stdin:
             pending().await?,
             "same path and bytes cannot stand in for the correct execution"
         );
-        sqlx::query("UPDATE artifacts SET agent_execution_id = ?1 WHERE id = ?2")
+        sqlx::query("UPDATE artifacts SET agent_execution_id = $1 WHERE id = $2")
             .bind(ux.id.to_string())
             .bind(artifact.id.to_string())
             .execute(&pool)
             .await?;
         assert!(!pending().await?);
-        sqlx::query("UPDATE artifact_source_generation_claims SET current_session_generation_id = ?1 WHERE agent_execution_id = ?2")
+        sqlx::query("UPDATE artifact_source_generation_claims SET current_session_generation_id = $1 WHERE agent_execution_id = $2")
             .bind(sibling.session_generation_id.as_deref().unwrap()).bind(ux.id.to_string())
             .execute(&pool).await?;
         assert!(
@@ -1885,12 +1880,12 @@ async fn check_versioned_review_aggregation(missing_current_review: bool) {
         agent_executions::insert(&pool, &agent).await.unwrap();
         let execution_key = agent.id.to_string();
         sqlx::query("UPDATE work_items SET status='running', payload_json=json_set(payload_json,
-            '$.p058_claimed.agent_execution_id', ?1, '$.workflow_output_execution', ?1,
-            '$.workflow_output_generation', ?2, '$.workflow_data_plane', 'forge_api_v1') WHERE id=?3")
+            '$.p058_claimed.agent_execution_id', $1, '$.workflow_output_execution', $1,
+            '$.workflow_output_generation', $2, '$.workflow_data_plane', 'forge_api_v1') WHERE id=$3")
             .bind(&execution_key).bind(generation).bind(&item.id).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO artifact_source_generation_claims
             (run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at)
-            VALUES (?1,?2,?2,?3,?4,?5,?5)")
+            VALUES ($1,$2,$2,$3,$4,$5,$5)")
             .bind(run_id.to_string()).bind(&stage_key).bind(&execution_key).bind(&item.id)
             .bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
         if !(missing_current_review && name == "proposal_review_product_owner") {
@@ -2164,4 +2159,1370 @@ agents:
         analyses[0].status,
         analyses[0].error_summary
     );
+}
+
+#[tokio::test]
+async fn run_advancement_recovers_checkpoint_files_after_the_summary_committed() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("checkpoint.sqlite");
+    let meta = temp.path().join("meta");
+    std::fs::write(&meta, b"temporarily unavailable export directory").unwrap();
+    let pool = file_backed_test_pool(&db).await;
+    let idea = make_idea(IdeaId::new());
+    let mut run = make_run(RunId::new(), idea.id, RunStatus::Completed);
+    run.chainworks_meta_root = Some(meta.display().to_string());
+    ideas::insert(&pool, &idea).await.unwrap();
+    runs::insert(&pool, &run).await.unwrap();
+    let orchestrator = Orchestrator::new(
+        pool.clone(),
+        event_bus::new_bus(8),
+        WorkQueue::new(pool.clone()),
+    );
+    assert!(orchestrator.advance_run(run.id).await.is_err());
+    let snapshot = artifact_contracts::find_run_state_projection(&pool, run.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.run_state_json["status"], "completed");
+    drop(orchestrator);
+    // Inspect the committed obligation before admission. Reopen drains
+    // outstanding checkpoints before any command or reader can proceed.
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM projection_invalidation_log
+        WHERE projection_name = 'run_state_projections' AND primary_key = $1 AND is_consumed = 0",
+    )
+    .bind(run.id.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        pending, 1,
+        "the export must remain replayable after the checkpoint commit"
+    );
+    pool.close().await;
+    let failed = crate::pg_fixture::registered(&db.to_string_lossy()).await;
+    assert!(failed.is_err(), "admitted a checkpoint with an unavailable export path");
+    std::fs::remove_file(meta).unwrap();
+    let pool = file_backed_test_pool(&db).await;
+    while projections::drain_oldest_pending_invalidation(&pool)
+        .await
+        .unwrap()
+        .is_some()
+    {}
+    let snapshot = artifact_contracts::find_run_state_projection(&pool, run.id)
+        .await
+        .unwrap()
+        .unwrap();
+    for (path, expected) in [
+        (
+            snapshot.exported_active_index_path,
+            snapshot.active_index_json,
+        ),
+        (snapshot.exported_run_state_path, snapshot.run_state_json),
+    ] {
+        let bytes = std::fs::read(path.unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn run_advancement_dispatches_work_while_projection_consumer_is_down() {
+    for kind in [
+        WorkItemKind::AdvanceRun,
+        WorkItemKind::TriggerNextStage,
+        WorkItemKind::SettleStage,
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = file_backed_test_pool(&temp.path().join("active.sqlite")).await;
+        let idea = make_idea(IdeaId::new());
+        let mut run = make_run(RunId::new(), idea.id, RunStatus::Running);
+        run.current_state = Some("build".into());
+        run.workflow_yaml_path = Some("workflow.yaml".into());
+        run.agent_catalog_yaml_path = Some("agents.yaml".into());
+        run.workspace_root = temp.path().display().to_string();
+        run.artifact_root = run.workspace_root.clone();
+        ideas::insert(&pool, &idea).await.unwrap();
+        runs::insert(&pool, &run).await.unwrap();
+        freeze_empty_output_fixture_tasks(&pool, run.id, &[("build", "fixture-agent")]).await;
+        let unavailable_run_state=crate::pg_fixture::WriteProbe::install(&pool,
+             "publication_guards","INSERT","NEW.relation='control_run_state_projections'",
+             "RAISE EXCEPTION 'run-state consumer disabled'").await.unwrap();
+        let events = event_bus::new_bus(8);
+        let queue = WorkQueue::new(pool.clone());
+        let orchestrator = Arc::new(Orchestrator::new(
+            pool.clone(),
+            events.clone(),
+            queue.clone(),
+        ));
+        let executor = engine::executor::BackgroundExecutor::new(
+            pool.clone(),
+            queue.clone(),
+            orchestrator,
+            Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![])),
+            events,
+        );
+        queue
+            .enqueue(
+                kind.clone(),
+                Some(run.id),
+                None,
+                serde_json::json!({"run_id":run.id.to_string()}),
+            )
+            .await
+            .unwrap();
+        make_fixture_work_due(&pool, Some(run.id), kind.clone()).await;
+        assert!(executor.process_next_item().await.unwrap());
+        let items = work_items::list_by_run(&pool, run.id).await.unwrap();
+        assert!(items
+            .iter()
+            .any(|i| i.kind == kind && i.status == WorkItemStatus::Completed));
+        assert!(items
+            .iter()
+            .any(|i| i.kind == WorkItemKind::InvokeAgent && i.status == WorkItemStatus::Pending));
+        let stages = projections::list_stages_projection(&pool, &run.id.to_string())
+            .await
+            .unwrap();
+        assert_eq!(stages.len(), 1);
+        assert_eq!(stages[0].status, "running");
+        assert!(stages[0].projection_lag);
+        db::session_store::flush_execution(&pool).await.unwrap();
+        let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projection_invalidation_log
+            WHERE projection_name = 'run_state_projections' AND primary_key = $1 AND is_consumed = 0")
+            .bind(run.id.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(pending, 1);
+        unavailable_run_state.remove()
+            .await
+            .unwrap();
+        while projections::drain_oldest_pending_invalidation(&pool)
+            .await
+            .unwrap()
+            .is_some()
+        {}
+        let refreshed = projections::list_stages_projection(&pool, &run.id.to_string())
+            .await
+            .unwrap();
+        assert!(!refreshed[0].projection_lag);
+        let contracts = artifact_contracts::find_run_state_projection(&pool, run.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(contracts.run_state_json["current_state"], "build");
+    }
+}
+
+#[tokio::test]
+async fn run_advancement_keeps_operator_state_and_recovers_deferred_projections_after_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("advance.sqlite");
+    let pool = file_backed_test_pool(&path).await;
+    let idea_id = IdeaId::new();
+    let run_id = RunId::new();
+    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
+    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Completed))
+        .await
+        .unwrap();
+    stages::insert(
+        &pool,
+        &make_stage(StageExecutionId::new(), run_id, StageStatus::Completed),
+    )
+    .await
+    .unwrap();
+    let unavailable_health=crate::pg_fixture::WriteProbe::install(&pool,
+             "publication_guards","UPDATE","NEW.relation='control_runtime_health_summary'",
+             "RAISE EXCEPTION 'health projection unavailable'").await.unwrap();
+
+    let orchestrator = Orchestrator::new(
+        pool.clone(),
+        event_bus::new_bus(8),
+        WorkQueue::new(pool.clone()),
+    );
+    orchestrator
+        .advance_run(run_id)
+        .await
+        .expect("run progress must not wait for the health rollup");
+    orchestrator.advance_run(run_id).await.unwrap();
+    let summary = projections::find_run_projection(&pool, &run_id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (summary.status.as_str(), summary.completed_stages),
+        ("completed", 1)
+    );
+    assert!(!summary.projection_lag);
+    let contracts = artifact_contracts::find_run_state_projection(&pool, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(contracts.run_state_json["status"], "completed");
+    drop(orchestrator);
+    pool.close().await;
+
+    let pool = file_backed_test_pool(&path).await;
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM projection_invalidation_log
+        WHERE projection_name = 'runtime_health_summary' AND is_consumed = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        pending, 1,
+        "both advances must leave one durable health refresh"
+    );
+    unavailable_health.remove()
+        .await
+        .unwrap();
+    while projections::drain_oldest_pending_invalidation(&pool)
+        .await
+        .unwrap()
+        .is_some()
+    {}
+    let updated: i64 =
+        sqlx::query_scalar("SELECT updated_at_ms FROM runtime_health_summary WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(updated > 0);
+}
+
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL execution store"]
+async fn approval_waits_for_durable_progress_before_replacing_a_waiting_run() -> anyhow::Result<()>
+{
+    approval_checkpoint_order(false).await
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL execution store"]
+async fn approval_preserves_a_checkpoint_after_its_publisher_failed() -> anyhow::Result<()> {
+    approval_checkpoint_order(true).await
+}
+
+async fn approval_checkpoint_order(fail_export: bool) -> anyhow::Result<()> {
+    use std::time::Duration;
+    let workspace = tempfile::tempdir()?;
+    let pool = file_backed_test_pool(&workspace.path().join("waiting.sqlite")).await;
+    let pg = crate::pg_fixture::server().await?;
+    db::review_storage::verify_backend(&pg).await?;
+    let idea = IdeaId::new();
+    let run_id = RunId::new();
+    ideas::insert(&pool, &make_idea(idea)).await?;
+    let mut run = make_run(run_id, idea, RunStatus::WaitingApproval);
+    run.workspace_root = workspace.path().to_string_lossy().into_owned();
+    run.artifact_root = workspace
+        .path()
+        .join("artifacts")
+        .to_string_lossy()
+        .into_owned();
+    let mut stage = make_stage(
+        StageExecutionId::new(),
+        run_id,
+        StageStatus::WaitingApproval,
+    );
+    stage.stage_type = Some("manual_gate".into());
+    run.current_state = Some(stage.stage_id.clone());
+    runs::insert(&pool, &run).await?;
+    stages::insert(&pool, &stage).await?;
+    let approval = make_approval(run_id, &stage.stage_id, ApprovalDecision::Requested);
+    approvals::insert(&pool, &approval).await?;
+    projections::rebuild_stage_summaries(&pool, run_id).await?;
+    projections::rebuild_approval_inbox(&pool, run_id).await?;
+    crate::pg_fixture::require_owner(&pool, pg.clone()).await?;
+    let store: String = sqlx::query_scalar("SELECT store_id FROM public.session_stores WHERE store_id=current_setting('chainworks.store_id')")
+        .fetch_one(&pool)
+        .await?;
+    let handler = make_command_handler(pool.clone());
+    let command = Command::ResolveApproval(ResolveApprovalCmd {
+        approval_id: approval.id,
+        decision: ApprovalResolutionDecision::Approved,
+        rationale: None,
+        run_id,
+        stage_id: stage.stage_id.clone(),
+        idempotency_key: None,
+        request_id: Some(uuid::Uuid::new_v4().to_string()),
+    });
+
+    if fail_export {
+        let reject_progress_batch=crate::pg_fixture::WriteProbe::install(&pool,
+             "publication_guards","INSERT","NEW.relation='record_projection_invalidation_log' AND NEW.facts->>'projection_name'='artifact_noise_summary'",
+             "RAISE EXCEPTION 'checkpoint write unavailable'").await?;
+        let failed = projections::publish_run_progress(&pool, run_id)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{failed:#}").contains("checkpoint write unavailable"),
+            "{failed:#}"
+        );
+        let result = handler
+            .handle(command.clone(), operator_mcp_caller("approvals.resolve"))
+            .await;
+        let error = result.err().expect("approval bypassed the failed export");
+        assert!(
+            error.is::<db::session_store::ProgressPublicationPending>(),
+            "{error:#}"
+        );
+        let unchanged: bool = sqlx::query_scalar(
+            "SELECT p.revision>p.applied_revision AND r.facts->>'status'='waiting_approval'
+             AND NOT EXISTS(SELECT 1 FROM public.work_items w WHERE w.store_id=p.store_id
+               AND w.run_id=p.run_id AND w.kind='advance_run')
+             FROM public.run_progress p JOIN public.publication_guards r
+              ON r.store_id=p.store_id AND r.relation='control_runs' AND r.identity=p.run_id
+             WHERE p.store_id=$1 AND p.run_id=$2",
+        )
+        .bind(&store)
+        .bind(run_id.to_string())
+        .fetch_one(&pg)
+        .await?;
+        assert!(unchanged);
+        reject_progress_batch.remove()
+            .await?;
+        projections::publish_run_progress(&pool, run_id).await?;
+    } else {
+        // The owner was admitted before this run existed. Establish its first
+        // durable waiting revision through the same path as live gate entry.
+        projections::publish_run_progress(&pool, run_id).await?;
+    }
+
+    // Pause publication after it has selected the waiting run, before the
+    // checkpoint upsert. Approving at this point used to strand the revision.
+    let mut lock = pg.begin().await?;
+    let (pid, revision): (i32, i64) = sqlx::query_as(
+        "SELECT pg_backend_pid(), revision FROM public.run_progress
+         WHERE store_id=$1 AND run_id=$2 AND run_status='waiting_approval'
+           AND revision=applied_revision FOR UPDATE",
+    )
+    .bind(&store)
+    .bind(run_id.to_string())
+    .fetch_one(&mut *lock)
+    .await?;
+    let publish_pool = pool.clone();
+    let progress =
+        tokio::spawn(async move { projections::publish_run_progress(&publish_pool, run_id).await });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))
+                   AND query LIKE '%INSERT INTO public.run_progress%')",
+        )
+        .bind(pid)
+        .fetch_one(&pg)
+        .await?
+        {
+            anyhow::ensure!(
+                !progress.is_finished(),
+                "progress writer left before row lock"
+            );
+            tokio::task::yield_now().await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+
+    let issuer = handler.clone();
+    let replay = command.clone();
+    let mut decision = tokio::spawn(async move {
+        issuer
+            .handle(command, operator_mcp_caller("approvals.resolve"))
+            .await
+    });
+    let early = tokio::time::timeout(Duration::from_millis(150), &mut decision).await;
+    lock.commit().await?;
+    let published = progress.await?;
+    if let Ok(result) = early {
+        result??;
+        anyhow::bail!(
+            "approval passed an in-flight checkpoint, progress error {:?}",
+            published.err()
+        );
+    }
+    published?;
+    let receipt = decision.await??;
+    let repeated = handler
+        .handle(replay, operator_mcp_caller("approvals.resolve"))
+        .await?;
+    assert_eq!(receipt.journal_id, repeated.journal_id);
+    let row: (i64, i64, String, String, i64) = sqlx::query_as(
+        "SELECT p.revision,p.applied_revision,p.run_status,r.facts->>'status',
+          (SELECT COUNT(*) FROM public.work_items w WHERE w.store_id=p.store_id
+            AND w.run_id=p.run_id AND w.kind='advance_run' AND w.status='pending')
+         FROM public.run_progress p JOIN public.publication_guards r
+           ON r.store_id=p.store_id AND r.relation='control_runs' AND r.identity=p.run_id
+         WHERE p.store_id=$1 AND p.run_id=$2",
+    )
+    .bind(&store)
+    .bind(run_id.to_string())
+    .fetch_one(&pg)
+    .await?;
+    assert_eq!(
+        row,
+        (
+            revision + 1,
+            revision + 1,
+            "waiting_approval".into(),
+            "running".into(),
+            1
+        )
+    );
+    projections::publish_run_progress(&pool, run_id).await?;
+    handler.db_writer().shutdown().await;
+    pool.close().await;
+    pg.close().await;
+    Ok(())
+}
+
+
+async fn imported_manual_fixture(
+    failed: bool,
+) -> anyhow::Result<(
+    tempfile::TempDir,
+    sqlx::PgPool,
+    sqlx::PgPool,
+    String,
+    RunId,
+    StageExecutionId,
+)> {
+    let root = tempfile::tempdir()?;
+    let pool = file_backed_test_pool(&root.path().join("import.sqlite")).await;
+    let pg = crate::pg_fixture::server().await?;
+    db::review_storage::verify_backend(&pg).await?;
+    crate::pg_fixture::require_owner(&pool, pg.clone()).await?;
+    let store: String = sqlx::query_scalar("SELECT store_id FROM public.session_stores WHERE store_id=current_setting('chainworks.store_id')")
+        .fetch_one(&pool)
+        .await?;
+    let workflow = root.path().join("manual.yaml");
+    let catalog = root.path().join("agents.yaml");
+    std::fs::write(
+        &workflow,
+        r#"{"schema_version":1,
+        "workflow":{"id":"wf-test","name":"Test Workflow","execution":{"artifact_transport":"versioned_api"}},
+        "initial_state":"approve","states":{"approve":{"type":"manual_gate","label":"Grant","owner":"alpha",
+        "approval":"required","transitions":[{"to":"done","when":"approval.granted == true"}]},
+        "done":{"type":"end","label":"Done","owner":"alpha"}}}"#,
+    )?;
+    let matrix = include_str!("../../../../examples/agents/codex-model-variant-matrix.v1.json");
+    std::fs::write(
+        root.path().join("codex-model-variant-matrix.v1.json"),
+        matrix,
+    )?;
+    let matrix: serde_json::Value = serde_json::from_str(matrix)?;
+    let mut profiles = serde_json::json!({"fixture":{"provider":"auggie","mcp":[]}});
+    for p in matrix["production_profiles"].as_array().unwrap() {
+        profiles[p["backend_profile_id"].as_str().unwrap()] = serde_json::json!({
+            "provider":matrix["provider"],"model":p["model_id"],"effort":p["effort"]
+        });
+    }
+    std::fs::write(
+        &catalog,
+        serde_json::json!({"schema_version":1,"backend_profiles":profiles,
+        "agents":[{"id":"alpha","backend_profile":"fixture","prompt":"Check.","system_role":"lead",
+         "permission_profile":"LOCAL","lead_resolution_contract":"LeadResolutionContract"}],
+        "permission_profiles":{"LOCAL":{"filesystem":{"read":[],"write":[]}}},
+        "contracts":{"LeadResolutionContract":{"format":"json"}},"artifacts":{}})
+        .to_string(),
+    )?;
+    let (run_id, stage_id) = add_manual_gate(&root, &pool, failed).await?;
+    Ok((root, pool, pg, store, run_id, stage_id))
+}
+
+async fn add_manual_gate(
+    root: &tempfile::TempDir,
+    pool: &sqlx::PgPool,
+    failed: bool,
+) -> anyhow::Result<(RunId, StageExecutionId)> {
+    let workflow = root.path().join("manual.yaml");
+    let catalog = root.path().join("agents.yaml");
+    let idea = IdeaId::new();
+    let run_id = RunId::new();
+    ideas::insert(pool, &make_idea(idea)).await?;
+    let mut run = make_run(
+        run_id,
+        idea,
+        if failed {
+            RunStatus::Blocked
+        } else {
+            RunStatus::WaitingApproval
+        },
+    );
+    run.current_state = Some("approve".into());
+    run.workspace_root = root.path().display().to_string();
+    run.chainworks_meta_root = Some(root.path().join("meta").display().to_string());
+    run.artifact_root = root.path().join("artifacts").display().to_string();
+    run.workflow_yaml_path = Some(workflow.display().to_string());
+    run.agent_catalog_yaml_path = Some(catalog.display().to_string());
+    complete_fixture_snapshot_quartet(&mut run);
+    runs::insert(pool, &run).await?;
+    let mut stage = make_stage(
+        StageExecutionId::new(),
+        run_id,
+        if failed {
+            StageStatus::Failed
+        } else {
+            StageStatus::WaitingApproval
+        },
+    );
+    stage.stage_id = "approve".into();
+    stage.stage_type = Some("manual_gate".into());
+    if failed {
+        stage.completed_at = Some(Utc::now());
+        stage.settlement_kind = Some(domain::stage::StageSettlementKind::Failed);
+    }
+    stages::insert(pool, &stage).await?;
+    Ok((run_id, stage.id))
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL execution store"]
+async fn blocked_approval_allows_an_independent_retry_to_commit() -> anyhow::Result<()> {
+    concurrent_manual_commands(false).await
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL execution store"]
+async fn blocked_approval_excludes_a_retry_reusing_its_request() -> anyhow::Result<()> {
+    concurrent_manual_commands(true).await
+}
+
+async fn concurrent_manual_commands(reuse_request: bool) -> anyhow::Result<()> {
+    use std::time::Duration;
+    let (root, pool, pg, store, first, _) = imported_manual_fixture(false).await?;
+    let approval = make_approval(first, "approve", ApprovalDecision::Requested);
+    approvals::insert(&pool, &approval).await?;
+    let (second, _) = add_manual_gate(&root, &pool, true).await?;
+    db::session_store::flush_execution(&pool).await?;
+    for run in [first, second] {
+        projections::rebuild_after_recovery(&pool, run).await?;
+        projections::publish_run_progress(&pool, run).await?;
+    }
+    let handler = make_command_handler(pool.clone());
+    let mut lock = pg.begin().await?;
+    let pid: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM public.run_progress WHERE store_id=$1
+           AND run_id=$2 AND revision=applied_revision AND run_status='waiting_approval' FOR UPDATE",
+    )
+    .bind(&store)
+    .bind(first.to_string())
+    .fetch_one(&mut *lock)
+    .await?;
+    let mut approver = operator_mcp_caller("approvals.resolve");
+    approver.request_id = Some(uuid::Uuid::new_v4().to_string());
+    let approve = Command::ResolveApproval(ResolveApprovalCmd {
+        approval_id: approval.id,
+        decision: ApprovalResolutionDecision::Approved,
+        rationale: None,
+        run_id: first,
+        stage_id: "approve".into(),
+        idempotency_key: None,
+        request_id: approver.request_id.clone(),
+    });
+    let request = approver.request_id.clone();
+    let issuer = handler.clone();
+    let pending = tokio::spawn(async move { issuer.handle(approve, approver).await });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))
+                   AND query LIKE '%FROM public.run_progress%FOR UPDATE%')",
+        )
+        .bind(pid)
+        .fetch_one(&pg)
+        .await?
+        {
+            anyhow::ensure!(!pending.is_finished(), "approval did not wait for progress");
+            tokio::task::yield_now().await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+
+    let mut caller = operator_mcp_caller("stages.retry");
+    caller.request_id = if reuse_request { request } else { Some(uuid::Uuid::new_v4().to_string()) };
+    let retry = Command::RetryStage(RetryStageCmd {
+        run_id: second,
+        stage_id: "approve".into(),
+        consume_quota_budget_now: false,
+        agent_execution_id: None,
+        legacy_discovery_override_policy: None,
+        legacy_discovery_override_reason: None,
+        operator_instruction: None,
+        request_id: caller.request_id.clone(),
+    });
+    let attempt = handler.handle(retry.clone(), caller.clone());
+    tokio::pin!(attempt);
+    // Observe the actual lock chain. A reused request must wait until the
+    // grant is durable and then recheck the committed request row.
+    let conflict = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a
+               JOIN pg_stat_activity r ON a.pid=ANY(pg_blocking_pids(r.pid))
+               WHERE $1=ANY(pg_blocking_pids(a.pid)) AND r.wait_event='advisory'
+                 AND r.query LIKE '%pg_advisory_xact_lock%')",
+        )
+        .bind(pid)
+        .fetch_one(&pg)
+        .await?
+        {
+            tokio::task::yield_now().await;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let early = tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::select! {
+            result = &mut attempt => anyhow::Ok(Some(result)),
+            wait = conflict => { wait?; Ok(None) }
+        }
+    })
+    .await??;
+    let still_blocked = !pending.is_finished();
+    lock.rollback().await?;
+    let grant = pending.await??;
+    assert!(still_blocked);
+    if reuse_request {
+        assert!(early.is_none(), "request reservation did not serialize");
+        let err = attempt.await.err().expect("two commands shared a request");
+        assert!(format!("{err:#}").contains("IDEMPOTENCY_IN_FLIGHT"), "{err:#}");
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM public.work_items WHERE store_id=$1 AND run_id=$2",
+        )
+        .bind(&store)
+        .bind(second.to_string())
+        .fetch_one(&pg)
+        .await?;
+        assert_eq!(count, 0);
+        handler.db_writer().shutdown().await;
+        pool.close().await;
+        pg.close().await;
+        return Ok(());
+    }
+    let response = early.expect("independent retry blocked on the approval advisory lock")?;
+    let replay = handler.handle(retry, caller).await?;
+    assert_eq!(response.journal_id, replay.journal_id);
+
+    // Check the two durable transactions directly, including commit order.
+    let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
+        "SELECT w.run_id, j.identity, w.queue_rowid, s.revision FROM public.work_items w
+           JOIN public.scheduler_reports s ON s.store_id=w.store_id AND s.xmin=w.xmin
+           JOIN public.publication_guards j ON j.store_id=w.store_id AND j.xmin=w.xmin
+              AND j.relation='control_command_journal' AND j.facts->>'run_id'=w.run_id
+          WHERE w.store_id=$1 AND w.run_id IN ($2,$3) AND w.kind='advance_run'
+          ORDER BY w.queue_rowid",
+    )
+    .bind(&store)
+    .bind(first.to_string())
+    .bind(second.to_string())
+    .fetch_all(&pg)
+    .await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, second.to_string());
+    assert_eq!(rows[0].1, response.journal_id);
+    assert_eq!(rows[1].0, first.to_string());
+    assert_eq!(rows[1].1, grant.journal_id);
+    assert!(rows[0].2 < rows[1].2 && rows[0].3 < rows[1].3);
+    handler.db_writer().shutdown().await;
+    pool.close().await;
+    pg.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL execution store"]
+async fn approval_imported_manual_gate_publishes_once_and_replays_with_every_local_reader_busy(
+) -> anyhow::Result<()> {
+    use domain::commands::{ApprovalResolutionDecision, ResolveApprovalCmd};
+    let (_root, pool, pg, store, run_id, _) = imported_manual_fixture(false).await?;
+    let a = make_approval(run_id, "approve", ApprovalDecision::Requested);
+    approvals::insert(&pool, &a).await?;
+    db::session_store::flush_execution(&pool).await?;
+    projections::rebuild_after_recovery(&pool, run_id).await?;
+    let handler = make_command_handler(pool.clone());
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await?);
+    }
+    let req = uuid::Uuid::new_v4().to_string();
+    let cmd = Command::ResolveApproval(ResolveApprovalCmd {
+        approval_id: a.id,
+        decision: ApprovalResolutionDecision::Approved,
+        rationale: Some("operator decision".into()),
+        run_id,
+        stage_id: "approve".into(),
+        idempotency_key: None,
+        request_id: Some(req.clone()),
+    });
+    let mut caller = operator_mcp_caller("approvals.resolve");
+    caller.request_id = Some(req.clone());
+    let apply = || {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handler.handle(cmd.clone(), caller.clone()),
+        )
+    };
+    let initial = apply().await??;
+    assert_eq!(apply().await??.journal_id, initial.journal_id);
+    let status:(bool,bool,bool,i64,i64)=sqlx::query_as(
+        "SELECT p.run_status='waiting_approval' AND p.revision=p.applied_revision,
+            p.xmin<>r.xmin,r.facts->>'status'='running',
+            (SELECT count(*) FROM public.work_items w WHERE w.store_id=$1 AND w.run_id=$2 AND kind='advance_run'),
+            (SELECT count(*) FROM public.publication_guards WHERE store_id=$1 AND relation='control_command_journal'
+               AND facts->>'request_id'=$3 AND identity=$4 AND facts->>'payload_json' NOT LIKE '%operator decision%')
+         FROM public.run_progress p JOIN public.publication_guards r ON r.store_id=p.store_id
+           AND r.identity=p.run_id AND r.relation='control_runs' WHERE p.store_id=$1 AND p.run_id=$2")
+        .bind(store).bind(run_id.to_string()).bind(req).bind(initial.journal_id).fetch_one(&pg).await?;
+    assert_eq!(status, (true, true, true, 1, 1));
+    drop(held);
+    db::session_store::flush_execution(&pool).await?;
+    handler.db_writer().shutdown().await;
+    pool.close().await;
+    pg.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL execution store"]
+async fn retry_failed_manual_gate_preserves_authority_and_replays_with_every_local_reader_busy(
+) -> anyhow::Result<()> {
+    let (_root, pool, pg, store, run_id, source) = imported_manual_fixture(true).await?;
+    db::session_store::flush_execution(&pool).await?;
+    projections::rebuild_after_recovery(&pool, run_id).await?;
+    let handler = make_command_handler(pool.clone());
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await?);
+    }
+    let req = uuid::Uuid::new_v4().to_string();
+    let cmd = Command::RetryStage(RetryStageCmd {
+        run_id,
+        stage_id: "approve".into(),
+        consume_quota_budget_now: false,
+        agent_execution_id: None,
+        legacy_discovery_override_policy: None,
+        legacy_discovery_override_reason: None,
+        operator_instruction: None,
+        request_id: Some(req.clone()),
+    });
+    let mut caller = operator_mcp_caller("stages.retry");
+    caller.request_id = Some(req.clone());
+    let apply = || {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handler.handle(cmd.clone(), caller.clone()),
+        )
+    };
+    let initial = apply().await??;
+    assert_eq!(apply().await??.journal_id, initial.journal_id);
+    let (facts,attempt,target):(i64,i64,String)=sqlx::query_as(
+        "WITH owner AS (SELECT relation,identity,facts,xmin::text stamp FROM public.publication_guards WHERE store_id=$1)
+         SELECT count(*),(s.facts->>'attempt_number')::bigint,s.identity FROM owner s
+            JOIN owner a ON a.relation='control_retry_stage_execution_authorities' AND a.facts->>'target_stage_execution_id'=s.identity
+              AND a.facts->>'source_command_journal_id'=$3 AND a.facts->>'authority_state'='active'
+              AND a.facts->>'source_retry_work_item_id'=s.identity
+            JOIN public.work_items w ON w.store_id=$1 AND w.run_id=$2 AND w.id=s.identity
+              AND w.kind='advance_run' AND w.payload_json::jsonb->>'target_stage_execution_id'=s.identity
+              AND w.payload_json::jsonb->>'source_stage_execution_id'=$4 AND w.payload_json::jsonb->>'retry_authority_id'=a.identity
+            JOIN owner g ON g.stamp=w.xmin::text AND (
+              (g.relation IN ('control_runs','runs') AND g.identity=$2 AND g.facts->>'status'='running')
+              OR (g.relation IN ('control_stage_executions','stage_executions') AND g.identity=$4 AND g.facts->>'status'='skipped')
+              OR (g.relation IN ('control_stage_executions','stage_executions') AND g.identity=s.identity AND g.facts->>'status'='pending')
+              OR (g.relation IN ('control_retry_stage_execution_authorities','retry_stage_execution_authorities') AND g.identity=a.identity)
+              OR (g.relation='control_command_journal' AND g.identity=$3)
+              OR (g.relation='control_command_idempotency' AND g.facts->>'request_id'=$5 AND g.facts->>'lease_state'='committed'))
+            WHERE s.relation='control_stage_executions' AND s.facts->>'run_id'=$2 AND s.facts->>'stage_id'='approve'
+            GROUP BY s.identity,s.facts")
+        .bind(&store).bind(run_id.to_string()).bind(&initial.journal_id).bind(source.to_string()).bind(&req).fetch_one(&pg).await?;
+    assert_eq!((facts, attempt), (10, 2));
+    assert_ne!(target, source.to_string());
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM public.work_items WHERE store_id=$1 AND run_id=$2",
+    )
+    .bind(&store)
+    .bind(run_id.to_string())
+    .fetch_one(&pg)
+    .await?;
+    assert_eq!(count, 1);
+    let authority_id = format!("p091-retry-authority:{target}");
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        use db::repos::retry_stage_execution_authorities as authorities;
+        let a = authorities::find_by_id(&pool, &authority_id).await?.unwrap();
+        assert_eq!(a.source_command_journal_id.as_deref(), Some(initial.journal_id.as_str()));
+        assert_eq!(a.target_stage_execution_id.to_string(), target);
+        assert_eq!(authorities::find_active_by_run_stage(&pool, run_id, "approve").await?, Some(a.clone()));
+        assert_eq!(authorities::find_active_by_target(&pool, target.parse()?).await?, Some(a.clone()));
+        assert_eq!(authorities::list_by_run(&pool, run_id).await?, vec![a]);
+        assert!(authorities::find_active_by_target(&pool, source).await?.is_none());
+        Ok::<_, anyhow::Error>(())
+    }).await??;
+    drop(held);
+    db::session_store::flush_execution(&pool).await?;
+    let current:(String,String,i64)=sqlx::query_as("SELECT a.authority_state,s.status,s.attempt_number
+        FROM retry_stage_execution_authorities a JOIN stage_executions s ON s.id=a.target_stage_execution_id
+        WHERE a.target_stage_execution_id=$1 AND a.source_command_journal_id=$2")
+        .bind(target).bind(initial.journal_id).fetch_one(&pool).await?;
+    assert_eq!(current, ("active".into(), "pending".into(), 2));
+    // A readable historical copy cannot authorize a conflicting target.
+    let conflict = sqlx::query(
+        "UPDATE public.publication_guards SET facts=jsonb_set(facts,'{target_stage_execution_id}',to_jsonb($3::text))
+         WHERE store_id=$1 AND relation='retry_stage_execution_authorities' AND identity=$2",
+    )
+    .bind(&store)
+    .bind(&authority_id)
+    .bind(source.to_string())
+    .execute(&pg).await?;
+    assert_eq!(conflict.rows_affected(), 1);
+    use db::repos::retry_stage_execution_authorities as authorities;
+    assert!(authorities::find_by_id(&pool, &authority_id).await.is_err());
+    assert!(authorities::find_active_by_target(&pool, source).await.is_err());
+    assert!(authorities::list_by_run(&pool, run_id).await.is_err());
+    handler.db_writer().shutdown().await;
+    pool.close().await;
+    pg.close().await;
+    Ok(())
+}
+
+
+#[tokio::test]
+async fn p117_rollback_stops_new_admission_and_preserves_both_snapshots() -> anyhow::Result<()> {
+    let pool = test_pool().await;
+    let handler = CommandHandler::new(
+        pool.clone(), event_bus::new_bus(8), WorkQueue::new(pool.clone()),
+    ).with_versioned_admission_paused(true);
+    let workspace = tempfile::tempdir()?;
+    let idea = IdeaId::new();
+    ideas::insert(&pool, &make_idea(idea)).await?;
+    let api = test_workflow_yaml_path().replace("/workflow.yaml", "/full-mvp-live.yaml");
+    let mut existing = Vec::new();
+    for (path, versioned) in [(test_workflow_yaml_path(), false), (api.clone(), true)] {
+        let prior = IdeaId::new();
+        ideas::insert(&pool, &make_idea(prior)).await?;
+        let mut run = make_run(RunId::new(), prior, RunStatus::Running);
+        run.workflow_yaml_path = Some(path);
+        run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
+        complete_fixture_snapshot_quartet(&mut run);
+        runs::insert(&pool, &run).await?;
+        existing.push((run, versioned));
+    }
+    let command = Command::StartRun(StartRunCmd {
+        idea_id: idea, workflow_id: "full_mvp_live".into(), workflow_title: "API".into(),
+        workspace_root: workspace.path().to_string_lossy().into_owned(),
+        artifact_root: workspace.path().join("artifacts").to_string_lossy().into_owned(),
+        workflow_yaml_path: api, agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
+        delivery_configuration_json: None, review_routing_json: None,
+        rollout_contract_preflight_policy_json: None, closeout_readiness_mode: None,
+    });
+    let Err(error) = handler.handle(command, CallerContext::test_fixture()).await else {
+        panic!("paused StartRun must not reach delivery or create a run");
+    };
+    assert!(error.to_string().contains("versioned_workflow_admission_paused"), "{error:#}");
+    assert_eq!(std::fs::read_dir(workspace.path())?.count(), 0);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM runs").fetch_one(&pool).await?, 2);
+    for (before, mode) in existing {
+        let saved = runs::find_by_id(&pool, before.id).await?.unwrap();
+        assert_eq!(saved.workflow_snapshot_hash, before.workflow_snapshot_hash);
+        assert_eq!(saved.uses_versioned_outputs(), mode);
+        let plan = engine::command_handler::compile_run_plan_for_run(&saved)?.unwrap();
+        assert_eq!(plan.versioned_outputs, mode);
+    }
+    Ok(())
+}
+
+#[test]
+fn p117_snapshotless_run_keeps_file_transport_before_current_api_admission() {
+    // This historical graph has a file-only input, which strict API admission rejects.
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workflow.yaml");
+    let mut wf: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(test_workflow_yaml_path()).unwrap()).unwrap();
+    wf["workflow"]["execution"]["artifact_transport"] = "versioned_api".into();
+    std::fs::write(&path, serde_yaml::to_string(&wf).unwrap()).unwrap();
+    let catalog = test_agent_catalog_yaml_path();
+    let strict = workflow::compiler::compile(path.to_str().unwrap(), &catalog)
+        .err()
+        .unwrap();
+    assert!(strict.to_string().contains("name=input.file"));
+    let mut legacy = make_run(RunId::new(), IdeaId::new(), RunStatus::Running);
+    legacy.workflow_yaml_path = Some(path.to_str().unwrap().into());
+    legacy.agent_catalog_yaml_path = Some(catalog);
+    let plan = engine::command_handler::compile_run_plan_for_run(&legacy)
+        .unwrap()
+        .unwrap();
+    assert!(!plan.versioned_outputs);
+    assert!(plan.states["state_1_idea_received"].tasks[0]
+        .inputs
+        .contains(&"input.file".to_owned()));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL execution store"]
+async fn create_idea_and_read_shared_origins_with_every_local_reader_busy() -> anyhow::Result<()> {
+    use db::repos::{mcp_command_idempotency as keys, review_source_access as access};
+    let (_root, pool, pg, store, run, _) = imported_manual_fixture(true).await?;
+    db::session_store::flush_execution(&pool).await?;
+    let mut previous = db::repos::runs::find_by_id(&pool, run).await?.unwrap();
+    let idea = previous.idea_id;
+    let other = RunId::new();
+    previous.id = other;
+    previous.status = RunStatus::Completed;
+    previous.completed_at = Some(Utc::now());
+    complete_fixture_snapshot_quartet(&mut previous);
+    runs::insert(&pool, &previous).await?;
+    db::session_store::flush_execution(&pool).await?;
+    let handler = make_command_handler(pool.clone());
+    let key = uuid::Uuid::new_v4().to_string();
+    let mut caller = operator_mcp_caller("ideas.create");
+    caller.mcp_idempotency_key = Some(key.clone());
+    caller.mcp_idempotency_request_hash = Some(sha256_hex("create"));
+    let cmd = Command::CreateIdea(domain::commands::CreateIdeaCmd {
+        title: "Another seed".into(),
+        body: "One durable idea".into(),
+        workspace_root_path: None,
+        project_key: None,
+    });
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await?);
+    }
+    let (created,journal)=tokio::time::timeout(std::time::Duration::from_secs(8),async {
+        let response=handler.handle(cmd.clone(),caller.clone()).await?;
+        let CommandResult::IdeaCreated {idea:new}=response.result else{
+            anyhow::bail!("missing created idea");
+        };
+        let journal=response.journal_id;
+        let same:bool=sqlx::query_scalar(
+            "SELECT i.xmin=j.xmin AND j.xmin=m.xmin AND j.facts->>'result_status'='completed'
+              FROM public.publication_guards i
+                JOIN public.publication_guards j ON j.store_id=i.store_id AND j.relation='control_command_journal' AND j.identity=$3
+                JOIN public.publication_guards m ON m.store_id=j.store_id AND m.relation='control_mcp_command_idempotency' AND m.identity=$4
+              WHERE i.store_id=$1 AND i.relation='ideas' AND i.identity=$2")
+            .bind(&store).bind(new.id.to_string()).bind(&journal).bind(&key).fetch_one(&pg).await?;
+        assert!(same);
+        assert!(handler.handle(cmd.clone(),caller.clone()).await.is_err());
+        assert_eq!(keys::find_by_key(&pool,&key).await?.unwrap().result_json,keys::PENDING_SENTINEL);
+        assert!(keys::update_result(&pool,&key,"{}",Some(&sha256_hex("{}")),Some(&journal)).await?);
+        assert!(!keys::update_result(&pool,&key,"null",None,Some(&journal)).await?);
+        assert_eq!(keys::find_by_key(&pool,&key).await?.unwrap().result_json,"{}");
+        assert_eq!(db::repos::ideas::find_by_id(&pool,new.id).await?.unwrap().body,new.body);
+        let visible=access::ideas::read(&pool,None,false,"viewer",|_|true).await?;
+        assert_eq!(visible.iter().filter(|x|x.id==new.id).count(),1);
+        use access::ideas::diagnostics::{DiagnosticAdmission,DiagnosticBatch};
+        let targets=[(run,idea),(other,idea)];
+        let page=DiagnosticBatch::capture(&pool,&targets,"diagnostics",&|_|true).await?;
+        let results=page.admit_unprotected(&pool).await;
+        assert!(matches!(results.as_slice(),[DiagnosticAdmission::Released,DiagnosticAdmission::Released]));
+        let empty:(i64,i64)=sqlx::query_as(
+            "SELECT count(*),count(DISTINCT xmin::text) FROM public.principal_release_admissions
+             WHERE store_id=$1 AND principal_id='diagnostics' AND policy_version=0 AND sources_json='[]'")
+            .bind(&store).fetch_one(&pg).await?;
+        assert_eq!(empty,(2,1));
+        let changed=DiagnosticBatch::capture(&pool,&[(other,idea)],"diagnostics",&|_|true).await?;
+        let rewrite="UPDATE public.publication_guards SET facts=jsonb_set(facts,'{workflow_snapshot_json}',to_jsonb($3::text))
+            WHERE store_id=$1 AND relation='control_run_snapshots' AND identity=$2";
+        let frozen:String=sqlx::query_scalar("SELECT facts->>'workflow_snapshot_json' FROM public.publication_guards
+            WHERE store_id=$1 AND relation='control_run_snapshots' AND identity=$2")
+            .bind(&store).bind(other.to_string()).fetch_one(&pg).await?;
+        sqlx::query(rewrite).bind(&store).bind(other.to_string()).bind("{}").execute(&pg).await?;
+        match changed.admit_unprotected(&pool).await.pop().unwrap() {
+            DiagnosticAdmission::Released=>anyhow::bail!("substituted workflow released"),
+            DiagnosticAdmission::Check(r)=>assert!(r.admit(&pool,&[],|_|true).await.is_err()),
+            DiagnosticAdmission::Denied=>{}
+        }
+        sqlx::query(rewrite).bind(&store).bind(other.to_string()).bind(&frozen).execute(&pg).await?;
+        let stale=DiagnosticBatch::capture(&pool,&targets,"viewer",&|_|true).await?;
+        let rule=access::PolicyRule{recipient:access::Recipient::Principal{run_id:run,principal_id:"viewer".into()},
+             source_name:"idea".into(),allowed:false};
+        let version:i64=sqlx::query_scalar("SELECT (facts->>'version')::bigint FROM public.publication_guards WHERE store_id=$1 AND relation='review_source_access_policies' AND identity=$2")
+            .bind(&store).bind(run.to_string()).fetch_one(&pg).await?;
+        let v=access::configure(&pool,run,version,&[rule.clone()]).await?;
+        let revoked=stale.admit_unprotected(&pool).await;
+        assert_eq!(revoked.len(),2);
+        for admission in revoked {
+            match admission {
+                DiagnosticAdmission::Released=>anyhow::bail!("stale or shared grant used"),
+                DiagnosticAdmission::Check(r)=>assert!(r.admit(&pool,&[],|_|true).await.is_err()),
+                DiagnosticAdmission::Denied=>{}
+            }
+        }
+        let unaffected=DiagnosticBatch::capture(&pool,&[(other,idea)],"diagnostics",&|_|true).await?;
+        let Some(DiagnosticAdmission::Check(read))=unaffected.admit_unprotected(&pool).await.pop()
+            else {anyhow::bail!("missing shared origin check")};
+        read.admit(&pool,&[],|_|true).await?;
+        let recorded:i64=sqlx::query_scalar(
+            "SELECT count(*) FROM public.principal_release_admissions r JOIN public.principal_release_admissions o
+               ON o.store_id=r.store_id AND r.principal_id=o.principal_id AND r.xmin=o.xmin
+             WHERE r.store_id=$1 AND r.principal_id='diagnostics' AND r.run_id=$2 AND o.run_id=$3
+               AND r.sources_json='[]' AND o.policy_version=$4 AND jsonb_array_length(o.sources_json::jsonb)=1")
+            .bind(&store).bind(other.to_string()).bind(run.to_string()).bind(v).fetch_one(&pg).await?;
+        assert_eq!(recorded,1,"local diagnostics and the shared origin must be admitted together");
+        assert!(access::ideas::read(&pool,Some(idea),true,"viewer",|_|true).await?.is_empty());
+        assert!(access::ideas::admit_run_seed(&pool,run,"viewer",|_|true).await.is_err());
+        access::configure(&pool,run,v,&[access::PolicyRule{allowed:true,..rule}]).await?;
+        assert!(access::ideas::read(&pool,Some(idea),true,"viewer",|_|false).await?.is_empty());
+        let shown=access::ideas::read(&pool,Some(idea),true,"viewer",|_|true).await?;
+        assert_eq!(shown.len(),1);
+        access::ideas::admit_run_seed(&pool,run,"viewer",|_|true).await?;
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM public.principal_release_admissions WHERE store_id=$1 AND run_id=$2 AND principal_id='viewer' AND policy_version=$3")
+            .bind(&store).bind(run.to_string()).bind(v+1).fetch_one(&pg).await?;
+        assert_eq!(count,2);
+        let inherited=access::PolicyRule{recipient:access::Recipient::Principal{run_id:other,principal_id:"viewer".into()},
+             source_name:"input.idea".into(),allowed:false};
+        access::configure(&pool,other,0,&[inherited.clone()]).await?;
+        assert!(access::ideas::admit_run_seeds(&pool,&[run,other,run],"viewer",|_|true).await?.is_empty());
+        assert!(access::ideas::read(&pool,Some(idea),true,"viewer",|_|true).await?.is_empty());
+        access::configure(&pool,other,1,&[access::PolicyRule{allowed:true,..inherited}]).await?;
+        let released=access::ideas::admit_run_seeds(&pool,&[run,other,run],"viewer",|_|true).await?;
+        assert_eq!(released,std::collections::HashSet::from([run,other]));
+        let receipts:Vec<String>=sqlx::query_scalar("SELECT sources_json FROM public.principal_release_admissions WHERE store_id=$1 AND principal_id='viewer'")
+            .bind(&store).fetch_all(&pg).await?;
+        assert_eq!(receipts.len(),4,"no admission on denial and one per distinct origin");
+        for raw in receipts{
+            let sources:Vec<access::SourceProvenance>=serde_json::from_str(&raw)?;
+            assert!(matches!(sources.as_slice(),[access::SourceProvenance::IdeaSeed{idea_id,run_id}] if *idea_id==idea && [run,other].contains(run_id)));
+        }
+        Ok::<_,anyhow::Error>((new.id,journal))
+    }).await??;
+    drop(held);
+    db::session_store::flush_execution(&pool).await?;
+    let check:(String,String,String)=sqlx::query_as(
+        "SELECT i.title,j.id,m.result_json FROM ideas i,command_journal j JOIN mcp_command_idempotency m ON m.command_journal_id=j.id
+          WHERE i.id=$1 AND j.id=$2")
+        .bind(created.to_string()).bind(&journal).fetch_one(&pool).await?;
+    assert_eq!(check, ("Another seed".into(), journal, "{}".into()));
+    handler.db_writer().shutdown().await;
+    pool.close().await;
+    pg.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL execution store"]
+async fn search_disable_advances_the_release_frontier_without_a_local_connection() -> anyhow::Result<()> {
+    use engine::review_storage_activation::{disable_target, readback, ActivationError, AdmissionTarget};
+    let (_root, pool, pg, store, _, _) = imported_manual_fixture(true).await?;
+    db::session_store::flush_execution(&pool).await?;
+    let handler = make_command_handler(pool.clone());
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await?);
+    }
+    let deadline = db::review_storage::REMOTE_DEADLINE;
+    tokio::time::timeout(deadline, async {
+        let lock = db::review_storage::search::admission::attestation_lock_base(&pool).await?;
+        assert_eq!(lock, _root.path().canonicalize()?.join("import.sqlite.postgresql/attestation"));
+        let start = readback(&pool).await?;
+        let revision = start["revision"].as_i64().unwrap();
+        let decision = disable_target(&pool, revision, AdmissionTarget::Search).await?;
+        assert_eq!(decision["revision"], revision + 1);
+        assert_eq!(decision["history_search_admission_enabled"], false);
+        assert_eq!(decision["search_reason"], "operator_disabled");
+        let stale = disable_target(&pool, revision, AdmissionTarget::Placement)
+            .await.expect_err("reused a stale admission version");
+        assert!(matches!(stale.downcast_ref::<ActivationError>(), Some(ActivationError::Conflict)));
+        let committed: bool = sqlx::query_scalar(
+            "SELECT g.xmin=f.xmin AND (g.facts->>'revision')::bigint=$2
+             AND g.facts->>'search_enabled'='0' AND g.facts->>'search_reason'='operator_disabled'
+             FROM public.publication_guards g JOIN public.execution_frontiers f USING(store_id)
+             WHERE g.store_id=$1 AND g.relation='control_review_storage_admission' AND g.identity='1'")
+            .bind(&store).bind(revision+1).fetch_one(&pg).await?;
+        assert!(committed);
+        Ok::<_, anyhow::Error>(())
+    }).await??;
+    drop(held);
+    db::session_store::flush_execution(&pool).await?;
+    assert_eq!(sqlx::query_scalar::<_, String>(
+        "SELECT search_reason FROM review_storage_admission WHERE singleton=1")
+        .fetch_one(&pool).await?, "operator_disabled");
+    handler.db_writer().shutdown().await;
+    pool.close().await;
+    pg.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL execution store"]
+async fn start_run_freezes_the_plan_and_first_advance_with_every_local_reader_busy(
+) -> anyhow::Result<()> {
+    let (root, pool, pg, store, _, _) = imported_manual_fixture(false).await?;
+    let idea = make_idea(IdeaId::new());
+    ideas::insert(&pool, &idea).await?;
+    db::session_store::flush_execution(&pool).await?;
+    let handler = make_command_handler(pool.clone());
+    let command = Command::StartRun(StartRunCmd {
+        idea_id: idea.id,
+        workflow_id: "wf-test".into(),
+        workflow_title: "Test Workflow".into(),
+        workspace_root: root.path().display().to_string(),
+        artifact_root: root.path().join("artifacts").display().to_string(),
+        workflow_yaml_path: root.path().join("manual.yaml").display().to_string(),
+        agent_catalog_yaml_path: root.path().join("agents.yaml").display().to_string(),
+        delivery_configuration_json: None,
+        review_routing_json: None,
+        rollout_contract_preflight_policy_json: None,
+        closeout_readiness_mode: None,
+    });
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await?);
+    }
+    let key = uuid::Uuid::new_v4().to_string();
+    let mut caller = operator_mcp_caller("runs.start");
+    caller.mcp_idempotency_key = Some(key.clone());
+    caller.mcp_idempotency_request_hash = Some(sha256_hex("start"));
+    let run_id = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        let response = handler.handle(command.clone(),caller.clone()).await?;
+        let CommandResult::RunStarted{run_id} = response.result else {
+            anyhow::bail!("missing run");
+        };
+        let row = runs::find_by_id(&pool, run_id).await?.unwrap();
+        assert_eq!(row.idea_id,idea.id);
+        assert!(row.uses_versioned_outputs());
+        assert_eq!(row.status,RunStatus::Pending);
+        assert_eq!(row.current_state.as_deref(),Some("approve"));
+        let mcp = engine::p117_readback::early(&pool, run_id, "mcp").await?.unwrap();
+        assert_eq!(mcp["artifact_transport"], "versioned_api");
+        assert_eq!(mcp["input_generation"], 0);
+        assert_eq!(mcp["accepted_generation"], 0);
+        assert_eq!(mcp["p117_full_cutover_status"], "hold");
+        let gql = engine::p117_readback::early(&pool, run_id, "graphql").await?.unwrap();
+        assert_eq!(gql["artifactTransport"], "versioned_api");
+        assert_eq!(gql["inputGeneration"], 0);
+        assert_eq!(gql["acceptedGeneration"], 0);
+        assert_eq!(gql["p117FullCutoverStatus"], "hold");
+        let frozen = engine::command_handler::compile_run_plan_for_run(&row)?.unwrap();
+        assert_eq!(frozen.workflow_snapshot_hash,row.workflow_snapshot_hash.unwrap());
+        assert_eq!(frozen.catalog_snapshot_hash,row.catalog_snapshot_hash.unwrap());
+        assert_eq!(ideas::find_by_id(&pool, idea.id).await?.unwrap().status,domain::idea::IdeaStatus::Active);
+        let same:i64=sqlx::query_scalar(
+            "SELECT count(*) FROM public.work_items w JOIN public.publication_guards g ON g.store_id=w.store_id AND g.xmin=w.xmin
+             WHERE w.store_id=$1 AND w.run_id=$2 AND w.kind='advance_run' AND w.status='pending' AND w.attempt_count=0
+               AND ((g.identity=$2 AND g.relation IN ('control_runs','runs','control_run_snapshots','review_storage_routes','review_source_access_policies'))
+                 OR (g.identity=$3 AND g.relation='ideas')
+                 OR (g.identity=$4 AND g.relation='control_command_journal' AND g.facts->>'result_status'='completed')
+                 OR (g.identity=$5 AND g.relation='control_mcp_command_idempotency'))")
+            .bind(&store).bind(run_id.to_string()).bind(idea.id.to_string()).bind(&response.journal_id)
+            .bind(&key).fetch_one(&pg).await?;
+        assert_eq!(same,8);
+        assert!(handler.handle(command.clone(),caller.clone()).await.is_err());
+        assert!(handler.handle(command.clone(),operator_mcp_caller("runs.start")).await.is_err());
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM public.publication_guards
+             WHERE store_id=$1 AND relation='runs' AND facts->>'idea_id'=$2")
+            .bind(&store).bind(idea.id.to_string()).fetch_one(&pg).await?;
+        assert_eq!(count,1);
+        Ok::<_,anyhow::Error>(run_id)
+    }).await??;
+    drop(held);
+    db::session_store::flush_execution(&pool).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT status FROM runs WHERE id=$1")
+            .bind(run_id.to_string())
+            .fetch_one(&pool)
+            .await?,
+        "pending"
+    );
+    handler.db_writer().shutdown().await;
+    pool.close().await;
+    let restarted = file_backed_test_pool(&root.path().join("import.sqlite")).await;
+    crate::pg_fixture::require_owner(&restarted, pg.clone()).await?;
+    let record = runs::find_by_id(&restarted, run_id).await?.unwrap();
+    assert_eq!(record.idea_id, idea.id);
+    assert_eq!(record.status, RunStatus::Pending);
+    let metric_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM workflow_conflict_metric_events WHERE run_id=$1")
+            .bind(run_id.to_string())
+            .fetch_one(&restarted)
+            .await?;
+    assert_eq!(metric_count, 2);
+    // The restarted executor must enter the initial gate from the frozen
+    // workflow without staging an intermediate, locally visible pending row.
+    use db::repos::work_items::{claim_noninvoke_prefix, NoninvokeClaimPrefix, AdvanceAttemptFinish};
+    let claims = db::writer::owner::AdvanceClaims::default();
+    let NoninvokeClaimPrefix::Advance(mut batch) = claim_noninvoke_prefix(&restarted, &claims, || false).await? else {
+        anyhow::bail!("missing first advance")
+    };
+    let prepared = batch.pop().unwrap();
+    let item = prepared.item();
+    assert_eq!(item.run_id, Some(run_id));
+    let orchestrator = Orchestrator::new(
+        restarted.clone(), event_bus::new_bus(8), WorkQueue::new(restarted.clone()),
+    );
+    let stage_probe=crate::pg_fixture::WriteProbe::install(&restarted,
+        "publication_guards","INSERT OR UPDATE",
+        "NEW.relation='control_stage_executions' AND (TG_OP='INSERT' OR OLD.facts->>'status' IS DISTINCT FROM NEW.facts->>'status')",
+        "INSERT INTO @log@(entry) VALUES(NEW.facts->>'status')").await?;
+    let mut held = Vec::new();
+    for _ in 0..restarted.options().get_max_connections() {
+        held.push(restarted.acquire().await?);
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), prepared.claim().owner.scope(async {
+        db::session_store::transition::with_parent(item, orchestrator.advance_run(run_id)).await?;
+        assert!(db::repos::work_items::finish_advance_attempt(
+            &restarted, &item.id, item.attempt_count, AdvanceAttemptFinish::Completed,
+        ).await?);
+        Ok::<_, anyhow::Error>(())
+    })).await??;
+    claims.remove(prepared.claim().owner.key());
+    let waiting = runs::find_by_id(&restarted, run_id).await?.unwrap();
+    assert_eq!(waiting.status, RunStatus::WaitingApproval);
+    let atomic: bool = sqlx::query_scalar(
+        "SELECT a.xmin=s.xmin AND a.xmin=p.xmin AND p.revision=p.applied_revision
+         FROM public.publication_guards a JOIN public.publication_guards s USING(store_id)
+         JOIN public.run_progress p USING(store_id)
+         WHERE a.store_id=$1 AND a.relation='control_approvals' AND a.facts->>'run_id'=$2
+           AND s.relation='control_stage_executions' AND s.facts->>'run_id'=$2
+           AND s.facts->>'status'='waiting_approval' AND p.run_id=$2")
+        .bind(&store).bind(run_id.to_string()).fetch_one(&pg).await?;
+    assert!(atomic);
+    let transitions=stage_probe.entries().await?;
+    stage_probe.remove().await?;
+    assert_eq!(transitions, ["waiting_approval"]);
+    drop(held);
+    db::session_store::flush_execution(&restarted).await?;
+    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM approvals WHERE run_id=$1 AND decision='requested'")
+        .bind(run_id.to_string()).fetch_one(&restarted).await?;
+    assert_eq!(count,1);
+    db::writer::shared_writer_for(&restarted)
+        .await
+        .unwrap()
+        .shutdown()
+        .await;
+    restarted.close().await;
+    pg.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL execution store"]
+async fn compute_start_dispatches_once_with_every_local_reader_busy() -> anyhow::Result<()> {
+    let (root, pool, pg, store, _, _) = imported_manual_fixture(false).await?;
+    std::fs::write(root.path().join("manual.yaml"),serde_json::json!({
+        "schema_version":1,
+        "workflow":{"id":"wf-test","name":"Test Workflow","execution":{"artifact_transport":"versioned_api"}},
+        "initial_state":"review",
+        "states":{"review":{"owner":"alpha","label":"Review",
+            "run":{"sequence":[{"agent":"alpha","task":"review","inputs":[],"outputs":["ordinary_report"]}]},
+            "transitions":[]}}
+    }).to_string())?;
+    let catalog=root.path().join("agents.yaml");
+    let mut agents:serde_json::Value=serde_json::from_slice(&std::fs::read(&catalog)?)?;
+    agents["artifacts"]["ordinary_report"]=serde_json::json!("result.json");
+    std::fs::write(catalog,agents.to_string())?;
+    let idea = make_idea(IdeaId::new());
+    ideas::insert(&pool, &idea).await?;
+    db::session_store::flush_execution(&pool).await?;
+    let handler = make_command_handler(pool.clone());
+    let command = Command::StartRun(StartRunCmd {
+        idea_id: idea.id,
+        workflow_id: "wf-test".into(),
+        workflow_title: "Test Workflow".into(),
+        workspace_root: root.path().display().to_string(),
+        artifact_root: root.path().join("artifacts").display().to_string(),
+        workflow_yaml_path: root.path().join("manual.yaml").display().to_string(),
+        agent_catalog_yaml_path: root.path().join("agents.yaml").display().to_string(),
+        delivery_configuration_json: None,
+        review_routing_json: None,
+        rollout_contract_preflight_policy_json: None,
+        closeout_readiness_mode: None,
+    });
+    let mut caller = operator_mcp_caller("runs.start");
+    caller.mcp_idempotency_key = Some(uuid::Uuid::new_v4().to_string());
+    caller.mcp_idempotency_request_hash = Some(sha256_hex("start-compute"));
+    let CommandResult::RunStarted{run_id} = handler.handle(command,caller).await?.result else {
+        anyhow::bail!("missing run");
+    };
+    use db::repos::work_items::{claim_noninvoke_prefix, NoninvokeClaimPrefix, AdvanceAttemptFinish};
+    let claims = db::writer::owner::AdvanceClaims::default();
+    let NoninvokeClaimPrefix::Advance(mut batch) = claim_noninvoke_prefix(&pool, &claims, || false).await? else {
+        anyhow::bail!("missing first advance")
+    };
+    let prepared = batch.pop().unwrap();
+    let item = prepared.item();
+    assert_eq!(item.run_id, Some(run_id));
+    let record=runs::find_by_id(&pool,run_id).await?.unwrap();
+    let plan=engine::command_handler::compile_run_plan_for_run(&record)?.unwrap();
+    let state=&plan.states["review"];
+    assert!(db::repos::stages::independent_tasks(&plan,state));
+    assert_eq!(plan.mission_context_version.as_deref(),Some("agent_mission_context_v1"));
+    assert!(item.id.starts_with("advance-after-start:"), "{}",item.id);
+    assert_eq!(record.status,RunStatus::Pending);
+    let mut pending = make_stage(StageExecutionId::new(), run_id, StageStatus::Pending);
+    pending.stage_id = state.id.clone();
+    pending.label = state.label.clone();
+    pending.owner_agent = Some(state.owner.agent_id.clone());
+    pending.provider = Some(state.owner.provider.clone());
+    pending.model = state.owner.model.clone();
+    pending.stage_type = state.state_type.clone();
+    let mut stale = ideas::find_by_id(&pool, idea.id).await?.unwrap();
+    stale.body.push_str(" substituted after preflight");
+    let prompt = engine::orchestrator::build_task_prompt(
+        &state.tasks[0], &plan, &record, Some(&stale), None, None,
+    )?;
+    let prompts = [prompt];
+    let validation = engine::agent_mission_context::validate_persisted_v1_payload_prompt_with_truth;
+    let stale_attempt = db::repos::stages::dispatch_claimed(
+        &pool, &record, &pending, &stale, &prompts, validation,
+    );
+    let error = prepared.claim().owner.scope(db::session_store::transition::with_parent(
+        item, stale_attempt,
+    )).await.err().expect("a stale idea must not publish the stage");
+    assert!(error.to_string().contains("dispatch_idea_changed"),"{error:#}");
+    assert!(db::repos::stages::list_by_run(&pool,run_id).await?.is_empty());
+    assert_eq!(runs::find_by_id(&pool,run_id).await?.unwrap().status,RunStatus::Pending);
+    let unchanged: i64=sqlx::query_scalar("SELECT count(*) FROM public.work_items WHERE store_id=$1 AND run_id=$2")
+        .bind(&store).bind(run_id.to_string()).fetch_one(&pg).await?;
+    assert_eq!(unchanged,1);
+    let orchestrator = Orchestrator::new(
+        pool.clone(), event_bus::new_bus(8), WorkQueue::new(pool.clone()),
+    );
+    let stage_probe=crate::pg_fixture::WriteProbe::install(&pool,
+        "publication_guards","INSERT OR UPDATE",
+        "NEW.relation='control_stage_executions' AND (TG_OP='INSERT' OR OLD.facts->>'status' IS DISTINCT FROM NEW.facts->>'status')",
+        "INSERT INTO @log@(entry) VALUES(NEW.facts->>'status')").await?;
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await?);
+    }
+    let outcome=tokio::time::timeout(std::time::Duration::from_secs(5), prepared.claim().owner.scope(async {
+        db::session_store::transition::with_parent(item, orchestrator.advance_run(run_id)).await?;
+        assert!(db::repos::work_items::finish_advance_attempt(
+            &pool, &item.id, item.attempt_count, AdvanceAttemptFinish::Completed,
+        ).await?);
+        Ok::<_, anyhow::Error>(())
+    })).await;
+    let states=stage_probe.entries().await?;
+    stage_probe.remove().await?;
+    let status: String=sqlx::query_scalar("SELECT facts->>'status' FROM public.publication_guards
+        WHERE store_id=$1 AND relation='control_runs' AND identity=$2")
+        .bind(&store).bind(run_id.to_string()).fetch_one(&pg).await?;
+    let count: i64=sqlx::query_scalar("SELECT count(*) FROM public.work_items
+        WHERE store_id=$1 AND run_id=$2 AND kind='invoke_agent' AND status='pending'")
+        .bind(&store).bind(run_id.to_string()).fetch_one(&pg).await?;
+    assert!(matches!(outcome,Ok(Ok(()))),"outcome {outcome:?}, {states:?}, run {status}, tasks {count}");
+    outcome??;
+    assert_eq!(states,["running"]);
+    assert_eq!(status,"running");
+    assert_eq!(count,1);
+    let same:bool=sqlx::query_scalar("SELECT s.xmin=g.xmin AND s.xmin=w.xmin AND w.xmin=p.xmin
+        AND p.revision=p.applied_revision AND p.run_status='running'
+        FROM public.publication_guards g JOIN public.publication_guards s USING(store_id)
+        JOIN public.work_items w USING(store_id) JOIN public.run_progress p USING(store_id,run_id)
+        WHERE g.store_id=$1 AND g.relation='control_runs' AND g.identity=$2
+          AND w.kind='invoke_agent' AND w.run_id=$2 AND s.relation='control_stage_executions'
+          AND s.identity=w.payload_json::jsonb->>'stage_execution_id'")
+        .bind(&store).bind(run_id.to_string()).fetch_one(&pg).await?;
+    assert!(same);
+    drop(held);
+    drop(prepared);
+    db::session_store::flush_execution(&pool).await?;
+    let mirror:(String,i64)=sqlx::query_as("SELECT status,(SELECT count(*) FROM work_items
+        WHERE run_id=$1 AND kind='invoke_agent') FROM runs WHERE id=$1")
+        .bind(run_id.to_string()).fetch_one(&pool).await?;
+    assert_eq!(mirror,("running".to_string(),1));
+    handler.db_writer().shutdown().await;
+    pool.close().await;
+    pg.close().await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

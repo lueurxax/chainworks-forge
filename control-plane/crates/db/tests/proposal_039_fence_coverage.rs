@@ -5,9 +5,9 @@ mod continuation_fixture;
 mod registered_pool;
 
 use db::repos::run_continuations::{self as c, Reservation};
-use sqlx::{AssertSqlSafe, SqlitePool};
+use sqlx::{AssertSqlSafe, PgPool};
 
-async fn execute(pool: &SqlitePool, sql: &str) {
+async fn execute(pool: &PgPool, sql: &str) {
     // Only literal fixtures and fixed identifier substitutions from this file.
     sqlx::raw_sql(AssertSqlSafe(sql))
         .execute(pool)
@@ -15,7 +15,7 @@ async fn execute(pool: &SqlitePool, sql: &str) {
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
-async fn pool() -> SqlitePool {
+async fn pool() -> PgPool {
     let pool = registered_pool::registered_pool().await;
     for id in ["source", "other"] {
         sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?, 'Idea','Body','now')")
@@ -69,7 +69,7 @@ fn request() -> Reservation {
     continuation_fixture::reservation("source".into(), "policy")
 }
 
-async fn idea_guard_fixture() -> (SqlitePool, domain::run::Run) {
+async fn idea_guard_fixture() -> (PgPool, domain::run::Run) {
     let pool = registered_pool::registered_pool().await;
     let idea = domain::ids::IdeaId::new();
     sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20T00:00:00Z')")
@@ -85,7 +85,7 @@ async fn idea_guard_fixture() -> (SqlitePool, domain::run::Run) {
     (pool, run)
 }
 
-async fn idea_guard_request(pool: &SqlitePool, source: domain::ids::RunId) -> Reservation {
+async fn idea_guard_request(pool: &PgPool, source: domain::ids::RunId) -> Reservation {
     let hash = db::repos::run_continuation_witness::observe(
         &mut pool.acquire().await.unwrap(),
         source,
@@ -120,7 +120,7 @@ async fn idea_guard_preserves_ordinary_legacy_two_running_runs() {
     assert!(rows.iter().any(|r| r.id == first));
     assert!(rows.iter().any(|r| r.id == run.id));
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
     pool.close().await;
@@ -275,7 +275,7 @@ async fn idea_guard_activated_successor_is_the_only_runnable_head() {
     pool.close().await;
 }
 
-async fn fence(pool: &SqlitePool) {
+async fn fence(pool: &PgPool) {
     execute(pool, "INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ('op','ContinueBlocked','{}','now')").await;
     sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ('op','source','idea-source','successor','operator','request',?,'implementation_restart_v1','plan',?,'target',?,'op','now','now','later')")
         .bind("a".repeat(64)).bind("b".repeat(64)).bind("c".repeat(64)).execute(pool).await.unwrap();
@@ -451,7 +451,7 @@ async fn fence_promotion_requires_current_prepared_generation() {
     )
     .await;
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT generation FROM run_execution_fences"),
+        pg_test_support::scalar!(i64; &pool, "SELECT generation FROM run_execution_fences"),
         2
     );
 }
@@ -461,12 +461,12 @@ async fn replacement_cannot_reset_fence_identity_without_recursive_triggers() {
     let pool = pool().await;
     fence(&pool).await;
     let mut connection = pool.acquire().await.unwrap();
-    sqlite_fixture::execute!(&mut *connection, "PRAGMA recursive_triggers=OFF");
+    pg_test_support::execute!(&mut *connection, "PRAGMA recursive_triggers=OFF");
     let error = sqlx::query("INSERT OR REPLACE INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES ('source','op',1,'reserved','rewritten')")
         .execute(&mut *connection).await.expect_err("REPLACE must not erase an existing fence");
     assert!(error.to_string().contains("continuation_"));
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             String;
             &mut *connection,
             "SELECT created_at FROM run_execution_fences WHERE source_run_id='source'",
@@ -482,12 +482,12 @@ async fn replacement_cannot_reset_approval_consumption_without_recursive_trigger
     sqlx::query("INSERT INTO run_continuation_approval_bindings(approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,status,consumed_transition_id) VALUES ('approval','other','other-stage','s','{}',?,1,'current','consumed')")
         .bind("e".repeat(64)).execute(&pool).await.unwrap();
     let mut connection = pool.acquire().await.unwrap();
-    sqlite_fixture::execute!(&mut *connection, "PRAGMA recursive_triggers=OFF");
+    pg_test_support::execute!(&mut *connection, "PRAGMA recursive_triggers=OFF");
     let error = sqlx::query("INSERT OR REPLACE INTO run_continuation_approval_bindings(approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,status,consumed_transition_id) SELECT approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,'current',NULL FROM run_continuation_approval_bindings")
         .execute(&mut *connection).await.expect_err("REPLACE must not unconsume an approval");
     assert!(error.to_string().contains("continuation_binding"));
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             String;
             &mut *connection,
             "SELECT consumed_transition_id FROM run_continuation_approval_bindings",
@@ -674,7 +674,7 @@ async fn malformed_unowned_queue_json_does_not_break_historical_readback() {
     execute(&pool, "INSERT INTO work_items(id,kind,payload_json,status,created_at,scheduled_at) VALUES ('legacy','advance_run','{malformed','pending','now','now')").await;
     execute(&pool, "INSERT INTO session_events(id,lineage_id,generation_id,event_type,recorded_at) VALUES ('readback','lineage','generation','historical_readback','now')").await;
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM session_events"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM session_events"),
         1
     );
 }
@@ -703,17 +703,17 @@ async fn settled_owners_and_operation_reconciliation_remain_available() {
     let recovered = c::find(&pool, &op.operation_id).await.unwrap().unwrap();
     assert_eq!(recovered.phase, "needs_reconciliation");
     assert_eq!(
-        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM run_continuation_steps"),
+        pg_test_support::scalar!(String; &pool, "SELECT status FROM run_continuation_steps"),
         "unknown"
     );
     execute(&pool, "UPDATE output_contract_repair_events SET projection_integrity='stale',projection_rebuild_attempts=1,updated_at='later'").await;
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM side_effects"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM side_effects"),
         1
     );
 }
 
-async fn assert_fenced(pool: &SqlitePool, sql: &str, reason: &str) {
+async fn assert_fenced(pool: &PgPool, sql: &str, reason: &str) {
     let mut tx = pool.begin().await.unwrap();
     let error = sqlx::raw_sql(AssertSqlSafe(sql))
         .execute(&mut *tx)
@@ -845,7 +845,7 @@ async fn fence_readback_exceptions_do_not_grant_execution_or_replace_history() {
         assert_fenced(&pool, sql, "continuation_in_progress").await;
     }
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             String;
             &pool,
             "SELECT attempt_kind FROM side_effect_attempts WHERE id='original'",
@@ -853,7 +853,7 @@ async fn fence_readback_exceptions_do_not_grant_execution_or_replace_history() {
         "initial"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM output_contract_repair_events"),
+        pg_test_support::scalar!(String; &pool, "SELECT status FROM output_contract_repair_events"),
         "recovered"
     );
     pool.close().await;
@@ -906,7 +906,7 @@ async fn fence_replacement_cannot_rebind_source_or_child_identity() {
     let pool = pool().await;
     fence(&pool).await;
     let mut conn = pool.acquire().await.unwrap();
-    sqlite_fixture::execute!(&mut *conn, "PRAGMA recursive_triggers=OFF");
+    pg_test_support::execute!(&mut *conn, "PRAGMA recursive_triggers=OFF");
     for sql in [
         "INSERT OR REPLACE INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('source','idea-other','completed','replacement','Replacement','/other','/other/meta','later')",
         "INSERT OR REPLACE INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ('stage','other','s','Replacement','completed','later')",
@@ -916,7 +916,7 @@ async fn fence_replacement_cannot_rebind_source_or_child_identity() {
         assert!(error.to_string().contains("continuation_in_progress"), "{sql}: {error}");
     }
     assert_eq!(
-        sqlite_fixture::scalar!(String; &mut *conn, "SELECT idea_id FROM runs WHERE id='source'"),
+        pg_test_support::scalar!(String; &mut *conn, "SELECT idea_id FROM runs WHERE id='source'"),
         "idea-source"
     );
     assert_eq!(
@@ -953,7 +953,7 @@ async fn fence_unknown_typed_queue_owners_cannot_be_claimed() {
     pool.close().await;
 }
 
-async fn headless_insert(pool: &SqlitePool, run: &str, path: &str) -> Result<String, sqlx::Error> {
+async fn headless_insert(pool: &PgPool, run: &str, path: &str) -> Result<String, sqlx::Error> {
     let id = uuid::Uuid::new_v4().to_string();
     let operation = uuid::Uuid::new_v4().to_string();
     let project = serde_json::json!({"uid":501,"canonical_path":path,"device":"1","inode":"2"});
@@ -1004,7 +1004,7 @@ async fn fence_headless_admission_dispatch_and_settlement_are_distinct() {
     sqlx::query("UPDATE xcode_effect_attempts SET state='reconciled',revision=3,completed_at='later',outcome_json=?,result_digest=?,settlement_proof_json='{}',reconciliation_json='{}',reconciliation_evidence_ref='receipt' WHERE attempt_id=?")
         .bind(outcome).bind(digest).bind(&dispatched).execute(&pool).await.unwrap();
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             String;
             &pool,
             "SELECT state FROM xcode_effect_attempts WHERE attempt_id=?",

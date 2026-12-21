@@ -1,7 +1,7 @@
 {
   "schema_version": "operator_readback_v1",
   "fixture_kind": "design_expectation",
-  "fixture_purpose": "Нормативный ожидаемый readback валидной декларации P115, а не наблюдённая runtime-квитанция. pass/release здесь разрешает планирование реализации; он не включает PostgreSQL или пользовательский поиск.",
+  "fixture_purpose": "Ожидаемая проверка декларации для запуска на postgresql_v1 до первой публикации. pass/release разрешает планирование реализации. Допуск рабочих запусков и пользовательского поиска остаётся закрытым.",
   "proposal_id": "review-storage",
   "status": "pass",
   "backend_decision": "release",
@@ -13,32 +13,31 @@
   "hold_conditions": [],
   "rollback_disposition": {
     "schema_version": "rollback_disposition_v1",
-    "mode": "stop_new_admissions_preserve_routes_and_accepted_history",
+    "mode": "stop_new_admissions_preserve_postgresql_and_objects",
     "data_loss_risk": "none",
     "steps": [
-      "Отключить новые допуски PostgreSQL и пользовательского поиска; новые запуски оставить на sqlite_indexed_v1.",
-      "Сохранить SQLite-квитанции, публичные поколения, маршруты, всю принятую историю, ссылки, явные отсутствия optional-выходов и approval pins.",
-      "Существующие запуски обслуживать совместимым daemon по их сохранённому маршруту; при недоступности или нарушении целостности зависимый шаг удержать с указанием закреплённого поколения.",
-      "Обратный перенос выполнять только через freezing, новый route_epoch, fence кандидатов, полную копию и проверку истории и прав перед route CAS; до CAS владельцем остаётся исходный маршрут.",
-      "Старый daemon, не поддерживающий сохранённый маршрут или схему, не допускается; повторное включение требует устранения причины и нового behavioral и placement proof."
+      "Остановить приём запусков и отключить пользовательский поиск. Новые запуски удерживать без переключения хранилища или файлового обхода.",
+      "Сохранить PostgreSQL, исходные команды и квитанции, все поколения, источники, явные отсутствия, согласования, закреплённые объекты и проверенный архив. Остановка допуска не изменяет данные.",
+      "При отказе дождаться исходного владельца или восстановить проверенную копию PostgreSQL с объектами и непрерывным архивом. При физической потере учесть RPO 60 с. До сверки разрывов, актуальных прав и внешних эффектов удерживать затронутые запуски.",
+      "Совместимый daemon возобновляет подтверждённые операции по исходным ключам. Запрещены обратный перенос, двойная запись и резервный путь через SQLite. Повторный допуск требует всех доказательств на текущей сборке."
     ]
   },
   "source_lane": "run_report",
   "enabled_state": "enabled",
   "disabled_reason_code": null,
   "action_id": "rollout_contract_check:review-storage-design-valid",
-  "operator_message": "Проверка декларации разрешает планирование реализации. Новые допуски PostgreSQL и поиска остаются выключенными до behavioral proof и положительного placement trial.",
+  "operator_message": "Rollout contract preflight passed; implementation scheduling may continue.",
   "projection_integrity": "valid",
-  "cutover_policy_revision": "review-storage-placement-v1",
+  "cutover_policy_revision": "review-storage-postgresql-only-v6",
   "diagnostic_redaction": "none",
   "next_steps": [
-    "register_and_implement_proposal_115_gate"
+    "continue_implementation_scheduling"
   ],
-  "storage_backend": "sqlite_indexed_v1",
+  "storage_backend": "postgresql_v1",
   "route_epoch": 1,
   "route_admission_state": "open",
-  "accepted_run_generation": 4,
-  "accepted_receipt_id": "fixture-receipt-4",
+  "accepted_run_generation": null,
+  "accepted_receipt_id": null,
   "new_postgresql_admission_enabled": false,
   "history_search_admission_enabled": false,
   "native_behavioral_gate_status": "not_run",
@@ -59,32 +58,31 @@
       "hold_conditions": [],
       "rollback_disposition": {
         "schema_version": "rollback_disposition_v1",
-        "mode": "stop_new_admissions_preserve_routes_and_accepted_history",
+        "mode": "stop_new_admissions_preserve_postgresql_and_objects",
         "data_loss_risk": "none",
         "steps": [
-          "Отключить новые допуски PostgreSQL и пользовательского поиска; новые запуски оставить на sqlite_indexed_v1.",
-          "Сохранить SQLite-квитанции, публичные поколения, маршруты, всю принятую историю, ссылки, явные отсутствия optional-выходов и approval pins.",
-          "Существующие запуски обслуживать совместимым daemon по их сохранённому маршруту; при недоступности или нарушении целостности зависимый шаг удержать с указанием закреплённого поколения.",
-          "Обратный перенос выполнять только через freezing, новый route_epoch, fence кандидатов, полную копию и проверку истории и прав перед route CAS; до CAS владельцем остаётся исходный маршрут.",
-          "Старый daemon, не поддерживающий сохранённый маршрут или схему, не допускается; повторное включение требует устранения причины и нового behavioral и placement proof."
+          "Остановить приём запусков и отключить пользовательский поиск. Новые запуски удерживать без переключения хранилища или файлового обхода.",
+          "Сохранить PostgreSQL, исходные команды и квитанции, все поколения, источники, явные отсутствия, согласования, закреплённые объекты и проверенный архив. Остановка допуска не изменяет данные.",
+          "При отказе дождаться исходного владельца или восстановить проверенную копию PostgreSQL с объектами и непрерывным архивом. При физической потере учесть RPO 60 с. До сверки разрывов, актуальных прав и внешних эффектов удерживать затронутые запуски.",
+          "Совместимый daemon возобновляет подтверждённые операции по исходным ключам. Запрещены обратный перенос, двойная запись и резервный путь через SQLite. Повторный допуск требует всех доказательств на текущей сборке."
         ]
       },
       "source_lane": "run_report",
       "enabled_state": "enabled",
       "disabled_reason_code": null,
       "action_id": "rollout_contract_check:review-storage-design-valid",
-      "operator_message": "Проверка декларации разрешает планирование реализации. Новые допуски PostgreSQL и поиска остаются выключенными до behavioral proof и положительного placement trial.",
+      "operator_message": "Rollout contract preflight passed; implementation scheduling may continue.",
       "projection_integrity": "valid",
-      "cutover_policy_revision": "review-storage-placement-v1",
+      "cutover_policy_revision": "review-storage-postgresql-only-v6",
       "diagnostic_redaction": "none",
       "next_steps": [
-        "register_and_implement_proposal_115_gate"
+        "continue_implementation_scheduling"
       ],
-      "storage_backend": "sqlite_indexed_v1",
+      "storage_backend": "postgresql_v1",
       "route_epoch": 1,
       "route_admission_state": "open",
-      "accepted_run_generation": 4,
-      "accepted_receipt_id": "fixture-receipt-4",
+      "accepted_run_generation": null,
+      "accepted_receipt_id": null,
       "new_postgresql_admission_enabled": false,
       "history_search_admission_enabled": false,
       "native_behavioral_gate_status": "not_run",
@@ -108,32 +106,31 @@
       "hold_conditions": [],
       "rollback_disposition": {
         "schema_version": "rollback_disposition_v1",
-        "mode": "stop_new_admissions_preserve_routes_and_accepted_history",
+        "mode": "stop_new_admissions_preserve_postgresql_and_objects",
         "data_loss_risk": "none",
         "steps": [
-          "Отключить новые допуски PostgreSQL и пользовательского поиска; новые запуски оставить на sqlite_indexed_v1.",
-          "Сохранить SQLite-квитанции, публичные поколения, маршруты, всю принятую историю, ссылки, явные отсутствия optional-выходов и approval pins.",
-          "Существующие запуски обслуживать совместимым daemon по их сохранённому маршруту; при недоступности или нарушении целостности зависимый шаг удержать с указанием закреплённого поколения.",
-          "Обратный перенос выполнять только через freezing, новый route_epoch, fence кандидатов, полную копию и проверку истории и прав перед route CAS; до CAS владельцем остаётся исходный маршрут.",
-          "Старый daemon, не поддерживающий сохранённый маршрут или схему, не допускается; повторное включение требует устранения причины и нового behavioral и placement proof."
+          "Остановить приём запусков и отключить пользовательский поиск. Новые запуски удерживать без переключения хранилища или файлового обхода.",
+          "Сохранить PostgreSQL, исходные команды и квитанции, все поколения, источники, явные отсутствия, согласования, закреплённые объекты и проверенный архив. Остановка допуска не изменяет данные.",
+          "При отказе дождаться исходного владельца или восстановить проверенную копию PostgreSQL с объектами и непрерывным архивом. При физической потере учесть RPO 60 с. До сверки разрывов, актуальных прав и внешних эффектов удерживать затронутые запуски.",
+          "Совместимый daemon возобновляет подтверждённые операции по исходным ключам. Запрещены обратный перенос, двойная запись и резервный путь через SQLite. Повторный допуск требует всех доказательств на текущей сборке."
         ]
       },
       "source_lane": "mcp",
       "enabled_state": "enabled",
       "disabled_reason_code": null,
       "action_id": "rollout_contract_check:review-storage-design-valid",
-      "operator_message": "Проверка декларации разрешает планирование реализации. Новые допуски PostgreSQL и поиска остаются выключенными до behavioral proof и положительного placement trial.",
+      "operator_message": "Rollout contract preflight passed; implementation scheduling may continue.",
       "projection_integrity": "valid",
-      "cutover_policy_revision": "review-storage-placement-v1",
+      "cutover_policy_revision": "review-storage-postgresql-only-v6",
       "diagnostic_redaction": "none",
       "next_steps": [
-        "register_and_implement_proposal_115_gate"
+        "continue_implementation_scheduling"
       ],
-      "storage_backend": "sqlite_indexed_v1",
+      "storage_backend": "postgresql_v1",
       "route_epoch": 1,
       "route_admission_state": "open",
-      "accepted_run_generation": 4,
-      "accepted_receipt_id": "fixture-receipt-4",
+      "accepted_run_generation": null,
+      "accepted_receipt_id": null,
       "new_postgresql_admission_enabled": false,
       "history_search_admission_enabled": false,
       "native_behavioral_gate_status": "not_run",
@@ -157,32 +154,31 @@
       "hold_conditions": [],
       "rollback_disposition": {
         "schema_version": "rollback_disposition_v1",
-        "mode": "stop_new_admissions_preserve_routes_and_accepted_history",
+        "mode": "stop_new_admissions_preserve_postgresql_and_objects",
         "data_loss_risk": "none",
         "steps": [
-          "Отключить новые допуски PostgreSQL и пользовательского поиска; новые запуски оставить на sqlite_indexed_v1.",
-          "Сохранить SQLite-квитанции, публичные поколения, маршруты, всю принятую историю, ссылки, явные отсутствия optional-выходов и approval pins.",
-          "Существующие запуски обслуживать совместимым daemon по их сохранённому маршруту; при недоступности или нарушении целостности зависимый шаг удержать с указанием закреплённого поколения.",
-          "Обратный перенос выполнять только через freezing, новый route_epoch, fence кандидатов, полную копию и проверку истории и прав перед route CAS; до CAS владельцем остаётся исходный маршрут.",
-          "Старый daemon, не поддерживающий сохранённый маршрут или схему, не допускается; повторное включение требует устранения причины и нового behavioral и placement proof."
+          "Остановить приём запусков и отключить пользовательский поиск. Новые запуски удерживать без переключения хранилища или файлового обхода.",
+          "Сохранить PostgreSQL, исходные команды и квитанции, все поколения, источники, явные отсутствия, согласования, закреплённые объекты и проверенный архив. Остановка допуска не изменяет данные.",
+          "При отказе дождаться исходного владельца или восстановить проверенную копию PostgreSQL с объектами и непрерывным архивом. При физической потере учесть RPO 60 с. До сверки разрывов, актуальных прав и внешних эффектов удерживать затронутые запуски.",
+          "Совместимый daemon возобновляет подтверждённые операции по исходным ключам. Запрещены обратный перенос, двойная запись и резервный путь через SQLite. Повторный допуск требует всех доказательств на текущей сборке."
         ]
       },
       "source_lane": "release_receipt",
       "enabled_state": "enabled",
       "disabled_reason_code": null,
       "action_id": "rollout_contract_check:review-storage-design-valid",
-      "operator_message": "Проверка декларации разрешает планирование реализации. Новые допуски PostgreSQL и поиска остаются выключенными до behavioral proof и положительного placement trial.",
+      "operator_message": "Rollout contract preflight passed; implementation scheduling may continue.",
       "projection_integrity": "valid",
-      "cutover_policy_revision": "review-storage-placement-v1",
+      "cutover_policy_revision": "review-storage-postgresql-only-v6",
       "diagnostic_redaction": "none",
       "next_steps": [
-        "register_and_implement_proposal_115_gate"
+        "continue_implementation_scheduling"
       ],
-      "storage_backend": "sqlite_indexed_v1",
+      "storage_backend": "postgresql_v1",
       "route_epoch": 1,
       "route_admission_state": "open",
-      "accepted_run_generation": 4,
-      "accepted_receipt_id": "fixture-receipt-4",
+      "accepted_run_generation": null,
+      "accepted_receipt_id": null,
       "new_postgresql_admission_enabled": false,
       "history_search_admission_enabled": false,
       "native_behavioral_gate_status": "not_run",
@@ -205,33 +201,32 @@
       "enforcementModeReason": null,
       "holdConditions": [],
       "rollbackDisposition": {
-        "schemaVersion": "rollback_disposition_v1",
-        "mode": "stop_new_admissions_preserve_routes_and_accepted_history",
+        "schema_version": "rollback_disposition_v1",
+        "mode": "stop_new_admissions_preserve_postgresql_and_objects",
         "dataLossRisk": "none",
         "steps": [
-          "Отключить новые допуски PostgreSQL и пользовательского поиска; новые запуски оставить на sqlite_indexed_v1.",
-          "Сохранить SQLite-квитанции, публичные поколения, маршруты, всю принятую историю, ссылки, явные отсутствия optional-выходов и approval pins.",
-          "Существующие запуски обслуживать совместимым daemon по их сохранённому маршруту; при недоступности или нарушении целостности зависимый шаг удержать с указанием закреплённого поколения.",
-          "Обратный перенос выполнять только через freezing, новый route_epoch, fence кандидатов, полную копию и проверку истории и прав перед route CAS; до CAS владельцем остаётся исходный маршрут.",
-          "Старый daemon, не поддерживающий сохранённый маршрут или схему, не допускается; повторное включение требует устранения причины и нового behavioral и placement proof."
+          "Остановить приём запусков и отключить пользовательский поиск. Новые запуски удерживать без переключения хранилища или файлового обхода.",
+          "Сохранить PostgreSQL, исходные команды и квитанции, все поколения, источники, явные отсутствия, согласования, закреплённые объекты и проверенный архив. Остановка допуска не изменяет данные.",
+          "При отказе дождаться исходного владельца или восстановить проверенную копию PostgreSQL с объектами и непрерывным архивом. При физической потере учесть RPO 60 с. До сверки разрывов, актуальных прав и внешних эффектов удерживать затронутые запуски.",
+          "Совместимый daemon возобновляет подтверждённые операции по исходным ключам. Запрещены обратный перенос, двойная запись и резервный путь через SQLite. Повторный допуск требует всех доказательств на текущей сборке."
         ]
       },
       "sourceLane": "graphql",
       "enabledState": "enabled",
       "disabledReasonCode": null,
       "actionId": "rollout_contract_check:review-storage-design-valid",
-      "operatorMessage": "Проверка декларации разрешает планирование реализации. Новые допуски PostgreSQL и поиска остаются выключенными до behavioral proof и положительного placement trial.",
+      "operatorMessage": "Rollout contract preflight passed; implementation scheduling may continue.",
       "projectionIntegrity": "valid",
-      "cutoverPolicyRevision": "review-storage-placement-v1",
+      "cutoverPolicyRevision": "review-storage-postgresql-only-v6",
       "diagnosticRedaction": "none",
       "nextSteps": [
-        "register_and_implement_proposal_115_gate"
+        "continue_implementation_scheduling"
       ],
-      "storageBackend": "sqlite_indexed_v1",
+      "storageBackend": "postgresql_v1",
       "routeEpoch": 1,
       "routeAdmissionState": "open",
-      "acceptedRunGeneration": 4,
-      "acceptedReceiptId": "fixture-receipt-4",
+      "acceptedRunGeneration": null,
+      "acceptedReceiptId": null,
       "newPostgresqlAdmissionEnabled": false,
       "historySearchAdmissionEnabled": false,
       "nativeBehavioralGateStatus": "not_run",

@@ -15,6 +15,7 @@ EVIDENCE = HERE.parent
 REPO = EVIDENCE.parents[2]
 sys.path[:0] = [str(EVIDENCE / 'db'), str(EVIDENCE / 'native')]
 from forge_fixture import Client, Fixture, digest_file, new_key, wait_for
+from source_fixture import Relay, expected_task_providers
 
 
 def write(path, value):
@@ -41,13 +42,16 @@ def version(client, rid, number, name):
 
 
 class Lab(Fixture):
-    def __init__(self, binary, matrix=None):
+    def __init__(self, binary, matrix=None, *, source_confined=False):
         super().__init__(binary)
         self.matrix = matrix or REPO / 'examples/agents/codex-model-variant-matrix.v1.json'
         self.provider = self.root / 'archive-acp'
-        self.provider.write_text('#!' + sys.executable + '\n' + (HERE / 'peer.py').read_text())
+        self.relay = Relay(self) if source_confined else None
+        header = '#!/usr/bin/python3\nEXPECT_SOURCE_SCOPE = True\n' if source_confined else '#!' + sys.executable + '\n'
+        self.provider.write_text(header + (HERE / 'peer.py').read_text())
         self.provider.chmod(0o700)
-        shutil.copyfile(EVIDENCE / 'db' / 'forge_fixture.py', self.root / 'forge_fixture.py')
+        if not source_confined:
+            shutil.copyfile(EVIDENCE / 'db' / 'forge_fixture.py', self.root / 'forge_fixture.py')
         self.plans = self.root / 'fixture-plans'
         self.plans.mkdir()
         (self.root / 'payloads').mkdir()
@@ -60,6 +64,59 @@ class Lab(Fixture):
         (home / '.codex' / 'config.toml').write_text('')
         self.registry = self.root / 'registry.yaml'
         self.registry.write_text('mcp:\n  context7:\n    command: /usr/bin/false\n  xcode:\n    type: xcode_broker\n')
+
+    def source_environment(self):
+        if self.relay is None:
+            return {}
+        digest = sha(self.provider.read_bytes())
+        pins = {'schema':'execution_source_provider_pins_v1', 'providers':[
+            {'provider':provider, 'peer_sha256':digest} for provider in ('codex','claude','gemini')]}
+        return {'CHAINWORKS_SOURCE_PROVIDER_PINS':json.dumps(pins)}
+
+    def start_relay(self):
+        if self.relay is not None:
+            self.relay.start()
+
+    def stop(self, *, crash=False):
+        try:
+            if self.relay is not None:
+                self.relay.stop()
+        finally:
+            super().stop(crash=crash)
+
+    def collect_and_close(self, output):
+        """Keep the original failure while finishing every owned teardown operation."""
+        primary = sys.exc_info()[1]
+        failed = []
+        log = self.root / 'daemon.log'
+        operations = [('stop', self.stop)]
+        if log.exists():
+            operations.append(('daemon log',lambda: shutil.copyfile(log,output/'daemon.log')))
+        if self.events.exists():
+            operations.append(('peer events',lambda: shutil.copytree(self.events,output/'peer-events',dirs_exist_ok=True)))
+        operations.append(('owned directory', lambda: shutil.rmtree(self.root)))
+        for operation, action in operations:
+            try:
+                action()
+            except Exception as error:
+                failed.append((operation,error))
+        if failed:
+            detail = {name:str(error) for name,error in failed}
+            try:
+                write(output/'teardown-failure.json',detail)
+            except Exception as capture_error:
+                detail['teardown evidence'] = str(capture_error)
+            if primary is not None:
+                primary.add_note(f"Private fixture teardown: {detail}")
+            else:
+                raise failed[0][1]
+
+    def start_session_process(self, *args, **kwargs):
+        if 'CHAINWORKS_QUALIFICATION_SESSION_REGISTRIES' in os.environ:
+            import runpy
+            launcher = runpy.run_path(str(REPO / 'scripts/review-storage-process.py'))['SessionProcess']
+            return launcher(*args, **kwargs)
+        return subprocess.Popen(*args, **kwargs)
 
     def start(self):
         with socket.socket() as reservation:
@@ -78,9 +135,10 @@ class Lab(Fixture):
                'RUST_LOG': 'info,db::writer=debug,db::pool=debug'}
         for name in ('CODEX', 'CLAUDE', 'AUGGIE', 'ANTIGRAVITY', 'GEMINI', 'JUNIE'):
             env[f'CHAINWORKS_{name}_ACP_BINARY'] = str(self.provider)
+        env.update(self.source_environment())
         write(self.root / 'client-port.json', self.port)
         with (self.root / 'daemon.log').open('ab') as log:
-            self.process = subprocess.Popen([self.binary], cwd=self.root, env=env, stdin=subprocess.DEVNULL,
+            self.process = self.start_session_process([self.binary], cwd=self.root, env=env, stdin=subprocess.DEVNULL,
                                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         def ready():
             if self.process.poll() is not None:
@@ -91,6 +149,7 @@ class Lab(Fixture):
             except (OSError, RuntimeError):
                 return False
         wait_for(ready, timeout=30, description='isolated MCP startup')
+        self.start_relay()
 
     def put(self, data):
         key = sha(data)
@@ -133,6 +192,9 @@ class Lab(Fixture):
         write(self.plans / f'{label}.json', fixture)
         info = self.client.call('ideas.create', {'title': label, 'workspace_root_path': str(ws),
                                 'body': idea_body, 'idempotency_key': new_key()})
+        if self.relay is not None:
+            providers = expected_task_providers(workflow,json.loads(catalog))
+            self.relay.plans[info['idea']['id']] = (label, fixture, providers)
         args = {'idea_id': info['idea']['id'], 'idempotency_key': new_key(),
                 'workflow_title': 'P117 isolated replay', 'workflow_id': workflow['workflow']['id'],
                 'workspace_root': str(ws), 'artifact_root': str(ws / '.chainworks'),
@@ -163,6 +225,9 @@ class Lab(Fixture):
                 'workflow_snapshot_hash': stored[0]['workflow_snapshot_hash']}
 
     def log_events(self):
+        if self.relay is not None:
+            self.relay.check()
+            return sorted((read(p) for p in self.events.glob('*.json')),key=lambda e:(e['mono'],e['pid']))
         return [read(path) for path in sorted(self.events.glob('*.json'))]
 
 

@@ -174,7 +174,7 @@ impl PreparedStageRetry {
         &self,
         tx: &mut db::writer::QueuedTransaction,
     ) -> Result<()> {
-        sqlx::query("UPDATE runs SET status = ?1, current_state = ?2 WHERE id = ?3")
+        sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
             .bind(RunStatus::Running.to_string())
             .bind(self.stage.stage_id.as_str())
             .bind(self.stage.run_id.to_string())

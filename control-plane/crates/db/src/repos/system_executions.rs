@@ -1,10 +1,10 @@
 use anyhow::{Context, Result};
 
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
 use domain::routing::SystemExecution;
 
-pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, exec: &SystemExecution) -> Result<()> {
+pub async fn insert_tx(tx: &mut Transaction<'_, Postgres>, exec: &SystemExecution) -> Result<()> {
     insert_system_execution_query(exec)
         .execute(&mut **tx)
         .await
@@ -12,7 +12,7 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, exec: &SystemExecution)
     Ok(())
 }
 
-pub async fn insert(pool: &SqlitePool, exec: &SystemExecution) -> Result<()> {
+pub async fn insert(pool: &PgPool, exec: &SystemExecution) -> Result<()> {
     let mut tx = crate::writer::begin_registered_immediate_transaction(
         pool,
         crate::writer::class_a_operation(

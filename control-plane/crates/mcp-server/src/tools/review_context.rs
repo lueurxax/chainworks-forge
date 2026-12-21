@@ -13,7 +13,7 @@ use domain::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::protocol::{JsonRpcResponse, McpTool};
 
@@ -131,7 +131,7 @@ pub fn tool_specs() -> Vec<McpTool> {
 
 pub async fn execute(
     tool: &str,
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: Value,
     principal: &auth::Principal,
 ) -> Result<Value> {
@@ -241,7 +241,7 @@ pub async fn execute(
                    JOIN workflow_output_objects o ON o.sha256=v.sha256
                    WHERE v.run_id=g.run_id AND v.name=a.name AND v.sha256=a.checksum_sha256 LIMIT 1))
                  FROM artifact_contract_generations g JOIN artifacts a ON a.id=g.artifact_id AND a.run_id=g.run_id
-                 WHERE g.run_id=? AND g.generation_id=?")
+                 WHERE g.run_id=$1 AND g.generation_id=$2")
                 .bind(args.run_id.to_string()).bind(generation_id).fetch_optional(pool).await?;
             let (actual_name, pinned_sha256, accepted_size) = metadata.ok_or(EvidenceError::NotFound)?;
             if actual_name != *name || pinned_sha256.is_none() {
@@ -267,7 +267,7 @@ pub async fn execute(
 
 async fn admission(
     tool: &str,
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: Value,
     principal: &auth::Principal,
 ) -> Result<Value> {
@@ -356,7 +356,7 @@ async fn admission(
 }
 
 pub async fn authorized_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     principal: &auth::Principal,
 ) -> Result<Value> {

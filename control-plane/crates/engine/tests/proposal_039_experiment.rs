@@ -64,8 +64,8 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
     assert_ne!(target.plan.catalog_snapshot_hash, old_catalog_hash);
     assert_eq!(target.plan.initial_state, "state_4_proposal_reviewed");
 
-    let pool = db::pool::create_pool(&format!(
-        "sqlite://{}",
+    let pool = pg_fixture::open(&format!(
+        "{}",
         temp.path().join("fixture.db").display()
     ))
     .await
@@ -149,8 +149,13 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
         .unwrap()
         .is_none());
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM work_items"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM work_items"),
         0
     );
     pool.close().await;
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

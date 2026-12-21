@@ -1,5 +1,7 @@
 use std::path::Path;
-use std::process::Command;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::Command;
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -98,14 +100,14 @@ impl PushReceiver {
     /// Probe the receiving repository, independently of local HEAD or a remote
     /// tracking ref. An absent ref is a mismatch; transport failure is unknown.
     pub(crate) async fn advertised(&self, root: &str, target: &str) -> Result<Option<String>> {
-        let mut cmd = tokio::process::Command::new("git");
+        let mut cmd = Command::new("git");
         cmd.current_dir(root)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .kill_on_drop(true)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
             .args(["ls-remote", "--refs", "--exit-code", "--", &self.0, target]);
-        let output = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
+        let output = super::process::run(&mut cmd, Duration::from_secs(10))
             .await
-            .context("Git receiver read timed out")?
             .context("cannot read Git receiver")?;
         if output.status.code() == Some(2) {
             return Ok(None);
@@ -330,17 +332,16 @@ impl GitReleaseService {
     }
 
     async fn run_git(&self, args: &[&str], directory: &Path) -> Result<String> {
-        let args_owned: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-        let directory = directory.to_path_buf();
-        let output = tokio::task::spawn_blocking(move || {
+        let output = super::process::run(
             Command::new("git")
                 .current_dir(directory)
-                .args(&args_owned)
-                .output()
-        })
-        .await
-        .context("join git process task")?
-        .with_context(|| format!("spawn git {:?}", args))?;
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .args(args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+            Duration::from_secs(120),
+        )
+        .await?;
 
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).to_string())

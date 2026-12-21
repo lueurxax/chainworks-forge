@@ -56,8 +56,8 @@ fn write_report(path: &std::path::Path, fields: &ReportFields) {
 async fn p039_nonempty_report_and_receipt_persist_middle_chain_provenance() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let db_url = format!("sqlite://{}?mode=rwc", root.join("readback.db").display());
-    let pool = db::pool::create_pool(&db_url).await.unwrap();
+    let db_url = format!("{}", root.join("readback.db").display());
+    let pool = crate::pg_fixture::open(&db_url).await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
         .await
         .unwrap();
@@ -72,12 +72,12 @@ async fn p039_nonempty_report_and_receipt_persist_middle_chain_provenance() {
     for path in [&workspace, &source_root, &target_root] {
         std::fs::create_dir_all(path).unwrap();
     }
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'P039 fixture','Body','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'P039 fixture','Body','2026-09-20T00:00:00Z')")
         .bind(a.to_string()).execute(&pool).await.unwrap();
     for (run, status, artifacts_root) in
         [(a, "completed", &source_root), (b, "blocked", &target_root)]
     {
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,worktree_root,started_at) VALUES (?,?,?,'fixture','Fixture',?,?,?,'2026-09-20T00:00:00Z')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,worktree_root,started_at) VALUES ($1,$2,$3,'fixture','Fixture',$4,$5,$6,'2026-09-20T00:00:00Z')")
             .bind(run.to_string()).bind(a.to_string()).bind(status)
             .bind(workspace.to_str().unwrap()).bind(artifacts_root.to_str().unwrap())
             .bind(workspace.to_str().unwrap()).execute(&pool).await.unwrap();
@@ -111,9 +111,9 @@ async fn p039_nonempty_report_and_receipt_persist_middle_chain_provenance() {
         (&incoming, a, b, "activated"),
         (&outgoing, b, c, "needs_reconciliation"),
     ] {
-        sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2026-09-20T00:00:00Z')")
+        sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}','2026-09-20T00:00:00Z')")
             .bind(operation).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,holds_json,created_at,updated_at,deadline_at) VALUES (?,?,?,?,?,'fixture',?,?,'implementation_restart_v1',?,'fixture-plan',?,'fixture-target',?,?,?,?,?,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
+        sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,holds_json,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,$5,'fixture',$6,$7,'implementation_restart_v1',$8,'fixture-plan',$9,'fixture-target',$10,$11,$12,$13,$14,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
             .bind(operation).bind(source.to_string()).bind(a.to_string()).bind(successor.to_string())
             .bind((phase == "activated").then(|| successor.to_string())).bind(operation)
             .bind("a".repeat(64)).bind(phase).bind("b".repeat(64)).bind("c".repeat(64))
@@ -162,7 +162,7 @@ async fn p039_nonempty_report_and_receipt_persist_middle_chain_provenance() {
         artifacts::insert(&pool, &artifact).await.unwrap();
         let input_id = uuid::Uuid::new_v4().to_string();
         let digest = file_sha256(&installed_path);
-        sqlx::query("INSERT INTO run_continuation_inputs(input_id,operation_id,ordinal,successor_run_id,role,source_kind,source_id,source_run_id,original_artifact_id,source_schema,content_sha256,target_logical_name,target_relative_path,installed,historical_relation_json) VALUES (?,?,?,?,?,'artifact',?,?,?,?,?,?,?,1,'{}')")
+        sqlx::query("INSERT INTO run_continuation_inputs(input_id,operation_id,ordinal,successor_run_id,role,source_kind,source_id,source_run_id,original_artifact_id,source_schema,content_sha256,target_logical_name,target_relative_path,installed,historical_relation_json) VALUES ($1,$2,$3,$4,$5,'artifact',$6,$7,$8,$9,$10,$11,$12,1,'{}')")
             .bind(&input_id).bind(&incoming).bind(ordinal).bind(b.to_string()).bind(role)
             .bind(artifact.id.to_string()).bind(a.to_string()).bind(artifact.id.to_string())
             .bind(schema).bind(&digest).bind(name).bind(format!("{name}.json"))
@@ -249,7 +249,7 @@ async fn p039_nonempty_report_and_receipt_persist_middle_chain_provenance() {
     drop(executor);
     pool.close().await;
 
-    let pool = db::pool::create_pool(&db_url).await.unwrap();
+    let pool = crate::pg_fixture::open(&db_url).await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
         .await
         .unwrap();
@@ -341,7 +341,7 @@ async fn p039_nonempty_report_and_receipt_persist_middle_chain_provenance() {
     assert_eq!(std::fs::read(receipt_path).unwrap(), before_receipt);
     assert_eq!(artifacts::list_by_run(&pool, b).await.unwrap().len(), 2);
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM agent_executions"),
+        pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM agent_executions"),
         0
     );
     pool.close().await;

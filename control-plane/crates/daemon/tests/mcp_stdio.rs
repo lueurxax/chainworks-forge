@@ -3,41 +3,24 @@ use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
-fn control_plane_binary() -> PathBuf {
-    let configured = PathBuf::from(
-        std::env::var("CARGO_BIN_EXE_control-plane")
-            .expect("cargo should provide path to control-plane test binary"),
-    );
-    if configured
-        .file_name()
-        .is_some_and(|name| name == "control-plane")
-    {
-        return configured;
-    }
-    let sibling = configured
-        .parent()
-        .and_then(|deps| deps.parent())
-        .map(|debug_dir| debug_dir.join("control-plane"));
-    match sibling {
-        Some(candidate) if candidate.exists() => candidate,
-        _ => configured,
-    }
-}
+#[path = "support/historical.rs"]
+mod historical;
 
 #[test]
 fn mcp_mode_keeps_stdout_protocol_clean_for_initialize() {
-    let binary = control_plane_binary();
+    let (home, principal_path) = write_principal_fixture();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(pg_fixture::daemon(home.path(), None))
+        .unwrap();
 
-    let db_path = temp_db_path("mcp-stdio");
-    let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let principal_path = write_principal_fixture("mcp-stdio-principals");
-
-    let mut child = Command::new(&binary)
-        .env("MODE", "mcp")
-        .env("DATABASE_URL", database_url)
+    let mut child = historical::command(home.path())
+        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
         .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -68,21 +51,21 @@ fn mcp_mode_keeps_stdout_protocol_clean_for_initialize() {
 
     let _ = child.kill();
     let _ = child.wait();
-    let _ = fs::remove_file(db_path);
     let _ = fs::remove_file(principal_path);
 }
 
 #[test]
 fn test_mcp_stdio_rejects_first_frame_other_than_initialize() {
-    let binary = control_plane_binary();
+    let (home, principal_path) = write_principal_fixture();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(pg_fixture::daemon(home.path(), None))
+        .unwrap();
 
-    let db_path = temp_db_path("mcp-stdio-preinit");
-    let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let principal_path = write_principal_fixture("mcp-stdio-preinit-principals");
-
-    let mut child = Command::new(binary)
-        .env("MODE", "mcp")
-        .env("DATABASE_URL", database_url)
+    let mut child = historical::command(home.path())
+        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
         .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -111,21 +94,21 @@ fn test_mcp_stdio_rejects_first_frame_other_than_initialize() {
     assert_eq!(response["error"]["message"], "server not initialized");
 
     assert_child_exits(&mut child, Duration::from_secs(2));
-    let _ = fs::remove_file(db_path);
     let _ = fs::remove_file(principal_path);
 }
 
 #[test]
 fn test_mcp_stdio_rejects_initialize_without_principal_token() {
-    let binary = control_plane_binary();
+    let (home, principal_path) = write_principal_fixture();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(pg_fixture::daemon(home.path(), None))
+        .unwrap();
 
-    let db_path = temp_db_path("mcp-stdio-missing-token");
-    let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let principal_path = write_principal_fixture("mcp-stdio-missing-token-principals");
-
-    let mut child = Command::new(binary)
-        .env("MODE", "mcp")
-        .env("DATABASE_URL", database_url)
+    let mut child = historical::command(home.path())
+        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
         .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -155,23 +138,21 @@ fn test_mcp_stdio_rejects_initialize_without_principal_token() {
     assert_eq!(response["error"]["message"], "unauthorized");
 
     assert_child_exits(&mut child, Duration::from_secs(2));
-    let _ = fs::remove_file(db_path);
     let _ = fs::remove_file(principal_path);
 }
 
 #[test]
 fn test_mcp_stdio_rejects_initialize_with_unknown_principal_token() {
-    let binary = control_plane_binary();
+    let (home, principal_path) = write_principal_fixture();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(pg_fixture::daemon(home.path(), None))
+        .unwrap();
 
-    let db_path = temp_db_path("mcp-stdio-unknown-token");
-    let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let principal_path = secure_principal_path("mcp-stdio-principals");
-    fs::write(&principal_path, principal_fixture_json()).expect("write principal fixture");
-    set_owner_only_permissions(&principal_path);
-
-    let mut child = Command::new(binary)
-        .env("MODE", "mcp")
-        .env("DATABASE_URL", database_url)
+    let mut child = historical::command(home.path())
+        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
         .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -201,21 +182,21 @@ fn test_mcp_stdio_rejects_initialize_with_unknown_principal_token() {
     assert_eq!(response["error"]["message"], "unauthorized");
 
     assert_child_exits(&mut child, Duration::from_secs(2));
-    let _ = fs::remove_file(db_path);
     let _ = fs::remove_file(principal_path);
 }
 
 #[test]
 fn test_mcp_stdio_binds_principal_for_session_lifetime() {
-    let binary = control_plane_binary();
+    let (home, principal_path) = write_principal_fixture();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(pg_fixture::daemon(home.path(), None))
+        .unwrap();
 
-    let db_path = temp_db_path("mcp-stdio-session");
-    let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let principal_path = write_principal_fixture("mcp-stdio-session-principals");
-
-    let mut child = Command::new(binary)
-        .env("MODE", "mcp")
-        .env("DATABASE_URL", database_url)
+    let mut child = historical::command(home.path())
+        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
         .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -250,21 +231,21 @@ fn test_mcp_stdio_binds_principal_for_session_lifetime() {
 
     let _ = child.kill();
     let _ = child.wait();
-    let _ = fs::remove_file(db_path);
     let _ = fs::remove_file(principal_path);
 }
 
 #[test]
 fn sec_high_001_mcp_stdio_revalidates_session_after_principal_revocation() {
-    let binary = control_plane_binary();
+    let (home, principal_path) = write_principal_fixture();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(pg_fixture::daemon(home.path(), None))
+        .unwrap();
 
-    let db_path = temp_db_path("mcp-stdio-live-revoke");
-    let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let principal_path = write_principal_fixture("mcp-stdio-live-revoke-principals");
-
-    let mut child = Command::new(binary)
-        .env("MODE", "mcp")
-        .env("DATABASE_URL", database_url)
+    let mut child = historical::command(home.path())
+        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
         .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
         .env("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")
         .stdin(Stdio::piped())
@@ -305,21 +286,21 @@ fn sec_high_001_mcp_stdio_revalidates_session_after_principal_revocation() {
     assert_eq!(response["error"]["message"], "unauthorized");
 
     assert_child_exits(&mut child, Duration::from_secs(2));
-    let _ = fs::remove_file(db_path);
     let _ = fs::remove_file(principal_path);
 }
 
 #[test]
 fn sec_high_001_mcp_stdio_revalidates_session_after_principal_disabled() {
-    let binary = control_plane_binary();
+    let (home, principal_path) = write_principal_fixture();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(pg_fixture::daemon(home.path(), None))
+        .unwrap();
 
-    let db_path = temp_db_path("mcp-stdio-live-disable");
-    let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let principal_path = write_principal_fixture("mcp-stdio-live-disable-principals");
-
-    let mut child = Command::new(binary)
-        .env("MODE", "mcp")
-        .env("DATABASE_URL", database_url)
+    let mut child = historical::command(home.path())
+        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
         .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
         .env("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")
         .stdin(Stdio::piped())
@@ -360,21 +341,21 @@ fn sec_high_001_mcp_stdio_revalidates_session_after_principal_disabled() {
     assert_eq!(response["error"]["message"], "unauthorized");
 
     assert_child_exits(&mut child, Duration::from_secs(2));
-    let _ = fs::remove_file(db_path);
     let _ = fs::remove_file(principal_path);
 }
 
 #[test]
 fn sec_high_001_mcp_stdio_revalidates_session_after_principal_rescope() {
-    let binary = control_plane_binary();
+    let (home, principal_path) = write_principal_fixture();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(pg_fixture::daemon(home.path(), None))
+        .unwrap();
 
-    let db_path = temp_db_path("mcp-stdio-live-rescope");
-    let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let principal_path = write_principal_fixture("mcp-stdio-live-rescope-principals");
-
-    let mut child = Command::new(binary)
-        .env("MODE", "mcp")
-        .env("DATABASE_URL", database_url)
+    let mut child = historical::command(home.path())
+        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
         .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
         .env("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")
         .stdin(Stdio::piped())
@@ -426,21 +407,21 @@ fn sec_high_001_mcp_stdio_revalidates_session_after_principal_rescope() {
 
     let _ = child.kill();
     let _ = child.wait();
-    let _ = fs::remove_file(db_path);
     let _ = fs::remove_file(principal_path);
 }
 
 #[test]
 fn test_mcp_stdio_rejects_reinitialize_mid_session() {
-    let binary = control_plane_binary();
+    let (home, principal_path) = write_principal_fixture();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(pg_fixture::daemon(home.path(), None))
+        .unwrap();
 
-    let db_path = temp_db_path("mcp-stdio-reinitialize");
-    let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let principal_path = write_principal_fixture("mcp-stdio-reinit-principals");
-
-    let mut child = Command::new(binary)
-        .env("MODE", "mcp")
-        .env("DATABASE_URL", database_url)
+    let mut child = historical::command(home.path())
+        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
         .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -472,7 +453,6 @@ fn test_mcp_stdio_rejects_reinitialize_mid_session() {
 
     let _ = child.kill();
     let _ = child.wait();
-    let _ = fs::remove_file(db_path);
     let _ = fs::remove_file(principal_path);
 }
 
@@ -482,30 +462,16 @@ fn read_json_line<R: BufRead>(reader: &mut R) -> serde_json::Value {
     serde_json::from_str(line.trim()).expect("stdio response should be JSON")
 }
 
-fn write_principal_fixture(prefix: &str) -> PathBuf {
-    let principal_path = secure_principal_path(prefix);
+fn write_principal_fixture() -> (tempfile::TempDir, PathBuf) {
+    // The shim socket lives under HOME and must fit the Unix address limit.
+    let home = tempfile::tempdir_in("/tmp").expect("create isolated MCP home");
+    #[cfg(unix)]
+    fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700))
+        .expect("set principal fixture directory permissions");
+    let principal_path = home.path().join("principals.json");
     fs::write(&principal_path, principal_fixture_json()).expect("write principal fixture");
     set_owner_only_permissions(&principal_path);
-    principal_path
-}
-
-fn secure_principal_path(prefix: &str) -> PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::from_secs(0))
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("{prefix}-{unique}"));
-    fs::create_dir(&dir).expect("create secure principal fixture directory");
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&dir)
-            .expect("principal fixture directory metadata")
-            .permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&dir, permissions)
-            .expect("set principal fixture directory permissions");
-    }
-    dir.join("principals.json")
+    (home, principal_path)
 }
 
 fn principal_fixture_json() -> &'static str {
@@ -611,10 +577,9 @@ fn assert_child_exits(child: &mut std::process::Child, timeout: Duration) {
     }
 }
 
-fn temp_db_path(prefix: &str) -> PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::from_secs(0))
-        .as_nanos();
-    std::env::temp_dir().join(format!("{prefix}-{unique}.db"))
+mod pg_fixture {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../db/src/test_postgres.rs"
+    ));
 }

@@ -1,11 +1,11 @@
 use anyhow::{Context, Result};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::path::{Path, PathBuf};
 
 use db::repos::{
     artifact_contracts, cancel_late_output_overflow as cancel_late_output_overflow_repo, closeout,
     code_writer_completion_receipts, escalation as escalation_repo, legacy_discovery_overrides,
-    projections, rollout_contract_checks, runs, side_effects,
+    rollout_contract_checks, runs, side_effects,
 };
 use domain::commands::{
     CancelRunCmd, Command, ForceReconcileSideEffectCmd, KnowledgeCapsuleIgnoreCmd, MainSyncMode,
@@ -22,6 +22,8 @@ use engine::command_handler::{validate_caller_request_id, CommandHandler};
 
 use crate::protocol::McpTool;
 use crate::request_context::mcp_caller;
+
+mod list;
 
 const P083_LIFECYCLE_RESPONSE_SCHEMA_VERSION: &str = "p083_lifecycle_response_v1";
 
@@ -674,7 +676,7 @@ pub fn tool_specs() -> Vec<McpTool> {
 pub async fn execute(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     cmd_handler: &CommandHandler,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -692,7 +694,7 @@ pub async fn execute(
 pub async fn execute_with_readback_config(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     cmd_handler: &CommandHandler,
     principal: &auth::Principal,
     config: engine::run_carry_forward::readback::ReadbackConfig,
@@ -719,7 +721,7 @@ pub async fn execute_with_readback_config(
 async fn execute_inner(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     cmd_handler: &CommandHandler,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -827,7 +829,7 @@ async fn execute_inner(
                     serde_json::Value::String(commanded.journal_id),
                 );
             }
-            attach_implementation_self_assessment_summary(pool, value, true, principal).await
+            attach_implementation_self_assessment_summary(pool, value, true, principal, None).await
         }
 
         "runs.get" => {
@@ -892,9 +894,14 @@ async fn execute_inner(
                             );
                         }
                     }
-                    let value =
-                        attach_implementation_self_assessment_summary(pool, value, is_operator, principal)
-                            .await?;
+                    let value = attach_implementation_self_assessment_summary(
+                        pool,
+                        value,
+                        is_operator,
+                        principal,
+                        None,
+                    )
+                    .await?;
                     // P077 BLK-004: attach closeout_readiness_summary parity on runs.get.
                     let value = attach_closeout_readiness_summary(pool, value).await?;
                     let mut value = value;
@@ -943,18 +950,7 @@ async fn execute_inner(
 
         "runs.list" => {
             let started = std::time::Instant::now();
-            let is_operator = principal.class == auth::PrincipalClass::Operator;
-            let items = projections::list_active_projection(pool).await?;
-            let mut values = Vec::with_capacity(items.len());
-            for item in items {
-                let mut value = serde_json::to_value(item)?;
-                redact_run_projection_paths(&mut value, is_operator);
-                let value =
-                    attach_implementation_self_assessment_summary(pool, value, is_operator, principal).await?;
-                let mut value=value;
-                if let Some(id)=value.get("id").or_else(||value.get("run_id")).and_then(serde_json::Value::as_str) {let run_id:RunId=id.parse()?;graphql_server::review_context::protect_run_json(pool,run_id,principal,&mut value).await?;}
-                values.push(value);
-            }
+            let values = list::read(pool, principal).await?;
             db::metrics::record_hot_read_latency("runs.list", started.elapsed());
             Ok(serde_json::Value::Array(values))
         }
@@ -1857,17 +1853,18 @@ fn parse_main_sync_recovery_decision(value: &str) -> Result<MainSyncRecoveryDeci
 }
 
 async fn attach_implementation_self_assessment_summary(
-    pool: &SqlitePool,
+    pool: &PgPool,
     mut value: serde_json::Value,
     is_operator: bool,
     principal: &auth::Principal,
+    list: Option<(&list::Metadata, &tokio::sync::OnceCell<serde_json::Value>)>,
 ) -> Result<serde_json::Value> {
     let run_id = value
         .get("id")
         .and_then(|id| id.as_str())
         .and_then(|id| id.parse::<RunId>().ok());
     let summary = match run_id {
-        Some(run_id) => {
+        Some(run_id) if list.is_none_or(|(row, _)| row.assessment) => {
             artifact_contracts::find_active_implementation_self_assessment_summary(pool, run_id)
                 .await?
                 .map(|stored| {
@@ -1878,7 +1875,7 @@ async fn attach_implementation_self_assessment_summary(
                 })
                 .transpose()?
         }
-        None => None,
+        _ => None,
     };
 
     // HIGH-002: rollout_contract_readback, code_writer_completion_receipts, and
@@ -1886,16 +1883,10 @@ async fn attach_implementation_self_assessment_summary(
     // Only fetch and attach these for Operator principals.
     let rollout_contract_readback = if is_operator {
         match run_id {
-            Some(run_id) => match engine::p114_rollout::readback(pool, run_id, "mcp").await? {
-                Some(readback) => Some(readback),
-                None => rollout_contract_checks::find_terminal_rollout_contract_check_for_run(
-                    pool,
-                    run_id.inner(),
-                )
-                .await?
-                .map(|check| check.operator_readback_json_for_lane("mcp")),
-            },
-            None => None,
+            Some(run_id) if list.is_none_or(|(row, _)| row.rollout) => {
+                Some(crate::server::rollout_contract_readback_json(pool, run_id, "mcp").await?)
+            }
+            _ => None,
         }
     } else {
         None
@@ -1915,9 +1906,11 @@ async fn attach_implementation_self_assessment_summary(
                 if let Some(projected) = projected_implementation_completion {
                     Some((serde_json::Value::Null, projected))
                 } else {
-                    let canonical_receipts =
-                        code_writer_completion_receipts::list_canonical_by_run(pool, run_id)
-                            .await?;
+                    let canonical_receipts = if list.is_none_or(|(row, _)| row.receipts) {
+                        code_writer_completion_receipts::list_canonical_by_run(pool, run_id).await?
+                    } else {
+                        Vec::new()
+                    };
                     let implementation_completion = serde_json::to_value(
                         domain::code_writer_completion::project_implementation_completion(
                             &canonical_receipts,
@@ -1936,7 +1929,15 @@ async fn attach_implementation_self_assessment_summary(
     };
     let side_effect_readback = if is_operator {
         match run_id {
-            Some(run_id) => build_side_effect_readback(pool, run_id, principal).await?,
+            Some(run_id) => {
+                build_side_effect_readback(
+                    pool,
+                    run_id,
+                    principal,
+                    list.is_none_or(|(row, _)| row.effects),
+                )
+                .await?
+            }
             None => None,
         }
     } else {
@@ -1969,7 +1970,13 @@ async fn attach_implementation_self_assessment_summary(
             );
             let mut enriched_rollout = rollout_contract_readback.unwrap_or(serde_json::Value::Null);
             if let Some(run_id) = run_id {
-                enrich_rollout_contract_readback_p083(pool, &mut enriched_rollout, run_id).await?;
+                enrich_rollout_contract_readback_p083(
+                    pool,
+                    &mut enriched_rollout,
+                    run_id,
+                    list.map(|(_, migrations)| migrations),
+                )
+                .await?;
             }
             object.insert("rollout_contract_readback".to_string(), enriched_rollout);
             object.insert(
@@ -1982,8 +1989,17 @@ async fn attach_implementation_self_assessment_summary(
     Ok(value)
 }
 
-async fn build_side_effect_readback(pool: &SqlitePool, run_id: RunId, principal: &auth::Principal) -> Result<Option<serde_json::Value>> {
-    let unresolved = side_effects::list_unresolved_for_run(pool, &run_id.to_string()).await?;
+async fn build_side_effect_readback(
+    pool: &PgPool,
+    run_id: RunId,
+    principal: &auth::Principal,
+    has_effects: bool,
+) -> Result<Option<serde_json::Value>> {
+    let unresolved = if has_effects {
+        side_effects::list_unresolved_for_run(pool, &run_id.to_string()).await?
+    } else {
+        Vec::new()
+    };
     if !unresolved.is_empty() && !graphql_server::review_context::side_effects::visible(pool, run_id, principal).await? {
         return Ok(None);
     }
@@ -2083,9 +2099,10 @@ fn side_effect_operator_next_action(
 ///
 /// Mutates the readback JSON in-place; no-op if rollout_contract_readback is null.
 async fn enrich_rollout_contract_readback_p083(
-    pool: &SqlitePool,
+    pool: &PgPool,
     readback: &mut serde_json::Value,
     run_id: RunId,
+    migrations: Option<&tokio::sync::OnceCell<serde_json::Value>>,
 ) -> anyhow::Result<()> {
     let Some(obj) = readback.as_object_mut() else {
         return Ok(());
@@ -2163,23 +2180,23 @@ async fn enrich_rollout_contract_readback_p083(
     );
 
     // p083_shutdown_queue_rank: load the latest queue_rank for unrecovered receipts for this run.
-    let queue_rank: serde_json::Value = load_latest_shutdown_queue_rank(pool, run_id).await;
+    let queue_rank = serde_json::to_value(
+        db::repos::shutdown_receipts::latest_queue_rank(pool, &run_id.to_string()).await?,
+    )?;
     obj.insert("p083_shutdown_queue_rank".to_string(), queue_rank);
 
     // MISSING-009: P083 migration readback parity.
     // Every MCP rollout readback lane must include applied_migrations with logical_id, filename,
     // sha256, dependencies, applied_at, schema_version, state, and verification_query_result.
-    let migration_rows = rollout_contract_checks::p083_migration_readback(pool)
-        .await
-        .unwrap_or_default();
-    let migration_json: Vec<serde_json::Value> = migration_rows
-        .iter()
-        .map(|r| serde_json::to_value(r).unwrap_or(serde_json::Value::Null))
-        .collect();
-    obj.insert(
-        "applied_migrations".to_string(),
-        serde_json::Value::Array(migration_json),
-    );
+    let load_migrations = || async {
+        let rows = rollout_contract_checks::p083_migration_readback(pool).await?;
+        Ok::<_, anyhow::Error>(serde_json::to_value(rows)?)
+    };
+    let migration_json = match migrations {
+        Some(shared) => shared.get_or_try_init(load_migrations).await?.clone(),
+        None => load_migrations().await?,
+    };
+    obj.insert("applied_migrations".to_string(), migration_json);
 
     // MISSING-004 / post_cancel_late_output_contract_v1.readback_fields: include
     // p083_cancel_late_output_overflow in MCP rollout readback lane per rollout_readback_api_parity_v1.
@@ -2187,8 +2204,7 @@ async fn enrich_rollout_contract_readback_p083(
     // overflow_kind, dropped_message_count, dropped_byte_count, quarantine_uri,
     // reservation_release_state, projection_mutation_blocked.
     let overflow_rows = cancel_late_output_overflow_repo::find_by_run_id(pool, &run_id.to_string())
-        .await
-        .unwrap_or_default();
+        .await?;
     let overflow_json: Vec<serde_json::Value> = overflow_rows
         .iter()
         .map(|r| {
@@ -2216,36 +2232,12 @@ async fn enrich_rollout_contract_readback_p083(
 
 /// Load the latest queue_rank from shutdown_interrupted_receipts for any provider session
 /// linked to this run. Returns null if no unrecovered queued_no_signal receipts exist.
-async fn load_latest_shutdown_queue_rank(pool: &SqlitePool, run_id: RunId) -> serde_json::Value {
-    let result: Option<i64> = sqlx::query_scalar(
-        r#"SELECT r.queue_rank
-             FROM shutdown_interrupted_receipts r
-             JOIN provider_sessions ps ON ps.provider_session_id = r.provider_session_id
-            WHERE ps.run_id = ?1
-              AND r.interrupted_state = 'queued_no_signal'
-              AND r.recovered_at IS NULL
-              AND r.queue_rank IS NOT NULL
-            ORDER BY r.shutdown_epoch DESC, r.receipt_generation DESC
-            LIMIT 1"#,
-    )
-    .bind(run_id.to_string())
-    .fetch_optional(pool)
-    .await
-    .unwrap_or(None)
-    .flatten();
-
-    match result {
-        Some(rank) => serde_json::Value::Number(rank.into()),
-        None => serde_json::Value::Null,
-    }
-}
-
 /// P077 BLK-004: Attach closeout_readiness_summary to a run JSON value.
 ///
 /// Routes through CloseoutReadinessSummaryAccessor (R14 §architecture.single_accessor)
 /// so GraphQL, MCP runs.get/list, and exported projections all share one typed shape.
 async fn attach_closeout_readiness_summary(
-    pool: &SqlitePool,
+    pool: &PgPool,
     mut value: serde_json::Value,
 ) -> Result<serde_json::Value> {
     let run_id = value
@@ -2293,7 +2285,7 @@ const ESCALATION_MAX_EXEC_METAS_PER_LEDGER: usize = 100;
 /// Authorization: call only for Operator principals; use build_escalation_readback_summary_json
 /// for Agent/Observer principals.
 pub async fn build_escalation_readback_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     // Fetch the capped page of ledgers plus aggregate totals from separate COUNT queries
@@ -2423,7 +2415,7 @@ pub async fn build_escalation_readback_json(
 /// SEC-004: dominant_pause_reason_raw is intentionally excluded — it leaks summary operator
 /// hint intent to non-Operator principals contrary to the authz contract.
 pub async fn build_escalation_readback_summary_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     // Use unbounded aggregate COUNT queries so paused_chain_count is accurate
@@ -2788,7 +2780,7 @@ pub fn redact_run_projection_paths(value: &mut serde_json::Value, is_operator: b
 /// Extracts run_id from the value's "id" field; returns empty readback when absent or unparseable.
 /// Operator principals receive full chain detail; Agent/Observer receive aggregate summary only.
 async fn attach_escalation_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     mut value: serde_json::Value,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -2831,13 +2823,42 @@ mod tests {
     use crate::test_fixtures::run::make_idea;
 
     use chrono::Utc;
-
-    use db::repos::{ideas, runs};
-
-    use domain::ids::{IdeaId, RunId};
+    use db::repos::{artifact_contracts, artifacts, ideas, rollout_contract_checks, runs};
+    use domain::artifact::{Artifact, ArtifactFormat};
+    use domain::artifact_contracts::{
+        parse_implementation_self_assessment_v2, ContractParseContext,
+        IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
+        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
+    };
+    use domain::idea::{Idea, IdeaStatus};
+    use domain::ids::{ArtifactId, IdeaId, RunId};
     use domain::run::{Run, RunStatus};
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
+    fn make_idea(id: IdeaId) -> Idea {
+        Idea {
+            id,
+            title: "Test idea".into(),
+            body: "body".into(),
+            workspace_root_path: None,
+            project_key: None,
+            status: IdeaStatus::Active,
+            created_at: Utc::now(),
+            archived_at: None,
+        }
+    }
+
+    async fn test_pool() -> sqlx::PgPool {
+        let pool = crate::pg_fixture::open("")
+            .await
+            .expect("isolated PostgreSQL owner");
+        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+        db::writer::register_shared_writer(&pool, writer)
+            .await
+            .expect("register shared DbWriter for test pool");
+        pool
+    }
+
     fn make_run(id: RunId, idea_id: IdeaId) -> Run {
         Run {
             id,
@@ -2875,7 +2896,7 @@ mod tests {
             .to_string()
     }
 
-    fn make_command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
+    fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
         let events = event_bus::new_bus(64);
         let work_queue = WorkQueue::new(pool.clone());
         CommandHandler::new(pool, events, work_queue)
@@ -2885,11 +2906,72 @@ mod tests {
         auth::Principal::new("test-operator", auth::PrincipalClass::Operator)
     }
 
-    async fn command_journal_count(pool: &SqlitePool) -> i64 {
+    async fn command_journal_count(pool: &PgPool) -> i64 {
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM command_journal")
             .fetch_one(pool)
             .await
             .expect("count command_journal")
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL execution store"]
+    async fn operator_response_reads_committed_transport_without_local_readers() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let pool = crate::pg_fixture::open(&format!(
+            "{}",
+            root.path().join("operator.sqlite").display()
+        ))
+        .await?;
+        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+        db::writer::register_shared_writer(&pool, writer.clone()).await?;
+        let idea_id = IdeaId::new();
+        ideas::insert(&pool, &make_idea(idea_id)).await?;
+        let mut run = make_run(RunId::new(), idea_id);
+        let body = r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#;
+        run.workflow_snapshot_hash = Some(db::evidence_spool::sha256_hex(body.as_bytes()));
+        run.workflow_snapshot_json = Some(body.into());
+        runs::insert(&pool, &run).await?;
+        let pg = crate::pg_fixture::server().await?;
+        db::review_storage::verify_backend(&pg).await?;
+        crate::pg_fixture::require_owner(&pool, pg.clone()).await?;
+        let operator = test_principal();
+        let response = || {
+            super::attach_implementation_self_assessment_summary(
+                &pool,
+                serde_json::to_value(&run).unwrap(),
+                true,
+                &operator,
+                None,
+            )
+        };
+        let mut held = Vec::new();
+        for _ in 0..pool.options().get_max_connections() {
+            held.push(pool.acquire().await?);
+        }
+        let value = tokio::time::timeout(std::time::Duration::from_secs(5), response()).await??;
+        let rollout = &value["rollout_contract_readback"];
+        assert_eq!(rollout["artifact_transport"], "versioned_api");
+        assert_eq!(rollout["p117_full_cutover_status"], "hold");
+        assert!(rollout["p083_shutdown_queue_rank"].is_null());
+        let migrations = rollout["applied_migrations"].as_array().unwrap();
+        assert_eq!(migrations.len(), 8);
+        for migration in migrations {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../..")
+                .join(migration["filename"].as_str().unwrap());
+            let bytes = std::fs::read(path)?;
+            assert_eq!(migration["sha256"], db::evidence_spool::sha256_hex(&bytes));
+            assert_eq!(migration["state"], "applied");
+            assert_eq!(migration["verification_query_result"], "zero_rows");
+        }
+        let authority = db::review_storage::backend_for(&pool).await?.expect("fixture owner");
+        authority.close().await;
+        pg.close().await;
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(5), response()).await?.is_err());
+        drop(held);
+        writer.shutdown().await;
+        pool.close().await;
+        Ok(())
     }
 
     #[tokio::test]
@@ -3436,6 +3518,245 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runs_list_releases_legacy_rows_in_bounded_transactions_in_projection_order() {
+        let pool = test_pool().await;
+        let idea_id = IdeaId::new();
+        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
+        for _ in 0..35 {
+            runs::insert(&pool, &make_run(RunId::new(), idea_id))
+                .await
+                .unwrap();
+        }
+        let expected: Vec<_> = db::repos::projections::list_active_projection(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        let handler = make_command_handler(pool.clone());
+        let principal = test_principal();
+        let result = execute(
+            "runs.list",
+            serde_json::json!({}),
+            &pool,
+            &handler,
+            &principal,
+        )
+        .await
+        .unwrap();
+        let returned: Vec<_> = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(returned, expected);
+        let commits:i64=sqlx::query_scalar("SELECT count(DISTINCT xmin::text) FROM public.principal_release_admissions
+            WHERE store_id=current_setting('chainworks.store_id')").fetch_one(&pool).await.unwrap();
+        assert_eq!(commits,3,"35 independently audited rows fit in three writer transactions");
+        let receipts: Vec<(String, String, i64, String)> = sqlx::query_as(
+            "SELECT run_id,principal_id,policy_version,sources_json FROM public.principal_release_admissions
+                WHERE store_id=current_setting('chainworks.store_id') ORDER BY run_id",
+        ).fetch_all(&pool).await.unwrap();
+        // Ordering is asserted on the MCP result above. The release locks
+        // sort by identity to avoid lock inversion between adjacent pages.
+        let mut ids=expected.clone();
+        ids.sort();
+        assert_eq!(receipts.len(),ids.len());
+        for ((run, reader, version, sources), expected_run) in receipts.into_iter().zip(ids) {
+            assert_eq!(run,expected_run);
+            assert_eq!(reader,principal.id);
+            assert_eq!((version, sources.as_str()), (0, "[]"));
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_list_releases_the_next_page_while_the_first_waits_for_its_policy() -> Result<()> {
+        assert_independent_list_receipts(17, false).await
+    }
+
+    #[tokio::test]
+    async fn runs_list_checks_individual_policies_concurrently_on_a_single_page() -> Result<()> {
+        assert_independent_list_receipts(2, true).await
+    }
+
+    async fn assert_independent_list_receipts(count: usize, protected: bool) -> Result<()> {
+        let pool = test_pool().await;
+        for _ in 0..count {
+            let idea = IdeaId::new();
+            ideas::insert(&pool, &make_idea(idea)).await?;
+            let run = make_run(RunId::new(), idea);
+            runs::insert(&pool, &run).await?;
+            if protected {
+                let version = db::repos::review_source_access::configure(&pool, run.id, 0, &[]).await?;
+                assert_eq!(version, 1);
+            }
+        }
+        let rows = db::repos::projections::list_active_projection(&pool).await?;
+        assert_eq!(rows.len(), count);
+        let mut hold = pool.begin().await?;
+        // A plain capture can read through this lock. The receipt insert
+        // must wait for the exact policy row before it can return any data.
+        sqlx::query(
+            "SELECT identity FROM public.publication_guards
+            WHERE store_id=current_setting('chainworks.store_id')
+              AND relation='review_source_access_policies' AND identity=$1 FOR UPDATE",
+        )
+        .bind(&rows[0].id)
+        .fetch_one(&mut *hold)
+        .await?;
+        let principal = test_principal();
+        let mut response = Box::pin(list::read(&pool, &principal));
+        let next = async {
+            loop {
+                let ids: Vec<String> = sqlx::query_scalar(
+                    "SELECT run_id FROM public.principal_release_admissions
+                    WHERE store_id=current_setting('chainworks.store_id')",
+                )
+                .fetch_all(&pool)
+                .await?;
+                if !ids.is_empty() {
+                    return Ok::<_, sqlx::Error>(ids);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let observed = tokio::select! {
+            _ = &mut response => panic!("list returned through a locked release policy"),
+            ids = tokio::time::timeout(std::time::Duration::from_secs(1), next) => ids,
+        };
+        hold.rollback().await?;
+        // A protected run commits both the local diagnostic receipt and
+        // its IdeaSeed provenance in the same release transaction.
+        let per_run = if protected { 2 } else { 1 };
+        assert_eq!(observed??, vec![rows[count - 1].id.clone(); per_run]);
+        let released = response.await?;
+        assert_eq!(released.len(), rows.len());
+        for (row, value) in rows.iter().zip(released) {
+            assert_eq!(value["id"], row.id);
+        }
+        let audit: (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*), count(DISTINCT run_id), count(DISTINCT xmin::text)
+               FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id')")
+            .fetch_one(&pool).await?;
+        assert_eq!(audit, ((count * per_run) as i64, count as i64, 2));
+        if protected {
+            let valid: Vec<bool> = sqlx::query_scalar(
+                "SELECT bool_and(policy_version=1 AND principal_id=$1)
+                        AND count(DISTINCT xmin::text)=1
+                        AND array_agg(jsonb_array_length(sources_json::jsonb)
+                                      ORDER BY jsonb_array_length(sources_json::jsonb))=ARRAY[0,1]
+                 FROM public.principal_release_admissions
+                 WHERE store_id=current_setting('chainworks.store_id') GROUP BY run_id",
+            )
+            .bind(&principal.id)
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(valid, [true, true]);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runs_list_mixed_policy_rows_keep_individual_visibility_and_scope() {
+        use db::repos::review_source_access::{configure, PolicyRule, Recipient};
+
+        let pool = test_pool().await;
+        let protected_idea = IdeaId::new();
+        let public_idea = IdeaId::new();
+        for id in [protected_idea, public_idea] {
+            ideas::insert(&pool, &make_idea(id)).await.unwrap();
+        }
+        let protected = make_run(RunId::new(), protected_idea);
+        let sibling = make_run(RunId::new(), protected_idea);
+        let public = make_run(RunId::new(), public_idea);
+        for run in [&protected, &sibling, &public] {
+            runs::insert(&pool, run).await.unwrap();
+        }
+        let principal = test_principal();
+        configure(
+            &pool,
+            protected.id,
+            0,
+            &[PolicyRule {
+                recipient: Recipient::Principal {
+                    run_id: protected.id,
+                    principal_id: principal.id.clone(),
+                },
+                source_name: "idea".into(),
+                allowed: false,
+            }],
+        )
+        .await
+        .unwrap();
+        let handler = make_command_handler(pool.clone());
+        let rows = execute(
+            "runs.list",
+            serde_json::json!({}),
+            &pool,
+            &handler,
+            &principal,
+        )
+        .await
+        .unwrap();
+        for row in rows.as_array().unwrap() {
+            if row["id"] == public.id.to_string() {
+                assert!(row["workspace_root"].is_string());
+                assert_eq!(row["side_effect_readback"]["unresolved_count"], 0);
+                assert_eq!(
+                    row["code_writer_completion_receipts"],
+                    serde_json::json!([])
+                );
+            } else {
+                assert_eq!(row["diagnostics_reason_code"], "source_not_found");
+                assert!(row.get("workspace_root").is_none());
+                assert!(row.get("side_effect_readback").is_none());
+            }
+        }
+        let receipts: Vec<(String, String, i64, String)> = sqlx::query_as(
+            "SELECT run_id,principal_id,policy_version,sources_json
+               FROM public.principal_release_admissions
+              WHERE store_id=current_setting('chainworks.store_id')",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            receipts,
+            [(public.id.to_string(), principal.id.clone(), 0, "[]".into())]
+        );
+        let copied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(copied, 0, "principal receipt was written twice");
+        let mut restricted = principal;
+        restricted.run_scope = Some(vec![public.id.to_string()]);
+        assert!(execute(
+            "runs.list",
+            serde_json::json!({}),
+            &pool,
+            &handler,
+            &restricted
+        )
+        .await
+        .is_err());
+        let agent = auth::Principal::new("agent", auth::PrincipalClass::Agent);
+        let rows = execute("runs.list", serde_json::json!({}), &pool, &handler, &agent)
+            .await
+            .unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        for row in rows.as_array().unwrap() {
+            assert!(row.get("workspace_root").is_none());
+            assert!(row.get("side_effect_readback").is_none());
+            assert_eq!(
+                row["diagnostics_reason_code"].is_null(),
+                row["id"] == public.id.to_string()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn proposal_087_runs_list_p95_stays_under_budget_from_projection() {
         db::repos::storage_health::reset_read_path_metrics_for_tests();
         let pool = test_pool().await;
@@ -3445,12 +3766,12 @@ mod tests {
         for index in 0..120 {
             let run = make_run(RunId::new(), idea_id);
             runs::insert(&pool, &run).await.unwrap();
-            sqlite_fixture::execute!(
+            pg_test_support::execute!(
                 &pool,
                 r#"INSERT INTO run_summaries
                    (run_id, idea_id, workflow_title, status, total_stages, completed_stages,
                     failed_stages, pending_approvals, started_at, updated_at)
-                   VALUES (?1, ?2, ?3, 'ready', ?4, 0, 0, 0, ?5, ?5)"#,
+                   VALUES ($1, $2, $3, 'ready', $4, 0, 0, 0, $5, $5)"#,
                 run.id.to_string(),
                 idea_id.to_string(),
                 format!("Workflow {index}"),
@@ -3477,6 +3798,7 @@ mod tests {
         }
         durations_ms.sort_unstable();
         let p95 = durations_ms[durations_ms.len() - 1];
+        eprintln!("runs.list served 120 projected rows per request in {durations_ms:?} ms");
         assert!(
             p95 <= 500,
             "projection-backed runs.list p95 must stay under 500 ms, got {p95} ms from samples {durations_ms:?}"

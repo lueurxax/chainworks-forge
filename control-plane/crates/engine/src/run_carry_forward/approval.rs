@@ -10,7 +10,7 @@ use domain::{
     run_carry_forward::{canonical_digest, ApprovalEvidenceV1, ContentDigest},
     stage::StageExecution,
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::path::Path;
 
 use super::{manifest::db_digest, read_manifest, ManifestV1, PreviewOptions, WorkspacePlanner};
@@ -22,7 +22,7 @@ pub struct ResolutionEvidence {
 }
 
 async fn context(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
 ) -> Result<Option<(Run, run_continuations::Continuation, ManifestV1)>> {
     let Some(operation) = run_continuations::links(pool, &run.to_string())
@@ -58,7 +58,7 @@ async fn context(
 }
 
 async fn evidence(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     operation: &run_continuations::Continuation,
     manifest: &ManifestV1,
@@ -101,7 +101,7 @@ async fn evidence(
 }
 
 /// All ordinary gates keep their existing behavior except the declared P039 gate.
-pub async fn create(pool: &SqlitePool, approval: &Approval, stage: StageExecutionId) -> Result<()> {
+pub async fn create(pool: &PgPool, approval: &Approval, stage: StageExecutionId) -> Result<()> {
     if let Some((run, operation, manifest)) = context(pool, approval.run_id).await? {
         if manifest.target.profile.approval_state == approval.stage_id {
             let evidence = evidence(pool, &run, &operation, &manifest, None).await?;
@@ -113,7 +113,7 @@ pub async fn create(pool: &SqlitePool, approval: &Approval, stage: StageExecutio
 
 /// Ordinary retry of the stage-status/request-publication crash gap. Never
 /// synthesizes authority for an old grant or replaces inconsistent evidence.
-pub async fn repair_missing(pool: &SqlitePool, stage: &StageExecution) -> Result<Option<Approval>> {
+pub async fn repair_missing(pool: &PgPool, stage: &StageExecution) -> Result<Option<Approval>> {
     let Some((run, operation, manifest)) = context(pool, stage.run_id).await? else {
         return Ok(None);
     };
@@ -139,7 +139,7 @@ pub async fn repair_missing(pool: &SqlitePool, stage: &StageExecution) -> Result
 /// Filesystem/Git reads stay outside the ordinary command writer transaction.
 /// The caller must validate the returned tuple inside that transaction.
 pub async fn resolution_evidence(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     logical_stage: &str,
 ) -> Result<Option<ResolutionEvidence>> {
@@ -176,7 +176,7 @@ pub async fn resolution_evidence(
 /// None means a non-P039 gate. Errors must fail closed, never fall back to the
 /// legacy any-grant-for-this-logical-state rule.
 pub async fn authorizes(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     logical_stage: &str,
     decision: ApprovalDecision,
@@ -204,7 +204,7 @@ pub async fn authorizes(
 /// Recheck immediately before persisting the selected transition, including
 /// transitions restored from declarative conditions by the ordinary engine.
 pub async fn validate_transition(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     from: &str,
     to: &str,
@@ -235,7 +235,7 @@ pub async fn validate_transition(
 }
 
 /// Snapshot authorization is durable, but does not prove execution started.
-pub async fn authorize_snapshot(pool: &SqlitePool, stage: &StageExecution) -> Result<()> {
+pub async fn authorize_snapshot(pool: &PgPool, stage: &StageExecution) -> Result<()> {
     let Some((run, operation, manifest)) = context(pool, stage.run_id).await? else {
         return Ok(());
     };
@@ -273,7 +273,7 @@ pub async fn authorize_snapshot(pool: &SqlitePool, stage: &StageExecution) -> Re
 }
 
 /// Queue publication pins the exact snapshot, without relaxing code freshness.
-pub async fn before_dispatch(pool: &SqlitePool, stage: &StageExecution) -> Result<()> {
+pub async fn before_dispatch(pool: &PgPool, stage: &StageExecution) -> Result<()> {
     authorize_snapshot(pool, stage).await?;
     let Some((run, _, manifest)) = context(pool, stage.run_id).await? else {
         return Ok(());
@@ -298,7 +298,7 @@ pub async fn before_dispatch(pool: &SqlitePool, stage: &StageExecution) -> Resul
     .await
 }
 
-async fn snapshot_identity(pool: &SqlitePool, run: &Run, manifest: &ManifestV1) -> Result<String> {
+async fn snapshot_identity(pool: &PgPool, run: &Run, manifest: &ManifestV1) -> Result<String> {
     let super::inputs::OutputResolution::Output(snapshot) =
         super::inputs::output_for_predicate(pool, run, &manifest.target.plan, "approved_proposal")
             .await?
@@ -318,7 +318,7 @@ async fn snapshot_identity(pool: &SqlitePool, run: &Run, manifest: &ManifestV1) 
 /// The frozen preparation task consumes the verified engine snapshot; it must
 /// not request that same artifact as fresh provider-authored output.
 pub async fn owns_preparation_snapshot(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     logical_stage: &str,
     task_name: &str,
@@ -347,7 +347,7 @@ pub async fn owns_preparation_snapshot(
 }
 
 /// The actual executor boundary rechecks filesystem bytes after queue claim.
-pub async fn before_execution(pool: &SqlitePool, req: &acp::ExecutionRequest) -> Result<()> {
+pub async fn before_execution(pool: &PgPool, req: &acp::ExecutionRequest) -> Result<()> {
     let Some((run, operation, manifest)) = context(pool, req.run_id).await? else {
         return Ok(());
     };
@@ -403,7 +403,7 @@ pub async fn before_execution(pool: &SqlitePool, req: &acp::ExecutionRequest) ->
 /// Only the production PromptSent sink can establish started authority. Do not
 /// hash code here: the authorized provider may already be producing changes.
 pub async fn record_prompt_sent(
-    pool: &SqlitePool,
+    pool: &PgPool,
     update: &acp::AcpPromptProgressUpdate,
 ) -> Result<()> {
     let Some((run, _, manifest)) = context(pool, update.run_id).await? else {
@@ -445,7 +445,7 @@ pub async fn record_prompt_sent(
 /// snapshot publication. Code may evolve only after durable PromptSent evidence.
 /// None is only for ordinary runs; P039 missing authority is an error.
 pub async fn consumed_entry_evidence(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Option<ApprovalEvidenceV1>> {
     let Some((run, operation, manifest)) = context(pool, run_id).await? else {

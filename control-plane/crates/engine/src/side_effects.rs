@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Duration, Utc};
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
@@ -159,13 +159,13 @@ fn force_ledger_readback_circuit_open_until_for_test(call_site: &str, open_until
 // ── DurableEffectCoordinator ──────────────────────────────────────────────────
 
 pub struct DurableEffectCoordinator {
-    pool: SqlitePool,
+    pool: PgPool,
     instance_id: String,
     enabled: bool,
 }
 
 impl DurableEffectCoordinator {
-    pub fn new(pool: SqlitePool, instance_id: String) -> Self {
+    pub fn new(pool: PgPool, instance_id: String) -> Self {
         Self {
             pool,
             instance_id,
@@ -174,7 +174,7 @@ impl DurableEffectCoordinator {
     }
 
     /// Construct with the feature enabled (useful in tests).
-    pub fn new_with_enabled(pool: SqlitePool, instance_id: String) -> Self {
+    pub fn new_with_enabled(pool: PgPool, instance_id: String) -> Self {
         Self {
             pool,
             instance_id,
@@ -183,7 +183,7 @@ impl DurableEffectCoordinator {
     }
 
     /// Construct with the feature disabled — all mutating operations return an error.
-    pub fn new_with_disabled(pool: SqlitePool, instance_id: String) -> Self {
+    pub fn new_with_disabled(pool: PgPool, instance_id: String) -> Self {
         Self {
             pool,
             instance_id,
@@ -499,7 +499,7 @@ async fn verify_spool_file_checksum(path: &Path, expected_sha: &str, subject: &s
     }
 }
 
-async fn verify_p078_observed_evidence_summary(pool: &SqlitePool, effect: &SideEffect) -> Result<()> {
+async fn verify_p078_observed_evidence_summary(pool: &PgPool, effect: &SideEffect) -> Result<()> {
     let raw = effect
         .observed_evidence_summary_json
         .as_deref()
@@ -613,8 +613,25 @@ impl DurableEffectCoordinator {
     /// already exists for the same target, or if the CAS lease acquisition fails.
     pub async fn prepare_and_lease(&self, intent: PrepareEffectIntent) -> Result<ExecutorLease> {
         let effect_kind = intent.effect_kind.clone();
+        let requested_deadline = intent.deadline_at;
         let effect_id = self.prepare_effect(intent).await?;
-        let (won, attempt_id, now) = self.acquire_lease_cas(&effect_id, &effect_kind).await?;
+
+        let now = Utc::now();
+        let deadline = now + Duration::seconds(effect_kind.deadline_seconds());
+        let lease_ttl = Duration::seconds(effect_kind.lease_ttl_seconds());
+        let attempt_id = SideEffectAttemptId::new();
+
+        let params = ExecutorStartCasParams {
+            effect_id: &effect_id,
+            owner_instance_id: &self.instance_id,
+            attempt_id: &attempt_id,
+            lease_acquired_at: now,
+            lease_expires_at: now + lease_ttl,
+            deadline_at: Some(requested_deadline.unwrap_or(deadline).min(deadline)),
+            now,
+        };
+
+        let won = executor_start_cas(&self.pool, &params).await?;
         if !won {
             return Err(anyhow!(
                 "executor_start_cas lost for effect {}; another instance may have acquired the lease",
@@ -918,7 +935,7 @@ where
 /// Returns Err with requires_effect_reconciliation envelope when any exist.
 /// Always runs regardless of the CHAINWORKS_RELEASE_SIDE_EFFECTS_ENABLED flag.
 pub async fn run_unresolved_effects_preflight(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &RunId,
     operation_label: &str,
 ) -> Result<()> {
@@ -937,7 +954,7 @@ pub async fn run_unresolved_effects_preflight(
 /// Cancel preflight for callers that hold an open `BEGIN IMMEDIATE` transaction
 /// on a single-connection pool (avoids deadlocking on pool acquire).
 pub async fn run_cancel_preflight_within_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &RunId,
 ) -> Result<()> {
     check_unresolved_effects_preflight(
@@ -951,10 +968,22 @@ pub async fn run_cancel_preflight_within_tx(
     .await
 }
 
-/// Transaction-scoped retry preflight. Equivalent to `DurableEffectCoordinator::retry_preflight`
-/// but reads through an already-open transaction to avoid deadlocking on a single-connection pool.
+/// Transaction-scoped retry preflight. Equivalent to
+/// `DurableEffectCoordinator::retry_preflight` but reads through an already-open
+/// transaction rather than acquiring a new pool connection. Callers that hold a
+/// `BEGIN IMMEDIATE` transaction on a single-connection pool (in-memory SQLite in
+/// tests, or any heavily loaded single-connection pool) must use this variant to
+/// avoid deadlocking on pool acquire.
+pub(crate) fn require_retry_ledger_available() -> Result<()> {
+    let site = "retry_preflight_within_tx";
+    if let Some(until) = ledger_readback_circuit_open_until(site, Utc::now()) {
+        return Err(ledger_readback_circuit_error(site, until));
+    }
+    Ok(())
+}
+
 pub async fn retry_preflight_within_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &RunId,
     stage_execution_id: &StageExecutionId,
     agent_execution_id: Option<&AgentExecutionId>,
@@ -1011,13 +1040,10 @@ fn classify_unresolved_effect_meta(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use db::pool::create_pool;
     use domain::ids::{RunId, StageExecutionId};
 
-    async fn test_coord() -> (SqlitePool, DurableEffectCoordinator) {
-        let pool = create_pool("sqlite::memory:").await.expect("pool failed");
-        let coord = DurableEffectCoordinator::new_with_enabled(pool.clone(), "instance-1".into());
-        (pool, coord)
+    async fn test_pool() -> PgPool {
+        crate::pg_fixture::registered("").await.expect("pool failed")
     }
 
     fn test_intent(
@@ -1167,11 +1193,11 @@ mod tests {
             .await
             .unwrap();
         let expired = Utc::now() - Duration::seconds(120);
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
             r#"UPDATE side_effects
-                  SET lease_expires_at = ?1, deadline_at = ?1, lease_renewed_at = ?1
-                WHERE id = ?2"#,
+                  SET lease_expires_at = $1, deadline_at = $1, lease_renewed_at = $1
+                WHERE id = $2"#,
             expired.to_rfc3339(),
             lease.effect_id.as_ref(),
         );
@@ -1194,7 +1220,7 @@ mod tests {
             .prepare_effect(test_intent(run_id, StageExecutionId::new(), EffectKind::GitPush, "external-target", uuid::Uuid::new_v4().to_string(), "fp-external", past))
             .await
             .unwrap();
-        sqlx::query("UPDATE side_effects SET status = 'externally_observed' WHERE id = ?1")
+        sqlx::query("UPDATE side_effects SET status = 'externally_observed' WHERE id = $1")
             .bind(external.as_ref())
             .execute(&pool)
             .await
@@ -1230,12 +1256,12 @@ mod tests {
             "manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         })
         .to_string();
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
             r#"UPDATE side_effects
                SET status = 'settled',
-                   observed_evidence_summary_json = ?1
-               WHERE id = ?2"#,
+                   observed_evidence_summary_json = $1
+               WHERE id = $2"#,
             observed,
             effect.as_ref(),
         );

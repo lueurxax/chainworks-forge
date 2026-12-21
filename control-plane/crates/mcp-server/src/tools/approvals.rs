@@ -1,5 +1,5 @@
 use anyhow::Result;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 /// Validate that `key` is a well-formed UUIDv7 string.
 /// UUIDv7 format: xxxxxxxx-xxxx-7xxx-[89ab]xxx-xxxxxxxxxxxx (36 chars, version nibble = 7,
@@ -154,7 +154,7 @@ pub fn tool_specs() -> Vec<McpTool> {
 pub async fn execute(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     cmd_handler: &CommandHandler,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -286,7 +286,7 @@ async fn resolve_stage_approval(
         let decision = parse_p083_approval_resolution(decision_str)?;
 
         // Server-resolve run_id and stage_id from the approval record.
-        let approval = approvals::find_by_id(cmd_handler.pool(), approval_id)
+        let approval = db::repos::command_journal::approval(cmd_handler.pool(), approval_id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("Approval '{approval_id}' not found"))?;
 
@@ -333,15 +333,21 @@ async fn resolve_stage_approval(
 
     let decision = parse_p083_approval_resolution(decision_str)?;
 
-    let approval = approvals::find_pending_by_run_stage(cmd_handler.pool(), run_id, &stage_id)
-        .await?
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "No pending approval found for run '{}', stage '{}'",
-                run_id,
-                stage_id
-            )
-        })?;
+    let approval = db::repos::command_journal::approval_for_request(
+        cmd_handler.pool(),
+        &principal.id,
+        &p083_request_id,
+        run_id,
+        &stage_id,
+    )
+    .await?
+    .ok_or_else(|| {
+        anyhow::anyhow!(
+            "No pending approval found for run '{}', stage '{}'",
+            run_id,
+            stage_id
+        )
+    })?;
 
     let cmd = Command::ResolveApproval(ResolveApprovalCmd {
         approval_id: approval.id,

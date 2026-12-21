@@ -243,23 +243,23 @@ async fn settle(trial: Trial, wire: &Path) -> Result<Value> {
     );
     let reading = Instant::now();
     let (work_status, work_error, work_completed): (String, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT status,last_error,completed_at FROM work_items WHERE id=?")
+        sqlx::query_as("SELECT status,last_error,completed_at FROM work_items WHERE id=$1")
             .bind(&h.invoke_id)
             .fetch_one(&h.pool)
             .await?;
     let (execution, execution_status): (String, String) =
-        sqlx::query_as("SELECT id,status FROM agent_executions WHERE stage_execution_id=?")
+        sqlx::query_as("SELECT id,status FROM agent_executions WHERE stage_execution_id=$1")
             .bind(h.stage.to_string())
             .fetch_one(&h.pool)
             .await?;
     let rejection: Option<(String, String)> =
-        sqlx::query_as("SELECT timestamp,record_json FROM validation_failure_records WHERE agent_execution_id=? ORDER BY timestamp DESC LIMIT 1")
+        sqlx::query_as("SELECT timestamp,record_json FROM validation_failure_records WHERE agent_execution_id=$1 ORDER BY timestamp DESC LIMIT 1")
             .bind(&execution).fetch_optional(&h.pool).await?;
     let submission_at: Option<String> = sqlx::query_scalar(
-        "SELECT created_at FROM workflow_output_submissions WHERE run_id=? AND agent_execution_id=?"
+        "SELECT created_at FROM workflow_output_submissions WHERE run_id=$1 AND agent_execution_id=$2"
     ).bind(h.run.to_string()).bind(&execution).fetch_optional(&h.pool).await?;
     let validation_checks: Vec<(String, String)> =
-        sqlx::query_as("SELECT created_at,checks_json FROM workflow_proposal_draft_checks WHERE run_id=? ORDER BY created_at,checks_hash")
+        sqlx::query_as("SELECT created_at,checks_json FROM workflow_proposal_draft_checks WHERE run_id=$1 ORDER BY created_at,checks_hash")
             .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     let validation_checks: Vec<Value> = validation_checks
         .into_iter()
@@ -269,7 +269,7 @@ async fn settle(trial: Trial, wire: &Path) -> Result<Value> {
         .collect::<serde_json::Result<_>>()?;
     let frontier = outputs::current_generation(&h.pool, h.run).await?;
     let manifest: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT manifest_sha256,published_at FROM p114_native_file_bundles WHERE run_id=? AND generation=?"
+        "SELECT manifest_sha256,published_at FROM p114_native_file_bundles WHERE run_id=$1 AND generation=$2"
     ).bind(h.run.to_string()).bind(frontier).fetch_optional(&h.pool).await?;
     let cohort = Instant::now();
     let mut output_read_times = BTreeMap::new();
@@ -290,7 +290,7 @@ async fn settle(trial: Trial, wire: &Path) -> Result<Value> {
             "publication and completion disagree"
         );
         let (producer, created_at): (String, String) = sqlx::query_as(
-            "SELECT agent_execution_id,created_at FROM workflow_output_generations WHERE run_id=? AND generation=?"
+            "SELECT agent_execution_id,created_at FROM workflow_output_generations WHERE run_id=$1 AND generation=$2"
         ).bind(h.run.to_string()).bind(frontier).fetch_one(&h.pool).await?;
         ensure!(producer == execution, "published cohort has wrong producer");
         let manifest_sha = manifest.as_ref().map(|m| m.0.as_str());

@@ -30,7 +30,7 @@ pub struct FailedStageEvidenceInput<'a> {
 }
 
 pub async fn build_and_persist_failed_stage_evidence(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     input: FailedStageEvidenceInput<'_>,
 ) -> Result<Artifact> {
     let stage = stages::find_by_id(pool, input.stage_execution_id).await?;
@@ -282,7 +282,7 @@ pub async fn build_and_persist_failed_stage_evidence(
 }
 
 pub async fn build_failed_stage_evidence_for_latest_execution(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run: &Run,
     stage: &StageExecution,
     failed_at: DateTime<Utc>,
@@ -318,7 +318,7 @@ pub async fn build_failed_stage_evidence_for_latest_execution(
 }
 
 async fn latest_execution_has_valid_terminal_outputs(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     execution: &domain::agent::AgentExecution,
 ) -> Result<bool> {
     if execution.status != AgentStatus::Completed {
@@ -343,7 +343,6 @@ mod tests {
     use super::*;
 
     use chrono::Utc;
-    use db::pool::create_pool;
     use db::repos::{
         agent_execution_runtime_facts, agent_execution_runtime_receipts, agent_executions, ideas,
         runs, stages,
@@ -356,7 +355,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_stage_evidence_packet_tests() {
-        let pool = create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let db_writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
         db::writer::register_shared_writer(&pool, db_writer.clone())
             .await
@@ -542,7 +541,7 @@ mod tests {
 
     #[tokio::test]
     async fn latest_valid_execution_suppresses_historical_failed_stage_evidence() {
-        let pool = create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let db_writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
         db::writer::register_shared_writer(&pool, db_writer.clone())
             .await

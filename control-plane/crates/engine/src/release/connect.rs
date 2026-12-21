@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::Stdio;
+use tokio::process::Command;
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
@@ -69,19 +70,21 @@ impl ConnectPublishService {
             bail!(PublishError::InvalidReleaseMode(release_mode.to_string()));
         }
 
-        let worktree_for_build = worktree_root.to_string();
-        let _build_warning = match tokio::task::spawn_blocking(move || {
+        let _build_warning = match super::process::run(
             Command::new("xcodebuild")
-                .current_dir(worktree_for_build)
+                .current_dir(worktree_root)
                 .arg("build")
-                .output()
-        })
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+            std::time::Duration::from_secs(
+                domain::side_effect::EffectKind::BuildArchive.deadline_seconds() as u64,
+            ),
+        )
         .await
         {
             Err(err) => Some(sanitize_release_warning(&err.to_string())),
-            Ok(Err(err)) => Some(sanitize_release_warning(&err.to_string())),
-            Ok(Ok(output)) if output.status.success() => None,
-            Ok(Ok(output)) => Some(sanitize_release_warning(
+            Ok(output) if output.status.success() => None,
+            Ok(output) => Some(sanitize_release_warning(
                 String::from_utf8_lossy(&output.stderr).trim(),
             )),
         };
@@ -151,6 +154,76 @@ impl ConnectPublishService {
             timestamp: Utc::now(),
         };
         Ok(receipt)
+    }
+
+    pub fn validate_verified_target(config: &DeliveryConfiguration) -> Result<()> {
+        super::connect_receiver::endpoint(config).map(|_| ())
+    }
+
+    pub async fn build_archive_verified(
+        &self,
+        root: &str,
+        push: &GitPushReceipt,
+        manifest: &ReleaseManifest,
+        config: &DeliveryConfiguration,
+        artifact_root: &Path,
+        run_id: domain::ids::RunId,
+    ) -> Result<ReleaseBundleManifest> {
+        Self::validate_verified_target(config)?;
+        anyhow::ensure!(
+            push.status == "success"
+                && push.commit_sha == manifest.commit_sha
+                && push.branch == manifest.branch
+                && push.branch == config.target_branch,
+            "verified build requires accepted push"
+        );
+        let product =
+            super::verified_build::build(root, &push.commit_sha, artifact_root, run_id).await?;
+        Ok(ReleaseBundleManifest {
+            bundle_identifier: "com.chainworks.forge.sandbox".into(),
+            bundle_version: "1.0.0".into(),
+            build_number: manifest.commit_sha.chars().take(8).collect(),
+            archive_path: Some(product.0),
+            checksum_sha256: product.1,
+            size_bytes: product.2,
+            timestamp: Utc::now(),
+        })
+    }
+
+    /// Versioned executions require a receiver-backed receipt. A local archive
+    /// path alone is never evidence that an external upload occurred.
+    pub async fn upload_archive_verified(
+        &self,
+        git_push_receipt: &GitPushReceipt,
+        bundle: &ReleaseBundleManifest,
+        delivery_config: &DeliveryConfiguration,
+        idempotency_key: &str,
+    ) -> Result<ConnectUploadReceipt> {
+        if git_push_receipt.status != "success" {
+            bail!(PublishError::MissingGitPushReceipt);
+        }
+        super::connect_receiver::upload(bundle, delivery_config, idempotency_key).await
+    }
+
+    pub async fn build_and_distribute(
+        &self,
+        worktree_root: &str,
+        git_push_receipt: &GitPushReceipt,
+        release_manifest: &ReleaseManifest,
+        delivery_config: &DeliveryConfiguration,
+    ) -> Result<(ReleaseBundleManifest, ConnectUploadReceipt)> {
+        let bundle = self
+            .build_archive(
+                worktree_root,
+                git_push_receipt,
+                release_manifest,
+                delivery_config,
+            )
+            .await?;
+        let receipt = self
+            .upload_archive(git_push_receipt, &bundle, delivery_config)
+            .await?;
+        Ok((bundle, receipt))
     }
 }
 

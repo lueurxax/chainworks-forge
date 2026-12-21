@@ -9,7 +9,7 @@ use engine::run_carry_forward::{
     read_manifest, read_verified_manifest, PreparationLane, PreparationObserver,
 };
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -49,21 +49,21 @@ async fn assert_source_guarded(f: &Fixture, op: &db::repos::run_continuations::C
     );
 }
 
-async fn step_status(pool: &SqlitePool, op_id: &str, key: &str) -> String {
-    sqlite_fixture::scalar!(
+async fn step_status(pool: &PgPool, op_id: &str, key: &str) -> String {
+    pg_test_support::scalar!(
         pool,
-        "SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key GLOB ?",
+        "SELECT status FROM run_continuation_steps WHERE operation_id=$1 AND step_key GLOB $2",
         op_id,
         key
     )
 }
 
-async fn count_sql(pool: &SqlitePool, query: &'static str) -> i64 {
-    sqlite_fixture::scalar!(i64; pool, query)
+async fn count_sql(pool: &PgPool, query: &'static str) -> i64 {
+    pg_test_support::scalar!(i64; pool, query)
 }
 
-async fn open_pool(path: &Path) -> SqlitePool {
-    let pool = db::pool::create_pool(&format!("sqlite://{}?mode=rwc", path.display()))
+async fn open_pool(path: &Path) -> PgPool {
+    let pool = pg_fixture::open(&format!("{}", path.display()))
         .await
         .unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
@@ -100,12 +100,12 @@ async fn preparation_metrics_publish_only_after_durable_prepared_and_include_res
         f.input.source_run_id.to_string(),
     );
     let idea: String =
-        sqlite_fixture::scalar!(&f.pool, "SELECT idea_id FROM runs WHERE id=?", &source);
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}',?)", &id, age.to_rfc3339());
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,'metrics-fixture',?,?,'implementation_restart_v1',?,?,?,?,?,?,?,?)",
+        pg_test_support::scalar!(&f.pool, "SELECT idea_id FROM runs WHERE id=$1", &source);
+    pg_test_support::execute!(&f.pool, "INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}',$2)", &id, age.to_rfc3339());
+    pg_test_support::execute!(&f.pool, "INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,'metrics-fixture',$5,$6,'implementation_restart_v1',$7,$8,$9,$10,$11,$12,$13,$14)",
         &id, &source, idea, Uuid::new_v4().to_string(), &id, "a".repeat(64), f.owned.join(&id).join("plan.json").to_str().unwrap(), hex(&plan.plan().plan_sha256), f.owned.join(&id).join("target.json").to_str().unwrap(), hex(&plan.source_witness().semantic_sha256), &id, age.to_rfc3339(), age.to_rfc3339(), (age+chrono::Duration::minutes(15)).to_rfc3339());
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES (?,?,1,'reserved',?)", &source, &id, age.to_rfc3339());
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO work_items(id,kind,payload_json,created_at,scheduled_at) VALUES (?,'prepare_run_continuation',?,?,?)", Uuid::new_v4().to_string(), json!({"operation_id":id,"generation":1}).to_string(), age.to_rfc3339(), age.to_rfc3339());
+    pg_test_support::execute!(&f.pool, "INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES ($1,$2,1,'reserved',$3)", &source, &id, age.to_rfc3339());
+    pg_test_support::execute!(&f.pool, "INSERT INTO work_items(id,kind,payload_json,created_at,scheduled_at) VALUES ($1,'prepare_run_continuation',$2,$3,$4)", Uuid::new_v4().to_string(), json!({"operation_id":id,"generation":1}).to_string(), age.to_rfc3339(), age.to_rfc3339());
     let op = f.operation(&id).await;
     assert_eq!(
         db::metrics::get_counter("run_continuation_preserved_bytes_total"),
@@ -362,7 +362,7 @@ async fn service_rejects_changed_missing_or_corrupt_successor_index_without_repa
 }
 
 struct AbortDuringInput {
-    pool: SqlitePool,
+    pool: PgPool,
     operation: String,
     chunks: AtomicUsize,
 }
@@ -371,7 +371,7 @@ struct AbortDuringInput {
 impl PreparationObserver for AbortDuringInput {
     async fn before_effect(&self, label: &str) -> Result<()> {
         if label == "input:copy_chunk" {
-            let intents: i64 = sqlite_fixture::scalar!(&self.pool, "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=? AND step_key GLOB 'selected_input_[0-9]*' AND status='dispatching'", &self.operation);
+            let intents: i64 = pg_test_support::scalar!(&self.pool, "SELECT COUNT(*) FROM run_continuation_steps WHERE operation_id=$1 AND step_key GLOB 'selected_input_[0-9]*' AND status='dispatching'", &self.operation);
             assert_eq!(intents, 1);
             if self.chunks.fetch_add(1, Ordering::SeqCst) == 1 {
                 let op = continuations::find(&self.pool, &self.operation)
@@ -409,7 +409,7 @@ struct ChangeAfterCopy {
     path: PathBuf,
 }
 struct FullDiskDuringInput {
-    pool: SqlitePool,
+    pool: PgPool,
     operation: String,
     chunks: AtomicUsize,
 }
@@ -418,7 +418,7 @@ struct FullDiskDuringInput {
 impl PreparationObserver for FullDiskDuringInput {
     async fn before_effect(&self, label: &str) -> Result<()> {
         if label == "input:copy_chunk" {
-            let seed: bool = sqlite_fixture::scalar!(&self.pool, "SELECT EXISTS(SELECT 1 FROM run_continuation_steps WHERE operation_id=? AND step_key GLOB 'selected_input_[0-9]*' AND status='dispatching' AND json_extract(intent_json,'$.source.role')='execution_seed')", &self.operation);
+            let seed: bool = pg_test_support::scalar!(&self.pool, "SELECT EXISTS(SELECT 1 FROM run_continuation_steps WHERE operation_id=$1 AND step_key GLOB 'selected_input_[0-9]*' AND status='dispatching' AND forge.field(intent_json,'$.source.role')='execution_seed')", &self.operation);
             if seed && self.chunks.fetch_add(1, Ordering::SeqCst) == 1 {
                 return Err(std::io::Error::from_raw_os_error(libc::ENOSPC).into());
             }
@@ -473,7 +473,7 @@ async fn enospc_after_first_real_chunk_retains_partial_evidence_without_publicat
     assert!(held.manifest_ref.is_none());
     assert_source_guarded(&f, &op).await;
     assert_eq!(
-        sqlite_fixture::scalar!(String; &f.pool, "SELECT status FROM run_continuation_steps WHERE operation_id=? AND step_key GLOB 'selected_input_[0-9]*' AND json_extract(intent_json,'$.source.role')='execution_seed'", &op.operation_id),
+        pg_test_support::scalar!(String; &f.pool, "SELECT status FROM run_continuation_steps WHERE operation_id=$1 AND step_key GLOB 'selected_input_[0-9]*' AND forge.field(intent_json,'$.source.role')='execution_seed'", &op.operation_id),
         "unknown"
     );
     continuations::recover_preparations(&f.pool).await.unwrap();
@@ -485,13 +485,13 @@ async fn enospc_after_first_real_chunk_retains_partial_evidence_without_publicat
     );
     assert_eq!(fs::read(&partial[0]).unwrap(), retained);
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?", &op.operation_id),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$1", &op.operation_id),
         1
     );
 }
 
 struct FinalizerCrash {
-    pool: SqlitePool,
+    pool: PgPool,
     operation: String,
     label: &'static str,
     role: Option<&'static str>,
@@ -505,10 +505,10 @@ impl PreparationObserver for FinalizerCrash {
             return Ok(());
         }
         let intent: Option<(String, String)> = if let Some(role) = self.role {
-            sqlx::query_as("SELECT status,intent_json FROM run_continuation_steps WHERE operation_id=? AND step_key GLOB 'selected_input_[0-9]*' AND status='dispatching' AND json_extract(intent_json,'$.source.role')=?")
+            sqlx::query_as("SELECT status,intent_json FROM run_continuation_steps WHERE operation_id=$1 AND step_key GLOB 'selected_input_[0-9]*' AND status='dispatching' AND forge.field(intent_json,'$.source.role')=$2")
                 .bind(&self.operation).bind(role).fetch_optional(&self.pool).await?
         } else {
-            sqlx::query_as("SELECT status,intent_json FROM run_continuation_steps WHERE operation_id=? AND step_key='finalizer_metadata'")
+            sqlx::query_as("SELECT status,intent_json FROM run_continuation_steps WHERE operation_id=$1 AND step_key='finalizer_metadata'")
                 .bind(&self.operation).fetch_optional(&self.pool).await?
         };
         let Some((status, intent)) = intent else {
@@ -581,7 +581,7 @@ async fn input_and_complete_manifest_checkpoints_hold_on_restart_without_recopyi
             evidence
         );
         assert_eq!(
-            sqlite_fixture::scalar!(i64; &reopened, "SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND json_extract(payload_json,'$.operation_id')=?", &op.operation_id),
+            pg_test_support::scalar!(i64; &reopened, "SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$1", &op.operation_id),
             1
         );
         assert_eq!(count_sql(&reopened, "SELECT COUNT(*) FROM runs").await, 1);
@@ -699,9 +699,9 @@ async fn immutable_manifest_allows_successor_work_but_preservation_and_reference
 #[tokio::test]
 async fn successor_keeps_original_delivery_base_while_checkout_is_pinned_at_source_head() {
     let f = Fixture::new().await;
-    let original: String = sqlite_fixture::scalar!(
+    let original: String = pg_test_support::scalar!(
         &f.pool,
-        "SELECT base_revision FROM runs WHERE id=?",
+        "SELECT base_revision FROM runs WHERE id=$1",
         f.input.source_run_id.to_string()
     );
     git(&f.root, &["add", "product.txt"]);
@@ -792,7 +792,7 @@ async fn service_roundtrip_prepares_pages_activates_and_replays_without_second_a
             .contains("source_continued")
     );
     assert_eq!(
-        sqlite_fixture::scalar!(String; &f.pool, "SELECT disposition FROM run_execution_fences WHERE source_run_id=?", &op.source_run_id),
+        pg_test_support::scalar!(String; &f.pool, "SELECT disposition FROM run_execution_fences WHERE source_run_id=$1", &op.source_run_id),
         "historical"
     );
     assert_eq!(count_sql(&f.pool, "SELECT COUNT(*) FROM runs").await, 2);
@@ -850,11 +850,11 @@ async fn service_roundtrip_prepares_pages_activates_and_replays_without_second_a
         assert_eq!(replay[field], activation[field], "{field}");
     }
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=?", successor.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=$1", successor.to_string()),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=?", &op.source_run_id),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=$1", &op.source_run_id),
         0
     );
 }
@@ -865,7 +865,7 @@ async fn service_reconcile_verified_material_restores_prepared_without_effects_t
     let (service, principal, _, _, op) = f.service_prepare().await;
     let manifest = read_verified_manifest(&op).await.unwrap();
     let before = private_file_digests(&manifest.workspace.operation_root);
-    let steps: Vec<(String, String, Option<String>, String)> = sqlx::query_as("SELECT step_key,status,receipt_sha256,updated_at FROM run_continuation_steps WHERE operation_id=? ORDER BY step_key").bind(&op.operation_id).fetch_all(&f.pool).await.unwrap();
+    let steps: Vec<(String, String, Option<String>, String)> = sqlx::query_as("SELECT step_key,status,receipt_sha256,updated_at FROM run_continuation_steps WHERE operation_id=$1 ORDER BY step_key").bind(&op.operation_id).fetch_all(&f.pool).await.unwrap();
     continuations::reconcile_command(
         &f.pool,
         &op.operation_id,
@@ -897,7 +897,7 @@ async fn service_reconcile_verified_material_restores_prepared_without_effects_t
         private_file_digests(&manifest.workspace.operation_root),
         before
     );
-    let after: Vec<(String, String, Option<String>, String)> = sqlx::query_as("SELECT step_key,status,receipt_sha256,updated_at FROM run_continuation_steps WHERE operation_id=? ORDER BY step_key").bind(&op.operation_id).fetch_all(&f.pool).await.unwrap();
+    let after: Vec<(String, String, Option<String>, String)> = sqlx::query_as("SELECT step_key,status,receipt_sha256,updated_at FROM run_continuation_steps WHERE operation_id=$1 ORDER BY step_key").bind(&op.operation_id).fetch_all(&f.pool).await.unwrap();
     assert_eq!(after, steps);
     for (query, expected) in [
         ("SELECT COUNT(*) FROM runs", 1),
@@ -930,7 +930,7 @@ async fn service_reconcile_verified_material_restores_prepared_without_effects_t
     .is_some());
     assert_eq!(count_sql(&f.pool, "SELECT COUNT(*) FROM runs").await, 2);
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=?", successor.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE kind='advance_run' AND run_id=$1", successor.to_string()),
         1
     );
 }
@@ -1027,4 +1027,9 @@ async fn service_tamper_denies_activation_and_reconciles_to_hold_without_success
     ] {
         assert_eq!(count_sql(&f.pool, query).await, expected);
     }
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

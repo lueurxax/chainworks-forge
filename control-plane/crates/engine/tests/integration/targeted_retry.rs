@@ -77,7 +77,7 @@ async fn test_retry_stage_legacy_discovery_override_validation_failure_leaves_no
         "unexpected retry validation error: {error}"
     );
 
-    let journal_count: i64 = sqlite_fixture::scalar!(
+    let journal_count: i64 = pg_test_support::scalar!(
         &pool,
         "SELECT COUNT(*) FROM command_journal WHERE command_type = 'RetryStage'",
     );
@@ -133,7 +133,7 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_stage_id_before_mutation(
     let row = sqlx::query(
         r#"SELECT result_status, payload_json, error
            FROM command_journal
-           WHERE run_id = ?1 AND command_type = 'RetryStage'
+           WHERE run_id = $1 AND command_type = 'RetryStage'
            ORDER BY created_at DESC
            LIMIT 1"#,
     )
@@ -175,7 +175,7 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_stage_id_before_mutation(
     );
 
     let stage_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM stage_executions WHERE run_id = ?1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM stage_executions WHERE run_id = $1")
             .bind(run_id.to_string())
             .fetch_one(&pool)
             .await
@@ -243,7 +243,7 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_agent_execution_id_before
     let row = sqlx::query(
         r#"SELECT result_status, payload_json, error
            FROM command_journal
-           WHERE run_id = ?1 AND command_type = 'RetryStage'
+           WHERE run_id = $1 AND command_type = 'RetryStage'
            ORDER BY created_at DESC
            LIMIT 1"#,
     )
@@ -285,7 +285,7 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_agent_execution_id_before
     );
 
     let stage_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM stage_executions WHERE run_id = ?1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM stage_executions WHERE run_id = $1")
             .bind(run_id.to_string())
             .fetch_one(&pool)
             .await
@@ -338,7 +338,7 @@ async fn test_override_legacy_discovery_policy_rolls_back_journal_on_duplicate_f
         "unexpected duplicate override error: {duplicate}"
     );
 
-    let journal_count: i64 = sqlite_fixture::scalar!(
+    let journal_count: i64 = pg_test_support::scalar!(
         &pool,
         "SELECT COUNT(*) FROM command_journal WHERE command_type = 'OverrideLegacyDiscoveryPolicy'",
     );
@@ -1868,9 +1868,9 @@ async fn retry_run_rejects_settled_cancelled_run_even_when_status_regressed() {
         err.to_string().contains("RUN_NOT_RETRIABLE"),
         "unexpected error: {err}"
     );
-    let queued_count: i64 = sqlite_fixture::scalar!(
+    let queued_count: i64 = pg_test_support::scalar!(
         &pool,
-        "SELECT COUNT(*) FROM work_items WHERE run_id = ?1 AND kind = 'advance_run'",
+        "SELECT COUNT(*) FROM work_items WHERE run_id = $1 AND kind = 'advance_run'",
         run_id.to_string(),
     );
     assert_eq!(

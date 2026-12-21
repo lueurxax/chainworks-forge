@@ -2,12 +2,12 @@ use super::*;
 
 async fn seed(f: &Fixture, title: &str, when: &str) -> Result<String> {
     let id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("UPDATE ideas SET title=? WHERE id=(SELECT idea_id FROM runs WHERE id=?)")
+    sqlx::query("UPDATE ideas SET title=$1 WHERE id=(SELECT idea_id FROM runs WHERE id=$2)")
         .bind(title)
         .bind(f.run.to_string())
         .execute(&f.pool)
         .await?;
-    sqlx::query("INSERT INTO side_effects(id,run_id,stage_execution_id,effect_kind,target_key,idempotency_key,request_fingerprint,status,expected_evidence_json,observed_evidence_summary_json,created_at,updated_at) VALUES(?,?,?,'git_commit',?,?,?,'needs_reconciliation',?,?,?,?)")
+    sqlx::query("INSERT INTO side_effects(id,run_id,stage_execution_id,effect_kind,target_key,idempotency_key,request_fingerprint,status,expected_evidence_json,observed_evidence_summary_json,created_at,updated_at) VALUES($1,$2,$3,'git_commit',$4,$5,$6,'needs_reconciliation',$7,$8,$9,$10)")
         .bind(&id).bind(f.run.to_string()).bind(&f.stage).bind(format!("refs/heads/{title}")).bind(format!("key:{title}:{id}")).bind(format!("hash:{title}"))
         .bind(json!({"idea_title":title}).to_string()).bind(json!({"manifest_path":format!("derived/{title}")}).to_string()).bind(when).bind(when).execute(&f.pool).await?;
     Ok(id)
@@ -21,7 +21,7 @@ async fn check_side_effects(graphql: bool) -> Result<()> {
     let public = "legacy-title-p113-40b1";
     let protected_effect = seed(&f, secret, "2026-12-09T01:00:00Z").await?;
     let legacy_effect = seed(&legacy, public, "2026-12-09T02:00:00Z").await?;
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=? WHERE id=?")
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1 WHERE id=$2")
         .bind(json!({"review_context_contract_version":"v1","states":{"commit":{"tasks":[{"inputs":["input.idea"]}]}}}).to_string()).bind(f.run.to_string()).execute(&f.pool).await?;
     // Put more than two full denied pages between the first protected intent
     // and the first visible intent. Every extra intent has the same timestamp.
@@ -30,15 +30,15 @@ async fn check_side_effects(graphql: bool) -> Result<()> {
          INSERT INTO side_effects(id,run_id,stage_execution_id,effect_kind,status,target_key,
                 idempotency_key,request_fingerprint,expected_evidence_json,created_at,updated_at)
          SELECT id||i,run_id,stage_execution_id,effect_kind,status,target_key||i,
-                idempotency_key||i,request_fingerprint,expected_evidence_json,?1,?1
-         FROM n CROSS JOIN side_effects WHERE id=?2",
+                idempotency_key||i,request_fingerprint,expected_evidence_json,$1,$1
+         FROM n CROSS JOIN side_effects WHERE id=$2",
     )
     .bind("2026-12-09T01:30:00Z")
     .bind(&protected_effect)
     .execute(&f.pool)
     .await?;
     let related = Fixture::on(f.pool.clone()).await?;
-    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=?) WHERE id=?")
+    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
         .bind(f.run.to_string())
         .bind(related.run.to_string())
         .execute(&f.pool)

@@ -4,23 +4,23 @@ mod continuation_fixture;
 #[path = "fixtures/registered_pool.rs"]
 mod registered_pool;
 
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
-async fn pool() -> SqlitePool {
+async fn pool() -> PgPool {
     let pool = registered_pool::registered_pool().await;
     sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ('00000000-0000-4000-8000-000000000039','Idea','Body','2026-09-20')").execute(&pool).await.unwrap();
     insert_run(&pool, "source", "blocked").await.unwrap();
     pool
 }
 
-async fn insert_run(pool: &SqlitePool, id: &str, status: &str) -> Result<(), sqlx::Error> {
+async fn insert_run(pool: &PgPool, id: &str, status: &str) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,'00000000-0000-4000-8000-000000000039',?,'workflow','Workflow','/repo','/meta','2026-09-20')")
         .bind(id).bind(status).execute(pool).await?;
     Ok(())
 }
 
 async fn operation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     source: &str,
     successor: &str,
@@ -32,7 +32,7 @@ async fn operation(
     Ok(())
 }
 
-async fn fence(pool: &SqlitePool, id: &str, source: &str) {
+async fn fence(pool: &PgPool, id: &str, source: &str) {
     sqlx::query("INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES (?,?,1,'reserved','2026-09-20')")
         .bind(source).bind(id).execute(pool).await.unwrap();
 }
@@ -67,7 +67,7 @@ async fn duplicate_source_or_idea_reservation_is_rejected() {
         .is_err());
     assert!(insert_run(&pool, "start-race", "pending").await.is_err());
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
         1
     );
 }
@@ -114,9 +114,9 @@ async fn fence_cannot_be_released_until_explicit_abort_settles() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlite_fixture::execute!(&pool, "DELETE FROM run_execution_fences");
+    pg_test_support::execute!(&pool, "DELETE FROM run_execution_fences");
     assert_eq!(
-        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM runs WHERE id='source'"),
+        pg_test_support::scalar!(String; &pool, "SELECT status FROM runs WHERE id='source'"),
         "blocked"
     );
 }
@@ -169,11 +169,11 @@ async fn reservation_is_atomic_replays_original_identity_and_never_creates_a_run
     );
     cassert_receipt_replay(&receipt);
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_execution_fences"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_execution_fences"),
         1
     );
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items WHERE kind='prepare_run_continuation' AND run_id IS NULL").fetch_one(&pool).await.unwrap(), 1);
@@ -250,11 +250,11 @@ async fn canonical_busy_work_prevents_reservation_without_partial_rows() {
         .to_string()
         .contains("source_busy"));
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_continuations"),
         0
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
         0
     );
 }
@@ -296,11 +296,11 @@ async fn preparation_claim_is_single_flight_and_restart_never_repeats_dispatched
     .await
     .is_err());
     assert_eq!(
-        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM run_continuation_steps"),
+        pg_test_support::scalar!(String; &pool, "SELECT status FROM run_continuation_steps"),
         "unknown"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_execution_fences"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_execution_fences"),
         1
     );
 }
@@ -339,7 +339,7 @@ async fn abort_revokes_worker_generation_before_any_fence_release() {
         .unwrap();
     c::check_source_guard(&pool, "source").await.unwrap();
     assert_eq!(
-        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM runs"),
+        pg_test_support::scalar!(String; &pool, "SELECT status FROM runs"),
         "blocked"
     );
 }
@@ -399,11 +399,11 @@ async fn explicit_reconciliation_records_a_hold_without_retry_or_releasing_unkno
     assert!(after.worker_claimed);
     assert_eq!(after.generation, before.generation);
     assert_eq!(
-        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM run_continuation_steps"),
+        pg_test_support::scalar!(String; &pool, "SELECT status FROM run_continuation_steps"),
         "unknown"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             i64;
             &pool,
             "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')",
@@ -419,7 +419,7 @@ async fn ordinary_queue_does_not_claim_preparation_or_stall_other_ideas() {
     db::repos::run_continuations::reserve(&pool, &reservation())
         .await
         .unwrap();
-    sqlite_fixture::execute!(&pool, "UPDATE work_items SET scheduled_at='2020-01-01T00:00:00Z'");
+    pg_test_support::execute!(&pool, "UPDATE work_items SET scheduled_at='2020-01-01T00:00:00Z'");
     assert!(db::repos::work_items::claim_next_non_invoke(&pool)
         .await
         .unwrap()
@@ -537,7 +537,7 @@ async fn activation_creates_exactly_one_successor_and_advance_with_historical_so
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(String; &pool, "SELECT status FROM runs WHERE id='source'"),
+        pg_test_support::scalar!(String; &pool, "SELECT status FROM runs WHERE id='source'"),
         "blocked"
     );
     assert!(c::check_source_guard(&pool, "source")
@@ -546,7 +546,7 @@ async fn activation_creates_exactly_one_successor_and_advance_with_historical_so
         .to_string()
         .contains("source_continued"));
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM approvals"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM approvals"),
         0
     );
 

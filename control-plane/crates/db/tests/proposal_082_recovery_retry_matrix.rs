@@ -8,9 +8,63 @@ use db::repos::{command_journal, side_effects, startup_repairs, work_items};
 use domain::ids::RunId;
 use domain::recovery_matrix;
 
-#[path = "fixtures/p082_recovery.rs"]
-mod fixtures;
-use fixtures::*;
+async fn setup_db() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
+        .await
+        .expect("isolated PostgreSQL owner");
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .expect("test shared DbWriter registration failed");
+    pool
+}
+
+/// Inserts a minimal idea + run row so stage_executions FKs are satisfied.
+async fn insert_test_run(pool: &sqlx::PgPool, run_id: &str, ts: &str) {
+    let idea_id = format!("idea-for-{run_id}");
+    sqlx::query(
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS id, ('test')::text AS title, ('test')::text AS body, ('active')::text AS status, ($2)::text AS created_at
+)
+INSERT INTO ideas (id,title,body,status,created_at)
+    SELECT excluded.id,excluded.title,excluded.body,excluded.status,excluded.created_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM ideas WHERE (ideas.id=excluded.id))"#,
+    )
+    .bind(&idea_id)
+    .bind(ts)
+    .execute(pool)
+    .await
+    .expect("insert idea for test run");
+
+    sqlx::query(
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS id, ($2)::text AS idea_id, ('running')::text AS status, ('wf-test')::text AS workflow_id, ('Test Run')::text AS workflow_title, ('/')::text AS workspace_root, ('/')::text AS artifact_root, ($3)::text AS started_at
+)
+INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at)
+    SELECT excluded.id,excluded.idea_id,excluded.status,excluded.workflow_id,excluded.workflow_title,excluded.workspace_root,excluded.artifact_root,excluded.started_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM runs WHERE (runs.id=excluded.id))"#,
+    )
+    .bind(run_id)
+    .bind(&idea_id)
+    .bind(ts)
+    .execute(pool)
+    .await
+    .expect("insert test run");
+}
+
+// ── P082-R01: Startup requeue reason codes and constants ───────────────────
+
+#[tokio::test]
+async fn p082_r01_startup_requeue_constants_are_defined() {
+    assert_eq!(
+        recovery_matrix::REASON_STARTUP_REQUEUE_ONCE,
+        "startup_requeue_once"
+    );
+    assert_eq!(
+        recovery_matrix::REASON_STARTUP_REQUEUE_EXHAUSTED,
+        "startup_requeue_exhausted"
+    );
+}
 
 // ── P082-R02: Rejected command stores typed envelope in command_journal.error ─
 
@@ -59,7 +113,7 @@ async fn p082_r02_rejected_command_writes_typed_envelope_to_error_column() {
 
     // Read back the raw error column from DB
     let error_raw: Option<String> =
-        sqlx::query_scalar("SELECT error FROM command_journal WHERE id = ?1")
+        sqlx::query_scalar("SELECT error FROM command_journal WHERE id = $1")
             .bind(journal_id)
             .fetch_optional(&pool)
             .await
@@ -81,7 +135,7 @@ async fn p082_r02_rejected_command_writes_typed_envelope_to_error_column() {
 
     // payload_json must remain the original inserted value (not mutated)
     let payload: Option<String> =
-        sqlx::query_scalar("SELECT payload_json FROM command_journal WHERE id = ?1")
+        sqlx::query_scalar("SELECT payload_json FROM command_journal WHERE id = $1")
             .bind(journal_id)
             .fetch_optional(&pool)
             .await
@@ -118,7 +172,7 @@ async fn p082_legacy_plain_text_command_journal_error_is_safe() {
         .expect("fail command journal entry with plain text");
 
     let error_raw: Option<String> =
-        sqlx::query_scalar("SELECT error FROM command_journal WHERE id = ?1")
+        sqlx::query_scalar("SELECT error FROM command_journal WHERE id = $1")
             .bind(journal_id)
             .fetch_optional(&pool)
             .await
@@ -240,7 +294,7 @@ async fn p082_startup_repairs_notes_stores_readback_json() {
 
     // Read back and verify notes contains p082_recovery_matrix_readback.
     let notes_raw: Option<String> =
-        sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = ?1")
+        sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = $1")
             .bind("p082-requeue:cj-notes-test:wi-notes-test:1")
             .fetch_optional(&pool)
             .await
@@ -816,7 +870,7 @@ async fn p082_r09_pending_approval_accessor_derives_operator_action_readback() {
 
     sqlx::query(
         r#"INSERT INTO approvals (id, run_id, stage_id, decision, requested_at, decided_at, comment, expires_at)
-           VALUES (?1, ?2, 'approval-stage', 'pending', ?3, NULL, NULL, NULL)"#,
+           VALUES ($1, $2, 'approval-stage', 'pending', $3, NULL, NULL, NULL)"#,
     )
     .bind("p082-r09-approval")
     .bind(&run_id_str)
@@ -859,7 +913,7 @@ async fn p082_r10_duplicate_mediation_accessor_derives_rejected_owner_readback()
             r#"INSERT INTO lead_conflict_mediations
                (id, run_id, conflict_id, conflict_fingerprint, lead_agent_id, status,
                 created_at, updated_at)
-               VALUES (?1, ?2, 'conflict-r10', 'fingerprint-r10', 'lead-a', ?3, ?4, ?4)"#,
+               VALUES ($1, $2, 'conflict-r10', 'fingerprint-r10', 'lead-a', $3, $4, $4)"#,
         )
         .bind(id)
         .bind(&run_id_str)
@@ -903,7 +957,7 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
             r#"INSERT INTO session_lineages
                (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
                 active_generation_id, created_at, closed_at)
-               VALUES (?1, ?2, 'agent-r04', ?1, 'run', NULL, ?3, ?4, NULL)"#,
+               VALUES ($1, $2, 'agent-r04', $1, 'run', NULL, $3, $4, NULL)"#,
         )
         .bind(&lineage_id)
         .bind(&run_id_str)
@@ -917,8 +971,8 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
                (id, lineage_id, generation, invocation_owner_key, provider_session_id,
                 binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
                 workspace_mode, runtime_provider, runtime_model, status, created_at)
-               VALUES (?1, ?2, ?3, 'duplicate-owner-r04', NULL, 'binding-r04', NULL, '/',
-                       'read_write', 'codex', 'gpt-test', 'active', ?4)"#,
+               VALUES ($1, $2, $3, 'duplicate-owner-r04', NULL, 'binding-r04', NULL, '/',
+                       'read_write', 'codex', 'gpt-test', 'active', $4)"#,
         )
         .bind(&generation_id)
         .bind(&lineage_id)
@@ -931,7 +985,7 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
 
     sqlx::query(
         r#"UPDATE session_generations
-           SET status = 'invalidated', ended_at = ?1, end_reason = 'p082_duplicate_owner_repaired'
+           SET status = 'invalidated', ended_at = $1, end_reason = 'p082_duplicate_owner_repaired'
            WHERE id = 'p082-r04-generation-1'"#,
     )
     .bind(case.now.to_rfc3339())
@@ -975,8 +1029,8 @@ async fn p082_r04_duplicate_session_owner_accessor_reads_repaired_event() {
                    'p082-r04-lineage-1',
                    'p082-r04-generation-1',
                    'invalidated',
-                   ?1,
-                   ?2)"#,
+                   $1,
+                   $2)"#,
     )
     .bind(case.now.to_rfc3339())
     .bind(details.to_string())
@@ -1053,7 +1107,7 @@ async fn p082_r05_stale_xcode_startup_accessor_derives_operator_message() {
     sqlx::query(
         r#"INSERT INTO work_items
            (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES ('work-item-r05', ?1, 'invoke_agent', ?2, 'running', ?3, ?3, ?3, 1)"#,
+           VALUES ('work-item-r05', $1, 'invoke_agent', $2, 'running', $3, $3, $3, 1)"#,
     )
     .bind(&run_id_str)
     .bind(
@@ -1129,8 +1183,8 @@ async fn p082_r06_stale_scheduler_without_side_effect_evidence_does_not_infer_ho
         r#"INSERT INTO work_items
            (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at,
             attempt_count, last_error)
-           VALUES ('p082-r06-work', 'invoke_agent', '{}', 'running', ?1, 'stage-r06',
-                   ?2, ?2, ?2, 1, NULL)"#,
+           VALUES ('p082-r06-work', 'invoke_agent', '{}', 'running', $1, 'stage-r06',
+                   $2, $2, $2, 1, NULL)"#,
     )
     .bind(&run_id_str)
     .bind(stale_at.to_rfc3339())
@@ -1170,8 +1224,8 @@ async fn p082_r06_stale_scheduler_owner_accessor_derives_repaired_readback_from_
         r#"INSERT INTO work_items
            (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at,
             attempt_count, last_error)
-           VALUES ('p082-r06-repaired-work', 'invoke_agent', ?1, 'pending', ?2, 'stage-r06',
-                   ?3, ?3, 1, NULL)"#,
+           VALUES ('p082-r06-repaired-work', 'invoke_agent', $1, 'pending', $2, 'stage-r06',
+                   $3, $3, 1, NULL)"#,
     )
     .bind(
         serde_json::json!({
@@ -1220,8 +1274,8 @@ async fn p082_r06_stale_scheduler_owner_held_requires_unresolved_side_effect_evi
         r#"INSERT INTO work_items
            (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at,
             attempt_count, last_error)
-           VALUES ('p082-r06-held-work', 'invoke_agent', '{}', 'running', ?1, 'stage-r06',
-                   ?2, ?2, ?2, 1, NULL)"#,
+           VALUES ('p082-r06-held-work', 'invoke_agent', '{}', 'running', $1, 'stage-r06',
+                   $2, $2, $2, 1, NULL)"#,
     )
     .bind(&run_id_str)
     .bind(stale_at.to_rfc3339())
@@ -1234,8 +1288,8 @@ async fn p082_r06_stale_scheduler_owner_held_requires_unresolved_side_effect_evi
             idempotency_key, idempotency_key_version, request_fingerprint,
             request_fingerprint_version, status, external_write_attempted,
             attempt_budget_remaining, created_at, updated_at)
-           VALUES (?1, ?2, ?3, 'git_commit', 'main',
-                   ?4, 1, 'fp-r06-hold', 1, 'prepared', 0, 3, ?5, ?5)"#,
+           VALUES ($1, $2, $3, 'git_commit', 'main',
+                   $4, 1, 'fp-r06-hold', 1, 'prepared', 0, 3, $5, $5)"#,
     )
     .bind(&effect_id)
     .bind(&run_id_str)
@@ -1520,7 +1574,7 @@ async fn p082_r15_crash_loop_replay_repeated_restarts_converge_on_single_owner()
 
     // R16 readback must now be in startup_repairs.notes.
     let notes_1: Option<String> =
-        sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = ?1")
+        sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = $1")
             .bind(&repair_id)
             .fetch_one(&case.pool)
             .await
@@ -1554,7 +1608,7 @@ async fn p082_r15_crash_loop_replay_repeated_restarts_converge_on_single_owner()
     );
 
     let failed_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM work_items WHERE run_id = ?1 AND status = 'failed'",
+        "SELECT COUNT(*) FROM work_items WHERE run_id = $1 AND status = 'failed'",
     )
     .bind(&run_id_str)
     .fetch_one(&case.pool)
@@ -1566,7 +1620,7 @@ async fn p082_r15_crash_loop_replay_repeated_restarts_converge_on_single_owner()
     );
 
     let pending_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM work_items WHERE run_id = ?1 AND status = 'pending'",
+        "SELECT COUNT(*) FROM work_items WHERE run_id = $1 AND status = 'pending'",
     )
     .bind(&run_id_str)
     .fetch_one(&case.pool)
@@ -1664,7 +1718,23 @@ async fn p082_tampered_stage_snapshot_fallback_row_validates_readback_shape() {
         "p082_recovery_matrix_readback": readback,
     });
 
-    case.insert_stage_snapshot(&stage_exec_id, "completed", snapshot.to_string())
+    sqlx::query(
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS id, ($2)::text AS run_id, ('implement')::text AS stage_id, ('impl')::text AS label, ('completed')::text AS status, (1)::bigint AS iteration, (1)::bigint AS attempt_number, ($3)::text AS started_at, ('agent-1')::text AS owner_agent, ('provider-1')::text AS provider, ('model-1')::text AS model, ('standard')::text AS stage_type, ($4)::text AS recovery_snapshot_json
+)
+INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at,owner_agent,provider,model,stage_type,recovery_snapshot_json)
+    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.label,excluded.status,excluded.iteration,excluded.attempt_number,excluded.started_at,excluded.owner_agent,excluded.provider,excluded.model,excluded.stage_type,excluded.recovery_snapshot_json FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM stage_executions WHERE (stage_executions.id=excluded.id))"#,
+    )
+    .bind(&stage_exec_id)
+    .bind(&run_id_str)
+    .bind(now.to_rfc3339())
+    .bind(snapshot.to_string())
+    .execute(&pool)
+    .await
+    .expect("insert stage_execution with tampered recovery_snapshot_json");
+
+    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
         .await
         .expect("insert stage_execution with tampered recovery_snapshot_json");
 
@@ -1715,7 +1785,7 @@ async fn p082_readback_accessor_tolerates_malformed_mutable_json_columns() {
     sqlx::query(
         r#"INSERT INTO work_items
            (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES ('p082-json-valid-owner-work', ?1, 'invoke_agent', ?2, 'running', ?3, ?3, ?3, 1)"#,
+           VALUES ('p082-json-valid-owner-work', $1, 'invoke_agent', $2, 'running', $3, $3, $3, 1)"#,
     )
     .bind(&run_id_str)
     .bind(
@@ -1734,7 +1804,7 @@ async fn p082_readback_accessor_tolerates_malformed_mutable_json_columns() {
     sqlx::query(
         r#"INSERT INTO session_events
            (id, lineage_id, generation_id, event_type, recorded_at, details_json)
-           VALUES ('p082-json-valid-event', ?1, ?2, 'created', ?3, '{')"#,
+           VALUES ('p082-json-valid-event', $1, $2, 'created', $3, '{')"#,
     )
     .bind(&lineage_id)
     .bind(&generation_id)
@@ -1746,7 +1816,7 @@ async fn p082_readback_accessor_tolerates_malformed_mutable_json_columns() {
     sqlx::query(
         r#"INSERT INTO work_items
            (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES ('p082-json-valid-work', ?1, 'invoke_agent', '{', 'running', ?2, ?2, ?2, 1)"#,
+           VALUES ('p082-json-valid-work', $1, 'invoke_agent', '{', 'running', $2, $2, $2, 1)"#,
     )
     .bind(&run_id_str)
     .bind(stale_started_at.to_rfc3339())
@@ -1853,7 +1923,7 @@ async fn p082_stale_startup_requeue_ignores_malformed_work_item_payload_json() {
     sqlx::query(
         r#"INSERT INTO work_items
            (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES ('p082-json-valid-requeue-work', ?1, 'invoke_agent', '{', 'running', ?2, ?2, ?2, 1)"#,
+           VALUES ('p082-json-valid-requeue-work', $1, 'invoke_agent', '{', 'running', $2, $2, $2, 1)"#,
     )
     .bind(&run_id_str)
     .bind(stale_started_at.to_rfc3339())
@@ -2155,7 +2225,23 @@ async fn p082_r03_stage_recovery_snapshot_json_accessor_reads_readback() {
         "p082_recovery_matrix_readback": readback_with_settlement,
     });
 
-    case.insert_stage_snapshot(&stage_exec_id, "completed", snapshot.to_string())
+    sqlx::query(
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS id, ($2)::text AS run_id, ('implement')::text AS stage_id, ('impl')::text AS label, ('completed')::text AS status, (1)::bigint AS iteration, (1)::bigint AS attempt_number, ($3)::text AS started_at, ('agent-1')::text AS owner_agent, ('provider-1')::text AS provider, ('model-1')::text AS model, ('standard')::text AS stage_type, ($4)::text AS recovery_snapshot_json
+)
+INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at,owner_agent,provider,model,stage_type,recovery_snapshot_json)
+    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.label,excluded.status,excluded.iteration,excluded.attempt_number,excluded.started_at,excluded.owner_agent,excluded.provider,excluded.model,excluded.stage_type,excluded.recovery_snapshot_json FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM stage_executions WHERE (stage_executions.id=excluded.id))"#,
+    )
+    .bind(&stage_exec_id)
+    .bind(&run_id_str)
+    .bind(now.to_rfc3339())
+    .bind(snapshot.to_string())
+    .execute(&pool)
+    .await
+    .expect("insert stage_execution with recovery_snapshot_json");
+
+    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
         .await
         .expect("insert stage_execution with recovery_snapshot_json");
 
@@ -2210,7 +2296,23 @@ async fn p082_r03_tampered_stage_recovery_snapshot_produces_valid_tamper_fallbac
         "p082_recovery_matrix_readback": tampered_readback,
     });
 
-    case.insert_stage_snapshot(&stage_exec_id, "completed", snapshot.to_string())
+    sqlx::query(
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS id, ($2)::text AS run_id, ('implement')::text AS stage_id, ('impl')::text AS label, ('completed')::text AS status, (1)::bigint AS iteration, (1)::bigint AS attempt_number, ($3)::text AS started_at, ('agent-1')::text AS owner_agent, ('provider-1')::text AS provider, ('model-1')::text AS model, ('standard')::text AS stage_type, ($4)::text AS recovery_snapshot_json
+)
+INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at,owner_agent,provider,model,stage_type,recovery_snapshot_json)
+    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.label,excluded.status,excluded.iteration,excluded.attempt_number,excluded.started_at,excluded.owner_agent,excluded.provider,excluded.model,excluded.stage_type,excluded.recovery_snapshot_json FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM stage_executions WHERE (stage_executions.id=excluded.id))"#,
+    )
+    .bind(&stage_exec_id)
+    .bind(&run_id_str)
+    .bind(now.to_rfc3339())
+    .bind(snapshot.to_string())
+    .execute(&pool)
+    .await
+    .expect("insert stage_execution with tampered recovery_snapshot_json");
+
+    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
         .await
         .expect("insert stage_execution with tampered recovery_snapshot_json");
 
@@ -2325,7 +2427,7 @@ async fn p082_r01_production_startup_requeue_uses_command_journal_key() {
     assert_eq!(requeued, 1, "P082-R01: first generation must requeue once");
 
     let repair_row: Option<String> =
-        sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = ?1")
+        sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = $1")
             .bind(&expected_repair_id)
             .fetch_optional(&case.pool)
             .await
@@ -2464,7 +2566,7 @@ async fn p082_r16_startup_requeue_exhausted_held_state_readback_in_notes() {
     // R16 readback must be stored in startup_repairs.notes.p082_recovery_matrix_readback
     // (the approved storage owner), NOT in work_items.payload_json.p082_r16_held.
     let notes_raw: Option<String> =
-        sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = ?1")
+        sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = $1")
             .bind(&exhausted_key)
             .fetch_one(&case.pool)
             .await
@@ -2527,7 +2629,23 @@ async fn p082_r17_cancelled_provider_late_output_accessor_reads_readback() {
     );
     let snapshot = serde_json::json!({ "p082_recovery_matrix_readback": readback });
 
-    case.insert_stage_snapshot(&stage_exec_id, "cancelled", snapshot.to_string())
+    sqlx::query(
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS id, ($2)::text AS run_id, ('implement')::text AS stage_id, ('impl')::text AS label, ('cancelled')::text AS status, (1)::bigint AS iteration, (1)::bigint AS attempt_number, ($3)::text AS started_at, ('agent-1')::text AS owner_agent, ('provider-1')::text AS provider, ('model-1')::text AS model, ('standard')::text AS stage_type, ($4)::text AS recovery_snapshot_json
+)
+INSERT INTO stage_executions (id,run_id,stage_id,label,status,iteration,attempt_number,started_at,owner_agent,provider,model,stage_type,recovery_snapshot_json)
+    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.label,excluded.status,excluded.iteration,excluded.attempt_number,excluded.started_at,excluded.owner_agent,excluded.provider,excluded.model,excluded.stage_type,excluded.recovery_snapshot_json FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM stage_executions WHERE (stage_executions.id=excluded.id))"#,
+    )
+    .bind(&stage_exec_id)
+    .bind(&run_id_str)
+    .bind(now.to_rfc3339())
+    .bind(snapshot.to_string())
+    .execute(&pool)
+    .await
+    .expect("insert stage_execution with R17 recovery_snapshot_json");
+
+    let readbacks = db::repos::p082_recovery_matrix::readbacks_for_run(&pool, run_id)
         .await
         .expect("insert stage_execution with R17 recovery_snapshot_json");
 
@@ -2612,7 +2730,7 @@ async fn p082_r01_startup_requeue_integration_creates_idempotency_row() {
     // Verify the startup_repairs idempotency row was created.
     let expected_repair_id = format!("p082-requeue:{journal_id}:{work_item_id}:1");
     let notes_raw: Option<String> =
-        sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = ?1")
+        sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = $1")
             .bind(&expected_repair_id)
             .fetch_optional(&case.pool)
             .await
@@ -2778,7 +2896,7 @@ async fn p082_r01_startup_requeue_crash_replay_requeues_same_generation() {
     // p061_startup_recovery payload (simulating crash after payload write and
     // before the replayed work completes).
     sqlx::query(
-        "UPDATE work_items SET status = 'running', started_at = ?1, completed_at = NULL, failed_at = NULL WHERE id = ?2",
+        "UPDATE work_items SET status = 'running', started_at = $1, completed_at = NULL, failed_at = NULL WHERE id = $2",
     )
     .bind(case.now.to_rfc3339())
     .bind(&work_item_id)
@@ -2940,14 +3058,14 @@ async fn p082_r16_metric_emitted_on_startup_requeue_exhausted() {
     // replace startup_repairs.notes with a generation-consumed marker that does
     // not contain a valid R01 readback. A duplicate key with valid R01 notes is
     // an unapplied crash replay; this setup is the actual non-replay R16 case.
-    sqlx::query("UPDATE work_items SET status = 'running', payload_json = ?1 WHERE id = ?2")
+    sqlx::query("UPDATE work_items SET status = 'running', payload_json = $1 WHERE id = $2")
         .bind(serde_json::json!({"run_id": run_id_str, "journal_id": journal_id}).to_string())
         .bind(&work_item_id)
         .execute(&case.pool)
         .await
         .expect("reset work item");
     let repair_id = format!("p082-requeue:{journal_id}:{work_item_id}:1");
-    sqlx::query("UPDATE startup_repairs SET notes = ?1 WHERE id = ?2")
+    sqlx::query("UPDATE startup_repairs SET notes = $1 WHERE id = $2")
         .bind(r#"{"requeue_generation":1,"max_requeue_generation":1}"#)
         .bind(&repair_id)
         .execute(&case.pool)
@@ -3220,8 +3338,8 @@ async fn p082_r05_pre_session_repair_uses_work_item_payload_owner() {
            (id, agent_id, provider, status, started_at,
             session_generation_id, session_lineage_id,
             owner_kind, owner_id)
-           VALUES (?1, 'agent-r05-pre-session', 'claude', 'running', ?2,
-                   NULL, NULL, 'lead_conflict_mediation', ?1)"#,
+           VALUES ($1, 'agent-r05-pre-session', 'claude', 'running', $2,
+                   NULL, NULL, 'lead_conflict_mediation', $1)"#,
     )
     .bind(&ae_id)
     .bind(started_at.to_rfc3339())
@@ -3337,8 +3455,8 @@ async fn p082_stale_pre_session_requeue_uses_work_item_run_id_when_payload_run_i
            (id, agent_id, provider, status, started_at,
             session_generation_id, session_lineage_id,
             owner_kind, owner_id)
-           VALUES (?1, 'agent-r05-owner', 'claude', 'running', ?2,
-                   NULL, NULL, 'lead_conflict_mediation', ?1)"#,
+           VALUES ($1, 'agent-r05-owner', 'claude', 'running', $2,
+                   NULL, NULL, 'lead_conflict_mediation', $1)"#,
     )
     .bind(&ae_id)
     .bind(started_at.to_rfc3339())
@@ -3493,7 +3611,7 @@ async fn p082_r15_crash_after_work_item_status_mutation_is_idempotent() {
     sqlx::query(
         r#"INSERT INTO work_items
            (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, 'invoke_agent', ?2, 'pending', ?3, 'implement', ?4, ?4, NULL, 2)"#,
+           VALUES ($1, 'invoke_agent', $2, 'pending', $3, 'implement', $4, $4, NULL, 2)"#,
     )
     .bind(&work_item_id)
     .bind(
@@ -3541,7 +3659,7 @@ async fn p082_r15_crash_after_work_item_status_mutation_is_idempotent() {
         "P082-R15 work_item_mutation: exactly one startup_repairs row (no duplicate)"
     );
 
-    let wi_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE run_id = ?1")
+    let wi_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE run_id = $1")
         .bind(&run_id_str)
         .fetch_one(&case.pool)
         .await
@@ -3594,7 +3712,7 @@ async fn p082_r15_crash_after_command_journal_error_settlement_readback_derives_
     // Mark rejected with the typed P082 error envelope (simulates rejected-command
     // settlement completed without mutating the inserted payload).
     sqlx::query(
-        r#"UPDATE command_journal SET result_status = 'rejected', error = ?1, completed_at = ?2 WHERE id = ?3"#,
+        r#"UPDATE command_journal SET result_status = 'rejected', error = $1, completed_at = $2 WHERE id = $3"#,
     )
     .bind(&envelope)
     .bind(case.now.to_rfc3339())
@@ -3706,8 +3824,8 @@ async fn p082_r15_crash_after_side_effect_hold_recording_blocks_retry() {
             idempotency_key, idempotency_key_version, request_fingerprint,
             request_fingerprint_version, status, external_write_attempted,
             attempt_budget_remaining, created_at, updated_at)
-           VALUES (?1, ?2, ?3, 'git_commit', 'main',
-                   ?4, 1, 'fp-r15-hold', 1, 'prepared', 0, 3, ?5, ?5)"#,
+           VALUES ($1, $2, $3, 'git_commit', 'main',
+                   $4, 1, 'fp-r15-hold', 1, 'prepared', 0, 3, $5, $5)"#,
     )
     .bind(&effect_id)
     .bind(&run_id_str)
@@ -3776,7 +3894,7 @@ async fn p082_r15_crash_after_readback_projection_write_no_duplicate_rows() {
     sqlx::query(
         r#"INSERT INTO work_items
            (id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, 'invoke_agent', ?2, 'pending', ?3, 'implement', ?4, ?5, NULL, 2)"#,
+           VALUES ($1, 'invoke_agent', $2, 'pending', $3, 'implement', $4, $5, NULL, 2)"#,
     )
     .bind(&work_item_id)
     .bind(
@@ -4040,4 +4158,9 @@ async fn p082_r16_exhausted_hold_not_classified_as_r15_crash_resume() {
         Some(true),
         "P082-R16 regression: R16 summary must have replayed=true (same exhausted key re-observed)"
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

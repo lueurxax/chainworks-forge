@@ -4,7 +4,7 @@ use acp::xcode_effect_journal::{XcodeDispatchDecision, XcodeEffectJournal, Xcode
 use db::writer::DbWriter;
 use domain::xcode_effect::*;
 use engine::xcode_effect_journal::DbXcodeEffectJournal;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -103,7 +103,7 @@ async fn independent_successor_cannot_bypass_transport_lost_hold_after_device_dr
 
 struct Fixture {
     _dir: TempDir,
-    pool: SqlitePool,
+    pool: PgPool,
     writer: Arc<DbWriter>,
     journal: Arc<dyn XcodeEffectJournal>,
     intent: NormalizedIntent,
@@ -113,10 +113,10 @@ impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let url = format!(
-            "sqlite://{}?mode=rwc",
+            "{}",
             dir.path().join("journal.db").display()
         );
-        let pool = db::pool::create_pool(&url).await.unwrap();
+        let pool = crate::pg_fixture::open(&url).await.unwrap();
         let writer = Arc::new(DbWriter::new(pool.clone()));
         let intent = NormalizedIntent {
             run_id: Uuid::new_v4(),
@@ -168,11 +168,11 @@ impl Fixture {
     }
 
     async fn holds(&self) -> i64 {
-        sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
+        pg_test_support::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
     }
 
     async fn attempts(&self) -> i64 {
-        sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_effect_attempts")
+        pg_test_support::scalar!(&self.pool, "SELECT count(*) FROM xcode_effect_attempts")
     }
 
     async fn dispatched(&self) -> StoredAttempt {
@@ -435,13 +435,10 @@ async fn corrupt_stored_intent_is_not_treated_as_missing_or_dispatchable() {
     let f = Fixture::new().await;
     let a = f.journal.prepare(&f.intent).await.unwrap();
     // Corrupt only this disposable fixture to exercise repository decode failure.
-    sqlx::raw_sql(
-        "DROP TRIGGER xcode_effect_identity_immutable; DROP TRIGGER xcode_effect_transition_guard;",
-    )
-    .execute(&f.pool)
-    .await
-    .unwrap();
-    sqlx::query("UPDATE xcode_effect_attempts SET intent_json = json_set(intent_json, '$.run_id', 'not-a-uuid') WHERE attempt_id = ?")
+    sqlx::query("UPDATE public.publication_guards SET facts=jsonb_set(facts,'{intent_json}',
+        to_jsonb(((facts->>'intent_json')::jsonb||jsonb_build_object('run_id','not-a-uuid'))::text))
+        WHERE store_id=current_setting('chainworks.store_id') AND relation='record_xcode_effect_attempts'
+          AND facts->>'attempt_id'=$1")
         .bind(a.attempt_id.to_string()).execute(&f.pool).await.unwrap();
     assert!(matches!(
         f.journal.get(a.attempt_id).await,
@@ -487,8 +484,8 @@ async fn stopped_writer_denies_new_intent_and_dispatch_without_pool_fallback() {
 async fn completion_storage_failure_retains_dispatch_fence_and_hold() {
     let f = Fixture::new().await;
     let a = f.dispatched().await;
-    sqlx::raw_sql("CREATE TRIGGER fixture_reject_completion BEFORE UPDATE ON xcode_effect_attempts WHEN NEW.state = 'succeeded' BEGIN SELECT RAISE(ABORT, 'fixture_storage_failure'); END;")
-        .execute(&f.pool).await.unwrap();
+    let _fixture_reject_completion=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","UPDATE",
+        "NEW.relation='record_xcode_effect_attempts' AND ((NEW.facts->>'state') = 'succeeded')","RAISE EXCEPTION 'fixture_storage_failure'").await.unwrap();
     assert!(matches!(
         f.journal.complete(revision(&a), &success(&f.intent)).await,
         Err(XcodeJournalError::StorageUnavailable)
@@ -604,4 +601,9 @@ async fn invalid_input_is_typed_and_does_not_write() {
     ));
     assert_eq!(f.attempts().await, 0);
     f.close().await;
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

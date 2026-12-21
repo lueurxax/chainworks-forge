@@ -8,13 +8,12 @@ use anyhow::{bail, ensure, Result};
 use auth::Principal;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use sqlx::{Column, Connection, Row, TypeInfo, ValueRef};
 use std::{
     fs::{self, File, OpenOptions},
     io::Read,
     os::{
         fd::AsRawFd,
-        unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        unix::fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -27,13 +26,13 @@ const MAX_TRUST_FILES: usize = 4096;
 pub async fn execute(
     command: &XcodeAdminCommand,
     principal: &Principal,
-    database_url: &str,
+    pool: &sqlx::PgPool,
     trust_root: &Path,
 ) -> Result<serde_json::Value> {
     execute_at(
         command,
         principal,
-        database_url,
+        pool,
         trust_root,
         &AuthorityLocation::Production,
         StopProof::Native,
@@ -135,7 +134,7 @@ fn authorize(principal: &Principal) -> Result<()> {
 async fn execute_at(
     command: &XcodeAdminCommand,
     principal: &Principal,
-    database_url: &str,
+    pool: &sqlx::PgPool,
     trust_root: &Path,
     authority: &AuthorityLocation,
     stop: StopProof,
@@ -159,32 +158,44 @@ async fn execute_at(
         }
         _ => bail!("xcode_authority_stopped_writers_required"),
     };
-    let options: sqlx::sqlite::SqliteConnectOptions = database_url.parse()?;
-    let database = options.get_filename().to_path_buf();
-    // Anchor before SQLite opens its handle, then validate again after opening.
-    // A pool opened before this pin could silently refer to a replaced database.
+    let database = match authority {
+        AuthorityLocation::Production => crate::xcode_admin::owner_marker(pool, false)?,
+        #[cfg(test)]
+        AuthorityLocation::Fixture(root) | AuthorityLocation::FixtureWithMaintenanceProbe { root, .. } =>
+            root.parent().unwrap().join("xcode-journal-owner"),
+    };
     let pinned_database = SecureNode::open_database(&database)?;
-    let singleton = approved
-        .map(|_| LegacyLock::acquire(&database))
-        .transpose()?;
+    let singleton = approved.map(|_| LegacyLock::acquire(&database)).transpose()?;
     let trust = TrustInventory::open(trust_root, approved.is_some())?;
-    if approved.is_none() {
-        return inspect_snapshot(&pinned_database, &trust, authority).await;
+    // The caller holds the execution lease. Read one stable snapshot for
+    // inspection. Enrollment also excludes command writers until publication.
+    let mut snapshot = pool.begin().await?;
+    if approved.is_some() {
+        sqlx::query("SET LOCAL lock_timeout='100ms'").execute(&mut *snapshot).await?;
+        sqlx::query("SELECT forge.control_lock()").execute(&mut *snapshot).await?;
+    } else {
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *snapshot).await?;
     }
-    let mut connection = sqlx::SqliteConnection::connect_with(
-        &sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(&database)
-            .create_if_missing(false)
-            .busy_timeout(Duration::from_millis(100)),
-    )
-    .await?;
-    pinned_database.check()?;
-    let mut snapshot = connection.begin_with("BEGIN IMMEDIATE").await?;
     pinned_database.check()?;
     let journal = journal_inventory(&mut snapshot).await?;
     let trust_files = trust.inventory()?;
     let inventory_digest = digest_json(&(&journal, &trust_files))?;
     let plan = authority.inspect(&database, &inventory_digest);
+    if approved.is_none() {
+        trust.check()?;
+        pinned_database.check()?;
+        snapshot.rollback().await?;
+        let mut blockers = Vec::new();
+        if !trust_files.available { blockers.push("project_trust_store_missing".to_owned()); }
+        let plan = match plan {
+            Ok(plan) => Some(plan),
+            Err(error) => { blockers.push(error.to_string()); None }
+        };
+        return Ok(serde_json::json!({"plan": plan, "inventory": {"journal": journal, "trust": trust_files}, "blockers": blockers,
+            "required_decision": "enroll-current-database-as-new-authority", "requires_stopped_writers": true,
+            "fresh_project_trust_required": true}));
+    }
     ensure!(trust_files.available, "xcode_authority_trust_lock_required");
     let plan = plan?;
     ensure!(
@@ -194,7 +205,7 @@ async fn execute_at(
     let proved_at = Instant::now();
     let inventory = stop.read().await?;
     verify_legacy_process_inventory(&inventory, unsafe { libc::geteuid() }, std::process::id())?;
-    // BEGIN IMMEDIATE keeps schema and all journal rows stable. The synchronous
+    // The execution lease and writer lock remain held. The synchronous
     // publication callback additionally checks every opened filesystem handle.
     let receipt = authority.enroll(&database, approved.unwrap(), &principal.id, |path| {
         let verify = || -> Result<String> {
@@ -226,182 +237,6 @@ async fn execute_at(
     Ok(
         serde_json::json!({"enrolled": true, "receipt": receipt, "journal_unchanged": true, "trust_unchanged": true, "fresh_project_trust_required": true}),
     )
-}
-
-/// SQLite's read_only flag still creates WAL/SHM and may update SHM. Only the
-/// disposable, private copy is opened by SQLite during inspection.
-async fn inspect_snapshot(
-    database: &SecureNode,
-    trust: &TrustInventory,
-    authority: &AuthorityLocation,
-) -> Result<serde_json::Value> {
-    let copy = InspectionCopy::capture(database)?;
-    let mut connection = sqlx::SqliteConnection::connect_with(
-        &sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(&copy.database)
-            .create_if_missing(false)
-            .busy_timeout(Duration::from_millis(100)),
-    )
-    .await?;
-    let result = async {
-        let mut snapshot = connection.begin().await?;
-        let journal = journal_inventory(&mut snapshot).await?;
-        let trust_files = trust.inventory()?;
-        let inventory_digest = digest_json(&(&journal, &trust_files))?;
-        let plan = authority.inspect(&database.path, &inventory_digest);
-        trust.check()?;
-        database.check()?;
-        snapshot.rollback().await?;
-        let mut blockers = Vec::new();
-        if !trust_files.available { blockers.push("project_trust_store_missing".to_owned()); }
-        let plan = match plan {
-            Ok(plan) => Some(plan),
-            Err(error) => { blockers.push(error.to_string()); None }
-        };
-        Ok(serde_json::json!({"plan": plan, "inventory": {"journal": journal, "trust": trust_files}, "blockers": blockers,
-            "required_decision": "enroll-current-database-as-new-authority", "requires_stopped_writers": true,
-            "fresh_project_trust_required": true}))
-    }.await;
-    // Always close the copied database before removing its private directory,
-    // including failed queries or failed native authority inspection.
-    connection.close().await?;
-    result
-}
-
-struct InspectionCopy {
-    _directory: tempfile::TempDir,
-    database: PathBuf,
-}
-impl InspectionCopy {
-    fn capture(source: &SecureNode) -> Result<Self> {
-        let _lock = SqliteSnapshotLock::acquire(&source.file)?;
-        source.check()?;
-        let mut header = [0_u8; 100];
-        source.file.read_exact_at(&mut header, 0)?;
-        ensure!(
-            &header[..16] == b"SQLite format 3\0" && header[18] == 2 && header[19] == 2,
-            "xcode_authority_snapshot_requires_wal_database"
-        );
-        // A rollback journal can reference a super-journal outside this source.
-        // Refuse it instead of allowing recovery of such references in a copy.
-        let journal = sidecar_path(&source.path, "-journal");
-        ensure!(
-            matches!(fs::symlink_metadata(&journal), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-            "xcode_authority_rollback_journal_present"
-        );
-        let wal_path = sidecar_path(&source.path, "-wal");
-        let wal = match fs::symlink_metadata(&wal_path) {
-            Ok(_) => Some(SecureNode::open(&wal_path, false)?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
-        let directory = tempfile::Builder::new()
-            .prefix("chainworks-authority-inspect-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()?;
-        let database = directory.path().join("snapshot.sqlite");
-        let mut remaining = 2_u64 * 1024 * 1024 * 1024;
-        copy_private(source, &database, &mut remaining)?;
-        if let Some(wal) = &wal {
-            copy_private(wal, &sidecar_path(&database, "-wal"), &mut remaining)?;
-        }
-        source.check()?;
-        if let Some(wal) = &wal {
-            wal.check()?;
-        } else {
-            ensure!(
-                matches!(fs::symlink_metadata(&wal_path), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-                "xcode_authority_snapshot_changed"
-            );
-        }
-        ensure!(
-            matches!(fs::symlink_metadata(&journal), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-            "xcode_authority_snapshot_changed"
-        );
-        // OFD guard remains alive until all source copies/checks finish. SQLite
-        // only sees the copy after this returns and releases the source lock.
-        Ok(Self {
-            _directory: directory,
-            database,
-        })
-    }
-}
-
-fn sidecar_path(database: &Path, suffix: &str) -> PathBuf {
-    let mut path = database.as_os_str().to_os_string();
-    path.push(suffix);
-    path.into()
-}
-
-fn copy_private(source: &SecureNode, destination: &Path, remaining: &mut u64) -> Result<()> {
-    use std::io::Write;
-    let before = source.file.metadata()?;
-    ensure!(before.len() <= *remaining, "xcode_authority_snapshot_limit");
-    let mut target = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(destination)?;
-    let mut offset = 0;
-    let mut buffer = [0_u8; 65536];
-    while offset < before.len() {
-        let size = (before.len() - offset).min(buffer.len() as u64) as usize;
-        source.file.read_exact_at(&mut buffer[..size], offset)?;
-        target.write_all(&buffer[..size])?;
-        offset += size as u64;
-    }
-    let after = source.file.metadata()?;
-    ensure!(
-        before.len() == after.len()
-            && before.mtime() == after.mtime()
-            && before.mtime_nsec() == after.mtime_nsec()
-            && before.ctime() == after.ctime()
-            && before.ctime_nsec() == after.ctime_nsec(),
-        "xcode_authority_snapshot_changed"
-    );
-    source.check()?;
-    *remaining -= before.len();
-    Ok(())
-}
-
-/// Native open-file-description locks conflict with SQLite's POSIX locks,
-/// including the database SHARED lock required for WAL readers/writers. Unlike
-/// F_SETLK, another fd closing in this process cannot silently release this lock.
-/// No fallback to process-scoped locks or unlocked/immutable source reads exists.
-struct SqliteSnapshotLock<'a> {
-    file: &'a File,
-}
-impl<'a> SqliteSnapshotLock<'a> {
-    fn acquire(file: &'a File) -> Result<Self> {
-        sqlite_ofd_lock(file, libc::F_WRLCK as _)?;
-        Ok(Self { file })
-    }
-}
-impl Drop for SqliteSnapshotLock<'_> {
-    fn drop(&mut self) {
-        let _ = sqlite_ofd_lock(self.file, libc::F_UNLCK as _);
-    }
-}
-fn sqlite_ofd_lock(file: &File, kind: libc::c_short) -> Result<()> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-        lock.l_type = kind;
-        lock.l_whence = libc::SEEK_SET as _;
-        lock.l_start = 0x40000000;
-        lock.l_len = 512;
-        ensure!(
-            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &lock) } == 0,
-            "xcode_authority_snapshot_busy_or_unsupported"
-        );
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (file, kind);
-        bail!("xcode_authority_snapshot_lock_unsupported")
-    }
 }
 
 fn digest_json(value: &impl Serialize) -> Result<String> {
@@ -616,115 +451,41 @@ struct TableInventory {
 }
 #[derive(Serialize)]
 struct JournalInventory {
-    journal_mode: String,
+    store_id: String,
     schema_version: i64,
-    user_version: i64,
     tables: Vec<TableInventory>,
 }
-async fn journal_inventory(connection: &mut sqlx::SqliteConnection) -> Result<JournalInventory> {
-    // On apply this query is inside BEGIN IMMEDIATE. Native identity probes
-    // open/close DB fds, so require the WAL writer lock on SHM (which those
-    // probes never open), not a rollback reservation on the DB inode.
-    let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
-        .fetch_one(&mut *connection)
-        .await?;
-    ensure!(
-        journal_mode == "wal",
-        "xcode_authority_requires_wal_database"
-    );
-    let schema_version = sqlx::query_scalar("PRAGMA schema_version")
-        .fetch_one(&mut *connection)
-        .await?;
-    let user_version = sqlx::query_scalar("PRAGMA user_version")
-        .fetch_one(&mut *connection)
-        .await?;
+
+async fn journal_inventory(connection: &mut sqlx::PgConnection) -> Result<JournalInventory> {
+    let (store_id, schema_version, durable): (String, i64, bool) = sqlx::query_as(
+        "SELECT current_setting('chainworks.store_id'), forge.revision(),
+            current_setting('synchronous_commit')='on' AND NOT pg_is_in_recovery()",
+    ).fetch_one(&mut *connection).await?;
+    ensure!(durable && schema_version == db::session_store::connection::REVISION,
+        "xcode_authority_schema_unavailable");
     let mut tables = Vec::new();
     for (table, order) in [
-        ("sqlite_schema", "type,name"),
-        ("_sqlx_migrations", "version"),
         ("xcode_effect_attempts", "sequence"),
         ("xcode_project_holds", "project_key"),
         ("side_effects", "id"),
     ] {
-        // Identifiers come exclusively from this closed list or SQLite's column
-        // metadata, never CLI input. Bound total bytes before materializing rows.
-        let columns: Vec<String> =
-            sqlx::query("SELECT name FROM pragma_table_info(?) ORDER BY cid")
-                .bind(table)
-                .fetch_all(&mut *connection)
-                .await?
-                .iter()
-                .map(|row| row.get("name"))
-                .collect();
-        ensure!(
-            !columns.is_empty() && columns.len() <= 256,
-            "xcode_authority_schema_unavailable"
-        );
-        let lengths = columns
-            .iter()
-            .map(|name| {
-                format!(
-                    "COALESCE(length(CAST(\"{}\" AS BLOB)),0)",
-                    name.replace('"', "\"\"")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("+");
-        let sizes = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT count(*) AS rows, COALESCE(sum({lengths}),0) AS bytes FROM {table}"
-        )))
-        .fetch_one(&mut *connection)
-        .await?;
-        let count: i64 = sizes.try_get("rows")?;
-        let bytes: i64 = sizes.try_get("bytes")?;
-        ensure!(
-            (0..=MAX_ROWS).contains(&count) && (0..=MAX_BYTES as i64).contains(&bytes),
-            "xcode_authority_inventory_limit"
-        );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT * FROM {table} ORDER BY {order}"
-        )))
-        .fetch_all(&mut *connection)
-        .await?;
+        // The views enforce store scope. Count the same canonical PostgreSQL
+        // representation that is hashed, with a bound before materializing it.
+        let (count, bytes): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*), coalesce(sum(octet_length(to_jsonb(t)::text)),0) FROM forge.{table} t"
+        ))).fetch_one(&mut *connection).await?;
+        ensure!((0..=MAX_ROWS).contains(&count) && (0..=MAX_BYTES as i64).contains(&bytes),
+            "xcode_authority_inventory_limit");
+        let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT to_jsonb(t)::text FROM forge.{table} t ORDER BY {order}"
+        ))).fetch_all(&mut *connection).await?;
+        ensure!(rows.len() as i64 == count, "xcode_authority_inventory_changed");
         let mut digest = Sha256::new();
         hash_field(&mut digest, table.as_bytes());
-        for row in rows {
-            digest.update([0xff]);
-            for (index, column) in row.columns().iter().enumerate() {
-                hash_field(&mut digest, column.name().as_bytes());
-                let value = row.try_get_raw(index)?;
-                if value.is_null() {
-                    hash_field(&mut digest, b"NULL");
-                    continue;
-                }
-                let kind = value.type_info();
-                hash_field(&mut digest, kind.name().as_bytes());
-                match kind.name() {
-                    "INTEGER" => {
-                        hash_field(&mut digest, &row.try_get::<i64, _>(index)?.to_le_bytes())
-                    }
-                    "REAL" => hash_field(
-                        &mut digest,
-                        &row.try_get::<f64, _>(index)?.to_bits().to_le_bytes(),
-                    ),
-                    "TEXT" => hash_field(&mut digest, row.try_get::<String, _>(index)?.as_bytes()),
-                    "BLOB" => hash_field(&mut digest, &row.try_get::<Vec<u8>, _>(index)?),
-                    _ => bail!("xcode_authority_inventory_type_unavailable"),
-                }
-            }
-        }
-        tables.push(TableInventory {
-            table,
-            rows: count,
-            sha256: format!("{:x}", digest.finalize()),
-        });
+        for row in rows { hash_field(&mut digest, row.as_bytes()); }
+        tables.push(TableInventory { table, rows: count, sha256: format!("{:x}", digest.finalize()) });
     }
-    Ok(JournalInventory {
-        journal_mode,
-        schema_version,
-        user_version,
-        tables,
-    })
+    Ok(JournalInventory { store_id, schema_version, tables })
 }
 fn hash_field(digest: &mut Sha256, bytes: &[u8]) {
     digest.update((bytes.len() as u64).to_le_bytes());
@@ -739,16 +500,15 @@ mod tests {
         _dir: tempfile::TempDir,
         root: PathBuf,
         database: PathBuf,
-        url: String,
-        pool: sqlx::SqlitePool,
+        pool: sqlx::PgPool,
     }
     impl Fixture {
         async fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
-            let database = root.join("fixture.sqlite");
-            let url = format!("sqlite://{}?mode=rwc", database.display());
-            let pool = db::pool::create_pool(&url).await.unwrap();
+            let database = root.join("xcode-journal-owner");
+            let pool = crate::pg_fixture::registered("").await.unwrap();
+            std::fs::write(&database, uuid::Uuid::new_v4().to_string()).unwrap();
             fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
             let authority = acp::xcode_coordinator::FixtureJournalAuthority::open(
                 &root.join("authority"),
@@ -756,12 +516,10 @@ mod tests {
             )
             .unwrap();
             drop(authority);
-            pool.close().await;
             Self {
                 _dir: dir,
                 root,
                 database,
-                url,
                 pool,
             }
         }
@@ -791,7 +549,7 @@ mod tests {
             execute_at(
                 command,
                 principal,
-                &self.url,
+                &self.pool,
                 &self.root.join("trust"),
                 &AuthorityLocation::Fixture(self.root.join("authority")),
                 StopProof::Fixture(stop),
@@ -806,19 +564,13 @@ mod tests {
                 .unwrap()
                 .into()
         }
-        async fn connection(&self) -> sqlx::SqliteConnection {
-            sqlx::SqliteConnection::connect_with(
-                &sqlx::sqlite::SqliteConnectOptions::new()
-                    .filename(&self.database)
-                    .create_if_missing(false),
-            )
-            .await
-            .unwrap()
+        async fn connection(&self) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
+            self.pool.acquire().await.unwrap()
         }
         async fn journal(&self) -> String {
             let mut conn = self.connection().await;
             let result = digest_json(&journal_inventory(&mut conn).await.unwrap()).unwrap();
-            conn.close().await.unwrap();
+            drop(conn);
             result
         }
         async fn unknown(&self) {
@@ -827,10 +579,10 @@ mod tests {
             let operation = uuid::Uuid::new_v4().to_string();
             let key = serde_json::json!({"version":1,"uid":unsafe {libc::geteuid()},"canonical_path":"/fixture/App.xcodeproj","device":"7","inode":"11"});
             let intent = serde_json::json!({"owner_lineage":"fixture", "project_key":key,"operation_key":operation,"origin":"lifecycle","effect_class":"mutate","binding_digest":null,"operation":"workspace_open"});
-            sqlx::query("INSERT INTO xcode_effect_attempts(attempt_id,nonce,owner_lineage,project_key,operation_key,intent_json,state,revision,created_at,updated_at,dispatched_at,uncertainty_reason) VALUES (?,?,'fixture',?,?,?,'unknown',2,'before','before','before','restart')").bind(&id).bind(&id).bind(key.to_string()).bind(operation).bind(intent.to_string()).execute(&mut connection).await.unwrap();
-            sqlx::query("INSERT INTO xcode_project_holds(project_key,attempt_id,uid,canonical_path,device,inode) VALUES (?,?,?,'/fixture/App.xcodeproj','7','11')").bind(key.to_string()).bind(id).bind(unsafe {libc::geteuid()} as i64).execute(&mut connection).await.unwrap();
-            sqlx::query("INSERT INTO side_effects(id,run_id,stage_execution_id,effect_kind,target_key,idempotency_key,request_fingerprint,status,external_write_attempted,created_at,updated_at) VALUES ('unknown-effect','run','stage','build_archive','target','key','fingerprint','executing',1,'before','before')").execute(&mut connection).await.unwrap();
-            connection.close().await.unwrap();
+            sqlx::query("INSERT INTO xcode_effect_attempts(attempt_id,nonce,owner_lineage,project_key,operation_key,intent_json,state,revision,created_at,updated_at,dispatched_at,uncertainty_reason) VALUES ($1,$2,'fixture',$3,$4,$5,'unknown',2,'before','before','before','restart')").bind(&id).bind(&id).bind(key.to_string()).bind(operation).bind(intent.to_string()).execute(&mut *connection).await.unwrap();
+            sqlx::query("INSERT INTO xcode_project_holds(project_key,attempt_id,uid,canonical_path,device,inode) VALUES ($1,$2,$3,'/fixture/App.xcodeproj','7','11')").bind(key.to_string()).bind(id).bind(unsafe {libc::geteuid()} as i64).execute(&mut *connection).await.unwrap();
+            sqlx::query("INSERT INTO side_effects(id,run_id,stage_execution_id,effect_kind,target_key,idempotency_key,request_fingerprint,status,external_write_attempted,created_at,updated_at) VALUES ('unknown-effect','run','stage','build_archive','target','key','fingerprint','executing',1,'before','before')").execute(&mut *connection).await.unwrap();
+            drop(connection);
         }
     }
     fn operator() -> Principal {
@@ -881,213 +633,11 @@ mod tests {
         entries
     }
 
-    fn sqlite_peer(database: &Path, action: &str) {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "xcode_authority_recovery::tests::sqlite_snapshot_child",
-                "--nocapture",
-            ])
-            .env("CW_AUTHORITY_FIXTURE_DATABASE", database)
-            .env("CW_AUTHORITY_FIXTURE_ACTION", action)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "SQLite fixture peer failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[test]
-    fn sqlite_snapshot_child() {
-        let Some(database) = std::env::var_os("CW_AUTHORITY_FIXTURE_DATABASE") else {
-            return;
-        };
-        let database = PathBuf::from(database);
-        assert!(database.starts_with(std::env::temp_dir().canonicalize().unwrap()));
-        assert_eq!(database.file_name().unwrap(), "fixture.sqlite");
-        let action = std::env::var("CW_AUTHORITY_FIXTURE_ACTION").unwrap();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let options = sqlx::sqlite::SqliteConnectOptions::new()
-                    .filename(database)
-                    .create_if_missing(false)
-                    .busy_timeout(Duration::from_millis(20));
-                let result: Result<()> = async {
-                    let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
-                    if action == "write-busy" {
-                        sqlx::query(
-                            "UPDATE side_effects SET last_error = 'fixture-write-must-not-land'",
-                        )
-                        .execute(&mut connection)
-                        .await?;
-                        connection.close().await?;
-                        return Ok(());
-                    }
-                    if action == "hold" {
-                        use std::io::Write;
-                        let mut transaction = connection.begin().await?;
-                        let _: i64 = sqlx::query_scalar("SELECT count(*) FROM side_effects")
-                            .fetch_one(&mut *transaction)
-                            .await?;
-                        println!("PEER_READY");
-                        std::io::stdout().flush()?;
-                        let mut release = String::new();
-                        std::io::stdin().read_line(&mut release)?;
-                        ensure!(release.trim() == "release", "fixture_release_required");
-                        transaction.rollback().await?;
-                        connection.close().await?;
-                        return Ok(());
-                    }
-                    if action == "crash-wal" {
-                        sqlx::query("UPDATE side_effects SET last_error = 'fixture-wal-commit'")
-                            .execute(&mut connection)
-                            .await?;
-                        // Deliberately leave committed WAL without close/checkpoint.
-                        std::process::exit(0);
-                    }
-                    let _: i64 = sqlx::query_scalar("SELECT count(*) FROM side_effects")
-                        .fetch_one(&mut connection)
-                        .await?;
-                    connection.close().await?;
-                    Ok(())
-                }
-                .await;
-                if matches!(action.as_str(), "busy" | "write-busy") {
-                    assert!(result.unwrap_err().to_string().contains("locked"));
-                } else {
-                    assert!(matches!(action.as_str(), "read" | "hold"));
-                    result.unwrap();
-                }
-            });
-    }
-
-    #[tokio::test]
-    async fn snapshot_lock_excludes_sqlite_peers_and_survives_other_handle_close() {
-        let f = Fixture::new().await;
-        let source = SecureNode::open_database(&f.database).unwrap();
-        let guard = SqliteSnapshotLock::acquire(&source.file).unwrap();
-        // OFD locks must survive native identity probing that opens/closes a
-        // second descriptor for the same source inode.
-        drop(File::open(&f.database).unwrap());
-        sqlite_peer(&f.database, "busy");
-        let options = sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(&f.database)
-            .create_if_missing(false)
-            .busy_timeout(Duration::from_millis(20));
-        let mut connection = sqlx::SqliteConnection::connect_with(&options)
-            .await
-            .unwrap();
-        assert!(sqlx::query("SELECT * FROM side_effects")
-            .fetch_all(&mut connection)
-            .await
-            .is_err());
-        connection.close().await.unwrap();
-        sqlite_peer(&f.database, "busy");
-        drop(guard);
-        sqlite_peer(&f.database, "read");
-    }
-
-    #[tokio::test]
-    async fn inspection_rejects_open_sqlite_peer_without_source_changes() {
-        use std::io::{BufRead, Write};
-        let f = Fixture::new().await;
-        f.trust();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "xcode_authority_recovery::tests::sqlite_snapshot_child",
-                "--nocapture",
-            ])
-            .env("CW_AUTHORITY_FIXTURE_DATABASE", &f.database)
-            .env("CW_AUTHORITY_FIXTURE_ACTION", "hold")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
-        let mut line = String::new();
-        loop {
-            line.clear();
-            assert!(
-                output.read_line(&mut line).unwrap() > 0,
-                "fixture peer exited before holding transaction"
-            );
-            if line.trim() == "PEER_READY" {
-                break;
-            }
-        }
-        // Fingerprinting closes parent DB fds; it cannot release the separate
-        // child's POSIX SQLite lock (unlike an in-process peer fixture).
-        let before = source_fingerprint(&f.root);
-        let result = f.run(&XcodeAdminCommand::AuthorityInspect {}).await;
-        let after = source_fingerprint(&f.root);
-        child.stdin.take().unwrap().write_all(b"release\n").unwrap();
-        assert!(child.wait().unwrap().success());
-        let error = result
-            .err()
-            .expect("active SQLite transaction must block inspection");
-        assert!(error.to_string().contains("snapshot_busy_or_unsupported"));
-        assert_eq!(after, before);
-        assert!(f.run(&XcodeAdminCommand::AuthorityInspect {}).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn inspection_includes_committed_orphan_wal_without_touching_source_sidecars() {
-        let f = Fixture::new().await;
-        f.trust();
-        f.unknown().await;
-        let original = f.plan().await;
-        let main = format!("{:x}", Sha256::digest(fs::read(&f.database).unwrap()));
-        sqlite_peer(&f.database, "crash-wal");
-        assert_eq!(
-            format!("{:x}", Sha256::digest(fs::read(&f.database).unwrap())),
-            main
-        );
-        assert!(sidecar_path(&f.database, "-wal").is_file());
-        let before = source_fingerprint(&f.root);
-        let reviewed = f.plan().await;
-        assert_ne!(
-            reviewed, original,
-            "the committed WAL row must be part of the plan"
-        );
-        assert_eq!(source_fingerprint(&f.root), before);
-        assert_eq!(f.plan().await, reviewed);
-        assert_eq!(source_fingerprint(&f.root), before);
-        // Applying the plan to source SQLite sees the same committed WAL state.
-        assert_eq!(f.run(&enroll(reviewed)).await.unwrap()["enrolled"], true);
-    }
-
-    #[tokio::test]
-    async fn inspection_copy_is_private_and_rollback_journal_is_refused() {
-        let f = Fixture::new().await;
-        let source = SecureNode::open_database(&f.database).unwrap();
-        let copy = InspectionCopy::capture(&source).unwrap();
-        assert_eq!(
-            fs::metadata(copy._directory.path()).unwrap().mode() & 0o7777,
-            0o700
-        );
-        assert_eq!(fs::metadata(&copy.database).unwrap().mode() & 0o7777, 0o600);
-        let temporary = copy._directory.path().to_path_buf();
-        drop(copy);
-        assert!(!temporary.exists());
-        let journal = sidecar_path(&f.database, "-journal");
-        fs::write(&journal, b"unreviewed rollback journal").unwrap();
-        let before = source_fingerprint(&f.root);
-        assert!(InspectionCopy::capture(&source).is_err());
-        assert_eq!(source_fingerprint(&f.root), before);
-    }
-
     #[tokio::test]
     async fn stopped_inspection_preserves_every_source_file() {
         let f = Fixture::new().await;
         f.trust();
         f.unknown().await;
-        f.pool.close().await;
         let before = source_fingerprint(&f.root);
         let result = f
             .run(&XcodeAdminCommand::AuthorityInspect {})
@@ -1097,7 +647,7 @@ mod tests {
         assert_eq!(
             source_fingerprint(&f.root),
             before,
-            "inspection must not create WAL/SHM or alter source bytes/metadata"
+            "inspection must not alter source bytes/metadata"
         );
     }
 
@@ -1120,7 +670,7 @@ mod tests {
             serde_json::json!(["project_trust_store_missing"])
         );
         assert!(!f.root.join("trust").exists());
-        assert!(!f.root.join("fixture.sqlite.lock").exists());
+        assert!(!f.root.join("xcode-journal-owner.lock").exists());
         assert_eq!(fs::read(&f.database).unwrap(), db_before);
         let names_after: Vec<_> = fs::read_dir(&f.root)
             .unwrap()
@@ -1131,59 +681,6 @@ mod tests {
         assert!(!f.root.join("trust").exists());
         assert_eq!(f.journal().await, before);
     }
-    #[tokio::test]
-    async fn enrollment_keeps_wal_writer_excluded_through_native_authority_probes() {
-        fn writer_probe(path: &Path) {
-            // Native observation also opens/closes this inode. The SQLite WAL
-            // write lock must continue excluding another process afterward.
-            drop(File::open(path).unwrap());
-            sqlite_peer(path, "write-busy");
-        }
-        let f = Fixture::new().await;
-        f.trust();
-        f.unknown().await;
-        let before = f.journal().await;
-        let command = enroll(f.plan().await);
-        let result = execute_at(
-            &command,
-            &operator(),
-            &f.url,
-            &f.root.join("trust"),
-            &AuthorityLocation::FixtureWithMaintenanceProbe {
-                root: f.root.join("authority"),
-                probe: writer_probe,
-            },
-            StopProof::Fixture(stopped()),
-        )
-        .await
-        .unwrap();
-        assert_eq!(result["enrolled"], true);
-        assert_eq!(f.journal().await, before);
-    }
-
-    #[tokio::test]
-    async fn enrollment_rejects_journal_mode_drift_after_inspection() {
-        let f = Fixture::new().await;
-        f.trust();
-        let plan = f.plan().await;
-        let original = fs::read(f.root.join("authority/authority.json")).unwrap();
-        let mut connection = f.connection().await;
-        let mode: String = sqlx::query_scalar("PRAGMA journal_mode = DELETE")
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
-        assert_eq!(mode, "delete");
-        connection.close().await.unwrap();
-        assert!(
-            f.run(&enroll(plan)).await.is_err(),
-            "changing WAL to rollback mode must invalidate enrollment"
-        );
-        assert_eq!(
-            fs::read(f.root.join("authority/authority.json")).unwrap(),
-            original
-        );
-    }
-
     #[tokio::test]
     async fn enrollment_preserves_unknown_holds_all_journal_bytes_and_legacy_grants() {
         let f = Fixture::new().await;
@@ -1240,21 +737,8 @@ mod tests {
         assert!(f.run(&enroll(plan)).await.is_err());
         fs::write(&authority, &original).unwrap();
         let plan = f.plan().await;
-        // SQLite's own backup produces a consistent replacement, not raw WAL copying.
-        let mut connection = f.connection().await;
-        sqlx::query("VACUUM INTO ?")
-            .bind(f.root.join("replacement.sqlite").to_str().unwrap())
-            .execute(&mut connection)
-            .await
-            .unwrap();
-        connection.close().await.unwrap();
-        fs::set_permissions(
-            f.root.join("replacement.sqlite"),
-            fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
-        f.pool.close().await;
-        fs::rename(f.root.join("replacement.sqlite"), &f.database).unwrap();
+        f.file("replacement", &fs::read(&f.database).unwrap());
+        fs::rename(f.root.join("replacement"), &f.database).unwrap();
         assert!(f.run(&enroll(plan)).await.is_err());
         assert_eq!(
             fs::read(f.root.join("authority/authority.json")).unwrap(),
@@ -1316,7 +800,7 @@ mod tests {
             )
             .await
             .is_err());
-        assert!(!f.root.join("fixture.sqlite.lock").exists());
+        assert!(!f.root.join("xcode-journal-owner.lock").exists());
     }
     #[tokio::test]
     async fn enrollment_refuses_live_writer_processes_and_lock_contention() {
@@ -1346,13 +830,14 @@ mod tests {
         assert!(f.run(&enroll(plan.clone())).await.is_err());
         drop(coordinator);
         let mut connection = f.connection().await;
-        let tx = connection.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let mut tx = f.pool.begin().await.unwrap();
+        sqlx::query("SELECT forge.control_lock()").execute(&mut *tx).await.unwrap();
         assert!(f.run(&enroll(plan)).await.is_err());
         tx.rollback().await.unwrap();
-        connection.close().await.unwrap();
+        drop(connection);
     }
     #[tokio::test]
-    async fn insecure_trust_inventory_and_missing_schema_fail_closed() {
+    async fn insecure_trust_inventory_and_missing_marker_fail_closed() {
         let f = Fixture::new().await;
         f.trust();
         symlink(&f.database, f.root.join("trust/alias")).unwrap();
@@ -1361,34 +846,8 @@ mod tests {
             .await
             .is_err());
         fs::remove_file(f.root.join("trust/alias")).unwrap();
-        let mut connection = f.connection().await;
-        sqlx::query("DROP TABLE xcode_project_holds")
-            .execute(&mut connection)
-            .await
-            .unwrap();
-        assert!(f
-            .run(&XcodeAdminCommand::AuthorityInspect {})
-            .await
-            .is_err());
-    }
-    #[tokio::test]
-    async fn inspection_of_missing_database_creates_no_database_or_locks() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let url = format!(
-            "sqlite://{}?mode=rwc",
-            root.join("missing.sqlite").display()
-        );
-        let result = execute_at(
-            &XcodeAdminCommand::AuthorityInspect {},
-            &operator(),
-            &url,
-            &root.join("trust"),
-            &AuthorityLocation::Fixture(root.join("authority")),
-            StopProof::Fixture(stopped()),
-        )
-        .await;
-        assert!(result.is_err());
-        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+        fs::remove_file(&f.database).unwrap();
+        assert!(f.run(&XcodeAdminCommand::AuthorityInspect {}).await.is_err());
+        assert!(!f.database.exists());
     }
 }

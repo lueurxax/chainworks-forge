@@ -11,10 +11,10 @@ use domain::{
     run::Run,
     run_carry_forward::{ContentDigest, EntryRole},
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
-async fn open(url: &str) -> SqlitePool {
-    let pool = db::pool::create_pool(url).await.unwrap();
+async fn open(url: &str) -> PgPool {
+    let pool = pg_fixture::open(url).await.unwrap();
     db::writer::register_shared_writer(
         &pool,
         std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
@@ -24,15 +24,15 @@ async fn open(url: &str) -> SqlitePool {
     pool
 }
 
-async fn prepared(pool: &SqlitePool) -> (c::Continuation, Run, PreparedInput) {
+async fn prepared(pool: &PgPool) -> (c::Continuation, Run, PreparedInput) {
     let source = RunId::new();
     let idea = uuid::Uuid::new_v4();
     let artifact = ArtifactId::new();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20T00:00:00Z')")
         .bind(idea.to_string()).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','w','W','/source','/source/meta','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'blocked','w','W','/source','/source/meta','2026-09-20T00:00:00Z')")
         .bind(source.to_string()).bind(idea.to_string()).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at) VALUES (?,?,'s','writer','proposal_current','proposal_current','markdown','/source/meta/proposal.md','codex','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at) VALUES ($1,$2,'s','writer','proposal_current','proposal_current','markdown','/source/meta/proposal.md','codex','2026-09-20T00:00:00Z')")
         .bind(artifact.to_string()).bind(source.to_string()).execute(pool).await.unwrap();
     let hash = witness::observe(&mut pool.acquire().await.unwrap(), source, None)
         .await
@@ -92,21 +92,21 @@ async fn prepared(pool: &SqlitePool) -> (c::Continuation, Run, PreparedInput) {
     (op, successor, input)
 }
 
-async fn assert_uncommitted(pool: &SqlitePool, op: &c::Continuation) {
+async fn assert_uncommitted(pool: &PgPool, op: &c::Continuation) {
     let now = c::find(pool, &op.operation_id).await.unwrap().unwrap();
     assert_eq!(now.phase, "prepared");
     assert_eq!(now.version, op.version);
     assert!(now.successor_run_id.is_none());
     assert_eq!(
-        sqlite_fixture::scalar!(String; pool, "SELECT disposition FROM run_execution_fences"),
+        pg_test_support::scalar!(String; pool, "SELECT disposition FROM run_execution_fences"),
         "reserved"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; pool, "SELECT COUNT(*) FROM run_continuation_inputs"),
+        pg_test_support::scalar!(i64; pool, "SELECT COUNT(*) FROM run_continuation_inputs"),
         0
     );
     assert_eq!(
@@ -117,18 +117,18 @@ async fn assert_uncommitted(pool: &SqlitePool, op: &c::Continuation) {
         0
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; pool, "SELECT COUNT(*) FROM run_continuation_commands"),
+        pg_test_support::scalar!(i64; pool, "SELECT COUNT(*) FROM run_continuation_commands"),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; pool, "SELECT COUNT(*) FROM command_journal"),
+        pg_test_support::scalar!(i64; pool, "SELECT COUNT(*) FROM command_journal"),
         1
     );
 }
 
 #[tokio::test]
 async fn activation_rolls_back_every_durable_boundary_before_commit() {
-    let pool = open("sqlite::memory:").await;
+    let pool = open("").await;
     let (op, run, input) = prepared(&pool).await;
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "e".repeat(64);
@@ -164,7 +164,7 @@ async fn activation_rolls_back_every_durable_boundary_before_commit() {
     .await
     .unwrap();
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         2
     );
 }
@@ -173,7 +173,7 @@ async fn activation_rolls_back_every_durable_boundary_before_commit() {
 async fn lost_activation_response_replays_after_database_reopen_without_ttl_or_new_work() {
     let directory = tempfile::tempdir().unwrap();
     let url = format!(
-        "sqlite://{}?mode=rwc",
+        "{}",
         directory.path().join("activation.db").display()
     );
     let pool = open(&url).await;
@@ -223,7 +223,7 @@ async fn lost_activation_response_replays_after_database_reopen_without_ttl_or_n
         .unwrap();
     assert_eq!(original, committed);
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         2
     );
     assert_eq!(
@@ -234,7 +234,7 @@ async fn lost_activation_response_replays_after_database_reopen_without_ttl_or_n
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             i64;
             &pool,
             "SELECT COUNT(*) FROM run_continuation_inputs WHERE installed=1",
@@ -242,7 +242,7 @@ async fn lost_activation_response_replays_after_database_reopen_without_ttl_or_n
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
+        pg_test_support::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
         "historical"
     );
     pool.close().await;
@@ -250,7 +250,7 @@ async fn lost_activation_response_replays_after_database_reopen_without_ttl_or_n
 
 #[tokio::test]
 async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_is_not_dispatch() {
-    let pool = open("sqlite::memory:").await;
+    let pool = open("").await;
     let (op, run, input) = prepared(&pool).await;
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "e".repeat(64);
@@ -299,7 +299,7 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
     assert_eq!(incoming.operation_id, op.operation_id);
     assert_eq!(incoming.phase, "activated");
     assert_eq!(outgoing.successor_run_id, Some(run.id.to_string()));
-    sqlite_fixture::execute!(&pool, "DROP TRIGGER p039_projection_failure");
+    pg_test_support::execute!(&pool, "DROP TRIGGER p039_projection_failure");
     db::repos::projections::rebuild_run_summary(&pool, run.id)
         .await
         .unwrap();
@@ -323,7 +323,7 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
     assert_eq!(accepted.operation, replay.operation);
     assert_eq!(accepted.journal_id, replay.journal_id);
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         2
     );
     assert_eq!(
@@ -334,7 +334,7 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
+        pg_test_support::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
         "historical"
     );
     pool.close().await;
@@ -342,7 +342,7 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
 
 #[tokio::test]
 async fn concurrent_operators_with_new_keys_create_one_live_reservation() {
-    let pool = open("sqlite::memory:").await;
+    let pool = open("").await;
     let (old, _, _) = prepared(&pool).await;
     let abort = c::begin_abort(&pool, &old.operation_id, old.version)
         .await
@@ -391,7 +391,7 @@ async fn concurrent_operators_with_new_keys_create_one_live_reservation() {
     }
     assert_eq!(accepted, 1);
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             i64;
             &pool,
             "SELECT COUNT(*) FROM run_continuations WHERE phase<>'aborted'",
@@ -399,7 +399,7 @@ async fn concurrent_operators_with_new_keys_create_one_live_reservation() {
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_execution_fences"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_execution_fences"),
         1
     );
     assert_eq!(
@@ -410,14 +410,14 @@ async fn concurrent_operators_with_new_keys_create_one_live_reservation() {
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
 }
 
 #[tokio::test]
 async fn explicit_reconciliation_restores_only_settled_hash_bound_complete_material() {
-    let pool = open("sqlite::memory:").await;
+    let pool = open("").await;
     let (op, _, _) = prepared(&pool).await;
     let held = c::reconcile_command(
         &pool,
@@ -497,11 +497,11 @@ async fn explicit_reconciliation_restores_only_settled_hash_bound_complete_mater
     assert_eq!(current.generation, op.generation);
     assert!(!current.worker_claimed);
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(
+        pg_test_support::scalar!(
             i64;
             &pool,
             "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')",
@@ -509,7 +509,12 @@ async fn explicit_reconciliation_restores_only_settled_hash_bound_complete_mater
         0
     );
     assert_eq!(
-        sqlite_fixture::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
+        pg_test_support::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
         "reserved"
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

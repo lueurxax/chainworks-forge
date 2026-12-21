@@ -143,7 +143,33 @@ crate::enum_text::shared_items! {
 impl ImplementationHandoffStatus {
     pub const SCHEMA_VERSION: &'static str = "p017_implementation_handoff_status_v1";
 }
+pub fn transition_id_for(current_state_id: &str, to_state_id: &str, transition_index: usize) -> String {
+    format!("{current_state_id}__to__{to_state_id}__{transition_index}")
+}
+
 impl WorkflowTransitionCursorRecord {
+    pub fn selected(
+        run_id: String,
+        from: &str,
+        transition: &str,
+        to: &str,
+        candidates: &[CandidateTransitionEvaluation],
+    ) -> Self {
+        Self {
+            schema_version: Self::SCHEMA_VERSION.to_string(),
+            run_id,
+            current_state_id: from.to_string(),
+            cursor_status: "graph_transition_selected".to_string(),
+            resume_policy: "continue_from_selected_transition".to_string(),
+            selected_transition_id: Some(transition.to_string()),
+            selected_next_state_id: Some(to.to_string()),
+            conflict_id: None,
+            conflict_fingerprint: None,
+            candidate_transition_hash: Some(candidate_transition_hash(candidates)),
+            terminal_failure_reason: None,
+            updated_at: Utc::now(),
+        }
+    }
     pub const SCHEMA_VERSION: &'static str = "p017_workflow_transition_cursor_v1";
 }
 

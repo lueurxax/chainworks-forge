@@ -37,7 +37,7 @@ const PREPARE: &str = "state_7_implementation_started";
 
 struct Fixture {
     _temp: tempfile::TempDir,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     run: Run,
     orchestrator: Orchestrator,
     handler: CommandHandler,
@@ -94,7 +94,7 @@ impl Fixture {
     async fn execute_preparation(&self, fail_session_new: bool) -> PathBuf {
         // Prior transitions were driven through advance_run. Drain only their
         // redundant wakeups so process_next_item claims the ordinary InvokeAgent.
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &self.pool,
             "UPDATE work_items SET status='completed' WHERE run_id=? AND kind='advance_run'",
             self.run.id.to_string(),
@@ -481,7 +481,7 @@ async fn ordinary_gate_creates_exact_binding_and_stale_code_cannot_commit_decisi
 async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
     let f = Fixture::new().await;
     f.finish_review().await;
-    sqlite_fixture::execute!(&f.pool, "CREATE TRIGGER fail_approval_binding BEFORE INSERT ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'crash before binding publication'); END");
+    pg_test_support::execute!(&f.pool, "CREATE TRIGGER fail_approval_binding BEFORE INSERT ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'crash before binding publication'); END");
     assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
     assert!(approvals::list_by_run(&f.pool, f.run.id)
         .await
@@ -498,7 +498,7 @@ async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
         .find(|s| s.stage_id == GATE)
         .unwrap();
     assert_eq!(waiting.status, domain::stage::StageStatus::WaitingApproval);
-    sqlite_fixture::execute!(&f.pool, "DROP TRIGGER fail_approval_binding");
+    pg_test_support::execute!(&f.pool, "DROP TRIGGER fail_approval_binding");
     let restarted = f.restarted_orchestrator().await;
     restarted.advance_run(f.run.id).await.unwrap();
     let approvals = approvals::list_by_run(&f.pool, f.run.id).await.unwrap();
@@ -524,7 +524,7 @@ async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
     restarted.advance_run(f.run.id).await.unwrap();
     assert!(f.binding().await.consumed_transition_id.is_some());
     assert!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string())
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string())
             > 0
     );
 }
@@ -559,11 +559,11 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
     fs::write(&snapshot_path, b"unregistered approved proposal").unwrap();
     assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal'", f.run.id.to_string()),
         0
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string()),
         0
     );
     fs::remove_file(&snapshot_path).unwrap();
@@ -578,7 +578,7 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
             .unwrap()
             .is_some()
     );
-    let queued: i64 = sqlite_fixture::scalar!(
+    let queued: i64 = pg_test_support::scalar!(
         &f.pool,
         "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND stage_id=?",
         f.run.id.to_string(),
@@ -607,11 +607,11 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
     let restarted = f.restarted_orchestrator().await;
     restarted.advance_run(f.run.id).await.unwrap();
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND json_extract(payload_json,'$.agent_id')='code_writer'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND json_extract(payload_json,'$.agent_id')='code_writer'", f.run.id.to_string()),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal' AND provider='engine'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal' AND provider='engine'", f.run.id.to_string()),
         1
     );
     assert_eq!(
@@ -627,12 +627,12 @@ async fn queued_but_unclaimed_preparation_rechecks_code_and_snapshot_identity_by
         f.grant_and_prepare().await;
         if change == "snapshot_identity" {
             let snapshot = f.binding().await.snapshot_artifact_id.unwrap();
-            sqlite_fixture::execute!(
+            pg_test_support::execute!(
                 &f.pool,
                 "UPDATE artifacts SET is_pinned=0 WHERE id=?",
                 &snapshot
             );
-            sqlite_fixture::execute!(&f.pool, "INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,is_pinned,created_at) SELECT ?,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,1,created_at FROM artifacts WHERE id=?", Uuid::new_v4().to_string(), snapshot);
+            pg_test_support::execute!(&f.pool, "INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,is_pinned,created_at) SELECT ?,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,1,created_at FROM artifacts WHERE id=?", Uuid::new_v4().to_string(), snapshot);
         } else if change == "snapshot_bytes" {
             fs::write(
                 Path::new(&f.run.artifact_root).join("proposals/approved/proposal.md"),
@@ -669,11 +669,11 @@ async fn admitted_execution_without_prompt_sent_keeps_original_tuple_after_resta
 async fn prompt_sink_failure_does_not_turn_admission_into_started_authority() {
     let f = Fixture::new().await;
     f.grant_and_prepare().await;
-    sqlite_fixture::execute!(&f.pool, "CREATE TRIGGER fail_started_evidence BEFORE UPDATE OF first_execution_started_at ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'started evidence unavailable'); END");
+    pg_test_support::execute!(&f.pool, "CREATE TRIGGER fail_started_evidence BEFORE UPDATE OF first_execution_started_at ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'started evidence unavailable'); END");
     assert!(Box::pin(f.execute_queued_preparation()).await.exists());
     let binding = f.binding().await;
     assert!(binding.first_execution_id.is_some() && binding.first_execution_started_at.is_none());
-    sqlite_fixture::execute!(&f.pool, "DROP TRIGGER fail_started_evidence");
+    pg_test_support::execute!(&f.pool, "DROP TRIGGER fail_started_evidence");
     f.write_product("changed without durable PromptSent");
     let restarted = f.restarted_orchestrator().await;
     assert!(Box::pin(restarted.advance_run(f.run.id)).await.is_err());
@@ -697,7 +697,7 @@ async fn failed_snapshot_publication_then_restart_does_not_spend_code_freshness(
     let restarted = f.restarted_orchestrator().await;
     assert!(restarted.advance_run(f.run.id).await.is_err());
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string()),
         0
     );
 }
@@ -723,7 +723,7 @@ async fn changed_code_after_transition_cannot_authorize_first_dispatch() {
     f.write_product("changed before first dispatch");
     let _ = f.orchestrator.advance_run(f.run.id).await;
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND stage_id=?", f.run.id.to_string(), PREPARE),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND stage_id=?", f.run.id.to_string(), PREPARE),
         0
     );
     assert!(f.binding().await.consumed_transition_id.is_none());
@@ -765,7 +765,7 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     assert_eq!(f.current_state().await.as_deref(), Some(GATE));
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string()),
         0
     );
     let previous = f.binding().await;
@@ -778,7 +778,7 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
         Some("state_5_proposal_refined")
     );
     let refinement = StageExecutionId::new();
-    sqlite_fixture::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES (?,?,'state_5_proposal_refined','Refined','completed',0,1,?,?)", refinement.to_string(), f.run.id.to_string(), Utc::now().to_rfc3339(), Utc::now().to_rfc3339());
+    pg_test_support::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES (?,?,'state_5_proposal_refined','Refined','completed',0,1,?,?)", refinement.to_string(), f.run.id.to_string(), Utc::now().to_rfc3339(), Utc::now().to_rfc3339());
     let proposal = Path::new(&f.run.artifact_root).join("proposals/current/proposal.md");
     let mut content: Value = serde_json::from_slice(&fs::read(&proposal).unwrap()).unwrap();
     content["title"] = json!("Fresh refinement following rejection");
@@ -792,10 +792,10 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
     .await;
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     f.finish_review().await;
-    sqlite_fixture::execute!(&f.pool, "CREATE TRIGGER fail_later_binding BEFORE INSERT ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'later gate publication crash'); END");
+    pg_test_support::execute!(&f.pool, "CREATE TRIGGER fail_later_binding BEFORE INSERT ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'later gate publication crash'); END");
     assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
     assert_eq!(f.binding().await.approval_id, previous.approval_id);
-    sqlite_fixture::execute!(&f.pool, "DROP TRIGGER fail_later_binding");
+    pg_test_support::execute!(&f.pool, "DROP TRIGGER fail_later_binding");
     let restarted = f.restarted_orchestrator().await;
     Box::pin(restarted.advance_run(f.run.id)).await.unwrap();
     Box::pin(restarted.advance_run(f.run.id)).await.unwrap();
@@ -806,7 +806,7 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
         .find(|a| a.decision == ApprovalDecision::Requested)
         .unwrap();
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM approvals WHERE run_id=? AND decision='requested'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM approvals WHERE run_id=? AND decision='requested'", f.run.id.to_string()),
         1
     );
     let current = f.binding().await;
@@ -830,7 +830,7 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
     let f = Fixture::new().await;
     f.grant_and_prepare().await;
     assert!(
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string())
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string())
             > 0
     );
     let run = runs::find_by_id(&f.pool, f.run.id).await.unwrap().unwrap();
@@ -845,12 +845,12 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
         .unwrap()
         .incoming
         .unwrap();
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
         "UPDATE work_items SET status='completed' WHERE run_id=?",
         run.id.to_string()
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
         "UPDATE stage_executions SET status='blocked' WHERE run_id=? AND stage_id=?",
         run.id.to_string(),
@@ -859,7 +859,7 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
     runs::update_status(&f.pool, run.id, domain::run::RunStatus::Blocked)
         .await
         .unwrap();
-    let before: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT COUNT(*) FROM artifacts");
+    let before: i64 = pg_test_support::scalar!(&f.pool, "SELECT COUNT(*) FROM artifacts");
     let PreviewOutcome::Page { prepared, .. } = preview(
         &f.pool,
         repository::preview_input(
@@ -896,7 +896,7 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
     );
     assert_eq!(
         before,
-        sqlite_fixture::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts")
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts")
     );
     assert!(continuations::links(&f.pool, &run.id.to_string())
         .await
@@ -938,7 +938,7 @@ async fn rollout_preflight_rejects_external_forged_and_tampered_approval_snapsho
     assert!(preflight(&f.pool, &changed_root, Some(&snapshot))
         .await
         .is_err());
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
         "UPDATE artifacts SET stage_id=? WHERE id=?",
         GATE,
@@ -949,7 +949,7 @@ async fn rollout_preflight_rejects_external_forged_and_tampered_approval_snapsho
         .unwrap()
         .unwrap();
     assert!(preflight(&f.pool, &run, Some(&old_gate)).await.is_err());
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &f.pool,
         "UPDATE artifacts SET stage_id=? WHERE id=?",
         PREPARE,

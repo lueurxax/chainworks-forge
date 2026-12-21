@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 
 use domain::agent::{AgentExecution, AgentStatus};
 use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
@@ -9,7 +9,11 @@ use domain::xcode_runtime::{XcodeRuntimeObservation, XcodeRuntimeObservationUpda
 
 use crate::writer::begin_registered_immediate_transaction;
 
-const SELECT_COLS: &str = r#"id, stage_execution_id, agent_id, provider, model, status, started_at, completed_at,
+pub(crate) mod postgres;
+pub use postgres::Attempts;
+use postgres::Filter;
+
+pub(crate) const SELECT_COLS: &str = r#"id, stage_execution_id, agent_id, provider, model, status, started_at, completed_at,
                 owner_execution_lineage_id, session_lineage_id, session_generation_id, rehydrated_from_checkpoint_artifact_id,
                 invocation_owner_key, session_reuse_scope, session_family_id,
                 session_reuse_disposition, session_reset_reason,
@@ -36,7 +40,7 @@ pub struct RunningAgentExecution {
     pub session_generation_id: Option<String>,
 }
 
-pub async fn insert(pool: &SqlitePool, exec: &AgentExecution) -> Result<()> {
+pub async fn insert(pool: &PgPool, exec: &AgentExecution) -> Result<()> {
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "agent_executions.insert").await?;
     insert_tx(&mut tx, exec).await?;
@@ -44,7 +48,7 @@ pub async fn insert(pool: &SqlitePool, exec: &AgentExecution) -> Result<()> {
     Ok(())
 }
 
-pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, exec: &AgentExecution) -> Result<()> {
+pub async fn insert_tx(tx: &mut Transaction<'_, Postgres>, exec: &AgentExecution) -> Result<()> {
     let owner_kind = exec.owner_kind.as_deref().unwrap_or("stage_execution");
     let stage_execution_id = exec.stage_execution_id.map(|id| id.to_string());
     let owner_id = exec.owner_id.clone().or_else(|| {
@@ -67,7 +71,7 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, exec: &AgentExecution) 
           escalation_policy_id, escalation_policy_hash,
           escalation_tier_id, escalation_tier_kind_raw,
           escalation_trigger_raw, escalation_digest_version, escalation_ledger_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40)",
     )
     .bind(exec.id.to_string())
     .bind(&stage_execution_id)
@@ -114,8 +118,11 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, exec: &AgentExecution) 
     Ok(())
 }
 
-pub async fn find_by_id(pool: &SqlitePool, id: AgentExecutionId) -> Result<Option<AgentExecution>> {
-    let query = format!("SELECT {SELECT_COLS} FROM agent_executions WHERE id = ?");
+pub async fn find_by_id(pool: &PgPool, id: AgentExecutionId) -> Result<Option<AgentExecution>> {
+    if let Some(store) = crate::session_store::operator_owner(pool).await? {
+        return Ok(postgres::read(&store, Filter::Id(id), false).await?.executions.pop());
+    }
+    let query = format!("SELECT {SELECT_COLS} FROM agent_executions WHERE id = $1");
     let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(id.to_string())
         .fetch_optional(pool)
@@ -125,10 +132,10 @@ pub async fn find_by_id(pool: &SqlitePool, id: AgentExecutionId) -> Result<Optio
 }
 
 pub async fn find_by_id_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: AgentExecutionId,
 ) -> Result<Option<AgentExecution>> {
-    let query = format!("SELECT {SELECT_COLS} FROM agent_executions WHERE id = ?");
+    let query = format!("SELECT {SELECT_COLS} FROM agent_executions WHERE id = $1");
     let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
@@ -138,7 +145,7 @@ pub async fn find_by_id_tx(
 }
 
 pub async fn update_completed(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: AgentExecutionId,
     status: AgentStatus,
     completed_at: DateTime<Utc>,
@@ -152,12 +159,12 @@ pub async fn update_completed(
 }
 
 pub async fn update_completed_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: AgentExecutionId,
     status: AgentStatus,
     completed_at: DateTime<Utc>,
 ) -> Result<()> {
-    sqlx::query("UPDATE agent_executions SET status = ?, completed_at = ? WHERE id = ?")
+    sqlx::query("UPDATE agent_executions SET status = $1, completed_at = $2 WHERE id = $3")
         .bind(status.to_string())
         .bind(completed_at.to_rfc3339())
         .bind(id.to_string())
@@ -167,7 +174,7 @@ pub async fn update_completed_tx(
 }
 
 pub async fn update_mcp_provenance(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: AgentExecutionId,
     backend_profile_id: Option<&str>,
     requested_mcp_extensions_json: Option<&str>,
@@ -176,18 +183,31 @@ pub async fn update_mcp_provenance(
     denied_mcp_extensions_json: Option<&str>,
     mcp_blocking_issues_json: Option<&str>,
 ) -> Result<()> {
+    if let Some(tx) = crate::session_store::authority::native::begin(pool).await? {
+        use crate::session_store::authority::native::observations::Observation;
+        return Observation::Provenance {
+            backend_profile_id: backend_profile_id.map(str::to_owned),
+            requested_mcp_extensions_json: requested_mcp_extensions_json.map(str::to_owned),
+            predicted_mcp_extensions_json: predicted_mcp_extensions_json.map(str::to_owned),
+            predicted_mcp_runtime_ids_json: predicted_mcp_runtime_ids_json.map(str::to_owned),
+            denied_mcp_extensions_json: denied_mcp_extensions_json.map(str::to_owned),
+            mcp_blocking_issues_json: mcp_blocking_issues_json.map(str::to_owned),
+        }
+        .record(tx, id)
+        .await;
+    }
     crate::execute_repository_write!(
         pool,
         "agent_executions.update_mcp_provenance",
         sqlx::query(
             "UPDATE agent_executions
-         SET backend_profile_id = ?,
-             requested_mcp_extensions_json = ?,
-             predicted_mcp_extensions_json = ?,
-             predicted_mcp_runtime_ids_json = ?,
-             denied_mcp_extensions_json = ?,
-             mcp_blocking_issues_json = ?
-         WHERE id = ?",
+         SET backend_profile_id = $1,
+             requested_mcp_extensions_json = $2,
+             predicted_mcp_extensions_json = $3,
+             predicted_mcp_runtime_ids_json = $4,
+             denied_mcp_extensions_json = $5,
+             mcp_blocking_issues_json = $6
+         WHERE id = $7",
         )
         .bind(backend_profile_id)
         .bind(requested_mcp_extensions_json)
@@ -201,23 +221,34 @@ pub async fn update_mcp_provenance(
 }
 
 pub async fn update_mcp_actual(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: AgentExecutionId,
     actual_mcp_extensions_json: Option<&str>,
     actual_mcp_runtime_ids_json: Option<&str>,
     actual_mcp_observation_json: Option<&str>,
     mcp_session_startup_latency_ms: Option<i64>,
 ) -> Result<()> {
+    if let Some(tx) = crate::session_store::authority::native::begin(pool).await? {
+        use crate::session_store::authority::native::observations::Observation;
+        return Observation::Actual {
+            actual_mcp_extensions_json: actual_mcp_extensions_json.map(str::to_owned),
+            actual_mcp_runtime_ids_json: actual_mcp_runtime_ids_json.map(str::to_owned),
+            actual_mcp_observation_json: actual_mcp_observation_json.map(str::to_owned),
+            mcp_session_startup_latency_ms: mcp_session_startup_latency_ms,
+        }
+        .record(tx, id)
+        .await;
+    }
     crate::execute_repository_write!(
         pool,
         "agent_executions.update_mcp_actual",
         sqlx::query(
             "UPDATE agent_executions
-         SET actual_mcp_extensions_json = ?,
-             actual_mcp_runtime_ids_json = ?,
-             actual_mcp_observation_json = ?,
-             mcp_session_startup_latency_ms = ?
-         WHERE id = ?",
+         SET actual_mcp_extensions_json = $1,
+             actual_mcp_runtime_ids_json = $2,
+             actual_mcp_observation_json = $3,
+             mcp_session_startup_latency_ms = $4
+         WHERE id = $5",
         )
         .bind(actual_mcp_extensions_json)
         .bind(actual_mcp_runtime_ids_json)
@@ -230,7 +261,7 @@ pub async fn update_mcp_actual(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn update_session_policy(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: AgentExecutionId,
     session_lineage_id: Option<&str>,
     session_generation_id: Option<&str>,
@@ -244,13 +275,13 @@ pub async fn update_session_policy(
         "agent_executions.update_session_policy",
         sqlx::query(
             "UPDATE agent_executions
-         SET session_lineage_id = ?1,
-             session_generation_id = ?2,
-             rehydrated_from_checkpoint_artifact_id = ?3,
-             invocation_owner_key = ?4,
-             session_reuse_disposition = ?5,
-             session_reset_reason = ?6
-         WHERE id = ?7",
+         SET session_lineage_id = $1,
+             session_generation_id = $2,
+             rehydrated_from_checkpoint_artifact_id = $3,
+             invocation_owner_key = $4,
+             session_reuse_disposition = $5,
+             session_reset_reason = $6
+         WHERE id = $7",
         )
         .bind(session_lineage_id)
         .bind(session_generation_id)
@@ -264,7 +295,7 @@ pub async fn update_session_policy(
 }
 
 pub async fn append_xcode_runtime_observation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: AgentExecutionId,
     update: XcodeRuntimeObservationUpdate,
 ) -> Result<()> {
@@ -280,7 +311,7 @@ pub async fn append_xcode_runtime_observation(
         )
         .await?;
         let row = sqlx::query(
-            "SELECT actual_xcode_runtime_observation_json FROM agent_executions WHERE id = ?",
+            "SELECT actual_xcode_runtime_observation_json FROM agent_executions WHERE id = $1",
         )
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
@@ -314,8 +345,8 @@ pub async fn append_xcode_runtime_observation(
         let result = if let Some(current_json) = current_json.as_deref() {
             sqlx::query(
                 "UPDATE agent_executions
-                 SET actual_xcode_runtime_observation_json = ?
-                 WHERE id = ? AND actual_xcode_runtime_observation_json = ?",
+                 SET actual_xcode_runtime_observation_json = $1
+                 WHERE id = $2 AND actual_xcode_runtime_observation_json = $3",
             )
             .bind(&next_json)
             .bind(id.to_string())
@@ -325,8 +356,8 @@ pub async fn append_xcode_runtime_observation(
         } else {
             sqlx::query(
                 "UPDATE agent_executions
-                 SET actual_xcode_runtime_observation_json = ?
-                 WHERE id = ? AND actual_xcode_runtime_observation_json IS NULL",
+                 SET actual_xcode_runtime_observation_json = $1
+                 WHERE id = $2 AND actual_xcode_runtime_observation_json IS NULL",
             )
             .bind(&next_json)
             .bind(id.to_string())
@@ -352,12 +383,26 @@ pub async fn append_xcode_runtime_observation(
     ))
 }
 
+/// One statement covers the exact stage attempt, runtime outcomes and
+/// its invocation queue. Only historical, unbound callers use local reads.
+pub async fn stage_activity(
+    pool: &PgPool, run: RunId, stage: StageExecutionId,
+) -> Result<Option<Attempts>> {
+    let Some(store) = crate::session_store::operator_owner(pool).await? else {
+        return Ok(None);
+    };
+    Ok(Some(postgres::read(&store, Filter::Activity(run, stage), true).await?))
+}
+
 pub async fn find_by_stage(
-    pool: &SqlitePool,
+    pool: &PgPool,
     stage_execution_id: StageExecutionId,
 ) -> Result<Vec<AgentExecution>> {
+    if let Some(store) = crate::session_store::operator_owner(pool).await? {
+        return Ok(postgres::read(&store, Filter::Stage(stage_execution_id), false).await?.executions);
+    }
     let query = format!(
-        "SELECT {SELECT_COLS} FROM agent_executions WHERE stage_execution_id = ? ORDER BY started_at ASC"
+        "SELECT {SELECT_COLS} FROM agent_executions WHERE stage_execution_id = $1 ORDER BY started_at ASC"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(stage_execution_id.to_string())
@@ -368,11 +413,11 @@ pub async fn find_by_stage(
 }
 
 pub async fn find_by_stage_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     stage_execution_id: StageExecutionId,
 ) -> Result<Vec<AgentExecution>> {
     let query = format!(
-        "SELECT {SELECT_COLS} FROM agent_executions WHERE stage_execution_id = ? ORDER BY started_at ASC"
+        "SELECT {SELECT_COLS} FROM agent_executions WHERE stage_execution_id = $1 ORDER BY started_at ASC"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(stage_execution_id.to_string())
@@ -382,11 +427,39 @@ pub async fn find_by_stage_tx(
     rows.iter().map(parse_agent_execution_row).collect()
 }
 
-pub async fn list_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<AgentExecution>> {
-    query_by_run(pool, run_id).await
+pub async fn list_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<AgentExecution>> {
+    if let Some(store) = crate::session_store::operator_owner(pool).await? {
+        return Ok(postgres::read(&store, Filter::Run(run_id), false).await?.executions);
+    }
+    // P017: Include both stage-owned and mediation-owned executions for a run.
+    let prefixed_select_cols = SELECT_COLS
+        .split(',')
+        .map(|col| format!("ae.{}", col.trim()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let query = format!(
+        "SELECT {prefixed_select_cols}
+         FROM agent_executions ae
+         LEFT JOIN stage_executions se ON se.id = ae.stage_execution_id
+         LEFT JOIN lead_conflict_mediations lcm
+             ON ae.owner_kind = 'lead_conflict_mediation'
+             AND ae.lead_mediation_record_id = lcm.id
+         WHERE se.run_id = $1 OR lcm.run_id = $2
+         ORDER BY ae.started_at ASC"
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
+        .bind(run_id.to_string())
+        .bind(run_id.to_string())
+        .fetch_all(pool)
+        .await?;
+
+    rows.iter().map(parse_agent_execution_row).collect()
 }
 
-pub async fn list_running_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec<AgentExecution>> {
+pub async fn list_running_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<AgentExecution>> {
+    if let Some(store) = crate::session_store::operator_owner(pool).await? {
+        return Ok(postgres::read(&store, Filter::Running(run_id), false).await?.executions);
+    }
     let prefixed_select_cols = SELECT_COLS
         .split(',')
         .map(|col| format!("ae.{}", col.trim()))
@@ -396,7 +469,7 @@ pub async fn list_running_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec
         "SELECT {prefixed_select_cols}
          FROM agent_executions ae
          INNER JOIN stage_executions se ON se.id = ae.stage_execution_id
-         WHERE se.run_id = ? AND ae.status = ?
+         WHERE se.run_id = $1 AND ae.status = $2
          ORDER BY ae.started_at ASC"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
@@ -409,7 +482,7 @@ pub async fn list_running_by_run(pool: &SqlitePool, run_id: RunId) -> Result<Vec
 }
 
 pub async fn list_by_run_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
 ) -> Result<Vec<AgentExecution>> {
     query_by_run(&mut **tx, run_id).await
@@ -417,7 +490,7 @@ pub async fn list_by_run_tx(
 
 /// Include both stage-owned and mediation-owned executions.
 async fn query_by_run<'e>(
-    reader: impl sqlx::Executor<'e, Database = Sqlite>,
+    reader: impl sqlx::Executor<'e, Database = Postgres>,
     run_id: RunId,
 ) -> Result<Vec<AgentExecution>> {
     // P017: Include both stage-owned and mediation-owned executions for a run.
@@ -433,7 +506,7 @@ async fn query_by_run<'e>(
          LEFT JOIN lead_conflict_mediations lcm
              ON ae.owner_kind = 'lead_conflict_mediation'
              AND ae.lead_mediation_record_id = lcm.id
-         WHERE se.run_id = ? OR lcm.run_id = ?
+         WHERE se.run_id = $1 OR lcm.run_id = $2
          ORDER BY ae.started_at ASC"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
@@ -454,14 +527,14 @@ async fn query_by_run<'e>(
 /// single mediation, letting MCP/GraphQL build `execution_attempts`
 /// without scanning the whole run.
 pub async fn list_by_mediation_id(
-    pool: &SqlitePool,
+    pool: &PgPool,
     mediation_id: &str,
 ) -> Result<Vec<AgentExecution>> {
     let query = format!(
         "SELECT {SELECT_COLS}
          FROM agent_executions
          WHERE owner_kind = 'lead_conflict_mediation'
-           AND lead_mediation_record_id = ?
+           AND lead_mediation_record_id = $1
          ORDER BY started_at ASC"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
@@ -473,7 +546,7 @@ pub async fn list_by_mediation_id(
 }
 
 pub async fn cancel_running_by_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     completed_at: DateTime<Utc>,
 ) -> Result<()> {
@@ -483,15 +556,15 @@ pub async fn cancel_running_by_run(
         "agent_executions.cancel_running_by_run",
         sqlx::query(
             "UPDATE agent_executions
-         SET status = ?, completed_at = ?
-         WHERE status = ? AND (
+         SET status = $1, completed_at = $2
+         WHERE status = $3 AND (
              stage_execution_id IN (
-                 SELECT id FROM stage_executions WHERE run_id = ?
+                 SELECT id FROM stage_executions WHERE run_id = $4
              )
              OR (
                  owner_kind = 'lead_conflict_mediation'
                  AND lead_mediation_record_id IN (
-                     SELECT id FROM lead_conflict_mediations WHERE run_id = ?
+                     SELECT id FROM lead_conflict_mediations WHERE run_id = $5
                  )
              )
          )",
@@ -506,22 +579,22 @@ pub async fn cancel_running_by_run(
 }
 
 pub async fn cancel_running_by_run_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
     completed_at: DateTime<Utc>,
 ) -> Result<u64> {
     // BLK-003: Cancel both stage-owned and mediation-owned executions for the run.
     let result = sqlx::query(
         "UPDATE agent_executions
-         SET status = ?, completed_at = ?
-         WHERE status = ? AND (
+         SET status = $1, completed_at = $2
+         WHERE status = $3 AND (
              stage_execution_id IN (
-                 SELECT id FROM stage_executions WHERE run_id = ?
+                 SELECT id FROM stage_executions WHERE run_id = $4
              )
              OR (
                  owner_kind = 'lead_conflict_mediation'
                  AND lead_mediation_record_id IN (
-                     SELECT id FROM lead_conflict_mediations WHERE run_id = ?
+                     SELECT id FROM lead_conflict_mediations WHERE run_id = $5
                  )
              )
          )",
@@ -537,14 +610,14 @@ pub async fn cancel_running_by_run_tx(
 }
 
 pub async fn cancel_running_by_stage_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     stage_execution_id: StageExecutionId,
     completed_at: DateTime<Utc>,
 ) -> Result<u64> {
     let result = sqlx::query(
         "UPDATE agent_executions
-         SET status = ?, completed_at = ?
-         WHERE status = ? AND stage_execution_id = ?",
+         SET status = $1, completed_at = $2
+         WHERE status = $3 AND stage_execution_id = $4",
     )
     .bind(AgentStatus::Cancelled.to_string())
     .bind(completed_at.to_rfc3339())
@@ -556,7 +629,7 @@ pub async fn cancel_running_by_stage_tx(
 }
 
 pub async fn list_running_across_interval(
-    pool: &SqlitePool,
+    pool: &PgPool,
     started_at: DateTime<Utc>,
     ended_at: DateTime<Utc>,
 ) -> Result<Vec<RunningAgentExecution>> {
@@ -571,7 +644,7 @@ pub async fn list_running_across_interval(
 }
 
 pub async fn list_running_across_interval_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     started_at: DateTime<Utc>,
     ended_at: DateTime<Utc>,
 ) -> Result<Vec<RunningAgentExecution>> {
@@ -584,9 +657,9 @@ pub async fn list_running_across_interval_tx(
                   ae.session_generation_id AS session_generation_id
            FROM agent_executions ae
            INNER JOIN stage_executions se ON se.id = ae.stage_execution_id
-           WHERE ae.status = ?1
-             AND ae.started_at <= ?2
-             AND (ae.completed_at IS NULL OR ae.completed_at >= ?3)
+           WHERE ae.status = $1
+             AND ae.started_at <= $2
+             AND (ae.completed_at IS NULL OR ae.completed_at >= $3)
            ORDER BY ae.started_at ASC, ae.id ASC"#,
     )
     .bind(AgentStatus::Running.to_string())
@@ -609,7 +682,7 @@ pub async fn list_running_across_interval_tx(
 /// produces the same result. Stage-owned executions can also call this
 /// when usage data is available.
 pub async fn update_attempt_attribution_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: AgentExecutionId,
     total_cost_cents: Option<i64>,
     input_tokens: Option<i64>,
@@ -619,12 +692,12 @@ pub async fn update_attempt_attribution_tx(
 ) -> Result<()> {
     sqlx::query(
         "UPDATE agent_executions
-         SET total_cost_cents = COALESCE(?, total_cost_cents),
-             input_tokens = COALESCE(?, input_tokens),
-             output_tokens = COALESCE(?, output_tokens),
-             cached_input_tokens = COALESCE(?, cached_input_tokens),
-             transcript_artifact_id = COALESCE(?, transcript_artifact_id)
-         WHERE id = ?",
+         SET total_cost_cents = COALESCE($1, total_cost_cents),
+             input_tokens = COALESCE($2, input_tokens),
+             output_tokens = COALESCE($3, output_tokens),
+             cached_input_tokens = COALESCE($4, cached_input_tokens),
+             transcript_artifact_id = COALESCE($5, transcript_artifact_id)
+         WHERE id = $6",
     )
     .bind(total_cost_cents)
     .bind(input_tokens)
@@ -638,7 +711,7 @@ pub async fn update_attempt_attribution_tx(
 }
 
 pub async fn update_attempt_attribution(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: AgentExecutionId,
     total_cost_cents: Option<i64>,
     input_tokens: Option<i64>,
@@ -669,7 +742,7 @@ pub async fn update_attempt_attribution(
 /// execution attempt. Called by the adapter/host-executor path after mapping
 /// setup completes (or fails). Idempotent — overwrites any prior value.
 pub async fn update_toolchain_mapping_diagnostics(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: AgentExecutionId,
     diagnostics_json: &str,
 ) -> Result<()> {
@@ -678,8 +751,8 @@ pub async fn update_toolchain_mapping_diagnostics(
         "agent_executions.update_toolchain_mapping_diagnostics",
         sqlx::query(
             "UPDATE agent_executions
-         SET actual_toolchain_mapping_diagnostics_json = ?
-         WHERE id = ?",
+         SET actual_toolchain_mapping_diagnostics_json = $1
+         WHERE id = $2",
         )
         .bind(diagnostics_json)
         .bind(id.to_string())
@@ -703,13 +776,13 @@ mod record_adapter_tests {
 
     #[tokio::test]
     async fn canonical_decoder_preserves_legacy_columns_date_grammar_and_fault_order() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         sqlx::query("INSERT INTO agent_executions
             (id, agent_id, provider, status, started_at, owner_kind, owner_id, lead_mediation_record_id)
             VALUES ('00000000-0000-0000-0000-000000000001', 'fixture', 'codex', 'running',
                     '2026-01-02T03:04:05Z', 'lead_conflict_mediation', 'fixture-owner', 'fixture-owner')")
             .execute(&pool).await.unwrap();
-        let columns = sqlx::query("PRAGMA table_info(agent_executions)")
+        let columns = sqlx::query("SELECT column_name::text AS name FROM information_schema.columns WHERE table_schema='forge' AND table_name='agent_executions' ORDER BY ordinal_position")
             .fetch_all(&pool)
             .await
             .unwrap()
@@ -728,7 +801,7 @@ mod record_adapter_tests {
             ("2026-01-02T03:04:05Z", "invalid-status", Some("status")),
             ("invalid-date", "invalid-status", Some("started_at")),
         ] {
-            sqlx::query("UPDATE agent_executions SET started_at = ?, status = ?")
+            sqlx::query("UPDATE agent_executions SET started_at = $1, status = $2")
                 .bind(timestamp)
                 .bind(status)
                 .execute(&pool)

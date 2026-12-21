@@ -5,17 +5,17 @@ use db::{
 };
 use domain::ids::RunId;
 use serde_json::json;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 
 struct Fixture {
-    pool: SqlitePool,
+    pool: PgPool,
     source: RunId,
     other: RunId,
 }
 
 impl Fixture {
     async fn new() -> Self {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = pg_fixture::open("").await.unwrap();
         db::writer::register_shared_writer(
             &pool,
             std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
@@ -25,12 +25,12 @@ impl Fixture {
         let source = RunId::new();
         let other = RunId::new();
         for run in [source, other] {
-            sqlite_fixture::execute!(
+            pg_test_support::execute!(
                 &pool,
-                "INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','now')",
+                "INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','now')",
                 run.to_string(),
             );
-            sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,worktree_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow',?,?,'/meta','now')")
+            sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,worktree_root,artifact_root,started_at) VALUES ($1,$2,'blocked','workflow','Workflow',$3,$4,'/meta','now')")
                 .bind(run.to_string()).bind(run.to_string()).bind(format!("/repo/{run}"))
                 .bind(format!("/repo/{run}")).execute(&pool).await.unwrap();
         }
@@ -45,17 +45,17 @@ impl Fixture {
         // Install only the SQL fixture: reservation admission belongs to the F1 suite.
         sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ('op','ContinueBlocked','{}','now')")
             .execute(&self.pool).await.unwrap();
-        sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ('op',?,?,'successor','operator','request',?,'implementation_restart_v1','plan',?,'target',?,'op','now','now','later')")
+        sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ('op',$1,$2,'successor','operator','request',$3,'implementation_restart_v1','plan',$4,'target',$5,'op','now','now','later')")
             .bind(self.source.to_string()).bind(self.source.to_string())
             .bind("a".repeat(64)).bind("b".repeat(64)).bind("c".repeat(64))
             .execute(&self.pool).await.unwrap();
-        sqlx::query("INSERT INTO run_execution_fences VALUES (?,'op',1,'reserved','now')")
+        sqlx::query("INSERT INTO run_execution_fences VALUES ($1,'op',1,'reserved','now')")
             .bind(self.source.to_string())
             .execute(&self.pool)
             .await
             .unwrap();
         if historical {
-            sqlx::query("UPDATE run_continuations SET phase='prepared',version=2,manifest_ref='manifest',manifest_sha256=?")
+            sqlx::query("UPDATE run_continuations SET phase='prepared',version=2,manifest_ref='manifest',manifest_sha256=$1")
                 .bind("d".repeat(64)).execute(&self.pool).await.unwrap();
             sqlx::query("UPDATE run_execution_fences SET disposition='historical'")
                 .execute(&self.pool)
@@ -104,7 +104,7 @@ impl Fixture {
     }
 
     async fn row(&self, id: &str) -> String {
-        sqlx::query_scalar("SELECT json_object('id',id,'kind',kind,'payload',payload_json,'status',status,'run',run_id,'stage',stage_id,'created',created_at,'scheduled',scheduled_at,'attempts',attempt_count,'error',last_error,'started',started_at,'failed',failed_at) FROM work_items WHERE id=?")
+        sqlx::query_scalar("SELECT json_object('id',id,'kind',kind,'payload',payload_json,'status',status,'run',run_id,'stage',stage_id,'created',created_at,'scheduled',scheduled_at,'attempts',attempt_count,'error',last_error,'started',started_at,'failed',failed_at) FROM work_items WHERE id=$1")
             .bind(id).fetch_one(&self.pool).await.unwrap()
     }
 
@@ -217,11 +217,11 @@ async fn non_invoke_historical_unresolved_owners_do_not_poison_fifo() {
 async fn removed_owner_progress(non_invoke: bool) {
     let f = Fixture::new().await;
     f.fence(true).await;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ('other-stage',?,'s','S','completed','now')")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ('other-stage',$1,'s','S','completed','now')")
         .bind(f.other.to_string()).execute(&f.pool).await.unwrap();
     sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ('other-agent','other-stage','other-stage','a','codex','completed','now')")
         .execute(&f.pool).await.unwrap();
-    sqlx::query("INSERT INTO agent_work_continuations(id,run_id,stage_execution_id,agent_execution_id,mode,trigger_kind,status,idempotency_scope,idempotency_key,request_fingerprint_sha256,created_at,updated_at) VALUES ('removed',?,'other-stage','other-agent','live_handle_continuation','operator_mcp','succeeded','scope','key',?,'now','now')")
+    sqlx::query("INSERT INTO agent_work_continuations(id,run_id,stage_execution_id,agent_execution_id,mode,trigger_kind,status,idempotency_scope,idempotency_key,request_fingerprint_sha256,created_at,updated_at) VALUES ('removed',$1,'other-stage','other-agent','live_handle_continuation','operator_mcp','succeeded','scope','key',$2,'now','now')")
         .bind(f.other.to_string()).bind("a".repeat(64)).execute(&f.pool).await.unwrap();
     f.enqueue(
         "stale",
@@ -231,7 +231,7 @@ async fn removed_owner_progress(non_invoke: bool) {
     )
     .await;
     let before = f.row("stale").await;
-    sqlite_fixture::execute!(&f.pool, "DELETE FROM agent_work_continuations WHERE id='removed'");
+    pg_test_support::execute!(&f.pool, "DELETE FROM agent_work_continuations WHERE id='removed'");
     let protected = f.protected_state().await;
     f.valid("valid").await;
     assert_eq!(f.claim(non_invoke).await.unwrap().unwrap().id, "valid");
@@ -369,7 +369,7 @@ async fn ordinary_sql_errors_roll_back_quarantine_and_are_not_fence_denials() {
         );
         assert_eq!(f.row("unowned").await, before);
         assert_eq!(f.row("valid").await, valid_before);
-        sqlite_fixture::execute!(&f.pool, "DROP TRIGGER fixture_claim_error");
+        pg_test_support::execute!(&f.pool, "DROP TRIGGER fixture_claim_error");
         assert_eq!(f.claim(non_invoke).await.unwrap().unwrap().id, "valid");
         f.assert_quarantined("unowned", &before).await;
         f.pool.close().await;
@@ -389,12 +389,12 @@ async fn claim_cursor_preserves_due_order_and_existing_kind_filters() {
         )
         .await;
         f.valid("later").await;
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &f.pool,
             "UPDATE work_items SET scheduled_at='2020-09-13T12:27:00+00:00' WHERE id='later'",
         );
         f.valid("future").await;
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &f.pool,
             "UPDATE work_items SET scheduled_at='2099-01-01T00:00:00+00:00' WHERE id='future'",
         );
@@ -439,4 +439,9 @@ async fn claim_cursor_preserves_due_order_and_existing_kind_filters() {
         assert_eq!(f.claim(non_invoke).await.unwrap().unwrap().id, "projection");
         f.pool.close().await;
     }
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

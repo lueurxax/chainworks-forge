@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 
 use domain::mediation::{LeadMediationConfirmation, MediationConfirmationStatus};
 
@@ -11,7 +11,7 @@ fn confirmation_insert(record: &LeadMediationConfirmation) -> super::WriteQuery<
     insert_lead_mediation_confirmation_query(record)
 }
 
-pub async fn insert(pool: &SqlitePool, record: &LeadMediationConfirmation) -> Result<()> {
+pub async fn insert(pool: &PgPool, record: &LeadMediationConfirmation) -> Result<()> {
     crate::execute_repository_write!(
         pool,
         "lead_mediation_confirmations.insert",
@@ -22,7 +22,7 @@ pub async fn insert(pool: &SqlitePool, record: &LeadMediationConfirmation) -> Re
 }
 
 pub async fn insert_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     record: &LeadMediationConfirmation,
 ) -> Result<()> {
     confirmation_insert(record)
@@ -32,13 +32,13 @@ pub async fn insert_tx(
     Ok(())
 }
 
-pub async fn find_by_id(pool: &SqlitePool, id: &str) -> Result<Option<LeadMediationConfirmation>> {
+pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<LeadMediationConfirmation>> {
     let row = sqlx::query(
         r#"SELECT id, mediation_record_id, run_id, conflict_id, conflict_fingerprint,
                   status, suggested_action, requested_at, deadline_at, readback_ref,
                   idempotency_scope_key, resolved_at, resolved_by_principal_id,
                   resolution_decision, resolution_comment
-           FROM lead_mediation_confirmations WHERE id = ?1"#,
+           FROM lead_mediation_confirmations WHERE id = $1"#,
     )
     .bind(id)
     .fetch_optional(pool)
@@ -49,7 +49,7 @@ pub async fn find_by_id(pool: &SqlitePool, id: &str) -> Result<Option<LeadMediat
 }
 
 pub async fn find_by_id_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &str,
 ) -> Result<Option<LeadMediationConfirmation>> {
     let row = sqlx::query(
@@ -57,7 +57,7 @@ pub async fn find_by_id_tx(
                   status, suggested_action, requested_at, deadline_at, readback_ref,
                   idempotency_scope_key, resolved_at, resolved_by_principal_id,
                   resolution_decision, resolution_comment
-           FROM lead_mediation_confirmations WHERE id = ?1"#,
+           FROM lead_mediation_confirmations WHERE id = $1"#,
     )
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -69,7 +69,7 @@ pub async fn find_by_id_tx(
 
 /// List all pending mediation confirmations. This is the canonical source
 /// for the mediation portion of the `approvals.list` mixed inbox.
-pub async fn list_pending(pool: &SqlitePool) -> Result<Vec<LeadMediationConfirmation>> {
+pub async fn list_pending(pool: &PgPool) -> Result<Vec<LeadMediationConfirmation>> {
     let rows = sqlx::query(
         r#"SELECT id, mediation_record_id, run_id, conflict_id, conflict_fingerprint,
                   status, suggested_action, requested_at, deadline_at, readback_ref,
@@ -90,7 +90,7 @@ pub async fn list_pending(pool: &SqlitePool) -> Result<Vec<LeadMediationConfirma
 /// Returns rows_affected so callers can distinguish success (1) from
 /// concurrent no-op (0) when the CAS guard (status='pending') blocks.
 pub async fn resolve_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &str,
     decision: &str,
     comment: Option<&str>,
@@ -99,9 +99,9 @@ pub async fn resolve_tx(
 ) -> Result<u64> {
     let result = sqlx::query(
         r#"UPDATE lead_mediation_confirmations
-           SET status = 'resolved', resolution_decision = ?1, resolution_comment = ?2,
-               resolved_by_principal_id = ?3, resolved_at = ?4
-           WHERE id = ?5 AND status = 'pending'"#,
+           SET status = 'resolved', resolution_decision = $1, resolution_comment = $2,
+               resolved_by_principal_id = $3, resolved_at = $4
+           WHERE id = $5 AND status = 'pending'"#,
     )
     .bind(decision)
     .bind(comment)
@@ -117,13 +117,13 @@ pub async fn resolve_tx(
 /// Find pending confirmations past their deadline. The caller is responsible
 /// for processing each one atomically (expire + settle in a single tx).
 pub async fn find_pending_past_deadline(
-    pool: &SqlitePool,
+    pool: &PgPool,
     now: DateTime<Utc>,
 ) -> Result<Vec<PendingExpiredConfirmation>> {
     let now_str = now.to_rfc3339();
     let rows = sqlx::query(
         r#"SELECT id, mediation_record_id FROM lead_mediation_confirmations
-           WHERE status = 'pending' AND deadline_at IS NOT NULL AND deadline_at < ?1"#,
+           WHERE status = 'pending' AND deadline_at IS NOT NULL AND deadline_at < $1"#,
     )
     .bind(&now_str)
     .fetch_all(pool)
@@ -142,14 +142,14 @@ pub async fn find_pending_past_deadline(
 /// Expire a single confirmation within an existing transaction.
 /// Used by the watchdog to atomically expire + settle in one tx.
 pub async fn expire_one_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &str,
     now: DateTime<Utc>,
 ) -> Result<u64> {
     let result = sqlx::query(
         r#"UPDATE lead_mediation_confirmations
-           SET status = 'expired', resolved_at = ?1
-           WHERE id = ?2 AND status = 'pending'"#,
+           SET status = 'expired', resolved_at = $1
+           WHERE id = $2 AND status = 'pending'"#,
     )
     .bind(now.to_rfc3339())
     .bind(id)

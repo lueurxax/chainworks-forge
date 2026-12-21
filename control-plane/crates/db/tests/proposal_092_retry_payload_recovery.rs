@@ -8,11 +8,18 @@ use db::repos::{ideas, retry_payload_recovery_events, runs};
 use domain::ids::{IdeaId, RunId, StageExecutionId};
 use domain::retry_authority::RetryPayloadRecoveryEvent;
 
-#[path = "fixtures/registered_pool.rs"]
-mod pool_fixture;
-use pool_fixture::registered_pool as setup_db;
+async fn setup_db() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
+        .await
+        .expect("isolated PostgreSQL owner");
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .expect("test shared DbWriter registration failed");
+    pool
+}
 
-async fn seed_run(pool: &sqlx::SqlitePool) -> RunId {
+async fn seed_run(pool: &sqlx::PgPool) -> RunId {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     ideas::insert(pool, &workflow::active_idea(idea_id, "P092", Utc::now()))
@@ -114,4 +121,9 @@ async fn p092_recovery_event_unknown_reason_round_trips() {
     let readback = events[0].readback_json();
     assert_eq!(readback["reason_code"], serde_json::json!("future_reason"));
     assert_eq!(readback["unknown_reason_code"], serde_json::json!(true));
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

@@ -7,7 +7,7 @@ use tokio::io::AsyncBufReadExt;
 use tokio::process::Command;
 
 struct Fixture {
-    pool: SqlitePool,
+    pool: PgPool,
     run: RunId,
     stage: String,
     agent: String,
@@ -15,48 +15,48 @@ struct Fixture {
 
 impl Fixture {
     async fn staged() -> Result<Self> {
-        Self::staged_at("sqlite::memory:").await
+        Self::staged_at("").await
     }
 
     async fn staged_at(url: &str) -> Result<Self> {
-        let pool = db::pool::create_pool(url).await?;
+        let pool = crate::pg_fixture::open(url).await?;
         register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
         let run = RunId::new();
         let idea = IdeaId::new();
         let agent = AgentExecutionId::new().to_string();
         let stage = StageExecutionId::new().to_string();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'test','test','now')")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'test','test','now')")
             .bind(idea.to_string())
             .execute(&pool)
             .await?;
         sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state)
-                     VALUES (?,?,'running','wf','wf','test','test','now','refine')")
+                     VALUES ($1,$2,'running','wf','wf','test','test','now','refine')")
             .bind(run.to_string()).bind(idea.to_string()).execute(&pool).await?;
         sqlx::query(
             "INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at)
-                     VALUES (?,?,'refine','refine','running','now')",
+                     VALUES ($1,$2,'refine','refine','running','now')",
         )
         .bind(&stage)
         .bind(run.to_string())
         .execute(&pool)
         .await?;
         sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at)
-                     VALUES (?1,?2,?2,'proposal_writer','codex','running','now')")
+                     VALUES ($1,$2,$2,'proposal_writer','codex','running','now')")
             .bind(&agent).bind(&stage).execute(&pool).await?;
         let payload = serde_json::json!({"task_name":"refine_proposal","agent_id":"proposal_writer",
             "stage_execution_id":stage,"workflow_output_execution":agent,"workflow_data_plane":"forge_api_v1",
             "p058_claimed":{"agent_execution_id":agent}});
         sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at)
-                     VALUES (?,'invoke_agent',?,'running',?,'refine','now','now')")
+                     VALUES ($1,'invoke_agent',$2,'running',$3,'refine','now','now')")
             .bind(&agent).bind(payload.to_string()).bind(run.to_string()).execute(&pool).await?;
         sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at)
-                     VALUES (?1,?2,?2,?3,?3,'now','now')")
+                     VALUES ($1,$2,$2,$3,$3,'now','now')")
             .bind(run.to_string()).bind(&stage).bind(&agent).execute(&pool).await?;
         sqlx::query("INSERT INTO workflow_output_submissions(run_id,stage_execution_id,agent_execution_id,task_name,expected_generation,idempotency_key,request_hash,output_hashes_json,created_at)
-                     VALUES (?,?,?,'refine_proposal',0,'staged',?,'{}','now')")
+                     VALUES ($1,$2,$3,'refine_proposal',0,'staged',$4,'{}','now')")
             .bind(run.to_string()).bind(&stage).bind(&agent).bind("0".repeat(64)).execute(&pool).await?;
         sqlx::query("INSERT INTO workflow_output_submission_origins(run_id,agent_execution_id,stage_execution_id,source_work_item_id,task_payload_json)
-                     VALUES (?1,?2,?3,?2,?4)")
+                     VALUES ($1,$2,$3,$2,$4)")
             .bind(run.to_string()).bind(&agent).bind(&stage).bind(payload.to_string()).execute(&pool).await?;
         Ok(Self {
             pool,
@@ -102,7 +102,7 @@ async fn bounded_model_api_requires_its_own_finished_receipt_without_a_pid() -> 
         "primary",
     );
     assert!(observer.bounded_model_api_admitted().await.is_err());
-    sqlx::query("UPDATE agent_executions SET provider='ollama_text' WHERE id=?")
+    sqlx::query("UPDATE agent_executions SET provider='ollama_text' WHERE id=$1")
         .bind(&f.agent)
         .execute(&f.pool)
         .await?;
@@ -113,7 +113,7 @@ async fn bounded_model_api_requires_its_own_finished_receipt_without_a_pid() -> 
     assert!(f.startup_recovery_allowed().await?);
     let row: (String, Option<i64>, Option<i64>, Option<i64>, Option<String>) = sqlx::query_as(
         "SELECT process_kind,process_id,process_group_id,process_uid,process_start_identity
-         FROM workflow_proposal_provider_processes WHERE agent_execution_id=?",
+         FROM workflow_proposal_provider_processes WHERE agent_execution_id=$1",
     )
     .bind(&f.agent)
     .fetch_one(&f.pool)
@@ -130,7 +130,7 @@ fn profile_for(agent: &str) -> Result<String> {
 }
 
 struct VerificationAdapter {
-    database: String,
+    witness: String,
     agent: String,
 }
 
@@ -147,8 +147,7 @@ impl acp::adapters::AcpAdapter for VerificationAdapter {
     ) -> Result<acp::adapters::AcpLaunchSpec> {
         let mut launch = acp::adapters::AcpLaunchSpec::new("/usr/bin/sandbox-exec");
         let program = r#"
-import json, os, sqlite3, sys
-db = sqlite3.connect('file:' + sys.argv[1] + '?mode=ro', uri=True)
+import json, os, socket, sys
 for line in sys.stdin:
     message = json.loads(line)
     if 'id' not in message:
@@ -159,13 +158,14 @@ for line in sys.stdin:
     elif method == 'session/new':
         result = {'sessionId': 'process-binding-fixture'}
     elif method == 'session/prompt':
-        row = db.execute(
-            "SELECT process_id,process_group_id,process_start_identity,sandbox_lifetime FROM workflow_proposal_provider_processes "
-            "WHERE agent_execution_id=? AND dispatch_key='primary' AND process_kind='subprocess'",
-            (sys.argv[2],),
-        ).fetchone()
-        if not row or row[0] != os.getpid() or row[1] != os.getpgid(0) or not row[2] or row[3] != 'seatbelt_label_v1':
-            raise RuntimeError('missing durable binding before the prompt')
+        # A provider has no database credentials. Ask the independent test
+        # owner to check the committed binding before answering the prompt.
+        with socket.socket(socket.AF_UNIX) as witness:
+            witness.settimeout(10)
+            witness.connect(sys.argv[1])
+            witness.sendall(f"{os.getpid()} {os.getpgid(0)}\n".encode())
+            if witness.recv(1) != b"1":
+                raise RuntimeError("missing durable binding before the prompt")
         result = {'stopReason': 'end_turn'}
     else:
         result = {}
@@ -177,8 +177,7 @@ for line in sys.stdin:
             "/usr/bin/python3".into(),
             "-c".into(),
             program.into(),
-            self.database.clone(),
-            self.agent.clone(),
+            self.witness.clone(),
         ];
         Ok(launch)
     }
@@ -194,10 +193,11 @@ for line in sys.stdin:
 #[tokio::test]
 async fn actual_provider_child_reads_its_durable_binding_from_first_prompt() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let database = temp.path().join("process.sqlite");
-    let f = Fixture::staged_at(&format!("sqlite://{}?mode=rwc", database.display())).await?;
+    let witness = temp.path().join("w");
+    let listener = tokio::net::UnixListener::bind(&witness)?;
+    let f = Fixture::staged().await?;
     let manager = acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(VerificationAdapter {
-        database: database.display().to_string(),
+        witness: witness.display().to_string(),
         agent: f.agent.clone(),
     })]);
     let req = acp::ExecutionRequest {
@@ -244,7 +244,27 @@ async fn actual_provider_child_reads_its_durable_binding_from_first_prompt() -> 
         f.agent.clone(),
         "primary",
     ));
-    let result = manager.execute_with_launch_observer(req, observer).await?;
+    let check = async {
+        use tokio::io::AsyncWriteExt;
+        let (mut child, _) = listener.accept().await?;
+        let mut line = String::new();
+        tokio::io::BufReader::new(&mut child).read_line(&mut line).await?;
+        let (pid, group) = line.trim().split_once(' ').context("missing process identity")?;
+        let row: (i64,i64,String,String) = sqlx::query_as(
+            "SELECT process_id::bigint,process_group_id::bigint,process_start_identity,sandbox_lifetime
+             FROM workflow_proposal_provider_processes WHERE agent_execution_id=$1
+             AND dispatch_key='primary' AND process_kind='subprocess'",
+        ).bind(&f.agent).fetch_one(&f.pool).await?;
+        assert_eq!((row.0,row.1),(pid.parse::<i64>()?,group.parse::<i64>()?));
+        assert!(!row.2.is_empty());
+        assert_eq!(row.3,"seatbelt_label_v1");
+        child.write_all(b"1").await?;
+        Ok::<_,anyhow::Error>(())
+    };
+    let (result,bound) = tokio::join!(manager.execute_with_launch_observer(req,observer),
+        tokio::time::timeout(Duration::from_secs(30),check));
+    let result=result?;
+    bound??;
     assert_eq!(result.status, domain::agent::AgentStatus::Completed);
     assert!(f.startup_recovery_allowed().await?);
     Ok(())
@@ -302,7 +322,7 @@ time.sleep(20)
     .await?;
     // Simulate the recorded numeric PID being reassigned to an unrelated
     // live process. The historical start identity remains unchanged.
-    sqlx::query("UPDATE workflow_proposal_provider_processes SET process_id=?1,process_group_id=?1 WHERE agent_execution_id=?2")
+    sqlx::query("UPDATE workflow_proposal_provider_processes SET process_id=$1,process_group_id=$1 WHERE agent_execution_id=$2")
         .bind(i64::from(unrelated.id().unwrap())).bind(&f.agent).execute(&f.pool).await?;
     assert!(
         f.startup_recovery_allowed().await?,
@@ -356,7 +376,7 @@ async fn staged_recovery_holds_until_the_owned_provider_group_exits() -> Result<
         "kernel-observed group absence releases restore"
     );
     let result: Option<String> = sqlx::query_scalar(
-        "SELECT terminated_at FROM workflow_proposal_provider_processes WHERE agent_execution_id=?",
+        "SELECT terminated_at FROM workflow_proposal_provider_processes WHERE agent_execution_id=$1",
     )
     .bind(f.agent)
     .fetch_one(&f.pool)
@@ -372,7 +392,7 @@ async fn staged_recovery_holds_until_the_owned_provider_group_exits() -> Result<
 async fn historical_group_only_termination_receipt_does_not_authorize_recovery() -> Result<()> {
     let f = Fixture::staged().await?;
     sqlx::query("INSERT INTO workflow_proposal_provider_processes(run_id,stage_execution_id,agent_execution_id,source_work_item_id,dispatch_key,process_kind,process_id,process_group_id,process_uid,process_start_identity,bound_at,terminated_at)
-                 VALUES (?1,?2,?3,?3,'primary','subprocess',999,999,?4,'old-identity','then','now')")
+                 VALUES ($1,$2,$3,$3,'primary','subprocess',999,999,$4,'old-identity','then','now')")
         .bind(f.run.to_string()).bind(&f.stage).bind(&f.agent)
         .bind(current_uid()).execute(&f.pool).await?;
     assert!(!f.startup_recovery_allowed().await?);

@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 async fn publish(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run: RunId,
     stage: StageExecutionId,
     key: &str,
@@ -31,7 +31,7 @@ async fn publish(
 }
 
 async fn fixture() -> (
-    sqlx::SqlitePool,
+    sqlx::PgPool,
     domain::run::Run,
     RunPlan,
     StageExecution,
@@ -44,7 +44,7 @@ async fn fixture_with_contents(
     retain: bool,
     with_issues: bool,
 ) -> (
-    sqlx::SqlitePool,
+    sqlx::PgPool,
     domain::run::Run,
     RunPlan,
     StageExecution,
@@ -70,7 +70,7 @@ async fn fixture_with_contents(
         root.join("examples/agents/agents.yaml").to_str().unwrap(),
     )
     .unwrap();
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=?,workflow_snapshot_hash=?,catalog_snapshot_json=?,catalog_snapshot_hash=? WHERE id=?")
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2,catalog_snapshot_json=$3,catalog_snapshot_hash=$4 WHERE id=$5")
         .bind(&plan.workflow_snapshot_json).bind(&plan.workflow_snapshot_hash)
         .bind(&plan.catalog_snapshot_json).bind(&plan.catalog_snapshot_hash).bind(run.id.to_string())
         .execute(&pool).await.unwrap();
@@ -82,7 +82,7 @@ async fn fixture_with_contents(
         (source, "state_4_proposal_reviewed"),
         (writer, "state_5_proposal_refined"),
     ] {
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,?,?,'running',?)")
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,$3,$4,'running',$5)")
             .bind(id.to_string()).bind(run.id.to_string()).bind(state).bind(state).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
     }
     let mut values = BTreeMap::from([
@@ -204,7 +204,7 @@ async fn review_context_aggregate_reconstruction_atomically_closes_admission() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=? AND name=? AND generation=?")
+    sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=$1 AND name=$2 AND generation=$3")
         .bind(run.id.to_string())
         .bind(reference["name"].as_str().unwrap())
         .bind(reference["producing_generation"].as_i64().unwrap())
@@ -213,16 +213,16 @@ async fn review_context_aggregate_reconstruction_atomically_closes_admission() {
         .unwrap();
     // A crash-equivalent failure while persisting the diagnosis must expose
     // neither the restored projection nor a partial admission update.
-    sqlx::query("CREATE TRIGGER reject_source_diagnosis BEFORE UPDATE OF validation_failure_json ON stage_executions BEGIN SELECT RAISE(ABORT, 'diagnosis write unavailable'); END")
-        .execute(&pool).await.unwrap();
+    let reject_source_diagnosis=crate::pg_fixture::WriteProbe::install(&pool,"publication_guards","UPDATE",
+        "NEW.relation='control_stage_executions' AND ((OLD.facts->'validation_failure_json' IS DISTINCT FROM NEW.facts->'validation_failure_json'))","RAISE EXCEPTION 'diagnosis write unavailable'").await.unwrap();
     let failure = handoff::verified_corpus(&pool, run.id, &corpus).await.unwrap_err();
     assert!(format!("{failure:#}").contains("diagnosis write unavailable"));
-    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_output_versions WHERE run_id=? AND name=? AND generation=?")
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_output_versions WHERE run_id=$1 AND name=$2 AND generation=$3")
         .bind(run.id.to_string()).bind(reference["name"].as_str().unwrap()).bind(reference["producing_generation"].as_i64().unwrap())
         .fetch_one(&pool).await.unwrap();
     assert_eq!(rows, 0);
     assert!(db::repos::review_context_admission::readback(&pool).await.unwrap().enabled);
-    sqlx::query("DROP TRIGGER reject_source_diagnosis").execute(&pool).await.unwrap();
+    reject_source_diagnosis.remove().await.unwrap();
     handoff::verified_corpus(&pool, run.id, &corpus)
         .await
         .unwrap();
@@ -368,12 +368,12 @@ async fn review_context_retained_source_unrecoverable_holds_and_never_replaces_c
             .as_str()
             .unwrap();
         if corrupt_present {
-            sqlx::query("UPDATE workflow_output_versions SET sha256=? WHERE run_id=? AND name=? AND generation=?")
+            sqlx::query("UPDATE workflow_output_versions SET sha256=$1 WHERE run_id=$2 AND name=$3 AND generation=$4")
                 .bind(substituted_sha).bind(run.id.to_string()).bind(&original.name).bind(original.producing_generation)
                 .execute(&pool).await.unwrap();
         } else {
             sqlx::query(
-                "DELETE FROM workflow_output_versions WHERE run_id=? AND name=? AND generation=?",
+                "DELETE FROM workflow_output_versions WHERE run_id=$1 AND name=$2 AND generation=$3",
             )
             .bind(run.id.to_string())
             .bind(&original.name)
@@ -385,7 +385,7 @@ async fn review_context_retained_source_unrecoverable_holds_and_never_replaces_c
         assert!(handoff::ensure_assignment_sources(&pool, &assignment)
             .await
             .is_err());
-        let actual:Option<String>=sqlx::query_scalar("SELECT sha256 FROM workflow_output_versions WHERE run_id=? AND name=? AND generation=?")
+        let actual:Option<String>=sqlx::query_scalar("SELECT sha256 FROM workflow_output_versions WHERE run_id=$1 AND name=$2 AND generation=$3")
             .bind(run.id.to_string()).bind(&original.name).bind(original.producing_generation).fetch_optional(&pool).await.unwrap();
         assert_eq!(actual, corrupt_present.then(|| substituted_sha.to_owned()));
         let admission: (i64, String) =
@@ -460,7 +460,7 @@ async fn review_context_ordinary_enqueue_pins_all_seven_inputs_and_no_stale_spli
 #[tokio::test]
 async fn review_context_missing_run_state_holds_before_any_enqueue() {
     let (pool, run, plan, stage, _) = fixture().await;
-    sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=? AND name='run_state'")
+    sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=$1 AND name='run_state'")
         .bind(run.id.to_string())
         .execute(&pool)
         .await
@@ -493,7 +493,7 @@ async fn review_context_split_enqueue_and_restart_preserve_candidate_reason() {
     let (pool, run, plan, stage, _) = fixture().await;
     let decomposition = StageExecutionId::new();
     let source_state = "state_5a_proposal_decomposition_reviewed";
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,?,?,'running',?)")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,$3,$4,'running',$5)")
         .bind(decomposition.to_string()).bind(run.id.to_string()).bind(source_state).bind(source_state).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
     publish(&pool,run.id,decomposition,"split",BTreeMap::from([("proposal_decomposition_plan".into(),json!({"requires_split":true,"split_candidates":[{"candidate_id":"split-1","reason":"Reason exists only in the eighth input"}]}).to_string())])).await;
     handoff::pin_writer_transition(
@@ -687,7 +687,7 @@ async fn review_context_normative_source_loss_and_reconstruction_use_pinned_mani
             .map(|value| value["name"].clone())
             .collect();
         assert_eq!(json!(selected), case["input"]["selected_sources"]);
-        sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=? AND name='source-2'")
+        sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=$1 AND name='source-2'")
             .bind(run.id.to_string())
             .execute(&pool)
             .await
@@ -774,7 +774,7 @@ async fn review_context_normative_missing_branch_input_holds_with_passing_scores
     let (pool, run, plan, stage, _) = fixture_with_contents(true, false).await;
     let source = "state_5a_proposal_decomposition_reviewed";
     let source_id = StageExecutionId::new();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,?,?,'running',?)")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,$3,$4,'running',$5)")
         .bind(source_id.to_string()).bind(run.id.to_string()).bind(source).bind(source).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
     publish(&pool,run.id,source_id,"accepted-required-split",BTreeMap::from([("proposal_decomposition_plan".into(),json!({"requires_split":true,"split_candidates":[{"candidate_id":"required","reason":"Required branch reason"}]}).to_string())])).await;
     handoff::pin_writer_transition(
@@ -787,7 +787,7 @@ async fn review_context_normative_missing_branch_input_holds_with_passing_scores
     )
     .await
     .unwrap();
-    sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=? AND name='proposal_decomposition_plan'").bind(run.id.to_string()).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=$1 AND name='proposal_decomposition_plan'").bind(run.id.to_string()).execute(&pool).await.unwrap();
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
@@ -898,9 +898,9 @@ async fn review_context_enqueue_frontier_survives_claim_and_unrelated_publicatio
     )
     .await;
     let execution = AgentExecutionId::new();
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'proposal_writer','fixture','running',?)")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,'proposal_writer','fixture','running',$3)")
         .bind(execution.to_string()).bind(stage.id.to_string()).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
-    sqlx::query("UPDATE work_items SET status='running',payload_json=json_set(payload_json,'$.p058_claimed.agent_execution_id',?) WHERE id=?")
+    sqlx::query("UPDATE work_items SET status='running',payload_json=(payload_json::jsonb||jsonb_build_object('p058_claimed',coalesce(payload_json::jsonb->'p058_claimed','{}'::jsonb)||jsonb_build_object('agent_execution_id',$1::text)))::text WHERE id=$2")
         .bind(execution.to_string()).bind(&item.id).execute(&pool).await.unwrap();
     let actual = crate::workflow_records::pin(&pool, run.id, &item.id, execution)
         .await
@@ -928,7 +928,7 @@ async fn review_context_lost_cursor_blocks_both_frozen_transports() {
     for versioned in [false, true] {
         let (pool, run, mut plan, stage, _) = fixture().await;
         plan.versioned_outputs = versioned;
-        sqlx::query("DELETE FROM workflow_transition_cursors WHERE run_id=?")
+        sqlx::query("DELETE FROM workflow_transition_cursors WHERE run_id=$1")
             .bind(run.id.to_string())
             .execute(&pool)
             .await
@@ -1012,7 +1012,7 @@ async fn review_context_split_same_attempt_substitution_holds_both_transports() 
         plan.versioned_outputs = versioned;
         let source = "state_5a_proposal_decomposition_reviewed";
         let source_id = StageExecutionId::new();
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,?,?,'running',?)")
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,$3,$4,'running',$5)")
             .bind(source_id.to_string()).bind(run.id.to_string()).bind(source).bind(source).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
         publish(&pool,run.id,source_id,"original-split",BTreeMap::from([("proposal_decomposition_plan".into(),json!({"requires_split":true,"split_candidates":[{"candidate_id":"accepted","reason":"Accepted exact reason"}]}).to_string())])).await;
         let selected = format!("{source}__to__{}__0", stage.stage_id);
@@ -1079,4 +1079,88 @@ async fn review_context_split_same_attempt_substitution_holds_both_transports() 
             .unwrap()
             .contains("changed after accepted transition"));
     }
+}
+
+#[tokio::test]
+async fn p117_unopted_stock_writer_receives_conditional_input_from_exact_transition() {
+    let (pool, run, mut plan, stage, _) = fixture().await;
+    plan.review_context_contract_version = None;
+    plan.versioned_outputs = true;
+    let source = "state_5a_proposal_decomposition_reviewed";
+    let source_id = StageExecutionId::new();
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,$3,$4,'running',$5)")
+            .bind(source_id.to_string()).bind(run.id.to_string()).bind(source).bind(source).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
+    let original = publish(&pool,run.id,source_id,"original-split",BTreeMap::from([("proposal_decomposition_plan".into(),json!({"requires_split":true,"split_candidates":[{"candidate_id":"accepted","reason":"Accepted exact reason"}]}).to_string())])).await;
+    let selected = format!("{source}__to__{}__0", stage.stage_id);
+    handoff::pin_writer_transition(&pool, run.id, source, &stage.stage_id, &selected, &plan)
+        .await
+        .unwrap();
+    workflow_conflicts::upsert_transition_cursor(
+        &pool,
+        &WorkflowTransitionCursorRecord {
+            schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.into(),
+            run_id: run.id.to_string(),
+            current_state_id: source.into(),
+            cursor_status: "graph_transition_selected".into(),
+            resume_policy: "continue_from_selected_transition".into(),
+            selected_transition_id: Some(selected.clone()),
+            selected_next_state_id: Some(stage.stage_id.clone()),
+            conflict_id: None,
+            conflict_fingerprint: None,
+            candidate_transition_hash: Some("accepted-selection".into()),
+            terminal_failure_reason: None,
+            updated_at: Utc::now(),
+        },
+    )
+    .await
+    .unwrap();
+    publish(&pool,run.id,source_id,"substituted-split",BTreeMap::from([("proposal_decomposition_plan".into(),json!({"requires_split":true,"split_candidates":[{"candidate_id":"substituted","reason":"Unaccepted changed reason"}]}).to_string())])).await;
+
+    let orchestrator = Orchestrator::new(
+        pool.clone(),
+        crate::event_bus::new_bus(8),
+        WorkQueue::new(pool.clone()),
+    );
+    orchestrator
+        .enqueue_invoke_agent(
+            run.id,
+            &stage,
+            &plan.states[&stage.stage_id].tasks[0],
+            "Writer",
+            0,
+            1,
+            &plan,
+            &run,
+            None,
+        )
+        .await
+        .unwrap();
+    let items = work_items::list_by_run(&pool, run.id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    let payload: Value = serde_json::from_str(&item.payload_json).unwrap();
+    assert_eq!(payload["p117_branch_frontier"], original);
+    assert_eq!(
+        payload["p117_branch_input"]["stage_execution_id"],
+        source_id.to_string()
+    );
+    assert!(payload["task_inputs"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("proposal_decomposition_plan")));
+    sqlx::query("UPDATE work_items SET status='running' WHERE id=$1")
+        .bind(&item.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let generation = crate::workflow_records::pin(&pool, run.id, &item.id, AgentExecutionId::new())
+        .await
+        .unwrap();
+    let record =
+        workflow_outputs::read_at(&pool, run.id, "proposal_decomposition_plan", generation)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(record.generation, original);
+    assert!(record.content.contains("Accepted exact reason"));
 }

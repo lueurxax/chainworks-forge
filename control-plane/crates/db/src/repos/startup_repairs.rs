@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool};
+use sqlx::{Row, Postgres, PgPool};
 
 const STARTUP_RECOVERY_STALE_AFTER_MS: i64 = 60_000;
 
@@ -44,7 +44,7 @@ impl StartupRecoveryReadback {
 
 /// Record a startup repair action for audit.
 pub async fn record(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     run_id: &str,
     repair_kind: &str,
@@ -63,11 +63,11 @@ pub async fn record_tx<'a, E>(
     notes: Option<&str>,
 ) -> Result<()>
 where
-    E: sqlx::Executor<'a, Database = Sqlite>,
+    E: sqlx::Executor<'a, Database = Postgres>,
 {
     sqlx::query(
         r#"INSERT INTO startup_repairs (id, run_id, repair_kind, repaired_at, notes)
-           VALUES (?1, ?2, ?3, ?4, ?5)"#,
+           VALUES ($1, $2, $3, $4, $5)"#,
     )
     .bind(id)
     .bind(run_id)
@@ -81,29 +81,16 @@ where
 }
 
 pub async fn build_startup_recovery_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     recovered_item_count: i64,
     affected_run_count: i64,
     updated_at: DateTime<Utc>,
 ) -> Result<StartupRecoveryReadback> {
-    let queued_under_startup_recovery_backpressure_count: i64 = sqlx::query_scalar(
-        r#"SELECT COALESCE(SUM(queued_count), 0)
-           FROM scheduler_queue_summaries
-           WHERE scope = 'global'
-             AND top_reason = 'startup_recovery_backpressure'"#,
-    )
-    .fetch_one(pool)
-    .await
-    .context("count startup recovery backpressured queue summaries")?;
-
-    let oldest_recovered_queued_age_ms: Option<i64> = sqlx::query_scalar(
-        r#"SELECT MAX(oldest_queued_age_ms)
-           FROM scheduler_queue_summaries
-           WHERE top_reason = 'startup_recovery_backpressure'"#,
-    )
-    .fetch_one(pool)
-    .await
-    .context("load oldest startup recovery queued age")?;
+    let summaries = super::scheduler::list_queue_summaries(pool).await?;
+    let recovered = summaries.iter().filter(|s| s.top_reason == "startup_recovery_backpressure");
+    let queued_under_startup_recovery_backpressure_count: i64 = recovered.clone()
+        .filter(|s| s.scope == "global").map(|s| s.queued_count).sum();
+    let oldest_recovered_queued_age_ms = recovered.map(|s| s.oldest_queued_age_ms).max();
 
     let next_retry_or_backoff_time = sqlx::query_scalar::<_, Option<String>>(
         r#"SELECT MIN(scheduled_at)
@@ -151,7 +138,7 @@ pub async fn build_startup_recovery_readback(
 }
 
 pub async fn record_startup_recovery_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     readback: &StartupRecoveryReadback,
 ) -> Result<()> {
     crate::execute_repository_write!(
@@ -167,7 +154,7 @@ pub async fn record_startup_recovery_readback(
             toolchain_session_scoped_cleanup_failures,
             toolchain_orphan_threshold_minutes,
             toolchain_last_sweep_started_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
         )
         .bind(&readback.id)
         .bind(readback.recovered_item_count)
@@ -197,7 +184,7 @@ pub async fn record_startup_recovery_readback(
 }
 
 pub async fn latest_startup_recovery_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
 ) -> Result<Option<StartupRecoveryReadback>> {
     let row = sqlx::query(
         r#"SELECT id, recovered_item_count, queued_under_startup_recovery_backpressure_count,
@@ -221,7 +208,7 @@ pub async fn latest_startup_recovery_readback(
 
 /// Record a recovery recommendation for a run.
 pub async fn recommend(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
     run_id: &str,
     stage_id: Option<&str>,
@@ -251,11 +238,11 @@ pub async fn recommend_tx<'a, E>(
     created_at: DateTime<Utc>,
 ) -> Result<()>
 where
-    E: sqlx::Executor<'a, Database = Sqlite>,
+    E: sqlx::Executor<'a, Database = Postgres>,
 {
     sqlx::query(
         r#"INSERT INTO recovery_recommendations (id, run_id, stage_id, recommendation_kind, reason, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6)"#,
+           VALUES ($1, $2, $3, $4, $5, $6)"#,
     )
     .bind(id)
     .bind(run_id)
@@ -270,7 +257,7 @@ where
 }
 
 fn parse_startup_recovery_readback_row(
-    row: sqlx::sqlite::SqliteRow,
+    row: sqlx::postgres::PgRow,
 ) -> Result<StartupRecoveryReadback> {
     let next_retry_or_backoff_time: Option<String> = row.get("next_retry_or_backoff_time");
     let toolchain_last_sweep: Option<String> = row

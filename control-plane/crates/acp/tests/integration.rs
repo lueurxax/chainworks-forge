@@ -255,7 +255,41 @@ while True:
         )
     }
 
-    pub fn create_prompt_stdout_close_script(tmpdir: &Path, marker_path: &Path) -> String {
+    pub struct FixtureExitSignalGuard(pub std::path::PathBuf);
+
+    impl Drop for FixtureExitSignalGuard {
+        fn drop(&mut self) {
+            if let Err(error) = std::fs::write(&self.0, "exit") {
+                eprintln!("owned fixture exit signal cleanup failed: {error}");
+            }
+        }
+    }
+
+    pub fn create_fail_script_with_controlled_exit(
+        tmpdir: &std::path::Path,
+        exit_signal: &std::path::Path,
+    ) -> String {
+        let script = create_fail_script(tmpdir);
+        let code = std::fs::read_to_string(&script).unwrap();
+        let final_exit = code.rfind("\nsys.exit(0)\n").expect("failure fixture final exit");
+        let signal = serde_json::to_string(&exit_signal.to_string_lossy()).unwrap();
+        let controlled = format!(
+            "{}\nimport time\nfrom pathlib import Path\nwhile not Path({signal}).is_file():\n    time.sleep(0.01)\nsys.exit(0)\n",
+            &code[..final_exit],
+        );
+        std::fs::write(&script, controlled).unwrap();
+        script
+    }
+
+    /// Write a fixture ACP server script that completes session/new, then
+    /// closes stdout during session/prompt while keeping stdin alive. The
+    /// adapter should still send session/close before returning the prompt
+    /// transport error.
+    pub fn create_prompt_stdout_close_script(
+        tmpdir: &std::path::Path,
+        marker_path: &std::path::Path,
+    ) -> String {
+        let script = tmpdir.join("acp_prompt_stdout_close.py");
         let marker = marker_path.to_string_lossy();
         write_acp_script(
             tmpdir,
@@ -1393,8 +1427,14 @@ async fn runtime_manager_close_all_sessions_releases_brokered_xcode_leases_befor
         let mut req = brokered_xcode_request(&tmp, "claude");
         req.keep_session_alive = true;
         req.session_generation_id = Some(generation_id.to_string());
-        let res = manager.start_session(req).await.unwrap();
-        assert_eq!((res.status, res.session_generation_id.as_deref()), (AgentStatus::Completed, Some(generation_id)));
+        let result = manager.start_session(req).await.unwrap();
+        assert_eq!(result.status, AgentStatus::Completed);
+        assert_eq!(result.session_generation_id.as_deref(), Some(generation_id));
+        assert!(manager.has_live_session(generation_id, None).await);
+        assert!(
+            released.lock().await.is_empty(),
+            "completed kept sessions must retain brokered leases until explicit close"
+        );
     }
     let m = Arc::clone(&manager);
     let close_task = tokio::spawn(async move { m.close_all_sessions().await });
@@ -1420,7 +1460,10 @@ async fn runtime_manager_close_all_sessions_releases_brokered_xcode_leases_befor
 #[tokio::test]
 async fn runtime_manager_releases_brokered_xcode_lease_when_kept_session_fails() {
     let tmp = tempfile::tempdir().unwrap();
-    let manager = claude_manager(fixture::create_fail_script(tmp.path()));
+    let exit_signal = tmp.path().join("allow-owned-provider-exit");
+    let script = fixture::create_fail_script_with_controlled_exit(tmp.path(), &exit_signal);
+    let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(script));
+    let manager = AcpRuntimeManager::new_with_adapters(vec![adapter]);
     let released = Arc::new(Mutex::new(Vec::new()));
     manager.set_xcode_broker_lease_attacher(Arc::new(FixtureLeaseAttacher {
         static_lease_id: Some("lease-failed"),
@@ -1428,17 +1471,45 @@ async fn runtime_manager_releases_brokered_xcode_lease_when_kept_session_fails()
         released: Some(Arc::clone(&released)),
         ..Default::default()
     }));
+
+    let _exit_on_drop = fixture::FixtureExitSignalGuard(exit_signal.clone());
+
     let mut req = brokered_xcode_request(&tmp, "claude");
     req.keep_session_alive = true;
     req.session_generation_id = Some("generation-failed".to_string());
-    let result = manager.start_session(req).await;
+    let result = manager.start_session(req).await.unwrap();
+
+    assert_eq!(result.status, AgentStatus::Failed);
+    assert_eq!(result.session_generation_id.as_deref(), Some("generation-failed"));
     assert!(
-        result.as_ref().is_ok_and(|r| r.status == AgentStatus::Failed)
-            || result.as_ref().is_err_and(|e| e.to_string().contains("session/close")),
-        "unexpected result: {result:?}"
+        manager.has_live_session("generation-failed", None).await,
+        "a deliberately live failed session must remain available for output repair"
+    );
+    assert!(
+        released.lock().await.is_empty(),
+        "a live failed kept session must retain its brokered Xcode lease"
+    );
+
+    std::fs::write(&exit_signal, "exit").unwrap();
+    const FIXTURE_EXIT_OBSERVATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    tokio::time::timeout(FIXTURE_EXIT_OBSERVATION_TIMEOUT, async {
+        while manager.has_live_session("generation-failed", None).await {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the owned provider must exit and be observed after its exit signal");
+    assert_eq!(
+        released.lock().await.as_slice(),
+        ["lease-failed"],
+        "observing the provider exit must release its exact brokered Xcode lease once"
     );
     assert!(!manager.has_live_session("generation-failed", None).await);
-    assert_eq!(released.lock().await.as_slice(), ["lease-failed"]);
+    assert_eq!(
+        released.lock().await.as_slice(),
+        ["lease-failed"],
+        "repeated dead-session observation must not release the lease twice"
+    );
 }
 
 #[cfg(unix)]

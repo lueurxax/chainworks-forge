@@ -5,7 +5,7 @@ use domain::{
     run::Run,
     run_carry_forward::{ContentDigest, EntryRole, MAX_CARRIED_INPUTS},
 };
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 use std::{
     collections::BTreeMap,
     io::Read,
@@ -205,9 +205,9 @@ pub enum OutputResolution {
     Output(ResolvedInput),
 }
 
-async fn incoming(pool: &SqlitePool, run: &Run) -> Result<Option<run_continuations::Continuation>> {
+async fn incoming(pool: &PgPool, run: &Run) -> Result<Option<run_continuations::Continuation>> {
     let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT operation_id FROM run_continuations WHERE reserved_successor_run_id=? LIMIT 2",
+        "SELECT operation_id FROM run_continuations WHERE reserved_successor_run_id=$1 LIMIT 2",
     )
     .bind(run.id.to_string())
     .fetch_all(pool)
@@ -322,7 +322,7 @@ async fn read_bound(
 /// The existing active contract index remains authoritative for structured outputs.
 /// Mixed tasks retain their aggregate facts and prove each output against its frozen declaration.
 async fn active_output(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     plan: &RunPlan,
     name: &str,
@@ -337,14 +337,14 @@ async fn active_output(
         JOIN agent_executions e ON e.id=a.agent_execution_id
         JOIN stage_executions s ON s.id=e.stage_execution_id AND s.run_id=a.run_id
         JOIN agent_execution_runtime_facts f ON f.agent_execution_id=e.id
-        WHERE a.run_id=? AND a.name=?
+        WHERE a.run_id=$1 AND a.name=$2
           AND a.provider=e.provider AND a.agent_id=e.agent_id
           AND (f.valid_required_outputs=1 OR (e.status='completed' AND f.failure_kind IS NULL AND f.output_settlement='valid_outputs_from_completed_execution'))
           AND f.output_settlement IN ('valid_outputs_from_completed_execution','valid_outputs_from_failed_execution','valid_outputs_from_repair')
           AND e.status IN ('completed','failed')
           AND NOT EXISTS(SELECT 1 FROM artifact_source_generation_claims c WHERE c.agent_execution_id=e.id AND (c.claim_state LIKE 'superseded%' OR c.superseded_by_agent_execution_id IS NOT NULL))
           AND NOT EXISTS(SELECT 1 FROM validation_failure_records v WHERE v.artifact_id=a.id)
-          AND (? IS NULL OR EXISTS(SELECT 1 FROM artifact_contract_generations g JOIN active_artifact_contracts ac ON ac.generation_id=g.generation_id AND ac.run_id=g.run_id AND ac.contract_id=g.contract_id WHERE g.artifact_id=a.id AND g.run_id=a.run_id AND g.valid=1 AND g.contract_id=?))
+          AND ($3::text IS NULL OR EXISTS(SELECT 1 FROM artifact_contract_generations g JOIN active_artifact_contracts ac ON ac.generation_id=g.generation_id AND ac.run_id=g.run_id AND ac.contract_id=g.contract_id WHERE g.artifact_id=a.id AND g.run_id=a.run_id AND g.valid=1 AND g.contract_id=$4))
         ORDER BY a.created_at DESC,a.id DESC LIMIT 2")
         .bind(run.id.to_string()).bind(name).bind(contract).bind(contract).fetch_all(pool).await?;
     let Some(row) = rows.first() else {
@@ -396,7 +396,7 @@ async fn active_output(
                     "artifact_provenance_invalid: frozen output contract"
                 );
                 if domain::artifact_contracts::known_contract_id(&schema.contract_id) {
-                    let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifact_contract_generations g JOIN active_artifact_contracts ac ON ac.generation_id=g.generation_id AND ac.run_id=g.run_id AND ac.contract_id=g.contract_id WHERE g.run_id=? AND g.artifact_id=? AND g.contract_id=? AND g.valid=1 AND g.source_agent_execution_id=? AND g.source_stage_execution_id=?)")
+                    let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifact_contract_generations g JOIN active_artifact_contracts ac ON ac.generation_id=g.generation_id AND ac.run_id=g.run_id AND ac.contract_id=g.contract_id WHERE g.run_id=$1 AND g.artifact_id=$2 AND g.contract_id=$3 AND g.valid=1 AND g.source_agent_execution_id=$4 AND g.source_stage_execution_id=$5)")
                         .bind(run.id.to_string()).bind(row.try_get::<String,_>("id")?).bind(&schema.contract_id)
                         .bind(row.try_get::<String,_>("agent_execution_id")?).bind(row.try_get::<String,_>("stage_execution_id")?)
                         .fetch_one(pool).await?;
@@ -445,7 +445,7 @@ async fn active_output(
 /// An alternate provider is evidence only when the exact claimed invocation records
 /// an allowed fallback from this frozen task to this frozen backend.
 pub(crate) async fn verify_effective_provider(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     plan: &RunPlan,
     task: &CompiledTask,
@@ -472,12 +472,12 @@ pub(crate) async fn verify_effective_provider(
         "artifact_provenance_invalid: provider fallback policy"
     );
     let rows = sqlx::query("SELECT w.payload_json,e.model,s.stage_id FROM work_items w
-        JOIN agent_executions e ON e.id=json_extract(w.payload_json,'$.p058_claimed.agent_execution_id')
+        JOIN agent_executions e ON e.id=forge.field(w.payload_json,'$.p058_claimed.agent_execution_id')
         JOIN stage_executions s ON s.id=e.stage_execution_id
-        WHERE w.kind='invoke_agent' AND w.status IN ('running','completed','failed') AND w.run_id=?
-          AND s.run_id=w.run_id AND s.stage_id=w.stage_id AND s.id=? AND e.id=?
-          AND e.owner_kind='stage_execution' AND e.owner_id=s.id AND e.provider=?
-          AND json_valid(w.payload_json) LIMIT 2")
+        WHERE w.kind='invoke_agent' AND w.status IN ('running','completed','failed') AND w.run_id=$1
+          AND s.run_id=w.run_id AND s.stage_id=w.stage_id AND s.id=$2 AND e.id=$3
+          AND e.owner_kind='stage_execution' AND e.owner_id=s.id AND e.provider=$4
+          AND forge.valid_json(w.payload_json) LIMIT 2")
         .bind(run.id.to_string()).bind(stage_execution_id).bind(agent_execution_id).bind(provider)
         .fetch_all(pool).await?;
     let [row] = rows.as_slice() else {
@@ -579,11 +579,11 @@ pub(crate) async fn verify_effective_provider(
 }
 
 async fn approved_output(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     plan: &RunPlan,
 ) -> Result<Option<ResolvedInput>> {
-    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM artifacts WHERE run_id=? AND name='approved_proposal' AND contract_id='approved_proposal' AND agent_id='engine' AND provider='engine' AND is_pinned=1 AND agent_execution_id IS NULL ORDER BY created_at DESC LIMIT 2")
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM artifacts WHERE run_id=$1 AND name='approved_proposal' AND contract_id='approved_proposal' AND agent_id='engine' AND provider='engine' AND is_pinned=1 AND agent_execution_id IS NULL ORDER BY created_at DESC LIMIT 2")
         .bind(run.id.to_string()).fetch_all(pool).await?;
     let Some(id) = ids.first() else {
         return Ok(None);
@@ -638,7 +638,7 @@ async fn approved_output(
 /// proposal. Existing unregistered files are never promoted or overwritten.
 /// This is the explicit mutating counterpart to the read-only input resolvers.
 pub async fn ensure_approved_snapshot(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     plan: &RunPlan,
     stage: &domain::stage::StageExecution,
@@ -662,7 +662,7 @@ pub async fn ensure_approved_snapshot(
             && run.current_state.as_deref() == Some(stage.stage_id.as_str()),
         "stale_approval_binding: snapshot outside preparation"
     );
-    let current_stage: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stage_executions s JOIN runs r ON r.id=s.run_id WHERE s.id=? AND s.run_id=? AND s.stage_id=? AND r.current_state=s.stage_id)")
+    let current_stage: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stage_executions s JOIN runs r ON r.id=s.run_id WHERE s.id=$1 AND s.run_id=$2 AND s.stage_id=$3 AND r.current_state=s.stage_id)")
         .bind(stage.id.to_string()).bind(run.id.to_string()).bind(&stage.stage_id).fetch_one(pool).await?;
     ensure!(current_stage, "stale_approval_binding: snapshot stage");
     let root_path = metadata_root(run)?;
@@ -759,7 +759,7 @@ pub async fn ensure_approved_snapshot(
 /// Only a validated successor output or freshly bound engine approval snapshot
 /// can satisfy filesystem-based predicates. Seeds and references cannot.
 pub async fn output_for_predicate(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     plan: &RunPlan,
     name: &str,
@@ -776,7 +776,7 @@ pub async fn output_for_predicate(
 /// Collect verified bytes before synchronous prompt construction. No DB writes,
 /// output publication, historical schema reinterpretation, or approval reuse.
 pub async fn resolve_task_inputs(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     plan: &RunPlan,
     task: &CompiledTask,
@@ -793,7 +793,7 @@ pub async fn resolve_task_inputs(
 /// first, then an installed execution seed. References never satisfy this lookup.
 /// Ordinary runs and missing inputs return None; this is not predicate authority.
 pub async fn resolve_execution_input(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     plan: &RunPlan,
     logical_name: &str,
@@ -812,7 +812,7 @@ pub async fn resolve_execution_input(
 }
 
 async fn collect_inputs(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     plan: &RunPlan,
     names: &[String],
@@ -832,7 +832,7 @@ async fn collect_inputs(
             && manifest.target.plan.catalog_snapshot_hash == plan.catalog_snapshot_hash,
         "artifact_provenance_invalid: successor binding"
     );
-    let rows: Vec<InstalledInput> = sqlx::query_as("SELECT i.* FROM run_continuation_inputs i WHERE operation_id=? AND successor_run_id=? AND installed=1 ORDER BY ordinal LIMIT ?")
+    let rows: Vec<InstalledInput> = sqlx::query_as("SELECT i.* FROM run_continuation_inputs i WHERE operation_id=$1 AND successor_run_id=$2 AND installed=1 ORDER BY ordinal LIMIT $3")
         .bind(&op.operation_id).bind(run.id.to_string()).bind((MAX_CARRIED_INPUTS + 1) as i64).fetch_all(pool).await?;
     ensure!(
         !rows.is_empty() && rows.len() <= MAX_CARRIED_INPUTS && rows.len() == manifest.inputs.len(),

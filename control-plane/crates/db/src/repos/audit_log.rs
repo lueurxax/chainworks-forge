@@ -16,8 +16,11 @@
 //!                     writes checkpoints (repo validates the format on insert).
 
 use anyhow::{Context, Result};
+
+pub(crate) mod postgres;
+const VERIFY_ROWS:&str="SELECT id, request_id, timestamp_ms, event_type, principal_id, principal_class, caller_class, token_id, transport, action_attempted, decision, denial_reason_code, row_id, env_gate_state, source_ip_hash_or_local_process_id, boundary_policy_mode, fixture_version, payload, payload_sha256, diagnostic_truncated, created_at_ms, prev_hash, row_hash FROM audit_log WHERE rowid >= (SELECT rowid FROM audit_log WHERE id = $1 LIMIT 1) AND rowid <= (SELECT rowid FROM audit_log WHERE id = $2 LIMIT 1) ORDER BY rowid ASC";
 use sha2::{Digest, Sha256};
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
 /// Lightweight description of one audit log entry passed to append functions.
 /// The caller must NOT supply `row_hash`, `prev_hash`, or `payload_sha256`; the repo
@@ -222,7 +225,7 @@ fn compute_row_hash(entry: &AuditEntry<'_>, payload_sha256: &str, prev_hash: &st
 
 /// Fetch the most recent row_hash from `audit_log` inside the given transaction.
 /// Returns `None` if there are no prior rows (first entry in the chain).
-async fn fetch_prev_hash<'c>(tx: &mut Transaction<'c, Sqlite>) -> Result<Option<String>> {
+async fn fetch_prev_hash<'c>(tx: &mut Transaction<'c, Postgres>) -> Result<Option<String>> {
     let result: Option<String> =
         sqlx::query_scalar("SELECT row_hash FROM audit_log ORDER BY rowid DESC LIMIT 1")
             .fetch_optional(&mut **tx)
@@ -245,7 +248,7 @@ async fn fetch_prev_hash<'c>(tx: &mut Transaction<'c, Sqlite>) -> Result<Option<
 /// so callers receive a typed error rather than an opaque SQL CHECK failure.
 const MAX_PAYLOAD_BYTES: usize = 16_384;
 
-pub async fn append_tx<'c>(tx: &mut Transaction<'c, Sqlite>, entry: &AuditEntry<'_>) -> Result<()> {
+fn validate_and_digest(entry: &AuditEntry<'_>) -> Result<String> {
     // SEC-002: Guard payload size before hash-chain computation. The SQL CHECK
     // constraint also enforces this limit, but a Rust-side check returns a typed
     // error that callers can map to E_AUDIT_UNAVAILABLE rather than an opaque
@@ -318,6 +321,11 @@ pub async fn append_tx<'c>(tx: &mut Transaction<'c, Sqlite>, entry: &AuditEntry<
         format!("{:x}", h.finalize())
     };
 
+    Ok(computed_payload_sha256)
+}
+
+pub async fn append_tx<'c>(tx: &mut Transaction<'c, Postgres>, entry: &AuditEntry<'_>) -> Result<()> {
+    let computed_payload_sha256=validate_and_digest(entry)?;
     let prev_hash = fetch_prev_hash(tx).await?;
     let prev_hash_str = prev_hash.as_deref().unwrap_or("");
     let row_hash = compute_row_hash(entry, &computed_payload_sha256, prev_hash_str);
@@ -332,13 +340,13 @@ pub async fn append_tx<'c>(tx: &mut Transaction<'c, Sqlite>, entry: &AuditEntry<
             payload_schema_version, payload, payload_sha256, diagnostic_truncated,
             prev_hash, row_hash, checkpoint_id, created_at_ms
         ) VALUES (
-            ?1, ?2, ?3, ?4,
-            ?5, ?6, ?7, ?8,
-            ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15,
-            ?16, ?17,
-            1, ?18, ?19, ?20,
-            ?21, ?22, ?23, ?24
+            $1, $2, $3, $4,
+            $5, $6, $7, $8,
+            $9, $10, $11, $12,
+            $13, $14, $15,
+            $16, $17,
+            1, $18, $19, $20,
+            $21, $22, $23, $24
         )"#,
     )
     .bind(entry.id)
@@ -375,10 +383,14 @@ pub async fn append_tx<'c>(tx: &mut Transaction<'c, Sqlite>, entry: &AuditEntry<
 /// Used by deny-only non-command paths that must open their own audit write
 /// unit. Commits before returning so durable evidence is guaranteed before
 /// the denial is sent to the caller.
-pub async fn append(pool: &SqlitePool, entry: &AuditEntry<'_>) -> Result<()> {
-    let mut tx = crate::pool::begin_immediate_with_retry(pool, "audit_log.append").await?;
+pub async fn append(pool: &PgPool, entry: &AuditEntry<'_>) -> Result<()> {
+    if let Some(tx)=crate::session_store::authority::native::begin(pool).await? {
+        return postgres::append(tx,entry,true).await;
+    }
+    let (mut tx, _admission) = crate::session_store::authority::native::begin_control(
+        pool, "audit_log.append").await?;
     append_tx(&mut tx, entry).await?;
-    tx.commit()
+    crate::session_store::authority::control::commit(pool, tx)
         .await
         .context("commit standalone audit_log entry")?;
     Ok(())
@@ -388,7 +400,7 @@ pub async fn append(pool: &SqlitePool, entry: &AuditEntry<'_>) -> Result<()> {
 /// Checkpoints are written every 1000 rows and at clean shutdown when the
 /// open window is non-empty.
 pub async fn append_checkpoint_tx<'c>(
-    tx: &mut Transaction<'c, Sqlite>,
+    tx: &mut Transaction<'c, Postgres>,
     entry: &CheckpointEntry<'_>,
 ) -> Result<()> {
     sqlx::query(
@@ -396,7 +408,7 @@ pub async fn append_checkpoint_tx<'c>(
             checkpoint_id, checkpoint_seq,
             covered_start_id, covered_end_id, covered_row_count,
             previous_checkpoint_hash, checkpoint_hash, created_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
     )
     .bind(entry.checkpoint_id)
     .bind(entry.checkpoint_seq)
@@ -423,7 +435,12 @@ pub async fn append_checkpoint_tx<'c>(
 ///
 /// This is bounded: it reads at most the rows in a single checkpoint window
 /// (up to 1000 rows per the P081 contract) plus the checkpoint row itself.
-pub async fn verify_latest_checkpoint(pool: &SqlitePool) -> AuditIntegrityState {
+pub async fn verify_latest_checkpoint(pool: &PgPool) -> AuditIntegrityState {
+    match postgres::owner(pool).await {
+        Ok(Some(store)) => return postgres::verify_latest(&store).await.unwrap_or(AuditIntegrityState::Degraded),
+        Err(_) => return AuditIntegrityState::Degraded,
+        Ok(None) => (),
+    }
     // Read the latest checkpoint: covered range + stored hashes + metadata needed to
     // recompute the checkpoint_hash using the full write-time formula.
     let checkpoint: Option<(
@@ -465,16 +482,7 @@ pub async fn verify_latest_checkpoint(pool: &SqlitePool) -> AuditIntegrityState 
     // payload_sha256 is fetched so that truncated rows can use the stored original-bytes
     // hash rather than hashing the truncation envelope (which would always mismatch).
     let rows: Vec<VerifiableAuditRow> = sqlx::query_as(
-        "SELECT id, request_id, timestamp_ms, event_type, \
-                principal_id, principal_class, caller_class, token_id, \
-                transport, action_attempted, decision, denial_reason_code, \
-                row_id, env_gate_state, source_ip_hash_or_local_process_id, \
-                boundary_policy_mode, fixture_version, payload, payload_sha256, \
-                diagnostic_truncated, created_at_ms, prev_hash, row_hash \
-         FROM audit_log \
-         WHERE rowid >= (SELECT rowid FROM audit_log WHERE id = ?1 LIMIT 1) \
-           AND rowid <= (SELECT rowid FROM audit_log WHERE id = ?2 LIMIT 1) \
-         ORDER BY rowid ASC",
+        VERIFY_ROWS,
     )
     .bind(&covered_start_id)
     .bind(&covered_end_id)
@@ -527,7 +535,7 @@ pub async fn verify_latest_checkpoint(pool: &SqlitePool) -> AuditIntegrityState 
 
 /// Internal struct for checkpoint verification. Fields match the audit_log schema
 /// columns needed to recompute row_hash from canonical field values.
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow,serde::Deserialize)]
 struct VerifiableAuditRow {
     id: String,
     request_id: String,
@@ -555,6 +563,7 @@ struct VerifiableAuditRow {
     created_at_ms: i64,
     prev_hash: Option<String>,
     #[sqlx(rename = "row_hash")]
+    #[serde(rename = "row_hash")]
     stored_row_hash: String,
 }
 
@@ -616,7 +625,7 @@ fn compute_row_hash_for_verification(row: &VerifiableAuditRow) -> String {
 /// Write a checkpoint covering any unchecked audit_log rows, even if fewer
 /// than 1000. Called at clean shutdown to flush the open window per P081 contract.
 /// Returns `true` if a checkpoint was written, `false` if the window is empty.
-pub async fn write_checkpoint_if_non_empty(pool: &SqlitePool) -> Result<bool> {
+pub async fn write_checkpoint_if_non_empty(pool: &PgPool) -> Result<bool> {
     write_checkpoint_inner(pool, 1).await
 }
 
@@ -628,11 +637,14 @@ pub async fn write_checkpoint_if_non_empty(pool: &SqlitePool) -> Result<bool> {
 ///
 /// Also updates the covered rows to set `checkpoint_id` so the retention
 /// cleanup (`delete_old_rows`) can identify checkpointed rows.
-pub async fn write_checkpoint_if_needed(pool: &SqlitePool) -> Result<bool> {
+pub async fn write_checkpoint_if_needed(pool: &PgPool) -> Result<bool> {
     write_checkpoint_inner(pool, 1000).await
 }
 
-async fn write_checkpoint_inner(pool: &SqlitePool, min_unchecked: i64) -> Result<bool> {
+async fn write_checkpoint_inner(pool: &PgPool, min_unchecked: i64) -> Result<bool> {
+    if let Some(tx)=crate::session_store::authority::native::begin(pool).await? {
+        return postgres::checkpoint(tx,min_unchecked,true).await;
+    }
     // Find the rowid of the last checkpoint's covered_end row (0 if no checkpoints).
     let last_covered_rowid: i64 = {
         let end_id: Option<String> = sqlx::query_scalar(
@@ -646,7 +658,7 @@ async fn write_checkpoint_inner(pool: &SqlitePool, min_unchecked: i64) -> Result
         match end_id {
             None => 0i64,
             Some(id) => {
-                sqlx::query_scalar::<_, i64>("SELECT rowid FROM audit_log WHERE id = ? LIMIT 1")
+                sqlx::query_scalar::<_, i64>("SELECT rowid FROM audit_log WHERE id = $1 LIMIT 1")
                     .bind(&id)
                     .fetch_optional(pool)
                     .await
@@ -657,7 +669,7 @@ async fn write_checkpoint_inner(pool: &SqlitePool, min_unchecked: i64) -> Result
     };
 
     // Count unchecked rows (written after the last covered row).
-    let unchecked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE rowid > ?")
+    let unchecked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE rowid > $1")
         .bind(last_covered_rowid)
         .fetch_one(pool)
         .await
@@ -669,9 +681,7 @@ async fn write_checkpoint_inner(pool: &SqlitePool, min_unchecked: i64) -> Result
 
     // Fetch the first 1000 unchecked rows: id, row_hash, rowid.
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT id, row_hash, rowid FROM audit_log \
-         WHERE rowid > ? \
-         ORDER BY rowid ASC LIMIT 1000",
+        "SELECT id, row_hash, rowid FROM audit_log WHERE rowid > $1 ORDER BY rowid ASC LIMIT 1000",
     )
     .bind(last_covered_rowid)
     .fetch_all(pool)
@@ -721,7 +731,8 @@ async fn write_checkpoint_inner(pool: &SqlitePool, min_unchecked: i64) -> Result
         h.update(meta.as_bytes());
         bytes_to_hex(&h.finalize())
     };
-    let mut tx = crate::pool::begin_immediate_with_retry(pool, "audit_checkpoint_write").await?;
+    let (mut tx, _admission) = crate::session_store::authority::native::begin_control(
+        pool, "audit_checkpoint_write").await?;
 
     let cp = CheckpointEntry {
         checkpoint_id: &cp_id,
@@ -737,8 +748,7 @@ async fn write_checkpoint_inner(pool: &SqlitePool, min_unchecked: i64) -> Result
 
     // Stamp checkpoint_id on the covered rows so retention cleanup can identify them.
     sqlx::query(
-        "UPDATE audit_log SET checkpoint_id = ? \
-         WHERE rowid > ? AND rowid <= ?",
+        "UPDATE audit_log SET checkpoint_id = $1 WHERE rowid > $2 AND rowid <= $3",
     )
     .bind(&cp_id)
     .bind(last_covered_rowid)
@@ -747,7 +757,7 @@ async fn write_checkpoint_inner(pool: &SqlitePool, min_unchecked: i64) -> Result
     .await
     .context("stamp checkpoint_id on covered rows")?;
 
-    tx.commit().await.context("commit audit checkpoint")?;
+    crate::session_store::authority::control::commit(pool, tx).await.context("commit audit checkpoint")?;
     Ok(true)
 }
 
@@ -755,7 +765,10 @@ async fn write_checkpoint_inner(pool: &SqlitePool, min_unchecked: i64) -> Result
 /// rows or unbounded query surfaces.
 ///
 /// For startup tamper detection use `verify_latest_checkpoint` separately.
-pub async fn health_snapshot(pool: &SqlitePool) -> Result<AuditLogHealthSnapshot> {
+pub async fn health_snapshot(pool: &PgPool) -> Result<AuditLogHealthSnapshot> {
+    if let Some(store)=postgres::owner(pool).await? {
+        return postgres::health(&store).await;
+    }
     let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log")
         .fetch_one(pool)
         .await
@@ -785,18 +798,14 @@ pub async fn health_snapshot(pool: &SqlitePool) -> Result<AuditLogHealthSnapshot
 
     let cutoff_ms = chrono::Utc::now().timestamp_millis() - RETENTION_MIN_MS;
     let cleanup_eligible_row_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM audit_log \
-         WHERE created_at_ms < ?1 \
-           AND checkpoint_id IS NOT NULL",
+        "SELECT COUNT(*) FROM audit_log WHERE created_at_ms < $1 AND checkpoint_id IS NOT NULL",
     )
     .bind(cutoff_ms)
     .fetch_one(pool)
     .await
     .context("audit_log cleanup eligible row count")?;
     let cleanup_protected_row_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM audit_log \
-         WHERE created_at_ms < ?1 \
-           AND checkpoint_id IS NULL",
+        "SELECT COUNT(*) FROM audit_log WHERE created_at_ms < $1 AND checkpoint_id IS NULL",
     )
     .bind(cutoff_ms)
     .fetch_one(pool)
@@ -807,13 +816,40 @@ pub async fn health_snapshot(pool: &SqlitePool) -> Result<AuditLogHealthSnapshot
             .fetch_one(pool)
             .await
             .context("audit_log payload used bytes")?;
-    let writable = sqlx::query_scalar::<_, i64>(
-        "SELECT CASE WHEN EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_log') THEN 1 ELSE 0 END",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0)
-        == 1;
+    let writable=sqlx::query_scalar::<_,bool>(
+        "SELECT has_table_privilege('forge.audit_log','INSERT')
+            AND current_setting('transaction_read_only')='off'
+            AND current_setting('synchronous_commit')='on' AND NOT pg_is_in_recovery()")
+        .fetch_one(pool).await.unwrap_or(false);
+    let probe_successes = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM (
+                    SELECT id FROM audit_log
+                    WHERE event_type = 'audit_budget_half_open_probe'
+                      AND decision = 'allow'
+                    ORDER BY created_at_ms DESC
+                    LIMIT 3
+                )",
+            )
+            .fetch_one(pool)
+            .await
+            .context("audit_log half-open probe success count")?;
+    Ok(health_report(row_count,latest_row_id,last_write_ok_at_ms,latest_checkpoint_seq,latest_checkpoint_hash,
+            cleanup_eligible_row_count,cleanup_protected_row_count,payload_used_bytes,writable,probe_successes))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn health_report(
+    row_count: i64,
+    latest_row_id: Option<String>,
+    last_write_ok_at_ms: Option<i64>,
+    latest_checkpoint_seq: Option<i64>,
+    latest_checkpoint_hash: Option<String>,
+    cleanup_eligible_row_count: i64,
+    cleanup_protected_row_count: i64,
+    payload_used_bytes: i64,
+    writable: bool,
+    probe_successes: i64,
+) -> AuditLogHealthSnapshot {
     let cleanup_state = if cleanup_eligible_row_count > 0 {
         "cleanup_due"
     } else if cleanup_protected_row_count > 0 {
@@ -841,23 +877,12 @@ pub async fn health_snapshot(pool: &SqlitePool) -> Result<AuditLogHealthSnapshot
 
     let half_open_probe_success_count =
         if writable && payload_budget_state == "healthy" && payload_budget_used_percent < 80 {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM (
-                    SELECT id FROM audit_log
-                    WHERE event_type = 'audit_budget_half_open_probe'
-                      AND decision = 'allow'
-                    ORDER BY created_at_ms DESC
-                    LIMIT 3
-                )",
-            )
-            .fetch_one(pool)
-            .await
-            .context("audit_log half-open probe success count")?
+            probe_successes
         } else {
             0
         };
 
-    Ok(AuditLogHealthSnapshot {
+    AuditLogHealthSnapshot {
         row_count,
         latest_row_id,
         latest_checkpoint_seq,
@@ -879,7 +904,7 @@ pub async fn health_snapshot(pool: &SqlitePool) -> Result<AuditLogHealthSnapshot
         half_open_probe_success_count,
         shadow_coverage_report_ref: "docs/evidence/boundary-policy-shadow-coverage/report.json"
             .to_string(),
-    })
+    }
 }
 
 /// Minimum local retention period: 90 days expressed in milliseconds.
@@ -899,35 +924,53 @@ const RETENTION_MIN_MS: i64 = RETENTION_MIN_DAYS * 24 * 60 * 60 * 1000;
 /// The cleanup does NOT delete the covering `audit_log_checkpoints` rows; those
 /// act as a compact proof-of-existence record and can be pruned independently
 /// once the operator has taken an external backup.
-pub async fn delete_old_rows(pool: &SqlitePool) -> Result<u64> {
+pub async fn delete_old_rows(pool: &PgPool) -> Result<u64> {
     let started = std::time::Instant::now();
+    if let Some(tx) = crate::session_store::authority::native::begin(pool).await? {
+        return postgres::prune(tx, true, started).await;
+    }
     let cutoff_ms = chrono::Utc::now().timestamp_millis() - RETENTION_MIN_MS;
+    let (mut tx, admission) =
+        crate::session_store::authority::native::begin_control(pool, "audit_log.retention").await?;
     let result = sqlx::query(
-        "DELETE FROM audit_log \
-         WHERE created_at_ms < ?1 \
-           AND checkpoint_id IS NOT NULL",
+        "DELETE FROM audit_log WHERE created_at_ms < $1 AND checkpoint_id IS NOT NULL",
     )
     .bind(cutoff_ms)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .context("audit_log retention cleanup")?;
+    crate::session_store::authority::control::commit(pool, tx).await?;
+    drop(admission);
     crate::metrics::record_p081_audit_budget_cleanup_duration(started.elapsed());
-    let health = health_snapshot(pool).await?;
+    after_cleanup(AuditTarget::Pool(pool)).await?;
+    Ok(result.rows_affected())
+}
+
+enum AuditTarget<'a> {
+    Pool(&'a PgPool),
+    Owner(&'a std::sync::Arc<crate::session_store::Store>, bool),
+}
+
+async fn after_cleanup(target: AuditTarget<'_>) -> Result<()> {
+    let health = match target {
+        AuditTarget::Pool(pool) => health_snapshot(pool).await?,
+        AuditTarget::Owner(store, _) => postgres::health(store).await?,
+    };
     if health.writable
         && health.payload_budget_state == "healthy"
         && health.payload_budget_used_percent < 80
         && health.half_open_probe_success_count < 3
     {
-        append_half_open_recovery_probes(pool, 3 - health.half_open_probe_success_count).await?;
+        append_half_open_recovery_probes(target, 3 - health.half_open_probe_success_count).await?;
     }
-    Ok(result.rows_affected())
+    Ok(())
 }
 
-pub async fn audit_budget_requires_safe_mode(pool: &SqlitePool) -> Result<bool> {
+pub async fn audit_budget_requires_safe_mode(pool: &PgPool) -> Result<bool> {
     Ok(health_snapshot(pool).await?.payload_budget_state == "read_only_safe_mode")
 }
 
-async fn append_half_open_recovery_probes(pool: &SqlitePool, missing: i64) -> Result<()> {
+async fn append_half_open_recovery_probes(target: AuditTarget<'_>, missing: i64) -> Result<()> {
     let missing = missing.clamp(0, 3);
     for idx in 0..missing {
         let now_ms = chrono::Utc::now().timestamp_millis();
@@ -963,22 +1006,33 @@ async fn append_half_open_recovery_probes(pool: &SqlitePool, missing: i64) -> Re
             checkpoint_id: None,
             created_at_ms: now_ms,
         };
-        append(pool, &entry).await?;
+        match target {
+            AuditTarget::Pool(pool) => append(pool, &entry).await?,
+            AuditTarget::Owner(store, paired) => {
+                let tx = crate::session_store::authority::native::standalone(store).await?;
+                postgres::append(tx, &entry, paired).await?;
+            }
+        }
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    // boundary-no-op: Audit admission and access checks still run through the repository.
+pub(crate) mod tests {
     use super::*;
-    use crate::pool::create_pool;
+    use std::sync::Mutex;
 
-    async fn test_pool() -> SqlitePool {
-        create_pool("sqlite::memory:").await.unwrap()
+    static METRICS_TEST_MUTEX: Mutex<()> = Mutex::new(());
+
+    fn metrics_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        METRICS_TEST_MUTEX.lock().unwrap()
     }
 
-    fn make_entry<'a>(id: &'a str, request_id: &'a str) -> AuditEntry<'a> {
+    async fn test_pool() -> PgPool {
+        crate::pg_fixture::registered("").await.unwrap()
+    }
+
+    pub(crate) fn make_entry<'a>(id: &'a str, request_id: &'a str) -> AuditEntry<'a> {
         AuditEntry {
             id,
             request_id,
@@ -1076,13 +1130,13 @@ mod tests {
         let mut safe_mode = make_entry("entry-budget-recover", "req-budget-recover");
         safe_mode.payload = &safe_payload;
         append(&pool, &safe_mode).await.unwrap();
-        sqlite_fixture::execute!(
-            &pool,
-            "UPDATE audit_log \
-             SET checkpoint_id = 'cp-recover', created_at_ms = ?1 \
-             WHERE id = 'entry-budget-recover'",
-            chrono::Utc::now().timestamp_millis() - RETENTION_MIN_MS - 1_000,
-        );
+        sqlx::query(
+            "UPDATE audit_log SET checkpoint_id = 'cp-recover', created_at_ms = $1 WHERE id = 'entry-budget-recover'",
+        )
+        .bind(chrono::Utc::now().timestamp_millis() - RETENTION_MIN_MS - 1_000)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let safe_snap = health_snapshot(&pool).await.unwrap();
         assert_eq!(safe_snap.payload_budget_state, "read_only_safe_mode");
@@ -1255,7 +1309,7 @@ mod tests {
         append(&pool, &entry).await.unwrap();
 
         // Use SQL IS NULL check since sqlx cannot decode a NULL column as String.
-        let is_null: i64 = sqlite_fixture::scalar!(
+        let is_null: i64 = pg_test_support::scalar!(
             &pool,
             "SELECT CASE WHEN prev_hash IS NULL THEN 1 ELSE 0 END \
              FROM audit_log WHERE id = 'first-row'",
@@ -1278,7 +1332,7 @@ mod tests {
             "append must reject action_attempted containing 0x1F delimiter byte"
         );
         // DB must remain clean — no row inserted.
-        let count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM audit_log");
+        let count: i64 = pg_test_support::scalar!(&pool, "SELECT COUNT(*) FROM audit_log");
         assert_eq!(
             count, 0,
             "no row should be inserted when field contains delimiter"
@@ -1444,7 +1498,7 @@ mod tests {
         // Simulate payload tampering: directly update the payload column WITHOUT
         // updating row_hash or payload_sha256. This is the attack scenario where
         // the attacker modifies an audit decision record in the DB.
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
             "UPDATE audit_log SET payload = '{\"event\":\"tampered\",\"decision\":\"allow\"}' \
              WHERE id = 'tamper-entry-001'",

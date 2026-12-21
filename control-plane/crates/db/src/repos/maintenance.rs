@@ -3,7 +3,7 @@ use chrono::Utc;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 use uuid::Uuid;
 
 const REPAIR_SLOT_OPERATION_NOT_FOUND: &str = "operation not found";
@@ -36,7 +36,7 @@ pub struct RepairSlotResult {
 }
 
 pub async fn repair_slot(
-    pool: &SqlitePool,
+    pool: &PgPool,
     idempotency_key: &str,
     operation_id: &str,
     slot_generation: i64,
@@ -63,7 +63,7 @@ pub async fn repair_slot(
 }
 
 pub async fn repair_slot_with_mcp_context(
-    pool: &SqlitePool,
+    pool: &PgPool,
     idempotency_key: &str,
     operation_id: &str,
     slot_generation: i64,
@@ -165,7 +165,7 @@ pub async fn repair_slot_with_mcp_context(
 }
 
 async fn record_poisoned_slot_diagnostic(
-    pool: &SqlitePool,
+    pool: &PgPool,
     operation_id: &str,
     slot_generation: i64,
     error: &anyhow::Error,
@@ -181,9 +181,7 @@ async fn record_poisoned_slot_diagnostic(
         crate::writer::begin_repository_transaction(pool, "maintenance.repair_slot_poisoned")
             .await?;
     sqlx::query(
-        "INSERT INTO maintenance_operations \
-         (id, operation_kind, status, idempotency_key, slot_generation, metadata_json, error, created_at_ms, updated_at_ms) \
-         VALUES (?, 'repair_slot_poisoned', 'failed', ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, slot_generation, metadata_json, error, created_at_ms, updated_at_ms) VALUES ($1, 'repair_slot_poisoned', 'failed', $2, $3, $4, $5, $6, $7)",
     )
     .bind(&diagnostic_id)
     .bind(format!(
@@ -214,7 +212,7 @@ fn public_repair_slot_error(error: &anyhow::Error) -> anyhow::Error {
 }
 
 async fn repair_slot_once(
-    pool: &SqlitePool,
+    pool: &PgPool,
     idempotency_key: &str,
     operation_id: &str,
     slot_generation: i64,
@@ -279,7 +277,7 @@ async fn repair_slot_once(
     // 1. Check existing by idempotency_key
     let existing = sqlx::query(
         "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE idempotency_key = ?"
+         FROM maintenance_operations WHERE idempotency_key = $1"
     )
     .bind(idempotency_key)
     .fetch_optional(&mut **tx)
@@ -299,7 +297,7 @@ async fn repair_slot_once(
                 .to_string();
             let target_row = sqlx::query(
                 "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms
-                 FROM maintenance_operations WHERE id = ?",
+                 FROM maintenance_operations WHERE id = $1",
             )
             .bind(&original_target_id)
             .fetch_one(&mut **tx)
@@ -326,7 +324,7 @@ async fn repair_slot_once(
     let already_repaired = sqlx::query(
         "SELECT id FROM maintenance_operations 
          WHERE operation_kind = 'repair_slot' 
-         AND json_extract(metadata_json, '$.target_operation_id') = ?",
+         AND forge.field(metadata_json,'$.target_operation_id') = $1",
     )
     .bind(operation_id)
     .fetch_optional(&mut **tx)
@@ -336,7 +334,7 @@ async fn repair_slot_once(
         // Already repaired. Return the target operation.
         let target_row = sqlx::query(
             "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-             FROM maintenance_operations WHERE id = ?",
+             FROM maintenance_operations WHERE id = $1",
         )
         .bind(operation_id)
         .fetch_one(&mut **tx)
@@ -353,7 +351,7 @@ async fn repair_slot_once(
     // 2. Read target operation
     let target = sqlx::query(
         "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE id = ?",
+         FROM maintenance_operations WHERE id = $1",
     )
     .bind(operation_id)
     .fetch_optional(&mut **tx)
@@ -436,7 +434,7 @@ async fn repair_slot_once(
     sqlx::query(
         "INSERT INTO maintenance_operations 
          (id, operation_kind, status, idempotency_key, slot_generation, metadata_json, created_at_ms, updated_at_ms) 
-         VALUES (?, 'repair_slot', 'completed', ?, 1, ?, ?, ?)"
+         VALUES ($1, 'repair_slot', 'completed', $2, 1, $3, $4, $5)"
     )
     .bind(&repair_id)
     .bind(idempotency_key)
@@ -449,7 +447,7 @@ async fn repair_slot_once(
     // Return the repaired operation (re-read to get new generation)
     let final_row = sqlx::query(
         "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE id = ?"
+         FROM maintenance_operations WHERE id = $1"
     )
     .bind(operation_id)
     .fetch_one(&mut **tx)
@@ -465,7 +463,7 @@ async fn repair_slot_once(
 }
 
 async fn release_slot_with_cas(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     operation_id: &str,
     slot_generation: i64,
     now_ms: i64,
@@ -480,8 +478,8 @@ async fn release_slot_with_cas(
 
     let result = sqlx::query(
         "UPDATE maintenance_operations 
-         SET slot_generation = slot_generation + 1, updated_at_ms = ? 
-         WHERE id = ? AND slot_generation = ?",
+         SET slot_generation = slot_generation + 1, updated_at_ms = $1
+         WHERE id = $2 AND slot_generation = $3",
     )
     .bind(now_ms)
     .bind(operation_id)
@@ -491,7 +489,7 @@ async fn release_slot_with_cas(
     Ok(result.rows_affected())
 }
 
-fn row_to_maintenance_op(row: sqlx::sqlite::SqliteRow) -> Result<MaintenanceOperation> {
+fn row_to_maintenance_op(row: sqlx::postgres::PgRow) -> Result<MaintenanceOperation> {
     let metadata_json: Option<String> = row.get("metadata_json");
 
     // SEC-LOW-008: Cap metadata_json deserialization at 64 KiB
@@ -522,7 +520,7 @@ fn row_to_maintenance_op(row: sqlx::sqlite::SqliteRow) -> Result<MaintenanceOper
 
 /// P087: Periodic reaper for stuck maintenance operations.
 /// Marks 'running' operations older than 10 minutes as 'orphaned'.
-pub async fn run_reaper(pool: &SqlitePool) -> Result<()> {
+pub async fn run_reaper(pool: &PgPool) -> Result<()> {
     let now = Utc::now().timestamp_millis();
     let mut tx = crate::writer::begin_repository_transaction(pool, "maintenance.reaper").await?;
 
@@ -530,8 +528,8 @@ pub async fn run_reaper(pool: &SqlitePool) -> Result<()> {
     let cutoff = now - 10 * 60 * 1000;
     sqlx::query(
         "UPDATE maintenance_operations 
-         SET status = 'orphaned', slot_generation = slot_generation + 1, updated_at_ms = ? 
-         WHERE status = 'running' AND updated_at_ms < ?",
+         SET status = 'orphaned', slot_generation = slot_generation + 1, updated_at_ms = $1
+         WHERE status = 'running' AND updated_at_ms < $2",
     )
     .bind(now)
     .bind(cutoff)
@@ -546,7 +544,7 @@ pub async fn run_reaper(pool: &SqlitePool) -> Result<()> {
         "DELETE FROM maintenance_operations 
          WHERE status IN ('completed', 'orphaned') 
          AND operation_kind != 'restart_reaper'
-         AND updated_at_ms < ?",
+         AND updated_at_ms < $1",
     )
     .bind(hold_cutoff)
     .execute(&mut **tx)
@@ -583,7 +581,7 @@ pub async fn run_reaper(pool: &SqlitePool) -> Result<()> {
     sqlx::query(
         "INSERT INTO maintenance_operations 
          (id, operation_kind, status, idempotency_key, slot_generation, created_at_ms, updated_at_ms) 
-         VALUES (?, 'restart_reaper', 'completed', ?, 1, ?, ?)",
+         VALUES ($1, 'restart_reaper', 'completed', $2, 1, $3, $4)",
     )
     .bind(&reaper_id)
     .bind(format!("reaper-run-{}", now))
@@ -597,7 +595,7 @@ pub async fn run_reaper(pool: &SqlitePool) -> Result<()> {
 }
 
 pub async fn acquire_slot(
-    pool: &SqlitePool,
+    pool: &PgPool,
     idempotency_key: &str,
     operation_id: &str,
     operation_kind: &str,
@@ -618,7 +616,7 @@ pub async fn acquire_slot(
     // 1. Check idempotency
     let existing = sqlx::query(
         "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE idempotency_key = ?"
+         FROM maintenance_operations WHERE idempotency_key = $1"
     )
     .bind(idempotency_key)
     .fetch_optional(&mut **tx)
@@ -632,7 +630,7 @@ pub async fn acquire_slot(
 
     // 2. Check if operation_id exists and is acquireable
     let target =
-        sqlx::query("SELECT id, status, slot_generation FROM maintenance_operations WHERE id = ?")
+        sqlx::query("SELECT id, status, slot_generation FROM maintenance_operations WHERE id = $1")
             .bind(operation_id)
             .fetch_optional(&mut **tx)
             .await?;
@@ -652,8 +650,8 @@ pub async fn acquire_slot(
         // But to be safe against zombies, we should probably bump it.
         sqlx::query(
             "UPDATE maintenance_operations 
-             SET status = 'running', idempotency_key = ?, operation_kind = ?, updated_at_ms = ?, started_at_ms = ?
-             WHERE id = ? AND slot_generation = ?"
+             SET status = 'running', idempotency_key = $1, operation_kind = $2, updated_at_ms = $3, started_at_ms = $4
+             WHERE id = $5 AND slot_generation = $6"
         )
         .bind(idempotency_key)
         .bind(operation_kind)
@@ -668,7 +666,7 @@ pub async fn acquire_slot(
         sqlx::query(
             "INSERT INTO maintenance_operations 
              (id, operation_kind, status, idempotency_key, slot_generation, created_at_ms, updated_at_ms, started_at_ms) 
-             VALUES (?, ?, 'running', ?, 1, ?, ?, ?)"
+             VALUES ($1, $2, 'running', $3, 1, $4, $5, $6)"
         )
         .bind(operation_id)
         .bind(operation_kind)
@@ -682,7 +680,7 @@ pub async fn acquire_slot(
 
     let final_row = sqlx::query(
         "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE idempotency_key = ?"
+         FROM maintenance_operations WHERE idempotency_key = $1"
     )
     .bind(idempotency_key)
     .fetch_one(&mut **tx)
@@ -694,7 +692,7 @@ pub async fn acquire_slot(
 }
 
 pub async fn release_slot(
-    pool: &SqlitePool,
+    pool: &PgPool,
     idempotency_key: &str,
     operation_id: &str,
     status: &str,
@@ -716,7 +714,7 @@ pub async fn release_slot(
     // 1. Check if matches idempotency_key
     let existing = sqlx::query(
         "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE id = ?"
+         FROM maintenance_operations WHERE id = $1"
     )
     .bind(operation_id)
     .fetch_optional(&mut **tx)
@@ -740,8 +738,8 @@ pub async fn release_slot(
     // 2. CAS Update: increment slot_generation and set status
     let rows_affected = sqlx::query(
         "UPDATE maintenance_operations 
-         SET status = ?, slot_generation = slot_generation + 1, completed_at_ms = ?, error = ?, updated_at_ms = ? 
-         WHERE id = ? AND idempotency_key = ?"
+         SET status = $1, slot_generation = slot_generation + 1, completed_at_ms = $2, error = $3, updated_at_ms = $4
+         WHERE id = $5 AND idempotency_key = $6"
     )
     .bind(status)
     .bind(now_ms)
@@ -762,7 +760,7 @@ pub async fn release_slot(
 
     let final_row = sqlx::query(
         "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE id = ?"
+         FROM maintenance_operations WHERE id = $1"
     )
     .bind(operation_id)
     .fetch_one(&mut **tx)
@@ -773,19 +771,28 @@ pub async fn release_slot(
     Ok(final_op)
 }
 
-pub fn spawn_maintenance_reaper(pool: SqlitePool) -> tokio::task::JoinHandle<()> {
+pub fn spawn_maintenance_reaper(pool: PgPool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        let period = std::time::Duration::from_secs(60);
+        let mut next_maintenance = tokio::time::Instant::now();
         loop {
-            interval.tick().await;
-            if let Err(e) = run_reaper(&pool).await {
-                tracing::error!(err = %e, "P087 maintenance reaper failed");
+            if tokio::time::Instant::now() >= next_maintenance {
+                if let Err(e) = run_reaper(&pool).await {
+                    tracing::error!(err = %e, "P087 maintenance reaper failed");
+                }
+                next_maintenance = tokio::time::Instant::now() + period;
             }
+            match super::projections::drain_oldest_pending_invalidation(&pool).await {
+                Ok(Some(_)) => continue,
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, "Projection invalidation drain failed"),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     })
 }
 
-pub async fn last_reaper_run(pool: &SqlitePool) -> Result<Option<i64>> {
+pub async fn last_reaper_run(pool: &PgPool) -> Result<Option<i64>> {
     let row = sqlx::query(
         "SELECT updated_at_ms FROM maintenance_operations 
          WHERE operation_kind = 'restart_reaper' 
@@ -811,27 +818,27 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    async fn proposal_087_pool() -> SqlitePool {
-        crate::pool::create_pool("sqlite::memory:").await.unwrap()
+    async fn proposal_087_pool() -> PgPool {
+        crate::pg_fixture::registered("").await.unwrap()
     }
 
-    async fn insert_maintenance_operation(pool: &SqlitePool, id: &str, status: &str) {
+    async fn insert_maintenance_operation(pool: &PgPool, id: &str, status: &str) {
         let now_ms = Utc::now().timestamp_millis();
-        sqlite_fixture::execute!(
-            pool,
-            "INSERT INTO maintenance_operations \
-             (id, operation_kind, status, idempotency_key, slot_generation, created_at_ms, updated_at_ms) \
-             VALUES (?, 'projection_rebuild', ?, ?, 3, ?, ?)",
-            id,
-            status,
-            format!("{id}-idem"),
-            now_ms,
-            now_ms,
-        );
+        sqlx::query(
+            "INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, slot_generation, created_at_ms, updated_at_ms) VALUES ($1, 'projection_rebuild', $2, $3, 3, $4, $5)",
+        )
+        .bind(id)
+        .bind(status)
+        .bind(format!("{id}-idem"))
+        .bind(now_ms)
+        .bind(now_ms)
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     async fn latest_repair_journal(
-        pool: &SqlitePool,
+        pool: &PgPool,
     ) -> (String, String, Option<String>, String, String, String) {
         sqlx::query_as(
             "SELECT result_status, payload_json, error, caller_principal_id, caller_principal_class, request_id \
@@ -972,16 +979,18 @@ mod tests {
             assert_eq!(op.status, expected_status);
 
             // Verify generation was incremented
-            let new_gen: i64 = sqlite_fixture::scalar!(
-                &pool,
-                "SELECT slot_generation FROM maintenance_operations WHERE id = ?",
-                op_id,
-            );
+            let new_gen: i64 = sqlx::query_scalar(
+                "SELECT slot_generation FROM maintenance_operations WHERE id = $1",
+            )
+            .bind(op_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
             assert_eq!(new_gen, 4);
         }
 
         // Verify repair_slot records were created (one per successful repair)
-        let repair_rows: i64 = sqlite_fixture::scalar!(
+        let repair_rows: i64 = pg_test_support::scalar!(
             &pool,
             "SELECT COUNT(*) FROM maintenance_operations WHERE operation_kind = 'repair_slot'",
         );
@@ -1134,21 +1143,18 @@ mod tests {
         let _lock = test_lock();
         let pool = proposal_087_pool().await;
         let now_ms = Utc::now().timestamp_millis();
-        sqlite_fixture::execute!(
-            &pool,
-            "INSERT INTO maintenance_operations \
-             (id, operation_kind, status, idempotency_key, slot_generation, created_at_ms, updated_at_ms) \
-             VALUES \
-             ('old-running', 'projection_rebuild', 'running', 'old-running-idem', 2, ?, ?), \
-             ('fresh-running', 'projection_rebuild', 'running', 'fresh-running-idem', 2, ?, ?), \
-             ('pending-slot', 'projection_rebuild', 'pending', 'pending-slot-idem', 2, ?, ?)",
-            now_ms - 20 * 60 * 1000,
-            now_ms - 20 * 60 * 1000,
-            now_ms,
-            now_ms,
-            now_ms - 20 * 60 * 1000,
-            now_ms - 20 * 60 * 1000,
-        );
+        sqlx::query(
+            "INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, slot_generation, created_at_ms, updated_at_ms) VALUES ('old-running', 'projection_rebuild', 'running', 'old-running-idem', 2, $1, $2), ('fresh-running', 'projection_rebuild', 'running', 'fresh-running-idem', 2, $3, $4), ('pending-slot', 'projection_rebuild', 'pending', 'pending-slot-idem', 2, $5, $6)",
+        )
+        .bind(now_ms - 20 * 60 * 1000)
+        .bind(now_ms - 20 * 60 * 1000)
+        .bind(now_ms)
+        .bind(now_ms)
+        .bind(now_ms - 20 * 60 * 1000)
+        .bind(now_ms - 20 * 60 * 1000)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         run_reaper(&pool).await.unwrap();
 

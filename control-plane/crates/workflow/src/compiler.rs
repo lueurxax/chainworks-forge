@@ -29,9 +29,42 @@ const MAX_NEW_RUN_CATALOG_YAML_BYTES_V1: usize = 8 * 1024 * 1024;
 const MAX_NEW_RUN_YAML_DEPTH_V1: usize = 64;
 const MAX_NEW_RUN_YAML_NODES_V1: usize = 100_000;
 
+mod snapshot_cache;
+
+#[cfg(test)]
+thread_local! {
+    static SNAPSHOT_COMPILER_SPAWNS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+#[path = "compiler/snapshot_plan_cache_tests.rs"]
+mod snapshot_plan_cache_tests;
+
+/// Compile a workflow YAML + agent catalog YAML into a `RunPlan`.
+///
+/// Both paths must be readable files. The compiler validates that every
+/// agent referenced by the workflow exists in the catalog and has a
+/// resolvable backend profile.
 pub fn compile(workflow_path: &str, catalog_path: &str) -> Result<RunPlan> {
-    let (wf, cat) = (workflow_path.to_string(), catalog_path.to_string());
-    compile_on_dedicated_stack(move || compile_on_current_thread(&wf, &cat))
+    compile_file_sources(workflow_path, catalog_path, false)
+}
+
+/// Runs predating frozen snapshots can load their historical graph by path,
+/// but cannot acquire a newly authored transport or API-only repair policy.
+pub fn compile_legacy_file_run(workflow_path: &str, catalog_path: &str) -> Result<RunPlan> {
+    compile_file_sources(workflow_path, catalog_path, true)
+}
+
+fn compile_file_sources(
+    workflow_path: &str,
+    catalog_path: &str,
+    legacy_files: bool,
+) -> Result<RunPlan> {
+    let workflow_path = workflow_path.to_string();
+    let catalog_path = catalog_path.to_string();
+    compile_on_dedicated_stack(move || {
+        compile_on_current_thread(&workflow_path, &catalog_path, legacy_files)
+    })
 }
 
 #[derive(Debug)]
@@ -113,6 +146,9 @@ where
     let plan = compile_loaded(wf, &cat, wf_raw, cat_raw, &cat_base, opts)?;
     validate_resolved_codex_matrix(&plan, &policy)?;
     validate_new_run_providers(&plan, &cat)?;
+    if !plan.versioned_outputs {
+        crate::versioned_admission::validate_new_file_profiles(&plan)?;
+    }
     Ok(plan)
 }
 
@@ -153,34 +189,73 @@ fn parse_bounded_admission_yaml_v1(bytes: &[u8]) -> Result<serde_yaml::Value> {
     )
 }
 
-fn compile_on_current_thread(wf_path: &str, cat_path: &str) -> Result<RunPlan> {
-    let wf = definition::load(wf_path).context("loading workflow definition")?;
-    let cat = catalog::load(cat_path).context("loading agent catalog")?;
-    let wf_raw = load_raw_yaml_value(wf_path).context("loading raw workflow YAML for P051 lint")?;
-    let cat_raw =
-        load_raw_yaml_value(cat_path).context("loading raw catalog YAML for P051 lint")?;
-    let cat_base = parent_dir(cat_path);
-    let (cat_snap, bundles) = prepare_initial_catalog_snapshot(&cat, &cat_raw, &cat_base)?;
+fn compile_on_current_thread(
+    workflow_path: &str,
+    catalog_path: &str,
+    legacy_files: bool,
+) -> Result<RunPlan> {
+    let mut workflow_raw =
+        load_raw_yaml_value(workflow_path).context("loading raw workflow YAML for P051 lint")?;
+    if legacy_files {
+        if let Some(execution) = workflow_raw
+            .get_mut("workflow")
+            .and_then(|workflow| workflow.get_mut("execution"))
+            .and_then(serde_yaml::Value::as_mapping_mut)
+        {
+            execution.insert("artifact_transport".into(), "files".into());
+            for key in [
+                "proposal_repair",
+                "proposal_file_control",
+                "proposal_repair_budget",
+                "proposal_repair_backend_profile",
+            ] {
+                execution.remove(key);
+            }
+        }
+    }
+    let wf = serde_yaml::from_value(workflow_raw.clone()).context("loading workflow definition")?;
+    let cat = catalog::load(catalog_path).context("loading agent catalog")?;
+    let catalog_raw =
+        load_raw_yaml_value(catalog_path).context("loading raw catalog YAML for P051 lint")?;
+    let catalog_base = Path::new(catalog_path)
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let (catalog_snapshot_json, embedded_skill_bundles) =
+        prepare_initial_catalog_snapshot(&cat, &catalog_raw, &catalog_base)?;
+
     let opts = CompileOptions {
         snapshots: None,
-        cat_snap_override: Some(cat_snap),
-        bundles: Some(bundles),
-        mission_ver: Some("agent_mission_context_v1".into()),
+        cat_snap_override: Some(catalog_snapshot_json),
+        bundles: Some(embedded_skill_bundles),
+        mission_ver: Some("agent_mission_context_v1".to_string()),
     };
-    compile_loaded(wf, &cat, wf_raw, cat_raw, &cat_base, opts)
+    compile_loaded(wf, &cat, workflow_raw, catalog_raw, &catalog_base, opts)
 }
 
-pub fn compile_from_snapshot_json(
-    wf_json: &str,
-    cat_json: &str,
-    cat_path: &str,
+pub fn compile_from_snapshot_json(wf_json: &str, cat_json: &str, cat_path: &str) -> Result<RunPlan> {
+    snapshot_cache::compile(wf_json, cat_json, cat_path, || {
+        compile_from_snapshot_json_uncached(wf_json, cat_json, cat_path)
+    })
+}
+
+fn compile_from_snapshot_json_uncached(
+    workflow_snapshot_json: &str,
+    catalog_snapshot_json: &str,
+    catalog_path: &str,
 ) -> Result<RunPlan> {
-    let (w, c, p) = (
-        wf_json.to_string(),
-        cat_json.to_string(),
-        cat_path.to_string(),
-    );
-    compile_on_dedicated_stack(move || compile_from_snapshot_json_on_current_thread(&w, &c, &p))
+    #[cfg(test)]
+    SNAPSHOT_COMPILER_SPAWNS.with(|count| count.set(count.get() + 1));
+    let workflow_snapshot_json = workflow_snapshot_json.to_string();
+    let catalog_snapshot_json = catalog_snapshot_json.to_string();
+    let catalog_path = catalog_path.to_string();
+    compile_on_dedicated_stack(move || {
+        compile_from_snapshot_json_on_current_thread(
+            &workflow_snapshot_json,
+            &catalog_snapshot_json,
+            &catalog_path,
+        )
+    })
 }
 
 fn compile_from_snapshot_json_on_current_thread(
@@ -586,7 +661,27 @@ fn compile_loaded(
         );
     }
     if targeted {
-        apply_targeted_proposal_repair(&mut states, cat, repair_bp.as_deref())?;
+        let mut bound_repair_profile = false;
+        for state in states.values_mut() {
+            for task in state.tasks.iter_mut().chain(&mut state.post_approval_tasks) {
+                if task.agent.agent_id == "proposal_writer" && task.task_name == "refine_proposal" {
+                    bind_repair_agent(
+                        &state.id,
+                        &mut task.agent,
+                        &cat,
+                        repair_bp.as_deref(),
+                    )?;
+                    bound_repair_profile = true;
+                }
+            }
+        }
+        if let Some(id) = repair_bp.filter(|_| !bound_repair_profile) {
+            return Err(crate::versioned_admission::reject_profile(
+                "workflow",
+                &id,
+                "proposal_repair_backend_profile requires a proposal_writer/refine_proposal task",
+            ));
+        }
     }
 
     let dynamic_candidate_bindings = compile_dynamic_candidate_bindings_with_resolved_agents(
@@ -611,8 +706,7 @@ fn compile_loaded(
     if review_ctx_ver.as_deref() == Some("v1") {
         apply_review_context_v1(&mut states, review_ob_ver.is_some())?;
     }
-
-    Ok(RunPlan {
+    let plan = RunPlan {
         review_context_contract_version: review_ctx_ver,
         review_obligation_schema_version: review_ob_ver,
         versioned_outputs,
@@ -633,7 +727,21 @@ fn compile_loaded(
         run_plan_snapshot_format_version,
         closeout_readiness_mode,
         escalation_policies,
-    })
+    };
+    // Frozen P114 controls use their independently admitted atomic file exchange.
+    if file_control {
+        crate::versioned_admission::validate_bindings(&plan, false)?;
+    } else {
+        crate::versioned_admission::validate(&plan)?;
+    }
+    // Keep catalog validation for unused agents and historical file plans.
+    // Selected API bindings above report the actual stage and profile first.
+    for profile in cat.agents.iter().flatten().filter_map(|agent| {
+        cat.backend_profiles.as_ref()?.get(&agent.backend_profile)
+    }) {
+        validate_bounded_text_profile(profile)?;
+    }
+    Ok(plan)
 }
 
 fn apply_versioned_outputs(states: &mut HashMap<String, CompiledState>) {
@@ -1097,16 +1205,61 @@ fn sort_json_value(v: serde_json::Value) -> serde_json::Value {
     }
 }
 
-fn validate_bounded_text_profile(p: &catalog::BackendProfile) -> Result<()> {
-    if ProviderFamily::resolve(&p.provider).ok() == Some(ProviderFamily::OllamaText) {
-        ensure!(
-            p.effort.is_none()
-                && p.temperature.is_none_or(|v| v == 0.0)
-                && p.max_turns.is_none_or(|v| v == 1)
-                && p.structured_output.as_deref().is_none_or(|v| v == "json")
-                && p.runtime_profile.is_none(),
-            "ollama_text supports fixed temperature 0, one text turn, JSON output and no effort/runtime override"
-        );
+fn bind_repair_agent(
+    stage: &str,
+    agent: &mut ResolvedAgent,
+    catalog: &catalog::AgentCatalogFile,
+    selected: Option<&str>,
+) -> Result<()> {
+    let id = selected
+        .or(agent.backend_profile_id.as_deref())
+        .context("missing repair profile")?;
+    let invalid = |reason: &str| crate::versioned_admission::reject_profile(stage, id, reason);
+    let profile = catalog
+        .backend_profiles
+        .as_ref()
+        .and_then(|profiles| profiles.get(id))
+        .ok_or_else(|| invalid("unknown proposal_repair_backend_profile"))?;
+    let family = ProviderFamily::resolve(&profile.provider)
+        .map_err(|_| invalid("provider has no versioned transport adapter"))?;
+    if selected.is_some() && family != ProviderFamily::OllamaText {
+        return Err(invalid(
+            "proposal_repair_backend_profile lacks enforced repair permissions",
+        ));
+    }
+    if family == ProviderFamily::OllamaText {
+        validate_bounded_text_profile(profile).map_err(|error| invalid(&error.to_string()))?;
+        if profile.mcp.as_ref().is_some_and(|servers| !servers.is_empty()) {
+            return Err(invalid("ollama_text does not support MCP tools"));
+        }
+        // The stage owner and initial writer keep their catalog session.
+        // The bounded repair never joins that session.
+        agent.session_reuse_scope = None;
+        agent.session_family_id = None;
+    }
+    agent.backend_profile_id = Some(id.to_owned());
+    agent.provider = family.as_str().to_owned();
+    agent.model = profile.model.clone();
+    agent.effort = profile.effort.clone();
+    agent.max_turns = profile.max_turns;
+    agent.temperature = profile.temperature;
+    agent.worktree_write_enabled = false;
+    agent.worktree_strategy = None;
+    agent.requested_mcp_server_ids.clear();
+    agent.xcode_broker_required = false;
+    agent.xcode_shim_injection_signal = false;
+    agent.requires_xcode_host_execution = false;
+    Ok(())
+}
+
+fn validate_bounded_text_profile(profile: &catalog::BackendProfile) -> Result<()> {
+    if ProviderFamily::resolve(&profile.provider).ok() == Some(ProviderFamily::OllamaText) {
+        anyhow::ensure!(profile.effort.is_none()
+            && profile.temperature.is_none_or(|value| value == 0.0)
+            && profile.max_turns.is_none_or(|value| value == 1)
+            && profile.structured_output.as_deref().is_none_or(|value| value == "json")
+            && profile.runtime_profile.is_none(),
+            "ollama_text supports fixed temperature 0, one text turn, JSON output and no effort/runtime override");
     }
     Ok(())
 }

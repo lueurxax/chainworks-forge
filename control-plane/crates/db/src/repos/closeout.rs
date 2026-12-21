@@ -16,7 +16,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 use uuid::Uuid;
 
 use domain::closeout_readiness::{
@@ -62,7 +62,7 @@ pub struct CloseoutTransactionResult {
 /// No transition is evaluated between gate activation and readiness activation.
 /// Returns CloseoutTransactionResult only after commit succeeds.
 pub async fn execute_closeout_transaction(
-    pool: &SqlitePool,
+    pool: &PgPool,
     inputs: CloseoutTransactionInputs<'_>,
 ) -> Result<CloseoutTransactionResult> {
     let mut tx = begin_registered_immediate_transaction(
@@ -89,7 +89,7 @@ pub async fn execute_closeout_transaction(
              readiness_mode, diagnostic_reason, primary_unblock, code_blocker_count,
              handoff_owner, risk_settlement_required, fingerprint_json,
              active, superseded_by_generation_id, created_at, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, NULL, ?7, NULL, 0, NULL, 0, NULL, 1, NULL, ?8, ?8)
+        VALUES ($1, $2, $3, $4, $5, NULL, $6, NULL, $7, NULL, 0, NULL, 0, NULL, 1, NULL, $8, $8)
         "#,
     )
     .bind(&gate_row_id)
@@ -125,7 +125,7 @@ pub async fn execute_closeout_transaction(
              handoff_owner, risk_settlement_required, fingerprint_json, blocker_digest,
              accepted_risks_json,
              active, superseded_by_generation_id, created_at, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1, NULL, ?17, ?17)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1, NULL, $17, $17)
         "#,
     )
     .bind(&readiness_row_id)
@@ -170,7 +170,7 @@ pub async fn execute_closeout_transaction(
 /// Execute closeout activation and rebuild exported projections before
 /// returning success to transition evaluation/readback callers.
 pub async fn execute_closeout_transaction_with_projection_rebuild(
-    pool: &SqlitePool,
+    pool: &PgPool,
     inputs: CloseoutTransactionInputs<'_>,
 ) -> Result<CloseoutTransactionResult> {
     let run_id: RunId = inputs
@@ -187,14 +187,14 @@ pub async fn execute_closeout_transaction_with_projection_rebuild(
 
 /// Read the active gate generation for a run (if any).
 pub async fn find_active_gate_generation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
 ) -> Result<Option<ActiveGateRow>> {
     let row = sqlx::query(
         r#"
         SELECT status, generation_id, diagnostic_reason, created_at
         FROM closeout_gate_generations
-        WHERE run_id = ?1 AND contract_id = ?2 AND active = 1
+        WHERE run_id = $1 AND contract_id = $2 AND active = 1
         ORDER BY created_at DESC
         LIMIT 1
         "#,
@@ -221,7 +221,7 @@ pub async fn find_active_gate_generation(
 
 /// Read the active readiness generation for a run (if any).
 pub async fn find_active_readiness_generation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
 ) -> Result<Option<ActiveReadinessRow>> {
     let row = sqlx::query(
@@ -230,7 +230,7 @@ pub async fn find_active_readiness_generation(
                diagnostic_reason, primary_unblock, code_blocker_count,
                handoff_owner, risk_settlement_required, fingerprint_json
         FROM closeout_gate_generations
-        WHERE run_id = ?1 AND contract_id = ?2 AND active = 1
+        WHERE run_id = $1 AND contract_id = $2 AND active = 1
         ORDER BY created_at DESC
         LIMIT 1
         "#,
@@ -284,7 +284,7 @@ pub async fn find_active_readiness_generation(
 /// MCP runs.get/list, run-state projection, transition evaluation) must use this
 /// function rather than building ad-hoc JSON from raw DB rows.
 pub async fn load_closeout_readiness_summary(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
 ) -> Result<Option<CloseoutReadinessSummary>> {
     // Load readiness row with all fields needed to construct the domain type.
@@ -295,7 +295,7 @@ pub async fn load_closeout_readiness_summary(
                handoff_owner, risk_settlement_required, fingerprint_json, accepted_risks_json,
                created_at
         FROM closeout_gate_generations
-        WHERE run_id = ?1 AND contract_id = ?2 AND active = 1
+        WHERE run_id = $1 AND contract_id = $2 AND active = 1
         ORDER BY created_at DESC
         LIMIT 1
         "#,
@@ -369,7 +369,7 @@ pub async fn load_closeout_readiness_summary(
         r#"
         SELECT status, generation_id
         FROM closeout_gate_generations
-        WHERE run_id = ?1 AND contract_id = ?2 AND active = 1
+        WHERE run_id = $1 AND contract_id = $2 AND active = 1
         ORDER BY created_at DESC
         LIMIT 1
         "#,
@@ -414,7 +414,7 @@ pub async fn load_closeout_readiness_summary(
 
     // Load mode from the runs table and resolve.
     let mode_column: Option<Option<String>> =
-        sqlx::query_scalar("SELECT closeout_readiness_mode FROM runs WHERE id = ?1")
+        sqlx::query_scalar("SELECT closeout_readiness_mode FROM runs WHERE id = $1")
             .bind(run_id)
             .fetch_optional(pool)
             .await
@@ -423,7 +423,7 @@ pub async fn load_closeout_readiness_summary(
 
     // Check for enforcement migration record.
     let enforcement_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM closeout_readiness_mode_overrides WHERE run_id = ?1 AND mode = 'enforcement'",
+        "SELECT COUNT(*) FROM closeout_readiness_mode_overrides WHERE run_id = $1 AND mode = 'enforcement'",
     )
     .bind(run_id)
     .fetch_one(pool)
@@ -456,7 +456,7 @@ fn parse_accepted_risks_json(raw: Option<&str>) -> Result<Vec<RiskAcceptanceLine
 }
 
 async fn find_active_contract_status(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
     contract_id: &str,
 ) -> Result<Option<String>> {
@@ -465,7 +465,7 @@ async fn find_active_contract_status(
         SELECT g.canonical_status
         FROM active_artifact_contracts a
         JOIN artifact_contract_generations g ON g.generation_id = a.generation_id
-        WHERE a.run_id = ?1 AND a.contract_id = ?2
+        WHERE a.run_id = $1 AND a.contract_id = $2
         LIMIT 1
         "#,
     )
@@ -481,11 +481,11 @@ async fn find_active_contract_status(
 /// implementation_closeout_readiness_v1 generation. Used as
 /// `previous_blocker_digest` on the next state-9 synthesis to detect
 /// soft-convergence (repeated identical blockers without diff or gate progress).
-pub async fn find_active_blocker_digest(pool: &SqlitePool, run_id: &str) -> Result<Option<String>> {
+pub async fn find_active_blocker_digest(pool: &PgPool, run_id: &str) -> Result<Option<String>> {
     let row: Option<Option<String>> = sqlx::query_scalar(
         r#"SELECT blocker_digest
            FROM closeout_gate_generations
-           WHERE run_id = ?1 AND contract_id = ?2 AND active = 1
+           WHERE run_id = $1 AND contract_id = $2 AND active = 1
            ORDER BY created_at DESC
            LIMIT 1"#,
     )
@@ -500,13 +500,13 @@ pub async fn find_active_blocker_digest(pool: &SqlitePool, run_id: &str) -> Resu
 /// P077: Read typed accepted risk lineage from the active closeout readiness
 /// generation. Empty or missing JSON means no governed risk settlement exists.
 pub async fn find_active_accepted_risks(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
 ) -> Result<Vec<RiskAcceptanceLineage>> {
     let row: Option<Option<String>> = sqlx::query_scalar(
         r#"SELECT accepted_risks_json
            FROM closeout_gate_generations
-           WHERE run_id = ?1 AND contract_id = ?2 AND active = 1
+           WHERE run_id = $1 AND contract_id = $2 AND active = 1
            ORDER BY created_at DESC
            LIMIT 1"#,
     )
@@ -521,15 +521,15 @@ pub async fn find_active_accepted_risks(
 /// Return active artifact-contract generation IDs that feed closeout fingerprinting.
 /// Excludes P077 closeout rows themselves, which are derived from these inputs.
 pub async fn list_closeout_fingerprint_source_generation_ids(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
 ) -> Result<Vec<String>> {
     let rows = sqlx::query_scalar::<_, String>(
         r#"
         SELECT a.generation_id
         FROM active_artifact_contracts a
-        WHERE a.run_id = ?1
-          AND a.contract_id NOT IN (?2, ?3, ?4)
+        WHERE a.run_id = $1
+          AND a.contract_id NOT IN ($2, $3, $4)
         ORDER BY a.contract_id ASC, a.generation_id ASC
         "#,
     )
@@ -545,10 +545,10 @@ pub async fn list_closeout_fingerprint_source_generation_ids(
 
 /// Read the closeout_readiness_mode for a run from the frozen column.
 pub async fn find_closeout_readiness_mode(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
 ) -> Result<Option<String>> {
-    let row = sqlx::query_scalar("SELECT closeout_readiness_mode FROM runs WHERE id = ?1")
+    let row = sqlx::query_scalar("SELECT closeout_readiness_mode FROM runs WHERE id = $1")
         .bind(run_id)
         .fetch_optional(pool)
         .await
@@ -557,9 +557,9 @@ pub async fn find_closeout_readiness_mode(
 }
 
 /// Check for an enforcement-migration override record for a run.
-pub async fn has_enforcement_migration_record(pool: &SqlitePool, run_id: &str) -> Result<bool> {
+pub async fn has_enforcement_migration_record(pool: &PgPool, run_id: &str) -> Result<bool> {
     let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM closeout_readiness_mode_overrides WHERE run_id = ?1 AND mode = 'enforcement'",
+        "SELECT COUNT(*) FROM closeout_readiness_mode_overrides WHERE run_id = $1 AND mode = 'enforcement'",
     )
     .bind(run_id)
     .fetch_one(pool)
@@ -580,14 +580,14 @@ pub async fn has_enforcement_migration_record(pool: &SqlitePool, run_id: &str) -
 ///     synthesizer treats this as "not yet wired" and fails closed in
 ///     enforcement mode while leaving advisory mode unaffected.
 pub async fn compute_controlled_reports_green(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
 ) -> Result<Option<bool>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         r#"SELECT g.contract_id, g.canonical_status
            FROM active_artifact_contracts a
            JOIN artifact_contract_generations g ON g.generation_id = a.generation_id
-           WHERE a.run_id = ?1 AND g.contract_id IN (
+           WHERE a.run_id = $1 AND g.contract_id IN (
                'audit_report_v1', 'docs_report_v1', 'security_report_v1',
                'prepush_review_v1', 'tests_result_v1'
            )"#,
@@ -643,14 +643,14 @@ fn is_canonical_status_green(contract_id: &str, canonical_status: &str) -> bool 
 }
 
 async fn deactivate_previous_gate_generation(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
 ) -> Result<()> {
     sqlx::query(
         r#"
         UPDATE closeout_gate_generations
-        SET active = 0, updated_at = ?1
-        WHERE run_id = ?2 AND contract_id = ?3 AND active = 1
+        SET active = 0, updated_at = $1
+        WHERE run_id = $2 AND contract_id = $3 AND active = 1
         "#,
     )
     .bind(Utc::now().to_rfc3339())
@@ -663,14 +663,14 @@ async fn deactivate_previous_gate_generation(
 }
 
 async fn deactivate_previous_readiness_generation(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
 ) -> Result<()> {
     sqlx::query(
         r#"
         UPDATE closeout_gate_generations
-        SET active = 0, updated_at = ?1
-        WHERE run_id = ?2 AND contract_id = ?3 AND active = 1
+        SET active = 0, updated_at = $1
+        WHERE run_id = $2 AND contract_id = $3 AND active = 1
         "#,
     )
     .bind(Utc::now().to_rfc3339())
@@ -713,7 +713,16 @@ mod tests {
     use domain::proposal_gate_result::{ProposalGateResult, ProposalGateStatus};
     use domain::risk_lineage::{RiskAcceptanceLineage, RiskAcceptanceSource, RiskClassification};
 
-    use crate::pool_fixture::registered_pool as setup_test_db;
+    async fn setup_test_db() -> PgPool {
+        let pool = crate::pg_fixture::open("")
+            .await
+            .expect("isolated PostgreSQL owner");
+        let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
+        crate::writer::register_shared_writer(&pool, writer)
+            .await
+            .expect("register shared DbWriter for test pool");
+        pool
+    }
 
     fn make_gate(run_id: &str, status: ProposalGateStatus) -> ProposalGateResult {
         ProposalGateResult {
@@ -770,7 +779,7 @@ mod tests {
         }
     }
 
-    async fn insert_test_run(pool: &SqlitePool) -> String {
+    async fn insert_test_run(pool: &PgPool) -> String {
         use domain::idea::Idea;
 
         use domain::run::Run;
@@ -924,7 +933,7 @@ mod tests {
         let pool = setup_test_db().await;
         let run_id = insert_test_run(&pool).await;
 
-        sqlx::query("UPDATE runs SET closeout_readiness_mode = 'enforcement' WHERE id = ?1")
+        sqlx::query("UPDATE runs SET closeout_readiness_mode = 'enforcement' WHERE id = $1")
             .bind(&run_id)
             .execute(&pool)
             .await
@@ -941,7 +950,7 @@ mod tests {
     /// in tests. Bypasses the upsert API and writes directly so tests can
     /// freely fixture the `compute_controlled_reports_green` matrix.
     async fn insert_active_contract(
-        pool: &SqlitePool,
+        pool: &PgPool,
         run_id: &str,
         contract_id: &str,
         canonical_status: &str,
@@ -949,13 +958,13 @@ mod tests {
         let generation_id = format!("gen-{}", Uuid::new_v4());
         let artifact_id = format!("art-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             pool,
             r#"INSERT INTO artifact_contract_generations
                 (generation_id, run_id, artifact_id, contract_id, canonical_path, raw_path,
                  raw_status, canonical_status, valid, partial, warnings_json, validation_errors_json,
                  created_at)
-               VALUES (?1, ?2, ?3, ?4, '/canonical', '/raw', ?5, ?5, 1, 0, '[]', '[]', ?6)"#,
+               VALUES ($1, $2, $3, $4, '/canonical', '/raw', $5, $5, 1, 0, '[]', '[]', $6)"#,
             &generation_id,
             run_id,
             &artifact_id,
@@ -964,18 +973,26 @@ mod tests {
             &now,
         );
 
-        sqlite_fixture::execute!(
-            pool,
-            r#"INSERT INTO active_artifact_contracts (run_id, contract_id, generation_id, updated_at)
-               VALUES (?1, ?2, ?3, ?4)
-               ON CONFLICT(run_id, contract_id) DO UPDATE SET
-                 generation_id = excluded.generation_id,
-                 updated_at = excluded.updated_at"#,
-            run_id,
-            contract_id,
-            &generation_id,
-            &now,
-        );
+        sqlx::query(
+            r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::text AS contract_id, ($3)::text AS generation_id, ($4)::text AS updated_at
+), changed AS (
+    UPDATE active_artifact_contracts SET generation_id = excluded.generation_id, updated_at = excluded.updated_at
+    FROM proposed excluded WHERE (active_artifact_contracts.run_id=excluded.run_id AND active_artifact_contracts.contract_id=excluded.contract_id) RETURNING 1
+), added AS (
+    INSERT INTO active_artifact_contracts (run_id,contract_id,generation_id,updated_at)
+    SELECT excluded.run_id,excluded.contract_id,excluded.generation_id,excluded.updated_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM active_artifact_contracts WHERE (active_artifact_contracts.run_id=excluded.run_id AND active_artifact_contracts.contract_id=excluded.contract_id)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"#,
+        )
+        .bind(run_id)
+        .bind(contract_id)
+        .bind(&generation_id)
+        .bind(&now)
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

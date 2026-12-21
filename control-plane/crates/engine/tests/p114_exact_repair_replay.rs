@@ -35,14 +35,14 @@ async fn p114_replay_exact_recorded_provider_outcome() -> Result<()> {
         sha256_hex(&std::fs::read(&input.database)?) == input.database_sha256,
         "send-fence database does not match the recorded clone"
     );
-    let database = format!("sqlite://{}", input.database.display());
-    let pool = db::pool::create_pool(&database).await?;
+    let database = format!("{}", input.database.display());
+    let pool = crate::pg_fixture::open(&database).await?;
     register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
     let (grant_json, pending_result, reconciliation): (String, Option<String>, Option<String>) =
         sqlx::query_as(
             "SELECT g.grant_json,d.result_json,d.reconciliation_outcome
              FROM workflow_proposal_draft_dispatches d
-             JOIN workflow_proposal_draft_grants g USING(grant_id) WHERE d.grant_id=?",
+             JOIN workflow_proposal_draft_grants g USING(grant_id) WHERE d.grant_id=$1",
         )
         .bind(&input.grant_id)
         .fetch_one(&pool)
@@ -75,7 +75,7 @@ async fn p114_replay_exact_recorded_provider_outcome() -> Result<()> {
     .await?;
     let (provider_result, outcome): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT result_json,reconciliation_outcome FROM workflow_proposal_draft_dispatches
-         WHERE grant_id=?",
+         WHERE grant_id=$1",
     )
     .bind(&input.grant_id)
     .fetch_one(&pool)
@@ -118,4 +118,9 @@ async fn p114_replay_exact_recorded_provider_outcome() -> Result<()> {
         }),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

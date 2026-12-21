@@ -9,7 +9,7 @@ use engine::run_carry_forward::{
     read_manifest,
 };
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{collections::BTreeMap, fs};
 use uuid::Uuid;
 
@@ -21,14 +21,14 @@ const PREPARE: &str = "state_7_implementation_started";
 const HUMAN_SCHEMA: &str = "blocker_boundary_human_decision_v1";
 const HUMAN_BYTES: &[u8] = br#"{"schema_version":"blocker_boundary_human_decision_v1","decision_label":"followup_proposal","notes":"Preserve the unresolved human boundary"}"#;
 
-async fn witness(pool: &SqlitePool, run: RunId) -> ContentDigest {
+async fn witness(pool: &PgPool, run: RunId) -> ContentDigest {
     let mut connection = pool.acquire().await.unwrap();
     db::repos::run_continuation_witness::observe(&mut connection, run, None)
         .await
         .unwrap()
 }
 
-async fn database_rows(pool: &SqlitePool) -> BTreeMap<String, Vec<String>> {
+async fn database_rows(pool: &PgPool) -> BTreeMap<String, Vec<String>> {
     fn ident(name: &str) -> String {
         format!("\"{}\"", name.replace('"', "\"\""))
     }
@@ -37,7 +37,7 @@ async fn database_rows(pool: &SqlitePool) -> BTreeMap<String, Vec<String>> {
     let mut result = BTreeMap::new();
     for table in tables {
         let cols: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM pragma_table_info(?) ORDER BY cid")
+            sqlx::query_scalar("SELECT name FROM pragma_table_info($1) ORDER BY cid")
                 .bind(&table)
                 .fetch_all(pool)
                 .await
@@ -46,7 +46,7 @@ async fn database_rows(pool: &SqlitePool) -> BTreeMap<String, Vec<String>> {
             let n = ident(c);
             format!("json_array(typeof({n}),CASE WHEN typeof({n})='blob' THEN hex({n}) ELSE {n} END)")
         }).collect();
-        let mut rows: Vec<String> = sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT json_array(")
+        let mut rows: Vec<String> = sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT json_array(")
             .push(exprs.join(","))
             .push(") FROM ")
             .push(ident(&table))
@@ -62,7 +62,7 @@ async fn database_rows(pool: &SqlitePool) -> BTreeMap<String, Vec<String>> {
 
 async fn set_source_catalog(f: &Fixture, catalog: &Value) {
     let raw = serde_json::to_string(catalog).unwrap();
-    sqlx::query("UPDATE runs SET catalog_snapshot_json=?,catalog_snapshot_hash=? WHERE id=?")
+    sqlx::query("UPDATE runs SET catalog_snapshot_json=$1,catalog_snapshot_hash=$2 WHERE id=$3")
         .bind(&raw)
         .bind(hex(&ContentDigest::of(raw.as_bytes())))
         .bind(f.input.source_run_id.to_string())
@@ -156,7 +156,7 @@ async fn target_without_explicit_headless_is_denied_without_rewriting_legacy_sou
     let mut after_db = database_rows(&f.pool).await;
     let receipts = after_db.get_mut("run_continuation_commands").unwrap();
     assert!(before_db["run_continuation_commands"].is_empty() && receipts.len() == 1);
-    let receipt: String = sqlx::query_scalar("SELECT result_json FROM run_continuation_commands WHERE source_run_id=? AND caller_request_id=? AND command='runs.continue_blocked'")
+    let receipt: String = sqlx::query_scalar("SELECT result_json FROM run_continuation_commands WHERE source_run_id=$1 AND caller_request_id=$2 AND command='runs.continue_blocked'")
         .bind(f.input.source_run_id.to_string()).bind(request["caller_request_id"].as_str().unwrap()).fetch_one(&f.pool).await.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&receipt).unwrap(), denied);
     receipts.clear();
@@ -230,20 +230,20 @@ async fn structured_carried_reference_reopens_against_original_catalog_after_cur
             .unwrap()
             .unwrap();
 
-    sqlx::query("UPDATE work_items SET status='completed' WHERE run_id=? AND kind='advance_run'")
+    sqlx::query("UPDATE work_items SET status='completed' WHERE run_id=$1 AND kind='advance_run'")
         .bind(successor.to_string())
         .execute(&f.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE runs SET status='blocked',current_state=? WHERE id=?")
+    sqlx::query("UPDATE runs SET status='blocked',current_state=$1 WHERE id=$2")
         .bind(PREPARE)
         .bind(successor.to_string())
         .execute(&f.pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,?,'Implementation','blocked',0,1,'2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES ($1,$2,$3,'Implementation','blocked',0,1,'2026-09-20T00:00:00Z')")
         .bind(Uuid::new_v4().to_string()).bind(successor.to_string()).bind(PREPARE).execute(&f.pool).await.unwrap();
-    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_6_implementation_approval','granted','2026-09-20T00:00:00Z','2026-09-20T01:00:00Z')")
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,'state_6_implementation_approval','granted','2026-09-20T00:00:00Z','2026-09-20T01:00:00Z')")
         .bind(Uuid::new_v4().to_string()).bind(successor.to_string()).execute(&f.pool).await.unwrap();
     let run = db::repos::runs::find_by_id(&f.pool, successor)
         .await
@@ -286,8 +286,8 @@ async fn structured_carried_reference_reopens_against_original_catalog_after_cur
     fs::write(&catalog, serde_yaml::to_string(&current).unwrap()).unwrap();
     drop(service);
     f.pool.close().await;
-    f.pool = db::pool::create_pool(&format!(
-        "sqlite://{}?mode=rwc",
+    f.pool = pg_fixture::open(&format!(
+        "{}",
         f.root.parent().unwrap().join("fixture.db").display()
     ))
     .await
@@ -423,4 +423,9 @@ async fn legacy_external_skill_without_authenticated_bytes_holds_without_source_
     assert_eq!(database_rows(&f.pool).await, before_db);
     assert_eq!(private_file_digests(&f.root), before_files);
     assert_eq!(fs::read_dir(&f.owned).unwrap().count(), 0);
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

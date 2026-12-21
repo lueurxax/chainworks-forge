@@ -8,7 +8,7 @@ use domain::mediation::LeadConflictMediationRecord;
 use domain::run::Run;
 use domain::workflow_conflict::WorkflowConflictRecord;
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use workflow::catalog::{validate_catalog_has_exactly_one_system_lead, AgentCatalogFile};
 use workflow::plan::{CompiledState, CompiledTask, ResolvedAgent, RunPlan};
 
@@ -301,7 +301,7 @@ pub fn p058_mediation_copy_truth(
 }
 
 pub async fn load_mediation_copy_truth_for_execution(
-    pool: &SqlitePool,
+    pool: &PgPool,
     plan: &RunPlan,
     run: &Run,
     execution: &AgentExecution,
@@ -1307,7 +1307,7 @@ fn require_provider_alias(
 }
 
 async fn validate_targeted_provider_copy_truth(
-    pool: &SqlitePool,
+    pool: &PgPool,
     plan: &RunPlan,
     run: &Run,
     execution: &AgentExecution,

@@ -16,7 +16,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use db::write_class::WriteLane;
 use db::writer::{class_a_operation, DbWriter};
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
 // ── Transaction-accepting settlement functions ────────────────────────
 // These are the canonical settlement entrypoints used by the command handler
@@ -26,7 +26,7 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 /// Returns `SettlementOutcome` with `rows_affected` so callers can detect
 /// concurrent settlement (rows_affected == 0).
 pub async fn settle_confirmed_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     mediation_record_id: &str,
     now: DateTime<Utc>,
 ) -> Result<SettlementOutcome> {
@@ -50,7 +50,7 @@ pub async fn settle_confirmed_tx(
 
 /// Settle a mediation as rejected (clone/manual fallback) (tx variant).
 pub async fn settle_rejected_clone_manual_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     mediation_record_id: &str,
     now: DateTime<Utc>,
 ) -> Result<SettlementOutcome> {
@@ -74,7 +74,7 @@ pub async fn settle_rejected_clone_manual_tx(
 
 /// Settle a mediation due to deadline expiry (tx variant).
 pub async fn settle_expired_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     mediation_record_id: &str,
     now: DateTime<Utc>,
 ) -> Result<SettlementOutcome> {
@@ -104,7 +104,7 @@ pub struct MediationSettlementService {
 }
 
 impl MediationSettlementService {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: PgPool) -> Self {
         let db_writer = DbWriter::new(pool.clone());
         Self { db_writer }
     }

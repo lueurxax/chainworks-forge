@@ -8,7 +8,7 @@ use domain::{
     review_context::SourceReference,
 };
 use serde::Serialize;
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{Row, PgConnection, PgPool};
 
 use super::OutputError;
 use crate::{evidence_spool::sha256_hex, writer::begin_repository_transaction};
@@ -49,8 +49,8 @@ impl ApprovalLinkBasis {
         Ok(())
     }
 }
-async fn verify_exact_source(conn: &mut SqliteConnection, source: &SourceReference) -> Result<()> {
-    let hash:Option<String>=sqlx::query_scalar("SELECT v.sha256 FROM workflow_output_versions v JOIN workflow_output_generations g USING(run_id,generation) WHERE v.run_id=? AND v.name=? AND v.generation=? AND g.agent_execution_id IS NULL")
+async fn verify_exact_source(conn: &mut PgConnection, source: &SourceReference) -> Result<()> {
+    let hash:Option<String>=sqlx::query_scalar("SELECT v.sha256 FROM workflow_output_versions v JOIN workflow_output_generations g USING(run_id,generation) WHERE v.run_id=$1 AND v.name=$2 AND v.generation=$3 AND g.agent_execution_id IS NULL")
         .bind(source.run_id.to_string()).bind(&source.name).bind(source.producing_generation).fetch_optional(conn).await?;
     anyhow::ensure!(
         hash.as_deref() == Some(source.source_sha256.as_str()),
@@ -59,11 +59,11 @@ async fn verify_exact_source(conn: &mut SqliteConnection, source: &SourceReferen
     Ok(())
 }
 async fn verify_current_source(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     source: &SourceReference,
     head: i64,
 ) -> Result<()> {
-    let current:Option<(i64,String)>=sqlx::query_as("SELECT v.generation,v.sha256 FROM workflow_output_versions v WHERE v.run_id=?1 AND v.name=?2 AND v.generation<=?3 AND NOT EXISTS(SELECT 1 FROM workflow_output_absences a WHERE a.run_id=v.run_id AND a.name=v.name AND a.generation>v.generation AND a.generation<=?3) ORDER BY v.generation DESC LIMIT 1")
+    let current:Option<(i64,String)>=sqlx::query_as("SELECT v.generation,v.sha256 FROM workflow_output_versions v WHERE v.run_id=$1 AND v.name=$2 AND v.generation<=$3 AND NOT EXISTS(SELECT 1 FROM workflow_output_absences a WHERE a.run_id=v.run_id AND a.name=v.name AND a.generation>v.generation AND a.generation<=$3) ORDER BY v.generation DESC LIMIT 1")
         .bind(source.run_id.to_string()).bind(&source.name).bind(head).fetch_optional(conn).await?;
     anyhow::ensure!(
         current == Some((source.producing_generation, source.source_sha256.clone())),
@@ -75,7 +75,7 @@ async fn verify_current_source(
 /// First-writer election is scoped to the exact run, stage attempt, operation
 /// and accepted source basis. It stores metadata only, never an approval row.
 pub async fn get_or_create(
-    pool: &SqlitePool,
+    pool: &PgPool,
     basis: &ApprovalLinkBasis,
     expected_generation: i64,
     proposed: &Approval,
@@ -86,7 +86,7 @@ pub async fn get_or_create(
     let key = format!("p094:{}:link", basis.stage_execution_id);
     let mut tx =
         begin_repository_transaction(pool, "workflow_outputs.approval_link_intent").await?;
-    let prior=sqlx::query("SELECT basis_sha256,basis_json,expected_generation,approval_id,requested_at FROM workflow_output_approval_link_intents WHERE run_id=? AND stage_execution_id=? AND operation=?")
+    let prior=sqlx::query("SELECT basis_sha256,basis_json,expected_generation,approval_id,requested_at FROM workflow_output_approval_link_intents WHERE run_id=$1 AND stage_execution_id=$2 AND operation=$3")
         .bind(basis.run_id.to_string()).bind(basis.stage_execution_id.to_string()).bind(OPERATION).fetch_optional(&mut **tx).await?;
     if let Some(prior) = prior {
         anyhow::ensure!(
@@ -106,13 +106,15 @@ pub async fn get_or_create(
             expected_generation: prior.get("expected_generation"),
         };
         tx.commit().await?;
+        super::publication::approval(pool, basis.run_id, &basis.stage_execution_id.to_string(),
+            OPERATION, &intent.approval.id.to_string()).await?;
         return Ok(intent);
     }
-    let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs r JOIN stage_executions s ON s.run_id=r.id WHERE r.id=?1 AND s.id=?2 AND s.stage_id=?3 AND s.stage_id=r.current_state AND s.status='pending' AND r.status IN ('running','waiting_approval') AND r.cancellation_requested_at IS NULL AND s.id=(SELECT id FROM stage_executions WHERE run_id=r.id AND stage_id=r.current_state ORDER BY iteration DESC,attempt_number DESC,started_at DESC,rowid DESC LIMIT 1))")
+    let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs r JOIN stage_executions s ON s.run_id=r.id WHERE r.id=$1 AND s.id=$2 AND s.stage_id=$3 AND s.stage_id=r.current_state AND s.status='pending' AND r.status IN ('running','waiting_approval') AND r.cancellation_requested_at IS NULL AND s.id=(SELECT id FROM stage_executions WHERE run_id=r.id AND stage_id=r.current_state ORDER BY iteration DESC,attempt_number DESC,started_at DESC,rowid DESC LIMIT 1))")
         .bind(basis.run_id.to_string()).bind(basis.stage_execution_id.to_string()).bind(&basis.stage_id).fetch_one(&mut **tx).await?;
     anyhow::ensure!(active, OutputError::Scope);
     let head: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(generation),0) FROM workflow_output_generations WHERE run_id=?",
+        "SELECT COALESCE(MAX(generation),0) FROM workflow_output_generations WHERE run_id=$1",
     )
     .bind(basis.run_id.to_string())
     .fetch_one(&mut **tx)
@@ -122,7 +124,7 @@ pub async fn get_or_create(
     verify_exact_source(&mut tx, &basis.request).await?;
     verify_current_source(&mut tx, &basis.status, head).await?;
     verify_current_source(&mut tx, &basis.request, head).await?;
-    sqlx::query("INSERT INTO workflow_output_approval_link_intents(run_id,stage_execution_id,operation,idempotency_key,basis_sha256,basis_json,expected_generation,approval_id,requested_at) VALUES(?,?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO workflow_output_approval_link_intents(run_id,stage_execution_id,operation,idempotency_key,basis_sha256,basis_json,expected_generation,approval_id,requested_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
         .bind(basis.run_id.to_string()).bind(basis.stage_execution_id.to_string()).bind(OPERATION).bind(key)
         .bind(basis_sha256).bind(basis_json).bind(expected_generation).bind(proposed.id.to_string()).bind(proposed.requested_at.to_rfc3339())
         .execute(&mut **tx).await?;

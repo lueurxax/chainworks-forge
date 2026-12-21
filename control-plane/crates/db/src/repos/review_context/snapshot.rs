@@ -7,7 +7,7 @@ use anyhow::{ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use domain::{ids::RunId, review_context::SourceReference};
 use serde_json::{json, Value};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, PgPool};
 
 use crate::{
     evidence_spool::sha256_hex, repos::review_source_access::AccessError, write_class::WriteLane,
@@ -93,13 +93,13 @@ fn binding(
 }
 
 async fn insert_commitment(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run: RunId,
     digest: &str,
     page: i64,
     value: &str,
 ) -> Result<()> {
-    sqlx::query("INSERT INTO review_context_snapshot_commitments VALUES(?,?,?,?)")
+    sqlx::query("INSERT INTO review_context_snapshot_commitments VALUES($1,$2,$3,$4)")
         .bind(run.to_string())
         .bind(digest)
         .bind(page)
@@ -110,7 +110,7 @@ async fn insert_commitment(
 }
 
 pub(super) async fn persist(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     digest: &str,
     size: usize,
@@ -127,7 +127,12 @@ pub(super) async fn persist(
     let mut tx = writer::begin_registered_immediate_transaction(pool, op, FREEZE).await?;
     let encoded = serde_json::to_string(sources)?;
     let source_hash = sha256_hex(encoded.as_bytes());
-    let fresh=sqlx::query("INSERT INTO review_context_snapshots(run_id,sha256,size_bytes,sources_json,sources_sha256) VALUES(?,?,?,?,?) ON CONFLICT(run_id,sha256) DO NOTHING")
+    let fresh=sqlx::query("WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::text AS sha256, ($3)::bigint AS size_bytes, ($4)::text AS sources_json, ($5)::text AS sources_sha256
+)
+INSERT INTO review_context_snapshots (run_id,sha256,size_bytes,sources_json,sources_sha256)
+    SELECT excluded.run_id,excluded.sha256,excluded.size_bytes,excluded.sources_json,excluded.sources_sha256 FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM review_context_snapshots WHERE (review_context_snapshots.run_id=excluded.run_id AND review_context_snapshots.sha256=excluded.sha256))")
         .bind(run.to_string()).bind(digest).bind(size).bind(&encoded).bind(&source_hash).execute(&mut **tx).await?.rows_affected()==1;
     let header = if fresh {
         insert_commitment(
@@ -160,11 +165,16 @@ pub(super) async fn persist(
         let hash = sha256_hex(body);
         let page = index as i64;
         if fresh {
-            let inserted=sqlx::query("INSERT INTO review_context_page_objects VALUES(?,?,?) ON CONFLICT(run_id,sha256) DO NOTHING")
+            let inserted=sqlx::query("WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::text AS sha256, ($3)::bytea AS body
+)
+INSERT INTO review_context_page_objects (run_id,sha256,body)
+    SELECT excluded.run_id,excluded.sha256,excluded.body FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM review_context_page_objects WHERE (review_context_page_objects.run_id=excluded.run_id AND review_context_page_objects.sha256=excluded.sha256))")
                 .bind(run.to_string()).bind(&hash).bind(&*body).execute(&mut **tx).await?.rows_affected();
             if inserted == 0 {
                 let matches: bool = sqlx::query_scalar(
-                    "SELECT body=? FROM review_context_page_objects WHERE run_id=? AND sha256=?",
+                    "SELECT body=$1 FROM review_context_page_objects WHERE run_id=$2 AND sha256=$3",
                 )
                 .bind(&*body)
                 .bind(run.to_string())
@@ -175,7 +185,7 @@ pub(super) async fn persist(
                     return Err(AccessError::IntegrityMismatch.into());
                 }
             }
-            sqlx::query("INSERT INTO review_context_snapshot_pages VALUES(?,?,?,?)")
+            sqlx::query("INSERT INTO review_context_snapshot_pages VALUES($1,$2,$3,$4)")
                 .bind(run.to_string())
                 .bind(digest)
                 .bind(page)
@@ -198,7 +208,7 @@ pub(super) async fn persist(
         }
     }
     let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM review_context_snapshot_pages WHERE run_id=? AND snapshot_sha256=?",
+        "SELECT COUNT(*) FROM review_context_snapshot_pages WHERE run_id=$1 AND snapshot_sha256=$2",
     )
     .bind(run.to_string())
     .bind(digest)
@@ -212,7 +222,7 @@ pub(super) async fn persist(
 }
 
 async fn load_header(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run: RunId,
     digest: &str,
     upgrade: bool,
@@ -220,7 +230,7 @@ async fn load_header(
     let row:Option<(i64,String,String,Option<String>,bool)>=sqlx::query_as(
         "SELECT s.size_bytes,s.sources_json,s.sources_sha256,c.binding_sha256,u.run_id IS NOT NULL
          FROM review_context_snapshots s LEFT JOIN review_context_snapshot_commitments c ON c.run_id=s.run_id AND c.snapshot_sha256=s.sha256 AND c.page=-1
-         LEFT JOIN review_context_unsealed_snapshots u ON u.run_id=s.run_id AND u.sha256=s.sha256 WHERE s.run_id=? AND s.sha256=?")
+         LEFT JOIN review_context_unsealed_snapshots u ON u.run_id=s.run_id AND u.sha256=s.sha256 WHERE s.run_id=$1 AND s.sha256=$2")
         .bind(run.to_string()).bind(digest).fetch_optional(&mut *conn).await?;
     let (size, encoded, source_hash, seal, old) = row.ok_or(AccessError::NotFound)?;
     if size <= 0 || sha256_hex(encoded.as_bytes()) != source_hash {
@@ -234,7 +244,7 @@ async fn load_header(
         if upgrade {
             insert_commitment(conn, run, digest, -1, &expected).await?;
             for page in 0..(size as usize).div_ceil(PAGE_BYTES) as i64 {
-                let hash:String=sqlx::query_scalar("SELECT page_sha256 FROM review_context_snapshot_pages WHERE run_id=? AND snapshot_sha256=? AND page=?")
+                let hash:String=sqlx::query_scalar("SELECT page_sha256 FROM review_context_snapshot_pages WHERE run_id=$1 AND snapshot_sha256=$2 AND page=$3")
                     .bind(run.to_string()).bind(digest).bind(page).fetch_one(&mut *conn).await?;
                 insert_commitment(
                     conn,
@@ -246,7 +256,7 @@ async fn load_header(
                 .await?;
             }
             sqlx::query(
-                "DELETE FROM review_context_unsealed_snapshots WHERE run_id=? AND sha256=?",
+                "DELETE FROM review_context_unsealed_snapshots WHERE run_id=$1 AND sha256=$2",
             )
             .bind(run.to_string())
             .bind(digest)
@@ -272,7 +282,7 @@ async fn load_header(
 }
 
 pub async fn frozen_sources(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run: RunId,
     digest: &str,
 ) -> Result<Vec<SourceReference>> {
@@ -280,7 +290,7 @@ pub async fn frozen_sources(
 }
 
 async fn checked_page(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run: RunId,
     digest: &str,
     page: i64,
@@ -294,7 +304,7 @@ async fn checked_page(
         "SELECT p.page_sha256,o.body,c.binding_sha256 FROM review_context_snapshot_pages p
          LEFT JOIN review_context_page_objects o ON p.run_id=o.run_id AND p.page_sha256=o.sha256
          LEFT JOIN review_context_snapshot_commitments c ON c.run_id=p.run_id AND c.snapshot_sha256=p.snapshot_sha256 AND c.page=p.page
-         WHERE p.run_id=? AND p.snapshot_sha256=? AND p.page=?")
+         WHERE p.run_id=$1 AND p.snapshot_sha256=$2 AND p.page=$3")
         .bind(run.to_string()).bind(digest).bind(page).fetch_optional(conn).await?;
     let (hash, body, commitment) = row.ok_or(AccessError::IntegrityMismatch)?;
     let body = body.ok_or(AccessError::IntegrityMismatch)?;
@@ -313,7 +323,7 @@ fn response(digest: &str, page: i64, (hash, bytes): (String, Vec<u8>)) -> Value 
 }
 
 pub async fn snapshot_page(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     digest: &str,
     page: i64,
@@ -328,7 +338,7 @@ pub async fn snapshot_page(
 }
 
 pub async fn admit_page(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     principal_id: &str,
     digest: &str,
@@ -355,7 +365,7 @@ pub async fn admit_page(
     };
     let receipt = review_source_access::authorize_sources_conn(&mut tx, &recipient, &roots).await?;
     let part = checked_page(&mut tx, run, digest, page, &header).await?;
-    sqlx::query("INSERT INTO review_context_page_admissions(admission_id,run_id,snapshot_sha256,page,principal_id,policy_version,admitted_at) VALUES(?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO review_context_page_admissions(admission_id,run_id,snapshot_sha256,page,principal_id,policy_version,admitted_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
         .bind(id).bind(run.to_string()).bind(digest).bind(page).bind(principal_id).bind(receipt.policy_version)
         .bind(chrono::Utc::now().to_rfc3339()).execute(&mut **tx).await?;
     tx.commit().await?;

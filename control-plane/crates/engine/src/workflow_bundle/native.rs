@@ -2,6 +2,7 @@ use std::fs::OpenOptions;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 use domain::{ids::AgentExecutionId, run::Run};
+use db::repos::p114_rollout::catalog::{accepted_at, accepted_runs, AcceptedCatalog};
 
 use sqlx::Connection;
 
@@ -141,7 +142,7 @@ fn catalog_relative(run: RunId, digest: &str) -> String {
 }
 
 pub async fn prepare_candidate(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     stage: &str,
     agent: &str,
@@ -163,7 +164,7 @@ pub async fn prepare_candidate(
 }
 
 pub async fn prepare_candidate_from_source(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     stage: &str,
     agent: &str,
@@ -249,7 +250,7 @@ pub async fn prepare_candidate_from_source(
 /// Binds the candidate manifest to the exact version rows being accepted by
 /// the caller. The caller still owns current claim and selected revision CAS.
 pub async fn accept_prepared_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     prepared: &PreparedFileBundle,
     generation: i64,
 ) -> Result<()> {
@@ -260,7 +261,7 @@ pub async fn accept_prepared_tx(
     let m = &prepared.manifest;
     let (stage, agent, base): (String, Option<String>, i64) = sqlx::query_as(
         "SELECT stage_execution_id,agent_execution_id,base_generation
-           FROM workflow_output_generations WHERE run_id=? AND generation=?",
+           FROM workflow_output_generations WHERE run_id=$1 AND generation=$2",
     )
     .bind(m.run_id.to_string())
     .bind(generation)
@@ -274,17 +275,17 @@ pub async fn accept_prepared_tx(
     );
     let source_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM workflow_output_submissions d
-         WHERE d.run_id=?1 AND d.stage_execution_id=?2 AND d.agent_execution_id=?3
+         WHERE d.run_id=$1 AND d.stage_execution_id=$2 AND d.agent_execution_id=$3
            AND d.task_name='refine_proposal'
-           AND ((d.stage_execution_id=?4 AND d.agent_execution_id=?5)
+           AND ((d.stage_execution_id=$4 AND d.agent_execution_id=$5)
              OR EXISTS (SELECT 1 FROM workflow_output_recovery_sources r
-                   WHERE r.run_id=d.run_id AND r.stage_execution_id=?4
-                     AND r.agent_execution_id=?5
+                   WHERE r.run_id=d.run_id AND r.stage_execution_id=$4
+                     AND r.agent_execution_id=$5
                      AND r.source_agent_execution_id=d.agent_execution_id)
              OR EXISTS (SELECT 1 FROM workflow_proposal_draft_successors s
                    JOIN workflow_proposal_draft_revisions root ON root.draft_revision_id=s.root_revision_id
-                   WHERE s.run_id=d.run_id AND s.stage_execution_id=?4
-                     AND s.agent_execution_id=?5
+                   WHERE s.run_id=d.run_id AND s.stage_execution_id=$4
+                     AND s.agent_execution_id=$5
                      AND root.source_agent_execution_id=d.agent_execution_id)))"
     )
     .bind(m.run_id.to_string())
@@ -295,7 +296,7 @@ pub async fn accept_prepared_tx(
     .fetch_one(&mut *conn).await?;
     ensure!(source_exists, "p114_file_original_submission_missing");
     let accepted: BTreeMap<String, String> = sqlx::query_as::<_, (String, String)>(
-        "SELECT name,sha256 FROM workflow_output_versions WHERE run_id=? AND generation=?",
+        "SELECT name,sha256 FROM workflow_output_versions WHERE run_id=$1 AND generation=$2",
     )
     .bind(m.run_id.to_string())
     .bind(generation)
@@ -305,12 +306,16 @@ pub async fn accept_prepared_tx(
     .collect();
     ensure!(accepted == m.hashes, "p114_file_manifest_output_drift");
     sqlx::query(
-        "INSERT INTO p114_native_file_bundles(run_id,generation,export_root,manifest_sha256,manifest_json)
-         VALUES (?,?,?,?,?) ON CONFLICT(run_id,generation) DO NOTHING"
+        "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::bigint AS generation, ($3)::text AS export_root, ($4)::text AS manifest_sha256, ($5)::text AS manifest_json
+)
+INSERT INTO p114_native_file_bundles (run_id,generation,export_root,manifest_sha256,manifest_json)
+    SELECT excluded.run_id,excluded.generation,excluded.export_root,excluded.manifest_sha256,excluded.manifest_json FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM p114_native_file_bundles WHERE (p114_native_file_bundles.run_id=excluded.run_id AND p114_native_file_bundles.generation=excluded.generation))"
     ).bind(m.run_id.to_string()).bind(generation).bind(prepared.root.to_str().context("p114_file_export_path_encoding")?)
      .bind(&prepared.manifest_sha256).bind(&prepared.manifest_json).execute(&mut *conn).await?;
     let installed: String = sqlx::query_scalar(
-        "SELECT manifest_sha256 FROM p114_native_file_bundles WHERE run_id=? AND generation=?",
+        "SELECT manifest_sha256 FROM p114_native_file_bundles WHERE run_id=$1 AND generation=$2",
     )
     .bind(m.run_id.to_string())
     .bind(generation)
@@ -321,31 +326,6 @@ pub async fn accept_prepared_tx(
         "p114_file_manifest_identity_drift"
     );
     Ok(())
-}
-
-#[derive(sqlx::FromRow)]
-struct AcceptedCatalog {
-    generation: i64,
-    export_root: String,
-    manifest_sha256: String,
-    manifest_json: String,
-    published_at: Option<String>,
-}
-
-async fn accepted_at(
-    pool: &SqlitePool,
-    run: RunId,
-    through: i64,
-) -> Result<Option<AcceptedCatalog>> {
-    Ok(sqlx::query_as(
-        "SELECT generation,export_root,manifest_sha256,manifest_json,published_at
-         FROM p114_native_file_bundles WHERE run_id=? AND generation<=?
-         ORDER BY generation DESC LIMIT 1",
-    )
-    .bind(run.to_string())
-    .bind(through)
-    .fetch_optional(pool)
-    .await?)
 }
 
 fn pin_catalog(run: RunId, row: &AcceptedCatalog) -> Result<PinnedFileBundle> {
@@ -384,15 +364,30 @@ fn load_pointer(base: &File) -> Result<NativePointer> {
 }
 
 pub async fn pin_runtime_at(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     frontier: i64,
 ) -> Result<Option<PinnedFileBundle>> {
-    let Some(row) = accepted_at(pool, run, frontier).await? else {
+    pin_from_catalog(run, frontier, |through| accepted_at(pool, run, through)).await
+}
+
+async fn pin_from_catalog<F>(
+    run: RunId,
+    frontier: i64,
+    catalog: impl Fn(i64) -> F,
+) -> Result<Option<PinnedFileBundle>>
+where
+    F: std::future::Future<Output = Result<Option<AcceptedCatalog>>>,
+{
+    let Some(row) = catalog(frontier).await? else {
         return Ok(None);
     };
-    let base = open_directory(&catalog_base(Path::new(&row.export_root), run))?;
-    let pointer = load_pointer(&base).context("p114_file_export_pending")?;
+    let root = row.export_root.clone();
+    let pointer = workflow_outputs::scoped_body_read::native_file(move || {
+        let base = open_directory(&catalog_base(Path::new(&root), run))?;
+        load_pointer(&base).context("p114_file_export_pending")
+    })
+    .await?;
     ensure!(
         pointer.generation >= row.generation,
         "p114_file_export_pending"
@@ -401,7 +396,7 @@ pub async fn pin_runtime_at(
         None
     } else {
         Some(
-            accepted_at(pool, run, pointer.generation)
+            catalog(pointer.generation)
                 .await?
                 .context("p114_file_pointer_not_accepted")?,
         )
@@ -412,10 +407,11 @@ pub async fn pin_runtime_at(
             && pointer.manifest_sha256 == release.manifest_sha256,
         "p114_file_pointer_not_accepted"
     );
-    Ok(Some(pin_catalog(run, &row)?))
+    let pinned = workflow_outputs::scoped_body_read::native_file(move || pin_catalog(run, &row)).await?;
+    Ok(Some(pinned))
 }
 
-async fn publish(pool: &SqlitePool, run: RunId, row: AcceptedCatalog) -> Result<()> {
+async fn publish(pool: &PgPool, run: RunId, row: AcceptedCatalog) -> Result<()> {
     let base = open_directory(&catalog_base(Path::new(&row.export_root), run))?;
     let _lock = export_lock(&base)?;
     let newest = accepted_at(pool, run, i64::MAX)
@@ -426,7 +422,9 @@ async fn publish(pool: &SqlitePool, run: RunId, row: AcceptedCatalog) -> Result<
         return Ok(());
     }
     ensure!(
-        newest.manifest_sha256 == row.manifest_sha256,
+        newest.generation == row.generation
+            && newest.export_root == row.export_root
+            && newest.manifest_sha256 == row.manifest_sha256,
         "p114_file_publication_drift"
     );
     pin_catalog(run, &row)?;
@@ -441,8 +439,8 @@ async fn publish(pool: &SqlitePool, run: RunId, row: AcceptedCatalog) -> Result<
         let mut tx =
             db::writer::begin_repository_transaction(pool, "workflow_outputs.file_publish").await?;
         sqlx::query(
-            "UPDATE p114_native_file_bundles SET published_at=? WHERE run_id=? AND generation=?
-               AND manifest_sha256=? AND published_at IS NULL",
+            "UPDATE p114_native_file_bundles SET published_at=$1 WHERE run_id=$2 AND generation=$3
+               AND manifest_sha256=$4 AND published_at IS NULL",
         )
         .bind(chrono::Utc::now())
         .bind(run.to_string())
@@ -456,7 +454,7 @@ async fn publish(pool: &SqlitePool, run: RunId, row: AcceptedCatalog) -> Result<
 }
 
 pub async fn publish_prepared(
-    pool: &SqlitePool,
+    pool: &PgPool,
     prepared: &PreparedFileBundle,
     generation: i64,
 ) -> Result<()> {
@@ -471,13 +469,8 @@ pub async fn publish_prepared(
     publish(pool, run, row).await
 }
 
-pub async fn recover_runtime_exports(pool: &SqlitePool) -> Result<()> {
-    let runs =
-        sqlx::query_scalar::<_, String>("SELECT DISTINCT run_id FROM p114_native_file_bundles")
-            .fetch_all(pool)
-            .await?;
-    for run in runs {
-        let run: RunId = run.parse()?;
+pub async fn recover_runtime_exports(pool: &PgPool) -> Result<()> {
+    for run in accepted_runs(pool).await? {
         if let Some(row) = accepted_at(pool, run, i64::MAX).await? {
             // A staged catalog is fsynced before acceptance. A missing or
             // corrupt catalog therefore stays fail-closed for this run.
@@ -491,7 +484,7 @@ pub async fn recover_runtime_exports(pool: &SqlitePool) -> Result<()> {
 
 /// A pending/corrupt export cannot be bypassed by a concurrently claimed
 /// AdvanceRun. Repair is idempotent and uses only accepted durable authority.
-pub async fn ensure_runtime_export(pool: &SqlitePool, run: RunId) -> Result<()> {
+pub async fn ensure_runtime_export(pool: &PgPool, run: RunId) -> Result<()> {
     if let Some(row) = accepted_at(pool, run, i64::MAX).await? {
         publish(pool, run, row).await?;
         pin_runtime_at(pool, run, i64::MAX).await?
@@ -500,10 +493,29 @@ pub async fn ensure_runtime_export(pool: &SqlitePool, run: RunId) -> Result<()> 
     Ok(())
 }
 
+/// A broker uses only the input pinned to this live scope. The pointer and
+/// accepted catalog checks are identical to the artifact reader's checks.
+pub(crate) async fn read_scoped_input(
+    input: &db::repos::execution_source_scopes::ScopedInput<'_>,
+) -> Result<workflow_outputs::OutputVersion> {
+    let source = input.source();
+    if NAMES.contains(&source.name.as_str()) {
+        if let Some(bundle) = pin_from_catalog(
+            source.run_id, source.producing_generation, |through| input.catalog(through),
+        ).await? {
+            let record = input.metadata().await?;
+            return workflow_outputs::scoped_body_read::native_file(move || {
+                record_from_pin(record, &bundle)
+            }).await;
+        }
+    }
+    input.contents().await
+}
+
 /// Resolve exact artifact-index versions against the native file export,
 /// when the generation belongs to the file experiment.
 pub async fn read_artifact_uri(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     uri: &str,
 ) -> Result<db::repos::workflow_outputs::OutputVersion> {
@@ -514,7 +526,10 @@ pub async fn read_artifact_uri(
                 .await?
                 .filter(|record| record.generation == generation)
                 .context("p114_file_catalog_and_index_diverge")?;
-            return record_from_pin(record, &bundle);
+            return workflow_outputs::scoped_body_read::native_file(move || {
+                record_from_pin(record, &bundle)
+            })
+            .await;
         }
     }
     workflow_outputs::read_artifact_uri(pool, run, uri).await

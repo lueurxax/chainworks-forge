@@ -404,7 +404,7 @@ async fn replay(transport: &str, decide: bool) -> Result<Value> {
             // the scheduler's whole-second cutoff. Advance only without pending work.
             idle_polls += 1;
             let due: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
-                "SELECT scheduled_at FROM work_items WHERE run_id=? AND status='pending'
+                "SELECT scheduled_at FROM work_items WHERE run_id=$1 AND status='pending'
                  ORDER BY scheduled_at LIMIT 1",
             )
             .bind(run_id.to_string())

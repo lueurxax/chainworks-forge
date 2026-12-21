@@ -7,18 +7,16 @@
 //!    path resolution for DB, principals, logs, PID lock, and the bind addr.
 //! 2. `packaging::enforce_loopback` — packaged modes rewrite `0.0.0.0`
 //!    overrides to `127.0.0.1` so a stolen bearer token is not usable
-//!    from the LAN (§7.4).
-//! 3. `supervisor::acquire_database_lock` — authoritative singleton per
-//!    SQLite DB file. This catches mixed launch paths, for example a
-//!    debug `target/debug/control-plane` pointed at the packaged DB and
-//!    the bundled helper trying to start on a fallback port.
+//!    from the LAN (§7.4). Verify the PostgreSQL execution store before
+//!    acquiring the file singleton or running any local preflight.
+//! 3. Acquire the PostgreSQL advisory lock for the authenticated execution owner.
 //! 4. `supervisor::acquire_pid_lock` — advisory singleton per app-support
 //!    root (§6.1): `DuplicateHealthy` → exit 0; `AnomalousHolder` →
 //!    exit 75 (`EX_TEMPFAIL`); `Acquired` → continue.
 //! 5. `supervisor::read_crash_budget` — ≥5 crashes within 60 s puts the
 //!    daemon into §8.7 failed-serve mode with
 //!    `FailureKind::CrashLoopBudgetExhausted` instead of a normal startup.
-//! 6. `db::migrate::run_preflight` — typed three-branch migration classifier.
+//! 6. Validate the installed PostgreSQL revision, policy and execution receipts.
 //!    Any error maps (§8.4) to a `FailureKind` and the daemon drops into
 //!    failed-serve mode rather than panicking, so `/health`, `/ready`,
 //!    and `daemonStatus` still report the terminal condition.
@@ -34,7 +32,10 @@
 //! executor, steward runtime, and GraphQL/MCP mutations are never
 //! constructed in that path.
 
-mod history_serve;
+mod principal_reload;
+mod storage_shutdown;
+#[cfg(test)]
+mod storage_shutdown_tests;
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -45,7 +46,7 @@ use anyhow::{Context, Result};
 use tracing::{error, info, warn};
 
 use acp::{
-    AcpRuntimeManager, DefaultXcodeShimProcessInspector, XcodeHostExecutorProcessConfig,
+    DefaultXcodeShimProcessInspector, XcodeHostExecutorProcessConfig,
     XcodeMcpBridgePool, XcodeMcpBridgePoolConfig, XcodeRuntimeObservationSink,
 };
 use daemon::failed_serve;
@@ -57,7 +58,6 @@ use daemon::xcode_shim_socket::{
     spawn_xcode_shim_socket_service, XcodeShimGrantRegistry,
 };
 use db::{
-    migrate::{self, MigrationError, MigrationOutcome},
     repos::{scheduler, work_items},
 };
 use domain::lifecycle::{
@@ -73,7 +73,7 @@ use engine::lifecycle_reporter::LifecycleReporter;
 use engine::orchestrator::Orchestrator;
 use engine::recovery::RecoveryService;
 use engine::work_queue::WorkQueue;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 /// Exit code returned when the PID-lock path reports the anomalous
 /// "flock held by someone, but the recorded PID is dead" case (§6.1).
@@ -217,7 +217,30 @@ async fn stop_startup_probe_server(server: StartupProbeServer) -> tokio::net::Tc
     listener
 }
 
-fn main() -> Result<()> {
+mod source_dispatch;
+
+pub(crate) fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("source-broker-stdio")) {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        anyhow::ensure!(args.len() == 2 && args[0] == "--config", "source_broker_arguments_invalid");
+        return tokio::runtime::Builder::new_current_thread().enable_all().build()?
+            .block_on(engine::execution_broker::run_execution_broker_stdio(std::path::Path::new(&args[1])));
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--review-storage-build-identity")) {
+        anyhow::ensure!(std::env::args_os().len() == 2, "review_storage_identity_arguments_invalid");
+        println!("{}", daemon::review_storage::build_identity()?);
+        return Ok(());
+    }
+    if std::env::args_os().skip(1).eq(["--review-storage-provisioned-keychain-denial"]) {
+        println!("{}", daemon::review_storage::provisioned_keychain_denial());
+        return Ok(());
+    }
+    if std::env::args_os().skip(1).eq(["--review-storage-provisioned-boundary"]) {
+        let mode = DaemonMode::from_env_var(&std::env::var("MODE").unwrap_or_default());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        println!("{}", runtime.block_on(daemon::review_storage::provisioned_boundary(mode))?);
+        return Ok(());
+    }
     if std::env::args_os().skip(1).eq(["--review-context-build-identity"]) {
         let build = db::repos::review_context_admission::NativeBuild::capture(cfg!(debug_assertions))?;
         println!("{}", serde_json::to_string(&build)?);
@@ -242,6 +265,11 @@ fn main() -> Result<()> {
         let mode = DaemonMode::from_env_var(&std::env::var("MODE").unwrap_or_else(|_| "dev".into()));
         println!("{}", serde_json::to_string(&daemon::review_storage::credential_probe(mode))?);
         return Ok(());
+    }
+    if std::env::args().nth(1).as_deref()==Some("execution-admin") {
+        return tokio::runtime::Builder::new_multi_thread()
+            .enable_all().thread_stack_size(DAEMON_WORKER_STACK_BYTES)
+            .build()?.block_on(run_execution_admin());
     }
     if std::env::args().any(|arg| arg == "--xcode-admin") {
         return tokio::runtime::Builder::new_multi_thread()
@@ -268,16 +296,48 @@ fn main() -> Result<()> {
         .thread_stack_size(DAEMON_WORKER_STACK_BYTES)
         .build()
         .context("build daemon tokio runtime")?
-        .block_on(run_daemon())
+        .block_on(run_daemon(DaemonWiring::Normal))
+}
+
+mod retirement;
+
+async fn run_execution_admin()->Result<()> {
+    let args:Vec<_>=std::env::args_os().skip(2).collect();
+    anyhow::ensure!((1..=2).contains(&args.len()),"invalid_execution_admin_request");
+    let action=args[0].to_str().context("invalid_execution_admin_request")?;
+    let archive=args.get(1).map(std::path::Path::new);
+    let mode=execution_mode(DaemonMode::from_env_var(&std::env::var("MODE").unwrap_or_default()));
+    let paths=packaging::resolve_paths(mode)?;
+    anyhow::ensure!(paths.principals_path.is_file(),"execution_admin_existing_principals_required");
+    let principals=auth::PrincipalTable::load_or_bootstrap(&paths.principals_path)?;
+    let token=std::env::var("CHAINWORKS_MCP_TOKEN").context("execution_admin_authentication_required")?;
+    let principal=auth::resolve_bearer(&token,&principals)
+        .map_err(|_|anyhow::anyhow!("execution_admin_authentication_failed"))?;
+    drop(token);
+    anyhow::ensure!(principal.class==auth::PrincipalClass::Operator && principal.run_scope.is_none()
+        && principal.tool_capabilities.contains(&auth::CapabilityToolId::ReviewStorageManage),
+        "not_found");
+    let mut storage=daemon::review_storage::connect_execution_storage(mode).await?;
+    let _lease=storage.claim().await?.context("execution_owner_busy")?;
+    if action == "p054-v1-retirement" && archive.is_none() {
+        let pool = storage.inspect(&paths.app_support_dir).await?;
+        require_production_enabled(&pool).await?;
+        return retirement::check(&pool).await;
+    }
+    let budget=if action=="seal"{60}else{120};
+    let result=tokio::time::timeout(std::time::Duration::from_secs(budget),
+        storage.administer(&paths.app_support_dir,action,archive)).await
+        .context("operating_budget_exceeded")??;
+    println!("{}",serde_json::to_string(&result)?);
+    Ok(())
 }
 
 async fn run_xcode_admin() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let command = daemon::xcode_admin::parse_cli(&args)?.context("xcode_admin_action_required")?;
-    let mode = packaging::DaemonMode::from_env_var(
-        &std::env::var("MODE").unwrap_or_else(|_| "dev".into()),
-    );
-    let paths = packaging::resolve_existing_paths(mode)?;
+    let transport = DaemonMode::from_env_var(&std::env::var("MODE").unwrap_or_default());
+    let mode = execution_mode(transport);
+    let paths = packaging::resolve_paths(mode)?;
     anyhow::ensure!(
         paths.principals_path.is_file(),
         "xcode_admin_existing_principals_required"
@@ -288,6 +348,18 @@ async fn run_xcode_admin() -> Result<()> {
     let principal = auth::resolve_bearer(&token, &principals)
         .map_err(|_| anyhow::anyhow!("xcode_admin_authentication_failed"))?;
     drop(token);
+    let mut storage = daemon::review_storage::connect_execution_storage(mode).await?;
+    let _lease = storage.claim().await?.context("execution_owner_busy")?;
+    let readonly = !matches!(
+        &command,
+        daemon::xcode_admin::XcodeAdminCommand::EffectsReconcile { .. }
+    );
+    let pool = if readonly {
+        storage.inspect(&paths.app_support_dir).await?
+    } else {
+        storage.repositories(&paths.app_support_dir).await?
+    };
+    require_production_enabled(&pool).await?;
     if matches!(
         &command,
         daemon::xcode_admin::XcodeAdminCommand::AuthorityInspect { .. }
@@ -296,40 +368,13 @@ async fn run_xcode_admin() -> Result<()> {
         let result = daemon::xcode_authority_recovery::execute(
             &command,
             &principal,
-            &paths.database_url,
+            &pool,
             &paths.app_support_dir.join("xcode-project-trust"),
         )
         .await;
+        pool.close().await;
         println!("{}", serde_json::to_string(&result?)?);
         return Ok(());
-    }
-    let readonly = !matches!(
-        &command,
-        daemon::xcode_admin::XcodeAdminCommand::EffectsReconcile { .. }
-    );
-    // Operator readback never creates a database or applies migrations.
-    let options: sqlx::sqlite::SqliteConnectOptions = paths.database_url.parse()?;
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(
-            options
-                .create_if_missing(false)
-                .read_only(readonly)
-                .foreign_keys(true),
-        )
-        .await?;
-    // This stopped-daemon CLI intentionally opens the existing database without
-    // migrating it. EffectsGet/List use a read-only connection and never open
-    // journal authority or project trust files. Other operations can change
-    // external authority even when their SQLite queries are read-only.
-    use daemon::xcode_admin::XcodeAdminCommand;
-    if !matches!(&command, XcodeAdminCommand::EffectsGet { .. } | XcodeAdminCommand::EffectsList { .. }) {
-        let marker_installed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_source_quarantine')",
-        ).fetch_one(&pool).await?;
-        if marker_installed {
-            require_production_enabled(&pool).await?;
-        }
     }
     if matches!(
         &command,
@@ -343,15 +388,11 @@ async fn run_xcode_admin() -> Result<()> {
     let _authority = if readonly {
         None
     } else {
-        let path: String =
-            sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name = 'main'")
-                .fetch_one(&pool)
-                .await?;
-        Some(acp::xcode_coordinator::JournalAuthority::open(
-            std::path::Path::new(&path),
-        )?)
+        let marker = daemon::xcode_admin::owner_marker(&pool, false)?;
+        Some(acp::xcode_coordinator::JournalAuthority::open(&marker)?)
     };
     let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
+    if !readonly { db::writer::register_shared_writer(&pool,writer.clone()).await?; }
     let effects = engine::xcode_effect_admin::XcodeEffectAdmin::new(pool.clone(), writer.clone());
     let result = daemon::xcode_admin::execute(
         command,
@@ -368,7 +409,7 @@ async fn run_xcode_admin() -> Result<()> {
     Ok(())
 }
 
-async fn require_production_enabled(pool: &SqlitePool) -> Result<()> {
+async fn require_production_enabled(pool: &PgPool) -> Result<()> {
     use db::repos::review_source_access::{store_quarantined, UNCONFINED_PROVIDER_SOURCE_CONFLICT};
     anyhow::ensure!(!store_quarantined(pool).await?, UNCONFINED_PROVIDER_SOURCE_CONFLICT);
     Ok(())
@@ -381,16 +422,14 @@ async fn require_production_enabled(pool: &SqlitePool) -> Result<()> {
 /// Rejected with an error if the rollout-control table already has rows.
 async fn run_p080_rollout_control_seed() -> Result<()> {
     let mode_raw = std::env::var("MODE").unwrap_or_else(|_| "dev".to_string());
-    let mode = packaging::DaemonMode::from_env_var(&mode_raw);
+    let mode = execution_mode(DaemonMode::from_env_var(&mode_raw));
     let paths = packaging::resolve_paths(mode)?;
+    let mut storage = daemon::review_storage::connect_execution_storage(mode).await?;
+    let _lease = storage.claim().await?.context("execution_owner_busy")?;
 
-    // Run migration preflight before opening the runtime pool.
-    migrate::run_preflight(&paths.database_url, None)
-        .await
-        .map_err(|e| anyhow::anyhow!("Migration preflight failed: {e:?}"))?;
-
-    let pool = db::pool::create_pool(&paths.database_url).await?;
-
+    let pool = storage.repositories(&paths.app_support_dir).await?;
+    let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer.clone()).await?;
     require_production_enabled(&pool).await?;
     let n = db::repos::p080::seed_rollout_control_if_absent(&pool).await?;
     if n == 0 {
@@ -400,6 +439,7 @@ async fn run_p080_rollout_control_seed() -> Result<()> {
         );
     }
     db::repos::p080::validate_rollout_control_completeness(&pool).await?;
+    writer.shutdown().await;
     println!("P080 rollout-control matrix seeded ({n} rows). Validation passed.");
     Ok(())
 }
@@ -412,7 +452,31 @@ fn init_p089_redaction_key_at_startup() {
     domain::temp_artifact_inventory::init_process_path_hash_key();
 }
 
-async fn run_daemon() -> Result<()> {
+/// Stdio and development transports retain packaged storage and auth.
+fn execution_mode(transport: DaemonMode) -> DaemonMode {
+    match transport {
+        DaemonMode::Dev | DaemonMode::Mcp => DaemonMode::PackagedApp,
+        other => other,
+    }
+}
+
+enum DaemonWiring {
+    Normal,
+    #[cfg(test)]
+    StalledBackup,
+}
+impl DaemonWiring {
+    fn source_bridge(&self) -> Result<std::path::PathBuf> {
+        Ok(std::env::current_exe()?)
+    }
+
+    async fn start_normalization(&self, pool: &sqlx::PgPool, shutdown: tokio::sync::watch::Receiver<bool>)
+        -> tokio::task::JoinHandle<()> {
+        tokio::spawn(db::review_storage::local_normalization::run_worker(pool.clone(), shutdown))
+    }
+}
+
+async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
     // P089 §6.1: materialize the process-scoped HMAC redaction key eagerly, before
     // any inventory scan could reach `compute_path_hash` and trigger lazy first-use
     // init. Must run before the backend below (or any other P089 lane) is reachable.
@@ -429,7 +493,14 @@ async fn run_daemon() -> Result<()> {
     // Resolve mode/paths first so the log-sink decision below can route
     // packaged modes to the app-support log file per §9.1.
     let mode_raw = std::env::var("MODE").unwrap_or_else(|_| "dev".to_string());
-    let mode = DaemonMode::from_env_var(&mode_raw);
+    let transport = DaemonMode::from_env_var(&mode_raw);
+    let mode = execution_mode(transport);
+    // Only the isolated test executable serves stdio with a disposable
+    // profile. The product always requires packaged authentication for MCP.
+    #[cfg(test)]
+    let transport = if mode == DaemonMode::Test && std::env::var("CHAINWORKS_TEST_TRANSPORT").as_deref()==Ok("mcp") {
+        DaemonMode::Mcp
+    } else {transport};
     let mut paths = packaging::resolve_paths(mode)?;
     packaging::enforce_loopback(&mut paths);
 
@@ -470,45 +541,25 @@ async fn run_daemon() -> Result<()> {
     // process that never actually came up.
     info!(
         mode = %mode,
-        database_url = %paths.database_url,
+        transport = %transport,
         bind_addr = %paths.bind_addr,
         app_support = %paths.app_support_dir.display(),
         "P042 paths resolved"
     );
 
+    let (mut execution_storage, _managed_service) =
+        daemon::review_storage::start_service(mode, transport, &paths.app_support_dir).await?;
+
     // ── Lifecycle reporter owns the authoritative DaemonStatus ─────────
     let events = new_bus(1024);
-    let binary_schema_version = migrate::binary_schema_version();
+    let binary_schema_version = db::session_store::connection::REVISION as u32;
     let build_sha = packaging::resolved_build_sha();
     let reporter = LifecycleReporter::new(binary_schema_version, build_sha, events.clone());
     reporter.set_state(DaemonLifecycleState::Starting);
 
-    // ── DB singleton lock (all file-backed modes) ──────────────────────
-    let _database_lock = match supervisor::acquire_database_lock(&paths.database_url) {
-        Ok(Some(PidLockOutcome::Acquired(lock))) => {
-            info!(path = %lock.path().display(), "database singleton lock acquired");
-            Some(lock)
-        }
-        Ok(Some(PidLockOutcome::DuplicateHealthy { peer_pid })) => {
-            info!(
-                peer_pid,
-                "another daemon already owns this database — singleton policy, exit 0"
-            );
-            return Ok(());
-        }
-        Ok(Some(PidLockOutcome::AnomalousHolder { recorded_pid })) => {
-            error!(
-                recorded_pid,
-                database_url = %paths.database_url,
-                "database singleton lock anomalous: flock held but recorded PID is dead; exit {EX_TEMPFAIL}"
-            );
-            std::process::exit(EX_TEMPFAIL);
-        }
-        Ok(None) => None,
-        Err(e) => {
-            error!(err = %e, "database singleton lock acquisition errored");
-            return Err(anyhow::anyhow!("database singleton lock: {e}"));
-        }
+    let Some(_database_lock) = execution_storage.claim().await? else {
+        info!("another daemon owns the execution namespace");
+        return Ok(());
     };
 
     // ── §6.1 PID lock (packaged modes only) ────────────────────────────
@@ -780,38 +831,25 @@ async fn run_daemon() -> Result<()> {
         }
     }
 
-    // ── §8 typed migration preflight ───────────────────────────────────
-    let preflight_outcome: MigrationOutcome =
-        match migrate::run_preflight(&paths.database_url, None).await {
-            Ok(outcome) => {
-                info!(
-                    classified_as = ?outcome.classified_as,
-                    schema_version = outcome.schema_version,
-                    applied_migrations = outcome.applied_migrations,
-                    backup_path = ?outcome.backup_path,
-                    "migration preflight succeeded"
-                );
-                reporter.set_schema_version(outcome.schema_version);
-                outcome
-            }
-            Err(err) => {
-                let (kind, detail, backup_path) = map_migration_error(&err);
-                error!(
-                    err = %err,
-                    ?kind,
-                    "migration preflight failed — entering §8.7 failed-serve mode"
-                );
-                reporter.set_failed(kind, detail, backup_path);
-                return serve_failed(&reporter, &principal_table, &paths).await;
-            }
-        };
-
-    // Open the pool now that preflight has validated the DB.
-    let pool = db::pool::create_pool(&paths.database_url).await?;
-    info!(
-        schema_version = preflight_outcome.schema_version,
-        "SQLite pool opened"
-    );
+    reporter.set_startup_phase("execution_storage");
+    let pool = match execution_storage.repositories(&paths.app_support_dir).await {
+        Ok(pool) => {
+            reporter.set_schema_version(binary_schema_version);
+            pool
+        }
+        // The owner refuses quarantined stores before a repository can
+        // be opened. Keep that denial out of the failed-serve API, with
+        // only the stable public error tag from the P113 check.
+        Err(error) if error.chain().any(|cause| cause.to_string() == "source_access_denied") => {
+            anyhow::bail!("source_access_denied");
+        }
+        Err(_) => {
+            error!("PostgreSQL execution preflight failed");
+            reporter.set_failed(FailureKind::MigrationFailed,
+                "PostgreSQL execution preflight failed".to_owned(), None);
+            return serve_failed(&reporter, &principal_table, &paths).await;
+        }
+    };
 
     // SEC-M-004: Verify the latest audit checkpoint window before constructing
     // request-serving components. If tamper_suspected, replace boundary_policy
@@ -820,9 +858,8 @@ async fn run_daemon() -> Result<()> {
     //
     // This runs after pool open but before cmd_handler / GraphQL / MCP wiring,
     // so the replacement Arc is the one injected into all consumers below.
-    let boundary_policy = {
-        use db::repos::audit_log::{verify_latest_checkpoint, AuditIntegrityState};
-        let integrity = verify_latest_checkpoint(&pool).await;
+    let policy_for_audit = |integrity: db::repos::audit_log::AuditIntegrityState| {
+        use db::repos::audit_log::AuditIntegrityState;
         match &integrity {
             AuditIntegrityState::TamperSuspected => {
                 error!(
@@ -863,20 +900,7 @@ async fn run_daemon() -> Result<()> {
         }
     };
 
-    if db::repos::review_source_access::store_quarantined(&pool).await? {
-        return history_serve::serve(pool, &paths, principal_table, boundary_policy,
-            reporter, events, build_sha).await;
-    }
-
-    let _review_storage_initializer = daemon::review_storage::spawn_backend_initializer(pool.clone(), mode);
-
-    reporter.set_startup_phase("http_probe_bind");
-    let mut startup_probe_server = if mode == DaemonMode::Mcp {
-        None
-    } else {
-        Some(start_startup_probe_server(&paths, reporter.clone(), build_sha).await?)
-    };
-
+    require_production_enabled(&pool).await?;
     let db_writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
     db::writer::register_shared_writer(&pool, db_writer.clone()).await?;
 
@@ -902,27 +926,21 @@ async fn run_daemon() -> Result<()> {
         reconcile_available: true,
     };
 
-    let (review_storage_projector_shutdown, review_storage_projector_rx) = tokio::sync::watch::channel(false);
-    let _review_storage_projector = tokio::spawn(db::review_storage::search::run_projector(pool.clone(), review_storage_projector_rx));
+    // The executing process verifies the admitted owner after its durable
+    // frontier has been reconciled, before constructing any serving surface.
+    let boundary_policy = policy_for_audit(db::repos::audit_log::verify_latest_checkpoint(&pool).await);
+    reporter.set_startup_phase("http_probe_bind");
+    let mut startup_probe_server = if transport == DaemonMode::Mcp {
+        None
+    } else {
+        Some(start_startup_probe_server(&paths, reporter.clone(), build_sha).await?)
+    };
 
-    // P080: seed rollout control matrix (first-run only, all-or-nothing).
-    // Fail-closed: if seeding fails (including partial-row-set detection) the
-    // daemon refuses to start so tool registration and the reconciliation loop
-    // cannot proceed with an unknown rollout state (HIGH-001 fix).
-    match db::repos::p080::seed_rollout_control_if_absent(&pool).await {
-        Ok(n) if n > 0 => info!(seeded = n, "P080 rollout control matrix seeded (first run)"),
-        Ok(_) => {}
-        Err(e) => {
-            error!(
-                err = %e,
-                "P080 rollout control seeding failed; refusing to start (fail-closed)"
-            );
-            return Err(e);
-        }
-    }
-    // HIGH-001: validate that the complete set of required rollout-control rows
-    // is present after seeding.  Refuses daemon startup if any class is missing
-    // (e.g. a deleted or corrupted live_disable row must not be silently skipped).
+    let mut storage_workers =
+        storage_shutdown::StorageWorkers::start(&pool, execution_storage, &wiring).await?;
+
+    // Provisioning writes the complete matrix in the owner transaction.
+    // Even an entirely missing matrix at restart must fail closed.
     if let Err(e) = db::repos::p080::validate_rollout_control_completeness(&pool).await {
         error!(
             err = %e,
@@ -963,11 +981,28 @@ async fn run_daemon() -> Result<()> {
     );
 
     let capacity_config = load_invoke_agent_capacity_config_from_env();
-    let work_queue = WorkQueue::with_capacity(pool.clone(), capacity_config.clone());
-    let acp = Arc::new(AcpRuntimeManager::new());
+    let work_queue = WorkQueue::new(pool.clone());
+    let source_pins = std::env::var_os("CHAINWORKS_SOURCE_PROVIDER_PINS")
+        .map(|s| s.into_string().map_err(|_| anyhow::anyhow!("source_provider_pins_not_utf8")))
+        .transpose()?;
+    let acp = Arc::new(source_dispatch::manager(source_pins.as_deref())?);
+    let previously_scoped = db::repos::execution_source_scopes::ScopeController::requires_cleanup(&pool).await?;
+    let mut source_cleanup = None;
+    let source_dispatch = if source_pins.is_some() || previously_scoped {
+        let identity = engine::execution_broker::current_controller_identity()?;
+        let controller = Arc::new(db::repos::execution_source_scopes::ScopeController::start(&pool, identity).await?);
+        if previously_scoped {
+            source_cleanup = Some(tokio::spawn(engine::execution_source_dispatch::run_source_cleanup(
+                controller.clone(), storage_workers.stop.subscribe())));
+        }
+        if source_pins.is_some() {
+            let bridge = acp::source_confinement::SourceBridgeInstallation::from_path(&wiring.source_bridge()?)?;
+            Some(Arc::new(engine::execution_source_dispatch::SourceDispatch::new(controller, bridge)))
+        } else { None }
+    } else { None };
     let _storage_rollup_handle =
         spawn_storage_write_pressure_rollup(pool.clone(), db_writer.heartbeat.clone());
-    let _audit_checkpoint_handle = spawn_audit_checkpoint_task(pool.clone());
+    let (audit_stop, audit_task) = spawn_audit_checkpoint_task(pool.clone());
     let cmd_handler = Arc::new(
         CommandHandler::new_with_acp_capacity_and_db_writer(
             pool.clone(),
@@ -976,6 +1011,10 @@ async fn run_daemon() -> Result<()> {
             acp.clone(),
             capacity_config.clone(),
             Some(db_writer.clone()),
+        )
+        .with_versioned_admission_paused(
+            std::env::var_os("CHAINWORKS_P117_PAUSE_NEW_RUNS")
+                .is_some_and(|value| value != "0"),
         )
         // P081 Phase 3: inject the shared BoundaryPolicy so command transactions
         // can record accurate policy_mode and fixture_version in audit_log entries.
@@ -997,8 +1036,7 @@ async fn run_daemon() -> Result<()> {
             events.clone(),
             steward_runtime_inputs.clone(),
             Some(db_writer.clone()),
-        )
-        .with_continuation_readback(continuation_readback),
+        ).with_continuation_readback(continuation_readback).with_source_dispatch(source_dispatch),
     );
     // Startup recovery: repair any run left mid-flight by a previous crash.
     let recovery = RecoveryService::new_with_db_writer(
@@ -1008,20 +1046,15 @@ async fn run_daemon() -> Result<()> {
         db_writer.clone(),
     );
     reporter.set_startup_phase("startup_recovery");
-    let xcode_database: String =
-        sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name = 'main'")
-            .fetch_one(&pool)
-            .await
-            .context("resolve canonical Xcode journal database")?;
-    let (xcode_authority, xcode_authority_failure) =
-        match acp::xcode_coordinator::JournalAuthority::open(std::path::Path::new(&xcode_database))
-        {
-            Ok(authority) => (Some(authority), None),
-            Err(reason) => {
-                warn!(reason = %reason,"Headless Xcode admission held; operator bootstrap or recovery required");
-                (None, Some(reason))
-            }
-        };
+    let (xcode_authority, xcode_authority_failure) = match daemon::xcode_admin::owner_marker(&pool, false)
+        .map_err(|_| acp::xcode_coordinator::CoordinatorError::PersistentIdentityUnavailable)
+        .and_then(|path| acp::xcode_coordinator::JournalAuthority::open(&path)) {
+        Ok(authority) => (Some(authority), None),
+        Err(reason) => {
+            warn!(reason = %reason, "Headless Xcode admission held until operator bootstrap or recovery");
+            (None, Some(reason))
+        }
+    };
     let xcode_effects_recovered = if xcode_authority.is_some() {
         recovery
             .recover_xcode_effects_before_admission()
@@ -1077,9 +1110,8 @@ async fn run_daemon() -> Result<()> {
     // Per durable_monotonic_clock_contract: baseline insert failure is FATAL.
     // Recovery relies on at least one baseline row existing after daemon start.
     reporter.set_startup_phase("durable_clock_baseline");
-    insert_durable_monotonic_clock_baseline(&pool)
-        .await
-        .context("P083 fatal: durable_monotonic_clock_samples baseline insert failed")?;
+    let baseline = insert_durable_monotonic_clock_baseline(&pool).await;
+    baseline.context("P083 fatal: durable_monotonic_clock_samples baseline insert failed")?;
     reporter.set_startup_phase("maintenance_reaper");
     match db::repos::maintenance::run_reaper(&pool).await {
         Ok(()) => {
@@ -1116,15 +1148,16 @@ async fn run_daemon() -> Result<()> {
     // ── Mode dispatch ──────────────────────────────────────────────────
     // Per P042 §5.1 `Ready` is emitted only AFTER HTTP bind. MCP stdio
     // mode has no HTTP bind, so `Ready` fires before `run_stdio` there.
-    match mode {
+    match transport {
         DaemonMode::Mcp => {
-            let executor_handle = executor.start();
+            let executor_handle = executor.clone().start();
             let _executor_watchdog_handle = spawn_background_executor_watchdog(
                 pool.clone(),
                 work_queue.clone(),
                 events.clone(),
                 db_writer.clone(),
                 reporter.clone(),
+                executor.clone(),
                 executor_handle,
             );
             info!("BackgroundExecutor started");
@@ -1144,9 +1177,31 @@ async fn run_daemon() -> Result<()> {
             .with_acp_runtime(Arc::clone(&acp))
             .with_continuation_service(continuation_service.clone());
             let mcp_live_source = mcp.live_principal_source();
-            let _principal_reload = history_serve::reload_principals(
+            let _principal_reload = principal_reload::reload_principals(
                 paths.principals_path.clone(), mcp_live_source, None);
-            mcp.run_stdio().await?;
+            let mut storage_failure = storage_workers.stop.subscribe();
+            let stdio_result = tokio::select! {
+                result=mcp.run_stdio()=>result,
+                _=storage_failure.wait_for(|done|*done)=>Err(anyhow::anyhow!("storage_worker_stopped")),
+            };
+            engine::review_storage_activation::request_gate_shutdown();
+            storage_workers.stop.request();
+            let source_drain = tokio::time::timeout(SHUTDOWN_DRAIN_DEADLINE, async {
+                executor.shutdown_source_dispatch().await?;
+                acp.close_all_sessions().await;
+                wait_source_drains().await;
+                if let Some(worker) = source_cleanup { worker.await?; }
+                Ok::<_, anyhow::Error>(())
+            }).await;
+            let advances_drained = executor.shutdown_advances(SHUTDOWN_DRAIN_DEADLINE).await;
+            storage_workers.drain_or_exit().await;
+            drain_review_storage_attestation_or_exit().await;
+            drain_startup_projections_or_exit(&recovery).await;
+            source_drain.context("source shutdown timed out")??;
+            if !advances_drained {
+                anyhow::bail!("native advance owners did not drain during stdio shutdown");
+            }
+            stdio_result?;
         }
         _ => {
             // Daemon mode: GraphQL + MCP HTTP on the same port.
@@ -1180,8 +1235,8 @@ async fn run_daemon() -> Result<()> {
             // P046: periodically reload principals.json so subscription auth rechecks
             // observe revocation promptly, without requiring a daemon restart.
             // Default interval is 2 seconds; override with CHAINWORKS_PRINCIPALS_RELOAD_SECS.
-            let _principal_reload = history_serve::reload_principals(
-                paths.principals_path.clone(), mcp_live_source, Some(p046_live_handle));
+            let _principal_reload = principal_reload::reload_principals(
+                paths.principals_path.clone(), mcp_live_source.clone(), Some(p046_live_handle));
 
             // §7.3 port fallback: bind during startup and serve probe-only
             // `/health` + `/ready` while recovery runs. Now stop the probe
@@ -1263,13 +1318,14 @@ async fn run_daemon() -> Result<()> {
                 )
             };
 
-            let executor_handle = executor.start();
+            let executor_handle = executor.clone().start();
             let _executor_watchdog_handle = spawn_background_executor_watchdog(
                 pool.clone(),
                 work_queue.clone(),
                 events.clone(),
                 db_writer.clone(),
                 reporter.clone(),
+                executor.clone(),
                 executor_handle,
             );
             info!("BackgroundExecutor started");
@@ -1327,10 +1383,17 @@ async fn run_daemon() -> Result<()> {
             // voluntary shutdown.
             let shutdown_reporter = reporter.clone();
             let shutdown_acp = Arc::clone(&acp);
+            let shutdown_executor = Arc::clone(&executor);
             let (drain_tx, drain_rx) = tokio::sync::oneshot::channel::<()>();
+            let storage_stop = storage_workers.stop.clone();
             let shutdown_signal = async move {
-                wait_for_shutdown_signal().await;
-                let _ = review_storage_projector_shutdown.send(true);
+                let mut storage_failure = storage_stop.subscribe();
+                tokio::select! {
+                    _=wait_for_shutdown_signal()=>{},
+                    _=storage_failure.wait_for(|done|*done)=>{}
+                }
+                engine::review_storage_activation::request_gate_shutdown();
+                storage_stop.request();
                 info!("shutdown signal received; transitioning to Shutdown");
                 shutdown_reporter.set_state(DaemonLifecycleState::Shutdown);
                 // Signal any in-progress temp-artifact inventory scans to stop cooperatively.
@@ -1338,15 +1401,23 @@ async fn run_daemon() -> Result<()> {
                 match tokio::time::timeout(
                     SHUTDOWN_DRAIN_DEADLINE,
                     async {
-                        tokio::join!(
-                            shutdown_acp.close_all_sessions(),
-                            mcp_server::tools::scanner::drain_global_scan_permits()
-                        )
+                        shutdown_executor.shutdown_source_dispatch().await?;
+                        let result = tokio::join!(
+                            async {
+                                let closed = shutdown_acp.close_all_sessions().await;
+                                wait_source_drains().await;
+                                closed
+                            },
+                            shutdown_executor.shutdown_advances(SHUTDOWN_DRAIN_DEADLINE),
+                            mcp_server::tools::scanner::drain_global_scan_permits(),
+                        );
+                        Ok::<_, anyhow::Error>(result)
                     },
                 )
                 .await
                 {
-                    Ok((closed_sessions, inventory_drain)) => {
+                    Ok(Ok((closed_sessions, advance_drained, inventory_drain))) => {
+                        if !advance_drained {error!("Native advance owner drain incomplete; retained ownership fences");}
                         info!(
                             closed_sessions,
                             "closed live ACP sessions during daemon shutdown"
@@ -1361,6 +1432,7 @@ async fn run_daemon() -> Result<()> {
                             ),
                         }
                     }
+                    Ok(Err(error)) => error!(%error, "source scope revocation failed during shutdown"),
                     Err(_) => warn!(
                         deadline_secs = SHUTDOWN_DRAIN_DEADLINE.as_secs(),
                         "timed out draining ACP sessions and temporary-artifact scans during daemon shutdown"
@@ -1375,11 +1447,12 @@ async fn run_daemon() -> Result<()> {
             let serve_fut = async {
                 let extra_routes =
                     mcp_routes.merge(daemon::xcode_broker_http::routes(xcode_broker_pool.clone()));
-                graphql_server::server::serve_with_listener_until(
+                graphql_server::server::serve_with_listener_until_with_live_principal_source(
                     schema,
                     listener,
                     extra_routes,
                     principal_table,
+                    mcp_live_source,
                     reporter.clone(),
                     shutdown_signal,
                 )
@@ -1388,11 +1461,31 @@ async fn run_daemon() -> Result<()> {
             };
 
             let drain_outcome =
-                run_drain_protocol(serve_fut, drain_rx, SHUTDOWN_DRAIN_DEADLINE).await?;
+                run_drain_protocol(serve_fut, drain_rx, SHUTDOWN_DRAIN_DEADLINE).await;
+            engine::review_storage_activation::request_gate_shutdown();
+            storage_workers.stop.request();
             #[cfg(unix)]
             shutdown_xcode_shim_socket_service(xcode_shim_socket_service).await;
 
-            match drain_outcome {
+            let source_drain = tokio::time::timeout(SHUTDOWN_DRAIN_DEADLINE, async {
+                executor.shutdown_source_dispatch().await?;
+                acp.close_all_sessions().await;
+                wait_source_drains().await;
+                if let Some(worker) = source_cleanup { worker.await?; }
+                Ok::<_, anyhow::Error>(())
+            }).await;
+            storage_workers.drain_or_exit().await;
+            drain_review_storage_attestation_or_exit().await;
+            drain_startup_projections_or_exit(&recovery).await;
+            source_drain.context("source shutdown timed out")??;
+            // A stopped listener is not proof that started native writer work
+            // drained. The zero-budget check resumes the completed shutdown and
+            // reports an incomplete owner instead of a false clean exit.
+            if !executor.shutdown_advances(std::time::Duration::ZERO).await {
+                error!("Native advance owners remain after shutdown; exit {EX_TEMPFAIL}");
+                std::process::exit(EX_TEMPFAIL);
+            }
+            match drain_outcome? {
                 DrainOutcome::ServeReturnedFirst => {
                     info!("HTTP serve returned before shutdown signal; exit 0");
                 }
@@ -1409,17 +1502,48 @@ async fn run_daemon() -> Result<()> {
                 }
             }
 
-            // P081 clean-shutdown audit checkpoint: flush the open window (any unchecked
-            // rows, even fewer than 1000) so the checkpoint chain is complete at exit.
-            match db::repos::audit_log::write_checkpoint_if_non_empty(&pool).await {
-                Ok(true) => info!("P081 clean-shutdown audit checkpoint written"),
-                Ok(false) => {}
-                Err(err) => warn!(err = %err, "P081 clean-shutdown audit checkpoint failed"),
-            }
         }
     }
 
+    // Stop the timer before closing the final partially filled window. Both
+    // stdio and HTTP shutdown wait for the physical commit.
+    let _ = audit_stop.send(());
+    let audit_result = tokio::time::timeout(SHUTDOWN_DRAIN_DEADLINE, audit_task).await;
+    if !matches!(audit_result, Ok(Ok(Ok(())))) {
+        error!(exit_code=EX_TEMPFAIL, "P081 shutdown audit checkpoint did not drain");
+        std::process::exit(EX_TEMPFAIL);
+    }
+    db_writer.shutdown().await;
     Ok(())
+}
+
+// Only the normal shutdown sequences call this join. Earlier abnormal startup
+// termination is an error path, not a confirmed clean shutdown.
+async fn drain_startup_projections_or_exit(recovery: &RecoveryService) {
+    match tokio::time::timeout(SHUTDOWN_DRAIN_DEADLINE, recovery.shutdown_startup_read_projections()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            error!(%error, exit_code=EX_TEMPFAIL, "Startup projection physical drain failed");
+            std::process::exit(EX_TEMPFAIL);
+        }
+        Err(_) => {
+            error!(exit_code=EX_TEMPFAIL, "Startup projection physical drain timed out");
+            std::process::exit(EX_TEMPFAIL);
+        }
+    }
+}
+
+async fn drain_review_storage_attestation_or_exit() {
+    if let Err(error) = engine::review_storage_activation::drain_gate_jobs().await {
+        error!(%error, exit_code=EX_TEMPFAIL, "Review storage attestation cleanup unconfirmed");
+        std::process::exit(EX_TEMPFAIL);
+    }
+}
+
+async fn wait_source_drains() {
+    while !acp::source_confinement::pending_source_drains().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 }
 
 fn spawn_xcode_broker_health_publisher(reporter: LifecycleReporter, pool: Arc<XcodeMcpBridgePool>) {
@@ -1444,23 +1568,34 @@ fn spawn_xcode_broker_health_publisher(reporter: LifecycleReporter, pool: Arc<Xc
 ///
 /// Per the P081 contract: checkpoints are written every 1000 rows and at
 /// clean shutdown when the open window is non-empty.
-fn spawn_audit_checkpoint_task(pool: SqlitePool) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+fn spawn_audit_checkpoint_task(
+    pool: PgPool,
+) -> (tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<Result<()>>) {
+    let (signal, mut stopped) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            interval.tick().await;
+            tokio::select! {
+                biased;
+                result = &mut stopped => {
+                    result.context("audit supervisor dropped")?;
+                    break;
+                }
+                _ = interval.tick() => {}
+            }
             match db::repos::audit_log::write_checkpoint_if_needed(&pool).await {
-                Ok(true) => {
-                    info!("P081 audit checkpoint written");
-                }
+                Ok(true) => info!("P081 audit checkpoint written"),
                 Ok(false) => {}
-                Err(err) => {
-                    warn!(err = %err, "P081 audit checkpoint write failed");
-                }
+                Err(err) => warn!(err = %err, "P081 audit checkpoint write failed"),
             }
         }
-    })
+        while db::repos::audit_log::write_checkpoint_if_non_empty(&pool).await? {
+            info!("P081 clean-shutdown audit checkpoint written");
+        }
+        Ok(())
+    });
+    (signal, task)
 }
 
 /// Schedules the one permitted post-reset retry for each expired provider quota
@@ -1495,7 +1630,7 @@ fn spawn_quota_auto_resume_task(
 }
 
 fn spawn_storage_write_pressure_rollup(
-    pool: SqlitePool,
+    pool: PgPool,
     heartbeat: Arc<db::writer::DbWriterHeartbeat>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -1573,22 +1708,25 @@ fn xcode_broker_health_for_lifecycle(
 }
 
 fn spawn_background_executor_watchdog(
-    pool: SqlitePool,
+    pool: PgPool,
     work_queue: WorkQueue,
     events: engine::event_bus::EventSender,
     db_writer: Arc<db::writer::DbWriter>,
     reporter: LifecycleReporter,
+    executor: Arc<BackgroundExecutor>,
     executor_handle: tokio::task::JoinHandle<()>,
 ) -> tokio::task::JoinHandle<()> {
     let executor_alive = Arc::new(AtomicBool::new(true));
     let join_alive = executor_alive.clone();
     let join_reporter = reporter.clone();
+    let join_executor = executor.clone();
     tokio::spawn(async move {
         match executor_handle.await {
             Ok(()) => warn!("BackgroundExecutor work loop returned unexpectedly"),
             Err(error) => error!(error = %error, "BackgroundExecutor work loop task failed"),
         }
         join_alive.store(false, Ordering::SeqCst);
+        if join_executor.advance_admission_stopped() { return; }
         join_reporter.raise_degraded(
             DegradedKind::BackgroundExecutorStalled,
             "background executor work loop terminated; work queue is not being serviced",
@@ -1619,11 +1757,8 @@ fn spawn_background_executor_watchdog(
             tokio::time::sleep(interval).await;
             let now = chrono::Utc::now();
             let stale_before = now - stale_advance_after;
-            match work_items::requeue_stale_running_advance_items(
-                &pool,
-                stale_before,
-                now,
-                "watchdog_stale_advance_run",
+            match executor.recover_stale_advances(
+                stale_before, now, std::time::Duration::from_secs(2),
             )
             .await
             {
@@ -1748,7 +1883,7 @@ fn spawn_background_executor_watchdog(
     })
 }
 
-async fn pending_or_running_work_item_count(pool: &SqlitePool) -> Result<i64> {
+async fn pending_or_running_work_item_count(pool: &PgPool) -> Result<i64> {
     sqlx::query_scalar(
         r#"SELECT COUNT(*)
            FROM work_items
@@ -1759,7 +1894,7 @@ async fn pending_or_running_work_item_count(pool: &SqlitePool) -> Result<i64> {
     .map_err(Into::into)
 }
 
-async fn active_agent_execution_count(pool: &SqlitePool) -> Result<i64> {
+async fn active_agent_execution_count(pool: &PgPool) -> Result<i64> {
     sqlx::query_scalar(
         r#"SELECT COUNT(*)
            FROM agent_executions
@@ -1953,64 +2088,6 @@ async fn wait_for_shutdown_signal() {
     info!("Ctrl-C received");
 }
 
-/// Map a typed [`MigrationError`] to the `(FailureKind, detail, backup_path)`
-/// triple per P042 §8.4. Keeps the mapping in one place so the test matrix
-/// can assert on it directly.
-fn map_migration_error(err: &MigrationError) -> (FailureKind, String, Option<String>) {
-    match err {
-        MigrationError::ExistingWithoutTracker(msg) => {
-            (FailureKind::MigrationFailed, msg.clone(), None)
-        }
-        MigrationError::NewerThanBinary {
-            applied_max,
-            binary_max,
-        } => (
-            FailureKind::SchemaNewerThanBinary,
-            format!("applied_max={applied_max}, binary_max={binary_max}"),
-            None,
-        ),
-        MigrationError::InterleavedDivergence { extras } => (
-            FailureKind::MigrationFailed,
-            format!("interleaved divergence; extras={extras:?}"),
-            None,
-        ),
-        MigrationError::BackupFailed(msg) => (FailureKind::BackupFailed, msg.clone(), None),
-        MigrationError::LockFailed(msg) => {
-            // P042 §8.4: LockFailed maps to MigrationFailed with the
-            // "lock acquisition failed: …" detail prefix. The backup_path
-            // is embedded in the msg when we failed on the subset branch.
-            let backup_path = extract_backup_path_hint(msg);
-            (
-                FailureKind::MigrationFailed,
-                format!("lock acquisition failed: {msg}"),
-                backup_path,
-            )
-        }
-        MigrationError::ApplyFailed(msg) => {
-            // R13 OPS-001 / §8.4: a tracked-subset branch `ApplyFailed`
-            // runs after `write_backup` has already produced the backup
-            // file. `run_preflight` now folds the backup path into the
-            // ApplyFailed detail with the same "(backup at <path>)"
-            // suffix used for LockFailed — reuse the shared extractor
-            // so `DaemonStatus.failure.backup_path` stays populated for
-            // the operator recovery UI.
-            let backup_path = extract_backup_path_hint(msg);
-            (FailureKind::MigrationFailed, msg.clone(), backup_path)
-        }
-        MigrationError::IoError(msg) => (FailureKind::MigrationFailed, msg.clone(), None),
-    }
-}
-
-/// Extract a `(backup at <path>)` hint from a LockFailed detail string per
-/// `run_preflight`'s subset-branch error wrapping. Returns `None` if the
-/// hint is absent; the failed-serve UI then shows `backup_path: null`.
-fn extract_backup_path_hint(msg: &str) -> Option<String> {
-    let start = msg.find("(backup at ")?;
-    let after = &msg[start + "(backup at ".len()..];
-    let end = after.find(')')?;
-    Some(after[..end].to_string())
-}
-
 /// Transition handler for any §8.4 terminal condition: run the §8.7
 /// failed-serve loop. Uses `packaging::bind_with_fallback` so the
 /// preferred port → ephemeral-loopback fallback + `daemon.port` write
@@ -2112,15 +2189,27 @@ fn monotonic_clock_ms() -> i64 {
 /// Per durable_monotonic_clock_contract: records monotonic_ms (from CLOCK_MONOTONIC)
 /// and wall clock at startup so recovery can detect post-restart monotonic epoch drift.
 /// Fatal: baseline insert failure aborts startup per the approved contract.
-async fn insert_durable_monotonic_clock_baseline(pool: &SqlitePool) -> anyhow::Result<()> {
+async fn insert_durable_monotonic_clock_baseline(pool: &PgPool) -> anyhow::Result<()> {
+    let boot_id = read_platform_boot_id();
+    let monotonic_ms = monotonic_clock_ms();
+    let (sample_id, baseline_generation) = db::session_store::clock::startup(
+        pool, &boot_id, monotonic_ms, chrono::Utc::now(),
+    )
+    .await?;
+    info!(boot_id, baseline_generation, sample_id, monotonic_ms,
+          "P083 durable monotonic clock baseline recorded");
+    Ok(())
+}
+
+#[cfg(test)]
+async fn insert_historical_clock_baseline(pool: &PgPool) -> anyhow::Result<()> {
     let monotonic_ms = monotonic_clock_ms();
     let observed_at_wall_clock = chrono::Utc::now().to_rfc3339();
 
     let boot_id = read_platform_boot_id();
     let sample_id = uuid::Uuid::new_v4().to_string();
     let baseline_generation: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(baseline_generation), 0) + 1 \
-         FROM durable_monotonic_clock_samples WHERE boot_id = ?1",
+        "SELECT COALESCE(MAX(baseline_generation), 0) + 1 FROM durable_monotonic_clock_samples WHERE boot_id = $1",
     )
     .bind(&boot_id)
     .fetch_one(pool)
@@ -2131,7 +2220,7 @@ async fn insert_durable_monotonic_clock_baseline(pool: &SqlitePool) -> anyhow::R
         r#"INSERT INTO durable_monotonic_clock_samples
                (sample_id, boot_id, baseline_generation, sample_state, monotonic_ms,
                 observed_at_wall_clock, wall_clock_iso8601, clock_skew_ms, created_at)
-               VALUES (?1, ?2, ?3, 'baseline', ?4, ?5, ?5, 0, ?5)"#,
+               VALUES ($1, $2, $3, 'baseline', $4, $5, $5, 0, $5)"#,
     )
     .bind(&sample_id)
     .bind(&boot_id)
@@ -2357,80 +2446,6 @@ mcp:
         }
     }
 
-    #[test]
-    fn map_migration_error_covers_every_variant() {
-        let (k1, _, b1) = map_migration_error(&MigrationError::ExistingWithoutTracker("x".into()));
-        assert_eq!(k1, FailureKind::MigrationFailed);
-        assert!(b1.is_none());
-
-        let (k2, _, b2) = map_migration_error(&MigrationError::NewerThanBinary {
-            applied_max: 42,
-            binary_max: 14,
-        });
-        assert_eq!(k2, FailureKind::SchemaNewerThanBinary);
-        assert!(b2.is_none());
-
-        let (k3, _, _) =
-            map_migration_error(&MigrationError::InterleavedDivergence { extras: vec![99] });
-        assert_eq!(k3, FailureKind::MigrationFailed);
-
-        let (k4, _, _) = map_migration_error(&MigrationError::BackupFailed("disk full".into()));
-        assert_eq!(k4, FailureKind::BackupFailed);
-
-        let (k5, _, _) = map_migration_error(&MigrationError::ApplyFailed("syntax".into()));
-        assert_eq!(k5, FailureKind::MigrationFailed);
-
-        let (k6, _, _) = map_migration_error(&MigrationError::IoError("stat".into()));
-        assert_eq!(k6, FailureKind::MigrationFailed);
-    }
-
-    #[test]
-    fn map_migration_error_lock_failed_extracts_backup_path_when_present() {
-        let err = MigrationError::LockFailed("db is locked (backup at /tmp/bk.sqlite)".into());
-        let (kind, detail, backup) = map_migration_error(&err);
-        assert_eq!(kind, FailureKind::MigrationFailed);
-        assert!(detail.starts_with("lock acquisition failed:"));
-        assert_eq!(backup, Some("/tmp/bk.sqlite".into()));
-    }
-
-    #[test]
-    fn map_migration_error_lock_failed_without_backup_hint_has_none() {
-        let err = MigrationError::LockFailed("db is locked".into());
-        let (_, _, backup) = map_migration_error(&err);
-        assert!(backup.is_none());
-    }
-
-    /// R13 OPS-001: the most common tracked-subset branch failure is
-    /// `ApplyFailed` (a migration raised a runtime error). The
-    /// preflight now folds the backup path into the error detail with
-    /// the same "(backup at <path>)" suffix used for LockFailed; this
-    /// test pins the extractor + mapping behaviour for that path.
-    #[test]
-    fn map_migration_error_apply_failed_extracts_backup_path_when_present() {
-        let err = MigrationError::ApplyFailed(
-            "migration 004_worktree_support.sql: syntax error at ALTER TABLE (backup at /tmp/p042/bk.sqlite)"
-                .into(),
-        );
-        let (kind, detail, backup) = map_migration_error(&err);
-        assert_eq!(kind, FailureKind::MigrationFailed);
-        assert!(
-            detail.contains("syntax error"),
-            "ApplyFailed detail must still carry the underlying message: {detail}"
-        );
-        assert_eq!(
-            backup,
-            Some("/tmp/p042/bk.sqlite".into()),
-            "DaemonStatus.failure.backup_path must expose the recovered backup file"
-        );
-    }
-
-    #[test]
-    fn map_migration_error_apply_failed_without_backup_hint_stays_none() {
-        let err = MigrationError::ApplyFailed("generic apply failure".into());
-        let (_, _, backup) = map_migration_error(&err);
-        assert!(backup.is_none());
-    }
-
     // ── P042 §6.3 shutdown protocol ───────────────────────────────────
 
     #[tokio::test]
@@ -2539,7 +2554,7 @@ mcp:
     #[test]
     fn p083_monotonic_clock_baseline_insert_function_exists() {
         // Compile-time proof that insert_durable_monotonic_clock_baseline exists and
-        // accepts a SqlitePool reference. The function is called on startup after
+        // accepts a PgPool reference. The function is called on startup after
         // P083 shutdown recovery scan.
         let _ = insert_durable_monotonic_clock_baseline;
     }
@@ -2576,4 +2591,9 @@ mcp:
             "quota auto-resume task must invoke the idempotent command-handler recovery"
         );
     }
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

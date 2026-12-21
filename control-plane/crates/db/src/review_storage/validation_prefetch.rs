@@ -1,20 +1,21 @@
 //! Bounded, read-only validation prefetch. A cold transaction reports a retryable
 //! miss; this worker fetches exact accepted bytes without holding DbWriter.
 use super::{
-    bodies::{self, BodyRef},
+    bodies::{self},
     body_cache, StorageError, REMOTE_DEADLINE,
 };
 use crate::repos::workflow_outputs;
 use anyhow::Result;
 use domain::ids::RunId;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::Duration,
 };
-use tokio::task::{AbortHandle, JoinSet};
+use tokio::sync::oneshot;
+use tokio::task::{JoinHandle, JoinSet};
 
 const BATCH: usize = 16;
 const PARALLEL: usize = 4;
@@ -26,7 +27,20 @@ struct Need {
     generation: i64,
 }
 static PENDING: OnceLock<Mutex<HashMap<PathBuf, VecDeque<Need>>>> = OnceLock::new();
-static WORKERS: OnceLock<Mutex<HashMap<PathBuf, AbortHandle>>> = OnceLock::new();
+struct Worker {
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+impl Worker {
+    async fn shutdown(self) -> Result<()> {
+        let _ = self.stop.send(());
+        self.task.await?;
+        Ok(())
+    }
+}
+
+static WORKERS: OnceLock<Mutex<HashMap<PathBuf, Worker>>> = OnceLock::new();
 
 pub fn request(root: &Path, run: RunId, name: &str, generation: i64) {
     if let Ok(mut queues) = PENDING.get_or_init(Default::default).lock() {
@@ -62,48 +76,92 @@ fn requeue(root: &Path, needs: &[Need]) {
     }
 }
 
-/// Replacing a database binding cancels its old worker. Closing SQLite stops a
+/// Replacing a database binding drains its old worker. Closing SQLite stops a
 /// worker after at most its two-second batch plus the one-second polling delay.
-pub async fn start(pool: SqlitePool) -> Result<()> {
+pub async fn start(pool: PgPool) -> Result<()> {
     let root = bodies::root_for_conn(&mut *pool.acquire().await?).await?;
     let key = root.clone();
+    let (stop, mut stopped) = oneshot::channel();
     let task = tokio::spawn(async move {
-        let mut cursor = (String::new(), 0_i64, String::new());
+        let mut cursor = (String::new(), String::new(), 0_i64);
         while !pool.is_closed() {
             let _ = tokio::time::timeout(REMOTE_DEADLINE, step(&pool, &root, &mut cursor)).await;
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::select! {
+                _ = &mut stopped => return,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
         }
         if let Ok(mut queues) = PENDING.get_or_init(Default::default).lock() {
             queues.remove(&root);
         }
     });
-    if let Some(previous) = WORKERS
+    let previous = WORKERS
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| StorageError::Unavailable)?
-        .insert(key, task.abort_handle())
-    {
-        previous.abort();
+        .insert(key, Worker { stop, task });
+    if let Some(previous) = previous {
+        previous.shutdown().await?;
     }
     Ok(())
 }
-async fn fetch(pool: SqlitePool, root: PathBuf, need: Need) -> Result<()> {
-    let mut connection = pool.acquire().await?;
-    if let Some(location) =
-        super::candidates::location_tx(&mut connection, need.run, &need.name, need.generation)
-            .await?
-    {
-        if body_cache::contains(&root, &location.reference) {
-            return Ok(());
-        }
+/// The daemon joins the initializer before removing the final installed binding.
+pub async fn shutdown(pool: &PgPool) -> Result<()> {
+    let root = bodies::root_for_conn(&mut *pool.acquire().await?).await?;
+    let worker = WORKERS.get_or_init(Default::default).lock()
+        .map_err(|_| StorageError::Unavailable)?.remove(&root);
+    if let Some(worker) = worker {
+        worker.shutdown().await?;
     }
-    drop(connection);
+    Ok(())
+}
+
+async fn cached(pool: &PgPool, need: &Need) -> Result<bool> {
+    let mut conn = pool.acquire().await?;
+    let Some(record) =
+        workflow_outputs::read_at_metadata_conn(&mut conn, need.run, &need.name, need.generation)
+            .await?
+    else {
+        return Ok(false);
+    };
+    anyhow::ensure!(record.generation == need.generation, StorageError::Missing);
+    let route = super::routes::route_conn(&mut conn, need.run).await?;
+    if route.backend == super::POSTGRES_BACKEND && super::is_review_output(&need.name) {
+        let reference =
+            super::candidates::location_tx(&mut conn, need.run, &need.name, need.generation)
+                .await?
+                .ok_or(StorageError::Missing)?
+                .reference;
+        let root = bodies::root_for_conn(&mut conn).await?;
+        return Ok(body_cache::contains(&root, &reference));
+    }
+    let (size, inline): (i64, bool) = sqlx::query_as(
+        "SELECT size_bytes,inline_body IS NOT NULL FROM workflow_output_objects WHERE sha256=$1",
+    )
+    .bind(&record.sha256)
+    .fetch_one(&mut *conn)
+    .await?;
+    if inline {
+        return Ok(true);
+    }
+    let root = crate::session_store::connection::objects(pool)?;
+    Ok(body_cache::contains(
+        &root,
+        &body_cache::local_reference(&record.sha256, size),
+    ))
+}
+async fn fetch(pool: PgPool, _root: PathBuf, need: Need) -> Result<()> {
+    if cached(&pool, &need).await? {
+        return Ok(());
+    }
     let record = workflow_outputs::read_at(&pool, need.run, &need.name, need.generation)
         .await?
         .ok_or(StorageError::Missing)?;
     anyhow::ensure!(record.generation == need.generation, StorageError::Missing);
+    anyhow::ensure!(cached(&pool, &need).await?, StorageError::Unavailable);
     Ok(())
 }
+
 struct RetryOnDrop {
     root: PathBuf,
     needs: Vec<Need>,
@@ -118,7 +176,7 @@ impl Drop for RetryOnDrop {
 }
 fn spawn_fetch(
     tasks: &mut JoinSet<(Need, Result<()>)>,
-    pool: &SqlitePool,
+    pool: &PgPool,
     root: &Path,
     need: Need,
 ) {
@@ -129,7 +187,7 @@ fn spawn_fetch(
         (need, result)
     });
 }
-async fn run_batch(pool: &SqlitePool, root: &Path, needs: &[Need]) -> Result<()> {
+async fn run_batch(pool: &PgPool, root: &Path, needs: &[Need]) -> Result<()> {
     let mut retry = RetryOnDrop {
         root: root.to_owned(),
         needs: needs.to_vec(),
@@ -179,22 +237,14 @@ async fn run_batch(pool: &SqlitePool, root: &Path, needs: &[Need]) -> Result<()>
     result
 }
 
-fn row_need(row: &sqlx::sqlite::SqliteRow) -> Result<(Need, BodyRef)> {
-    Ok((
-        Need {
-            run: row.try_get::<String, _>("run_id")?.parse()?,
-            name: row.try_get("name")?,
-            generation: row.try_get("generation")?,
-        },
-        BodyRef {
-            access_scope_id: row.try_get("access_scope_id")?,
-            sha256: row.try_get("sha256")?,
-            size_bytes: row.try_get("size_bytes")?,
-            mime_type: row.try_get("mime_type")?,
-        },
-    ))
+fn row_need(row: &sqlx::postgres::PgRow) -> Result<Need> {
+    Ok(Need {
+        run: row.try_get::<String, _>("run_id")?.parse()?,
+        name: row.try_get("name")?,
+        generation: row.try_get("generation")?,
+    })
 }
-async fn step(pool: &SqlitePool, root: &Path, cursor: &mut (String, i64, String)) -> Result<()> {
+async fn step(pool: &PgPool, root: &Path, cursor: &mut (String, String, i64)) -> Result<()> {
     // Reserve half the batch for scan progress even when the pending queue is
     // saturated with permanent failures. Unused scan slots return to the queue.
     let mut queued = pending(root, BATCH / 2);
@@ -205,15 +255,17 @@ async fn step(pool: &SqlitePool, root: &Path, cursor: &mut (String, i64, String)
     };
     let scan_budget = BATCH - queued.len();
     let mut scanned = Vec::new();
-    let rows=sqlx::query("SELECT l.* FROM review_storage_locations l JOIN review_storage_routes r ON r.run_id=l.run_id WHERE r.backend='postgresql_v1' AND (l.run_id>?1 OR (l.run_id=?1 AND l.generation>?2) OR (l.run_id=?1 AND l.generation=?2 AND l.name>?3)) ORDER BY l.run_id,l.generation,l.name LIMIT 16")
-        .bind(&cursor.0).bind(cursor.1).bind(&cursor.2).fetch_all(pool).await?;
+    // Use the canonical version PK order; local, non-review and remote bodies
+    // all get scan progress, including after a cold SQLite-only restart.
+    let rows=sqlx::query("SELECT v.run_id,v.name,v.generation FROM workflow_output_versions v JOIN workflow_output_objects o USING(sha256) WHERE o.inline_body IS NULL AND (v.run_id>$1 OR (v.run_id=$1 AND v.name>$2) OR (v.run_id=$1 AND v.name=$2 AND v.generation>$3)) ORDER BY v.run_id,v.name,v.generation LIMIT 16")
+        .bind(&cursor.0).bind(&cursor.1).bind(cursor.2).fetch_all(pool).await?;
     if rows.is_empty() {
-        *cursor = (String::new(), 0, String::new());
+        *cursor = (String::new(), String::new(), 0);
     }
     for row in rows {
-        let (need, reference) = row_need(&row)?;
-        *cursor = (need.run.to_string(), need.generation, need.name.clone());
-        if !body_cache::contains(root, &reference) && !queued.contains(&need) {
+        let need = row_need(&row)?;
+        *cursor = (need.run.to_string(), need.name.clone(), need.generation);
+        if !cached(pool, &need).await.unwrap_or(false) && !queued.contains(&need) {
             scanned.push(need);
         }
         if scanned.len() == scan_budget {
@@ -247,14 +299,14 @@ async fn step(pool: &SqlitePool, root: &Path, cursor: &mut (String, i64, String)
 /// Normal publication gives missing history an immediate bounded opportunity to
 /// warm before settlement. Remaining misses are queued for the independent
 /// worker; an internal validator still fails closed until its exact body exists.
-pub async fn prefetch_run(pool: &SqlitePool, run: RunId) -> Result<()> {
+pub async fn prefetch_run(pool: &PgPool, run: RunId) -> Result<()> {
     let root = bodies::root_for_conn(&mut *pool.acquire().await?).await?;
-    let rows=sqlx::query("SELECT l.* FROM review_storage_locations l JOIN review_storage_routes r ON r.run_id=l.run_id WHERE l.run_id=? AND r.backend='postgresql_v1' ORDER BY l.generation DESC,l.name LIMIT 1024")
+    let rows=sqlx::query("SELECT run_id,name,generation FROM workflow_output_versions WHERE run_id=$1 ORDER BY generation DESC,name LIMIT 1024")
         .bind(run.to_string()).fetch_all(pool).await?;
     let mut needs = Vec::new();
     for row in rows {
-        let (need, reference) = row_need(&row)?;
-        if !body_cache::contains(&root, &reference) {
+        let need = row_need(&row)?;
+        if !cached(pool, &need).await.unwrap_or(false) {
             if needs.len() < BATCH {
                 needs.push(need);
             } else {

@@ -104,17 +104,17 @@ async fn test_cancel_run_marks_active_continuations_cancelling() {
 
     let now = Utc::now().to_rfc3339();
     for status in ["accepted", "queued", "starting"] {
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
             r#"INSERT INTO agent_work_continuations
                (id, run_id, stage_execution_id, agent_execution_id,
                 mode, trigger_kind, status, idempotency_scope, idempotency_key,
                 request_fingerprint_sha256, created_at, updated_at)
-               VALUES (?1, ?2, ?3, ?4,
-                       'live_handle_continuation', 'operator_mcp', ?5,
-                       ?6, ?7,
+               VALUES ($1, $2, $3, $4,
+                       'live_handle_continuation', 'operator_mcp', $5,
+                       $6, $7,
                        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-                       ?8, ?8)"#,
+                       $8, $8)"#,
             format!("cont-{status}"),
             run_id.to_string(),
             stage_exec_id.to_string(),
@@ -782,8 +782,8 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
         r#"INSERT INTO session_lineages
            (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
             active_generation_id, created_at, closed_at)
-           VALUES ('session-r17', ?1, 'worker', 'session-r17', 'run', NULL,
-                   'generation-cancelled', ?2, NULL)"#,
+           VALUES ('session-r17', $1, 'worker', 'session-r17', 'run', NULL,
+                   'generation-cancelled', $2, NULL)"#,
     )
     .bind(run_id.to_string())
     .bind(now.to_rfc3339())
@@ -795,9 +795,9 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
            (id, lineage_id, generation, invocation_owner_key, provider_session_id,
             binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
             workspace_mode, runtime_provider, runtime_model, status, created_at)
-           VALUES ('generation-cancelled', 'session-r17', 1, ?1, 'provider-r17',
-                   'binding-r17', NULL, ?2, 'read_write', 'claude', 'opus',
-                   'active', ?3)"#,
+           VALUES ('generation-cancelled', 'session-r17', 1, $1, 'provider-r17',
+                   'binding-r17', NULL, $2, 'read_write', 'claude', 'opus',
+                   'active', $3)"#,
     )
     .bind(format!("{}:state_impl:worker", run_id))
     .bind(workspace_root.to_string_lossy().to_string())
@@ -970,7 +970,7 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
     assert_eq!(facts.ignored_late_output_count, 1);
     assert!(!facts.valid_required_outputs);
 
-    let source_status: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id = ?1")
+    let source_status: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id = $1")
         .bind(work_item_id)
         .fetch_one(&pool)
         .await
@@ -980,7 +980,7 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
         "P082-R17 source work item must be terminal after ignored late output settlement"
     );
     let session_status: String =
-        sqlx::query_scalar("SELECT status FROM session_generations WHERE id = ?1")
+        sqlx::query_scalar("SELECT status FROM session_generations WHERE id = $1")
             .bind("generation-cancelled")
             .fetch_one(&pool)
             .await
@@ -992,9 +992,9 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
     let closed_event_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
            FROM session_events
-           WHERE generation_id = ?1
+           WHERE generation_id = $1
              AND event_type = 'closed'
-             AND json_extract(details_json, '$.agent_execution_id') = ?2"#,
+             AND json_extract(details_json, '$.agent_execution_id') = $2"#,
     )
     .bind("generation-cancelled")
     .bind(agent_execution_id.to_string())
@@ -1007,7 +1007,7 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
     );
 
     let active_after: Option<String> = sqlx::query_scalar(
-        "SELECT generation_id FROM active_artifact_contracts WHERE run_id = ?1 AND contract_id = ?2",
+        "SELECT generation_id FROM active_artifact_contracts WHERE run_id = $1 AND contract_id = $2",
     )
     .bind(run_id.to_string())
     .bind("prepush_review_v1")
@@ -1041,9 +1041,9 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
     let ignored_generation: Option<(String, i64)> = sqlx::query_as(
         r#"SELECT output_settlement, source_generation_verified
            FROM artifact_contract_generations
-           WHERE run_id = ?1
-             AND contract_id = ?2
-             AND source_agent_execution_id = ?3
+           WHERE run_id = $1
+             AND contract_id = $2
+             AND source_agent_execution_id = $3
            ORDER BY created_at DESC
            LIMIT 1"#,
     )
@@ -1101,7 +1101,7 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
         "P082-R17 late-output quarantine must not create retry authority"
     );
     let side_effect_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM side_effects WHERE run_id = ?1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM side_effects WHERE run_id = $1")
             .bind(run_id.to_string())
             .fetch_one(&pool)
             .await
@@ -1340,16 +1340,16 @@ async fn assert_successful_import_respects_host_fence(host_fenced: bool) {
             AgentStatus::Running
         );
         assert_eq!(
-            sqlite_fixture::scalar!(
+            pg_test_support::scalar!(
                 i64;
                 &pool,
-                "SELECT COUNT(*) FROM artifact_contract_generations WHERE run_id = ?1",
+                "SELECT COUNT(*) FROM artifact_contract_generations WHERE run_id = $1",
                 run_id.to_string(),
             ),
             0
         );
         assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts WHERE run_id = ?1")
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts WHERE run_id = $1")
                 .bind(run_id.to_string())
                 .fetch_one(&pool)
                 .await
@@ -1420,7 +1420,7 @@ async fn assert_successful_import_respects_host_fence(host_fenced: bool) {
         .expect("work item");
     assert_eq!(item.status, db::work_item::WorkItemStatus::Completed);
     let agent_status: String =
-        sqlx::query_scalar("SELECT status FROM agent_executions WHERE id = ?1")
+        sqlx::query_scalar("SELECT status FROM agent_executions WHERE id = $1")
             .bind(agent_execution_id.to_string())
             .fetch_one(&pool)
             .await
@@ -1581,7 +1581,7 @@ async fn p082_retry_agent_execution_side_effect_rejection_increments_mutation_re
     let row = sqlx::query(
         r#"SELECT result_status, payload_json, error
            FROM command_journal
-           WHERE run_id = ?1 AND command_type = 'RetryStage'
+           WHERE run_id = $1 AND command_type = 'RetryStage'
            ORDER BY created_at DESC
            LIMIT 1"#,
     )
@@ -1614,7 +1614,7 @@ async fn p082_retry_agent_execution_side_effect_rejection_increments_mutation_re
     );
 
     let stage_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM stage_executions WHERE run_id = ?1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM stage_executions WHERE run_id = $1")
             .bind(run_id.to_string())
             .fetch_one(&pool)
             .await

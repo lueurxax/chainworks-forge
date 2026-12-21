@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::Result;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tracing::{info, warn};
 
 /// Bounded P075 startup evidence-orphan reconciliation summary.
@@ -25,7 +25,7 @@ pub struct StartupEvidenceOrphanSweepSummary {
 /// root increments counters but does not abort daemon startup; manual MCP
 /// reconciliation can still inspect individual roots later.
 pub async fn run_startup_evidence_orphan_sweep(
-    pool: &SqlitePool,
+    pool: &PgPool,
 ) -> Result<StartupEvidenceOrphanSweepSummary> {
     let runs = db::repos::runs::list_active(pool).await?;
     let mut roots = BTreeSet::new();
@@ -74,7 +74,7 @@ pub async fn run_startup_evidence_orphan_sweep(
 ///
 /// Filesystem enumeration is deliberately isolated from the readiness path:
 /// an unavailable artifact root must not make the operator shell disappear.
-pub fn spawn_startup_evidence_orphan_sweep(pool: SqlitePool) -> tokio::task::JoinHandle<()> {
+pub fn spawn_startup_evidence_orphan_sweep(pool: PgPool) -> tokio::task::JoinHandle<()> {
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         // sweep_evidence_orphans performs bounded synchronous directory I/O.
@@ -117,7 +117,7 @@ mod tests {
 
     #[tokio::test]
     async fn background_startup_sweep_recovers_active_run_orphan_without_blocking_startup() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         db::writer::register_shared_writer(
             &pool,
             Arc::new(db::writer::DbWriter::new(pool.clone())),

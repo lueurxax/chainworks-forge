@@ -5,14 +5,14 @@ use chrono::Utc;
 use db::write_class::WriteLane;
 use db::writer::{begin_registered_immediate_transaction, class_a_operation};
 use domain::ids::{AgentExecutionId, RunId};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{collections::HashSet, time::Duration};
 
 const SANDBOX_LIFETIME: &str = "seatbelt_label_v1";
 const BOUNDED_MODEL_API: &str = "bounded_model_api";
 
 pub struct LaunchObserver {
-    pool: SqlitePool,
+    pool: PgPool,
     run: RunId,
     stage: String,
     agent: String,
@@ -21,7 +21,7 @@ pub struct LaunchObserver {
 
 impl LaunchObserver {
     pub fn new(
-        pool: SqlitePool,
+        pool: PgPool,
         run: RunId,
         stage: String,
         agent: String,
@@ -55,7 +55,7 @@ impl LaunchObserver {
              JOIN agent_executions a ON a.id=c.agent_execution_id AND a.stage_execution_id=c.stage_execution_id
              JOIN stage_executions s ON s.id=c.stage_execution_id AND s.run_id=c.run_id
              JOIN runs r ON r.id=c.run_id
-             WHERE c.run_id=?1 AND c.stage_execution_id=?2 AND c.agent_execution_id=?3
+             WHERE c.run_id=$1 AND c.stage_execution_id=$2 AND c.agent_execution_id=$3
                AND c.owner_kind='stage_execution' AND c.owner_id=s.id
                AND c.claim_state='active' AND c.closed_at IS NULL
                AND c.superseded_at IS NULL AND c.superseding_work_item_id IS NULL
@@ -64,10 +64,10 @@ impl LaunchObserver {
                AND r.status='running' AND r.cancellation_requested_at IS NULL
                AND a.status='running' AND s.status='running' AND s.stage_id=r.current_state
                AND a.agent_id='proposal_writer'
-               AND (?4!='bounded_model_api' OR a.provider='ollama_text')
-               AND json_extract(w.payload_json,'$.task_name')='refine_proposal'
-               AND json_extract(w.payload_json,'$.workflow_output_execution')=a.id
-               AND json_extract(w.payload_json,'$.p058_claimed.agent_execution_id')=a.id",
+               AND ($4!='bounded_model_api' OR a.provider='ollama_text')
+               AND forge.field(w.payload_json,'$.task_name')='refine_proposal'
+               AND forge.field(w.payload_json,'$.workflow_output_execution')=a.id
+               AND forge.field(w.payload_json,'$.p058_claimed.agent_execution_id')=a.id",
         )
         .bind(self.run.to_string()).bind(&self.stage).bind(&self.agent).bind(kind)
         .fetch_optional(&mut **tx).await?;
@@ -79,11 +79,12 @@ impl LaunchObserver {
         let start = process.as_ref().map(|p| p.start.as_str());
         let sandbox = process.as_ref().map(|_| SANDBOX_LIFETIME);
         let inserted = sqlx::query(
-            "INSERT INTO workflow_proposal_provider_processes
-                (run_id,stage_execution_id,agent_execution_id,source_work_item_id,dispatch_key,process_kind,
-                 process_id,process_group_id,process_uid,process_start_identity,bound_at,terminated_at,sandbox_lifetime)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-             ON CONFLICT(run_id,agent_execution_id,dispatch_key) DO NOTHING",
+            "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::text AS stage_execution_id, ($3)::text AS agent_execution_id, ($4)::text AS source_work_item_id, ($5)::text AS dispatch_key, ($6)::text AS process_kind, ($7)::bigint AS process_id, ($8)::bigint AS process_group_id, ($9)::bigint AS process_uid, ($10)::text AS process_start_identity, ($11)::text AS bound_at, ($12)::text AS terminated_at, ($13)::text AS sandbox_lifetime
+)
+INSERT INTO workflow_proposal_provider_processes (run_id,stage_execution_id,agent_execution_id,source_work_item_id,dispatch_key,process_kind,process_id,process_group_id,process_uid,process_start_identity,bound_at,terminated_at,sandbox_lifetime)
+    SELECT excluded.run_id,excluded.stage_execution_id,excluded.agent_execution_id,excluded.source_work_item_id,excluded.dispatch_key,excluded.process_kind,excluded.process_id,excluded.process_group_id,excluded.process_uid,excluded.process_start_identity,excluded.bound_at,excluded.terminated_at,excluded.sandbox_lifetime FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM workflow_proposal_provider_processes WHERE (workflow_proposal_provider_processes.run_id=excluded.run_id AND workflow_proposal_provider_processes.agent_execution_id=excluded.agent_execution_id AND workflow_proposal_provider_processes.dispatch_key=excluded.dispatch_key))",
         )
         .bind(self.run.to_string()).bind(&self.stage).bind(&self.agent).bind(&source)
         .bind(&self.dispatch_key).bind(kind).bind(process_id).bind(group).bind(uid).bind(start)
@@ -92,9 +93,9 @@ impl LaunchObserver {
         ensure!(kind != BOUNDED_MODEL_API || inserted == 1, "bounded_model_api_already_admitted");
         let identical: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM workflow_proposal_provider_processes
-             WHERE run_id=? AND stage_execution_id=? AND agent_execution_id=? AND source_work_item_id=?
-               AND dispatch_key=? AND process_kind=? AND process_id IS ? AND process_group_id IS ?
-               AND process_uid IS ? AND process_start_identity IS ? AND sandbox_lifetime IS ?)",
+             WHERE run_id=$1 AND stage_execution_id=$2 AND agent_execution_id=$3 AND source_work_item_id=$4
+               AND dispatch_key=$5 AND process_kind=$6 AND process_id IS NOT DISTINCT FROM $7 AND process_group_id IS NOT DISTINCT FROM $8
+               AND process_uid IS NOT DISTINCT FROM $9 AND process_start_identity IS NOT DISTINCT FROM $10 AND sandbox_lifetime IS NOT DISTINCT FROM $11)",
         )
         .bind(self.run.to_string()).bind(&self.stage).bind(&self.agent).bind(&source)
         .bind(&self.dispatch_key).bind(kind).bind(process_id).bind(group).bind(uid).bind(start).bind(sandbox)
@@ -157,8 +158,8 @@ impl AcpLaunchObserver for LaunchObserver {
         )
         .await?;
         let changed = sqlx::query(
-            "UPDATE workflow_proposal_provider_processes SET terminated_at=?
-             WHERE run_id=? AND stage_execution_id=? AND agent_execution_id=? AND dispatch_key=?
+            "UPDATE workflow_proposal_provider_processes SET terminated_at=$1
+             WHERE run_id=$2 AND stage_execution_id=$3 AND agent_execution_id=$4 AND dispatch_key=$5
                AND process_kind='bounded_model_api' AND terminated_at IS NULL",
         )
         .bind(Utc::now().to_rfc3339()).bind(self.run.to_string()).bind(&self.stage).bind(&self.agent)
@@ -171,7 +172,7 @@ impl AcpLaunchObserver for LaunchObserver {
 /// P058 may skip force detach only for a staged retained proposal whose
 /// current work item and durable provider bindings can all be reconciled.
 pub async fn allows_startup_staged_recovery(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &str,
     agent: &str,
@@ -189,7 +190,7 @@ pub async fn allows_startup_staged_recovery(
          LEFT JOIN workflow_output_recovery_sources r ON r.run_id=d.run_id AND r.agent_execution_id=d.agent_execution_id
          LEFT JOIN workflow_proposal_draft_successors s ON s.run_id=d.run_id AND s.agent_execution_id=d.agent_execution_id
          LEFT JOIN workflow_proposal_draft_revisions root ON root.run_id=s.run_id AND root.draft_revision_id=s.root_revision_id
-         WHERE d.run_id=? AND d.stage_execution_id=? AND d.agent_execution_id=? AND d.task_name='refine_proposal'
+         WHERE d.run_id=$1 AND d.stage_execution_id=$2 AND d.agent_execution_id=$3 AND d.task_name='refine_proposal'
            AND NOT EXISTS(SELECT 1 FROM workflow_output_generations g WHERE g.run_id=d.run_id AND g.agent_execution_id=d.agent_execution_id)",
     )
     .bind(run.to_string()).bind(stage).bind(agent).fetch_optional(pool).await?;
@@ -202,7 +203,7 @@ pub async fn allows_startup_staged_recovery(
 /// A stage can use its ordinary dispatch path when there is no staged response
 /// from the reclaimed item. An existing staged response needs termination proof.
 pub async fn allows_interrupted_restore(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &str,
     work_item: &str,
@@ -212,14 +213,14 @@ pub async fn allows_interrupted_restore(
         "SELECT COALESCE(r.source_agent_execution_id, root.source_agent_execution_id,d.agent_execution_id)
          FROM workflow_output_submissions d
          JOIN workflow_output_submission_origins o ON o.run_id=d.run_id AND o.agent_execution_id=d.agent_execution_id
-           AND o.stage_execution_id=d.stage_execution_id AND o.source_work_item_id=?3
+           AND o.stage_execution_id=d.stage_execution_id AND o.source_work_item_id=$3
          JOIN artifact_source_generation_claims c ON c.run_id=d.run_id AND c.stage_execution_id=d.stage_execution_id
-           AND c.agent_execution_id=d.agent_execution_id AND c.source_work_item_id=?3 AND c.claim_state='superseded'
+           AND c.agent_execution_id=d.agent_execution_id AND c.source_work_item_id=$3 AND c.claim_state='superseded'
          JOIN agent_executions a ON a.id=d.agent_execution_id AND a.status='cancelled'
          LEFT JOIN workflow_output_recovery_sources r ON r.run_id=d.run_id AND r.agent_execution_id=d.agent_execution_id
          LEFT JOIN workflow_proposal_draft_successors s ON s.run_id=d.run_id AND s.agent_execution_id=d.agent_execution_id
          LEFT JOIN workflow_proposal_draft_revisions root ON root.run_id=s.run_id AND root.draft_revision_id=s.root_revision_id
-         WHERE d.run_id=?1 AND d.stage_execution_id=?2 AND d.agent_execution_id<>?4 AND d.task_name='refine_proposal'
+         WHERE d.run_id=$1 AND d.stage_execution_id=$2 AND d.agent_execution_id<>$4 AND d.task_name='refine_proposal'
            AND NOT EXISTS(SELECT 1 FROM workflow_output_generations g WHERE g.run_id=d.run_id AND g.agent_execution_id=d.agent_execution_id)
          ORDER BY d.created_at DESC,d.agent_execution_id DESC LIMIT 1",
     )
@@ -240,7 +241,7 @@ pub async fn allows_interrupted_restore(
 /// A new stage retry may carry the original root and later amendments. Check
 /// its original author and any prior repair dispatches on that root.
 pub async fn allows_bound_retry_restore(
-    pool: &SqlitePool,
+    pool: &PgPool,
     revision: &db::repos::workflow_outputs::drafts::DraftRevision,
     current_agent: &str,
 ) -> Result<bool> {
@@ -257,7 +258,7 @@ pub async fn allows_bound_retry_restore(
 /// Private file capture needs the exact current claim and the same process
 /// termination evidence as staged recovery.
 pub async fn allows_current_file_capture(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &str,
     agent: &str,
@@ -270,7 +271,7 @@ pub async fn allows_current_file_capture(
               AND c.source_work_item_id=p.source_work_item_id
             JOIN work_items w ON w.id=c.source_work_item_id AND w.run_id=c.run_id
             JOIN runs r ON r.id=c.run_id
-            WHERE p.run_id=? AND p.stage_execution_id=? AND p.agent_execution_id=?
+            WHERE p.run_id=$1 AND p.stage_execution_id=$2 AND p.agent_execution_id=$3
               AND p.dispatch_key='primary' AND c.owner_kind='stage_execution' AND c.owner_id=c.stage_execution_id
               AND c.claim_state='active' AND c.closed_at IS NULL
               AND c.superseded_at IS NULL AND c.superseding_work_item_id IS NULL
@@ -310,7 +311,7 @@ struct ProcessRecord {
 }
 
 async fn prove_processes(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     source: &str,
     work: Option<(&str, &str)>,
@@ -320,12 +321,12 @@ async fn prove_processes(
         "SELECT p.agent_execution_id,p.dispatch_key,p.process_kind,p.process_id,p.process_group_id,
                 p.process_uid,p.process_start_identity,p.terminated_at,p.sandbox_lifetime
          FROM workflow_proposal_provider_processes p
-         WHERE p.run_id=?1 AND (?5 IS NULL OR p.agent_execution_id<>?5)
-           AND (p.agent_execution_id=?2 OR (p.stage_execution_id=?3 AND p.source_work_item_id=?4)
+         WHERE p.run_id=$1 AND ($5::text IS NULL OR p.agent_execution_id<>$5)
+           AND (p.agent_execution_id=$2 OR (p.stage_execution_id=$3 AND p.source_work_item_id=$4)
              OR EXISTS(
                SELECT 1 FROM workflow_proposal_draft_revisions r
                JOIN workflow_proposal_draft_grants g ON g.root_revision_id=r.root_revision_id
-               WHERE r.run_id=?1 AND r.source_agent_execution_id=?2 AND r.parent_revision_id IS NULL
+               WHERE r.run_id=$1 AND r.source_agent_execution_id=$2 AND r.parent_revision_id IS NULL
                  AND g.current_agent_execution_id=p.agent_execution_id AND p.dispatch_key='draft_repair:'||g.grant_id
              ))",
     )
@@ -393,10 +394,10 @@ async fn prove_processes(
         )
         .await?;
         let changed = sqlx::query(
-            "UPDATE workflow_proposal_provider_processes SET terminated_at=COALESCE(terminated_at,?)
-             WHERE run_id=? AND agent_execution_id=? AND dispatch_key=? AND process_kind='subprocess'
-               AND process_id=? AND process_group_id=? AND process_uid=? AND process_start_identity=?
-               AND sandbox_lifetime=?",
+            "UPDATE workflow_proposal_provider_processes SET terminated_at=COALESCE(terminated_at,$1)
+             WHERE run_id=$2 AND agent_execution_id=$3 AND dispatch_key=$4 AND process_kind='subprocess'
+               AND process_id=$5 AND process_group_id=$6 AND process_uid=$7 AND process_start_identity=$8
+               AND sandbox_lifetime=$9",
         )
         .bind(Utc::now().to_rfc3339()).bind(run.to_string()).bind(&row.agent_execution_id)
         .bind(&row.dispatch_key).bind(pid).bind(group).bind(uid).bind(start).bind(SANDBOX_LIFETIME)

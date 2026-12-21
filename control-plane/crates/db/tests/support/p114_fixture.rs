@@ -4,11 +4,11 @@ use db::repos::workflow_outputs::{self as outputs, drafts::*};
 use db::writer::{register_shared_writer, DbWriter};
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub struct Fixture {
-    pub pool: SqlitePool,
+    pub pool: PgPool,
     pub basis: DraftBasis,
     pub stage: String,
     pub agent: String,
@@ -19,18 +19,18 @@ impl Fixture {
     }
 
     pub async fn seed_with_body(url: &str, body: &str) -> Result<Self> {
-        let pool = db::pool::create_pool(url).await?;
+        let pool = crate::pg_fixture::open(url).await?;
         register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
         let run = RunId::new();
         let stage = StageExecutionId::new().to_string();
         let idea = IdeaId::new().to_string();
         let agent = AgentExecutionId::new().to_string();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'test','test','now')")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'test','test','now')")
             .bind(&idea)
             .execute(&pool)
             .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES (?,?,'running','wf','wf','unused','unused','now','refine')").bind(run.to_string()).bind(idea).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'refine','refine','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES ($1,$2,'running','wf','wf','unused','unused','now','refine')").bind(run.to_string()).bind(idea).execute(&pool).await?;
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'refine','refine','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
         let backlog = BTreeMap::from([(
             "score_lift_backlog".into(),
             json!({"review_pass_id":"pass-a","items":[{"id":"A"},{"id":"B"}]}).to_string(),
@@ -48,10 +48,10 @@ impl Fixture {
             },
         )
         .await?;
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,'proposal_writer','test','running','now')").bind(&agent).bind(&stage).bind(&stage).execute(&pool).await?;
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'proposal_writer','test','running','now')").bind(&agent).bind(&stage).bind(&stage).execute(&pool).await?;
         let payload = json!({"task_name":"refine_proposal","agent_id":"proposal_writer","stage_execution_id":stage,"task_inputs":["score_lift_backlog"],"task_outputs":["proposal_current","proposal_revision_summary","proposal_feedback_coverage"],"workflow_output_generation":1,"workflow_output_execution":agent,"workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":agent}});
-        sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES (?,'invoke_agent',?,'running',?,'refine','now','now')").bind(&agent).bind(payload.to_string()).bind(run.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES (?1,?2,?2,?3,?3,'now','now')").bind(run.to_string()).bind(&stage).bind(&agent).execute(&pool).await?;
+        sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,'refine','now','now')").bind(&agent).bind(payload.to_string()).bind(run.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$3,'now','now')").bind(run.to_string()).bind(&stage).bind(&agent).execute(&pool).await?;
         let input = outputs::read_at(&pool, run, "score_lift_backlog", 1)
             .await?
             .unwrap();

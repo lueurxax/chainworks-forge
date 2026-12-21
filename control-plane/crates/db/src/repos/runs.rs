@@ -1,13 +1,70 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
+pub use crate::session_store::authority::native::start::Start;
 use domain::ids::{IdeaId, RunId};
 use domain::run::{Run, RunStatus};
 
 use crate::writer::begin_registered_immediate_transaction;
 
-pub async fn insert(pool: &SqlitePool, run: &Run) -> Result<()> {
+pub(crate) mod postgres;
+
+pub use crate::session_store::reader::diagnostics::Metadata;
+
+/// Read the presence of optional records together. Rows with records still
+/// use their existing readers, including the side-effect authorization check.
+pub async fn operator_metadata(pool: &PgPool, ids: &[&str], operator: bool) -> Result<Vec<Metadata>> {
+    use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
+    if let Some(reader) = crate::session_store::reader::Reader::operator(pool).await? {
+        return reader.run_metadata(ids, operator).await;
+    }
+    Ok(sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM artifact_contract_summaries WHERE run_id=ids.value
+                       AND contract_id=$2 AND is_active=1) AS assessment,
+                CASE WHEN $3 THEN
+                    EXISTS(SELECT 1 FROM p114_run_admissions WHERE run_id=ids.value)
+                    OR EXISTS(SELECT 1 FROM rollout_contract_checks WHERE run_id=ids.value
+                              AND lifecycle_state='terminal') ELSE false END AS rollout,
+                CASE WHEN $3 THEN EXISTS(SELECT 1 FROM code_writer_completion_receipt_links
+                                         WHERE run_id=ids.value) ELSE false END AS receipts,
+                CASE WHEN $3 THEN EXISTS(SELECT 1 FROM side_effects WHERE run_id=ids.value)
+                     ELSE false END AS effects
+         FROM forge.entries($1) ids ORDER BY ids.key::bigint",
+    )
+    .bind(serde_json::to_string(ids)?)
+    .bind(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID)
+    .bind(operator)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The declared transport and both generation numbers belong to one read snapshot.
+#[derive(sqlx::FromRow)]
+pub struct TransportSnapshot {
+    pub workflow_snapshot_json: Option<String>,
+    pub generation: Option<i64>,
+    pub base_generation: Option<i64>,
+}
+
+pub async fn transport_snapshot(pool: &PgPool, id: RunId) -> Result<TransportSnapshot> {
+    if let Some(owner) = postgres::owner(pool).await? {
+        return postgres::transport_snapshot(&owner, id).await;
+    }
+    sqlx::query_as(
+        "SELECT r.workflow_snapshot_json,g.generation,g.base_generation FROM runs r
+         LEFT JOIN workflow_output_generations g ON g.run_id=r.id
+         WHERE r.id=$1 ORDER BY g.generation DESC LIMIT 1",
+    )
+    .bind(id.to_string())
+    .fetch_optional(pool)
+    .await?
+    .context("rollout readback run not found")
+}
+
+
+
+pub async fn insert(pool: &PgPool, run: &Run) -> Result<()> {
     let mut tx = begin_registered_immediate_transaction(
         pool,
         crate::writer::class_a_operation(
@@ -23,7 +80,7 @@ pub async fn insert(pool: &SqlitePool, run: &Run) -> Result<()> {
     Ok(())
 }
 
-pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, run: &Run) -> Result<()> {
+pub async fn insert_tx(tx: &mut Transaction<'_, Postgres>, run: &Run) -> Result<()> {
     insert_run_query(run)
         .execute(&mut **tx)
         .await
@@ -31,9 +88,12 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Sqlite>, run: &Run) -> Result<()
     Ok(())
 }
 
-pub async fn find_by_id(pool: &SqlitePool, id: RunId) -> Result<Option<Run>> {
+pub async fn find_by_id(pool: &PgPool, id: RunId) -> Result<Option<Run>> {
+    if let Some(owner) = postgres::owner(pool).await? {
+        return postgres::find_by_id(&owner, id).await;
+    }
     let id_str = id.to_string();
-    let query = format!("SELECT {SELECT_COLS} FROM runs WHERE id = ?1");
+    let query = format!("SELECT {SELECT_COLS} FROM runs WHERE id = $1");
     let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(id_str)
         .fetch_optional(pool)
@@ -43,9 +103,9 @@ pub async fn find_by_id(pool: &SqlitePool, id: RunId) -> Result<Option<Run>> {
     row.map(|r| parse_run_row(&r)).transpose()
 }
 
-pub async fn find_by_id_tx(tx: &mut Transaction<'_, Sqlite>, id: RunId) -> Result<Option<Run>> {
+pub async fn find_by_id_tx(tx: &mut Transaction<'_, Postgres>, id: RunId) -> Result<Option<Run>> {
     let id_str = id.to_string();
-    let query = format!("SELECT {SELECT_COLS} FROM runs WHERE id = ?1");
+    let query = format!("SELECT {SELECT_COLS} FROM runs WHERE id = $1");
     let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(id_str)
         .fetch_optional(&mut **tx)
@@ -55,10 +115,13 @@ pub async fn find_by_id_tx(tx: &mut Transaction<'_, Sqlite>, id: RunId) -> Resul
     row.map(|r| parse_run_row(&r)).transpose()
 }
 
-pub async fn list_by_idea(pool: &SqlitePool, idea_id: IdeaId) -> Result<Vec<Run>> {
+pub async fn list_by_idea(pool: &PgPool, idea_id: IdeaId) -> Result<Vec<Run>> {
+    if let Some(owner) = postgres::owner(pool).await? {
+        return postgres::list_by_idea(&owner, idea_id).await;
+    }
     let idea_id_str = idea_id.to_string();
     let query =
-        format!("SELECT {SELECT_COLS} FROM runs WHERE idea_id = ?1 ORDER BY started_at DESC");
+        format!("SELECT {SELECT_COLS} FROM runs WHERE idea_id = $1 ORDER BY started_at DESC");
     let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(idea_id_str)
         .fetch_all(pool)
@@ -70,9 +133,9 @@ pub async fn list_by_idea(pool: &SqlitePool, idea_id: IdeaId) -> Result<Vec<Run>
 
 /// Reject known continuation reservations before StartRun probes caller paths.
 /// The insert trigger remains the authority for a reservation racing this read.
-pub async fn check_continuation_start_guard(pool: &SqlitePool, idea_id: IdeaId) -> Result<()> {
+pub async fn check_continuation_start_guard(pool: &PgPool, idea_id: IdeaId) -> Result<()> {
     let reserved: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM run_continuations WHERE idea_id=? AND phase IN ('preparing','prepared','needs_reconciliation','aborting'))",
+        "SELECT EXISTS(SELECT 1 FROM run_continuations WHERE idea_id=$1 AND phase IN ('preparing','prepared','needs_reconciliation','aborting'))",
     )
     .bind(idea_id.to_string())
     .fetch_one(pool)
@@ -84,7 +147,10 @@ pub async fn check_continuation_start_guard(pool: &SqlitePool, idea_id: IdeaId) 
     Ok(())
 }
 
-pub async fn list_active(pool: &SqlitePool) -> Result<Vec<Run>> {
+pub async fn list_active(pool: &PgPool) -> Result<Vec<Run>> {
+    if let Some(owner) = postgres::owner(pool).await? {
+        return postgres::list_active(&owner).await;
+    }
     let query = format!(
         "SELECT {SELECT_COLS} FROM runs WHERE status NOT IN ('completed', 'failed', 'cancelled') ORDER BY started_at DESC"
     );
@@ -97,7 +163,7 @@ pub async fn list_active(pool: &SqlitePool) -> Result<Vec<Run>> {
 }
 
 /// Recovery selects execution owners, not all operator-visible blocked history.
-pub async fn list_recoverable(pool: &SqlitePool) -> Result<Vec<Run>> {
+pub async fn list_recoverable(pool: &PgPool) -> Result<Vec<Run>> {
     let query = format!(
         "SELECT {SELECT_COLS} FROM runs WHERE status NOT IN ('completed','failed','cancelled') AND NOT EXISTS (SELECT 1 FROM run_execution_fences f WHERE f.source_run_id=runs.id) ORDER BY started_at DESC"
     );
@@ -108,10 +174,13 @@ pub async fn list_recoverable(pool: &SqlitePool) -> Result<Vec<Run>> {
     rows.iter().map(parse_run_row).collect()
 }
 
-pub async fn list_completed(pool: &SqlitePool, limit: i64) -> Result<Vec<Run>> {
+pub async fn list_completed(pool: &PgPool, limit: i64) -> Result<Vec<Run>> {
     let limit = limit.clamp(1, 1000);
+    if let Some(owner) = postgres::owner(pool).await? {
+        return postgres::list_completed(&owner, limit).await;
+    }
     let query = format!(
-        "SELECT {SELECT_COLS} FROM runs WHERE status = 'completed' ORDER BY completed_at DESC, started_at DESC LIMIT ?1"
+        "SELECT {SELECT_COLS} FROM runs WHERE status = 'completed' ORDER BY completed_at DESC, started_at DESC LIMIT $1"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(limit)
@@ -122,7 +191,46 @@ pub async fn list_completed(pool: &SqlitePool, limit: i64) -> Result<Vec<Run>> {
     rows.iter().map(|r| parse_run_row(r)).collect()
 }
 
-pub async fn update_status(pool: &SqlitePool, id: RunId, status: RunStatus) -> Result<()> {
+/// Only a settled grant of the current attempt can end a manual wait. The
+/// control commit publishes this change with the decision and its AdvanceRun.
+/// Keep the wait for post-approval tasks, cancellation and competing gates.
+pub async fn resume_granted_gate_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run: RunId,
+    stage: domain::ids::StageExecutionId,
+    approval: domain::ids::ApprovalId,
+) -> Result<bool> {
+    let result = sqlx::query(
+        "UPDATE runs SET status='running'
+         WHERE id=$1 AND status='waiting_approval' AND completed_at IS NULL
+           AND cancellation_requested_at IS NULL AND cancellation_settled_at IS NULL
+           AND EXISTS (
+             SELECT 1 FROM stage_executions s
+             JOIN approvals a ON a.run_id=s.run_id AND a.stage_id=s.stage_id
+             LEFT JOIN workflow_gate_approval_attempts l ON l.approval_id=a.id
+             WHERE s.run_id=runs.id AND s.stage_id=runs.current_state AND s.id=$2
+               AND s.stage_type='manual_gate' AND s.status='completed'
+               AND s.settlement_kind='completed' AND s.completed_at IS NOT NULL
+               AND a.id=$3 AND a.decision='granted' AND a.decided_at IS NOT NULL
+               AND (l.approval_id IS NULL OR l.stage_execution_id=s.id)
+               AND s.id=(SELECT n.id FROM stage_executions n
+                         WHERE n.run_id=s.run_id AND n.stage_id=s.stage_id
+                         ORDER BY n.iteration DESC,n.attempt_number DESC,n.started_at DESC,n.rowid DESC LIMIT 1))
+           AND NOT EXISTS (SELECT 1 FROM stage_executions t WHERE t.run_id=runs.id
+                           AND t.status='waiting_approval')
+           AND NOT EXISTS (SELECT 1 FROM approvals p WHERE p.run_id=runs.id
+                           AND p.decision IN ('pending','requested'))",
+    )
+    .bind(run.to_string())
+    .bind(stage.to_string())
+    .bind(approval.to_string())
+    .execute(&mut **tx)
+    .await
+    .context("resume granted manual gate")?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn update_status(pool: &PgPool, id: RunId, status: RunStatus) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(pool, "runs.update_status").await?;
     update_status_tx(&mut tx, id, status).await?;
     tx.commit().await?;
@@ -130,13 +238,13 @@ pub async fn update_status(pool: &SqlitePool, id: RunId, status: RunStatus) -> R
 }
 
 pub async fn update_status_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: RunId,
     status: RunStatus,
 ) -> Result<()> {
     let id_str = id.to_string();
     let status_str = status.to_string();
-    sqlx::query(r#"UPDATE runs SET status = ?1 WHERE id = ?2"#)
+    sqlx::query(r#"UPDATE runs SET status = $1 WHERE id = $2"#)
         .bind(status_str)
         .bind(id_str)
         .execute(&mut **tx)
@@ -151,21 +259,32 @@ pub async fn update_status_tx(
 }
 
 /// Update the current_state for a workflow-driven run.
-pub async fn update_current_state(pool: &SqlitePool, id: RunId, state: &str) -> Result<()> {
+pub async fn update_current_state(pool: &PgPool, id: RunId, state: &str) -> Result<()> {
+    let mut tx =
+        crate::writer::begin_repository_transaction(pool, "runs.update_current_state").await?;
+    update_current_state_tx(&mut tx, id, state).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Update workflow state in the caller's existing transaction.
+pub async fn update_current_state_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RunId,
+    state: &str,
+) -> Result<()> {
     let id_str = id.to_string();
-    crate::execute_repository_write!(
-        pool,
-        "runs.update_current_state",
-        sqlx::query(r#"UPDATE runs SET current_state = ?1 WHERE id = ?2"#)
-            .bind(state)
-            .bind(id_str)
-    )
-    .context("update run current_state")?;
+    sqlx::query(r#"UPDATE runs SET current_state = $1 WHERE id = $2"#)
+        .bind(state)
+        .bind(id_str)
+        .execute(&mut **tx)
+        .await
+        .context("update run current_state")?;
     Ok(())
 }
 
 pub async fn update_drift_detection(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: RunId,
     detected_at: DateTime<Utc>,
     details_json: &str,
@@ -174,7 +293,7 @@ pub async fn update_drift_detection(
         pool,
         "runs.update_drift_detection",
         sqlx::query(
-            r#"UPDATE runs SET drift_detected_at = ?1, drift_details_json = ?2 WHERE id = ?3"#
+            r#"UPDATE runs SET drift_detected_at = $1, drift_details_json = $2 WHERE id = $3"#
         )
         .bind(detected_at.to_rfc3339())
         .bind(details_json)
@@ -186,7 +305,7 @@ pub async fn update_drift_detection(
 
 /// Transition a run into the Cancelling state with a cancellation timestamp.
 pub async fn mark_cancelling(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: RunId,
     requested_at: DateTime<Utc>,
 ) -> Result<()> {
@@ -206,13 +325,13 @@ pub async fn mark_cancelling(
 }
 
 pub async fn mark_cancelling_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: RunId,
     requested_at: DateTime<Utc>,
 ) -> Result<()> {
     let id_str = id.to_string();
     let status = RunStatus::Cancelling.to_string();
-    sqlx::query(r#"UPDATE runs SET status = ?1, cancellation_requested_at = ?2 WHERE id = ?3"#)
+    sqlx::query(r#"UPDATE runs SET status = $1, cancellation_requested_at = $2 WHERE id = $3"#)
         .bind(status)
         .bind(requested_at.to_rfc3339())
         .bind(id_str)
@@ -222,7 +341,7 @@ pub async fn mark_cancelling_tx(
     Ok(())
 }
 
-pub async fn mark_cancelled(pool: &SqlitePool, id: RunId, settled_at: DateTime<Utc>) -> Result<()> {
+pub async fn mark_cancelled(pool: &PgPool, id: RunId, settled_at: DateTime<Utc>) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(pool, "runs.mark_cancelled").await?;
     mark_cancelled_tx(&mut tx, id, settled_at).await?;
     tx.commit().await?;
@@ -230,14 +349,14 @@ pub async fn mark_cancelled(pool: &SqlitePool, id: RunId, settled_at: DateTime<U
 }
 
 pub async fn mark_cancelled_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: RunId,
     settled_at: DateTime<Utc>,
 ) -> Result<()> {
     let id_str = id.to_string();
     let settled_at_str = settled_at.to_rfc3339();
     let status = RunStatus::Cancelled.to_string();
-    sqlx::query(r#"UPDATE runs SET status = ?1, cancellation_settled_at = ?2 WHERE id = ?3"#)
+    sqlx::query(r#"UPDATE runs SET status = $1, cancellation_settled_at = $2 WHERE id = $3"#)
         .bind(status)
         .bind(settled_at_str)
         .bind(id_str)
@@ -252,7 +371,7 @@ pub async fn mark_cancelled_tx(
 }
 
 pub async fn update_cancellation_settlement_log(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: RunId,
     settlement_log: &str,
 ) -> Result<()> {
@@ -274,11 +393,11 @@ pub async fn update_cancellation_settlement_log(
 }
 
 pub async fn update_cancellation_settlement_log_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: RunId,
     settlement_log: &str,
 ) -> Result<()> {
-    sqlx::query(r#"UPDATE runs SET cancellation_settlement_log = ?1 WHERE id = ?2"#)
+    sqlx::query(r#"UPDATE runs SET cancellation_settlement_log = $1 WHERE id = $2"#)
         .bind(settlement_log)
         .bind(id.to_string())
         .execute(&mut **tx)
@@ -288,7 +407,7 @@ pub async fn update_cancellation_settlement_log_tx(
 }
 
 pub async fn finalize_cancellation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: RunId,
     settled_at: DateTime<Utc>,
     settlement_log: &str,
@@ -299,8 +418,8 @@ pub async fn finalize_cancellation(
         "runs.finalize_cancellation",
         sqlx::query(
             r#"UPDATE runs
-           SET status = ?1, cancellation_settled_at = ?2, cancellation_settlement_log = ?3
-           WHERE id = ?4"#,
+           SET status = $1, cancellation_settled_at = $2, cancellation_settlement_log = $3
+           WHERE id = $4"#,
         )
         .bind(status)
         .bind(settled_at.to_rfc3339())
@@ -312,7 +431,7 @@ pub async fn finalize_cancellation(
 }
 
 pub async fn mark_completed(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: RunId,
     completed_at: DateTime<Utc>,
 ) -> Result<()> {
@@ -323,14 +442,14 @@ pub async fn mark_completed(
 }
 
 pub async fn mark_completed_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: RunId,
     completed_at: DateTime<Utc>,
 ) -> Result<()> {
     let id_str = id.to_string();
     let completed_at_str = completed_at.to_rfc3339();
     let status = RunStatus::Completed.to_string();
-    sqlx::query(r#"UPDATE runs SET status = ?1, completed_at = ?2 WHERE id = ?3"#)
+    sqlx::query(r#"UPDATE runs SET status = $1, completed_at = $2 WHERE id = $3"#)
         .bind(status)
         .bind(completed_at_str)
         .bind(id_str)
@@ -346,7 +465,7 @@ pub async fn mark_completed_tx(
 
 /// Update worktree fields after provisioning (Proposal 007).
 pub async fn update_worktree_fields(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: RunId,
     worktree_root: &str,
     base_branch: &str,
@@ -355,7 +474,7 @@ pub async fn update_worktree_fields(
 ) -> Result<()> {
     let id_str = id.to_string();
     crate::execute_repository_write!(pool, "runs.update_worktree_fields", sqlx::query(
-        r#"UPDATE runs SET worktree_root = ?1, base_branch = ?2, base_revision = ?3, target_branch = ?4 WHERE id = ?5"#,
+        r#"UPDATE runs SET worktree_root = $1, base_branch = $2, base_revision = $3, target_branch = $4 WHERE id = $5"#,
     )
     .bind(worktree_root)
     .bind(base_branch)

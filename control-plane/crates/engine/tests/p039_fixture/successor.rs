@@ -3,12 +3,12 @@ use domain::{ids::RunId, run::Run};
 use engine::run_carry_forward::{
     preview::PreparedPlan, CarryForwardFinalizer, ManifestV1, PreparationJob, PreparationLane,
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{path::PathBuf, sync::Arc};
 use uuid::Uuid;
 
 pub(super) async fn prepare(
-    pool: &SqlitePool,
+    pool: &PgPool,
     source_run: RunId,
     prepared: PreparedPlan,
     owned: PathBuf,
@@ -60,7 +60,7 @@ pub(super) async fn prepare(
 }
 
 pub(super) async fn activate(
-    pool: &SqlitePool,
+    pool: &PgPool,
     op: &continuations::Continuation,
     manifest: &ManifestV1,
 ) -> Run {

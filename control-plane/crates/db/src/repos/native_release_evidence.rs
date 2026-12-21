@@ -44,10 +44,21 @@ impl Evidence {
     }
 }
 
-pub async fn verified_conn(
-    conn: &mut sqlx::SqliteConnection,
-    effect: &SideEffect,
-) -> Result<Evidence> {
+/// Execution binding used by both publication ledgers. Each reader must
+/// additionally check the exact accepted generation and producing actor.
+#[derive(Deserialize)]
+pub(super) struct EffectIdentity {
+    pub(super) id: SideEffectId,
+    pub(super) run_id: RunId,
+    stage_execution_id: StageExecutionId,
+    agent_execution_id: Option<AgentExecutionId>,
+    pub(super) effect_kind: EffectKind,
+    request_fingerprint: String,
+    pub(super) expected_evidence_json: Option<String>,
+    observed_evidence_summary_json: Option<String>,
+}
+
+pub(super) fn decode_effect(effect: &EffectIdentity) -> Result<Evidence> {
     let raw = effect
         .observed_evidence_summary_json
         .as_deref()
@@ -80,10 +91,28 @@ pub async fn verified_conn(
             ),
         "missing or unexpected release publication"
     );
+    Ok(e)
+}
+
+pub async fn verified_conn(
+    conn: &mut sqlx::PgConnection,
+    effect: &SideEffect,
+) -> Result<Evidence> {
+    let e = decode_effect(&EffectIdentity {
+        id: effect.id.clone(),
+        run_id: effect.run_id,
+        stage_execution_id: effect.stage_execution_id,
+        agent_execution_id: effect.agent_execution_id,
+        effect_kind: effect.effect_kind.clone(),
+        request_fingerprint: effect.request_fingerprint.clone(),
+        expected_evidence_json: effect.expected_evidence_json.clone(),
+        observed_evidence_summary_json: effect.observed_evidence_summary_json.clone(),
+    })?;
     if let Some(generation) = e.accepted_generation {
-        let record = workflow_outputs::read_at_conn(conn, effect.run_id, output_name, generation)
-            .await?
-            .context("accepted release output missing")?;
+        let record =
+            workflow_outputs::read_at_conn(conn, effect.run_id, &e.output_name, generation)
+                .await?
+                .context("accepted release output missing")?;
         ensure!(
             record.generation == generation
                 && record.sha256 == e.sha256

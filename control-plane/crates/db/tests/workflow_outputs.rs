@@ -1,61 +1,16 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 use anyhow::Result;
 use db::repos::workflow_outputs::{self as outputs, CommitOutputs, OutputError};
-use db::writer::{register_shared_writer, DbWriter};
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
-struct Execution {
-    run: RunId,
-    stage: String,
-    agent: String,
-}
+include!("support/workflow_execution.rs");
+#[path = "support/proof_tests.rs"]
+mod proof_tests;
 
 impl Execution {
-    async fn seed(pool: &SqlitePool) -> Result<Self> {
-        let run = RunId::new();
-        let idea = IdeaId::new().to_string();
-        let stage = StageExecutionId::new().to_string();
-        sqlx::query("INSERT INTO ideas (id,title,body,created_at) VALUES (?,'test','test','now')")
-            .bind(&idea)
-            .execute(pool)
-            .await?;
-        sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state)
-                     VALUES (?,?,'running','wf','wf','unused','unused','now','review')")
-            .bind(run.to_string()).bind(idea).execute(pool).await?;
-        sqlx::query("INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at) VALUES (?,?,'review','review','running','now')")
-            .bind(&stage).bind(run.to_string()).execute(pool).await?;
-        let mut exec = Self {
-            run,
-            stage,
-            agent: String::new(),
-        };
-        exec.agent = exec.new_agent(pool, "review", 0).await?;
-        Ok(exec)
-    }
-
-    async fn new_agent(&self, pool: &SqlitePool, task: &str, generation: i64) -> Result<String> {
-        let agent = AgentExecutionId::new().to_string();
-        sqlx::query("INSERT INTO agent_executions (id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,'fred','test','running','now')")
-            .bind(&agent).bind(&self.stage).bind(&self.stage).execute(pool).await?;
-        let payload = json!({
-            "task_name":task, "agent_id":"fred", "stage_execution_id": self.stage,
-            "task_inputs": ["backlog"], "task_outputs": ["a", "b"],
-            "declared_outputs": [{"output_name":"a","companion_output_name":"human"}],
-            "workflow_output_generation":generation, "workflow_output_execution":agent,
-            "workflow_data_plane":"forge_api_v1", "p058_claimed":{"agent_execution_id":agent}
-        });
-        sqlx::query("INSERT INTO work_items (id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES (?,'invoke_agent',?,'running',?,'review','now','now')")
-            .bind(&agent).bind(payload.to_string()).bind(self.run.to_string()).execute(pool).await?;
-        sqlx::query("INSERT INTO artifact_source_generation_claims
-            (run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at)
-            VALUES (?1,?2,?2,?3,?3,'now','now')")
-            .bind(self.run.to_string()).bind(&self.stage).bind(&agent).execute(pool).await?;
-        Ok(agent)
-    }
-
     fn request<'a>(
         &'a self,
         key: &'a str,
@@ -92,15 +47,14 @@ fn values(data: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-async fn pool(url: &str) -> Result<SqlitePool> {
-    let pool = db::pool::create_pool(url).await?;
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
+async fn pool(url: &str) -> Result<PgPool> {
+    let pool = crate::pg_fixture::registered(url).await?;
     Ok(pool)
 }
 
 #[tokio::test]
 async fn snapshot_bundle_cas_idempotency_scope_and_transaction_rollback() -> Result<()> {
-    let pool = pool("sqlite::memory:").await?;
+    let pool = pool("").await?;
     let e = Execution::seed(&pool).await?;
     let other = Execution::seed(&pool).await?;
     let first = values(&[("a", "first"), ("b", "second")]);
@@ -179,8 +133,8 @@ async fn snapshot_bundle_cas_idempotency_scope_and_transaction_rollback() -> Res
         1
     );
     // Interrupt after earlier rows of the same bundle have been written.
-    sqlx::query("CREATE TRIGGER reject_test_output BEFORE INSERT ON workflow_output_versions WHEN NEW.name = 'b' BEGIN SELECT RAISE(ABORT, 'rejected fixture'); END")
-        .execute(&pool).await?;
+    let _reject_test_output=crate::pg_fixture::WriteProbe::install(&pool,"workflow_output_versions","INSERT",
+        "NEW.name = 'b'","RAISE EXCEPTION 'rejected fixture'").await?;
     assert!(
         outputs::commit(&pool, &e.system_request("rejected", 3, &first))
             .await
@@ -200,21 +154,21 @@ async fn snapshot_bundle_cas_idempotency_scope_and_transaction_rollback() -> Res
 #[tokio::test]
 async fn waiting_gate_requires_the_current_attempts_grant_at_dispatch_and_settlement() -> Result<()>
 {
-    let pool = pool("sqlite::memory:").await?;
+    let pool = pool("").await?;
     let e = Execution::seed(&pool).await?;
     let run = e.run.to_string();
     let outputs = values(&[("a", "receipt")]);
     let req = e.request("release", 0, &outputs);
-    sqlx::query("UPDATE runs SET status='waiting_approval', workflow_snapshot_json=? WHERE id=?")
+    sqlx::query("UPDATE runs SET status='waiting_approval', workflow_snapshot_json=$1 WHERE id=$2")
         .bind(json!({"workflow":{"execution":{"artifact_transport":"versioned_api"}}}).to_string())
         .bind(&run)
         .execute(&pool)
         .await?;
-    sqlx::query("UPDATE stage_executions SET stage_type='manual_gate', status='waiting_approval' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET stage_type='manual_gate', status='waiting_approval' WHERE id=$1")
         .bind(&e.stage).execute(&pool).await?;
-    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES ('approval',?,'review','requested','now')")
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES ('approval',$1,'review','requested','now')")
         .bind(&run).execute(&pool).await?;
-    sqlx::query("UPDATE stage_executions SET status='running' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET status='running' WHERE id=$1")
         .bind(&e.stage)
         .execute(&pool)
         .await?;
@@ -244,13 +198,13 @@ async fn waiting_gate_requires_the_current_attempts_grant_at_dispatch_and_settle
     // Its approval belongs to a different stage execution even with identical timestamps.
     let new_stage = StageExecutionId::new().to_string();
     sqlx::query("INSERT INTO stage_executions (id,run_id,stage_id,label,status,stage_type,started_at,attempt_number)
-                VALUES (?,?,'review','review','waiting_approval','manual_gate','now',2)")
+                VALUES ($1,$2,'review','review','waiting_approval','manual_gate','now',2)")
         .bind(&new_stage).bind(&run).execute(&pool).await?;
     assert!(matches!(
         dispatch().await.unwrap_err().downcast_ref(),
         Some(OutputError::Scope)
     ));
-    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES ('retry',?,'review','requested','now')")
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES ('retry',$1,'review','requested','now')")
         .bind(&run).execute(&pool).await?;
     sqlx::query("UPDATE approvals SET decision='granted', decided_at='now' WHERE id='retry'")
         .execute(&pool)
@@ -270,13 +224,13 @@ async fn waiting_gate_requires_the_current_attempts_grant_at_dispatch_and_settle
         agent: String::new(),
     };
     retry.agent = retry.new_agent(&pool, "release", 0).await?;
-    sqlx::query("UPDATE stage_executions SET status='running' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET status='running' WHERE id=$1")
         .bind(&retry.stage)
         .execute(&pool)
         .await?;
     let req = retry.request("retry-release", 0, &outputs);
     outputs::submit(&pool, &req).await?;
-    sqlx::query("UPDATE runs SET cancellation_requested_at='now' WHERE id=?")
+    sqlx::query("UPDATE runs SET cancellation_requested_at='now' WHERE id=$1")
         .bind(&run)
         .execute(&pool)
         .await?;
@@ -287,7 +241,7 @@ async fn waiting_gate_requires_the_current_attempts_grant_at_dispatch_and_settle
             .downcast_ref(),
         Some(OutputError::Scope)
     ));
-    sqlx::query("UPDATE runs SET cancellation_requested_at=NULL WHERE id=?")
+    sqlx::query("UPDATE runs SET cancellation_requested_at=NULL WHERE id=$1")
         .bind(&run)
         .execute(&pool)
         .await?;
@@ -296,67 +250,56 @@ async fn waiting_gate_requires_the_current_attempts_grant_at_dispatch_and_settle
 }
 
 #[tokio::test]
-async fn upgrade_binds_only_unambiguous_preexisting_gate_requests() -> Result<()> {
-    let pool = pool("sqlite::memory:").await?;
+async fn gate_binds_the_exact_live_attempt_and_never_reinterprets_an_older_request() -> Result<()> {
+    let pool = pool("").await?;
     let e = Execution::seed(&pool).await?;
     let run = e.run.to_string();
-    sqlx::query("DROP TRIGGER bind_workflow_gate_approval_attempt")
-        .execute(&pool)
-        .await?;
-    sqlx::query("DROP TABLE workflow_gate_approval_attempts")
-        .execute(&pool)
-        .await?;
-    sqlx::query("UPDATE runs SET status='waiting_approval', workflow_snapshot_json=? WHERE id=?")
+    sqlx::query("UPDATE runs SET status='waiting_approval', workflow_snapshot_json=$1 WHERE id=$2")
         .bind(json!({"workflow":{"execution":{"artifact_transport":"versioned_api"}}}).to_string())
         .bind(&run)
         .execute(&pool)
         .await?;
     sqlx::query(
         "UPDATE stage_executions SET stage_type='manual_gate', status='waiting_approval',
-                 started_at='2026-01-01T00:01:00Z' WHERE id=?",
+                 started_at='2026-01-01T00:01:00Z' WHERE id=$1",
     )
     .bind(&e.stage)
     .execute(&pool)
     .await?;
-    sqlx::query(
-        "INSERT INTO approvals(id,run_id,stage_id,requested_at) VALUES
-                ('unambiguous',?1,'review','2026-01-01T00:02:00Z'),
-                ('ambiguous',?1,'review','2026-01-01T00:04:00Z')",
-    )
-    .bind(&run)
-    .execute(&pool)
-    .await?;
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,requested_at)
+          VALUES('unambiguous',$1,'review','2026-01-01T00:02:00Z')")
+        .bind(&run).execute(&pool).await?;
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,stage_type,started_at,attempt_number)
-                 VALUES (?,?,'review','review','waiting_approval','manual_gate','2026-01-01T00:03:00Z',2)")
+                 VALUES ($1,$2,'review','review','waiting_approval','manual_gate','2026-01-01T00:03:00Z',2)")
         .bind(StageExecutionId::new().to_string()).bind(&run).execute(&pool).await?;
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,requested_at)
+          VALUES('ambiguous',$1,'review','2026-01-01T00:04:00Z')")
+        .bind(&run).execute(&pool).await?;
     let damaged = Execution::seed(&pool).await?;
     let damaged_run = damaged.run.to_string();
-    sqlx::query("UPDATE runs SET status='waiting_approval', workflow_snapshot_json=(SELECT workflow_snapshot_json FROM runs WHERE id=?) WHERE id=?")
+    sqlx::query("UPDATE runs SET status='waiting_approval', workflow_snapshot_json=(SELECT workflow_snapshot_json FROM runs WHERE id=$1) WHERE id=$2")
         .bind(&run).bind(&damaged_run).execute(&pool).await?;
-    sqlx::query("UPDATE stage_executions SET stage_type='manual_gate',started_at='2026-01-01T00:01:00Z' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET stage_type='manual_gate',started_at='2026-01-01T00:01:00Z' WHERE id=$1")
         .bind(&damaged.stage).execute(&pool).await?;
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,stage_type,started_at,attempt_number)
-                 VALUES (?,?,'review','review','failed','manual_gate','damaged date',2)")
+                 VALUES ($1,$2,'review','review','failed','manual_gate','damaged date',2)")
         .bind(StageExecutionId::new().to_string()).bind(&damaged_run).execute(&pool).await?;
-    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,requested_at) VALUES ('missing-window',?,'review','2026-01-01T00:02:00Z')")
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,requested_at) VALUES ('missing-window',$1,'review','2026-01-01T00:02:00Z')")
         .bind(&damaged_run).execute(&pool).await?;
-    sqlx::raw_sql(include_str!(
-        "../migrations/108_workflow_gate_approval_attempts.sql"
-    ))
-    .execute(&pool)
-    .await?;
     let bound: Vec<(String, String)> = sqlx::query_as(
         "SELECT approval_id,stage_execution_id FROM workflow_gate_approval_attempts",
     )
     .fetch_all(&pool)
     .await?;
-    assert_eq!(bound, vec![("unambiguous".into(), e.stage)]);
+    assert_eq!(bound.len(),2);
+    assert!(bound.contains(&("unambiguous".into(),e.stage.clone())));
+    assert!(bound.iter().any(|(id,stage)|id=="ambiguous" && stage!=&e.stage && stage!=&damaged.stage));
     Ok(())
 }
 
 #[tokio::test]
 async fn publication_rechecks_claim_and_cancellation_and_versions_optional_absence() -> Result<()> {
-    let pool = pool("sqlite::memory:").await?;
+    let pool = pool("").await?;
     let mut e = Execution::seed(&pool).await?;
     let original = values(&[("a", "first"), ("human", "original companion")]);
     assert_eq!(
@@ -370,7 +313,7 @@ async fn publication_rechecks_claim_and_cancellation_and_versions_optional_absen
     let prepared = outputs::prepare(&pool, &req).await?;
     sqlx::query(
         "UPDATE artifact_source_generation_claims SET superseding_work_item_id='replacement'
-                 WHERE agent_execution_id=?",
+                 WHERE agent_execution_id=$1",
     )
     .bind(&e.agent)
     .execute(&pool)
@@ -379,12 +322,12 @@ async fn publication_rechecks_claim_and_cancellation_and_versions_optional_absen
         if reason == "cancelled" {
             sqlx::query(
                 "UPDATE artifact_source_generation_claims SET superseding_work_item_id=NULL
-                         WHERE agent_execution_id=?",
+                         WHERE agent_execution_id=$1",
             )
             .bind(&e.agent)
             .execute(&pool)
             .await?;
-            sqlx::query("UPDATE runs SET cancellation_requested_at='now' WHERE id=?")
+            sqlx::query("UPDATE runs SET cancellation_requested_at='now' WHERE id=$1")
                 .bind(e.run.to_string())
                 .execute(&pool)
                 .await?;
@@ -401,7 +344,7 @@ async fn publication_rechecks_claim_and_cancellation_and_versions_optional_absen
         tx.rollback().await?;
         assert_eq!(outputs::current_generation(&pool, e.run).await?, 1);
     }
-    sqlx::query("UPDATE runs SET cancellation_requested_at=NULL WHERE id=?")
+    sqlx::query("UPDATE runs SET cancellation_requested_at=NULL WHERE id=$1")
         .bind(e.run.to_string())
         .execute(&pool)
         .await?;
@@ -443,7 +386,7 @@ async fn private_submission_is_fenced_to_claim_preserved_across_restart_and_hash
 ) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db = temp.path().join("state.sqlite");
-    let url = format!("sqlite://{}?mode=rwc", db.display());
+    let url = format!("{}", db.display());
     let db_pool = pool(&url).await?;
     let e = Execution::seed(&db_pool).await?;
     let large = "α".repeat(16_384);
@@ -468,7 +411,7 @@ async fn private_submission_is_fenced_to_claim_preserved_across_restart_and_hash
             .is_none()
     );
     let inline: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT inline_body FROM workflow_output_objects WHERE size_bytes = ?")
+        sqlx::query_scalar("SELECT inline_body FROM workflow_output_objects WHERE size_bytes = $1")
             .bind(large.len() as i64)
             .fetch_one(&db_pool)
             .await?;
@@ -498,7 +441,7 @@ async fn private_submission_is_fenced_to_claim_preserved_across_restart_and_hash
             .is_none()
     );
     assert_eq!(outputs::commit(&db_pool, &req).await?, 1);
-    sqlx::query("UPDATE agent_executions SET status = 'completed' WHERE id = ?")
+    sqlx::query("UPDATE agent_executions SET status = 'completed' WHERE id = $1")
         .bind(&e.agent)
         .execute(&db_pool)
         .await?;
@@ -511,7 +454,7 @@ async fn private_submission_is_fenced_to_claim_preserved_across_restart_and_hash
     );
     let accepted = outputs::read_at(&db_pool, e.run, "a", 1).await?.unwrap();
     assert_eq!(accepted.content, large);
-    let objects = temp.path().join("state.sqlite.workflow-objects");
+    let objects = db::session_store::connection::objects(&db_pool)?;
     assert_eq!(std::fs::read_dir(&objects)?.count(), 1);
     std::fs::write(objects.join(accepted.sha256), "x".repeat(large.len()))?;
     let err = outputs::read_at(&db_pool, e.run, "a", 1).await.unwrap_err();
@@ -522,11 +465,11 @@ async fn private_submission_is_fenced_to_claim_preserved_across_restart_and_hash
 #[tokio::test]
 async fn native_release_prefix_on_provider_submit_remains_readable() -> Result<()> {
     use db::repos::review_source_access::{self,Recipient};
-    let pool=pool("sqlite::memory:").await?;
+    let pool=pool("").await?;
     let e=Execution::seed(&pool).await?;
     // The provider submission key is caller-controlled. Only its actual native
     // producer identity can create the extra release dependencies.
-    sqlx::query("UPDATE work_items SET payload_json=json_set(payload_json,'$.task_inputs',json_array()) WHERE id=?")
+    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('task_inputs',json_build_array()))::text WHERE id=$1")
         .bind(&e.agent).execute(&pool).await?;
     let record=values(&[("a","ordinary provider output"),("b","other declared output")]);
     let req=e.request("release:caller-chosen",0,&record);
@@ -537,4 +480,9 @@ async fn native_release_prefix_on_provider_submit_remains_readable() -> Result<(
     review_source_access::authorize_sources(&pool,&recipient,&[source.into()]).await?;
     assert_eq!(outputs::read_at(&pool,e.run,"a",1).await?.unwrap().content,"ordinary provider output");
     Ok(())
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

@@ -22,7 +22,7 @@ struct Generation {
 /// Separate current canonical bytes from preservation. A newer successful review
 /// never supplies evidence about the contents or disposition of an older review.
 pub(super) async fn resolve(
-    pool: &SqlitePool,
+    pool: &PgPool,
     source: &Run,
     plan: &RunPlan,
     roots: &Roots,
@@ -50,7 +50,7 @@ pub(super) async fn resolve(
             group.iter().all(|a| &a.contract_id == contract),
             "artifact_provenance_invalid: mixed canonical generations"
         );
-        let generations: Vec<Generation> = sqlx::query_as("SELECT g.generation_id,g.artifact_id,g.canonical_path,g.raw_path,g.source_agent_execution_id,g.source_stage_execution_id,g.source_work_item_id,g.supersedes_generation_id,EXISTS(SELECT 1 FROM active_artifact_contracts a WHERE a.run_id=g.run_id AND a.contract_id=g.contract_id AND a.generation_id=g.generation_id) AS active FROM artifact_contract_generations g WHERE g.run_id=? AND g.contract_id=? AND g.valid=1 AND g.source_generation_verified=1 AND g.output_settlement IN ('valid_outputs_from_completed_execution','valid_outputs_from_failed_execution','valid_outputs_from_repair') LIMIT 1001")
+        let generations: Vec<Generation> = sqlx::query_as("SELECT g.generation_id,g.artifact_id,g.canonical_path,g.raw_path,g.source_agent_execution_id,g.source_stage_execution_id,g.source_work_item_id,g.supersedes_generation_id,EXISTS(SELECT 1 FROM active_artifact_contracts a WHERE a.run_id=g.run_id AND a.contract_id=g.contract_id AND a.generation_id=g.generation_id) AS active FROM artifact_contract_generations g WHERE g.run_id=$1 AND g.contract_id=$2 AND g.valid=1 AND g.source_generation_verified=1 AND g.output_settlement IN ('valid_outputs_from_completed_execution','valid_outputs_from_failed_execution','valid_outputs_from_repair') LIMIT 1001")
             .bind(source.id.to_string()).bind(contract).fetch_all(pool).await?;
         ensure!(
             generations.len() <= 1000,

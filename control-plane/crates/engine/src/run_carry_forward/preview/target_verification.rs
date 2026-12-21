@@ -4,7 +4,7 @@ use super::*;
 /// Recheck current definitions/policy without source admission: a reserved source
 /// is expected. The caller must separately authenticate the manifest and operation,
 /// recheck source/material witnesses, and perform activation under its writer lock.
-pub async fn verify_current_target(pool: &SqlitePool, manifest: &ManifestV1) -> anyhow::Result<()> {
+pub async fn verify_current_target(pool: &PgPool, manifest: &ManifestV1) -> anyhow::Result<()> {
     let deadline = Deadline::after(Duration::from_secs(120));
     tokio::time::timeout(Duration::from_secs(120), verify(pool, manifest, deadline))
         .await
@@ -12,7 +12,7 @@ pub async fn verify_current_target(pool: &SqlitePool, manifest: &ManifestV1) -> 
 }
 
 async fn verify(
-    pool: &SqlitePool,
+    pool: &PgPool,
     manifest: &ManifestV1,
     deadline: Deadline,
 ) -> anyhow::Result<()> {

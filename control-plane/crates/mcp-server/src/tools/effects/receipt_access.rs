@@ -6,7 +6,7 @@ use db::repos::{
 };
 use domain::side_effect::{EffectKind, SideEffect, SideEffectId};
 use serde_json::Value;
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 
 pub(super) fn contains_native_receipt(effect: &SideEffect) -> bool {
     #[derive(serde::Deserialize)]
@@ -39,7 +39,7 @@ pub(super) fn contains_native_receipt(effect: &SideEffect) -> bool {
 }
 
 pub(super) async fn admit(
-    pool: &SqlitePool,
+    pool: &PgPool,
     effect: &SideEffect,
     expected: Option<&Value>,
     principal: &Principal,
@@ -57,7 +57,7 @@ pub(super) async fn admit(
 }
 
 pub(super) async fn admit_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     effect_id: &SideEffectId,
     expected: Option<&Value>,
     principal: &Principal,
@@ -69,7 +69,7 @@ pub(super) async fn admit_tx(
 }
 
 async fn admit_captured_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     effect: &SideEffect,
     expected: Option<&Value>,
     principal: &Principal,
@@ -110,7 +110,7 @@ async fn admit_captured_tx(
 
 /// The transport can return a stored success without dispatching the handler.
 pub(crate) async fn admit_cached_clear(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &Value,
     result: &Value,
     principal: &Principal,

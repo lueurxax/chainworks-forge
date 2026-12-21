@@ -23,6 +23,14 @@ pub fn source_fingerprint(root: &Path) -> Result<String> {
             let entry = entry?;
             let path = entry.path();
             let metadata = entry.file_type()?;
+            // Only historical SQL files are inert. Native definitions and the
+            // live P083 invariant queries remain bound to the executable.
+            if path.extension().is_some_and(|ext| ext == "sql")
+                && (path.parent() == Some(root.join("control-plane/crates/db/migrations").as_path())
+                    || path.parent() == Some(root.join("control-plane/crates/db/historical-migrations").as_path()))
+            {
+                continue;
+            }
             if metadata.is_symlink() {
                 continue;
             }
@@ -38,19 +46,21 @@ pub fn source_fingerprint(root: &Path) -> Result<String> {
                 .extension()
                 .and_then(|v| v.to_str())
                 .is_some_and(|v| matches!(v, "rs" | "c" | "h" | "sql" | "toml" | "lock"))
+                || (path.starts_with(root.join("control-plane"))
+                    && path.extension().and_then(|v| v.to_str()).is_some_and(|v| matches!(v, "py" | "json" | "yaml" | "yml")))
                 || (path.starts_with(root.join("scripts"))
                     && path.file_name().and_then(|v| v.to_str()).is_some_and(|v| {
-                        v.contains("review-storage")
+                        path.starts_with(root.join("scripts/review_storage_pg")) || v.contains("review-storage")
+                            || v.contains("execution-isolation")
                             || matches!(
                                 v,
-                                "test-gate.sh"
+                                "test-gate.sh" | "review_storage_fixture.py" | "build-forge-postgresql.sh" | "embed-control-plane-daemon.sh"
                                     | "cargo-managed"
                                     | "cargo-cache-env.sh"
+                                    | "maybe-clean-build-caches.sh"
                                     | "with-build-scratch"
                             )
                     }))
-                || (path.starts_with(root.join("docs/evidence/2026-12-08-p117"))
-                    && path.extension().and_then(|v| v.to_str()) == Some("py"))
             {
                 paths.push(path);
             }
@@ -60,25 +70,31 @@ pub fn source_fingerprint(root: &Path) -> Result<String> {
     let mut paths = Vec::new();
     collect(root, &root.join("control-plane"), &mut paths)?;
     collect(root, &root.join("scripts"), &mut paths)?;
-    for directory in ["native-cutover", "db", "native", "replay"] {
-        collect(
-            root,
-            &root.join("docs/evidence/2026-12-08-p117").join(directory),
-            &mut paths,
-        )?;
-    }
     // P114 admission also depends on its compiled declaration and executable
     // proving inputs. Mutable model-study output is deliberately excluded.
     for relative in [
+        "Chainworks Forge/Resources/LaunchDaemons/com.chainworks.forge.daemon.plist",
+        "docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json",
+        "docs/evidence/2026-12-08-p117/native-cutover/source_fixture.py",
+        "docs/evidence/2026-12-08-p117/native-cutover/peer.py",
         "docs/evidence/rollout-contract/p114-rollout-contract.json",
+        "docs/evidence/rollout-contract/review-storage/rollout-contract.json",
+        "docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json",
+        "docs/evidence/rollout-contract/review-storage/operator-readback.fixture.json",
         "docs/evidence/rollout-contract/negative/p114-unproven-recovery.json",
         "docs/evidence/rollout-contract/operator-readback/p114-full-surface.fixture.json",
         "scripts/validate-p114-fixtures.py",
+        "control-plane/crates/acp/tests/fixtures/source_confinement/peer.py",
     ] {
         let path = root.join(relative);
         if path.is_file() { paths.push(path); }
     }
-    paths.sort_by_key(|path| path.strip_prefix(root).unwrap().to_path_buf());
+    // The gate hashes relative POSIX path bytes. Component ordering puts a
+    // nested file before its sibling module (publication/rows.rs vs publication.rs).
+    // Each path has the same root prefix, so its full byte ordering is identical.
+    paths.sort_unstable_by(|a, b| {
+        a.as_os_str().as_encoded_bytes().cmp(b.as_os_str().as_encoded_bytes())
+    });
     paths.dedup();
     let mut digest = Sha256::new();
     for path in paths {
@@ -96,14 +112,7 @@ mod p114_native_source_tests {
     fn source_fingerprint_ignores_generated_chainworks_files() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
-        for path in [
-            "control-plane",
-            "scripts",
-            "docs/evidence/2026-12-08-p117/native-cutover",
-            "docs/evidence/2026-12-08-p117/db",
-            "docs/evidence/2026-12-08-p117/native",
-            "docs/evidence/2026-12-08-p117/replay",
-        ] {
+        for path in ["control-plane", "scripts"] {
             std::fs::create_dir_all(root.join(path))?;
         }
         let source = root.join("control-plane/source.rs");
@@ -137,14 +146,20 @@ mod p114_native_source_tests {
     fn source_fingerprint_covers_p114_declaration_and_gate_inputs() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
-        for path in ["control-plane", "scripts", "docs/evidence/2026-12-08-p117/native-cutover",
-            "docs/evidence/2026-12-08-p117/db", "docs/evidence/2026-12-08-p117/native", "docs/evidence/2026-12-08-p117/replay"] {
+        for path in ["control-plane", "scripts"] {
             std::fs::create_dir_all(root.join(path))?;
         }
         for name in ["docs/evidence/rollout-contract/p114-rollout-contract.json",
             "docs/evidence/rollout-contract/negative/p114-unproven-recovery.json",
             "docs/evidence/rollout-contract/operator-readback/p114-full-surface.fixture.json",
-            "scripts/validate-p114-fixtures.py"] {
+            "scripts/validate-p114-fixtures.py",
+        "control-plane/crates/acp/tests/fixtures/source_confinement/peer.py",
+            "control-plane/crates/auth/src/boundary/embedded_fixture.json",
+            "control-plane/crates/workflow/tests/fixtures/catalog.yaml",
+            "scripts/execution-isolation-gate.py",
+            "scripts/execution-isolation-keychain-check.py",
+             "Chainworks Forge/Resources/LaunchDaemons/com.chainworks.forge.daemon.plist",
+        "docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json", "scripts/review_storage_fixture.py", "scripts/build-forge-postgresql.sh"] {
             let path = root.join(name);
             std::fs::create_dir_all(path.parent().unwrap())?;
             std::fs::write(&path, "original proving input")?;
@@ -159,8 +174,7 @@ mod p114_native_source_tests {
     fn source_fingerprint_covers_native_permission_code() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
-        for path in ["control-plane", "scripts", "docs/evidence/2026-12-08-p117/native-cutover",
-            "docs/evidence/2026-12-08-p117/db", "docs/evidence/2026-12-08-p117/native", "docs/evidence/2026-12-08-p117/replay"] {
+        for path in ["control-plane", "scripts"] {
             std::fs::create_dir_all(root.join(path))?;
         }
         let source = root.join("control-plane/p114_lifetime_snapshot.c");

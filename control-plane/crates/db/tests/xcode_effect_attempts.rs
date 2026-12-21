@@ -6,14 +6,14 @@ use db::writer::{
     begin_repository_transaction, register_shared_writer, DbWriter, QueuedTransaction,
 };
 use domain::xcode_effect::*;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tempfile::TempDir;
 use uuid::Uuid;
 
 struct Fixture {
     _dir: TempDir,
     url: String,
-    pool: SqlitePool,
+    pool: PgPool,
     writer: Arc<DbWriter>,
 }
 
@@ -21,10 +21,10 @@ impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let url = format!(
-            "sqlite://{}?mode=rwc",
+            "{}",
             dir.path().join("journal.db").display()
         );
-        let pool = db::pool::create_pool(&url).await.unwrap();
+        let pool = crate::pg_fixture::open(&url).await.unwrap();
         let writer = Arc::new(DbWriter::new(pool.clone()));
         register_shared_writer(&pool, writer.clone()).await.unwrap();
         Self {
@@ -44,7 +44,7 @@ impl Fixture {
     async fn reopen(&mut self) {
         self.writer.shutdown().await;
         self.pool.close().await;
-        self.pool = db::pool::create_pool(&self.url).await.unwrap();
+        self.pool = crate::pg_fixture::open(&self.url).await.unwrap();
         self.writer = Arc::new(DbWriter::new(self.pool.clone()));
         register_shared_writer(&self.pool, self.writer.clone())
             .await
@@ -52,7 +52,7 @@ impl Fixture {
     }
 
     async fn holds(&self) -> i64 {
-        sqlite_fixture::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
+        pg_test_support::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
     }
 
     async fn close(self) {
@@ -385,8 +385,8 @@ async fn completion_persistence_failure_keeps_the_dispatch_fence_and_hold() {
     let mut f = Fixture::new().await;
     let i = intent();
     let a = dispatched(&f, &i).await;
-    sqlx::query("CREATE TRIGGER reject_outcome BEFORE UPDATE OF outcome_json ON xcode_effect_attempts WHEN NEW.outcome_json IS NOT NULL BEGIN SELECT RAISE(ABORT, 'fixture disk failure'); END")
-        .execute(&f.pool).await.unwrap();
+    let _reject_outcome=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","UPDATE",
+        "NEW.relation='record_xcode_effect_attempts' AND ((NEW.facts->>'outcome_json') IS NOT NULL AND (OLD.facts->'outcome_json' IS DISTINCT FROM NEW.facts->'outcome_json'))","RAISE EXCEPTION 'fixture disk failure'").await.unwrap();
     assert!(journal::complete(
         f.tx().await,
         &i.owner_lineage,
@@ -417,8 +417,8 @@ async fn dispatch_hold_insertion_failure_rolls_back_revision_and_state() {
     let f = Fixture::new().await;
     let i = intent();
     let a = prepared(&f, &i).await;
-    sqlx::query("CREATE TRIGGER reject_hold BEFORE INSERT ON xcode_project_holds BEGIN SELECT RAISE(ABORT, 'fixture hold failure'); END")
-        .execute(&f.pool).await.unwrap();
+    let _reject_hold=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","INSERT",
+        "NEW.relation='record_xcode_project_holds'","RAISE EXCEPTION 'fixture hold failure'").await.unwrap();
     assert!(journal::dispatch(
         f.tx().await,
         &i.owner_lineage,
@@ -609,7 +609,7 @@ async fn invalid_inputs_do_not_write_and_only_lifecycle_open_can_omit_binding() 
             matches!(journal::prepare(f.tx().await, &bad, now(0)).await, Err(JournalError::InvalidInput(e)) if e.code == code)
         );
     }
-    let count: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT count(*) FROM xcode_effect_attempts");
+    let count: i64 = pg_test_support::scalar!(&f.pool, "SELECT count(*) FROM xcode_effect_attempts");
     assert_eq!(count, 1);
     f.close().await;
 }
@@ -886,8 +886,8 @@ async fn hold_release_failure_rolls_back_success_outcome_and_retains_fence() {
     let f = Fixture::new().await;
     let i = intent();
     let a = dispatched(&f, &i).await;
-    sqlx::query("CREATE TRIGGER reject_release BEFORE DELETE ON xcode_project_holds BEGIN SELECT RAISE(ABORT, 'fixture release failure'); END")
-        .execute(&f.pool).await.unwrap();
+    let _reject_release=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","DELETE",
+        "OLD.relation='record_xcode_project_holds'","RAISE EXCEPTION 'fixture release failure'").await.unwrap();
     assert!(journal::complete(
         f.tx().await,
         &i.owner_lineage,
@@ -992,7 +992,7 @@ async fn database_constraints_reject_unknown_states_and_unsettled_hold_removal()
     .await
     .is_err());
     assert!(sqlx::query(
-        "UPDATE xcode_effect_attempts SET intent_json = '{}' WHERE attempt_id = ?"
+        "UPDATE xcode_effect_attempts SET intent_json = '{}' WHERE attempt_id = $1"
     )
     .bind(a.attempt_id.to_string())
     .execute(&f.pool)
@@ -1012,16 +1012,16 @@ async fn database_constraints_reject_unknown_states_and_unsettled_hold_removal()
 async fn file_backed_mutation_requires_existing_writer_admission() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!(
-        "sqlite://{}?mode=rwc",
+        "{}",
         dir.path().join("unregistered.db").display()
     );
-    let pool = db::pool::create_pool(&url).await.unwrap();
+    let pool = crate::pg_fixture::open(&url).await.unwrap();
     assert!(
         begin_repository_transaction(&pool, "test_xcode_effect_journal")
             .await
             .is_err()
     );
-    let count: i64 = sqlite_fixture::scalar!(&pool, "SELECT count(*) FROM xcode_effect_attempts");
+    let count: i64 = pg_test_support::scalar!(&pool, "SELECT count(*) FROM xcode_effect_attempts");
     assert_eq!(count, 0);
     pool.close().await;
 }
@@ -1035,7 +1035,7 @@ async fn independent_writer_queues_cannot_dispatch_conflicting_aliases() {
     j.operation_key = Uuid::new_v4();
     j.project_key.canonical_path = "/alias/App.xcodeproj".into();
     let b = prepared(&f, &j).await;
-    let second_pool = db::pool::create_pool(&f.url).await.unwrap();
+    let second_pool = crate::pg_fixture::open(&f.url).await.unwrap();
     let second_writer = Arc::new(DbWriter::new(second_pool.clone()));
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let mut tasks = Vec::new();
@@ -1079,7 +1079,7 @@ async fn deferred_commit_failure_preserves_outcome_and_hold_after_reopen() {
     sqlx::query("CREATE TABLE commit_failure (attempt_id TEXT REFERENCES xcode_effect_attempts(attempt_id) DEFERRABLE INITIALLY DEFERRED)")
         .execute(&f.pool).await.unwrap();
     let mut tx = f.tx().await;
-    sqlite_fixture::execute!(&mut **tx, "INSERT INTO commit_failure VALUES ('absent-attempt')");
+    pg_test_support::execute!(&mut **tx, "INSERT INTO commit_failure VALUES ('absent-attempt')");
     assert!(matches!(
         journal::complete(
             tx,
@@ -1104,7 +1104,7 @@ async fn deferred_commit_failure_preserves_outcome_and_hold_after_reopen() {
         a
     );
     assert_eq!(f.holds().await, 1);
-    let failed_rows: i64 = sqlite_fixture::scalar!(&f.pool, "SELECT count(*) FROM commit_failure");
+    let failed_rows: i64 = pg_test_support::scalar!(&f.pool, "SELECT count(*) FROM commit_failure");
     assert_eq!(failed_rows, 0);
     f.close().await;
 }
@@ -1255,4 +1255,9 @@ async fn recovery_candidate_query_rejects_unbounded_limits() {
         );
     }
     f.close().await;
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

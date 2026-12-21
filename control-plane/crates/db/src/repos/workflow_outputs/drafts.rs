@@ -11,7 +11,7 @@ use chrono::Utc;
 use domain::ids::RunId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{Connection, Row, SqliteConnection, SqlitePool};
+use sqlx::{Connection, Row, PgConnection, PgPool};
 use std::collections::BTreeMap;
 
 mod budget;
@@ -216,7 +216,7 @@ fn validate_basis(basis: &DraftBasis) -> Result<()> {
     Ok(())
 }
 async fn source_task(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     basis: &DraftBasis,
 ) -> Result<submissions::TaskPayload> {
     validate_basis(basis)?;
@@ -229,19 +229,24 @@ async fn source_task(
          JOIN artifact_source_generation_claims c ON c.run_id=d.run_id AND c.agent_execution_id=a.id
              AND c.stage_execution_id=s.id AND c.source_work_item_id=o.source_work_item_id
              AND c.owner_kind='stage_execution' AND c.owner_id=s.id
-         WHERE d.run_id=? AND d.stage_execution_id=? AND d.agent_execution_id=?
-             AND d.task_name=? AND d.expected_generation=? LIMIT 1")
+         WHERE d.run_id=$1 AND d.stage_execution_id=$2 AND d.agent_execution_id=$3
+             AND d.task_name=$4 AND d.expected_generation=$5 LIMIT 1")
         .bind(basis.run_id.to_string()).bind(&basis.source_stage_execution_id).bind(&basis.source_agent_execution_id)
         .bind(&basis.task_name).bind(basis.input_generation).fetch_optional(&mut *conn).await?.ok_or(OutputError::Scope)?;
     let task: submissions::TaskPayload =
-        serde_json::from_str(&payload).map_err(|_| OutputError::Scope)?;
+        match submissions::projected_task(conn, basis.run_id, &basis.source_agent_execution_id)
+            .await?
+        {
+            Some(verified) => serde_json::from_value(verified).map_err(|_| OutputError::Scope)?,
+            None => serde_json::from_str(&payload).map_err(|_| OutputError::Scope)?,
+        };
     if task.task_name != basis.task_name {
         return Err(OutputError::Scope.into());
     }
     Ok(task)
 }
 async fn input_versions(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     basis: &DraftBasis,
     task: &submissions::TaskPayload,
 ) -> Result<BTreeMap<String, i64>> {
@@ -264,7 +269,7 @@ async fn input_versions(
     }
     Ok(versions)
 }
-async fn verify_review_pass(pool: &SqlitePool, basis: &DraftBasis) -> Result<()> {
+async fn verify_review_pass(pool: &PgPool, basis: &DraftBasis) -> Result<()> {
     let input = read_at(
         pool,
         basis.run_id,
@@ -282,16 +287,16 @@ async fn verify_review_pass(pool: &SqlitePool, basis: &DraftBasis) -> Result<()>
     Ok(())
 }
 async fn lineage(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     basis: &DraftBasis,
     stage: &str,
     agent: &str,
 ) -> Result<()> {
     let valid:bool=sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM agent_executions old JOIN stage_executions src ON src.id=old.stage_execution_id
-           JOIN stage_executions cur ON cur.id=? AND cur.run_id=src.run_id AND cur.stage_id=src.stage_id AND cur.iteration=src.iteration
-           JOIN agent_executions a ON a.id=? AND a.stage_execution_id=cur.id AND a.agent_id=old.agent_id
-           WHERE old.id=? AND src.id=? AND src.run_id=?)")
+           JOIN stage_executions cur ON cur.id=$1 AND cur.run_id=src.run_id AND cur.stage_id=src.stage_id AND cur.iteration=src.iteration
+           JOIN agent_executions a ON a.id=$2 AND a.stage_execution_id=cur.id AND a.agent_id=old.agent_id
+           WHERE old.id=$3 AND src.id=$4 AND src.run_id=$5)")
         .bind(stage).bind(agent).bind(&basis.source_agent_execution_id).bind(&basis.source_stage_execution_id).bind(basis.run_id.to_string())
         .fetch_one(&mut *conn).await?;
     if !valid {
@@ -300,7 +305,7 @@ async fn lineage(
     Ok(())
 }
 async fn verify_current(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     basis: &DraftBasis,
     stage: &str,
     agent: &str,
@@ -339,7 +344,7 @@ async fn verify_current(
     check_base(conn, &req, &read_set).await?;
     let versions = input_versions(conn, basis, &task).await?;
     if let Some(root) = root_id(conn, basis).await? {
-        let saved:String=sqlx::query_scalar("SELECT input_versions_json FROM workflow_proposal_draft_revisions WHERE run_id=? AND draft_revision_id=?")
+        let saved:String=sqlx::query_scalar("SELECT input_versions_json FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND draft_revision_id=$2")
             .bind(basis.run_id.to_string()).bind(root).fetch_one(&mut *conn).await?;
         let saved: BTreeMap<String, i64> = serde_json::from_str(&saved)?;
         if saved != versions {
@@ -348,8 +353,8 @@ async fn verify_current(
     }
     Ok(versions)
 }
-async fn root_id(conn: &mut SqliteConnection, basis: &DraftBasis) -> Result<Option<String>> {
-    let row:Option<(String,String)>=sqlx::query_as("SELECT draft_revision_id,basis_hash FROM workflow_proposal_draft_revisions WHERE run_id=? AND source_agent_execution_id=? AND parent_revision_id IS NULL")
+async fn root_id(conn: &mut PgConnection, basis: &DraftBasis) -> Result<Option<String>> {
+    let row:Option<(String,String)>=sqlx::query_as("SELECT draft_revision_id,basis_hash FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND source_agent_execution_id=$2 AND parent_revision_id IS NULL")
         .bind(basis.run_id.to_string()).bind(&basis.source_agent_execution_id).fetch_optional(conn).await?;
     match row {
         Some((id, hash)) => {
@@ -390,12 +395,12 @@ impl RevisionMetadata {
 }
 
 async fn revision_metadata(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     id: &str,
 ) -> Result<Option<RevisionMetadata>> {
     let row = sqlx::query(
-        "SELECT * FROM workflow_proposal_draft_revisions WHERE run_id=? AND draft_revision_id=?",
+        "SELECT * FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND draft_revision_id=$2",
     )
     .bind(run_id.to_string())
     .bind(id)
@@ -414,7 +419,7 @@ async fn revision_metadata(
     }))
 }
 async fn load_outputs(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     hashes: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
     let mut values = BTreeMap::new();
@@ -425,14 +430,14 @@ async fn load_outputs(
 }
 
 async fn source_metadata(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     basis: &DraftBasis,
 ) -> Result<(BTreeMap<String, i64>, BTreeMap<String, String>)> {
     let task = source_task(conn, basis).await?;
     let input_versions = input_versions(conn, basis, &task).await?;
     let hashes: String = sqlx::query_scalar(
         "SELECT output_hashes_json FROM workflow_output_submissions
-         WHERE run_id=? AND stage_execution_id=? AND agent_execution_id=?",
+         WHERE run_id=$1 AND stage_execution_id=$2 AND agent_execution_id=$3",
     )
     .bind(basis.run_id.to_string())
     .bind(&basis.source_stage_execution_id)
@@ -441,8 +446,8 @@ async fn source_metadata(
     .await?;
     Ok((input_versions, serde_json::from_str(&hashes)?))
 }
-async fn insert_revision(conn: &mut SqliteConnection, revision: &DraftRevision) -> Result<()> {
-    sqlx::query("INSERT INTO workflow_proposal_draft_revisions(draft_revision_id,run_id,root_revision_id,parent_revision_id,source_agent_execution_id,basis_hash,basis_json,input_versions_json,output_hashes_json,settling_stage_execution_id,settling_agent_execution_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+async fn insert_revision(conn: &mut PgConnection, revision: &DraftRevision) -> Result<()> {
+    sqlx::query("INSERT INTO workflow_proposal_draft_revisions(draft_revision_id,run_id,root_revision_id,parent_revision_id,source_agent_execution_id,basis_hash,basis_json,input_versions_json,output_hashes_json,settling_stage_execution_id,settling_agent_execution_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
         .bind(&revision.draft_revision_id).bind(revision.basis.run_id.to_string()).bind(&revision.root_revision_id).bind(&revision.parent_revision_id).bind(&revision.basis.source_agent_execution_id)
         .bind(digest(&revision.basis)?).bind(serde_json::to_string(&revision.basis)?).bind(serde_json::to_string(&revision.input_versions)?).bind(serde_json::to_string(&revision.output_hashes)?)
         .bind(&revision.settling_stage_execution_id).bind(&revision.settling_agent_execution_id).bind(Utc::now().to_rfc3339()).execute(conn).await?;
@@ -450,13 +455,13 @@ async fn insert_revision(conn: &mut SqliteConnection, revision: &DraftRevision) 
 }
 /// Import one immutable source submission, including incomplete/schema-invalid
 /// content. Source bytes were already made durable by P117 submission.
-pub async fn import_submission(pool: &SqlitePool, basis: &DraftBasis) -> Result<DraftRevision> {
+pub async fn import_submission(pool: &PgPool, basis: &DraftBasis) -> Result<DraftRevision> {
     import(pool, basis, None).await
 }
 
 /// Import on a P114 run with the overall limit from its frozen execution binding.
 pub async fn import_submission_with_budget(
-    pool: &SqlitePool,
+    pool: &PgPool,
     basis: &DraftBasis,
     frozen_overall_limit: u32,
 ) -> Result<DraftRevision> {
@@ -467,14 +472,38 @@ pub async fn import_submission_with_budget(
 }
 
 async fn import(
-    pool: &SqlitePool,
+    pool: &PgPool,
     basis: &DraftBasis,
     limit: Option<i64>,
 ) -> Result<DraftRevision> {
+    let owner = crate::session_store::get(pool);
+    if owner.is_some() {
+        crate::session_store::authority::native::visible(pool).await?;
+    }
     let mut conn = pool.acquire().await?;
     let snapshot = source_metadata(&mut conn, basis).await?;
-    let outputs = load_outputs(&mut conn, &snapshot.1).await?;
-    drop(conn);
+    let outputs = if let Some(owner) = owner {
+        // A P114 revision has its own lifecycle. Materialize its pinned root
+        // only at explicit revision import, after resolving the exact producer.
+        drop(conn);
+        let source = submissions::read_submission(
+            pool, basis.run_id, &basis.source_stage_execution_id,
+            &basis.source_agent_execution_id
+        ).await?.ok_or(OutputError::NotFound)?;
+        if source.outputs.len() != snapshot.1.len() || !source.outputs.iter().all(|(name, body)|
+            snapshot.1.get(name) == Some(&sha256_hex(body.as_bytes()))) {
+            return Err(OutputError::Corrupt.into());
+        }
+        let external = source.outputs.keys().filter(|name|
+            crate::review_storage::is_review_output(name)).cloned().collect();
+        objects::Objects::new_external(owner.object_root.clone(), &source.outputs, external)?
+            .make_durable().await?;
+        source.outputs
+    } else {
+        let outputs = load_outputs(&mut conn, &snapshot.1).await?;
+        drop(conn);
+        outputs
+    };
     verify_review_pass(pool, basis).await?;
     let op = class_a_operation(
         "workflow_outputs.draft_import",
@@ -496,8 +525,8 @@ async fn import(
         }
         if let Some(limit) = limit {
             let changed = sqlx::query(
-                "UPDATE workflow_proposal_draft_heads SET budget_limit=COALESCE(budget_limit,?1)
-                 WHERE root_revision_id=?2 AND (budget_limit IS NULL OR budget_limit=?1)",
+                "UPDATE workflow_proposal_draft_heads SET budget_limit=COALESCE(budget_limit,$1)
+                 WHERE root_revision_id=$2 AND (budget_limit IS NULL OR budget_limit=$1)",
             )
             .bind(limit)
             .bind(&id)
@@ -524,7 +553,7 @@ async fn import(
         settling_agent_execution_id: basis.source_agent_execution_id.clone(),
     };
     insert_revision(&mut tx, &root).await?;
-    sqlx::query("INSERT INTO workflow_proposal_draft_heads(root_revision_id,run_id,tip_revision_id,budget_limit) VALUES (?,?,?,?)")
+    sqlx::query("INSERT INTO workflow_proposal_draft_heads(root_revision_id,run_id,tip_revision_id,budget_limit) VALUES ($1,$2,$3,$4)")
         .bind(&id).bind(basis.run_id.to_string()).bind(&id).bind(limit).execute(&mut **tx).await?;
     tx.commit().await?;
     Ok(root)
@@ -532,7 +561,7 @@ async fn import(
 /// Private history read for the engine or a boundary-authorized operator.
 /// Agent-facing callers must use selected_revision for active-claim validation.
 pub async fn read_revision(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     revision_id: &str,
 ) -> Result<Option<DraftRevision>> {
@@ -547,7 +576,7 @@ pub async fn read_revision(
 /// The exact source execution and entire pinned input manifest must match.
 /// This deliberately does not choose a draft merely by stage or agent name.
 pub async fn selected_revision(
-    pool: &SqlitePool,
+    pool: &PgPool,
     basis: &DraftBasis,
     current_stage: &str,
     current_agent: &str,
@@ -565,7 +594,7 @@ pub async fn selected_revision(
     let Some(root) = root_id(&mut tx, basis).await? else {
         return Ok(None);
     };
-    let id:String=sqlx::query_scalar("SELECT tip_revision_id FROM workflow_proposal_draft_heads WHERE run_id=? AND root_revision_id=?").bind(basis.run_id.to_string()).bind(root).fetch_one(&mut *tx).await?;
+    let id:String=sqlx::query_scalar("SELECT tip_revision_id FROM workflow_proposal_draft_heads WHERE run_id=$1 AND root_revision_id=$2").bind(basis.run_id.to_string()).bind(root).fetch_one(&mut *tx).await?;
     let revision = parent_tip(&mut tx, basis, &id).await?;
     verify_current(
         &mut tx,
@@ -596,7 +625,7 @@ pub async fn selected_revision(
     Ok(Some(revision.with_outputs(outputs)))
 }
 async fn parent_tip(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     basis: &DraftBasis,
     parent: &str,
 ) -> Result<RevisionMetadata> {
@@ -606,7 +635,7 @@ async fn parent_tip(
     if &revision.basis != basis {
         return Err(OutputError::GenerationConflict.into());
     }
-    let tip:String=sqlx::query_scalar("SELECT tip_revision_id FROM workflow_proposal_draft_heads WHERE run_id=? AND root_revision_id=?").bind(basis.run_id.to_string()).bind(&revision.root_revision_id).fetch_one(&mut *conn).await?;
+    let tip:String=sqlx::query_scalar("SELECT tip_revision_id FROM workflow_proposal_draft_heads WHERE run_id=$1 AND root_revision_id=$2").bind(basis.run_id.to_string()).bind(&revision.root_revision_id).fetch_one(&mut *conn).await?;
     if tip != parent {
         return Err(OutputError::GenerationConflict.into());
     }
@@ -614,17 +643,17 @@ async fn parent_tip(
 }
 /// Trusted engine operation. A new durable grant charges one repair attempt
 /// before model dispatch. Retrying identical issuance does not charge twice.
-pub async fn issue_grant(pool: &SqlitePool, req: &IssueGrant) -> Result<AmendmentGrant> {
+pub async fn issue_grant(pool: &PgPool, req: &IssueGrant) -> Result<AmendmentGrant> {
     issue(pool, req, false).await
 }
 
 /// Reuse an outstanding engine grant on delivery retries. Only a closed
 /// attempt allows issuance of another grant for this exact defect and parent.
-pub async fn issue_provider_grant(pool: &SqlitePool, req: &IssueGrant) -> Result<AmendmentGrant> {
+pub async fn issue_provider_grant(pool: &PgPool, req: &IssueGrant) -> Result<AmendmentGrant> {
     issue(pool, req, true).await
 }
 
-async fn issue(pool: &SqlitePool, req: &IssueGrant, advance: bool) -> Result<AmendmentGrant> {
+async fn issue(pool: &PgPool, req: &IssueGrant, advance: bool) -> Result<AmendmentGrant> {
     if req.defect_id.is_empty() || req.defect_id.len() > 1024 || req.max_amendments == 0 {
         return Err(OutputError::InvalidRequest.into());
     }
@@ -682,7 +711,7 @@ async fn issue(pool: &SqlitePool, req: &IssueGrant, advance: bool) -> Result<Ame
         parent_hashes: parent.output_hashes.clone(),
         markdown_old_sha256: old_hash?,
     };
-    sqlx::query("INSERT INTO workflow_proposal_draft_grants(grant_id,run_id,root_revision_id,parent_revision_id,current_agent_execution_id,defect_id,output_name,request_hash,grant_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO workflow_proposal_draft_grants(grant_id,run_id,root_revision_id,parent_revision_id,current_agent_execution_id,defect_id,output_name,request_hash,grant_json,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
         .bind(&grant.grant_id).bind(req.basis.run_id.to_string()).bind(&parent.root_revision_id).bind(&req.parent_revision_id).bind(&req.current_agent_execution_id).bind(&req.defect_id).bind(&req.output_name).bind(request_hash).bind(serde_json::to_string(&grant)?).bind(Utc::now().to_rfc3339()).execute(&mut **tx).await?;
     budget::reserve_attempt(&mut tx, &parent, &grant, &req.defect_id).await?;
     tx.commit().await?;
@@ -690,7 +719,7 @@ async fn issue(pool: &SqlitePool, req: &IssueGrant, advance: bool) -> Result<Ame
 }
 
 async fn outstanding_grant(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     req: &IssueGrant,
     request_hash: &str,
     advance: bool,
@@ -698,9 +727,9 @@ async fn outstanding_grant(
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT g.request_hash,g.grant_json FROM workflow_proposal_draft_grants g
          LEFT JOIN workflow_proposal_draft_dispatches d ON d.grant_id=g.grant_id
-         WHERE g.run_id=?1 AND g.parent_revision_id=?2 AND g.current_agent_execution_id=?3
-           AND g.defect_id=?4 AND g.output_name=?5
-           AND (?6=0 OR (g.used_by_revision_id IS NULL AND d.reconciled_at IS NULL
+         WHERE g.run_id=$1 AND g.parent_revision_id=$2 AND g.current_agent_execution_id=$3
+           AND g.defect_id=$4 AND g.output_name=$5
+           AND ($6=0 OR (g.used_by_revision_id IS NULL AND d.reconciled_at IS NULL
              AND EXISTS (SELECT 1 FROM workflow_proposal_draft_attempts a
                          WHERE a.grant_id=g.grant_id AND a.outcome='reserved')))
          ORDER BY g.created_at,g.grant_id LIMIT 1",
@@ -722,7 +751,7 @@ async fn outstanding_grant(
 
 /// Apply all operations to private bytes, then atomically compare the tip and
 /// active claim, register the immutable child, consume grant, and save receipt.
-pub async fn amend(pool: &SqlitePool, req: &AmendDraft) -> Result<AmendmentReceipt> {
+pub async fn amend(pool: &PgPool, req: &AmendDraft) -> Result<AmendmentReceipt> {
     match apply_amendment(
         pool,
         req,
@@ -745,7 +774,7 @@ enum AmendmentOutcome {
 /// Recovery keeps the original response/grant identity while the engine's
 /// current claim owns validation and settlement. Never exposed at the boundary.
 async fn apply_amendment(
-    pool: &SqlitePool,
+    pool: &PgPool,
     req: &AmendDraft,
     current_stage: &str,
     current_agent: &str,
@@ -856,11 +885,11 @@ async fn apply_amendment(
         settling_agent_execution_id: current_agent.to_owned(),
     };
     insert_revision(&mut tx, &child).await?;
-    let changed=sqlx::query("UPDATE workflow_proposal_draft_heads SET tip_revision_id=? WHERE run_id=? AND root_revision_id=? AND tip_revision_id=?").bind(&id).bind(req.basis.run_id.to_string()).bind(&parent.root_revision_id).bind(&req.parent_revision_id).execute(&mut **tx).await?.rows_affected();
+    let changed=sqlx::query("UPDATE workflow_proposal_draft_heads SET tip_revision_id=$1 WHERE run_id=$2 AND root_revision_id=$3 AND tip_revision_id=$4").bind(&id).bind(req.basis.run_id.to_string()).bind(&parent.root_revision_id).bind(&req.parent_revision_id).execute(&mut **tx).await?.rows_affected();
     if changed != 1 {
         return Err(OutputError::GenerationConflict.into());
     }
-    let used=sqlx::query("UPDATE workflow_proposal_draft_grants SET used_by_revision_id=? WHERE run_id=? AND grant_id=? AND used_by_revision_id IS NULL").bind(&id).bind(req.basis.run_id.to_string()).bind(&req.grant_id).execute(&mut **tx).await?.rows_affected();
+    let used=sqlx::query("UPDATE workflow_proposal_draft_grants SET used_by_revision_id=$1 WHERE run_id=$2 AND grant_id=$3 AND used_by_revision_id IS NULL").bind(&id).bind(req.basis.run_id.to_string()).bind(&req.grant_id).execute(&mut **tx).await?.rows_affected();
     if used != 1 {
         return Err(DraftError::Grant.into());
     }
@@ -879,17 +908,17 @@ async fn apply_amendment(
         grant_id: req.grant_id.clone(),
         idempotency_key: req.idempotency_key.clone(),
     };
-    sqlx::query("INSERT INTO workflow_proposal_draft_receipts(run_id,idempotency_key,request_hash,draft_revision_id,receipt_json,created_at) VALUES (?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO workflow_proposal_draft_receipts(run_id,idempotency_key,request_hash,draft_revision_id,receipt_json,created_at) VALUES ($1,$2,$3,$4,$5,$6)")
         .bind(req.basis.run_id.to_string()).bind(&req.idempotency_key).bind(hash).bind(id).bind(serde_json::to_string(&receipt)?).bind(Utc::now().to_rfc3339()).execute(&mut **tx).await?;
     tx.commit().await?;
     Ok(AmendmentOutcome::Applied(receipt))
 }
 async fn replay(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     req: &AmendDraft,
     hash: &str,
 ) -> Result<Option<AmendmentReceipt>> {
-    let row:Option<(String,String)>=sqlx::query_as("SELECT request_hash,receipt_json FROM workflow_proposal_draft_receipts WHERE run_id=? AND idempotency_key=?").bind(req.basis.run_id.to_string()).bind(&req.idempotency_key).fetch_optional(&mut *conn).await?;
+    let row:Option<(String,String)>=sqlx::query_as("SELECT request_hash,receipt_json FROM workflow_proposal_draft_receipts WHERE run_id=$1 AND idempotency_key=$2").bind(req.basis.run_id.to_string()).bind(&req.idempotency_key).fetch_optional(&mut *conn).await?;
     let Some((prior, json)) = row else {
         return Ok(None);
     };
@@ -907,8 +936,8 @@ async fn replay(
     .await?;
     Ok(Some(serde_json::from_str(&json)?))
 }
-async fn load_grant(conn: &mut SqliteConnection, req: &AmendDraft) -> Result<AmendmentGrant> {
-    let row:Option<(String,Option<String>)>=sqlx::query_as("SELECT grant_json,used_by_revision_id FROM workflow_proposal_draft_grants WHERE run_id=? AND grant_id=?").bind(req.basis.run_id.to_string()).bind(&req.grant_id).fetch_optional(conn).await?;
+async fn load_grant(conn: &mut PgConnection, req: &AmendDraft) -> Result<AmendmentGrant> {
+    let row:Option<(String,Option<String>)>=sqlx::query_as("SELECT grant_json,used_by_revision_id FROM workflow_proposal_draft_grants WHERE run_id=$1 AND grant_id=$2").bind(req.basis.run_id.to_string()).bind(&req.grant_id).fetch_optional(conn).await?;
     let Some((json, used)) = row else {
         return Err(DraftError::Grant.into());
     };
@@ -926,7 +955,7 @@ async fn load_grant(conn: &mut SqliteConnection, req: &AmendDraft) -> Result<Ame
     }
     Ok(grant)
 }
-pub async fn record_checks(pool: &SqlitePool, req: &RecordChecks) -> Result<()> {
+pub async fn record_checks(pool: &PgPool, req: &RecordChecks) -> Result<()> {
     let hash = digest(&req.checks)?;
     let op = class_a_operation(
         "workflow_outputs.draft_checks",
@@ -949,7 +978,12 @@ pub async fn record_checks(pool: &SqlitePool, req: &RecordChecks) -> Result<()> 
         &revision.output_hashes,
     )
     .await?;
-    sqlx::query("INSERT INTO workflow_proposal_draft_checks(draft_revision_id,run_id,settling_stage_execution_id,settling_agent_execution_id,checks_hash,checks_json,created_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(draft_revision_id,settling_agent_execution_id,checks_hash) DO NOTHING")
+    sqlx::query("WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS draft_revision_id, ($2)::text AS run_id, ($3)::text AS settling_stage_execution_id, ($4)::text AS settling_agent_execution_id, ($5)::text AS checks_hash, ($6)::text AS checks_json, ($7)::text AS created_at
+)
+INSERT INTO workflow_proposal_draft_checks (draft_revision_id,run_id,settling_stage_execution_id,settling_agent_execution_id,checks_hash,checks_json,created_at)
+    SELECT excluded.draft_revision_id,excluded.run_id,excluded.settling_stage_execution_id,excluded.settling_agent_execution_id,excluded.checks_hash,excluded.checks_json,excluded.created_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM workflow_proposal_draft_checks WHERE (workflow_proposal_draft_checks.draft_revision_id=excluded.draft_revision_id AND workflow_proposal_draft_checks.settling_agent_execution_id=excluded.settling_agent_execution_id AND workflow_proposal_draft_checks.checks_hash=excluded.checks_hash))")
         .bind(&req.draft_revision_id).bind(req.basis.run_id.to_string()).bind(&req.current_stage_execution_id).bind(&req.current_agent_execution_id).bind(hash).bind(serde_json::to_string(&req.checks)?).bind(Utc::now().to_rfc3339()).execute(&mut **tx).await?;
     tx.commit().await?;
     Ok(())
@@ -958,7 +992,7 @@ pub async fn record_checks(pool: &SqlitePool, req: &RecordChecks) -> Result<()> 
 /// Recheck the selected private tip inside the engine's existing settlement
 /// transaction. This closes the validation-to-publication amendment race.
 pub async fn verify_selected_revision_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     basis: &DraftBasis,
     current_stage: &str,
     current_agent: &str,
@@ -978,8 +1012,8 @@ pub async fn verify_selected_revision_tx(
     .await?;
     let records: Vec<String> = sqlx::query_scalar(
         "SELECT checks_json FROM workflow_proposal_draft_checks
-         WHERE run_id=? AND draft_revision_id=? AND settling_stage_execution_id=?
-           AND settling_agent_execution_id=?",
+         WHERE run_id=$1 AND draft_revision_id=$2 AND settling_stage_execution_id=$3
+           AND settling_agent_execution_id=$4",
     )
     .bind(basis.run_id.to_string())
     .bind(revision_id)

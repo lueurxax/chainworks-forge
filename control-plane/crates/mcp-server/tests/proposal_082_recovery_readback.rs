@@ -24,7 +24,15 @@ use engine::event_bus;
 use engine::work_queue::WorkQueue;
 use mcp_server::tools::{reports, runs as mcp_runs};
 
-fn command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    pool
+}
+
+fn command_handler(pool: sqlx::PgPool) -> CommandHandler {
     let events = event_bus::new_bus(64);
     CommandHandler::new(pool.clone(), events, WorkQueue::new(pool))
 }
@@ -41,7 +49,7 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     }
 }
 
-async fn seed_run(pool: &sqlx::SqlitePool) -> RunId {
+async fn seed_run(pool: &sqlx::PgPool) -> RunId {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     ideas::insert(
@@ -95,7 +103,7 @@ fn p082_attach_startup_summary(
 }
 
 async fn seed_p082_readback_for_reason(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     index: usize,
     reason_code: &str,
@@ -153,7 +161,7 @@ fn p082_reason_set(readbacks: &[serde_json::Value]) -> std::collections::BTreeSe
 
 // boundary-no-op: each scenario still supplies its principal and calls the same MCP tool.
 struct ReadbackRun {
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     id: RunId,
     handler: CommandHandler,
 }
@@ -287,7 +295,7 @@ async fn p082_runs_get_singular_matches_latest_plural_dynamic_readback() {
     sqlx::query(
         r#"INSERT INTO work_items
            (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, ?4, 1)"#,
+           VALUES ($1, $2, 'invoke_agent', $3, 'running', $4, $4, $4, 1)"#,
     )
     .bind(&work_item_id)
     .bind(run_id.to_string())
@@ -302,8 +310,8 @@ async fn p082_runs_get_singular_matches_latest_plural_dynamic_readback() {
             idempotency_key, idempotency_key_version, request_fingerprint,
             request_fingerprint_version, status, external_write_attempted,
             attempt_budget_remaining, created_at, updated_at)
-           VALUES (?1, ?2, ?3, 'git_commit', 'p082-dynamic-r06',
-                   ?4, 1, 'fp-p082-dynamic-r06', 1, 'prepared', 0, 3, ?5, ?5)"#,
+           VALUES ($1, $2, $3, 'git_commit', 'p082-dynamic-r06',
+                   $4, 1, 'fp-p082-dynamic-r06', 1, 'prepared', 0, 3, $5, $5)"#,
     )
     .bind(&side_effect_id)
     .bind(run_id.to_string())
@@ -583,7 +591,7 @@ async fn p082_runs_get_singular_is_latest_row_from_same_plural_snapshot() {
         r#"INSERT INTO session_lineages
            (id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
             active_generation_id, created_at, closed_at)
-           VALUES (?1, ?2, 'agent-r05-mcp', ?1, 'run', NULL, ?3, ?4, NULL)"#,
+           VALUES ($1, $2, 'agent-r05-mcp', $1, 'run', NULL, $3, $4, NULL)"#,
     )
     .bind(&lineage_id)
     .bind(run_id.to_string())
@@ -598,8 +606,8 @@ async fn p082_runs_get_singular_is_latest_row_from_same_plural_snapshot() {
            (id, lineage_id, generation, invocation_owner_key, provider_session_id,
             binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
             workspace_mode, runtime_provider, runtime_model, status, created_at, last_activity_at)
-           VALUES (?1, ?2, 1, ?3, NULL, 'binding-r05-mcp', NULL, '/', 'read_write',
-                   'codex', 'gpt-5.6', 'active', ?4, NULL)"#,
+           VALUES ($1, $2, 1, $3, NULL, 'binding-r05-mcp', NULL, '/', 'read_write',
+                   'codex', 'gpt-5.6', 'active', $4, NULL)"#,
     )
     .bind(&generation_id)
     .bind(&lineage_id)
@@ -614,8 +622,8 @@ async fn p082_runs_get_singular_is_latest_row_from_same_plural_snapshot() {
            (id, agent_id, provider, status, started_at,
             session_generation_id, session_lineage_id,
             owner_kind, owner_id)
-           VALUES ('p082-mcp-r05-ae', 'agent-r05-mcp', 'codex', 'running', ?1,
-                   ?2, ?3, 'lead_conflict_mediation', 'p082-mcp-r05-ae')"#,
+           VALUES ('p082-mcp-r05-ae', 'agent-r05-mcp', 'codex', 'running', $1,
+                   $2, $3, 'lead_conflict_mediation', 'p082-mcp-r05-ae')"#,
     )
     .bind(stale_started_at.to_rfc3339())
     .bind(&generation_id)
@@ -627,7 +635,7 @@ async fn p082_runs_get_singular_is_latest_row_from_same_plural_snapshot() {
     sqlx::query(
         r#"INSERT INTO work_items
            (id, run_id, kind, payload_json, status, created_at, scheduled_at, started_at, attempt_count)
-           VALUES (?1, ?2, 'invoke_agent', ?3, 'running', ?4, ?4, ?4, 1)"#,
+           VALUES ($1, $2, 'invoke_agent', $3, 'running', $4, $4, $4, 1)"#,
     )
     .bind(&owner_key)
     .bind(run_id.to_string())
@@ -728,7 +736,7 @@ async fn p082_runs_get_returns_readback_from_command_journal_rejected_envelope()
         readback,
     );
     sqlx::query(
-        r#"UPDATE command_journal SET result_status = 'rejected', error = ?1, completed_at = ?2 WHERE id = ?3"#,
+        r#"UPDATE command_journal SET result_status = 'rejected', error = $1, completed_at = $2 WHERE id = $3"#,
     )
     .bind(&envelope)
     .bind(now.to_rfc3339())
@@ -770,7 +778,7 @@ async fn p082_runs_get_returns_readback_from_command_journal_rejected_envelope()
 
     // Verify command_journal.payload_json was not mutated.
     let payload: Option<String> =
-        sqlx::query_scalar("SELECT payload_json FROM command_journal WHERE id = ?1")
+        sqlx::query_scalar("SELECT payload_json FROM command_journal WHERE id = $1")
             .bind(&journal_id)
             .fetch_optional(&run.pool)
             .await
@@ -1810,4 +1818,9 @@ async fn sec_high_001_reports_get_omits_canonical_artifact_contracts_for_non_ope
         canonical["operator_overrides"][0]["reason"],
         "operator verified sensitive override"
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

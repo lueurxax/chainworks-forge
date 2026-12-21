@@ -6,7 +6,7 @@ use domain::{ids::RunId, review_context::SourceReference};
 use futures_util::TryStreamExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, SqliteConnection, SqlitePool};
+use sqlx::{Connection, PgConnection, PgPool};
 use std::{
     collections::BTreeMap,
     io::{BufWriter, Seek, Write},
@@ -50,7 +50,7 @@ impl Capture {
             self.spool.get_mut(),
         ))?)
     }
-    pub async fn freeze(mut self, pool: &SqlitePool) -> Result<Value> {
+    pub async fn freeze(mut self, pool: &PgPool) -> Result<Value> {
         if self.size <= INLINE_BYTES {
             return self.into_value();
         }
@@ -90,7 +90,7 @@ impl Capture {
         *first = false;
         Ok(())
     }
-    async fn stored_values(&mut self, conn: &mut SqliteConnection, query: &'static str) -> Result<()> {
+    async fn stored_values(&mut self, conn: &mut PgConnection, query: &'static str) -> Result<()> {
         self.write_all(b"[")?;
         let mut rows = sqlx::query_scalar::<_, String>(query)
             .bind(self.run.to_string())
@@ -103,9 +103,9 @@ impl Capture {
         self.write_all(b"]")?;
         Ok(())
     }
-    async fn decision_history(&mut self, conn: &mut SqliteConnection, origin: &str) -> Result<()> {
+    async fn decision_history(&mut self, conn: &mut PgConnection, origin: &str) -> Result<()> {
         self.write_all(b"[")?;
-        let mut rows=sqlx::query_as::<_,(String,String,String)>("SELECT payload_json,publication_json,receipt_json FROM review_item_decisions WHERE run_id=? AND source_review_pass_id=? ORDER BY review_pass_id,issuer_key,decision_id")
+        let mut rows=sqlx::query_as::<_,(String,String,String)>("SELECT payload_json,publication_json,receipt_json FROM review_item_decisions WHERE run_id=$1 AND source_review_pass_id=$2 ORDER BY review_pass_id,issuer_key,decision_id")
             .bind(self.run.to_string()).bind(origin).fetch(conn);
         let mut first = true;
         while let Some((decision, publication, receipt)) = rows.try_next().await? {
@@ -121,9 +121,9 @@ impl Capture {
         self.write_all(b"]")?;
         Ok(())
     }
-    async fn events(&mut self, conn: &mut SqliteConnection, origin: &str) -> Result<()> {
+    async fn events(&mut self, conn: &mut PgConnection, origin: &str) -> Result<()> {
         self.write_all(b"[")?;
-        let mut rows=sqlx::query("SELECT * FROM review_item_events WHERE run_id=? AND source_review_pass_id=? ORDER BY event_id")
+        let mut rows=sqlx::query("SELECT * FROM review_item_events WHERE run_id=$1 AND source_review_pass_id=$2 ORDER BY event_id")
             .bind(self.run.to_string()).bind(origin).fetch(conn);
         let mut first = true;
         while let Some(row) = rows.try_next().await? {
@@ -133,10 +133,10 @@ impl Capture {
         self.write_all(b"]")?;
         Ok(())
     }
-    async fn passes(&mut self, conn: &mut SqliteConnection) -> Result<()> {
+    async fn passes(&mut self, conn: &mut PgConnection) -> Result<()> {
         self.write_all(b"[")?;
         let mut cursor: Option<String> = None;
-        while let Some((origin,id))=sqlx::query_as::<_,(String,String)>("SELECT source_review_pass_id,review_pass_id FROM review_context_heads WHERE run_id=?1 AND (?2 IS NULL OR source_review_pass_id>?2) ORDER BY source_review_pass_id LIMIT 1")
+        while let Some((origin,id))=sqlx::query_as::<_,(String,String)>("SELECT source_review_pass_id,review_pass_id FROM review_context_heads WHERE run_id=$1 AND ($2::text IS NULL OR source_review_pass_id>$2) ORDER BY source_review_pass_id LIMIT 1")
             .bind(self.run.to_string()).bind(&cursor).fetch_optional(&mut *conn).await? {
             if cursor.is_some(){self.write_all(b",")?;}
             let pass=readback::current_pass(conn,self.run,&origin,&id).await?;
@@ -160,7 +160,7 @@ impl Capture {
         self.write_all(b"]")?;
         Ok(())
     }
-    async fn usage(&mut self, conn: &mut SqliteConnection) -> Result<()> {
+    async fn usage(&mut self, conn: &mut PgConnection) -> Result<()> {
         let summary = measurements::usage_summary(conn, self.run).await?;
         self.write_all(b"{")?;
         let mut first = true;
@@ -186,16 +186,16 @@ impl Capture {
     }
 }
 
-pub async fn capture(pool: &SqlitePool, run: RunId) -> Result<Capture> {
+pub async fn capture(pool: &PgPool, run: RunId) -> Result<Capture> {
     let mut conn = pool.acquire().await?;
     let mut tx = conn.begin().await?;
     let capture = capture_conn(&mut tx, run).await?;
     tx.commit().await?;
     Ok(capture)
 }
-pub(super) async fn capture_conn(conn: &mut SqliteConnection, run: RunId) -> Result<Capture> {
+pub(super) async fn capture_conn(conn: &mut PgConnection, run: RunId) -> Result<Capture> {
     let versions: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM workflow_output_versions WHERE run_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM workflow_output_versions WHERE run_id=$1")
             .bind(run.to_string())
             .fetch_one(&mut *conn)
             .await?;
@@ -214,7 +214,7 @@ pub(super) async fn capture_conn(conn: &mut SqliteConnection, run: RunId) -> Res
     capture.write_all(b",\"delivery_distribution\":")?;
     capture.value(&measurements::delivery_distribution(conn, run).await?)?;
     capture.write_all(b",\"item_revisions\":")?;
-    capture.stored_values(conn,"SELECT payload_json FROM review_item_revisions WHERE run_id=? ORDER BY source_review_pass_id,item_id,item_revision").await?;
+    capture.stored_values(conn,"SELECT payload_json FROM review_item_revisions WHERE run_id=$1 ORDER BY source_review_pass_id,item_id,item_revision").await?;
     capture.write_all(b",\"passes\":")?;
     capture.passes(conn).await?;
     capture.write_all(b",\"provider_usage\":")?;
@@ -222,7 +222,7 @@ pub(super) async fn capture_conn(conn: &mut SqliteConnection, run: RunId) -> Res
     capture.write_all(b",\"run_id\":")?;
     capture.value(&json!(run))?;
     capture.write_all(b",\"runtime_shadows\":")?;
-    capture.stored_values(conn,"SELECT result_json FROM review_context_shadow_results WHERE run_id=? ORDER BY shadow_id").await?;
+    capture.stored_values(conn,"SELECT result_json FROM review_context_shadow_results WHERE run_id=$1 ORDER BY shadow_id").await?;
     capture.write_all(b",\"schema_version\":1}")?;
     capture.flush()?;
     Ok(capture)

@@ -608,7 +608,7 @@ fn invokes_release_task(item: &db::work_item::WorkItem, task_name: &str) -> bool
             == task_name
 }
 
-async fn advance_approved_release() -> (sqlx::SqlitePool, RunId, StageExecutionId, Orchestrator) {
+async fn advance_approved_release() -> (sqlx::PgPool, RunId, StageExecutionId, Orchestrator) {
     let pool = test_pool().await;
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
 
@@ -767,7 +767,7 @@ async fn test_n_phase_fan_in_ignores_historical_failed_attempt_after_valid_claim
     payload["p058_claimed"] = serde_json::json!({
         "agent_execution_id": completed_exec_id.to_string()
     });
-    sqlx::query("UPDATE work_items SET payload_json = ?1 WHERE id = ?2")
+    sqlx::query("UPDATE work_items SET payload_json = $1 WHERE id = $2")
         .bind(serde_json::to_string(&payload).unwrap())
         .bind(&phase0_item.id)
         .execute(&pool)
@@ -840,12 +840,12 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
         .await
         .unwrap();
 
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         r#"INSERT INTO retry_stage_execution_authorities
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, source_agent_execution_id, authority_state, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
         &retry_authority_id,
         run_id.to_string(),
         "implementation_review",

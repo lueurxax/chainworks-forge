@@ -4,7 +4,7 @@ use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
 use db::repos::run_continuations::{self as continuations, Continuation};
 use domain::run_carry_forward::ContentDigest;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{
     collections::HashSet,
     io::Read,
@@ -84,7 +84,7 @@ impl PreparationJob {
 }
 
 pub struct PreparationContext {
-    pool: SqlitePool,
+    pool: PgPool,
     operation: Continuation,
     deadline: Deadline,
     cancelled: Arc<AtomicBool>,
@@ -222,7 +222,7 @@ pub struct PreparationLane {
 }
 
 impl PreparationLane {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: PgPool) -> Self {
         let (sender, mut receiver) = mpsc::channel::<Queued>(4);
         let slots = Arc::new(Semaphore::new(4));
         let submitted = Arc::new(Mutex::new(HashSet::new()));
@@ -362,7 +362,7 @@ impl PreparationTicket {
     }
 }
 
-async fn hold_unclaimed_job(pool: &SqlitePool, id: Uuid) -> Result<()> {
+async fn hold_unclaimed_job(pool: &PgPool, id: Uuid) -> Result<()> {
     async {
         let id = id.to_string();
         let Some(operation) = continuations::find(pool, &id).await? else {
@@ -387,7 +387,7 @@ async fn hold_unclaimed_job(pool: &SqlitePool, id: Uuid) -> Result<()> {
 }
 
 async fn run_job(
-    pool: &SqlitePool,
+    pool: &PgPool,
     job: PreparationJob,
     cancelled: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,

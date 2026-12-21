@@ -1,10 +1,10 @@
 use anyhow::{Context, Result};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 
 use domain::ids::ArtifactId;
 use domain::validation::{ValidationFailureClass, ValidationFailureRecord};
 
-pub async fn insert(pool: &SqlitePool, record: &ValidationFailureRecord) -> Result<()> {
+pub async fn insert(pool: &PgPool, record: &ValidationFailureRecord) -> Result<()> {
     crate::execute_repository_write!(
         pool,
         "validation.insert",
@@ -13,7 +13,7 @@ pub async fn insert(pool: &SqlitePool, record: &ValidationFailureRecord) -> Resu
         INSERT INTO validation_failure_records
             (id, artifact_id, run_id, stage_id, agent_id, stage_execution_id, agent_execution_id,
              timestamp, failure_class, failure_summary, record_json, recovery_action)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         "#,
         )
         .bind(&record.id)
@@ -34,13 +34,13 @@ pub async fn insert(pool: &SqlitePool, record: &ValidationFailureRecord) -> Resu
 }
 
 pub async fn find_by_artifact_id(
-    pool: &SqlitePool,
+    pool: &PgPool,
     artifact_id: ArtifactId,
 ) -> Result<Option<ValidationFailureRecord>> {
     let row = sqlx::query(
         r#"SELECT record_json
            FROM validation_failure_records
-           WHERE artifact_id = ?1"#,
+           WHERE artifact_id = $1"#,
     )
     .bind(artifact_id.to_string())
     .fetch_optional(pool)

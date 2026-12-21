@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use domain::{ids::RunId, review_context::ReviewItemDecisionV1};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, Row, SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, Row, PgPool};
 
 use super::{bodies::BodyRef, candidates::Manifest, StorageError, POSTGRES_BACKEND};
 use crate::{evidence_spool::sha256_hex, repos::workflow_outputs};
@@ -116,7 +116,7 @@ pub async fn publish_tx(
     Ok(())
 }
 
-fn fragment_from_row(row: &sqlx::postgres::PgRow) -> Result<DecisionFragment, sqlx::Error> {
+pub(super) fn fragment_from_row(row: &sqlx::postgres::PgRow) -> Result<DecisionFragment, sqlx::Error> {
     Ok(DecisionFragment {
         output_name: row.try_get("output_name")?,
         decision_id: row.try_get("decision_id")?,
@@ -132,7 +132,7 @@ fn fragment_from_row(row: &sqlx::postgres::PgRow) -> Result<DecisionFragment, sq
 }
 
 pub async fn accept_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run: &str,
     generation: i64,
     candidate_id: &str,
@@ -142,7 +142,7 @@ pub async fn accept_tx(
         sqlx::query(
             "INSERT INTO review_storage_decisions
              (run_id,generation,name,decision_id,fragment_id,candidate_id,selector,source_sha256,
-              access_scope_id,sha256,size_bytes,mime_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+              access_scope_id,sha256,size_bytes,mime_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
         )
         .bind(run)
         .bind(generation)
@@ -165,14 +165,14 @@ pub async fn accept_tx(
 /// Internal native reader. Callers authorize the original SourceReference
 /// before invoking this method; it never broadens source policy authority.
 pub async fn read_fragment(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     name: &str,
     generation: i64,
     decision_id: &str,
 ) -> Result<Vec<u8>> {
     let mut conn = pool.acquire().await?;
-    let row=sqlx::query("SELECT d.*,a.manifest_hash FROM review_storage_decisions d JOIN review_storage_acceptances a ON a.candidate_id=d.candidate_id AND a.run_id=d.run_id AND a.generation=d.generation WHERE d.run_id=? AND d.name=? AND d.generation=? AND d.decision_id=?")
+    let row=sqlx::query("SELECT d.*,a.manifest_hash FROM review_storage_decisions d JOIN review_storage_acceptances a ON a.candidate_id=d.candidate_id AND a.run_id=d.run_id AND a.generation=d.generation WHERE d.run_id=$1 AND d.name=$2 AND d.generation=$3 AND d.decision_id=$4")
         .bind(run.to_string()).bind(name).bind(generation).bind(decision_id).fetch_optional(&mut *conn).await?.ok_or(StorageError::Missing)?;
     let candidate_id: String = row.try_get("candidate_id")?;
     let fragment_id: String = row.try_get("fragment_id")?;
@@ -190,11 +190,18 @@ pub async fn read_fragment(
         },
     };
     let route = super::routes::route_conn(&mut conn, run).await?;
-    if route.backend == POSTGRES_BACKEND {
-        let postgres = super::backend_for_conn(&mut conn)
+    let postgres = if route.backend == POSTGRES_BACKEND {
+        Some(super::backend_for_conn(&mut conn)
             .await?
-            .ok_or(StorageError::Unavailable)?;
-        drop(conn);
+            .ok_or(StorageError::Unavailable)?)
+    } else {
+        None
+    };
+    drop(conn);
+    crate::session_store::authority::publication::decision(
+        pool, run, name, generation, decision_id, &candidate_id,
+    ).await?;
+    if let Some(postgres) = postgres {
         let row=super::bounded(sqlx::query("SELECT d.*,c.manifest_hash,c.manifest_json FROM review_storage_decisions d JOIN review_storage_candidates c ON c.candidate_id=d.candidate_id WHERE d.candidate_id=$1 AND d.fragment_id=$2")
             .bind(&candidate_id).bind(&fragment_id).fetch_optional(&postgres)).await?.ok_or(StorageError::Missing)?;
         let body: Vec<u8> = row.try_get("body")?;
@@ -212,7 +219,6 @@ pub async fn read_fragment(
         );
         return Ok(body);
     }
-    drop(conn);
     let original = workflow_outputs::read_at(pool, run, name, generation)
         .await?
         .ok_or(StorageError::Missing)?;

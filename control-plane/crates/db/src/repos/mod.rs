@@ -18,6 +18,7 @@ pub mod dynamic_materialization;
 pub mod escalation;
 pub mod evidence_spool_refs;
 pub mod hot_read_circuit;
+pub mod human_files;
 pub mod ideas;
 pub mod lead_conflict_mediations;
 pub mod lead_mediation_confirmations;
@@ -64,14 +65,16 @@ pub mod workflow_conflicts;
 pub mod workflow_outputs;
 pub mod xcode_effect_attempts;
 
-type WriteQuery<'q> = sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>;
+type WriteQuery<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>;
 
 // These repositories treat schema/type disagreement as an invariant violation.
-fn decode_row<T>(row: sqlx::sqlite::SqliteRow) -> T
+fn decode_row<T>(row: sqlx::postgres::PgRow) -> T
 where
-    for<'r> T: sqlx::FromRow<'r, sqlx::sqlite::SqliteRow>,
+    for<'r> T: sqlx::FromRow<'r, sqlx::postgres::PgRow>,
 {
     T::from_row(&row).unwrap()
 }
 
 pub mod review_source_access;
+
+pub mod execution_source_scopes;

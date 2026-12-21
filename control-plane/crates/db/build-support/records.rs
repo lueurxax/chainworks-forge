@@ -336,7 +336,7 @@ fn mapper(record: &Record, fields: &[Field]) -> String {
         format!("Result<{}>", record.name)
     };
     let mut out = format!(
-        "fn {}(row: {}sqlx::sqlite::SqliteRow) -> {result} {{ use sqlx::Row; {}{} {{",
+        "fn {}(row: {}sqlx::postgres::PgRow) -> {result} {{ use sqlx::Row; {}{} {{",
         mapper,
         if record.owned { "" } else { "&" },
         if record.infallible { "" } else { "Ok(" },
@@ -397,7 +397,7 @@ fn insert(record: &Record, write: &Write, fields: &[Field]) -> String {
     let placeholders = (1..=fields.len())
         .map(|i| {
             if write.numbered {
-                format!("?{i}")
+                format!("${i}")
             } else {
                 "?".into()
             }

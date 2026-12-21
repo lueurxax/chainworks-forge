@@ -1,19 +1,140 @@
 //! Durable deletion marks protect against reuse while external work runs.
-use super::{bodies, Manifest};
+pub(crate) mod postgres;
+use super::recovery::archive;
 use crate::writer::begin_repository_transaction;
 use anyhow::{ensure, Result};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
+use std::{
+    fs::File,
+    os::fd::AsRawFd,
+    os::unix::fs::OpenOptionsExt,
+    sync::{Arc, OnceLock},
+};
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// Never unlink these lock files: pathname/inode reuse would admit an old
+/// finisher after a replacement lock was created. Kernel ownership is released
+/// when the descriptor closes, including on process termination.
+pub(crate) async fn lifecycle_lock(pool: &PgPool, name: &str) -> Result<File> {
+    let root = archive::owner(pool).await?.body_root.clone();
+    lock_at(&root, name, libc::LOCK_EX).await
+}
+
+const ARCHIVE_OBJECTS: &str = "continuous-archive-objects";
+
+pub(crate) async fn archive_objects(root: &std::path::Path) -> Result<File> {
+    lock_at(root, ARCHIVE_OBJECTS, libc::LOCK_EX).await
+}
+
+// Both archives may run together, as may independent cleanup jobs. A
+// deletion needs a shared permit from *each* archive, through unlink/fsync.
+// A cancelled window may disappear from the DB before its copy job exits.
+const OPERATOR_OBJECTS: &str = "operator-archive-objects";
+pub(crate) async fn operator_objects(root: &std::path::Path) -> Result<File> {
+    lock_at(root, OPERATOR_OBJECTS, libc::LOCK_EX).await
+}
+
+pub(crate) async fn deletion_permit(root: &std::path::Path) -> Result<[File; 2]> {
+    Ok([
+        lock_at(root, ARCHIVE_OBJECTS, libc::LOCK_SH).await?,
+        lock_at(root, OPERATOR_OBJECTS, libc::LOCK_SH).await?,
+    ])
+}
+
+pub(crate) async fn producer_lock(root: &std::path::Path, candidate: &str) -> Result<Arc<File>> {
+    #[cfg(test)]
+    if let Some(pause) =
+        super::publication::physical_pause::take(&format!("before-file:{}", root.display()))
+    {
+        pause.suspend().await;
+    }
+    uuid::Uuid::parse_str(candidate)?;
+    Ok(Arc::new(
+        lock_at(root, &format!("cleanup-{candidate}"), libc::LOCK_SH).await?,
+    ))
+}
+
+pub(super) async fn lock_at(root: &std::path::Path, name: &str, mode: libc::c_int) -> Result<File> {
+    ensure!(
+        name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+        "invalid_lifecycle_lock"
+    );
+    let directory = root.join(".lifecycle-locks");
+    crate::evidence_spool::create_spool_parent_safe(
+        root.parent().ok_or(super::StorageError::Integrity)?,
+        &directory,
+    )
+    .await?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(directory.join(format!("{name}.lock")))?;
+    ensure!(file.metadata()?.is_file(), "invalid_lifecycle_lock");
+    // SAFETY: the live descriptor refers to the checked regular file. LOCK_NB
+    // never blocks a Tokio thread or holds a database writer while waiting.
+    if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            anyhow::bail!("review_storage_lifecycle_busy");
+        }
+        return Err(error.into());
+    }
+    Ok(file)
+}
+
+/// Acceptance keeps the candidate's existing lease. Backup and transfer expire
+/// only private preparations. A short read can share that protection up to a
+/// fixed deadline; older accepted history needs a separate reader pin.
+pub(super) async fn candidate_read_deadline(
+    pool: &PgPool,
+    candidate: &str,
+) -> Result<Option<tokio::time::Instant>> {
+    let lease: i64 = sqlx::query_scalar(
+        "SELECT c.lease_until_ms FROM review_storage_candidates c
+         JOIN review_storage_acceptances a USING(candidate_id)
+         WHERE c.candidate_id=$1 AND c.state='accepted'
+           AND NOT EXISTS(SELECT 1 FROM review_storage_cleanup x WHERE x.candidate_id=c.candidate_id)",
+    )
+    .bind(candidate)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(super::StorageError::Missing)?;
+    let start = tokio::time::Instant::now();
+    let remaining_ms = lease.saturating_sub(now());
+    Ok((remaining_ms > super::REMOTE_DEADLINE.as_millis() as i64)
+        .then_some(start + super::REMOTE_DEADLINE))
+}
+
+/// Only reap leases that can no longer be renewed, under the same writer
+/// used for renewal. This also records the deletion in the owner commit.
+pub(crate) async fn expire_readers(conn: &mut sqlx::PgConnection) -> Result<()> {
+    sqlx::query("DELETE FROM review_storage_reader_pins WHERE expires_at_ms<=$1")
+        .bind(now())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Pin an accepted candidate before handing bytes to an asynchronous reader.
-pub async fn pin_reader(pool: &SqlitePool, candidate: &str) -> Result<String> {
+pub async fn pin_reader(pool: &PgPool, candidate: &str) -> Result<String> {
     let mut tx = begin_repository_transaction(pool, "review_storage.reader_pin").await?;
-    let available:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_storage_candidates c WHERE c.candidate_id=? AND c.state='accepted' AND NOT EXISTS(SELECT 1 FROM review_storage_cleanup x WHERE x.candidate_id=c.candidate_id))").bind(candidate).fetch_one(&mut **tx).await?;
+    let restoring: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM review_storage_backup_windows
+         WHERE state IN ('backup_freezing','capturing','verifying') AND error_code=$1)",
+    )
+    .bind(super::lifecycle::restore::RESTORE_MARKER)
+    .fetch_one(&mut **tx)
+    .await?;
+    ensure!(!restoring, super::StorageError::Unavailable);
+    let available:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_storage_candidates c WHERE c.candidate_id=$1 AND c.state='accepted' AND NOT EXISTS(SELECT 1 FROM review_storage_cleanup x WHERE x.candidate_id=c.candidate_id))").bind(candidate).fetch_one(&mut **tx).await?;
     ensure!(available, "accepted_data_missing");
     let pin = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO review_storage_reader_pins VALUES(?,?,?)")
+    sqlx::query("INSERT INTO review_storage_reader_pins VALUES($1,$2,$3)")
         .bind(&pin)
         .bind(candidate)
         .bind(now() + 60_000)
@@ -22,10 +143,10 @@ pub async fn pin_reader(pool: &SqlitePool, candidate: &str) -> Result<String> {
     tx.commit().await?;
     Ok(pin)
 }
-pub async fn renew_reader(pool: &SqlitePool, pin: &str) -> Result<()> {
+pub async fn renew_reader(pool: &PgPool, pin: &str) -> Result<()> {
     let mut tx = begin_repository_transaction(pool, "review_storage.reader_pin").await?;
     let changed = sqlx::query(
-        "UPDATE review_storage_reader_pins SET expires_at_ms=? WHERE pin_id=? AND expires_at_ms>?",
+        "UPDATE review_storage_reader_pins SET expires_at_ms=$1 WHERE pin_id=$2 AND expires_at_ms>$3",
     )
     .bind(now() + 60_000)
     .bind(pin)
@@ -37,9 +158,9 @@ pub async fn renew_reader(pool: &SqlitePool, pin: &str) -> Result<()> {
     tx.commit().await?;
     Ok(())
 }
-pub async fn release_reader(pool: &SqlitePool, pin: &str) -> Result<()> {
+pub async fn release_reader(pool: &PgPool, pin: &str) -> Result<()> {
     let mut tx = begin_repository_transaction(pool, "review_storage.reader_pin").await?;
-    sqlx::query("DELETE FROM review_storage_reader_pins WHERE pin_id=?")
+    sqlx::query("DELETE FROM review_storage_reader_pins WHERE pin_id=$1")
         .bind(pin)
         .execute(&mut **tx)
         .await?;
@@ -48,125 +169,47 @@ pub async fn release_reader(pool: &SqlitePool, pin: &str) -> Result<()> {
 }
 /// Accepted history is retained indefinitely until an explicit archive policy
 /// exists. Only expired, unaccepted preparations can enter the deletion set.
-pub async fn mark_candidate(pool: &SqlitePool, candidate: &str) -> Result<bool> {
-    let mut tx = begin_repository_transaction(pool, "review_storage.cleanup_mark").await?;
-    let existing: Option<String> =
-        sqlx::query_scalar("SELECT state FROM review_storage_cleanup WHERE candidate_id=?")
-            .bind(candidate)
-            .fetch_optional(&mut **tx)
-            .await?;
-    if let Some(state) = existing {
-        tx.commit().await?;
-        return Ok(state == "deleting");
-    }
-    let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_storage_candidates c JOIN review_storage_routes r ON r.run_id=c.run_id WHERE c.candidate_id=? AND c.state IN ('reserved','prepared','discarded') AND c.lease_until_ms<=? AND r.state='active' AND NOT EXISTS(SELECT 1 FROM review_storage_acceptances a WHERE a.candidate_id=c.candidate_id) AND NOT EXISTS(SELECT 1 FROM review_storage_reader_pins p WHERE p.candidate_id=c.candidate_id AND p.expires_at_ms>?) AND NOT EXISTS(SELECT 1 FROM review_storage_backup_windows WHERE state IN ('backup_freezing','capturing','verifying')))")
-  .bind(candidate).bind(now()).bind(now()).fetch_one(&mut **tx).await?;
-    if allowed {
-        let json: String = sqlx::query_scalar(
-            "SELECT manifest_json FROM review_storage_candidates WHERE candidate_id=?",
-        )
-        .bind(candidate)
-        .fetch_one(&mut **tx)
-        .await?;
-        let manifest: Manifest = serde_json::from_str(&json)?;
-        let others:Vec<String>=sqlx::query_scalar("SELECT manifest_json FROM review_storage_candidates c WHERE c.candidate_id<>? AND NOT EXISTS(SELECT 1 FROM review_storage_cleanup x WHERE x.candidate_id=c.candidate_id AND x.state IN ('deleting','deleted'))").bind(candidate).fetch_all(&mut **tx).await?;
-        for body in manifest
-            .outputs
-            .values()
-            .chain(manifest.decisions.values().map(|d| &d.body))
-        {
-            let shared = others
-                .iter()
-                .try_fold(false, |found, json| -> Result<bool> {
-                    let m: Manifest = serde_json::from_str(json)?;
-                    Ok(found
-                        || m.outputs
-                            .values()
-                            .chain(m.decisions.values().map(|d| &d.body))
-                            .any(|b| {
-                                b.access_scope_id == body.access_scope_id && b.sha256 == body.sha256
-                            }))
-                })?;
-            if !shared {
-                sqlx::query("INSERT INTO review_storage_cleanup_objects VALUES(?,?,?,'deleting') ON CONFLICT DO NOTHING").bind(&body.access_scope_id).bind(&body.sha256).bind(candidate).execute(&mut **tx).await?;
-            }
-        }
-        sqlx::query(
-            "INSERT INTO review_storage_cleanup VALUES(?,'deleting',?) ON CONFLICT DO NOTHING",
-        )
-        .bind(candidate)
-        .bind(now())
-        .execute(&mut **tx)
-        .await?;
-        sqlx::query("UPDATE review_storage_candidates SET state='discarded' WHERE candidate_id=?")
-            .bind(candidate)
-            .execute(&mut **tx)
-            .await?;
-    }
-    tx.commit().await?;
-    Ok(allowed)
+pub async fn mark_candidate(pool: &PgPool, candidate: &str) -> Result<bool> {
+    postgres::mark(&archive::owner(pool).await?, candidate).await
 }
-/// External deletion is idempotent and outside DbWriter. Equal bytes in another
-/// scope always have another physical pathname and independent protection.
-pub async fn finish_candidate(pool: &SqlitePool, candidate: &str) -> Result<()> {
-    let row:Option<(String,String)>=sqlx::query_as("SELECT c.manifest_json,x.state FROM review_storage_candidates c JOIN review_storage_cleanup x USING(candidate_id) WHERE candidate_id=?").bind(candidate).fetch_optional(pool).await?;
-    let Some((json, state)) = row else {
-        return Ok(());
-    };
-    if state == "deleted" {
-        return Ok(());
-    }
-    let blocked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_storage_backup_windows WHERE state IN ('backup_freezing','capturing','verifying'))").fetch_one(pool).await?;
-    ensure!(!blocked, "review_storage_backup_freezing");
-    let manifest: Manifest = serde_json::from_str(&json)?;
-    if let Some(pg) = super::backend_for(pool).await? {
-        super::bounded(
-            sqlx::query("DELETE FROM review_storage_decisions WHERE candidate_id=$1")
-                .bind(candidate)
-                .execute(&pg),
-        )
-        .await?;
-        super::bounded(
-            sqlx::query("DELETE FROM review_storage_outputs WHERE candidate_id=$1")
-                .bind(candidate)
-                .execute(&pg),
-        )
-        .await?;
-        super::bounded(
-            sqlx::query("DELETE FROM review_storage_candidates WHERE candidate_id=$1")
-                .bind(candidate)
-                .execute(&pg),
-        )
-        .await?;
-    } else if manifest.backend == super::POSTGRES_BACKEND {
-        anyhow::bail!("storage_unavailable")
-    }
-    let root = bodies::root_for_conn(&mut *pool.acquire().await?).await?;
-    for body in manifest
-        .outputs
-        .values()
-        .chain(manifest.decisions.values().map(|d| &d.body))
-    {
-        let marked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_storage_cleanup_objects WHERE access_scope_id=? AND sha256=? AND candidate_id=?)").bind(&body.access_scope_id).bind(&body.sha256).bind(candidate).fetch_one(pool).await?;
-        if marked {
-            let path = bodies::path(&root, body)?;
-            match tokio::fs::remove_file(&path).await {
-                Ok(()) => {
-                    if let Some(parent) = path.parent() {
-                        tokio::fs::File::open(parent).await?.sync_all().await?;
+
+/// Validate ownership again after idempotent physical deletion.
+pub async fn finish_candidate(pool: &PgPool, candidate: &str) -> Result<()> {
+    postgres::finish(&archive::owner(pool).await?, candidate).await
+}
+
+fn physical_permit() -> Result<tokio::sync::OwnedSemaphorePermit> {
+    static PHYSICAL_JOBS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    PHYSICAL_JOBS
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(8)))
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| anyhow::anyhow!("review_storage_lifecycle_busy"))
+}
+
+async fn remove_files(
+    paths: Vec<std::path::PathBuf>,
+    ownership: (File, [File; 2]),
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<((File, [File; 2]), tokio::sync::OwnedSemaphorePermit)> {
+    // A Tokio fs operation may continue after its waiting future is cancelled.
+    // Keep ownership inside the blocking job so cancellation cannot release the
+    // pathname fence ahead of the actual unlink/fsync operations.
+    tokio::task::spawn_blocking(
+        move || -> Result<((File, [File; 2]), tokio::sync::OwnedSemaphorePermit)> {
+            for path in paths {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {
+                        if let Some(parent) = path.parent() {
+                            std::fs::File::open(parent)?.sync_all()?;
+                        }
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
             }
-        }
-    }
-    let mut tx = begin_repository_transaction(pool, "review_storage.cleanup_finish").await?;
-    sqlx::query("DELETE FROM review_storage_cleanup_objects WHERE candidate_id=?")
-        .bind(candidate)
-        .execute(&mut **tx)
-        .await?;
-    sqlx::query("UPDATE review_storage_cleanup SET state='deleted' WHERE candidate_id=? AND state='deleting'").bind(candidate).execute(&mut **tx).await?;
-    tx.commit().await?;
-    Ok(())
+            Ok((ownership, permit))
+        },
+    )
+    .await?
 }

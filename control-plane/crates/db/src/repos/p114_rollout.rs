@@ -1,10 +1,12 @@
 //! Durable facts for targeted proposal repair admission and telemetry.
 
+pub mod catalog;
+
 use anyhow::{ensure, Result};
 use chrono::{DateTime, Utc};
 use domain::ids::RunId;
 use serde::Serialize;
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::{FromRow, PgConnection, PgPool};
 
 #[derive(Debug, FromRow)]
 pub struct Policy {
@@ -16,9 +18,9 @@ pub struct Policy {
     pub trial_sha256: Option<String>,
 }
 
-pub async fn policy(conn: &mut SqliteConnection) -> Result<Policy> {
+pub async fn policy(conn: &mut PgConnection) -> Result<Policy> {
     Ok(sqlx::query_as(
-        "SELECT revision,enabled,gate_receipt,gate_sha256,trial_receipt,trial_sha256
+        "SELECT revision,enabled=1 AS enabled,gate_receipt,gate_sha256,trial_receipt,trial_sha256
          FROM p114_rollout_policies ORDER BY revision DESC LIMIT 1",
     )
     .fetch_one(conn)
@@ -31,7 +33,7 @@ pub struct AuthenticatedReceipts<'a> {
 }
 
 pub async fn append_policy_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     expected: i64,
     actor: &str,
     now: DateTime<Utc>,
@@ -49,11 +51,11 @@ pub async fn append_policy_tx(
     let revision: Option<i64> = sqlx::query_scalar(
         "INSERT INTO p114_rollout_policies
             (revision,enabled,actor,changed_at,gate_receipt,gate_sha256,trial_receipt,trial_sha256)
-         SELECT revision+1,?,?,?,?,?,?,? FROM p114_rollout_policies
-         WHERE revision=(SELECT MAX(revision) FROM p114_rollout_policies) AND revision=?
+         SELECT revision+1,$1,$2,$3,$4,$5,$6,$7 FROM p114_rollout_policies
+         WHERE revision=(SELECT MAX(revision) FROM p114_rollout_policies) AND revision=$8
          RETURNING revision",
     )
-    .bind(receipts.is_some())
+    .bind(i64::from(receipts.is_some()))
     .bind(actor)
     .bind(now)
     .bind(gate_receipt)
@@ -66,7 +68,7 @@ pub async fn append_policy_tx(
     revision.ok_or_else(|| anyhow::anyhow!("p114_admission_revision_conflict"))
 }
 
-#[derive(Clone, Debug, FromRow, PartialEq, Eq)]
+#[derive(Clone, Debug, FromRow, serde::Deserialize, PartialEq, Eq)]
 pub struct Admission {
     pub enable_revision: i64,
     pub mode: String,
@@ -83,14 +85,14 @@ impl Admission {
 }
 
 pub async fn insert_admission_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     record: &Admission,
 ) -> Result<()> {
     sqlx::query(
         "INSERT INTO p114_run_admissions
           (run_id,enable_revision,mode,status,reasons_json,workflow_sha256,catalog_sha256)
-         VALUES (?,?,?,?,?,?,?)",
+         VALUES ($1,$2,$3,$4,$5,$6,$7)",
     )
     .bind(run_id.to_string())
     .bind(record.enable_revision)
@@ -104,10 +106,16 @@ pub async fn insert_admission_tx(
     Ok(())
 }
 
-pub async fn admission(pool: &SqlitePool, run_id: RunId) -> Result<Option<Admission>> {
+pub async fn admission(pool: &PgPool, run_id: RunId) -> Result<Option<Admission>> {
+    if let Some(owner) = crate::session_store::operator_owner(pool).await? {
+        crate::session_store::authority::native::wait_confirmed(&owner).await?;
+        return super::command_journal::postgres::by_key(
+            &owner, "control_p114_run_admissions", &run_id.to_string(),
+        ).await;
+    }
     Ok(sqlx::query_as(
         "SELECT enable_revision,mode,status,reasons_json,workflow_sha256,catalog_sha256
-         FROM p114_run_admissions WHERE run_id=?",
+         FROM p114_run_admissions WHERE run_id=$1",
     )
     .bind(run_id.to_string())
     .fetch_optional(pool)
@@ -115,18 +123,21 @@ pub async fn admission(pool: &SqlitePool, run_id: RunId) -> Result<Option<Admiss
 }
 
 pub async fn record_author_call_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     agent_execution_id: &str,
     now: DateTime<Utc>,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO p114_author_calls(run_id,agent_execution_id,sent_at)
-         SELECT r.run_id,a.id,?3 FROM p114_run_admissions r
+        "WITH proposed AS MATERIALIZED (
+    SELECT base.run_id::text AS run_id, base.agent_execution_id::text AS agent_execution_id, base.sent_at::text AS sent_at FROM (SELECT r.run_id,a.id,$3 FROM p114_run_admissions r
          JOIN stage_executions s ON s.run_id=r.run_id
          JOIN agent_executions a ON a.stage_execution_id=s.id AND a.agent_id='proposal_writer'
-         WHERE r.run_id=?1 AND a.id=?2 AND r.mode='targeted_v1'
-         ON CONFLICT(run_id,agent_execution_id) DO NOTHING",
+         WHERE r.run_id=$1 AND a.id=$2 AND r.mode='targeted_v1') AS base(run_id,agent_execution_id,sent_at)
+)
+INSERT INTO p114_author_calls (run_id,agent_execution_id,sent_at)
+    SELECT excluded.run_id,excluded.agent_execution_id,excluded.sent_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM p114_author_calls WHERE (p114_author_calls.run_id=excluded.run_id AND p114_author_calls.agent_execution_id=excluded.agent_execution_id))",
     )
     .bind(run_id.to_string())
     .bind(agent_execution_id)
@@ -137,15 +148,19 @@ pub async fn record_author_call_tx(
 }
 
 pub async fn record_hold_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     operation_id: &str,
     reason: &'static str,
     now: DateTime<Utc>,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO p114_runtime_holds(run_id,operation_id,reason,recorded_at)
-         VALUES (?,?,?,?) ON CONFLICT(run_id,operation_id,reason) DO NOTHING",
+        "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::text AS operation_id, ($3)::text AS reason, ($4)::text AS recorded_at
+)
+INSERT INTO p114_runtime_holds (run_id,operation_id,reason,recorded_at)
+    SELECT excluded.run_id,excluded.operation_id,excluded.reason,excluded.recorded_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM p114_runtime_holds WHERE (p114_runtime_holds.run_id=excluded.run_id AND p114_runtime_holds.operation_id=excluded.operation_id AND p114_runtime_holds.reason=excluded.reason))",
     )
     .bind(run_id.to_string())
     .bind(operation_id)
@@ -164,15 +179,19 @@ pub struct CheckerCost {
 }
 
 pub async fn record_checker_cost_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     receipt_id: &str,
     cost: &CheckerCost,
     now: DateTime<Utc>,
     actor: &str,
 ) -> Result<()> {
     let inserted = sqlx::query(
-        "INSERT INTO p114_checker_costs(receipt_id,source_sha256,category,duration_ms,recorded_at,actor)
-         VALUES (?,?,?,?,?,?) ON CONFLICT(receipt_id) DO NOTHING",
+        "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS receipt_id, ($2)::text AS source_sha256, ($3)::text AS category, ($4)::bigint AS duration_ms, ($5)::text AS recorded_at, ($6)::text AS actor
+)
+INSERT INTO p114_checker_costs (receipt_id,source_sha256,category,duration_ms,recorded_at,actor)
+    SELECT excluded.receipt_id,excluded.source_sha256,excluded.category,excluded.duration_ms,excluded.recorded_at,excluded.actor FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM p114_checker_costs WHERE (p114_checker_costs.receipt_id=excluded.receipt_id))",
     )
     .bind(receipt_id)
     .bind(&cost.source_sha256)
@@ -184,7 +203,7 @@ pub async fn record_checker_cost_tx(
     .await?;
     if inserted.rows_affected() == 0 {
         let existing: CheckerCost = sqlx::query_as(
-            "SELECT source_sha256,category,duration_ms FROM p114_checker_costs WHERE receipt_id=?",
+            "SELECT source_sha256,category,duration_ms FROM p114_checker_costs WHERE receipt_id=$1",
         )
         .bind(receipt_id)
         .fetch_one(conn)
@@ -208,10 +227,10 @@ pub struct Metrics {
 
 /// Sum metrics over admitted history, or over one run. Engineering time is
 /// collected separately and is only included in the global operator readback.
-pub async fn metrics(pool: &SqlitePool, run_id: Option<RunId>) -> Result<Metrics> {
+pub async fn metrics(pool: &PgPool, run_id: Option<RunId>) -> Result<Metrics> {
     Ok(sqlx::query_as(
         "WITH requested AS (
-            SELECT run_id,mode FROM p114_run_admissions WHERE (?1 IS NULL OR run_id=?1)
+            SELECT run_id,mode FROM p114_run_admissions WHERE ($1::text IS NULL OR run_id=$1)
          ), targeted AS (
             SELECT run_id FROM requested WHERE mode='targeted_v1'
          ), published AS (
@@ -222,7 +241,7 @@ pub async fn metrics(pool: &SqlitePool, run_id: Option<RunId>) -> Result<Metrics
             LEFT JOIN p114_native_file_bundles f USING(run_id,generation)
             WHERE v.name IN ('proposal_current','proposal_revision_summary','proposal_feedback_coverage')
               AND (f.run_id IS NULL OR f.published_at IS NOT NULL)
-            GROUP BY v.run_id,v.generation HAVING COUNT(*)=3 AND g.agent_execution_id IS NOT NULL
+            AND g.agent_execution_id IS NOT NULL GROUP BY v.run_id,v.generation HAVING COUNT(*)=3
          ), completion AS (
             SELECT p.run_id,MAX(p.published_at) AS published_at FROM published p GROUP BY p.run_id
          )
@@ -247,13 +266,13 @@ pub async fn metrics(pool: &SqlitePool, run_id: Option<RunId>) -> Result<Metrics
              )) AS p114_recovery_reuses_total,
             (SELECT COUNT(*) FROM published) AS p114_bundle_publications_total,
             (SELECT COUNT(*) FROM requested WHERE mode='hold') +
-            (SELECT COUNT(*) FROM p114_runtime_holds WHERE (?1 IS NULL OR run_id=?1))
+            (SELECT COUNT(*) FROM p114_runtime_holds WHERE ($1::text IS NULL OR run_id=$1))
                 AS p114_hold_total,
-            (SELECT COALESCE(SUM(MAX(0,CAST(ROUND((unixepoch(c.published_at,'subsec')
-                  - unixepoch(r.started_at,'subsec'))*1000) AS INTEGER))),0)
+            (SELECT COALESCE(SUM(GREATEST(0,CAST(ROUND((extract(epoch FROM c.published_at::timestamptz)
+                  - extract(epoch FROM r.started_at::timestamptz))*1000) AS BIGINT)))::bigint,0)
               FROM completion c JOIN runs r ON r.id=c.run_id)
                 AS p114_end_to_end_duration_ms,
-            (SELECT COALESCE(SUM(duration_ms),0) FROM p114_checker_costs WHERE ?1 IS NULL)
+            (SELECT COALESCE(SUM(duration_ms)::bigint,0) FROM p114_checker_costs WHERE $1::text IS NULL)
                 AS p114_checker_development_and_maintenance_duration_ms",
     )
     .bind(run_id.map(|id| id.to_string()))

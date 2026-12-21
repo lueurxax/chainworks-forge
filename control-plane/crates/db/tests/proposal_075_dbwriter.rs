@@ -13,7 +13,7 @@ use db::evidence_spool::{
     sha256_hex, sweep_evidence_orphans, verify_spool_file, write_spool_file, VerifyResult,
     SWEEP_DEFAULT_MAX_BYTES, SWEEP_DEFAULT_MAX_FILES,
 };
-use db::pool::{begin_immediate_with_retry, create_pool};
+use db::pool::begin_immediate_with_retry;
 use db::repos::evidence_spool_refs::{
     find_by_run_and_path, insert_idempotent_via_dbwriter, list_by_run_id, EvidenceKind,
     EvidenceSpoolRef, EvidenceSpoolRefStatus,
@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 async fn register_test_shared_writer(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     writer: Arc<DbWriter>,
 ) -> Arc<DbWriter> {
     db::writer::register_shared_writer(pool, writer.clone())
@@ -35,7 +35,7 @@ async fn register_test_shared_writer(
 }
 
 async fn insert_pressure_snapshot_raw(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     id: &str,
     now: chrono::DateTime<chrono::Utc>,
     payload_json: serde_json::Value,
@@ -43,7 +43,7 @@ async fn insert_pressure_snapshot_raw(
     sqlx::query(
         r#"INSERT INTO storage_write_pressure_snapshots
            (id, window_start, window_end, payload_json, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5)"#,
+           VALUES ($1, $2, $3, $4, $5)"#,
     )
     .bind(id)
     .bind((now - chrono::Duration::seconds(60)).to_rfc3339())
@@ -82,7 +82,7 @@ fn class_d_op(name: &'static str) -> WriteOperation {
 
 #[tokio::test]
 async fn dbwriter_class_a_processed_before_class_d_when_both_queued() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool));
 
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -166,7 +166,7 @@ async fn dbwriter_class_a_processed_before_class_d_when_both_queued() {
 
 #[tokio::test]
 async fn class_d_telemetry_drop_counter_is_observable_via_storage_health() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool.clone()));
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
 
@@ -246,7 +246,7 @@ async fn class_d_telemetry_drop_counter_is_observable_via_storage_health() {
 
 #[tokio::test]
 async fn class_d_rollup_producer_persists_bounded_snapshot_and_purges_retention() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool.clone()));
     register_test_shared_writer(&pool, writer.clone()).await;
 
@@ -261,11 +261,11 @@ async fn class_d_rollup_producer_persists_bounded_snapshot_and_purges_retention(
 
     for idx in 0..300 {
         let old = chrono::Utc::now() - chrono::Duration::hours(25) + chrono::Duration::seconds(idx);
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
             r#"INSERT INTO storage_write_pressure_snapshots
                (id, window_start, window_end, payload_json, created_at)
-               VALUES (?1, ?2, ?3, ?4, ?5)"#,
+               VALUES ($1, $2, $3, $4, $5)"#,
             format!("old-pressure-{idx}"),
             (old - chrono::Duration::minutes(5)).to_rfc3339(),
             old.to_rfc3339(),
@@ -319,7 +319,7 @@ async fn class_d_rollup_producer_persists_bounded_snapshot_and_purges_retention(
 
 #[tokio::test]
 async fn class_d_duplicate_window_rollups_merge_counters_and_max_gauges() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool.clone()));
     register_test_shared_writer(&pool, writer.clone()).await;
     let window_start = chrono::Utc::now() - chrono::Duration::minutes(5);
@@ -385,9 +385,9 @@ async fn class_d_duplicate_window_rollups_merge_counters_and_max_gauges() {
     .await
     .unwrap();
 
-    let row_count: i64 = sqlite_fixture::scalar!(
+    let row_count: i64 = pg_test_support::scalar!(
         &pool,
-        "SELECT COUNT(*) FROM storage_write_pressure_snapshots WHERE window_start = ?1 AND window_end = ?2",
+        "SELECT COUNT(*) FROM storage_write_pressure_snapshots WHERE window_start = $1 AND window_end = $2",
         window_start.to_rfc3339(),
         window_end.to_rfc3339(),
     );
@@ -443,7 +443,7 @@ async fn class_d_duplicate_window_rollups_merge_counters_and_max_gauges() {
 
 #[tokio::test]
 async fn dbwriter_multiple_concurrent_class_a_writes_all_commit() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool));
 
     let n = 10;
@@ -524,7 +524,7 @@ fn lane_drain_order_index_is_consistent_with_drain_order() {
 
 #[tokio::test]
 async fn make_work_helper_produces_committed_result() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = DbWriter::new(pool.clone());
 
     let op = class_a_op("make_work_test");
@@ -561,7 +561,7 @@ async fn make_work_helper_produces_committed_result() {
 /// SHUTDOWN_ADMITTED_OPERATIONS must receive WriteRejected during shutdown.
 #[tokio::test]
 async fn shutdown_class_a_rejected_when_not_in_admitted_list() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = DbWriter::new(pool);
 
     // Initiate shutdown before submitting; shutdown_in_progress is set immediately.
@@ -597,7 +597,7 @@ async fn shutdown_class_a_admitted_when_in_admitted_list() {
         "SHUTDOWN_ADMITTED_OPERATIONS must not be empty; populate with terminal operation names"
     );
 
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = DbWriter::new(pool);
 
     // Signal shutdown but do NOT await it — executor is still running.
@@ -645,7 +645,7 @@ async fn shutdown_class_a_admitted_when_in_admitted_list() {
 /// caller gets WriteTimeout within the original deadline window.
 #[tokio::test]
 async fn enqueue_to_commit_deadline_is_not_doubled() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = DbWriter::new(pool);
 
     let deadline_ms = 150u64;
@@ -733,7 +733,7 @@ async fn evidence_spool_file_write_checksum_fsync_ordering() {
 
     // Step 6: enqueue Class C metadata via DbWriter using insert_idempotent_via_dbwriter.
     // create_pool runs migrations (including P075 evidence_spool_refs table) for :memory: DBs.
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool.clone()));
 
     let spool_ref = EvidenceSpoolRef {
@@ -788,7 +788,7 @@ async fn evidence_spool_file_write_checksum_fsync_ordering() {
 #[tokio::test]
 async fn startup_orphan_sweep_recovers_intact_active_run_files() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = register_test_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await;
     let content = b"orphan evidence content";
 
@@ -898,7 +898,7 @@ async fn high_volume_fake_stream_bounded_files_one_metadata_per_logical_object()
 
     // Enqueue exactly one Class C metadata row (idempotency key is path-scoped).
     // Uses insert_idempotent_via_dbwriter so we can assert the actual row count.
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool.clone()));
 
     let spool_ref = EvidenceSpoolRef {
@@ -956,7 +956,7 @@ async fn high_volume_fake_stream_bounded_files_one_metadata_per_logical_object()
 async fn coalesced_projection_invalidation_merges_and_flushes_500ms_64() {
     use db::writer::COALESCE_FLUSH_MAX_MERGES;
 
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(DbWriter::new(pool));
 
     let n = COALESCE_FLUSH_MAX_MERGES + 1; // 65 writes
@@ -1012,7 +1012,7 @@ async fn coalesced_projection_invalidation_merges_and_flushes_500ms_64() {
 async fn class_b_single_write_commits_via_500ms_periodic_flush() {
     use db::writer::COALESCE_FLUSH_INTERVAL_MS;
 
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = DbWriter::new(pool);
 
     let op = WriteOperation {
@@ -1071,7 +1071,7 @@ async fn coalescing_buffer_saturation_counter_is_observable_via_heartbeat() {
         "COALESCE_MAX_KEYS must be bounded"
     );
 
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = DbWriter::new(pool);
 
     // Counter starts at 0.
@@ -1093,7 +1093,7 @@ async fn coalescing_buffer_saturation_counter_is_observable_via_heartbeat() {
 /// path tree when the EvidenceSpoolRef claims to own run-B.
 #[tokio::test]
 async fn sec_p075_001_cross_run_path_rejected_at_insert() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = register_test_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await;
 
     // relative_path is under run-A, but the spool_ref claims run-B.
@@ -1220,7 +1220,7 @@ async fn sec_p075_002_write_spool_file_idempotent_on_same_content() {
 
 #[tokio::test]
 async fn storagehealth_graphql_exposes_units_freshness_killswitches() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let now = chrono::Utc::now();
     insert_pressure_snapshot_raw(
         &pool,
@@ -1270,7 +1270,7 @@ async fn storagehealth_graphql_exposes_units_freshness_killswitches() {
 
 #[tokio::test]
 async fn mcp_storage_diagnostics_match_graphql_units() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let health = db::repos::storage_health::storage_health(&pool)
         .await
         .expect("storage health readback must build");
@@ -1359,7 +1359,7 @@ async fn direct_write_bypass_detection_reports_unlisted_owners() {
 #[tokio::test]
 async fn sweep_evidence_orphans_truncates_at_max_files() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
 
     // Write 3 orphan files across the same run.
     for i in 0..3u32 {
@@ -1390,7 +1390,7 @@ async fn sweep_evidence_orphans_truncates_at_max_files() {
 #[tokio::test]
 async fn sweep_evidence_orphans_truncates_at_max_bytes() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
 
     // Write 3 orphan files with 100-byte content.
     for i in 0..3u32 {
@@ -1421,7 +1421,7 @@ async fn sweep_evidence_orphans_truncates_at_max_bytes() {
 #[tokio::test]
 async fn sweep_evidence_orphans_filters_by_run_id() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = register_test_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await;
 
     // Write 1 file for run-a and 1 file for run-b (neither has metadata).
@@ -1496,7 +1496,7 @@ async fn sweep_evidence_orphans_filters_by_run_id() {
 #[tokio::test]
 async fn sweep_evidence_orphans_skips_candidate_exceeding_remaining_budget() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
 
     // Write two orphan files: one small (1 byte) and one larger (150 bytes).
     // Set max_bytes=100 so the first file fits but the second is over budget.
@@ -1556,7 +1556,7 @@ async fn sweep_evidence_orphans_skips_candidate_exceeding_remaining_budget() {
 /// heartbeat is available. The dbState must not be HEALTHY without a live writer.
 #[tokio::test]
 async fn storage_health_fails_closed_without_live_writer() {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
 
     // Insert a fresh pressure snapshot so only the writer.alive gate matters.
     let now = chrono::Utc::now();
@@ -1587,7 +1587,7 @@ async fn storage_health_fails_closed_without_live_writer() {
 #[tokio::test]
 async fn sweep_evidence_orphans_dry_run_does_not_insert() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
 
     write_spool_file(
         dir.path(),
@@ -1622,4 +1622,9 @@ async fn sweep_evidence_orphans_dry_run_does_not_insert() {
     .await
     .unwrap();
     assert!(row.is_none(), "dry-run must not insert any metadata row");
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

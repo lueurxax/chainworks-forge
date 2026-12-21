@@ -21,6 +21,35 @@ use db::repos::startup_repairs::{
 use db::repos::toolchain_cache_housekeeping::{
     insert as insert_housekeeping, ToolchainCacheHousekeepingReadback,
 };
+use engine::command_handler::CommandHandler;
+use engine::event_bus;
+use engine::lifecycle_reporter::LifecycleReporter;
+use engine::work_queue::WorkQueue;
+use graphql_server::schema::build_schema;
+
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    pool
+}
+
+fn make_schema(pool: sqlx::PgPool) -> graphql_server::schema::AppSchema {
+    let events = event_bus::new_bus(16);
+    let handler = Arc::new(CommandHandler::new(
+        pool.clone(),
+        events.clone(),
+        WorkQueue::new(pool.clone()),
+    ));
+    build_schema(
+        pool,
+        handler,
+        events.clone(),
+        auth::PrincipalTable::test_fixture(),
+        LifecycleReporter::new(15, "test-build", events),
+    )
+}
 
 fn operator_request(query: &str) -> Request {
     Request::new(query.to_string()).data(auth::Principal::new(
@@ -233,4 +262,9 @@ async fn p066_toolchain_cache_housekeeping_summary_exposes_named_fields() {
     assert_eq!(summary["quarantinedRootsCreated"], 0);
     assert!(summary["lastSweepStartedAt"].is_string());
     assert!(summary["createdAt"].is_string());
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

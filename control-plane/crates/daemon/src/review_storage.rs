@@ -1,16 +1,44 @@
-//! Review history storage is optional and initialized off the SQLite startup
-//! path. Connection settings are non-secret; only the native database client
+//! Packaged startup requires the execution owner and PostgreSQL review placement.
+//! Connection settings are non-secret. Only the native database client
 //! receives a runtime password, obtained after native signature and ACL checks.
 
+use db::session_store::lease::Lease;
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{ConnectOptions, PgPool, SqlitePool};
+use sqlx::{ConnectOptions, PgPool};
 
 use crate::packaging::DaemonMode;
+
+#[cfg(target_os = "macos")]
+mod managed;
+#[cfg(target_os = "macos")]
+pub use managed::Service;
+#[cfg(not(target_os = "macos"))]
+pub struct Service;
+
+/// Installer entry is restricted to the app's embedded LaunchAgent executable.
+/// CLI, dev and isolated fixtures keep the explicit fail-closed profile check.
+pub async fn start_service(mode:DaemonMode, transport:DaemonMode, support:&Path)
+    -> anyhow::Result<(ExecutionStorage,Option<Service>)> {
+    #[cfg(target_os = "macos")]
+    if transport==DaemonMode::PackagedApp {
+        let exe=std::env::current_exe()?;
+        // Missing or damaged package resources must fail component verification.
+        // Never reinterpret a managed LaunchAgent as a manually configured service.
+        if exe.ends_with("Contents/MacOS/chainworks-forge-daemon") {
+            anyhow::ensure!(["CHAINWORKS_REVIEW_STORAGE_TEST_CONFIG","CHAINWORKS_REVIEW_STORAGE_CONFIG",
+                "CHAINWORKS_REVIEW_STORAGE_PROBE_KEYCHAIN"].iter().all(|k|std::env::var_os(k).is_none()),
+                "managed_profile_override_denied");
+            let (storage,guard)=managed::start(support).await?;
+            return Ok((storage,Some(guard)))
+        }
+    }
+    Ok((connect_execution_storage(mode).await?,None))
+}
 
 const CONFIG_LIMIT: u64 = 8192;
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -48,13 +76,19 @@ pub enum ReviewStorageError {
 #[serde(deny_unknown_fields)]
 struct Configuration {
     contract_version: String,
-    enabled: bool,
     #[serde(default)]
     fixture: bool,
     host: String,
     port: u16,
     database: String,
     username: String,
+    /// Only isolated test fixtures may name an owner in an ordinary file.
+    #[serde(default)]
+    fixture_owner: Option<uuid::Uuid>,
+    /// Isolated recovery tests keep this in the launcher's private
+    /// configuration, separate from the deliberately untrusted archive.
+    #[serde(default)]
+    fixture_receipt: Option<db::review_storage::recovery::cold::RecoveryPoint>,
 }
 
 impl Configuration {
@@ -70,12 +104,13 @@ impl Configuration {
             if !fixture_source
                 || !self.fixture
                 || mode != DaemonMode::Test
-                || self.enabled
+                || self.fixture_owner.is_none_or(|id|id.is_nil())
+                || self.fixture_receipt.as_ref().is_some_and(|p|Some(p.owner)!=self.fixture_owner)
                 || self.username != "postgres"
             {
                 return Err(ReviewStorageError::FixtureNotAuthorized);
             }
-        } else if self.username != RUNTIME_IDENTITY || !mode.is_packaged() {
+        } else if self.fixture_receipt.is_some() || self.fixture_owner.is_some() || self.username != RUNTIME_IDENTITY || !mode.is_packaged() {
             return Err(ReviewStorageError::NativeIdentity);
         }
         Ok(())
@@ -113,6 +148,13 @@ struct BoundConnectionIdentity {
     database: String,
     username: String,
     tls_root_certificate_pem: String,
+    /// Sealed by the same ACL as the authenticated endpoint.
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    execution_store_id: Option<uuid::Uuid>,
+    /// Independently retained proof of the current authority. Never read
+    /// from a recovery folder, endpoint override, or process environment.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    recovery_point: Option<db::review_storage::recovery::cold::RecoveryPoint>,
 }
 
 impl BoundConnectionIdentity {
@@ -132,6 +174,8 @@ impl BoundConnectionIdentity {
             || !matches!(self.host.as_str(), "127.0.0.1" | "::1")
             || self.database != "review_storage"
             || !matches!(self.username.as_str(), RUNTIME_IDENTITY | BACKUP_IDENTITY)
+            || self.execution_store_id.is_none_or(|id| id.is_nil())
+            || self.recovery_point.as_ref().is_some_and(|p|Some(p.owner)!=self.execution_store_id)
             || self.tls_root_certificate_pem.len() > 32768
             || !self
                 .tls_root_certificate_pem
@@ -164,12 +208,13 @@ impl BoundConnectionIdentity {
     fn provider_options(&self) -> Result<PgConnectOptions, ReviewStorageError> {
         self.options(&Configuration {
             contract_version: "review_storage_v1".into(),
-            enabled: true,
             fixture: false,
             host: self.host.clone(),
             port: self.port,
             database: self.database.clone(),
             username: self.username.clone(),
+            fixture_owner: None,
+            fixture_receipt: None,
         })
     }
 }
@@ -218,18 +263,11 @@ impl Drop for Password {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BackendUse {
-    Runtime,
-    HistoryReader,
-}
-
 async fn open_backend(
     config: &Configuration,
     mode: DaemonMode,
     fixture_source: bool,
-    purpose: BackendUse,
-) -> Result<PgPool, ReviewStorageError> {
+) -> Result<(PgPool,Option<db::review_storage::recovery::cold::RecoveryPoint>), ReviewStorageError> {
     config.validate(mode, fixture_source)?;
     // Refuse libpq settings rather than allow them to supplement the explicit
     // config (PGOPTIONS, TLS client keys and pgpass are credentials too).
@@ -241,11 +279,18 @@ async fn open_backend(
         return Err(ReviewStorageError::Configuration);
     }
     let mut options = config.options();
+    let mut namespace = config.fixture_owner;
+    let mut point=config.fixture_receipt.clone();
     if !config.fixture {
         let binding = tokio::task::spawn_blocking(native::runtime_connection_identity)
             .await
             .map_err(|_| ReviewStorageError::ServerBinding)??;
         options = binding.options(config)?;
+        namespace = binding.execution_store_id;
+        if binding.recovery_point.as_ref().is_some_and(|p|Some(p.owner)!=namespace) {
+            return Err(ReviewStorageError::ServerBinding);
+        }
+        point=binding.recovery_point;
         // Only after protected endpoint/trust validation may the native client
         // load a password. TLS hostname/chain validation precedes auth on wire.
         let password = tokio::task::spawn_blocking(native::runtime_password)
@@ -258,21 +303,14 @@ async fn open_backend(
             .map_err(|_| ReviewStorageError::CredentialUnavailable)?;
         options = options.password(text);
     }
-    if purpose == BackendUse::HistoryReader {
-        options = options.options([("default_transaction_read_only", "on")]);
-    }
+    let id = namespace.filter(|id| !id.is_nil()).ok_or(ReviewStorageError::ServerBinding)?;
+    options = options.options([("chainworks.store_id",id.to_string())]);
     let pool = PgPoolOptions::new()
         .max_connections(32)
         .min_connections(0)
         .acquire_timeout(DEADLINE)
         .connect_lazy_with(options);
-    if config.fixture && purpose == BackendUse::Runtime {
-        // Administrative schema creation exists only in this test-owned path.
-        tokio::time::timeout(DEADLINE, db::review_storage::initialize_backend(&pool))
-            .await
-            .map_err(|_| ReviewStorageError::Unavailable)?
-            .map_err(|_| ReviewStorageError::Unavailable)?;
-    }
+    // DDL and owner provisioning have a separate, authenticated entry point.
     tokio::time::timeout(DEADLINE, db::review_storage::verify_backend(&pool))
         .await
         .map_err(|_| ReviewStorageError::Unavailable)?
@@ -282,145 +320,256 @@ async fn open_backend(
             .await
             .map_err(|_| ReviewStorageError::Unavailable)??;
     }
-    Ok(pool)
+    Ok((pool,point))
 }
 
-async fn verify_runtime_role(pool: &PgPool) -> Result<(), ReviewStorageError> {
-    // Membership and inherited grants count too. The runtime cannot acquire a
-    // migration/backup role, own schemas/relations, create objects, truncate,
-    // or read other app data.
-    let permitted: bool = sqlx::query_scalar(
-        "SELECT current_user = 'review_storage_runtime' AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
-         AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid)
-         AND NOT has_database_privilege(current_user, current_database(), 'CREATE')
-         AND NOT has_schema_privilege(current_user, 'public', 'CREATE')
-         AND NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid)
-         AND NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema' AND has_schema_privilege(current_user,n.oid,'CREATE'))
-         AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-           WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
-           AND c.relowner = r.oid)
-         AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-           WHERE n.nspname='public'
-           AND c.relname IN ('review_storage_candidates','review_storage_outputs','review_storage_decisions','review_storage_search_segments','review_storage_search_applied','review_storage_projection_events_v1','review_storage_projection_cursors_v1')
-           AND c.relkind IN ('r','p')
-           AND has_table_privilege(current_user,c.oid,'TRUNCATE,TRIGGER'))
-         AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-           WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
-           AND c.relkind IN ('r','p','v','m','f')
-           AND NOT (n.nspname='public' AND c.relname IN ('review_storage_candidates','review_storage_outputs','review_storage_decisions','review_storage_search_segments','review_storage_search_applied','review_storage_projection_events_v1','review_storage_projection_cursors_v1'))
-           AND (has_table_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-             OR has_any_column_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
-         FROM pg_roles r WHERE rolname=current_user"
-    ).fetch_one(pool).await.map_err(|_| ReviewStorageError::CredentialUnavailable)?;
-    if !permitted {
+/// A successful login cannot substitute for the complete ownership, membership,
+/// schema, table and column privilege checks used during provisioning.
+async fn verify_storage_role(pool: &PgPool, expected: &str) -> Result<(), ReviewStorageError> {
+    let identity: bool = sqlx::query_scalar(
+        "SELECT CURRENT_USER::TEXT = $1 AND SESSION_USER = CURRENT_USER",
+    )
+    .bind(expected)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| ReviewStorageError::CredentialUnavailable)?;
+    if !identity {
         return Err(ReviewStorageError::CredentialUnavailable);
     }
+    db::review_storage::backend::verify_role_separation(pool)
+        .await
+        .map_err(|_| ReviewStorageError::CredentialUnavailable)?;
     Ok(())
 }
 
-async fn open_backup_session(probe_override: bool) -> Result<db::review_storage::backend::BackupSession, ReviewStorageError> {
-    if std::env::vars_os().any(|(name, _)| name.to_string_lossy().to_ascii_uppercase().starts_with("PG")) {
+async fn verify_runtime_role(pool: &PgPool) -> Result<(), ReviewStorageError> {
+    verify_storage_role(pool, RUNTIME_IDENTITY).await
+}
+
+async fn open_backup_session(
+    connections: PgPoolOptions,
+    probe_override: bool,
+) -> Result<db::review_storage::backend::BackupSession, ReviewStorageError> {
+    if std::env::vars_os().any(|(name, _)| {
+        name.to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("PG")
+    }) {
         return Err(ReviewStorageError::Configuration);
     }
-    let (binding, password) = tokio::task::spawn_blocking(move || native::backup_material(probe_override))
-        .await.map_err(|_| ReviewStorageError::CredentialUnavailable)??;
+    let (binding, password) =
+        tokio::task::spawn_blocking(move || native::backup_material(probe_override))
+            .await
+            .map_err(|_| ReviewStorageError::CredentialUnavailable)??;
     if binding.username != BACKUP_IDENTITY || password.0.is_empty() || password.0.len() > 4096 {
         return Err(ReviewStorageError::CredentialUnavailable);
     }
-    let options = binding.provider_options()?.password(std::str::from_utf8(&password.0)
-        .map_err(|_| ReviewStorageError::CredentialUnavailable)?);
-    let pool = tokio::time::timeout(DEADLINE, PgPoolOptions::new().max_connections(2)
-        .acquire_timeout(DEADLINE).connect_with(options)).await
-        .map_err(|_| ReviewStorageError::Unavailable)?.map_err(|_| ReviewStorageError::Unavailable)?;
-    let valid: bool = sqlx::query_scalar("SELECT current_user='review_storage_backup' AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) AND NOT EXISTS(SELECT 1 FROM pg_auth_members WHERE member=r.oid) AND NOT has_schema_privilege(current_user,'public','CREATE') AND NOT has_database_privilege(current_user,current_database(),'CREATE') AND NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname IN ('review_storage_candidates','review_storage_outputs','review_storage_decisions') AND (NOT has_table_privilege(current_user,c.oid,'SELECT') OR has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER'))) FROM pg_roles r WHERE rolname=current_user")
-        .fetch_one(&pool).await.map_err(|_| ReviewStorageError::CredentialUnavailable)?;
-    if !valid { return Err(ReviewStorageError::CredentialUnavailable); }
+    let options = binding.provider_options()?.password(
+        std::str::from_utf8(&password.0).map_err(|_| ReviewStorageError::CredentialUnavailable)?,
+    );
+    let id=binding.execution_store_id.ok_or(ReviewStorageError::ServerBinding)?;
+    let options=options.options([("chainworks.store_id",id.to_string())]);
+    let pool = tokio::time::timeout(
+        DEADLINE,
+        connections.max_connections(2).acquire_timeout(DEADLINE).connect_with(options),
+    )
+    .await
+    .map_err(|_| ReviewStorageError::Unavailable)?
+    .map_err(|_| ReviewStorageError::Unavailable)?;
+    verify_backup_role(&pool).await?;
     db::review_storage::backend::BackupSession::native(pool)
         .map_err(|_| ReviewStorageError::CredentialUnavailable)
 }
 
-/// No connection, Keychain call, or PostgreSQL await occurs on the startup
-/// caller. Independent API and SQLite runs can finish startup during an outage.
-/// A bounded worker retries connection/verification without a DbWriter lease.
-pub fn spawn_backend_initializer(
-    pool: SqlitePool,
+async fn verify_backup_role(pool: &PgPool) -> Result<(), ReviewStorageError> {
+    verify_storage_role(pool, BACKUP_IDENTITY).await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+enum AuthenticationDenial {
+    #[serde(rename = "28P01")]
+    InvalidPassword,
+    #[serde(rename = "28000")]
+    InvalidAuthorization,
+}
+
+/// The pool admitted at process startup owns this process's sessions.
+/// Keep it alive across the local preflight and never reselect its endpoint.
+pub struct ExecutionStorage {
+    lease: Option<Lease>,
+    backend: PgPool,
+    config: Configuration,
+    owner: uuid::Uuid,
+    point:Option<db::review_storage::recovery::cold::RecoveryPoint>,
+}
+
+/// This check must work before any local database or singleton lock is opened.
+pub async fn connect_execution_storage(mode: DaemonMode) -> anyhow::Result<ExecutionStorage> {
+    connect_profile(
+        mode,
+        std::env::var_os("CHAINWORKS_REVIEW_STORAGE_TEST_CONFIG"),
+        std::env::var_os("CHAINWORKS_REVIEW_STORAGE_CONFIG"),
+    )
+    .await
+}
+
+async fn connect_profile(
     mode: DaemonMode,
-) -> tokio::task::JoinHandle<()> {
-    spawn_backend_connection(pool, mode, BackendUse::Runtime)
+    fixture: Option<std::ffi::OsString>,
+    native: Option<std::ffi::OsString>,
+) -> anyhow::Result<ExecutionStorage> {
+    use anyhow::Context;
+    let (path, test) = match (fixture, native) {
+        (None, None) => anyhow::bail!("session_store_configuration_required"),
+        (Some(path), None) => (path, true),
+        (None, Some(path)) => (path, false),
+        (Some(_), Some(_)) => anyhow::bail!("session_store_configuration_invalid"),
+    };
+    let config =
+        read_configuration(Path::new(&path)).context("session_store_configuration_invalid")?;
+    config
+        .validate(mode, test)
+        .context("session_store_configuration_invalid")?;
+    let (backend,point) = open_backend(&config, mode, test)
+        .await
+        .context("session_store_unavailable")?;
+    let owner: uuid::Uuid = sqlx::query_scalar(
+        "SELECT current_setting('chainworks.store_id')::uuid",
+    ).fetch_one(&backend).await.context("execution_binding_required")?;
+    anyhow::ensure!(!owner.is_nil(), "execution_binding_required");
+    Ok(ExecutionStorage { backend, config, owner,point,lease: None })
 }
 
-/// Connect only to an existing store. No DDL, prefetch, projection, or backup
-/// capability is needed to read immutable PostgreSQL bodies in quarantine.
-pub fn spawn_history_reader(pool: SqlitePool, mode: DaemonMode) -> tokio::task::JoinHandle<()> {
-    spawn_backend_connection(pool, mode, BackendUse::HistoryReader)
-}
+impl ExecutionStorage {
+    pub fn owner(&self) -> uuid::Uuid { self.owner }
 
-fn spawn_backend_connection(pool: SqlitePool, mode: DaemonMode, purpose: BackendUse) -> tokio::task::JoinHandle<()> {
-    let fixture_path = std::env::var_os("CHAINWORKS_REVIEW_STORAGE_TEST_CONFIG");
-    let normal_path = std::env::var_os("CHAINWORKS_REVIEW_STORAGE_CONFIG");
-    tokio::spawn(async move {
-        let (path, fixture_source) = match (fixture_path, normal_path) {
-            (None, None) => return, // SQLite is the default.
-            (Some(path), None) => (path, true),
-            (None, Some(path)) => (path, false),
-            (Some(_), Some(_)) => {
-                log_failure(ReviewStorageError::Configuration);
-                return;
+    /// The caller authenticates the global operator and holds the exclusive
+    /// execution lease. DDL and role creation remain outside the daemon.
+    pub async fn administer(
+        &self,support:&Path,action:&str,archive:Option<&Path>,
+    )->anyhow::Result<serde_json::Value>{
+        use anyhow::Context;
+        use db::review_storage::recovery::cold;
+        self.lease()?;
+        let owner=cold::Owner::fresh(self.owner)?;
+        let objects=self.objects(support);
+        match (action,archive) {
+            ("provision",None)=>{
+                anyhow::ensure!(self.point.is_none(),"recovery_point_already_bound");
+                cold::prepare_objects(&objects).await?;
+                db::session_store::Execution::initialize(&self.backend,&owner).await?;
             }
-        };
-        let config = match read_configuration(Path::new(&path)).and_then(|config| {
-            config.validate(mode, fixture_source)?;
-            Ok(config)
-        }) {
-            Ok(config) => config,
-            Err(error) => {
-                log_failure(error);
-                return;
+            ("receipt",None)=>{
+                let pool=self.repositories(support).await?;
+                let point=cold::continuous::receipt(&pool).await?;
+                pool.close().await;
+                return Ok(serde_json::to_value(point)?);
             }
-        };
-        if !config.enabled && !config.fixture {
-            return;
+            ("seal",Some(path))=>{
+                let pool=self.repositories(support).await?;
+                self.install(&pool).await?;
+                let point=cold::seal_owned(&pool,path,self.point.as_ref()).await?;
+                pool.close().await;
+                return Ok(serde_json::to_value(point)?);
+            }
+            // The archive worker may refuse to start if a previously
+            // accepted remote object was lost. Keep the same CAS, access
+            // checks and full repair path available while exclusively
+            // holding the owner lease, before binding any API.
+            ("repair",Some(expected))=>{
+                let expected=expected.to_str().context("expected_backup_id_required")?;
+                let expected=uuid::Uuid::parse_str(expected)?.to_string();
+                let pool=self.repositories(support).await?;
+                self.install(&pool).await?;
+                anyhow::ensure!(!db::repos::review_source_access::store_quarantined(&pool).await?,
+                    "unconfined_provider_source_conflict");
+                let writer=std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+                db::writer::register_shared_writer(&pool,writer.clone()).await?;
+                let outcome=db::review_storage::lifecycle::restore_last_verified_expected(&pool,&expected).await;
+                writer.shutdown().await;
+                let gaps=outcome?;
+                anyhow::ensure!(gaps.is_empty(),"missing_generations");
+                cold::continuous::checkpoint(&pool).await?;
+                pool.close().await;
+            }
+            ("recover",Some(path))=>{
+                let point=self.point.as_ref().context("protected_recovery_point_required")?;
+                anyhow::ensure!(point.owner==self.owner,"archive_owner_changed");
+                cold::Archive::new(path,&owner)?.recover(&self.backend,&objects,&point.seal,&point.current).await?;
+            }
+            _=>anyhow::bail!("invalid_execution_admin_request"),
         }
-        loop {
-            match open_backend(&config, mode, fixture_source, purpose).await {
-                Ok(backend) => {
-                    let installed = if purpose == BackendUse::HistoryReader {
-                        db::review_storage::backend::install_history_reader(&pool, backend, !config.fixture).await
-                    } else if config.fixture {
-                        db::review_storage::install_backend(&pool, backend).await
-                    } else {
-                        db::review_storage::install_verified_backend(&pool, backend).await
-                    };
-                    if let Err(_) = installed {
-                        log_failure(ReviewStorageError::Unavailable);
-                        break;
-                    }
-                    if !config.fixture && purpose == BackendUse::Runtime {
-                        // Register capability only: backup credentials are loaded
-                        // lazily for explicit backup/archive administration.
-                        if db::review_storage::backend::register_native_backup_loader(&pool, std::sync::Arc::new(|| {
-                            Box::pin(async { open_backup_session(false).await.map_err(anyhow::Error::from) })
-                        })).await.is_err() {
-                            log_failure(ReviewStorageError::Unavailable);
-                        }
-                    }
-                    tracing::info!(
-                        fixture = config.fixture,
-                        native_credentials_verified = !config.fixture,
-                        "review-storage backend verified; admission remains separately controlled"
-                    );
-                    break;
-                }
-                Err(error) => {
-                    log_failure(error);
-                    if error != ReviewStorageError::Unavailable {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_secs(10)).await;
-                }
-            }
+        let pool=self.repositories(support).await?;
+        anyhow::ensure!(!db::repos::review_source_access::store_quarantined(&pool).await?,
+            "unconfined_provider_source_conflict");
+        pool.close().await;
+        Ok(serde_json::json!({"owner":self.owner,"operation":action,"verified":true}))
+    }
+
+    /// Discard preflight connections. Only connections participating in the
+    /// same namespace lease can be used after admission.
+    pub async fn claim(&mut self) -> anyhow::Result<Option<sqlx::PgConnection>> {
+        anyhow::ensure!(self.lease.is_none(), "execution_already_claimed");
+        let Some((lease, connection)) = Lease::claim(&self.backend, self.owner).await? else {
+            return Ok(None);
+        };
+        let pool = lease.pool(self.backend.options().get_max_connections())
+            .connect_with((*self.backend.connect_options()).clone()).await?;
+        self.backend.close().await;
+        self.backend = pool;
+        self.lease = Some(lease);
+        Ok(Some(connection))
+    }
+
+    fn lease(&self) -> anyhow::Result<Lease> {
+        self.lease.ok_or_else(|| anyhow::anyhow!("execution_claim_required"))
+    }
+
+    pub fn objects(&self, support: &Path) -> std::path::PathBuf {
+        support.join("execution").join(self.owner.to_string()).join("objects")
+    }
+
+    pub async fn repositories(&self, support: &Path) -> anyhow::Result<PgPool> {
+        let lease = self.lease()?;
+        let execution = db::session_store::Execution::admit(
+            self.backend.clone(), self.owner, &self.objects(support),
+        ).await?;
+        execution.repositories(lease).await
+    }
+
+    pub async fn inspect(&self, support: &Path) -> anyhow::Result<PgPool> {
+        let options = (*self.backend.connect_options()).clone()
+            .options([("default_transaction_read_only","on")]);
+        let lease = self.lease()?;
+        let pool = lease.pool(2).connect_with(options).await?;
+        db::session_store::Execution::inspect(
+            pool,self.owner,&self.objects(support),
+        ).await?.repositories(lease).await
+    }
+
+    /// The verified runtime pool supplies publication, exact reads and
+    /// search. No initializer reopens a different endpoint after admission.
+    pub async fn install(&self, pool: &PgPool) -> anyhow::Result<()> {
+        let owner = self.owner;
+        let lease = self.lease()?;
+        if self.config.fixture {
+            db::review_storage::install_backend(pool, self.backend.clone()).await?;
+            db::review_storage::backend::install_backup_backend(pool, self.backend.clone()).await?;
+        } else {
+            db::review_storage::install_verified_backend(pool, self.backend.clone()).await?;
+            db::review_storage::backend::register_native_backup_loader(
+                pool, std::sync::Arc::new(move || Box::pin(async move {
+                    let session = open_backup_session(lease.pool(2), false).await?;
+                    let actual:uuid::Uuid = sqlx::query_scalar(
+                        "SELECT current_setting('chainworks.store_id')::uuid",
+                    ).fetch_one(&session.pool).await?;
+                    anyhow::ensure!(owner == actual,"backup_owner_changed");
+                    Ok(session)
+                })),
+            ).await?;
         }
-    })
+        Ok(())
+    }
 }
 
 fn log_failure(error: ReviewStorageError) {
@@ -433,7 +582,9 @@ mod native {
     pub(super) fn runtime_password() -> Result<Password, ReviewStorageError> {
         Err(ReviewStorageError::NativeIdentity)
     }
-    pub(super) fn backup_material(_: bool) -> Result<(BoundConnectionIdentity, Password), ReviewStorageError> {
+    pub(super) fn backup_material(
+        _: bool,
+    ) -> Result<(BoundConnectionIdentity, Password), ReviewStorageError> {
         Err(ReviewStorageError::NativeIdentity)
     }
     pub(super) fn synthetic_provider_denial(_: DaemonMode) -> Result<(), ReviewStorageError> {
@@ -441,6 +592,16 @@ mod native {
     }
     pub(super) fn runtime_connection_identity(
     ) -> Result<BoundConnectionIdentity, ReviewStorageError> {
+        Err(ReviewStorageError::NativeIdentity)
+    }
+
+    pub(super) fn fixed_accounts_denied() -> Result<bool, ReviewStorageError> {
+        Err(ReviewStorageError::NativeIdentity)
+    }
+    pub(super) fn provisioned_denials(
+        _: &BoundConnectionIdentity,
+        _: &BoundConnectionIdentity,
+    ) -> Result<[AuthenticationDenial; 2], ReviewStorageError> {
         Err(ReviewStorageError::NativeIdentity)
     }
 
@@ -480,6 +641,12 @@ mod native {
         fn CFDictionaryGetTypeID() -> usize;
         fn CFArrayGetTypeID() -> usize;
         fn CFDataGetTypeID() -> usize;
+        fn CFURLCreateFromFileSystemRepresentation(
+            allocator: Ref,
+            bytes: *const u8,
+            len: isize,
+            is_directory: u8,
+        ) -> Ref;
         fn CFBooleanGetTypeID() -> usize;
         fn CFStringCreateWithBytes(
             allocator: Ref,
@@ -498,6 +665,14 @@ mod native {
             value_callbacks: Ref,
         ) -> Ref;
         fn CFDictionaryGetValue(dictionary: Ref, key: Ref) -> Ref;
+        fn CFDictionaryGetCount(dictionary: Ref) -> isize;
+        fn CFPropertyListCreateWithData(
+            allocator: Ref,
+            data: Ref,
+            options: usize,
+            format: *mut isize,
+            error: *mut Ref,
+        ) -> Ref;
         fn CFArrayCreate(allocator: Ref, values: *const Ref, count: isize, callbacks: Ref) -> Ref;
         fn CFArrayGetCount(array: Ref) -> isize;
         fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
@@ -516,13 +691,14 @@ mod native {
         fn SecRequirementCreateWithString(text: Ref, flags: u32, requirement: *mut Ref) -> i32;
         fn SecCodeCopySigningInformation(code: Ref, flags: u32, information: *mut Ref) -> i32;
         fn SecItemCopyMatching(query: Ref, result: *mut Ref) -> i32;
+        fn SecKeychainItemModifyAttributesAndData(item:Ref,attrs:Ref,len:u32,data:Ref)->i32;
         fn SecItemAdd(attributes: Ref, result: *mut Ref) -> i32;
         fn SecKeychainItemCopyAccess(item: Ref, access: *mut Ref) -> i32;
         fn SecAccessCreate(descriptor: Ref, applications: Ref, access: *mut Ref) -> i32;
         fn SecAccessCopyACLList(access: Ref, acls: *mut Ref) -> i32;
         fn SecACLCopyAuthorizations(acl: Ref) -> Ref;
         fn SecACLSetContents(acl: Ref, applications: Ref, description: Ref, selector: u16) -> i32;
-        fn SecTrustedApplicationCreateFromPath(path: *const i8, app: *mut Ref) -> i32;
+        fn SecStaticCodeCreateWithPath(path: Ref, flags: u32, code: *mut Ref) -> i32;
         fn SecAccessGetOwnerAndACL(
             access: Ref,
             owner: *mut *const AclOwner,
@@ -553,6 +729,7 @@ mod native {
         fn SecKeychainItemFreeContent(attributes: *const c_void, password: *mut c_void) -> i32;
         fn SecKeychainGetUserInteractionAllowed(allowed: *mut u8) -> i32;
         fn SecKeychainSetUserInteractionAllowed(allowed: u8) -> i32;
+        static kSecCodeInfoUnique: Ref;
         static kSecCodeInfoFlags: Ref;
         static kSecCodeInfoStatus: Ref;
         static kSecCodeInfoEntitlementsDict: Ref;
@@ -669,10 +846,14 @@ mod native {
         Ok(number)
     }
 
+    const PRODUCT_REQUIREMENT: &str = "anchor apple generic and certificate leaf[subject.OU] = \"R859U8DTY9\" and identifier \"chainworks-forge-daemon\"";
+    const EXACT_APPLICATION_URI: &[u8] =
+        b"csreq://com.chainworks.forge/review-storage/exact-daemon/v1\0";
+
     pub(super) fn signed_identity() -> Result<(), ReviewStorageError> {
         // These are product signing identities, not environment-controlled
         // allowlists. A linker/ad-hoc signature never satisfies this rule.
-        let rule = text("anchor apple generic and certificate leaf[subject.OU] = \"R859U8DTY9\" and identifier \"chainworks-forge-daemon\"")?;
+        let rule = text(PRODUCT_REQUIREMENT)?;
         let mut requirement = null();
         let mut code = null();
         unsafe {
@@ -771,6 +952,84 @@ mod native {
         Ok(result)
     }
 
+    fn validate_partition_payload(bytes: &[u8]) -> Result<(), ReviewStorageError> {
+        // Developer ID clients use certificate-OU partitions in securityd.
+        // This is an additional constraint, never a password-grant subject.
+        // Keep the exclusive daemon owner/decrypt/change-ACL checks below.
+        let xml = std::str::from_utf8(bytes).map_err(|_| ReviewStorageError::CredentialAcl)?;
+        let standard_doctype = "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">";
+        let doctype_count = xml.matches("<!DOCTYPE").count();
+        if bytes.len() > 4096
+            || !xml.starts_with("<?xml")
+            || xml.contains("<!ENTITY")
+            || xml.contains('[')
+            || xml.contains(']')
+            || doctype_count > 1
+            || (doctype_count == 1 && !xml.contains(standard_doctype))
+            || xml.matches("<key").count() != 1
+            || xml.matches("<dict").count() != 1
+            || xml.matches("<array").count() != 1
+            || xml.matches("<string").count() != 1
+        {
+            return Err(ReviewStorageError::CredentialAcl);
+        }
+        unsafe {
+            let data = Owned::checked(
+                CFDataCreate(null(), bytes.as_ptr(), bytes.len() as isize),
+                ReviewStorageError::CredentialAcl,
+            )?;
+            let value = Owned::checked(
+                CFPropertyListCreateWithData(
+                    null(),
+                    data.0,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ),
+                ReviewStorageError::CredentialAcl,
+            )?;
+            if CFGetTypeID(value.0) != CFDictionaryGetTypeID() || CFDictionaryGetCount(value.0) != 1
+            {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+            let key = text("Partitions")?;
+            let partitions = CFDictionaryGetValue(value.0, key.0);
+            if partitions.is_null()
+                || CFGetTypeID(partitions) != CFArrayGetTypeID()
+                || CFArrayGetCount(partitions) != 1
+            {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+            let expected = text("teamid:R859U8DTY9")?;
+            if CFEqual(CFArrayGetValueAtIndex(partitions, 0), expected.0) == 0 {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn validate_partition_subject(list: &List) -> Result<(), ReviewStorageError> {
+        // CSSM_WORDID_PARTITION = CSSM_WORDID_VENDOR_START + 12. Exactly
+        // the native word ID and one bounded XML datum are accepted.
+        let first = list.head;
+        if list.kind > 2 || first.is_null() || (*first).kind != 2 || (*first).word_id != 65548 {
+            return Err(ReviewStorageError::CredentialAcl);
+        }
+        let payload = (*first).next;
+        if payload.is_null()
+            || payload != list.tail
+            || (*payload).kind != 0
+            || !(*payload).next.is_null()
+        {
+            return Err(ReviewStorageError::CredentialAcl);
+        }
+        let data = (*payload).value.data;
+        if data.len == 0 || data.len > 4096 || data.bytes.is_null() {
+            return Err(ReviewStorageError::CredentialAcl);
+        }
+        validate_partition_payload(std::slice::from_raw_parts(data.bytes, data.len))
+    }
+
     unsafe fn access_subjects(access: Ref) -> Result<(Vec<u8>, Vec<Vec<u8>>), ReviewStorageError> {
         let mut owner = null();
         let mut entries = null();
@@ -788,6 +1047,7 @@ mod native {
         }
         let owner = subject(&(*owner).subject, 0, &mut 1024)?;
         let mut sensitive = Vec::new();
+        let mut partition_seen = false;
         for entry in std::slice::from_raw_parts(entries, count as usize) {
             let prototype = &entry.prototype;
             let auth = &prototype.authorization;
@@ -795,6 +1055,17 @@ mod native {
                 return Err(ReviewStorageError::CredentialAcl);
             }
             let tags = std::slice::from_raw_parts(auth.tags, auth.count as usize);
+            // CSSM_ACL_AUTHORIZATION_PARTITION_ID is vendor start + 2.
+            // Unknown/broad/mixed/multiple partitions remain a hold. macOS
+            // adds this non-grant ACL to ordinary login-Keychain items.
+            if tags.contains(&65538) {
+                if tags != [65538] || partition_seen || prototype.delegate != 0 {
+                    return Err(ReviewStorageError::CredentialAcl);
+                }
+                validate_partition_subject(&prototype.subject)?;
+                partition_seen = true;
+                continue;
+            }
             // CSSM_WORDID__STAR_=1; CSSM_WORDID_DECRYPT=24. ANY and decrypt
             // grant password access. All non-encrypt/integrity rights are also
             // restricted, so an ACL editor cannot become a backdoor.
@@ -821,16 +1092,102 @@ mod native {
         expected_daemon_access_for_descriptor(path, KEYCHAIN_DESCRIPTOR)
     }
 
-    fn expected_daemon_access_for_descriptor(
-        path: Option<&std::ffi::CStr>, descriptor: &str,
+    /// The fixed product rule is strengthened by this executable's actual
+    /// CodeDirectory hash. No environment or serialized ACL can choose it.
+    fn exact_trusted_application(
+        path: Option<&std::ffi::CStr>,
+        base: &str,
     ) -> Result<Owned, ReviewStorageError> {
-        let path_ptr = path.map_or(null(), |value| value.as_ptr());
         unsafe {
-            let mut application = null();
-            if SecTrustedApplicationCreateFromPath(path_ptr, &mut application) != 0 {
+            let mut code = null();
+            if let Some(path) = path {
+                let bytes = path.to_bytes();
+                let url = Owned::checked(
+                    CFURLCreateFromFileSystemRepresentation(
+                        null(),
+                        bytes.as_ptr(),
+                        bytes.len() as isize,
+                        0,
+                    ),
+                    ReviewStorageError::CredentialAcl,
+                )?;
+                if SecStaticCodeCreateWithPath(url.0, 0, &mut code) != 0 {
+                    return Err(ReviewStorageError::CredentialAcl);
+                }
+            } else if SecCodeCopySelf(0, &mut code) != 0 {
                 return Err(ReviewStorageError::CredentialAcl);
             }
-            let application = Owned::checked(application, ReviewStorageError::CredentialAcl)?;
+            let code = Owned::checked(code, ReviewStorageError::CredentialAcl)?;
+            let mut information = null();
+            if SecCodeCopySigningInformation(code.0, 1 << 1, &mut information) != 0 {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+            let information = Owned::checked(information, ReviewStorageError::CredentialAcl)?;
+            if CFGetTypeID(information.0) != CFDictionaryGetTypeID() {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+            let unique = CFDictionaryGetValue(information.0, kSecCodeInfoUnique);
+            if unique.is_null()
+                || CFGetTypeID(unique) != CFDataGetTypeID()
+                || CFDataGetLength(unique) != 20
+            {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+            let bytes = CFDataGetBytePtr(unique);
+            if bytes.is_null() {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+            let hash = std::slice::from_raw_parts(bytes, 20)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            let rule = text(&format!("{base} and cdhash H\"{hash}\""))?;
+            let mut requirement = null();
+            if SecRequirementCreateWithString(rule.0, 0, &mut requirement) != 0 {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+            let requirement = Owned::checked(requirement, ReviewStorageError::CredentialAcl)?;
+            // Exact ABI from Apple SecTrustedApplicationPriv.h, exported by the
+            // supported SDK/runtime. Missing SPI is a hold, never a path fallback.
+            type Create = unsafe extern "C" fn(*const i8, Ref, *mut Ref) -> i32;
+            let symbol = libc::dlsym(
+                libc::RTLD_DEFAULT,
+                b"SecTrustedApplicationCreateFromRequirement\0"
+                    .as_ptr()
+                    .cast(),
+            );
+            if symbol.is_null() {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+            let create: Create = std::mem::transmute(symbol);
+            let mut application = null();
+            if create(
+                EXACT_APPLICATION_URI.as_ptr().cast(),
+                requirement.0,
+                &mut application,
+            ) != 0
+            {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+            Owned::checked(application, ReviewStorageError::CredentialAcl)
+        }
+    }
+
+    fn expected_daemon_access_for_descriptor(
+        path: Option<&std::ffi::CStr>,
+        descriptor: &str,
+    ) -> Result<Owned, ReviewStorageError> {
+        access_for_application(
+            exact_trusted_application(path, PRODUCT_REQUIREMENT)?,
+            descriptor,
+        )
+    }
+
+    fn access_for_application(
+        application: Owned,
+        descriptor: &str,
+    ) -> Result<Owned, ReviewStorageError> {
+        unsafe {
             let applications = Owned::checked(
                 CFArrayCreate(null(), &application.0, 1, null()),
                 ReviewStorageError::CredentialAcl,
@@ -901,6 +1258,7 @@ mod native {
                 .all(|subject| expected_subjects.contains(subject)))
     }
 
+    #[cfg(test)]
     fn current_exe_cstr() -> Option<std::ffi::CString> {
         use std::os::unix::ffi::OsStrExt;
         let exe = std::env::current_exe().ok()?;
@@ -916,13 +1274,6 @@ mod native {
         let expected_self = expected_daemon_access_for_descriptor(None, descriptor)?;
         if access_matches_expected(&actual_owner, &actual_subjects, expected_self.0)? {
             return Ok(());
-        }
-        if let Some(exe) = current_exe_cstr() {
-            if let Ok(expected_exe) = expected_daemon_access_for_descriptor(Some(&exe), descriptor) {
-                if access_matches_expected(&actual_owner, &actual_subjects, expected_exe.0)? {
-                    return Ok(());
-                }
-            }
         }
         Err(ReviewStorageError::CredentialAcl)
     }
@@ -964,11 +1315,84 @@ mod native {
         }
     }
 
+    // Selected only for the separately signed installation-proof bundle.
+    // Product bundles cannot redirect their keychain using an environment variable.
+    static PROOF_KEYCHAIN: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+    pub(super) fn select_installation_keychain(path: &Path) -> Result<(), ReviewStorageError> {
+        signed_identity()?;
+        let _kc = open_probe_keychain(path)?;
+        PROOF_KEYCHAIN.set(path.to_owned()).map_err(|_|ReviewStorageError::CredentialAcl)
+    }
+
+    fn installation_keychain() -> Result<Option<Owned>,ReviewStorageError> {
+        PROOF_KEYCHAIN.get().map(|p|open_probe_keychain(p)).transpose()
+    }
+
+    fn descriptor(account:&str)->&'static str {
+        if account.starts_with(BACKUP_IDENTITY) { BACKUP_KEYCHAIN_DESCRIPTOR } else { KEYCHAIN_DESCRIPTOR }
+    }
+
+    pub(super) fn managed_read(name:&str)->Result<Option<Password>,ReviewStorageError> {
+        let _guard=no_interaction()?;
+        optional_item(name,None)?.map(|item|item_password_for(item.0,descriptor(name))).transpose()
+    }
+
+    pub(super) fn managed_add(name:&str, bytes:&[u8])->Result<(),ReviewStorageError>{
+        signed_identity()?;
+        let _guard=no_interaction()?;
+        let kc=installation_keychain()?;
+        let service=text(KEYCHAIN_SERVICE)?;
+        let account=text(name)?;
+        let access=expected_daemon_access_for_descriptor(None,descriptor(name))?;
+        unsafe {
+            let value=Owned::checked(CFDataCreate(null(),bytes.as_ptr(),bytes.len() as isize),ReviewStorageError::CredentialAcl)?;
+            let mut fields=vec![
+                (kSecClass,kSecClassGenericPassword),(kSecAttrService,service.0),
+                (kSecAttrAccount,account.0),(kSecValueData,value.0),(kSecAttrAccess,access.0),
+                (kSecReturnRef,kCFBooleanTrue),(kSecUseAuthenticationUI,kSecUseAuthenticationUIFail),
+            ];
+            if let Some(kc)=kc.as_ref(){fields.push((kSecUseKeychain,kc.0));}
+            let attributes=dictionary(&fields)?;
+            let mut result=null();
+            if SecItemAdd(attributes.0,&mut result)!=0 {return Err(ReviewStorageError::CredentialAcl);}
+            let item=Owned::checked(result,ReviewStorageError::CredentialAcl)?;
+            exclusive_daemon_acl_for(item.0,descriptor(name))?;
+            if item_password_for(item.0,descriptor(name))?.0 != bytes {
+                return Err(ReviewStorageError::CredentialUnavailable);
+            }
+        }
+        Ok(())
+    }
+
+    // Only the installer journal is mutable. Existing role secrets, other
+    // service accounts and unrecognized records are never overwritten.
+    pub(super) fn update_journal(before:&[u8],after:&[u8])->Result<(),ReviewStorageError>{
+        let _guard=no_interaction()?;
+        let item=runtime_item_for(super::managed::JOURNAL)?;
+        if item_password(item.0)?.0 != before || after.len()>65536 {
+            return Err(ReviewStorageError::ServerBinding);
+        }
+        unsafe{
+            if SecKeychainItemModifyAttributesAndData(item.0,null(),after.len() as u32,after.as_ptr().cast())!=0 {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+        }
+        if item_password(item.0)?.0 != after {return Err(ReviewStorageError::ServerBinding);}
+        Ok(())
+    }
+
     fn runtime_item_in_keychain(
         account_name: &str,
         keychain: Option<Ref>,
     ) -> Result<Owned, ReviewStorageError> {
+        optional_item(account_name,keychain)?.ok_or(ReviewStorageError::CredentialUnavailable)
+    }
+
+    fn optional_item(account_name:&str, keychain:Option<Ref>)->Result<Option<Owned>,ReviewStorageError>{
         signed_identity()?;
+        let installer=installation_keychain()?;
+        let keychain=installer.as_ref().map(|kc|kc.0).or(keychain);
         let service = text(KEYCHAIN_SERVICE)?;
         let account = text(account_name)?;
         unsafe {
@@ -993,12 +1417,21 @@ mod native {
             }
             let query = dictionary(&pairs)?;
             let mut item = null();
-            if SecItemCopyMatching(query.0, &mut item) != 0 {
-                return Err(ReviewStorageError::CredentialUnavailable);
+            match SecItemCopyMatching(query.0, &mut item) {
+                0 => (),
+                -25300 => return Ok(None), // errSecItemNotFound only
+                _ => return Err(ReviewStorageError::CredentialUnavailable),
             }
             let item = Owned::checked(item, ReviewStorageError::CredentialUnavailable)?;
-            exclusive_daemon_acl_for(item.0, if account_name.starts_with(BACKUP_IDENTITY) { BACKUP_KEYCHAIN_DESCRIPTOR } else { KEYCHAIN_DESCRIPTOR })?;
-            Ok(item)
+            exclusive_daemon_acl_for(
+                item.0,
+                if account_name.starts_with(BACKUP_IDENTITY) {
+                    BACKUP_KEYCHAIN_DESCRIPTOR
+                } else {
+                    KEYCHAIN_DESCRIPTOR
+                },
+            )?;
+            Ok(Some(item))
         }
     }
 
@@ -1026,18 +1459,25 @@ mod native {
         runtime_connection_identity_in_keychain(None)
     }
 
-    pub(super) fn backup_material(probe_override: bool) -> Result<(BoundConnectionIdentity, Password), ReviewStorageError> {
+    pub(super) fn backup_material(
+        probe_override: bool,
+    ) -> Result<(BoundConnectionIdentity, Password), ReviewStorageError> {
         signed_identity()?;
         let _interaction = no_interaction()?;
         let keychain = if probe_override {
             std::env::var_os("CHAINWORKS_REVIEW_STORAGE_PROBE_KEYCHAIN")
-                .map(|path| open_probe_keychain(Path::new(&path))).transpose()?
-        } else { None };
+                .map(|path| open_probe_keychain(Path::new(&path)))
+                .transpose()?
+        } else {
+            None
+        };
         let kc_ref = keychain.as_ref().map(|kc| kc.0);
         let connection = runtime_item_in_keychain(BACKUP_CONNECTION_IDENTITY, kc_ref)?;
         let bytes = item_password_for(connection.0, BACKUP_KEYCHAIN_DESCRIPTOR)?;
         let binding = BoundConnectionIdentity::parse(&bytes.0)?;
-        if binding.username != BACKUP_IDENTITY { return Err(ReviewStorageError::ServerBinding); }
+        if binding.username != BACKUP_IDENTITY {
+            return Err(ReviewStorageError::ServerBinding);
+        }
         let item = runtime_item_in_keychain(BACKUP_IDENTITY, kc_ref)?;
         let password = item_password_for(item.0, BACKUP_KEYCHAIN_DESCRIPTOR)?;
         signed_identity()?;
@@ -1178,12 +1618,15 @@ mod native {
     }
 
     fn run_child(mut command: std::process::Command) -> Result<Vec<u8>, ReviewStorageError> {
+        // A qualification peer needs normal OS discovery but no developer,
+        // model-provider, or PostgreSQL credentials from the parent.
+        command.env_clear().env("PATH", "/usr/bin:/bin");
+        for key in ["HOME", "TMPDIR"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
         command
-            .env_clear()
-            .envs(
-                acp::storage_credentials::provider_environment(&[])
-                    .map_err(|_| ReviewStorageError::CredentialAcl)?,
-            )
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
@@ -1212,6 +1655,106 @@ mod native {
         }
     }
 
+    fn make_provider_copy(binary: &Path) -> Result<(), ReviewStorageError> {
+        std::fs::copy(
+            std::env::current_exe().map_err(|_| ReviewStorageError::NativeIdentity)?,
+            binary,
+        )
+        .map_err(|_| ReviewStorageError::CredentialAcl)?;
+        // Give the child a genuinely different signing identity. Reusing the
+        // signed helper would test the authorized daemon, not a provider.
+        let mut resign = std::process::Command::new("/usr/bin/codesign");
+        resign
+            .args([
+                "--force",
+                "--sign",
+                "-",
+                "--identifier",
+                "com.chainworks.forge.synthetic-provider",
+            ])
+            .arg(binary);
+        run_child(resign)?;
+        Ok(())
+    }
+
+    fn verify_provider_connection_denial(
+        binary: &Path,
+        directory: &Path,
+        binding: &BoundConnectionIdentity,
+    ) -> Result<AuthenticationDenial, ReviewStorageError> {
+        let binding_path = directory.join("connection.json");
+        let binding_json =
+            serde_json::to_vec(binding).map_err(|_| ReviewStorageError::ServerBinding)?;
+        std::fs::write(&binding_path, binding_json)
+            .map_err(|_| ReviewStorageError::ServerBinding)?;
+        let mut connection_probe = std::process::Command::new(binary);
+        connection_probe
+            .arg("--review-storage-provider-connection-probe")
+            .arg(&binding_path);
+        let output = run_child(connection_probe)?;
+        #[derive(Deserialize)]
+        struct Denial {
+            username: String,
+            provider_connection_denied: bool,
+            authentication_sqlstate: AuthenticationDenial,
+        }
+        let result: Denial =
+            serde_json::from_slice(&output).map_err(|_| ReviewStorageError::CredentialAcl)?;
+        if result.username != binding.username || !result.provider_connection_denied {
+            return Err(ReviewStorageError::CredentialAcl);
+        }
+        Ok(result.authentication_sqlstate)
+    }
+
+    // Only the distinct, ad-hoc-signed child runs this check. Return one bit
+    // and distinguish ACL denial from an absent item or any other error.
+    pub(super) fn fixed_accounts_denied() -> Result<bool, ReviewStorageError> {
+        let _interaction = no_interaction()?;
+        for account in [
+            RUNTIME_IDENTITY,
+            CONNECTION_IDENTITY,
+            BACKUP_IDENTITY,
+            BACKUP_CONNECTION_IDENTITY,
+        ] {
+            match find_password(null(), KEYCHAIN_SERVICE, account) {
+                Err(-25293 | -25308) => (),
+                Ok(_) => return Ok(false),
+                Err(_) => return Err(ReviewStorageError::CredentialAcl),
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn provisioned_denials(
+        runtime: &BoundConnectionIdentity,
+        backup: &BoundConnectionIdentity,
+    ) -> Result<[AuthenticationDenial; 2], ReviewStorageError> {
+        use std::os::unix::fs::DirBuilderExt;
+        signed_identity()?;
+        let root =
+            std::env::temp_dir().join(format!("review-storage-read-only-{}", uuid::Uuid::new_v4()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .map_err(|_| ReviewStorageError::CredentialAcl)?;
+        let result = (|| {
+            let binary = root.join("provider-probe");
+            make_provider_copy(&binary)?;
+            let mut child = std::process::Command::new(&binary);
+            child.arg("--review-storage-provisioned-keychain-denial");
+            let output = run_child(child)?;
+            if serde_json::from_slice::<bool>(&output).ok() != Some(true) {
+                return Err(ReviewStorageError::CredentialAcl);
+            }
+            Ok([
+                verify_provider_connection_denial(&binary, &root, runtime)?,
+                verify_provider_connection_denial(&binary, &root, backup)?,
+            ])
+        })();
+        std::fs::remove_dir_all(root).map_err(|_| ReviewStorageError::CredentialAcl)?;
+        result
+    }
+
     pub(super) fn synthetic_provider_denial(mode: DaemonMode) -> Result<(), ReviewStorageError> {
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::PermissionsExt;
@@ -1232,7 +1775,7 @@ mod native {
             .ok_or(ReviewStorageError::Configuration)?;
         let config = read_configuration(Path::new(&config_path))?;
         config.validate(mode, false)?;
-        if !config.enabled || config.fixture {
+        if config.fixture {
             return Err(ReviewStorageError::FixtureNotAuthorized);
         }
         let binding = runtime_connection_identity_in_keychain(kc_ref)?;
@@ -1298,24 +1841,7 @@ mod native {
             }
             drop(observed);
             let binary = temporary.root.join("provider-probe");
-            std::fs::copy(
-                std::env::current_exe().map_err(|_| ReviewStorageError::NativeIdentity)?,
-                &binary,
-            )
-            .map_err(|_| ReviewStorageError::CredentialAcl)?;
-            // Give the child a genuinely different signing identity. Reusing the
-            // signed helper would test the authorized daemon, not a provider.
-            let mut resign = std::process::Command::new("/usr/bin/codesign");
-            resign
-                .args([
-                    "--force",
-                    "--sign",
-                    "-",
-                    "--identifier",
-                    "com.chainworks.forge.synthetic-provider",
-                ])
-                .arg(&binary);
-            run_child(resign)?;
+            make_provider_copy(&binary)?;
             let mut probe = std::process::Command::new(&binary);
             probe
                 .arg("--review-storage-provider-keychain-probe")
@@ -1331,25 +1857,7 @@ mod native {
             {
                 return Err(ReviewStorageError::CredentialAcl);
             }
-            let binding_path = temporary.root.join("connection.json");
-            let binding_json =
-                serde_json::to_vec(&binding).map_err(|_| ReviewStorageError::ServerBinding)?;
-            std::fs::write(&binding_path, binding_json)
-                .map_err(|_| ReviewStorageError::ServerBinding)?;
-            let mut connection_probe = std::process::Command::new(&binary);
-            connection_probe
-                .arg("--review-storage-provider-connection-probe")
-                .arg(&binding_path);
-            let output = run_child(connection_probe)?;
-            let result: serde_json::Value =
-                serde_json::from_slice(&output).map_err(|_| ReviewStorageError::CredentialAcl)?;
-            if result
-                .get("provider_connection_denied")
-                .and_then(|value| value.as_bool())
-                != Some(true)
-            {
-                return Err(ReviewStorageError::CredentialAcl);
-            }
+            verify_provider_connection_denial(&binary, &temporary.root, &binding)?;
             // A post-probe self read distinguishes ACL denial from an item that
             // disappeared or a keychain that became inaccessible mid-test.
             let observed = find_password(temporary.keychain.0, &service, "provider-probe")
@@ -1366,6 +1874,68 @@ mod native {
         use super::*;
 
         #[test]
+        fn provider_denial_requires_the_requested_role_and_authentication_sqlstate() {
+            use std::os::unix::fs::PermissionsExt;
+            let root = tempfile::tempdir().unwrap();
+            let child = root.path().join("provider-result-fixture");
+            let backup = BoundConnectionIdentity {
+                contract_version: "review_storage_v1".into(), host: "127.0.0.1".into(),
+                port: 4193, database: "review_storage".into(), username: BACKUP_IDENTITY.into(),
+                execution_store_id: Some(uuid::Uuid::from_u128(115)), recovery_point:None,
+            tls_root_certificate_pem: "owned fixture".into(),
+            };
+            for (role, denied, state, expected) in [
+                (BACKUP_IDENTITY, true, Some("28P01"), true),
+                (BACKUP_IDENTITY, true, Some("28000"), true),
+                (RUNTIME_IDENTITY, true, Some("28P01"), false),
+                (BACKUP_IDENTITY, false, None, false),
+                (BACKUP_IDENTITY, true, Some("08006"), false),
+            ] {
+                let observation = serde_json::json!({"username":role,
+                    "provider_connection_denied":denied, "authentication_sqlstate":state});
+                std::fs::write(&child, format!("#!/bin/sh\nprintf '%s\\n' '{observation}'\n")).unwrap();
+                std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700)).unwrap();
+                assert_eq!(
+                    verify_provider_connection_denial(&child, root.path(), &backup).is_ok(),
+                    expected, "{observation}"
+                );
+            }
+        }
+
+        // Ad-hoc unit binaries never satisfy the fixed production product rule.
+        // This generic constructor exists only in tests and cannot be selected
+        // by any runtime environment or serialized credential configuration.
+        fn fixture_access(descriptor: &str) -> Owned {
+            access_for_application(exact_trusted_application(None, "true").unwrap(), descriptor)
+                .unwrap()
+        }
+        fn fixture_password(item: Ref, descriptor: &str) -> Password {
+            unsafe {
+                let expected = fixture_access(descriptor);
+                let mut actual = null();
+                assert_eq!(SecKeychainItemCopyAccess(item, &mut actual), 0);
+                let actual = Owned::checked(actual, ReviewStorageError::CredentialAcl).unwrap();
+                let (owner, subjects) = access_subjects(actual.0).unwrap();
+                assert!(access_matches_expected(&owner, &subjects, expected.0).unwrap());
+                let query = dictionary(&[
+                    (kSecValueRef, item),
+                    (kSecReturnData, kCFBooleanTrue),
+                    (kSecUseAuthenticationUI, kSecUseAuthenticationUIFail),
+                ])
+                .unwrap();
+                let mut data = null();
+                assert_eq!(SecItemCopyMatching(query.0, &mut data), 0);
+                let data = Owned::checked(data, ReviewStorageError::CredentialAcl).unwrap();
+                assert_eq!(CFGetTypeID(data.0), CFDataGetTypeID());
+                let len = CFDataGetLength(data.0);
+                assert!(len > 0 && len <= 65536);
+                Password(
+                    std::slice::from_raw_parts(CFDataGetBytePtr(data.0), len as usize).to_vec(),
+                )
+            }
+        }
+
+        #[test]
         fn review_storage_native_fixture_roundtrips_acl_without_production_attestation() {
             use std::os::unix::ffi::OsStrExt;
             let root = tempfile::tempdir().unwrap();
@@ -1374,7 +1944,7 @@ mod native {
             let password = Password(uuid::Uuid::new_v4().to_string().into_bytes());
             let canary = Password(b"synthetic-native-fixture-canary".to_vec());
             let _interaction = no_interaction().unwrap();
-            let access = expected_daemon_access().unwrap();
+            let access = fixture_access(KEYCHAIN_DESCRIPTOR);
             unsafe {
                 let mut keychain = null();
                 assert_eq!(
@@ -1413,8 +1983,11 @@ mod native {
                 let mut item = null();
                 assert_eq!(SecItemAdd(attrs.0, &mut item), 0);
                 let item = Owned::checked(item, ReviewStorageError::CredentialAcl).unwrap();
-                exclusive_daemon_acl(item.0).unwrap();
-                let client_read = item_password(item.0).unwrap();
+                assert_eq!(
+                    exclusive_daemon_acl(item.0),
+                    Err(ReviewStorageError::CredentialAcl)
+                );
+                let client_read = fixture_password(item.0, KEYCHAIN_DESCRIPTOR);
                 assert_eq!(client_read.0, canary.0);
                 let read = find_password(
                     temporary.keychain.0,
@@ -1426,9 +1999,7 @@ mod native {
 
                 // Backup credentials use a distinct native ACL descriptor on
                 // both sides of the protected read.
-                let backup_access =
-                    expected_daemon_access_for_descriptor(None, BACKUP_KEYCHAIN_DESCRIPTOR)
-                        .unwrap();
+                let backup_access = fixture_access(BACKUP_KEYCHAIN_DESCRIPTOR);
                 let backup_account = text("backup-probe").unwrap();
                 let backup_attrs = dictionary(&[
                     (kSecClass, kSecClassGenericPassword),
@@ -1449,12 +2020,98 @@ mod native {
                     exclusive_daemon_acl(backup_item.0),
                     Err(ReviewStorageError::CredentialAcl)
                 );
-                let backup_read =
-                    item_password_for(backup_item.0, BACKUP_KEYCHAIN_DESCRIPTOR).unwrap();
+                let backup_read = fixture_password(backup_item.0, BACKUP_KEYCHAIN_DESCRIPTOR);
                 assert_eq!(backup_read.0, canary.0);
             }
             // No production eligibility or signature claim is derived here.
             assert_eq!(identity_for_test(), Err(ReviewStorageError::NativeIdentity));
+        }
+
+        #[test]
+        fn review_storage_native_partition_accepts_only_one_product_team() {
+            let plist = |values: &str| {
+                format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>Partitions</key><array>{values}</array></dict></plist>")
+            };
+            validate_partition_payload(plist("<string>teamid:R859U8DTY9</string>").as_bytes())
+                .unwrap();
+            for values in [
+                "",
+                "<string>apple:</string>",
+                "<string>unsigned:</string>",
+                "<string>cdhash:deadbeef</string>",
+                "<string>teamid:OTHER</string>",
+                "<string>teamid:R859U8DTY9</string><string>apple:</string>",
+            ] {
+                assert_eq!(
+                    validate_partition_payload(plist(values).as_bytes()),
+                    Err(ReviewStorageError::CredentialAcl)
+                );
+            }
+            for bytes in [b"not XML".as_slice(), b"<?xml broken".as_slice(),
+                b"<?xml?><!DOCTYPE x [<!ENTITY x 'expanded'>]><plist/>".as_slice(),
+                b"<?xml?><plist><dict><key>Unknown</key><array><string>teamid:R859U8DTY9</string></array></dict></plist>".as_slice(),
+                b"<?xml?><!DOCTYPE plist SYSTEM \"https://example.invalid/evil\"><plist/>".as_slice(),
+                b"<?xml?><plist><dict><key>Partitions</key><array><string>apple:</string></array><key>Partitions</key><array><string>teamid:R859U8DTY9</string></array></dict></plist>".as_slice(),
+                &[b'x';4097]] {
+                assert_eq!(validate_partition_payload(bytes), Err(ReviewStorageError::CredentialAcl));
+            }
+        }
+
+        #[test]
+        fn review_storage_native_partition_rejects_unknown_subject_shape() {
+            let xml = b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Partitions</key><array><string>teamid:R859U8DTY9</string></array></dict></plist>";
+            let mut payload = Element {
+                next: null(),
+                word_id: 0,
+                kind: 0,
+                value: ElementValue {
+                    data: Data {
+                        len: xml.len(),
+                        bytes: xml.as_ptr(),
+                    },
+                },
+            };
+            let mut word = Element {
+                next: std::ptr::addr_of!(payload),
+                word_id: 65548,
+                kind: 2,
+                value: ElementValue {
+                    data: Data {
+                        len: 0,
+                        bytes: null(),
+                    },
+                },
+            };
+            let list = List {
+                kind: 2,
+                head: std::ptr::addr_of!(word),
+                tail: std::ptr::addr_of!(payload),
+            };
+            unsafe {
+                validate_partition_subject(&list).unwrap();
+            }
+            word.word_id = 65549;
+            assert_eq!(
+                unsafe { validate_partition_subject(&list) },
+                Err(ReviewStorageError::CredentialAcl)
+            );
+            word.word_id = 65548;
+            payload.next = std::ptr::addr_of!(word);
+            assert_eq!(
+                unsafe { validate_partition_subject(&list) },
+                Err(ReviewStorageError::CredentialAcl)
+            );
+            payload.next = null();
+            payload.value = ElementValue {
+                data: Data {
+                    len: 4097,
+                    bytes: xml.as_ptr(),
+                },
+            };
+            assert_eq!(
+                unsafe { validate_partition_subject(&list) },
+                Err(ReviewStorageError::CredentialAcl)
+            );
         }
 
         #[test]
@@ -1538,6 +2195,118 @@ pub struct CredentialProbe {
     pub error_code: Option<String>,
 }
 
+/// This command runs before mode, configuration, authentication and DB startup.
+pub fn build_identity() -> anyhow::Result<serde_json::Value> {
+    use sha2::{Digest, Sha256};
+    let mut sha = Sha256::new();
+    std::io::copy(
+        &mut std::fs::File::open(std::env::current_exe()?)?,
+        &mut sha,
+    )?;
+    Ok(serde_json::json!({
+        "schema_version": "review_storage_build_identity_v1",
+        "source_sha256": engine::review_storage_activation::compiled_source_fingerprint(),
+        "binary_sha256": format!("{:x}", sha.finalize()),
+    }))
+}
+
+pub fn provisioned_keychain_denial() -> bool {
+    native::fixed_accounts_denied().unwrap_or(false)
+}
+
+fn verify_paired_bindings(
+    runtime: &BoundConnectionIdentity,
+    backup: &BoundConnectionIdentity,
+) -> Result<(), ReviewStorageError> {
+    if runtime.username != RUNTIME_IDENTITY
+        || backup.username != BACKUP_IDENTITY
+        || runtime.host != backup.host
+        || runtime.port != backup.port
+        || runtime.database != backup.database
+        || runtime.execution_store_id.is_none_or(|id|id.is_nil())
+        || runtime.execution_store_id != backup.execution_store_id
+        || runtime.tls_root_certificate_pem != backup.tls_root_certificate_pem
+    {
+        return Err(ReviewStorageError::ServerBinding);
+    }
+    Ok(())
+}
+
+async fn read_only_role_pool(
+    binding: &BoundConnectionIdentity,
+    password: &Password,
+) -> Result<PgPool, ReviewStorageError> {
+    if password.0.is_empty() || password.0.len() > 4096 {
+        return Err(ReviewStorageError::CredentialUnavailable);
+    }
+    let text =
+        std::str::from_utf8(&password.0).map_err(|_| ReviewStorageError::CredentialUnavailable)?;
+    let options = binding
+        .provider_options()?
+        .password(text)
+        .options([("default_transaction_read_only", "on")]);
+    PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(DEADLINE)
+        .connect_with(options)
+        .await
+        .map_err(|_| ReviewStorageError::Unavailable)
+}
+
+/// Read the same normally discovered credentials as the daemon, verify both
+/// authenticated roles, and observe an independent provider's denied reads.
+/// Recovery/export and negative mutations run only on the isolated fixture.
+pub async fn provisioned_boundary(
+    mode: DaemonMode,
+) -> Result<serde_json::Value, ReviewStorageError> {
+    if !mode.is_packaged()
+        || std::env::var_os("CHAINWORKS_REVIEW_STORAGE_TEST_CONFIG").is_some()
+        || std::env::var_os("CHAINWORKS_REVIEW_STORAGE_PROBE_KEYCHAIN").is_some()
+        || std::env::vars_os()
+            .any(|(key, _)| key.to_string_lossy().to_ascii_uppercase().starts_with("PG"))
+    {
+        return Err(ReviewStorageError::Configuration);
+    }
+    let path = std::env::var_os("CHAINWORKS_REVIEW_STORAGE_CONFIG")
+        .ok_or(ReviewStorageError::Configuration)?;
+    let config = read_configuration(Path::new(&path))?;
+    config.validate(mode, false)?;
+    if config.fixture {
+        return Err(ReviewStorageError::FixtureNotAuthorized);
+    }
+    let runtime = native::runtime_connection_identity()?;
+    runtime.options(&config)?;
+    let (backup, backup_password) = native::backup_material(false)?;
+    verify_paired_bindings(&runtime, &backup)?;
+    let runtime_password = native::runtime_password()?;
+    let runtime_pool = read_only_role_pool(&runtime, &runtime_password).await?;
+    let backup_pool = read_only_role_pool(&backup, &backup_password).await?;
+    tokio::time::timeout(DEADLINE, async {
+        verify_runtime_role(&runtime_pool).await?;
+        verify_backup_role(&backup_pool).await?;
+        for pool in [&runtime_pool, &backup_pool] {
+            db::review_storage::verify_backend(pool)
+                .await
+                .map_err(|_| ReviewStorageError::Unavailable)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| ReviewStorageError::Unavailable)??;
+    let [runtime_denial, backup_denial] = native::provisioned_denials(&runtime, &backup)?;
+    use sha2::{Digest, Sha256};
+    let identity = serde_json::to_vec(&runtime).map_err(|_| ReviewStorageError::ServerBinding)?;
+    Ok(serde_json::json!({
+        "server_binding_sha256": format!("{:x}", Sha256::digest(identity)),
+        "contract_version": "review_storage_provisioned_boundary_v1",
+        "normal_keychain": true, "authenticated_runtime_and_backup": true,
+        "provider_keychain_denied": true, "provider_connection_denied": true,
+        "provider_auth_denial_sqlstates": {
+            (RUNTIME_IDENTITY): runtime_denial, (BACKUP_IDENTITY): backup_denial,
+        },
+    }))
+}
+
 fn build_credential_probe(
     mode: DaemonMode,
     result: Result<(), ReviewStorageError>,
@@ -1577,14 +2346,19 @@ pub fn credential_probe(mode: DaemonMode) -> CredentialProbe {
             // Explicit administrative proof, separate from ordinary runtime
             // initialization. A private override can never authorize admission.
             std::thread::spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
                     .map_err(|_| ReviewStorageError::Unavailable)?;
                 runtime.block_on(async {
-                    let session = open_backup_session(probe_keychain_override).await?;
-                    db::review_storage::recovery::prove_authenticated_backup_export(&session).await
+                    let session = open_backup_session(PgPoolOptions::new(), probe_keychain_override).await?;
+                    db::review_storage::recovery::prove_authenticated_backup_export(&session)
+                        .await
                         .map_err(|_| ReviewStorageError::Unavailable)
                 })
-            }).join().map_err(|_| ReviewStorageError::Unavailable)?
+            })
+            .join()
+            .map_err(|_| ReviewStorageError::Unavailable)?
         })
     };
     build_credential_probe(mode, result, probe_keychain_override)
@@ -1594,8 +2368,100 @@ pub fn credential_probe(mode: DaemonMode) -> CredentialProbe {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires the isolated PostgreSQL fixture in scripts/review-storage-backup-acl-check.py"]
+    async fn backup_role_rejects_effective_column_grants() {
+        let port = std::env::var("CHAINWORKS_TEST_BACKUP_ACL_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let password = std::env::var("CHAINWORKS_TEST_BACKUP_ACL_PASSWORD").unwrap();
+        let mut outcomes = Vec::new();
+        for database in [
+            "readonly",
+            "column_insert",
+            "column_update",
+            "session_column_update",
+            "progress_column_update",
+            "completion_column_insert",
+        ] {
+            let options = fixture()
+                .options()
+                .port(port)
+                .database(database)
+                .username(BACKUP_IDENTITY)
+                .password(&password);
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect_with(options)
+                .await
+                .unwrap();
+            let grants: (bool, bool, bool, bool, bool, bool) = sqlx::query_as(
+                "SELECT HAS_COLUMN_PRIVILEGE('review_storage_outputs','body','INSERT'),
+                        HAS_COLUMN_PRIVILEGE('review_storage_decisions','body','UPDATE'),
+                        HAS_COLUMN_PRIVILEGE('session_events','details_json','UPDATE'),
+                        HAS_COLUMN_PRIVILEGE('run_progress','applied_revision','UPDATE'),
+                        HAS_COLUMN_PRIVILEGE('work_item_completions','receipt_id','INSERT'),
+                        HAS_TABLE_PRIVILEGE('review_storage_outputs','INSERT') OR
+                        HAS_TABLE_PRIVILEGE('review_storage_decisions','UPDATE') OR
+                        HAS_TABLE_PRIVILEGE('session_events','UPDATE') OR
+                        HAS_TABLE_PRIVILEGE('run_progress','UPDATE') OR
+                        HAS_TABLE_PRIVILEGE('work_item_completions','INSERT')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                grants,
+                (
+                    database == "column_insert",
+                    database == "column_update",
+                    database == "session_column_update",
+                    database == "progress_column_update",
+                    database == "completion_column_insert",
+                    false,
+                )
+            );
+            outcomes.push(verify_backup_role(&pool).await);
+            pool.close().await;
+        }
+        assert_eq!(
+            outcomes,
+            [
+                Ok(()),
+                Err(ReviewStorageError::CredentialUnavailable),
+                Err(ReviewStorageError::CredentialUnavailable),
+                Err(ReviewStorageError::CredentialUnavailable),
+                Err(ReviewStorageError::CredentialUnavailable),
+                Err(ReviewStorageError::CredentialUnavailable),
+            ]
+        );
+    }
+
+    #[test]
+    fn provisioned_boundary_requires_paired_roles_endpoint_and_tls_root() {
+        let binding = |role: &str| BoundConnectionIdentity {
+            contract_version: "review_storage_v1".into(),
+            host: "127.0.0.1".into(),
+            port: 4193,
+            database: "review_storage".into(),
+            username: role.into(),
+            execution_store_id: Some(uuid::Uuid::from_u128(115)), recovery_point:None,
+            tls_root_certificate_pem: "owned test CA".into(),
+        };
+        let runtime = binding(RUNTIME_IDENTITY);
+        assert!(verify_paired_bindings(&runtime, &binding(BACKUP_IDENTITY)).is_ok());
+        let mut other = binding(BACKUP_IDENTITY);
+        other.port += 1;
+        assert!(verify_paired_bindings(&runtime, &other).is_err());
+        other = binding(BACKUP_IDENTITY);
+        other.tls_root_certificate_pem.push('2');
+        assert!(verify_paired_bindings(&runtime, &other).is_err());
+        assert!(verify_paired_bindings(&runtime, &binding(RUNTIME_IDENTITY)).is_err());
+    }
+
     fn fixture() -> Configuration {
-        serde_json::from_str(r#"{"contract_version":"review_storage_v1","enabled":false,"fixture":true,"host":"127.0.0.1","port":32769,"database":"review_storage","username":"postgres"}"#).unwrap()
+        serde_json::from_str(r#"{"contract_version":"review_storage_v1","fixture":true,"host":"127.0.0.1","port":32769,"database":"review_storage","username":"postgres","fixture_owner":"da59bfaa-1ad8-4b9e-9e21-ed34cae64a54"}"#).unwrap()
     }
 
     #[test]
@@ -1614,12 +2480,12 @@ mod tests {
             config.validate(DaemonMode::Test, false),
             Err(ReviewStorageError::FixtureNotAuthorized)
         );
-        config.enabled = true;
-        assert_eq!(
-            config.validate(DaemonMode::Test, true),
-            Err(ReviewStorageError::FixtureNotAuthorized)
-        );
-        config.enabled = false;
+        for value in [true, false] {
+            let switch=serde_json::json!({"contract_version":"review_storage_v1","enabled":value,
+                "fixture":true,"host":"127.0.0.1","port":32769,"database":"review_storage",
+                "username":"postgres","fixture_owner":uuid::Uuid::new_v4()});
+            assert!(serde_json::from_value::<Configuration>(switch).is_err());
+        }
         config.username = RUNTIME_IDENTITY.into();
         assert_eq!(
             config.validate(DaemonMode::Test, true),
@@ -1629,7 +2495,7 @@ mod tests {
 
     #[test]
     fn review_storage_config_rejects_embedded_secrets_and_non_loopback_fixture() {
-        let source = r#"{"contract_version":"review_storage_v1","enabled":false,"fixture":true,"host":"127.0.0.1","port":32769,"database":"review_storage","username":"postgres","password":"synthetic-canary"}"#;
+        let source = r#"{"contract_version":"review_storage_v1","fixture":true,"host":"127.0.0.1","port":32769,"database":"review_storage","username":"postgres","password":"synthetic-canary"}"#;
         assert!(serde_json::from_str::<Configuration>(source).is_err());
         let mut config = fixture();
         config.host = "database.example".into();
@@ -1644,7 +2510,7 @@ mod tests {
         for username in [MIGRATION_IDENTITY, BACKUP_IDENTITY, "postgres"] {
             let mut config = fixture();
             config.fixture = false;
-            config.enabled = true;
+        config.fixture_owner = None;
             config.username = username.into();
             assert_eq!(
                 config.validate(DaemonMode::PackagedApp, false),
@@ -1780,6 +2646,7 @@ mod tests {
             port: 32769,
             database: "review_storage".into(),
             username: RUNTIME_IDENTITY.into(),
+            execution_store_id: Some(uuid::Uuid::from_u128(115)), recovery_point:None,
             tls_root_certificate_pem:
                 "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----".into(),
         }
@@ -1790,7 +2657,7 @@ mod tests {
         let binding = protected_identity();
         let mut config = fixture();
         config.fixture = false;
-        config.enabled = true;
+        config.fixture_owner = None;
         config.username = RUNTIME_IDENTITY.into();
         assert!(matches!(
             binding.options(&config).unwrap().get_ssl_mode(),
@@ -1855,7 +2722,7 @@ mod tests {
     async fn review_storage_fixture_is_not_postgres_authentication_denial_proof() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("fixture.json");
-        std::fs::write(&path, r#"{"contract_version":"review_storage_v1","enabled":false,"fixture":true,"host":"127.0.0.1","port":32769,"database":"review_storage","username":"postgres"}"#).unwrap();
+        std::fs::write(&path, r#"{"contract_version":"review_storage_v1","fixture":true,"host":"127.0.0.1","port":32769,"database":"review_storage","username":"postgres","fixture_owner":"da59bfaa-1ad8-4b9e-9e21-ed34cae64a54"}"#).unwrap();
         let result = provider_connection_probe(&path).await;
         assert_eq!(result["provider_connection_denied"], false);
         assert_eq!(
@@ -1871,7 +2738,7 @@ mod tests {
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = socket.local_addr().unwrap().port();
         drop(socket);
-        let source = serde_json::json!({"contract_version":"review_storage_v1","host":"127.0.0.1","port":port,"database":"review_storage","username":"review_storage_runtime","tls_root_certificate_pem":"-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----"});
+        let source = serde_json::json!({"contract_version":"review_storage_v1","host":"127.0.0.1","port":port,"execution_store_id":uuid::Uuid::new_v4(),"database":"review_storage","username":"review_storage_runtime","tls_root_certificate_pem":"-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----"});
         std::fs::write(&path, source.to_string()).unwrap();
         let result = provider_connection_probe(&path).await;
         assert_eq!(result["provider_connection_denied"], false);
@@ -1880,17 +2747,15 @@ mod tests {
 
     #[tokio::test]
     async fn review_storage_absent_configuration_does_not_touch_postgres_or_writer() {
-        // The worker is spawned independently, including while SQLite has no
-        // writer registered. No configured PostgreSQL backend is the default.
-        let config = fixture();
-        assert!(!config.enabled);
-        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-        let handle = spawn_backend_initializer(pool.clone(), DaemonMode::Dev);
-        tokio::time::timeout(Duration::from_secs(1), handle)
-            .await
-            .unwrap()
-            .unwrap();
-        pool.close().await;
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            connect_profile(DaemonMode::PackagedApp, None, None),
+        )
+        .await
+        .expect("missing profile must fail before network or writer acquisition")
+        .err()
+        .expect("missing profile cannot create a reader");
+        assert_eq!(error.to_string(), "session_store_configuration_required");
     }
 }
 
@@ -1920,20 +2785,26 @@ pub async fn provider_connection_probe(path: &Path) -> serde_json::Value {
             return Err(ReviewStorageError::Configuration);
         }
         let options = binding.provider_options()?.password("");
-        match tokio::time::timeout(DEADLINE, sqlx::PgConnection::connect_with(&options)).await {
+        let denial = match tokio::time::timeout(DEADLINE, sqlx::PgConnection::connect_with(&options)).await {
             Ok(Ok(connection)) => {
                 drop(connection);
-                Ok(false)
+                None
             }
-            Ok(Err(sqlx::Error::Database(error))) => {
-                Ok(matches!(error.code().as_deref(), Some("28P01" | "28000")))
-            }
-            _ => Err(ReviewStorageError::Unavailable),
-        }
+            Ok(Err(sqlx::Error::Database(error))) => match error.code().as_deref() {
+                Some("28P01") => Some(AuthenticationDenial::InvalidPassword),
+                Some("28000") => Some(AuthenticationDenial::InvalidAuthorization),
+                _ => None,
+            },
+            _ => return Err(ReviewStorageError::Unavailable),
+        };
+        Ok((binding.username, denial))
     }
     .await;
     match result {
-        Ok(denied) => serde_json::json!({"provider_connection_denied": denied}),
+        Ok((username, denial)) => serde_json::json!({
+            "username": username, "provider_connection_denied": denial.is_some(),
+            "authentication_sqlstate": denial,
+        }),
         Err(error) => {
             serde_json::json!({"provider_connection_denied": false,"error_code": error.to_string()})
         }

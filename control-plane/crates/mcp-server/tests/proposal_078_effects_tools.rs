@@ -3,7 +3,6 @@ mod test_records;
 
 use auth::{Principal, PrincipalClass};
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{ideas, runs, side_effects, stages};
 use domain::idea::Idea;
 use domain::ids::{IdeaId, RunId, StageExecutionId};
@@ -39,8 +38,8 @@ async fn seed_effect(
     tempdir: &TempDir,
     effect_kind: EffectKind,
     evidence_root: Option<String>,
-) -> (sqlx::SqlitePool, SideEffectId) {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+) -> (sqlx::PgPool, SideEffectId) {
+    let pool = crate::pg_fixture::open("").await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .unwrap();
@@ -308,7 +307,7 @@ async fn proposal_078_effects_mark_conflict_applies_operator_disposition() {
 async fn native_git_recovery_holds_an_unverifiable_receiver() {
     let tempdir = tempfile::tempdir().unwrap();
     let (pool, effect_id) = seed_effect(&tempdir, EffectKind::GitPush, None).await;
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=?")
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1")
         .bind(r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#)
         .execute(&pool)
         .await
@@ -387,8 +386,7 @@ async fn proposal_081_effects_mark_conflict_claims_mcp_idempotency_in_write_unit
         .as_str()
         .expect("effects mutation must return journal_id");
     let idempotency: (String, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT result_json, command_journal_id, row_id FROM mcp_command_idempotency \
-         WHERE idempotency_key = ?1",
+        "SELECT result_json, command_journal_id, row_id FROM mcp_command_idempotency WHERE idempotency_key = $1",
     )
     .bind(&key)
     .fetch_one(&pool)
@@ -403,8 +401,7 @@ async fn proposal_081_effects_mark_conflict_claims_mcp_idempotency_in_write_unit
     assert_eq!(idempotency.2.as_deref(), Some(row_id));
 
     let journal: (String, String, Option<String>) = sqlx::query_as(
-        "SELECT result_status, mcp_idempotency_key, boundary_row_id \
-         FROM command_journal WHERE id = ?1",
+        "SELECT result_status, mcp_idempotency_key, boundary_row_id FROM command_journal WHERE id = $1",
     )
     .bind(journal_id)
     .fetch_one(&pool)
@@ -444,7 +441,7 @@ async fn versioned_reconciliation_ignores_stale_files_and_returns_its_report_ove
     let artifact_root = tempdir.path().join("run-artifacts");
     let stale = artifact_root.join("git-push.json");
     std::fs::write(&stale, b"{\"commit_sha\":\"stale\"}").unwrap();
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=?")
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1")
         .bind(r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#)
         .execute(&pool)
         .await
@@ -588,10 +585,19 @@ async fn proposal_078_effects_reconcile_uses_effect_scoped_fallback_report_path(
 
 #[tokio::test]
 async fn native_git_recovery_force_reconcile_preserves_original_effect() -> anyhow::Result<()> {
+    verify_native_force_denial(EffectKind::GitPush, "GIT_PUSH_RECONCILIATION_REQUIRED").await
+}
+
+#[tokio::test]
+async fn p117_connect_force_reconcile_preserves_original_effect() -> anyhow::Result<()> {
+    verify_native_force_denial(EffectKind::ConnectUpload, "CONNECT_UPLOAD_RECONCILIATION_REQUIRED").await
+}
+
+async fn verify_native_force_denial(kind: EffectKind, expected_code: &str) -> anyhow::Result<()> {
     use serde_json::json;
     let tempdir = TempDir::new()?;
-    let (pool, effect) = seed_effect(&tempdir, EffectKind::GitPush, None).await;
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=?")
+    let (pool, effect) = seed_effect(&tempdir, kind, None).await;
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1")
         .bind(r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#)
         .execute(&pool)
         .await?;
@@ -619,10 +625,9 @@ async fn native_git_recovery_force_reconcile_preserves_original_effect() -> anyh
         .await
         .error
         .expect("generic force must defer to receiver verification");
-    assert_eq!(
-        error.data.unwrap()["code"],
-        "GIT_PUSH_RECONCILIATION_REQUIRED"
-    );
+    let detail = error.data.unwrap();
+    assert_eq!(detail["code"], expected_code);
+    assert_eq!(detail["recommended_mcp_tool"], "effects.clear_after_manual_verification");
     let denied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM command_journal WHERE command_type='ForceReconcileSideEffect' AND result_status='failed'").fetch_one(&pool).await?;
     assert_eq!(
         denied, 1,
@@ -700,24 +705,24 @@ async fn verify_native_git_recovery(reused: bool) -> anyhow::Result<()> {
     let agent = uuid::Uuid::new_v4().to_string();
     let grant = uuid::Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
-    sqlx::query("UPDATE runs SET status='waiting_approval',worktree_root=?,target_branch='release/test',workflow_snapshot_json=?")
+    sqlx::query("UPDATE runs SET status='waiting_approval',worktree_root=$1,target_branch='release/test',workflow_snapshot_json=$2")
        .bind(root.to_str()).bind(r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#).execute(&pool).await?;
     sqlx::query("UPDATE stage_executions SET stage_type='manual_gate',status='waiting_approval'")
         .execute(&pool)
         .await?;
-    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_1','granted',?,?)")
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,'state_1','granted',$3,$4)")
         .bind(&grant).bind(&run).bind(&now).bind(&now).execute(&pool).await?;
     sqlx::query("UPDATE stage_executions SET status='running'")
         .execute(&pool)
         .await?;
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,started_at) VALUES (?,?,?,'commit_and_push_to_github','native',?)")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,started_at) VALUES ($1,$2,$3,'commit_and_push_to_github','native',$4)")
         .bind(&agent).bind(&stage).bind(&stage).bind(&now).execute(&pool).await?;
     let payload = json!({"run_id":run,"stage_execution_id":stage,"agent_id":"commit_and_push_to_github","task_name":"commit_and_push",
         "workflow_data_plane":"forge_api_v1","workflow_output_generation":0,"workflow_output_execution":agent,"p058_claimed":{"agent_execution_id":agent},
         "task_inputs":[],"task_outputs":["release_manifest","git_push_receipt"],"task_index":0,"total_tasks":2});
-    sqlx::query("INSERT INTO work_items(id,kind,status,run_id,stage_id,payload_json,scheduled_at,created_at) VALUES ('invoke','invoke_agent','running',?,'state_1',?,?,?)")
+    sqlx::query("INSERT INTO work_items(id,kind,status,run_id,stage_id,payload_json,scheduled_at,created_at) VALUES ('invoke','invoke_agent','running',$1,'state_1',$2,$3,$4)")
         .bind(&run).bind(payload.to_string()).bind(&now).bind(&now).execute(&pool).await?;
-    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES (?,?,?,?,'invoke',?,?)")
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$3,$4,'invoke',$5,$6)")
         .bind(&run).bind(&stage).bind(&stage).bind(&agent).bind(&now).bind(&now).execute(&pool).await?;
 
     let manifest_id = SideEffectId::new();
@@ -739,10 +744,10 @@ async fn verify_native_git_recovery(reused: bool) -> anyhow::Result<()> {
         prior_stage.completed_at=Some(Utc::now());
         stages::insert(&pool, &prior_stage).await?;
         // This retained attempt predates the active, approved push stage.
-        sqlx::query("UPDATE stage_executions SET rowid=(SELECT MIN(rowid)-1 FROM stage_executions) WHERE id=?")
+        sqlx::query("UPDATE stage_executions SET rowid=(SELECT MIN(rowid)-1 FROM stage_executions) WHERE id=$1")
             .bind(prior_stage.id.to_string()).execute(&pool).await?;
         let prior_agent=domain::ids::AgentExecutionId::new();
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,'commit_and_push_to_github','native','completed',?)")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'commit_and_push_to_github','native','completed',$4)")
             .bind(prior_agent.to_string()).bind(prior_stage.id.to_string()).bind(prior_stage.id.to_string()).bind(&now).execute(&pool).await?;
         first.stage_execution_id=prior_stage.id;
         first.agent_execution_id=Some(prior_agent);
@@ -753,7 +758,7 @@ async fn verify_native_git_recovery(reused: bool) -> anyhow::Result<()> {
         "fingerprint":first.request_fingerprint,"output_name":"release_manifest","content":manifest,"sha256":sha256_hex(manifest.as_bytes()),"accepted_generation":null}).to_string());
     side_effects::insert(&pool, &first).await?;
     if reused {
-        sqlx::query("INSERT INTO native_release_effect_basis(effect_id,original_inputs_json,first_effect_id) VALUES (?,'[]',NULL),(?,'[]',?)")
+        sqlx::query("INSERT INTO native_release_effect_basis(effect_id,original_inputs_json,first_effect_id) VALUES ($1,'[]',NULL),($2,'[]',$3)")
             .bind(manifest_id.as_ref()).bind(effect_id.as_ref()).bind(manifest_id.as_ref()).execute(&pool).await?;
     }
     let target = "refs/heads/release/test";
@@ -767,10 +772,10 @@ async fn verify_native_git_recovery(reused: bool) -> anyhow::Result<()> {
     );
     let fingerprint = sha256_hex(&serde_json::to_vec(&json!([request, {}]))?);
     let intent = json!({"schema_version":"forge_release_effect_v1","output_name":"git_push_receipt","request":request});
-    sqlx::query("UPDATE side_effects SET status='executing',target_key=?,idempotency_key=?,request_fingerprint=?,expected_evidence_json=?,
-        agent_execution_id=?,external_write_started_at=?,owner_instance_id='crashed',lease_expires_at='2000-01-01T00:00:00Z',observed_evidence_summary_json=NULL WHERE id=?")
+    sqlx::query("UPDATE side_effects SET status='executing',target_key=$1,idempotency_key=$2,request_fingerprint=$3,expected_evidence_json=$4,
+        agent_execution_id=$5,external_write_started_at=$6,owner_instance_id='crashed',lease_expires_at='2000-01-01T00:00:00Z',observed_evidence_summary_json=NULL WHERE id=$7")
         .bind(target).bind(key).bind(fingerprint).bind(intent.to_string()).bind(&agent).bind(&now).bind(effect_id.as_ref()).execute(&pool).await?;
-    sqlx::query("INSERT INTO side_effect_attempts(id,side_effect_id,attempt_number,attempt_kind,owner_instance_id,started_at) VALUES (?, ?,1,'initial','crashed',?)")
+    sqlx::query("INSERT INTO side_effect_attempts(id,side_effect_id,attempt_number,attempt_kind,owner_instance_id,started_at) VALUES ($1, $2,1,'initial','crashed',$3)")
         .bind(uuid::Uuid::new_v4().to_string()).bind(effect_id.as_ref()).bind(&now).execute(&pool).await?;
     assert_eq!(
         db::repos::work_items::requeue_running_invoke_agent_on_startup(
@@ -792,7 +797,7 @@ async fn verify_native_git_recovery(reused: bool) -> anyhow::Result<()> {
     let provisional = tools::effects::handle_effects_reconcile(&pool, &first_params, &principal).await?;
     assert_eq!(provisional["report_details"]["receipt"]["sha256"],sha256_hex(manifest.as_bytes()));
     assert!(provisional["report_details"]["receipt"]["generation"].is_null());
-    let accepted: i64 = sqlx::query_scalar("SELECT count(*) FROM review_source_release_admissions a,json_each(a.sources_json) s WHERE a.run_id=? AND s.value->>'$.source.name'='release_manifest'")
+    let accepted: i64 = sqlx::query_scalar("SELECT count(*) FROM review_source_release_admissions a,forge.entries(a.sources_json) s WHERE a.run_id=$1 AND forge.field(s.value,'$.source.name')='release_manifest'")
         .bind(&run).fetch_one(&pool).await?;
     assert_eq!(accepted,0);
     let read = tools::effects::handle_effects_reconcile(&pool, &params, &Principal::new("operator", PrincipalClass::Operator)).await?;
@@ -801,7 +806,8 @@ async fn verify_native_git_recovery(reused: bool) -> anyhow::Result<()> {
         "verified"
     );
     // Simulate persistence failure after output/index writes but before command commit.
-    sqlx::query("CREATE TRIGGER reject_test_settlement BEFORE INSERT ON side_effect_settlements BEGIN SELECT RAISE(ABORT,'test rollback'); END").execute(&pool).await?;
+    let reject_test_settlement=crate::pg_fixture::WriteProbe::install(&pool,"publication_guards","INSERT",
+        "NEW.relation='record_side_effect_settlements'","RAISE EXCEPTION 'test rollback'").await?;
     assert!(
         tools::effects::handle_effects_clear_after_manual_verification(&pool, &params, &principal)
             .await
@@ -818,8 +824,7 @@ async fn verify_native_git_recovery(reused: bool) -> anyhow::Result<()> {
             .status,
         SideEffectStatus::Executing
     );
-    sqlx::query("DROP TRIGGER reject_test_settlement")
-        .execute(&pool)
+    reject_test_settlement.remove()
         .await?;
     let mut principal = principal;
     principal
@@ -875,13 +880,13 @@ async fn verify_native_git_recovery(reused: bool) -> anyhow::Result<()> {
                 .fetch_one(&pool)
                 .await?,
             sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM mcp_command_idempotency WHERE idempotency_key=?",
+                "SELECT count(*) FROM mcp_command_idempotency WHERE idempotency_key=$1",
             )
             .bind(&key)
             .fetch_one(&pool)
             .await?,
             sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM command_journal WHERE mcp_idempotency_key=?",
+                "SELECT count(*) FROM command_journal WHERE mcp_idempotency_key=$1",
             )
             .bind(&key)
             .fetch_one(&pool)
@@ -967,5 +972,9 @@ mod versioned_release_pairs;
 #[path = "proposal_078_effects_tools/paired_manifest.rs"]
 mod paired_manifest;
 
-#[path = "proposal_078_effects_tools/pre116.rs"]
-mod pre116;
+// The frozen upgrade gate exercises the original pre-116 input files.
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

@@ -9,7 +9,7 @@ use db::repos::workflow_outputs::{
 use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::protocol::{JsonRpcResponse, McpTool};
 
@@ -74,7 +74,7 @@ fn draft_basis_schema() -> Value {
 pub fn submit_spec() -> McpTool {
     McpTool {
         name: "workflow_outputs.submit".into(),
-        description: "Stage UTF-8 output values for a claimed Forge API execution. The engine validates and accepts the complete bundle at settlement. Resending identical arguments returns the same receipt.".into(),
+        description: "Stage UTF-8 values for a claimed execution. For binary proofs PUT bytes with Content-Length to /mcp/runs/{run}/workflow-proofs/{stage}/{execution}/{base}/{name}/{sha256} and use the returned output descriptor as that value. The engine accepts the complete bundle at settlement. Identical retries return the same receipt.".into(),
         input_schema: closed_object(json!({
             "run_id": {"type": "string", "format": "uuid"},
             "stage_execution_id": {"type": "string", "format": "uuid"},
@@ -222,7 +222,7 @@ fn validate_amendment_shape(args: &AmendDraft) -> Result<()> {
     Ok(())
 }
 
-pub async fn amend(pool: &SqlitePool, params: Value, principal: &auth::Principal) -> Result<Value> {
+pub async fn amend(pool: &PgPool, params: Value, principal: &auth::Principal) -> Result<Value> {
     let args: AmendDraft =
         serde_json::from_value(params).map_err(|_| OutputError::InvalidRequest)?;
     require_run(principal, args.basis.run_id)?;
@@ -272,7 +272,7 @@ fn require_run(principal: &auth::Principal, run_id: RunId) -> Result<()> {
 }
 
 pub async fn submit(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: Value,
     principal: &auth::Principal,
 ) -> Result<Value> {
@@ -306,7 +306,7 @@ pub async fn submit(
 }
 
 pub async fn read(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &str,
     suffix: &str,
     principal: &auth::Principal,
@@ -336,6 +336,9 @@ pub async fn read(
     let source = db::repos::review_source_access::workflow_reference_at(pool, run_id, &name, at)
         .await
         .map_err(|_| OutputError::NotFound)?;
+    if version != "latest" && source.producing_generation != at {
+        return Err(OutputError::NotFound.into());
+    }
     let recipient = db::repos::review_source_access::Recipient::Principal {
         run_id,
         principal_id: principal.id.clone(),
@@ -377,7 +380,15 @@ pub async fn read(
     )
     .await
     .map_err(|_| OutputError::NotFound)?;
-    let mut value = serde_json::to_value(output)?;
+    let proof = workflow_outputs::proofs::descriptor(&output.name, &output.content)?;
+    let mut value = serde_json::to_value(&output)?;
+    if let Some(proof) = proof {
+        value["proof"] = json!({
+            "schema_version": 1, "sha256": proof.sha256, "byte_length": proof.byte_length,
+            "mime_type": "application/octet-stream",
+            "stream_url": format!("/mcp/runs/{run_id}/workflow-outputs/{}/{}/proofs/{}", output.generation, output.name, proof.sha256)
+        });
+    }
     value["snapshot_generation"] = json!(at);
     Ok(value)
 }
@@ -546,9 +557,8 @@ mod p114_tests {
 
     #[tokio::test]
     async fn p114_amendment_rejects_wrong_run_before_private_lookup() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .connect_lazy("sqlite::memory:")
-            .unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy_with(sqlx::postgres::PgConnectOptions::new().host("127.0.0.1").port(1));
         let run = RunId::new();
         let mut operator = auth::Principal::new("operator", auth::PrincipalClass::Operator);
         operator.run_scope = Some(vec![RunId::new().to_string()]);
@@ -561,9 +571,8 @@ mod p114_tests {
 
     #[tokio::test]
     async fn p114_amendment_rejects_missing_capability_before_private_lookup() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .connect_lazy("sqlite::memory:")
-            .unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy_with(sqlx::postgres::PgConnectOptions::new().host("127.0.0.1").port(1));
         let mut operator = auth::Principal::new("operator", auth::PrincipalClass::Operator);
         operator.tool_capabilities.clear();
         let error = amend(&pool, amendment(RunId::new()), &operator)

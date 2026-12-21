@@ -881,6 +881,9 @@ pub trait AcpLaunchObserver: Send + Sync {
 /// Common interface for all ACP provider adapters.
 #[async_trait]
 pub trait AcpAdapter: Send + Sync {
+    /// Opt in to sealed source dispatch without inheriting ordinary launch preparation.
+    fn source_executable(&self) -> Option<&str> { None }
+
     /// Returns the canonical provider name for this adapter.
     fn provider_name(&self) -> &str;
 

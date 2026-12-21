@@ -82,7 +82,8 @@ impl std::str::FromStr for WorkItemStatus {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "pending" => Ok(WorkItemStatus::Pending),
-            "running" => Ok(WorkItemStatus::Running),
+            // A reserved claim still owns the item until PostgreSQL commits.
+            "running" | "completion_pending" => Ok(WorkItemStatus::Running),
             "completed" => Ok(WorkItemStatus::Completed),
             "failed" => Ok(WorkItemStatus::Failed),
             "cancelled" => Ok(WorkItemStatus::Cancelled),

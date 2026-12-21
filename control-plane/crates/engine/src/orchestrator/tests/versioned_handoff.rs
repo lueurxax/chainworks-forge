@@ -11,7 +11,7 @@ async fn p117_repeat_approval_preserves_the_presented_proposal_and_survives_retr
     let stage_id = StageExecutionId::new();
     sqlx::query(
         "INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at)
-                 VALUES (?,?,'implement','Implement','running',?)",
+                 VALUES ($1,$2,'implement','Implement','running',$3)",
     )
     .bind(stage_id.to_string())
     .bind(run.id.to_string())

@@ -25,12 +25,13 @@ tracing = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 axum = { workspace = true }
+futures-util = "0.3"
 async-trait = "0.1"
 libc = "0.2"
 
 [dev-dependencies]
 frozen-fixtures = { path = "../../test-support/frozen-fixtures" }
-sqlite-fixture = { path = "../../test-support/sqlite-fixture" }
+pg-test-support = { path = "../../test-support/pg-test-support" }
 workflow = { path = "../workflow" }
 async-graphql = { workspace = true }
 tempfile = "3"

@@ -141,9 +141,14 @@ async fn proposal_094_followup_seed_generation_records_metric() {
     );
 }
 
-#[path = "fixtures/registered_pool.rs"]
-mod pool_fixture;
-use pool_fixture::registered_pool as test_pool;
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .expect("test shared DbWriter registration failed");
+    pool
+}
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
@@ -155,11 +160,11 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     }
 }
 
-async fn seed_run(pool: &sqlx::SqlitePool) -> (RunId, IdeaId) {
+async fn seed_run(pool: &sqlx::PgPool) -> (RunId, IdeaId) {
     seed_run_with_meta(pool, None).await
 }
 
-async fn seed_run_with_meta(pool: &sqlx::SqlitePool, meta_root: Option<String>) -> (RunId, IdeaId) {
+async fn seed_run_with_meta(pool: &sqlx::PgPool, meta_root: Option<String>) -> (RunId, IdeaId) {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     ideas::insert(
@@ -251,7 +256,7 @@ async fn proposal_057_repairs_legacy_invalid_contract_statuses_after_vocab_expan
     let (run_id, _) = seed_run(&pool).await;
     let now = Utc::now().to_rfc3339();
 
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         r#"INSERT INTO artifact_contract_generations
            (generation_id, run_id, artifact_id, contract_id, canonical_path, raw_path, raw_status,
@@ -259,7 +264,7 @@ async fn proposal_057_repairs_legacy_invalid_contract_statuses_after_vocab_expan
             source_session_generation_id, source_work_item_id, supersedes_generation_id,
             output_settlement, source_generation_verified, valid, partial, warnings_json,
             validation_errors_json, canonical_dimensions_json, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)"#,
         "gen-docs-aligned",
         run_id.to_string(),
         ArtifactId::new().to_string(),
@@ -743,7 +748,7 @@ async fn proposal_057_agent_written_run_state_is_advisory_and_superseded() {
     )
     .unwrap();
 
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
     artifact_contracts::record_run_state_advisory_tx(
         &mut tx,
         ActiveArtifactGenerationInput {
@@ -775,7 +780,7 @@ async fn proposal_057_agent_written_run_state_is_advisory_and_superseded() {
     );
     assert_eq!(
         projection.active_index_json["advisory_artifacts"][0]["superseded_by"],
-        "sqlite_run_state_projection"
+        "postgresql_run_state_projection"
     );
     assert!(projection.active_index_json["warnings"][0]
         .as_str()
@@ -1383,4 +1388,9 @@ async fn proposal_094_normalizes_human_decision_labels_to_durable_approval_state
         readback["blocker_boundary_human_decision"]["decided_by"],
         serde_json::json!("operator")
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

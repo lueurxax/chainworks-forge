@@ -63,7 +63,7 @@ async fn receipt(command: Command, scratch: &Scratch, revision: i64) -> Result<G
 #[tokio::test]
 async fn review_context_activation_accepts_only_process_success_and_bound_native_receipt(
 ) -> Result<()> {
-    let pool = db::pool::create_pool("sqlite::memory:").await?;
+    let pool = crate::pg_fixture::registered("").await?;
     let scratch = Scratch::new()?;
     prepare_reports(&scratch)?;
     let proof = receipt(
@@ -109,11 +109,11 @@ async fn review_context_activation_accepts_only_process_success_and_bound_native
     );
     let run = RunId::new();
     let idea = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES(?,'enrolled','test','now')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'enrolled','test','now')")
         .bind(&idea)
         .execute(&pool)
         .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES(?,?,'wf','wf','unused','unused','now')").bind(run.to_string()).bind(idea).execute(&pool).await?;
+    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'wf','wf','unused','unused','now')").bind(run.to_string()).bind(idea).execute(&pool).await?;
     let actual = json!({"review_obligation_schema_version":1,"obligations":[],"sources":[],"avg_score":8.7,"min_score":8.0,"blocker_count":1,"transition":"refine_proposal"});
     let mut tx = pool.begin().await?;
     admission::record_shadow_result_tx(&mut tx, run, "first-runtime-pass", &actual, &actual, true)
@@ -142,7 +142,7 @@ async fn review_context_activation_accepts_only_process_success_and_bound_native
 #[tokio::test]
 async fn review_context_activation_existing_other_build_proof_blocks_only_new_enrollment(
 ) -> Result<()> {
-    let pool = db::pool::create_pool("sqlite::memory:").await?;
+    let pool = crate::pg_fixture::registered("").await?;
     let scratch = Scratch::new()?;
     prepare_reports(&scratch)?;
     let mut previous_build = receipt(fake_command(&scratch, "exit 0"), &scratch, 0).await?;
@@ -182,9 +182,9 @@ async fn review_context_activation_existing_other_build_proof_blocks_only_new_en
         accepted_revision: 1,
     };
     // Simulate the immutable DB receipt written by the previous deployed build.
-    sqlx::query("INSERT INTO review_context_gate_attestations(attestation_id,receipt_sha256,receipt_json,expected_revision,accepted_revision) VALUES(?,?,?,0,1)")
+    sqlx::query("INSERT INTO review_context_gate_attestations(attestation_id,receipt_sha256,receipt_json,expected_revision,accepted_revision) VALUES($1,$2,$3,0,1)")
         .bind(&reference.attestation_id).bind(hash).bind(body).execute(&pool).await?;
-    sqlx::query("UPDATE review_context_admission SET revision=1,enabled=1,gate_attestation_json=? WHERE singleton=1")
+    sqlx::query("UPDATE review_context_admission SET revision=1,enabled=1,gate_attestation_json=$1 WHERE singleton=1")
         .bind(serde_json::to_string(&reference)?).execute(&pool).await?;
     assert!(admission::check_admission(&pool, Some(1)).await.is_err());
     // Legacy/new-run-free operations and immutable audit readback remain available.
@@ -200,7 +200,7 @@ async fn review_context_activation_existing_other_build_proof_blocks_only_new_en
 #[tokio::test]
 async fn review_context_activation_rejects_nonzero_missing_malformed_and_changed_revision(
 ) -> Result<()> {
-    let pool = db::pool::create_pool("sqlite::memory:").await?;
+    let pool = crate::pg_fixture::registered("").await?;
     let scratch = Scratch::new()?;
     assert!(receipt(fake_command(&scratch, "exit 17"), &scratch, 0)
         .await

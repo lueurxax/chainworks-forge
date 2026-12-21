@@ -1,5 +1,3 @@
-#[path = "build-support/materialize.rs"]
-mod historical_migrations;
 #[path = "build-support/records.rs"]
 mod records;
 
@@ -14,14 +12,16 @@ fn main() -> anyhow::Result<()> {
     println!("cargo:rerun-if-changed=migrations");
     println!("cargo:rerun-if-changed=migration-sources");
     println!("cargo:rerun-if-changed=build-support");
-    historical_migrations::materialize(&package_root).expect("materialize historical SQL migrations");
     records::generate(
         &package_root,
         &std::env::var_os("OUT_DIR")
             .map(std::path::PathBuf::from)
             .unwrap(),
     );
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    // Cargo may reuse a compiled build script across checkouts. Bind the
+    // fingerprint to the manifest of this invocation.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory");
+    let root = std::path::Path::new(&manifest)
         .ancestors()
         .nth(3)
         .unwrap();

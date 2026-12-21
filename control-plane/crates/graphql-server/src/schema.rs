@@ -7,14 +7,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use async_graphql::futures_util::{stream, StreamExt};
 use async_graphql::*;
 use sha2::{Digest, Sha256};
-use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use sqlx::{QueryBuilder, Row, Postgres, PgPool};
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tracing::{debug, info, warn};
 
 use db::repos::{
     agent_work_continuations, approvals, artifact_contracts, artifacts, audit_log, closeout,
     code_writer_completion_receipts, projections, rollout_contract_checks, runs,
-    sessions as session_repo, stages, steward as steward_repo, workflow_conflicts,
+    sessions as session_repo, steward as steward_repo, workflow_conflicts,
 };
 #[cfg(test)]
 use db::repos::ideas;
@@ -166,7 +166,7 @@ pub fn attach_p081_collected_redactions(
 }
 
 pub fn build_schema(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -184,7 +184,7 @@ pub fn build_schema(
 }
 
 pub fn build_schema_with_storage_writer(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -205,7 +205,7 @@ pub fn build_schema_with_storage_writer(
 /// P081 Phase 3: build the schema with a shared BoundaryPolicy service injected so
 /// mutation_allowed and query guards can consult the daemon-level policy decision.
 pub fn build_schema_with_storage_writer_and_boundary_policy(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -225,7 +225,7 @@ pub fn build_schema_with_storage_writer_and_boundary_policy(
 }
 
 pub fn build_schema_with_storage_writer_boundary_policy_and_handle(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -246,7 +246,7 @@ pub fn build_schema_with_storage_writer_boundary_policy_and_handle(
 }
 
 pub fn build_schema_with_continuation_readback(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -273,7 +273,7 @@ pub fn build_schema_with_continuation_readback(
 }
 
 fn build_schema_inner(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -302,7 +302,7 @@ fn default_p046_config() -> P046Config {
 }
 
 fn build_schema_inner_with_p046(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -326,7 +326,7 @@ fn build_schema_inner_with_p046(
 }
 
 fn build_schema_inner_with_p046_and_handle(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -351,7 +351,7 @@ fn build_schema_inner_with_p046_and_handle(
 }
 
 fn build_schema_inner_with_readback_config(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -390,7 +390,7 @@ fn build_schema_inner_with_readback_config(
 }
 
 pub fn build_schema_with_session_observability(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -414,7 +414,7 @@ pub fn build_schema_with_session_observability(
 /// Build a P046 schema and return the live principal handle so callers can drive
 /// revocation tests by updating the handle after the schema is constructed.
 pub fn build_schema_with_session_observability_and_live_handle(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -441,7 +441,7 @@ pub fn build_schema_with_session_observability_and_live_handle(
 /// Build a schema with an explicit P046Config — used in tests to set a smaller
 /// subscription channel capacity for slow-consumer disconnect testing.
 pub fn build_schema_with_p046_config(
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
     principal_table: auth::PrincipalTable,
@@ -555,7 +555,7 @@ fn record_p081_caller_class_diagnostics(
 
 /// P081 MEDIUM-001: Write a best-effort audit row for legacy/shadow deny paths.
 async fn write_graphql_deny_audit_impl(
-    pool: &SqlitePool,
+    pool: &PgPool,
     ctx: &Context<'_>,
     principal: &auth::Principal,
     transport: &str,
@@ -652,7 +652,7 @@ async fn write_graphql_legacy_deny_audit(
     caller_class_str: &str,
     policy: &auth::boundary::BoundaryPolicy,
 ) {
-    if let Ok(pool) = ctx.data::<SqlitePool>() {
+    if let Ok(pool) = ctx.data::<PgPool>() {
         let _ = write_graphql_deny_audit_impl(
             pool,
             ctx,
@@ -672,7 +672,7 @@ async fn write_graphql_legacy_deny_audit(
 /// P081: Write a durable deny audit row to audit_log.
 /// Fail-closed: if the audit write fails, the caller receives E_AUDIT_UNAVAILABLE.
 async fn write_graphql_deny_audit(
-    pool: &SqlitePool,
+    pool: &PgPool,
     ctx: &Context<'_>,
     principal: &auth::Principal,
     transport: &str,
@@ -698,7 +698,7 @@ async fn write_graphql_deny_audit(
 }
 
 async fn boundary_runtime_readback_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     boundary_policy: Option<&auth::boundary::BoundaryPolicy>,
 ) -> Result<serde_json::Value> {
     let audit_health = audit_log::health_snapshot(pool)
@@ -812,7 +812,7 @@ fn p081_record_safe_mode_alert_lifecycle(active: bool, now_ms: i64) {
 }
 
 async fn p081_operator_alerts_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     boundary_policy: Option<&auth::boundary::BoundaryPolicy>,
 ) -> Result<serde_json::Value> {
     let runtime = boundary_runtime_readback_json(pool, boundary_policy).await?;
@@ -944,7 +944,7 @@ struct GraphqlReadAuthorization {
     row_id: Option<String>,
 }
 
-async fn require_operator_read(ctx: &Context<'_>) -> Result<()> {
+pub(super) async fn require_operator_read(ctx: &Context<'_>) -> Result<()> {
     require_graphql_read(ctx, None).await.map(|_| ())
 }
 
@@ -1016,7 +1016,7 @@ async fn evaluate_surface_boundary_policy(
                     policy.mode().as_str(),
                 );
             }
-            if let Ok(pool) = ctx.data::<SqlitePool>() {
+            if let Ok(pool) = ctx.data::<PgPool>() {
                 write_graphql_deny_audit(
                     pool, ctx, principal, transport, audit_action, &reason_code, row_id.as_deref(), caller_class, &policy,
                 )
@@ -1159,7 +1159,7 @@ async fn require_subscription_read(ctx: &Context<'_>) -> Result<()> {
 // run_id-based resolvers typically map Ok(None) to Err("not found").
 async fn p046_check_run_accessible(
     ctx: &Context<'_>,
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id_str: &str,
     deadline: tokio::time::Instant,
 ) -> Result<Option<()>> {
@@ -1199,7 +1199,7 @@ async fn p046_check_run_accessible(
 }
 
 async fn run_from_projection_or_canonical(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     principal:&auth::Principal,
 ) -> Result<Option<GqlRun>> {
@@ -1228,7 +1228,7 @@ async fn run_from_projection_or_canonical(
 }
 
 async fn enrich_run_with_artifact_contracts(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     gql: &mut GqlRun,
     principal: &auth::Principal,
@@ -1251,30 +1251,24 @@ async fn enrich_run_with_artifact_contracts(
     let rollout_check =
         rollout_contract_checks::find_terminal_rollout_contract_check_for_run(pool, run_id.inner())
             .await?;
-    gql.rollout_contract_readback_json = engine::p114_rollout::readback(pool, run_id, "graphql")
-        .await?
-        .or_else(|| rollout_check.as_ref().map(|check| check.operator_readback_json_for_lane("graphql")))
-        .map(Json);
+    let live_readback = match engine::p114_rollout::readback(pool, run_id, "graphql").await? {
+        Some(readback) => Some(readback),
+        None => match rollout_check.as_ref() {
+            Some(check) => Some(
+                engine::rollout_contract_preflight::rollout_contract_readback_for_lane(
+                    pool, run_id, check, "graphql",
+                )
+                .await?,
+            ),
+            None => engine::p117_readback::early(pool, run_id, "graphql").await?,
+        },
+    };
+    gql.rollout_contract_readback_json = live_readback.map(Json);
     // P083: Full parity readback with RollbackDispositionJSON scalar and p083_shutdown_queue_rank.
     gql.p083_rollout_contract_readback = if let Some(check) = rollout_check.as_ref() {
         let readback = check.operator_readback_json_for_lane("graphql");
         // Load latest queued_no_signal queue_rank for this run's provider sessions.
-        let queue_rank: Option<i64> = sqlx::query_scalar(
-            r#"SELECT r.queue_rank
-                 FROM shutdown_interrupted_receipts r
-                 JOIN provider_sessions ps ON ps.provider_session_id = r.provider_session_id
-                WHERE ps.run_id = ?1
-                  AND r.interrupted_state = 'queued_no_signal'
-                  AND r.recovered_at IS NULL
-                  AND r.queue_rank IS NOT NULL
-                ORDER BY r.shutdown_epoch DESC, r.receipt_generation DESC
-                LIMIT 1"#,
-        )
-        .bind(run_id.inner().to_string())
-        .fetch_optional(pool)
-        .await
-        .unwrap_or(None)
-        .flatten();
+        let queue_rank = db::repos::shutdown_receipts::latest_queue_rank(pool, &run_id.to_string()).await?;
         // Per rollback_disposition_json_v1.output_validation_rule: reject before serialization.
         // from_readback_json returns Err when rollback_disposition validation fails.
         let mut readback_obj =
@@ -1367,7 +1361,7 @@ async fn enrich_run_with_artifact_contracts(
 }
 
 async fn stage_from_projection_or_canonical(
-    pool: &SqlitePool,
+    pool: &PgPool,
     stage_execution_id: domain::ids::StageExecutionId,
     principal:&auth::Principal,
 ) -> Result<Option<GqlStageExecution>> {
@@ -1601,7 +1595,7 @@ fn p093_active_provider_for_readback(provider: &str) -> String {
 }
 
 async fn p093_active_agent_executions(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     items: Vec<domain::agent::AgentExecution>,
 ) -> Result<Vec<GqlAgentExecution>> {
@@ -1727,7 +1721,7 @@ async fn p093_active_agent_executions(
 }
 
 async fn p093_runtime_evidence_by_agent(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_execution_ids: Vec<String>,
 ) -> Result<HashMap<String, (i64, Option<String>)>> {
     let mut evidence = HashMap::new();
@@ -1735,10 +1729,10 @@ async fn p093_runtime_evidence_by_agent(
         let row = sqlx::query(
             r#"
             SELECT
-                COALESCE(SUM(event_count), 0) AS event_count,
+                COALESCE(SUM(event_count)::bigint, 0) AS event_count,
                 MAX(last_event_at_ms) AS last_event_at_ms
             FROM agent_execution_runtime_receipts
-            WHERE agent_execution_id = ?1
+            WHERE agent_execution_id = $1
             "#,
         )
         .bind(&agent_execution_id)
@@ -1757,12 +1751,41 @@ async fn p093_runtime_evidence_by_agent(
 
 #[Object]
 impl QueryRoot {
+    async fn report_metadata(&self,ctx:&Context<'_>,run_id:ID)->Result<Vec<crate::human_files::ReportMetadata>> {
+        crate::human_files::reports(ctx,run_id).await
+    }
+
+    async fn human_files(&self,ctx:&Context<'_>,run_id:ID)->Result<Vec<crate::human_files::HumanFileRow>> {
+        crate::human_files::list(ctx,run_id).await
+    }
+
+    async fn human_file(&self,ctx:&Context<'_>,version_id:ID)->Result<Option<crate::human_files::HumanFile>> {
+        crate::human_files::open(ctx,version_id).await
+    }
+
+    async fn review_history_list(&self,ctx:&Context<'_>,run_id:ID,limit:u32,
+        scope:Option<String>,review_pass_id:Option<String>,generation:Option<i64>,
+        status:Option<String>,after:Option<String>) -> Result<Json<serde_json::Value>> {
+        require_operator_read(ctx).await?;
+        let principal=ctx.data::<auth::Principal>()?;
+        let run:RunId=run_id.parse().map_err(|_|Error::new("not_found"))?;
+        auth::review_context::require_run(principal,run).map_err(Error::new)?;
+        let recipient=db::repos::review_source_access::Recipient::Principal{
+            run_id:run,principal_id:principal.id.clone(),
+        };
+        let page=db::review_storage::accepted_list::list(ctx.data::<PgPool>()?,&recipient,
+            &db::review_storage::accepted_list::ListRequest{
+                scope,review_pass_id,generation,status,limit,after,
+            }).await.map_err(|error|crate::review_context::storage_error(ctx,&error))?;
+        Ok(Json(serde_json::to_value(page)?))
+    }
+
     async fn review_storage(&self, ctx: &Context<'_>, run_id: ID) -> Result<Json<serde_json::Value>> {
         require_operator_read(ctx).await?;
         let principal=ctx.data::<auth::Principal>()?;
         let run: RunId=run_id.parse().map_err(|_|Error::new("not_found"))?;
         auth::review_context::require_run(principal,run).map_err(Error::new)?;
-        let pool=ctx.data::<SqlitePool>()?;
+        let pool=ctx.data::<PgPool>()?;
         crate::review_context::storage_readback(pool,run,principal).await
             .map(Json).map_err(|error|crate::review_context::storage_error(ctx,&error))
     }
@@ -1774,8 +1797,11 @@ impl QueryRoot {
         let run: RunId=run_id.parse().map_err(|_|Error::new("not_found"))?;
         auth::review_context::require_run(principal,run).map_err(Error::new)?;
         let recipient=db::repos::review_source_access::Recipient::Principal{run_id:run,principal_id:principal.id.clone()};
-        let result=db::review_storage::search::search(ctx.data::<SqlitePool>()?,&recipient,
-            &db::review_storage::search::SearchRequest{query,language,limit,review_pass_id,cursor}).await
+        let pool=ctx.data::<PgPool>()?;
+        let revision=engine::review_storage_activation::require_search_admission(pool).await
+            .map_err(|error|crate::review_context::storage_error(ctx,&error))?;
+        let result=db::review_storage::search::search_with_admission(pool,&recipient,
+            &db::review_storage::search::SearchRequest{query,language,limit,review_pass_id,cursor},revision).await
             .map_err(|error|crate::review_context::storage_error(ctx,&error))?;
         Ok(Json(serde_json::to_value(result)?))
     }
@@ -1786,7 +1812,7 @@ impl QueryRoot {
         require_operator_read(ctx).await?;
         let run_id: RunId = run_id.parse().map_err(|_| Error::new("not_found"))?;
         let principal = ctx.data::<auth::Principal>().map_err(|_| Error::new("not_found"))?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let result = match (snapshot_sha256, page) {
             (None, None) => crate::review_context::authorized_readback(pool, run_id, principal).await,
             (Some(digest), Some(page)) if page >= 0 => crate::review_context::authorized_snapshot_page(pool, run_id, &digest, page, principal).await,
@@ -1809,7 +1835,7 @@ impl QueryRoot {
         include_archived: Option<bool>,
     ) -> Result<Vec<GqlIdea>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let include = include_archived.unwrap_or(false);
         let items = crate::review_context::visible_ideas(pool,None,include,ctx.data::<auth::Principal>()?).await?;
         Ok(items.into_iter().map(GqlIdea::from).collect())
@@ -1817,7 +1843,7 @@ impl QueryRoot {
 
     async fn idea(&self, ctx: &Context<'_>, id: ID) -> Result<Option<GqlIdea>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let idea_id: IdeaId = id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
@@ -1832,7 +1858,7 @@ impl QueryRoot {
         include_terminal: Option<bool>,
     ) -> Result<Vec<GqlRun>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let mut runs: Vec<GqlRun> = if let Some(id) = idea_id {
             let items = projections::list_by_idea_projection(pool, id.as_str()).await?;
             items.into_iter().map(GqlRun::from).collect()
@@ -1860,7 +1886,7 @@ impl QueryRoot {
 
     async fn run(&self, ctx: &Context<'_>, id: ID) -> Result<Option<GqlRun>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let run_id: RunId = id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
@@ -1878,7 +1904,7 @@ impl QueryRoot {
         run_id: ID,
     ) -> Result<Vec<GqlP083IdentityHoldSession>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let parsed_run_id: RunId = run_id
             .as_str()
             .parse()
@@ -1916,7 +1942,7 @@ impl QueryRoot {
         run_id: Option<ID>,
     ) -> Result<Vec<GqlApproval>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let items = projections::list_pending_inbox_projection(pool).await?;
 
         // P081 Phase 4: compute BoundaryPolicy actionability for this caller once
@@ -1954,7 +1980,7 @@ impl QueryRoot {
 
     async fn artifacts(&self, ctx: &Context<'_>, run_id: ID) -> Result<Vec<GqlArtifact>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let parsed_run_id: RunId = run_id
             .as_str()
             .parse()
@@ -1996,7 +2022,7 @@ impl QueryRoot {
 
     async fn artifact(&self, ctx: &Context<'_>, id: ID) -> Result<Option<GqlArtifact>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let artifact_id: ArtifactId = id
             .as_str()
             .parse()
@@ -2047,7 +2073,7 @@ impl QueryRoot {
 
     async fn stages(&self, ctx: &Context<'_>, run_id: ID) -> Result<Vec<GqlStageExecution>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let items = projections::list_stages_projection(pool, run_id.as_str()).await?;
         let mut result=Vec::new();
         for item in items {
@@ -2064,7 +2090,7 @@ impl QueryRoot {
         run_id: ID,
     ) -> Result<Vec<GqlRunStageTopologyNode>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let run_id: RunId = run_id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
@@ -2124,7 +2150,7 @@ impl QueryRoot {
         run_id: ID,
     ) -> Result<Vec<GqlAgentExecution>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let run_id: RunId = run_id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
@@ -2145,16 +2171,16 @@ impl QueryRoot {
                 TimelineRawDetailErrorReason::HandleNotFound,
             ));
         }
-        p093_resolve_timeline_raw_detail(ctx.data::<SqlitePool>()?, &handle, &crate::review_context::TimelineReader::from_context(ctx)?).await
+        p093_resolve_timeline_raw_detail(ctx.data::<PgPool>()?, &handle, &crate::review_context::TimelineReader::from_context(ctx)?).await
     }
 
     /// Work-queue counts for all items associated with a run.
     async fn run_queue_summary(&self, ctx: &Context<'_>, run_id: ID) -> Result<GqlRunQueueSummary> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let run_id_str = run_id.as_str();
         let rows = sqlx::query(
-            r#"SELECT status, COUNT(*) AS cnt FROM work_items WHERE run_id = ?1 GROUP BY status"#,
+            r#"SELECT status, COUNT(*) AS cnt FROM work_items WHERE run_id = $1 GROUP BY status"#,
         )
         .bind(run_id_str)
         .fetch_all(pool)
@@ -2195,10 +2221,10 @@ impl QueryRoot {
         stage_execution_id: ID,
     ) -> Result<GqlStageQueueSummary> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let stage_id_str = stage_execution_id.as_str();
         let rows = sqlx::query(
-            r#"SELECT status, COUNT(*) AS cnt FROM work_items WHERE stage_id = ?1 GROUP BY status"#,
+            r#"SELECT status, COUNT(*) AS cnt FROM work_items WHERE stage_id = $1 GROUP BY status"#,
         )
         .bind(stage_id_str)
         .fetch_all(pool)
@@ -2234,7 +2260,7 @@ impl QueryRoot {
 
     async fn stage(&self, ctx: &Context<'_>, id: ID) -> Result<Option<GqlStageExecution>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let stage_execution_id: domain::ids::StageExecutionId = id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
@@ -2247,7 +2273,7 @@ impl QueryRoot {
         stage_execution_id: ID,
     ) -> Result<Vec<GqlAgentExecution>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let stage_execution_id: domain::ids::StageExecutionId = stage_execution_id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
@@ -2263,7 +2289,7 @@ impl QueryRoot {
         run_id: ID,
     ) -> Result<crate::types::escalation::GqlEscalationRunReadback> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let run_id: RunId = run_id
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
@@ -2277,7 +2303,7 @@ impl QueryRoot {
         status: Option<String>,
     ) -> Result<Vec<GqlStewardAnalysis>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let parsed_status = status
             .as_deref()
             .map(str::parse)
@@ -2301,7 +2327,7 @@ impl QueryRoot {
         id: ID,
     ) -> Result<Option<GqlStewardAnalysis>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let item = steward_repo::find_analysis(pool, id.as_str()).await?;
         if let Some(item) = item {
             let links = steward_repo::list_run_links(pool, id.as_str()).await?;
@@ -2322,7 +2348,7 @@ impl QueryRoot {
         analysis_id: ID,
     ) -> Result<Vec<GqlStewardAnalysisRunLink>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let items = steward_repo::list_run_links(pool, analysis_id.as_str()).await?;
         Ok(items
             .into_iter()
@@ -2336,7 +2362,7 @@ impl QueryRoot {
         analysis_id: ID,
     ) -> Result<Vec<GqlStewardRecommendation>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let items = steward_repo::list_recommendations(pool, analysis_id.as_str()).await?;
         Ok(items
             .into_iter()
@@ -2359,7 +2385,7 @@ impl QueryRoot {
     /// and audit-log integrity state. This never exposes raw audit rows.
     async fn boundary_runtime(&self, ctx: &Context<'_>) -> Result<Json<serde_json::Value>> {
         require_observer_opt_in_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let boundary_policy = ctx
             .data_opt::<Arc<auth::boundary::BoundaryPolicy>>()
             .map(|policy| policy.as_ref());
@@ -2372,7 +2398,7 @@ impl QueryRoot {
     /// and audit health readback as `boundaryRuntime`.
     async fn operator_alerts(&self, ctx: &Context<'_>) -> Result<Json<serde_json::Value>> {
         let authorization = require_observer_opt_in_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let boundary_policy = ctx
             .data_opt::<Arc<auth::boundary::BoundaryPolicy>>()
             .map(|policy| policy.as_ref());
@@ -2389,7 +2415,7 @@ impl QueryRoot {
         ctx: &Context<'_>,
     ) -> Result<crate::types::storage::GqlStorageHealth> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let heartbeat = ctx.data_opt::<Arc<DbWriterHeartbeat>>();
 
         // P087: Enforce hot-read circuit guard for storage.health GraphQL readback.
@@ -2489,7 +2515,7 @@ impl QueryRoot {
         ctx: &Context<'_>,
     ) -> Result<Option<GqlStartupRecoverySummary>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let readback = db::repos::startup_repairs::latest_startup_recovery_readback(pool).await?;
         Ok(readback.map(GqlStartupRecoverySummary::from))
     }
@@ -2501,7 +2527,7 @@ impl QueryRoot {
         ctx: &Context<'_>,
     ) -> Result<Option<GqlToolchainCacheHousekeepingSummary>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let readback = db::repos::toolchain_cache_housekeeping::latest(pool).await?;
         Ok(readback.map(GqlToolchainCacheHousekeepingSummary::from))
     }
@@ -2515,7 +2541,7 @@ impl QueryRoot {
         first: Option<i32>,
     ) -> Result<Vec<GqlSideEffectSummary>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let limit = first.unwrap_or(50).clamp(1, 100) as u32;
         let effects = crate::review_context::side_effects::unresolved(
             pool, ctx.data::<auth::Principal>()?, None, limit,
@@ -2537,7 +2563,7 @@ impl QueryRoot {
         after: Option<String>,
     ) -> Result<GqlSessionLineageConnection> {
         require_session_observability(ctx).await?; // boundary-no-op: shared resolver guard
-        let pool = ctx.data::<SqlitePool>()?.clone();
+        let pool = ctx.data::<PgPool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
         let limit = first as i64;
@@ -2615,7 +2641,7 @@ impl QueryRoot {
         id: ID,
     ) -> Result<Option<GqlSessionLineage>> {
         require_session_observability(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?.clone();
+        let pool = ctx.data::<PgPool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
         let id_str = id.as_str().to_string();
@@ -2704,7 +2730,7 @@ impl QueryRoot {
         after: Option<String>,
     ) -> Result<GqlSessionGenerationConnection> {
         require_session_observability(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
         let limit = first as i64;
@@ -2798,7 +2824,7 @@ impl QueryRoot {
         after: Option<String>,
     ) -> Result<GqlSessionEventConnection> {
         require_session_observability(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
         let limit = first as i64;
@@ -2911,7 +2937,7 @@ impl QueryRoot {
         run_id: ID,
     ) -> Result<GqlSessionKpiSummary> {
         require_session_observability(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?.clone();
+        let pool = ctx.data::<PgPool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
         let run_id_str = run_id.as_str().to_string();
@@ -2960,7 +2986,7 @@ impl QueryRoot {
         run_id: ID,
     ) -> Result<GqlSessionHealthReport> {
         require_session_observability(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?.clone();
+        let pool = ctx.data::<PgPool>()?.clone();
         let resolver_deadline = p046_resolver_deadline();
         let resolver_start = std::time::Instant::now();
         let run_id_str = run_id.as_str().to_string();
@@ -3050,7 +3076,7 @@ impl QueryRoot {
         agent_execution_id: ID,
     ) -> Result<GqlContinuationStatus> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let ae_id = agent_execution_id.as_str();
         let records = agent_work_continuations::list_for_agent_execution(pool, ae_id).await?;
         let active = agent_work_continuations::find_active_for_agent_execution(pool, ae_id).await?;
@@ -3081,7 +3107,7 @@ impl QueryRoot {
         run_id: ID,
     ) -> Result<GqlContinuationCandidatesResult> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let candidates =
             agent_work_continuations::list_candidates_for_run(pool, run_id.as_str()).await?;
         let freshness_state = if candidates.is_empty() {
@@ -3106,7 +3132,7 @@ impl QueryRoot {
         run_id: ID,
     ) -> Result<Vec<GqlContinuationRecord>> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let records = agent_work_continuations::list_for_run(pool, run_id.as_str()).await?;
         Ok(records
             .into_iter()
@@ -3121,7 +3147,7 @@ impl QueryRoot {
         run_id: ID,
     ) -> Result<GqlContinuationMetricsSummary> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let summary = agent_work_continuations::p086_continuation_metrics_summary_for_run(
             pool,
             run_id.as_str(),
@@ -3146,7 +3172,7 @@ impl QueryRoot {
         run_id: ID,
     ) -> Result<serde_json::Value> {
         use db::repos::p086_resurrection_raw_receipts;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let principal = ctx.data::<auth::Principal>()?;
         let cont_id = continuation_id.as_str();
         let req_run_id = run_id.as_str();
@@ -3256,7 +3282,7 @@ impl QueryRoot {
             }
             AttachReceiptView::StatusOnly => {
                 let phase = sqlx::query(
-                    "SELECT resurrection_phase FROM agent_work_continuations WHERE id = ?1 AND run_id = ?2",
+                    "SELECT resurrection_phase FROM agent_work_continuations WHERE id = $1 AND run_id = $2",
                 )
                 .bind(cont_id)
                 .bind(req_run_id)
@@ -3293,7 +3319,7 @@ impl QueryRoot {
         request_total_count: Option<bool>,
     ) -> Result<crate::types::p080::GqlP080DiagnosticsConnection> {
         require_p080_graphql_diagnostics_read(ctx, false).await?;
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
 
         // SEC-P080-002: run-scope auth checked BEFORE rollout gates so unauthorized
         // callers cannot infer rollout state through error codes.
@@ -3614,7 +3640,7 @@ async fn require_p080_graphql_diagnostics_read(
                             Some(reason_code.as_str()),
                             policy.mode().as_str(),
                         );
-                        if let Ok(pool) = ctx.data::<SqlitePool>() {
+                        if let Ok(pool) = ctx.data::<PgPool>() {
                             write_graphql_deny_audit(
                                 pool,
                                 ctx,
@@ -3760,7 +3786,7 @@ fn p080_gql_error_full(
 /// opaque error code — raw DB error text never appears in the GraphQL response.
 /// All errors include the full P080 extension vocabulary (code, retryAfterSeconds,
 /// cursorReason, rolloutDisablement, schemaVersion).
-async fn p080_check_graphql_gate(pool: &SqlitePool) -> async_graphql::Result<()> {
+async fn p080_check_graphql_gate(pool: &PgPool) -> async_graphql::Result<()> {
     const SCHEMA_VER: &str = "p080_diagnostics_get_request_v1";
 
     let live_disable = db::repos::p080::get_rollout_control(pool, "live_disable")
@@ -4573,7 +4599,7 @@ fn side_effect_operator_next_action(status: &domain::side_effect::SideEffectStat
 }
 
 async fn enrich_run_with_p091_retry_authority(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     run: &mut GqlRun,
 ) -> Result<()> {
@@ -4639,7 +4665,7 @@ async fn enrich_run_with_p091_retry_authority(
 }
 
 async fn p091_orphan_repair_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     let row = sqlx::query(
@@ -4647,7 +4673,7 @@ async fn p091_orphan_repair_readback(
                   would_repair_total, repaired_total, disabled_total,
                   bounded_samples_json, created_at
            FROM p091_orphan_repair_passes
-           WHERE run_id IS NULL OR run_id = ?1
+           WHERE run_id IS NULL OR run_id = $1
            ORDER BY created_at DESC
            LIMIT 1"#,
     )
@@ -4689,7 +4715,7 @@ async fn p091_orphan_repair_readback(
     }
 }
 
-async fn side_effect_readback_json(pool: &SqlitePool, run_id: RunId, principal: &auth::Principal) -> Result<Option<serde_json::Value>> {
+async fn side_effect_readback_json(pool: &PgPool, run_id: RunId, principal: &auth::Principal) -> Result<Option<serde_json::Value>> {
     let unresolved =
         db::repos::side_effects::list_unresolved_for_run(pool, &run_id.to_string()).await?;
     if !unresolved.is_empty() && !crate::review_context::side_effects::visible(pool, run_id, principal).await? {
@@ -4739,7 +4765,7 @@ async fn side_effect_readback_json(pool: &SqlitePool, run_id: RunId, principal: 
 }
 
 async fn proposal_064_command_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     command_types: &[&str],
 ) -> Result<serde_json::Value> {
@@ -4750,7 +4776,7 @@ async fn proposal_064_command_readback(
         }));
     }
 
-    let mut builder = QueryBuilder::<Sqlite>::new(
+    let mut builder = QueryBuilder::<Postgres>::new(
         "SELECT id, command_type, result_status, created_at, completed_at, caller_surface, caller_principal_id, caller_tool \
          FROM command_journal WHERE run_id = ",
     );
@@ -4791,26 +4817,23 @@ async fn proposal_064_command_readback(
 }
 
 async fn proposal_064_main_sync_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     let latest_attempt = sqlx::query(
-        "SELECT id, idempotency_key, trigger_reason, status, barrier_id, conflict_count, resolver_work_item_id, error_message, requested_by_stage_id, requested_by_work_item_id, created_at, started_at, completed_at \
-         FROM main_sync_attempts WHERE run_id = ? ORDER BY created_at DESC LIMIT 1",
+        "SELECT id, idempotency_key, trigger_reason, status, barrier_id, conflict_count, resolver_work_item_id, error_message, requested_by_stage_id, requested_by_work_item_id, created_at, started_at, completed_at FROM main_sync_attempts WHERE run_id = $1 ORDER BY created_at DESC LIMIT 1",
     )
     .bind(run_id.to_string())
     .fetch_optional(pool)
     .await?;
     let barrier = sqlx::query(
-        "SELECT id, owner_id, owner_kind, status, reason, acquired_at, heartbeat_at, expires_at, released_at \
-         FROM worktree_mutation_barriers WHERE run_id = ? AND status IN ('pending', 'active') ORDER BY created_at DESC LIMIT 1",
+        "SELECT id, owner_id, owner_kind, status, reason, acquired_at, heartbeat_at, expires_at, released_at FROM worktree_mutation_barriers WHERE run_id = $1 AND status IN ('pending', 'active') ORDER BY created_at DESC LIMIT 1",
     )
     .bind(run_id.to_string())
     .fetch_optional(pool)
     .await?;
     let active_consumers = sqlx::query(
-        "SELECT id, worktree_resource_key, owner_id, worktree_access_mode, owner_kind, reason, acquired_at, expires_at, heartbeat_at \
-         FROM background_leases WHERE run_id = ? AND worktree_resource_key IS NOT NULL AND released_at IS NULL ORDER BY acquired_at DESC LIMIT 16",
+        "SELECT id, worktree_resource_key, owner_id, worktree_access_mode, owner_kind, reason, acquired_at, expires_at, heartbeat_at FROM background_leases WHERE run_id = $1 AND worktree_resource_key IS NOT NULL AND released_at IS NULL ORDER BY acquired_at DESC LIMIT 16",
     )
     .bind(run_id.to_string())
     .fetch_all(pool)
@@ -4874,14 +4897,11 @@ async fn proposal_064_main_sync_readback(
 }
 
 async fn proposal_064_knowledge_capsule_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     let attachments = sqlx::query(
-        "SELECT a.id, a.capsule_id, a.match_rule, a.attachment_reason, a.injected, a.injected_byte_count, a.injected_token_count, a.truncated, a.stale_main, a.ignored, a.ignored_reason, a.created_at, c.source_run_id, c.source_proposal_id, c.source_status, c.status AS capsule_status \
-         FROM run_knowledge_capsule_attachments a \
-         JOIN run_knowledge_capsules c ON c.id = a.capsule_id \
-         WHERE a.target_run_id = ? ORDER BY a.created_at DESC LIMIT 16",
+        "SELECT a.id, a.capsule_id, a.match_rule, a.attachment_reason, a.injected, a.injected_byte_count, a.injected_token_count, a.truncated, a.stale_main, a.ignored, a.ignored_reason, a.created_at, c.source_run_id, c.source_proposal_id, c.source_status, c.status AS capsule_status FROM run_knowledge_capsule_attachments a JOIN run_knowledge_capsules c ON c.id = a.capsule_id WHERE a.target_run_id = $1 ORDER BY a.created_at DESC LIMIT 16",
     )
     .bind(run_id.to_string())
     .fetch_all(pool)
@@ -4925,7 +4945,7 @@ struct P031ArtifactPayloadPreview {
 }
 
 async fn attach_p031_artifact_payload_from_metadata(
-    pool: &SqlitePool,
+    pool: &PgPool,
     authorization: &db::repos::review_source_access::AuthorizationReceipt,
     format: &str,
     report_kind: Option<&str>,
@@ -5044,13 +5064,13 @@ async fn attach_p031_artifact_payload_from_metadata(
 }
 
 async fn verified_generation_preview(
-    pool: &SqlitePool, run: RunId, generation: &str, digest: &str, accepted_size: Option<i64>,
+    pool: &PgPool, run: RunId, generation: &str, digest: &str, accepted_size: Option<i64>,
 ) -> io::Result<P031ArtifactPayloadPreview> {
     let file = db::repos::artifact_contracts::open_verified_generation_file(pool, run, generation)
         .await.map_err(io::Error::other)?.ok_or_else(|| io::Error::other("Verified source generation unavailable"))?;
     let size = match accepted_size {
         Some(size) => Some(size),
-        None => sqlx::query_scalar::<_, i64>("SELECT size_bytes FROM workflow_output_objects WHERE sha256=?")
+        None => sqlx::query_scalar::<_, i64>("SELECT size_bytes FROM workflow_output_objects WHERE sha256=$1")
             .bind(digest).fetch_optional(pool).await.map_err(io::Error::other)?,
     };
     let digest = digest.to_owned();
@@ -5280,7 +5300,7 @@ async fn mutation_allowed(
     mutation: MutationName,
 ) -> Result<(), async_graphql::Error> {
     mutation_principal_allowed(ctx, principal, mutation).await?;
-    let quarantined = db::repos::review_source_access::store_quarantined(ctx.data::<SqlitePool>()?)
+    let quarantined = db::repos::review_source_access::store_quarantined(ctx.data::<PgPool>()?)
         .await.map_err(|_| Error::new("review_context_storage_state_unavailable"))?;
     if quarantined {
         let reason = db::repos::review_source_access::UNCONFINED_PROVIDER_SOURCE_CONFLICT;
@@ -5314,7 +5334,7 @@ async fn mutation_principal_allowed(
             } => {
                 // P081: write durable deny audit before returning the denial.
                 // Fail-closed: if the audit write fails, return E_AUDIT_UNAVAILABLE.
-                if let Ok(pool) = ctx.data::<SqlitePool>() {
+                if let Ok(pool) = ctx.data::<PgPool>() {
                     write_graphql_deny_audit(
                         pool,
                         ctx,
@@ -5374,7 +5394,7 @@ async fn mutation_principal_allowed(
         );
     }
 
-    if let Ok(pool) = ctx.data::<SqlitePool>() {
+    if let Ok(pool) = ctx.data::<PgPool>() {
         if audit_log::audit_budget_requires_safe_mode(pool)
             .await
             .map_err(|e| Error::new(e.to_string()))?
@@ -5643,9 +5663,15 @@ fn p083_command_error(mutation_name: &str, message: &str) -> Error {
         );
         "internal"
     };
-    let mut e = Error::new(code);
-    e = e.extend_with(|_, ext| ext.set("code", code));
-    e
+    Error::new(code).extend_with(|_, ext| {
+        ext.set("code", code);
+        if mutation_name == "sideEffectsForceReconcile"
+            && code == "side_effect_not_reconcilable"
+            && message.contains("effects.clear_after_manual_verification")
+        {
+            ext.set("recommended_mcp_tool", "effects.clear_after_manual_verification");
+        }
+    })
 }
 
 // ── P029 payload wrappers ──────────────────────────────────────────────
@@ -5733,7 +5759,7 @@ async fn resolve_approval(
     mutation: MutationName,
     decision: ApprovalResolutionDecision,
 ) -> Result<ApprovalsResolveSuccess> {
-    let pool = ctx.data::<SqlitePool>()?;
+    let pool = ctx.data::<PgPool>()?;
     let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
 
     let principal = ctx
@@ -5838,20 +5864,84 @@ impl MutationRoot {
         comment: Option<String>,
         request_id: String,
     ) -> Result<ApproveApprovalPayload> {
-        resolve_approval(
-            ctx,
-            approval_id,
-            comment,
-            request_id,
-            MutationName::ApproveApproval,
-            ApprovalResolutionDecision::Approved,
-        )
-        .await
-        .map(|resolved| ApproveApprovalPayload {
-            approval: resolved.approval,
-            journal_id: resolved.journal_id,
-            conflict_result_code: resolved.conflict_result_code,
-        })
+        let pool = ctx.data::<PgPool>()?;
+        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
+
+        let principal = ctx
+            .data::<auth::Principal>()
+            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
+            .clone();
+
+        mutation_allowed(ctx, &principal, MutationName::ApproveApproval).await?;
+
+        // P083: Validate request_id as lowercase UUIDv4 (caller_request_id_v1).
+        validate_caller_request_id_graphql(&request_id)?;
+
+        let caller = graphql_caller_with_request_id(ctx, &principal, "approveApproval");
+        // Capture http_request_id for error attribution before caller is consumed.
+        let http_request_id = caller.request_id.clone();
+
+        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "approveApproval request_id received");
+
+        let aid: domain::ids::ApprovalId = approval_id
+            .parse()
+            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+
+        // Server-resolve run_id and stage_id from the approval record.
+        let approval = db::repos::command_journal::approval(pool, aid)
+            .await?
+            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
+
+        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
+            approval_id: aid,
+            decision: ApprovalResolutionDecision::Approved,
+            rationale: comment,
+            run_id: approval.run_id,
+            stage_id: approval.stage_id.clone(),
+            idempotency_key: None,
+            request_id: Some(request_id.clone()),
+        });
+
+        let result = cmd_handler.handle(cmd, caller).await;
+        match result {
+            Ok(commanded) => {
+                let jid = ID::from(commanded.journal_id);
+                // Re-fetch for authoritative readback.
+                let updated = db::repos::command_journal::approval(pool, aid)
+                    .await?
+                    .ok_or_else(|| Error::new("Approval not found after update"))?;
+                Ok(ApproveApprovalPayload {
+                    approval: GqlApproval::from(updated),
+                    journal_id: jid,
+                    conflict_result_code: None,
+                })
+            }
+            Err(e) => {
+                if let Some((journal_id, conflict_result_code)) =
+                    approval_resolution_conflict_code(&e)
+                {
+                    let current = db::repos::command_journal::approval(pool, aid)
+                        .await?
+                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
+                    Ok(ApproveApprovalPayload {
+                        approval: GqlApproval::from(current),
+                        journal_id,
+                        conflict_result_code: Some(conflict_result_code),
+                    })
+                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
+                    // P083: same request_id with a different intent hash.
+                    Err(idempotency_conflict_gql_error(&http_request_id))
+                } else {
+                    // Log full error chain server-side; expose only INTERNAL + request_id.
+                    tracing::error!(error = %e, request_id = %request_id, "approveApproval: internal command error");
+                    let mut gql_err = Error::new("INTERNAL");
+                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
+                    gql_err =
+                        gql_err.extend_with(|_, ext| ext.set("requestId", request_id.clone()));
+                    Err(gql_err)
+                }
+            }
+        }
     }
 
     /// P072/P083: Reject a stage approval by approval_id with a required reason.
@@ -5864,20 +5954,81 @@ impl MutationRoot {
         reason: String,
         request_id: String,
     ) -> Result<RejectApprovalPayload> {
-        resolve_approval(
-            ctx,
-            approval_id,
-            Some(reason),
-            request_id,
-            MutationName::RejectApproval,
-            ApprovalResolutionDecision::Rejected,
-        )
-        .await
-        .map(|resolved| RejectApprovalPayload {
-            approval: resolved.approval,
-            journal_id: resolved.journal_id,
-            conflict_result_code: resolved.conflict_result_code,
-        })
+        let pool = ctx.data::<PgPool>()?;
+        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
+
+        let principal = ctx
+            .data::<auth::Principal>()
+            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
+            .clone();
+
+        mutation_allowed(ctx, &principal, MutationName::RejectApproval).await?;
+
+        // P083: Validate request_id as lowercase UUIDv4 (caller_request_id_v1).
+        validate_caller_request_id_graphql(&request_id)?;
+
+        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "rejectApproval request_id received");
+
+        let caller = graphql_caller_with_request_id(ctx, &principal, "rejectApproval");
+        let http_request_id = caller.request_id.clone();
+
+        let aid: domain::ids::ApprovalId = approval_id
+            .parse()
+            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+
+        // Server-resolve run_id and stage_id from the approval record.
+        let approval = db::repos::command_journal::approval(pool, aid)
+            .await?
+            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
+
+        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
+            approval_id: aid,
+            decision: ApprovalResolutionDecision::Rejected,
+            rationale: Some(reason),
+            run_id: approval.run_id,
+            stage_id: approval.stage_id.clone(),
+            idempotency_key: None,
+            request_id: Some(request_id.clone()),
+        });
+
+        let result = cmd_handler.handle(cmd, caller).await;
+        match result {
+            Ok(commanded) => {
+                let jid = ID::from(commanded.journal_id);
+                let updated = db::repos::command_journal::approval(pool, aid)
+                    .await?
+                    .ok_or_else(|| Error::new("Approval not found after update"))?;
+                Ok(RejectApprovalPayload {
+                    approval: GqlApproval::from(updated),
+                    journal_id: jid,
+                    conflict_result_code: None,
+                })
+            }
+            Err(e) => {
+                if let Some((journal_id, conflict_result_code)) =
+                    approval_resolution_conflict_code(&e)
+                {
+                    let current = db::repos::command_journal::approval(pool, aid)
+                        .await?
+                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
+                    Ok(RejectApprovalPayload {
+                        approval: GqlApproval::from(current),
+                        journal_id,
+                        conflict_result_code: Some(conflict_result_code),
+                    })
+                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
+                    // P083: same request_id with a different intent hash.
+                    Err(idempotency_conflict_gql_error(&http_request_id))
+                } else {
+                    tracing::error!(error = %e, request_id = %request_id, "rejectApproval: internal command error");
+                    let mut gql_err = Error::new("INTERNAL");
+                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
+                    gql_err =
+                        gql_err.extend_with(|_, ext| ext.set("requestId", request_id.clone()));
+                    Err(gql_err)
+                }
+            }
+        }
     }
 
     /// P083 R70: Unified approval resolver. `approve` and `reject` route through
@@ -5890,19 +6041,80 @@ impl MutationRoot {
         caller_request_id: CallerRequestId,
         comment: Option<String>,
     ) -> Result<ApprovalsResolvePayload> {
-        resolve_approval(
-            ctx,
-            approval_id,
-            comment,
-            caller_request_id.to_string(),
-            MutationName::ApprovalsResolve,
-            match resolution {
-                ApprovalResolution::Approve => ApprovalResolutionDecision::Approved,
-                ApprovalResolution::Reject => ApprovalResolutionDecision::Rejected,
-            },
-        )
-        .await
-        .map(ApprovalsResolvePayload::Success)
+        let pool = ctx.data::<PgPool>()?;
+        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
+        let caller_request_id = caller_request_id.to_string();
+
+        let principal = ctx
+            .data::<auth::Principal>()
+            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
+            .clone();
+
+        mutation_allowed(ctx, &principal, MutationName::ApprovalsResolve).await?;
+        validate_caller_request_id_graphql(&caller_request_id)?;
+
+        let caller = graphql_caller_with_request_id(ctx, &principal, "approvalsResolve");
+        let http_request_id = caller.request_id.clone();
+
+        let aid: domain::ids::ApprovalId = approval_id
+            .parse()
+            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+        let approval = db::repos::command_journal::approval(pool, aid)
+            .await?
+            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
+
+        let decision = match resolution {
+            ApprovalResolution::Approve => ApprovalResolutionDecision::Approved,
+            ApprovalResolution::Reject => ApprovalResolutionDecision::Rejected,
+        };
+
+        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
+            approval_id: aid,
+            decision,
+            rationale: comment,
+            run_id: approval.run_id,
+            stage_id: approval.stage_id.clone(),
+            idempotency_key: None,
+            request_id: Some(caller_request_id.clone()),
+        });
+
+        let result = cmd_handler.handle(cmd, caller).await;
+        match result {
+            Ok(commanded) => {
+                let jid = ID::from(commanded.journal_id);
+                let updated = db::repos::command_journal::approval(pool, aid)
+                    .await?
+                    .ok_or_else(|| Error::new("Approval not found after update"))?;
+                Ok(ApprovalsResolvePayload::Success(ApprovalsResolveSuccess {
+                    approval: GqlApproval::from(updated),
+                    journal_id: jid,
+                    conflict_result_code: None,
+                }))
+            }
+            Err(e) => {
+                if let Some((journal_id, conflict_result_code)) =
+                    approval_resolution_conflict_code(&e)
+                {
+                    let current = db::repos::command_journal::approval(pool, aid)
+                        .await?
+                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
+                    Ok(ApprovalsResolvePayload::Success(ApprovalsResolveSuccess {
+                        approval: GqlApproval::from(current),
+                        journal_id,
+                        conflict_result_code: Some(conflict_result_code),
+                    }))
+                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
+                    Err(idempotency_conflict_gql_error(&http_request_id))
+                } else {
+                    tracing::error!(error = %e, request_id = %caller_request_id, "approvalsResolve: internal command error");
+                    let mut gql_err = Error::new("INTERNAL");
+                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
+                    gql_err = gql_err
+                        .extend_with(|_, ext| ext.set("requestId", caller_request_id.clone()));
+                    Err(gql_err)
+                }
+            }
+        }
     }
 
     /// P083: Cancel a run through the lifecycle authority.
@@ -6124,14 +6336,14 @@ impl MutationRoot {
         stage_execution_id: ID,
         caller_request_id: CallerRequestId,
     ) -> Result<GqlStagesRetryPayload> {
-        let pool = ctx.data::<SqlitePool>()?;
+        let pool = ctx.data::<PgPool>()?;
         let (cmd_handler, request_id, caller) =
             authorize_p083_mutation(ctx, MutationName::StagesRetry, &caller_request_id).await?;
         let stage_execution_id_parsed: domain::ids::StageExecutionId = stage_execution_id
             .as_str()
             .parse()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-        let stage = stages::find_by_id(pool, stage_execution_id_parsed)
+        let stage = db::repos::command_journal::retry_target(pool, stage_execution_id_parsed)
             .await?
             .ok_or_else(|| Error::new(format!("Stage execution {} not found", stage_execution_id.as_str())))?;
         let cmd = Command::RetryStage(RetryStageCmd {
@@ -6264,7 +6476,7 @@ impl SubscriptionRoot {
 
         let principal=ctx.data::<auth::Principal>()?.clone();
         let reader = crate::review_context::TimelineReader::from_context(ctx)?;
-        let pool = ctx.data::<SqlitePool>()?.clone();
+        let pool = ctx.data::<PgPool>()?.clone();
         let events = ctx.data::<EventSender>()?.clone();
         let filter_run_id: Option<RunId> = run_id.map(|id| id.parse()).transpose()
             .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
@@ -6331,7 +6543,7 @@ impl SubscriptionRoot {
 
         let principal = ctx.data::<auth::Principal>()?.clone();
         let reader = crate::review_context::TimelineReader::from_context(ctx)?;
-        let pool = ctx.data::<SqlitePool>()?.clone();
+        let pool = ctx.data::<PgPool>()?.clone();
         let events = ctx.data::<EventSender>()?.clone();
         let filter_run_id: RunId = run_id
             .parse()
@@ -6374,7 +6586,7 @@ impl SubscriptionRoot {
     ) -> Result<impl async_graphql::futures_util::Stream<Item = Result<Option<GqlApproval>>>> {
         require_subscription_read(ctx).await?;
 
-        let pool = ctx.data::<SqlitePool>()?.clone();
+        let pool = ctx.data::<PgPool>()?.clone();
         let events = ctx.data::<EventSender>()?.clone();
 
         let rx = events.subscribe();
@@ -6400,7 +6612,7 @@ impl SubscriptionRoot {
     ) -> Result<impl async_graphql::futures_util::Stream<Item = Result<Option<GqlApproval>>>> {
         require_subscription_read(ctx).await?;
 
-        let pool = ctx.data::<SqlitePool>()?.clone();
+        let pool = ctx.data::<PgPool>()?.clone();
         let events = ctx.data::<EventSender>()?.clone();
 
         let rx = events.subscribe();
@@ -6434,7 +6646,7 @@ impl SubscriptionRoot {
 
         let principal = ctx.data::<auth::Principal>()?.clone();
         let reader = crate::review_context::TimelineReader::from_context(ctx)?;
-        let pool = ctx.data::<SqlitePool>()?.clone();
+        let pool = ctx.data::<PgPool>()?.clone();
         let events = ctx.data::<EventSender>()?.clone();
         let filter_run_id: Option<RunId> = run_id.map(|id| id.parse()).transpose().map_err(|_| Error::new("invalid run ID"))?;
         if let (Some(run), Some(allowed)) = (filter_run_id, principal.run_scope.as_ref()) {
@@ -6645,7 +6857,7 @@ impl SubscriptionRoot {
             .parse()
             .map_err(|_| Error::new("invalid run id"))?;
 
-        let pool = ctx.data::<SqlitePool>()?.clone();
+        let pool = ctx.data::<PgPool>()?.clone();
         let events = ctx.data::<EventSender>()?.clone();
         // Use the live handle for per-emission auth so revocation in the underlying
         // table is observed without waiting for daemon restart.
@@ -6963,7 +7175,7 @@ impl SubscriptionRoot {
         >,
     > {
         require_p080_graphql_diagnostics_read(ctx, true).await?;
-        let pool = ctx.data::<SqlitePool>()?.clone();
+        let pool = ctx.data::<PgPool>()?.clone();
 
         // SEC-P080-002: run-scope auth checked BEFORE rollout gates.
         let principal = ctx
@@ -7357,7 +7569,7 @@ impl GqlTimelineRawDetailResult {
 }
 
 async fn p093_resolve_timeline_raw_detail(
-    pool: &SqlitePool,
+    pool: &PgPool,
     handle: &str,
     reader: &crate::review_context::TimelineReader,
 ) -> Result<GqlTimelineRawDetailResult> {
@@ -7381,7 +7593,7 @@ async fn p093_resolve_timeline_raw_detail(
         LEFT JOIN runs r ON r.id = trd.run_id
         LEFT JOIN agent_executions ae ON ae.id = trd.agent_execution_id
         LEFT JOIN stage_executions se ON se.id = ae.stage_execution_id
-        WHERE trd.handle = ?1
+        WHERE trd.handle = $1
         "#,
     )
     .bind(handle)
@@ -7619,7 +7831,7 @@ impl GqlRuntimeEvent {
     }
 
     async fn from_live_timeline_parts(
-        pool: &SqlitePool,
+        pool: &PgPool,
         run_id: RunId,
         stage_id: String,
         agent_id: String,
@@ -7793,7 +8005,7 @@ impl GqlRuntimeEvent {
 }
 
 async fn p093_persist_live_timeline_raw_detail(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     stage_id: &str,
     agent_id: &str,
@@ -7808,11 +8020,11 @@ async fn p093_persist_live_timeline_raw_detail(
         SELECT ae.id
         FROM agent_executions ae
         INNER JOIN stage_executions se ON se.id = ae.stage_execution_id
-        WHERE se.run_id = ?1
-          AND se.stage_id = ?2
-          AND ae.agent_id = ?3
-          AND ae.provider = ?4
-          AND (?5 IS NULL OR ae.session_generation_id = ?5)
+        WHERE se.run_id = $1
+          AND se.stage_id = $2
+          AND ae.agent_id = $3
+          AND ae.provider = $4
+          AND ($5::text IS NULL OR ae.session_generation_id = $5)
         ORDER BY ae.started_at DESC LIMIT 1
         "#,
     )
@@ -7830,12 +8042,13 @@ async fn p093_persist_live_timeline_raw_detail(
 
     let agent_execution_id: String = row.get("id");
     let handle = format!("trd_{}", uuid::Uuid::new_v4().simple());
+    let mut command_tx=db::writer::begin_repository_transaction(pool,"schema.p093_persist_live_timeline_raw_detail").await.map_err(|e| Error::new(e.to_string()))?;
     sqlx::query(
         r#"
         INSERT INTO timeline_raw_details
             (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id,
              raw_detail, raw_detail_bytes, raw_detail_digest, status)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'available')
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'available')
         "#,
     )
     .bind(&handle)
@@ -7846,9 +8059,10 @@ async fn p093_persist_live_timeline_raw_detail(
     .bind(raw_detail)
     .bind(i64::try_from(raw_detail.len()).unwrap_or(i64::MAX))
     .bind(raw_detail_digest)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .map_err(|e| Error::new(e.to_string()))?;
+    command_tx.commit().await.map_err(|e| Error::new(e.to_string()))?;
 
     Ok(Some(handle))
 }
@@ -7911,25 +8125,22 @@ fn runtime_event_id(
 // boundary-no-op: share test data construction for existing boundary assertions.
 #[cfg(test)]
 mod tests {
-    use crate::test_fixtures::artifact_readback::{
-        persist_blocked_implementation_summary, persist_rollout_contract_readback, RolloutFixture,
-    };
-    use crate::test_fixtures::parity::{
-        p041_replay, p041_replay_path, p041_report, p041_report_path, p041_selected_fixtures,
-        update_p041_surface, workspace_root, write_p041_report,
-    };
-    use crate::test_fixtures::pool::test_pool;
-    use crate::test_fixtures::run::{make_idea, seed_run};
-    use crate::test_fixtures::validation::{
-        seed_validation_attempt, validation_failure_payload, validation_failure_record,
-    };
-    use crate::test_fixtures::workflow_conflict::make_lead_mediation_record;
-    const VALIDATION_FAILURE_ID: &str = "33333333-3333-3333-3333-333333333333";
+    #[test]
+    fn p117_force_reconcile_returns_the_verified_settlement_tool() {
+        let denied = super::p083_command_error(
+            "sideEffectsForceReconcile",
+            &engine::release::connect_recovery::ConnectReconciliationRequired.to_string(),
+        );
+        assert_eq!(denied.message, "side_effect_not_reconcilable");
+        let fields = denied.extensions.unwrap();
+        assert_eq!(fields.get("recommended_mcp_tool"),
+            Some(&async_graphql::Value::from("effects.clear_after_manual_verification")));
+    }
+
     use super::*;
 
     use async_graphql::Request;
     use chrono::Utc;
-    use db::pool::create_pool;
     use db::repos::{
         artifacts, audit_log, ideas, projections, provider_sessions, runs, stages, steward,
         workflow_conflicts,
@@ -7970,7 +8181,7 @@ mod tests {
         let run_id = RunId::new();
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
         runs::insert(&pool, &make_run(run_id, idea_id)).await.unwrap();
-        sqlx::query("INSERT INTO review_source_quarantine(run_id,reason) VALUES(?,'unconfined_provider_source_conflict')")
+        sqlx::query("INSERT INTO review_source_quarantine(run_id,reason) VALUES($1,'unconfined_provider_source_conflict')")
             .bind(run_id.to_string()).execute(&pool).await.unwrap();
         let schema = build_schema(pool.clone(), make_command_handler(pool.clone()),
             event_bus::new_bus(64), auth::PrincipalTable::test_fixture(), test_reporter());
@@ -8252,7 +8463,7 @@ mod tests {
             .starts_with("sha256:"));
     }
 
-    async fn seed_p093_run(pool: &SqlitePool, stage_id: &str, label: &str, agent_id: &str, provider: &str) -> (RunId, domain::ids::StageExecutionId, domain::agent::AgentExecution) {
+    async fn seed_p093_run(pool: &PgPool, stage_id: &str, label: &str, agent_id: &str, provider: &str) -> (RunId, domain::ids::StageExecutionId, domain::agent::AgentExecution) {
         let idea_id = IdeaId::new();
         let run_id = RunId::new();
         ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
@@ -8269,12 +8480,12 @@ mod tests {
 
     #[allow(clippy::too_many_arguments)]
     async fn insert_p093_raw_detail(
-        pool: &SqlitePool, handle: &str, run_id: &str, exec_id: &str, session: &str,
+        pool: &PgPool, handle: &str, run_id: &str, exec_id: &str, session: &str,
         event_id: &str, raw: &str, digest: &str, status: &str, expires_at: Option<String>,
     ) {
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             pool,
-            "INSERT INTO timeline_raw_details (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id, raw_detail, raw_detail_bytes, raw_detail_digest, status, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO timeline_raw_details (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id, raw_detail, raw_detail_bytes, raw_detail_digest, status, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             handle, run_id, exec_id, session, event_id, raw, raw.len() as i64, digest, status, expires_at
         );
     }
@@ -8456,7 +8667,7 @@ mod tests {
         assert!(json["wrongRun"]["rawDetail"].is_null());
     }
 
-    async fn seed_p036_run(pool: &SqlitePool, verified: bool, configure: impl FnOnce(&mut domain::run::Run)) -> RunId {
+    async fn seed_p036_run(pool: &PgPool, verified: bool, configure: impl FnOnce(&mut domain::run::Run)) -> RunId {
         let (idea_id, run_id) = (IdeaId::new(), RunId::new());
         ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
         let (workflow_path, catalog_path) = ("../../../examples/workflows/full-mvp-live.yaml", "../../../examples/agents/agents.yaml");
@@ -8594,21 +8805,21 @@ mod tests {
     }
 
     async fn insert_runtime_receipt(
-        pool: &SqlitePool,
+        pool: &PgPool,
         agent_execution_id: String,
         provider: &str,
         event_count: i64,
         last_event_at_ms: i64,
     ) {
         let now = Utc::now().to_rfc3339();
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             pool,
             r#"
             INSERT INTO agent_execution_runtime_receipts
                 (runtime_receipt_id, agent_execution_id, prompt_kind, turn_index,
                  provider, transport_family, status, event_count, last_event_kind,
                  last_event_at_ms, receipt_json, created_at, updated_at)
-            VALUES (?1, ?2, 'original', 0, ?3, 'acp', 'running', ?4, 'text_chunk', ?5, '{}', ?6, ?7)
+            VALUES ($1, $2, 'original', 0, $3, 'acp', 'running', $4, 'text_chunk', $5, '{}', $6, $7)
             "#,
             format!("{agent_execution_id}:original:0"),
             agent_execution_id,
@@ -8621,17 +8832,108 @@ mod tests {
     }
 
     fn make_workflow_conflict(run_id: RunId) -> WorkflowConflictRecord {
-        crate::test_fixtures::workflow_conflict::make_workflow_conflict(
-            run_id,
-            "refine",
-            "proposal_review_summary.pass == false",
-        )
+        let candidates = vec![CandidateTransitionEvaluation {
+            transition_id: "review_to_refine".into(),
+            from_state_id: "review".into(),
+            to_state_id: "refine".into(),
+            condition_expression_id: Some("proposal_review_summary.pass == false".into()),
+            result: CandidateTransitionResult::MissingInput,
+            required_artifacts: vec!["proposal_review_summary".into()],
+            missing_artifacts: vec!["proposal_review_summary".into()],
+            missing_fields: vec![],
+            source_artifact_ids: vec![],
+            source_agent_execution_id: None,
+            sanitized_diagnostic: Some("proposal_review_summary is required".into()),
+        }];
+        let reason = WorkflowConflictReason::RequiredArtifactOrFieldMissingForTransition;
+        let candidate_hash = candidate_transition_hash(&candidates);
+        WorkflowConflictRecord {
+            conflict_id: uuid::Uuid::new_v4().to_string(),
+            conflict_fingerprint: workflow_conflict_fingerprint(
+                &run_id.to_string(),
+                "review",
+                &reason,
+                &candidate_hash,
+                &[],
+            ),
+            run_id: run_id.to_string(),
+            stage_execution_id: None,
+            lineage_id: Some("lineage-p017".into()),
+            current_state_id: "review".into(),
+            reason,
+            operator_label: "Required transition input is missing".into(),
+            status: WorkflowConflictStatus::Unresolved,
+            candidate_transitions: candidates,
+            candidate_transition_hash: candidate_hash,
+            advisory_evidence_refs: vec![],
+            lead_agent_id: None,
+            mediation_record_id: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            resolved_at: None,
+            superseded_by_conflict_id: None,
+            resolution_record_json: None,
+            terminal_failure_reason: None,
+            diagnostic_redaction_tier: "operator_safe".into(),
+        }
     }
 
-    async fn p043_test_pool() -> sqlx::SqlitePool {
+    fn make_lead_mediation_record(
+        run_id: RunId,
+        conflict: &WorkflowConflictRecord,
+        mediation_id: &str,
+    ) -> LeadConflictMediationRecord {
+        LeadConflictMediationRecord {
+            id: mediation_id.to_string(),
+            run_id: run_id.to_string(),
+            conflict_id: conflict.conflict_id.clone(),
+            conflict_fingerprint: conflict.conflict_fingerprint.clone(),
+            lead_agent_id: "lead-agent-1".into(),
+            status: LeadMediationStatus::OperatorConfirmationRequired,
+            settlement_result: Some("operator_confirmed".into()),
+            recovery_action: None,
+            chosen_action: Some("advance".into()),
+            chosen_next_state_id: Some("release".into()),
+            chosen_next_state_label: Some("Release".into()),
+            operator_rationale: Some("PRIVATE rationale must not leave storage".into()),
+            sanitized_progress: Some("Lead mediation selected a release transition.".into()),
+            validation_errors_json: Some(
+                serde_json::json!([{"field": "summary", "message": "safe validation note"}])
+                    .to_string(),
+            ),
+            cost_summary_json: Some(
+                serde_json::json!({
+                    "total_cost_cents": 42,
+                    "input_tokens": 100,
+                    "output_tokens": 25
+                })
+                .to_string(),
+            ),
+            metric_event_id: Some("metric-1".into()),
+            superseded_by_event_ref: Some("event-2".into()),
+            agent_execution_id: Some("agent-exec-1".into()),
+            confirmation_subject_id: Some("confirmation-1".into()),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            settled_at: None,
+        }
+    }
+
+    async fn test_pool() -> sqlx::PgPool {
+        let pool = crate::pg_fixture::open("")
+            .await
+            .expect("isolated PostgreSQL owner");
+        let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
+        db::writer::register_shared_writer(&pool, writer)
+            .await
+            .expect("register shared DbWriter for test pool");
+        pool
+    }
+
+    async fn p043_test_pool() -> sqlx::PgPool {
         let path =
             std::env::temp_dir().join(format!("chainworks-p043-{}.sqlite", uuid::Uuid::new_v4()));
-        let pool = create_pool(&format!("sqlite://{}", path.to_string_lossy()))
+        let pool = crate::pg_fixture::open(&format!("{}", path.to_string_lossy()))
             .await
             .expect("P043 file-backed pool failed");
         let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
@@ -8641,14 +8943,14 @@ mod tests {
         pool
     }
 
-    fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {
+    fn make_command_handler(pool: sqlx::PgPool) -> Arc<CommandHandler> {
         let events = event_bus::new_bus(64);
         let work_queue = WorkQueue::new(pool.clone());
         Arc::new(CommandHandler::new(pool, events, work_queue))
     }
 
     // boundary-no-op: schema tests use the same handler, event buses, principals and reporter.
-    fn test_schema(pool: &SqlitePool) -> AppSchema {
+    fn test_schema(pool: &PgPool) -> AppSchema {
         test_schema_with(
             pool,
             event_bus::new_bus(64),
@@ -8657,7 +8959,7 @@ mod tests {
     }
 
     fn test_schema_with(
-        pool: &SqlitePool,
+        pool: &PgPool,
         events: event_bus::EventSender,
         principals: auth::PrincipalTable,
     ) -> AppSchema {
@@ -8691,9 +8993,9 @@ mod tests {
         let (_, run_id) = seed_run(&pool, make_run).await;
 
         let now = Utc::now().to_rfc3339();
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
-            "INSERT INTO main_sync_attempts (id, run_id, idempotency_key, trigger_reason, status, conflict_count, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO main_sync_attempts (id, run_id, idempotency_key, trigger_reason, status, conflict_count, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
             "attempt-1",
             run_id.to_string(),
             "before-review-1",
@@ -8702,9 +9004,9 @@ mod tests {
             0_i64,
             &now,
         );
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
-            "INSERT INTO worktree_mutation_barriers (id, run_id, worktree_resource_key, owner_id, owner_kind, status, reason, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO worktree_mutation_barriers (id, run_id, worktree_resource_key, owner_id, owner_kind, status, reason, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             "barrier-1",
             run_id.to_string(),
             format!("run-worktree:{run_id}"),
@@ -9483,7 +9785,7 @@ mod tests {
         assert!(complete_index < refined_index, "topology order must preserve the pre-slice breadth-first traversal");
     }
 
-    async fn assert_plan_resolvers_fail_closed(pool: &SqlitePool, run_id: RunId, err_ctx: &str) {
+    async fn assert_plan_resolvers_fail_closed(pool: &PgPool, run_id: RunId, err_ctx: &str) {
         let stage = make_stage_execution(run_id, "state_2_proposal_drafted", "Proposal drafted", Utc::now());
         let execution = make_agent_execution(stage.id, "proposal_writer", "codex_acp", Utc::now());
         stages::insert(pool, &stage).await.unwrap();
@@ -10303,20 +10605,42 @@ mod tests {
     async fn proposal_075_storage_health_reads_live_dbwriter_heartbeat() {
         let pool = test_pool().await;
         let writer = db::writer::DbWriter::new(pool.clone());
-        let result = writer.submit(
-            WriteOperation {
-                class: WriteClass::A, lane: WriteLane::CriticalBarrier, operation_name: "graphql_storage_health_live_writer_test",
-                expected_rows: 1, batchable: false, barrier: true, deadline: std::time::Duration::from_secs(5),
-                deadline_reason: None, idempotency_key: "graphql-storage-health-live-writer".into(), replay_policy: ReplayPolicy::NaturalKey, observed_at: None,
-            },
-            |pool| async move {
-                let mut tx = db::pool::begin_immediate_with_retry(&pool, "graphql_storage_health_live_writer_test").await?;
-                sqlx::query("CREATE TABLE IF NOT EXISTS p075_graphql_storage_health_probe (id TEXT PRIMARY KEY)").execute(&mut *tx).await?;
-                sqlx::query("INSERT OR REPLACE INTO p075_graphql_storage_health_probe (id) VALUES ('probe')").execute(&mut *tx).await?;
-                tx.commit().await?;
-                Ok(1)
-            },
-        ).await;
+        let result = writer
+            .submit(
+                WriteOperation {
+                    class: WriteClass::A,
+                    lane: WriteLane::CriticalBarrier,
+                    operation_name: "graphql_storage_health_live_writer_test",
+                    expected_rows: 1,
+                    batchable: false,
+                    barrier: true,
+                    deadline: std::time::Duration::from_secs(5),
+                    deadline_reason: None,
+                    idempotency_key: "graphql-storage-health-live-writer".into(),
+                    replay_policy: ReplayPolicy::NaturalKey,
+                    observed_at: None,
+                },
+                |pool| async move {
+                    let mut tx = db::pool::begin_immediate_with_retry(
+                        &pool,
+                        "graphql_storage_health_live_writer_test",
+                    )
+                    .await?;
+                    sqlx::query(
+                        "CREATE TEMP TABLE p075_graphql_storage_health_probe (id TEXT PRIMARY KEY) ON COMMIT DROP",
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO p075_graphql_storage_health_probe (id) VALUES ('probe') ON CONFLICT(id) DO NOTHING",
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                    tx.commit().await?;
+                    Ok(1)
+                },
+            )
+            .await;
         assert_eq!(result, WriteResult::Committed);
 
         for _ in 0..30 {
@@ -10383,7 +10707,7 @@ mod tests {
         assert!(approval["serverDebugDetail"].is_null(), "serverDebugDetail must be null for Phase 0 approval rows");
     }
 
-    async fn seed_p031_run_with_root(pool: &SqlitePool, prefix: &str) -> (RunId, PathBuf) {
+    async fn seed_p031_run_with_root(pool: &PgPool, prefix: &str) -> (RunId, PathBuf) {
         let idea_id = IdeaId::new();
         let run_id = RunId::new();
         let root = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
@@ -10397,7 +10721,7 @@ mod tests {
     }
 
     async fn insert_markdown_artifact(
-        pool: &SqlitePool,
+        pool: &PgPool,
         run_id: RunId,
         name: &str,
         file_path: String,
@@ -10424,7 +10748,7 @@ mod tests {
         id
     }
 
-    async fn insert_release_report_artifact(pool: &SqlitePool, run_id: RunId) -> ArtifactId {
+    async fn insert_release_report_artifact(pool: &PgPool, run_id: RunId) -> ArtifactId {
         let id = ArtifactId::new();
         artifacts::insert(
             pool,
@@ -10844,13 +11168,13 @@ mod tests {
         )
         .await
         .unwrap();
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
             r#"INSERT INTO p091_orphan_repair_passes
                (id, mode, disabled, run_id, candidates_total, excluded_total,
                 would_repair_total, repaired_total, disabled_total,
                 bounded_samples_json, created_at)
-               VALUES ('pass-1', 'diagnostic', 0, ?1, 2, 1, 1, 0, 0, ?2, ?3)"#,
+               VALUES ('pass-1', 'diagnostic', 0, $1, 2, 1, 1, 0, 0, $2, $3)"#,
             run_id.to_string(),
             serde_json::json!([
                 {"stage_execution_id": stage_execution_id.to_string(), "reason": "pending_approval"}
@@ -11232,7 +11556,7 @@ mod tests {
                 );
                 return;
             }
-            let pool = create_pool(&format!("sqlite://{}", db_path.to_string_lossy()))
+            let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy()))
                 .await
                 .expect("open P041 fixture DB");
             db::writer::register_shared_writer(
@@ -11698,7 +12022,7 @@ mod tests {
         }
     }
 
-    fn boundary_schema(pool: SqlitePool, principals: auth::PrincipalTable, mode: auth::boundary::PolicyMode) -> AppSchema {
+    fn boundary_schema(pool: PgPool, principals: auth::PrincipalTable, mode: auth::boundary::PolicyMode) -> AppSchema {
         build_schema_inner(
             pool.clone(), make_command_handler(pool), event_bus::new_bus(64), principals, test_reporter(), None,
             Some(Arc::new(auth::boundary::BoundaryPolicy::from_embedded_with_mode(mode).unwrap())),
@@ -11806,7 +12130,7 @@ mod tests {
         assert!(ext.iter().any(|r| matches!(r, async_graphql::Value::Object(obj) if matches!(obj.get("redactionMode"), Some(async_graphql::Value::String(v)) if v == "field_null_redacted"))), "observer redaction must use camelCase field_null_redacted extension metadata");
     }
 
-    async fn seed_manual_approval_run(pool: &SqlitePool) -> (RunId, Approval) {
+    async fn seed_manual_approval_run(pool: &PgPool) -> (RunId, Approval) {
         let (_, run_id) = seed_run(pool, make_run).await;
         stages::insert(pool, &make_manual_gate_stage(run_id, "state_6"))
             .await
@@ -11833,7 +12157,7 @@ mod tests {
     }
 
     async fn assert_terminal_conflict_zero_journal(
-        pool: &SqlitePool,
+        pool: &PgPool,
         schema: &AppSchema,
         principal: auth::Principal,
         mutation: String,
@@ -11957,7 +12281,7 @@ mod tests {
             let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
             let response = exec_as(&schema, principal, "mutation { startRun }").await;
             assert!(!response.errors.is_empty(), "{label} must not see removed startRun: {response:?}");
-            let count: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM command_journal WHERE command_type = 'StartRun'");
+            let count: i64 = pg_test_support::scalar!(&pool, "SELECT COUNT(*) FROM command_journal WHERE command_type = 'StartRun'");
             assert_eq!(count, 0, "{label} denial must not create a command_journal row");
         }
     }
@@ -12329,7 +12653,7 @@ mod tests {
         );
     }
 
-    async fn force_p081_audit_budget_safe_mode(pool: &SqlitePool) {
+    async fn force_p081_audit_budget_safe_mode(pool: &PgPool) {
         let now_ms = Utc::now().timestamp_millis();
         let payload = "x".repeat(16_100);
         let entry = audit_log::AuditEntry {
@@ -12361,7 +12685,7 @@ mod tests {
         assert_eq!(health.payload_budget_state, "read_only_safe_mode");
     }
 
-    fn daemon_status_schema(pool: SqlitePool, bus: event_bus::EventSender, reporter: LifecycleReporter) -> AppSchema {
+    fn daemon_status_schema(pool: PgPool, bus: event_bus::EventSender, reporter: LifecycleReporter) -> AppSchema {
         Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
             .data(pool.clone()).data(make_command_handler(pool)).data(bus)
             .data(auth::PrincipalTable::test_fixture()).data(reporter).finish()
@@ -12774,7 +13098,7 @@ mod tests {
             let cc = call_count_clone.clone();
             async move {
                 cc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Err::<(), _>(anyhow::anyhow!("database is locked: injected test error"))
+                Err::<(), _>(anyhow::Error::new(sqlx::Error::PoolTimedOut))
             }
         })
         .await;

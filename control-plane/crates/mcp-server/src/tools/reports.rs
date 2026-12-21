@@ -1,5 +1,5 @@
 use anyhow::Result;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 use std::collections::HashMap;
 
 use db::repos::{
@@ -91,7 +91,7 @@ pub fn tool_specs() -> Vec<McpTool> {
 }
 
 pub async fn p082_recovery_matrix_readback_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     principal_class: &auth::PrincipalClass,
 ) -> Result<serde_json::Value> {
@@ -102,7 +102,7 @@ pub async fn p082_recovery_matrix_readback_json(
 }
 
 pub async fn p082_recovery_matrix_readbacks_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     principal_class: &auth::PrincipalClass,
     lane: &str,
@@ -118,7 +118,7 @@ pub async fn p082_recovery_matrix_readbacks_json(
 pub async fn execute(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     cmd_handler: &CommandHandler,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -136,7 +136,7 @@ pub async fn execute(
 pub async fn execute_with_readback_config(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     cmd_handler: &CommandHandler,
     principal: &auth::Principal,
     config: engine::run_carry_forward::readback::ReadbackConfig,
@@ -166,7 +166,7 @@ pub async fn execute_with_readback_config(
 async fn execute_inner(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     cmd_handler: &CommandHandler,
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
@@ -318,7 +318,7 @@ async fn execute_inner(
 }
 
 pub(crate) async fn retry_authority_history_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     let events = retry_payload_recovery_events::latest_by_authority_for_run(pool, run_id).await?;
@@ -352,7 +352,7 @@ pub(crate) async fn retry_authority_history_json(
 }
 
 pub(crate) async fn retry_authority_current_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     let events = retry_payload_recovery_events::latest_by_authority_for_run(pool, run_id).await?;
@@ -373,7 +373,7 @@ pub(crate) async fn retry_authority_current_json(
 }
 
 pub(crate) async fn p091_orphan_repair_readback_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     let row = sqlx::query(
@@ -381,7 +381,7 @@ pub(crate) async fn p091_orphan_repair_readback_json(
                   would_repair_total, repaired_total, disabled_total,
                   bounded_samples_json, created_at
            FROM p091_orphan_repair_passes
-           WHERE run_id IS NULL OR run_id = ?1
+           WHERE run_id IS NULL OR run_id = $1
            ORDER BY created_at DESC
            LIMIT 1"#,
     )
@@ -424,7 +424,7 @@ pub(crate) async fn p091_orphan_repair_readback_json(
 }
 
 pub(crate) async fn workflow_conflict_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     cmd_handler: &CommandHandler,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
@@ -509,7 +509,7 @@ pub(crate) async fn workflow_conflict_json(
 }
 
 async fn lead_mediation_readback_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     mediation_id: &str,
 ) -> Result<Option<serde_json::Value>> {
     let Some(record) = lead_conflict_mediations::find_by_id(pool, mediation_id).await? else {
@@ -594,7 +594,7 @@ async fn lead_mediation_readback_json(
 /// omitted; artifacts are referenced by file path only, never inlined,
 /// so the readback stays sanitized.
 async fn mediation_execution_attempts_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     mediation_id: &str,
     record: &domain::mediation::LeadConflictMediationRecord,
 ) -> Result<Vec<serde_json::Value>> {
@@ -769,7 +769,7 @@ async fn mediation_execution_attempts_json(
 }
 
 pub(crate) async fn implementation_handoff_status_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     match workflow_conflicts::get_implementation_handoff_status(pool, run_id).await? {
@@ -779,7 +779,7 @@ pub(crate) async fn implementation_handoff_status_json(
 }
 
 pub(crate) async fn execution_mcp_truth_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     include_operator_debug: bool,
 ) -> Result<serde_json::Value> {
@@ -1075,7 +1075,7 @@ pub(crate) async fn execution_mcp_truth_json(
 }
 
 pub(crate) async fn code_writer_completion_receipts_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     let receipts = code_writer_completion_receipts::list_by_run(pool, run_id).await?;
@@ -1088,7 +1088,7 @@ pub(crate) async fn code_writer_completion_receipts_json(
 }
 
 pub(crate) async fn implementation_completion_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     let receipts = code_writer_completion_receipts::list_canonical_by_run(pool, run_id).await?;
@@ -1148,7 +1148,7 @@ fn xcode_runtime_observation_json(raw: Option<&str>) -> serde_json::Value {
 }
 
 async fn runtime_facts_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     execution: &AgentExecution,
     facts: &AgentExecutionRuntimeFacts,
     runtime_receipt: Option<&domain::agent::AgentExecutionRuntimeReceiptRecord>,
@@ -1303,7 +1303,7 @@ fn is_release_report_artifact(name: &str) -> bool {
 }
 
 pub(crate) async fn implementation_self_assessment_summary_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     artifact_contracts::find_active_implementation_self_assessment_summary(pool, run_id)
@@ -1319,7 +1319,7 @@ pub(crate) async fn implementation_self_assessment_summary_json(
 }
 
 pub(crate) async fn rollout_contract_readback_for_lane_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     source_lane: &str,
 ) -> Result<serde_json::Value> {
@@ -1341,7 +1341,11 @@ pub(crate) async fn rollout_contract_readback_for_lane_json(
             )
             .await?
         }
-        None => serde_json::Value::Null,
+        None => {
+            return Ok(engine::p117_readback::early(pool, run_id, source_lane)
+                .await?
+                .unwrap_or_default())
+        }
     };
 
     if base.is_null() {
@@ -1444,22 +1448,7 @@ pub(crate) async fn rollout_contract_readback_for_lane_json(
     );
 
     // p083_shutdown_queue_rank: latest queued_no_signal queue_rank for this run's provider sessions.
-    let queue_rank: Option<i64> = sqlx::query_scalar(
-        r#"SELECT r.queue_rank
-             FROM shutdown_interrupted_receipts r
-             JOIN provider_sessions ps ON ps.provider_session_id = r.provider_session_id
-            WHERE ps.run_id = ?1
-              AND r.interrupted_state = 'queued_no_signal'
-              AND r.recovered_at IS NULL
-              AND r.queue_rank IS NOT NULL
-            ORDER BY r.shutdown_epoch DESC, r.receipt_generation DESC
-            LIMIT 1"#,
-    )
-    .bind(run_id.to_string())
-    .fetch_optional(pool)
-    .await
-    .unwrap_or(None)
-    .flatten();
+    let queue_rank = db::repos::shutdown_receipts::latest_queue_rank(pool, &run_id.to_string()).await?;
     merged.insert(
         "p083_shutdown_queue_rank".to_string(),
         queue_rank
@@ -1507,14 +1496,14 @@ pub(crate) async fn rollout_contract_readback_for_lane_json(
 }
 
 pub(crate) async fn rollout_contract_readback_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     rollout_contract_readback_for_lane_json(pool, run_id, "run_report").await
 }
 
 pub(crate) async fn p094_boundary_readback_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     artifact_contracts::p094_readback_json(pool, run_id)
@@ -1523,7 +1512,7 @@ pub(crate) async fn p094_boundary_readback_json(
 }
 
 pub(crate) async fn p094_rollout_decision_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     let runtime = crate::tools::runtime::p094_quality_gate_boundary_readback();
@@ -1591,7 +1580,7 @@ pub(crate) async fn p094_rollout_decision_json(
 /// Routes through CloseoutReadinessSummaryAccessor (R14 §architecture.single_accessor).
 /// Returns null when no active generation exists (run not yet at state_9 or gate not settled).
 pub(crate) async fn closeout_readiness_summary_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
     let run_id_str = run_id.to_string();
@@ -1646,7 +1635,7 @@ fn public_artifact_ref(artifact: &Artifact, linkage: &str) -> serde_json::Value 
 }
 
 pub(crate) async fn artifact_report_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     artifact: &Artifact,
     rollout_contract_readback: Option<&serde_json::Value>,
     principal_class: &auth::PrincipalClass,
@@ -1667,7 +1656,7 @@ pub(crate) async fn artifact_report_json(
 /// and pass the result here; otherwise every artifact independently re-runs a
 /// full filesystem scan (SR-HIGH-002: reports.get N+1 amplification).
 pub(crate) async fn artifact_report_json_with_temp_artifact_inventory(
-    pool: &SqlitePool,
+    pool: &PgPool,
     artifact: &Artifact,
     rollout_contract_readback: Option<&serde_json::Value>,
     principal_class: &auth::PrincipalClass,
@@ -1691,13 +1680,29 @@ pub(crate) async fn artifact_report_json_with_temp_artifact_inventory(
             } else {
                 "run_report"
             };
-            let readback = match rollout_contract_readback {
+            let mut readback = match rollout_contract_readback {
                 Some(readback) => readback.clone(),
                 None => {
                     rollout_contract_readback_for_lane_json(pool, artifact.run_id, p082_lane)
                         .await?
                 }
             };
+            if p082_lane == "release_receipt" && artifact.file_path.starts_with("chainworks://") {
+                let (generation, name) = db::repos::workflow_outputs::artifact_key(
+                    artifact.run_id,
+                    &artifact.file_path,
+                )?;
+                anyhow::ensure!(name == artifact.name, "release publication name mismatch");
+                let base: i64 = sqlx::query_scalar(
+                    "SELECT g.base_generation FROM workflow_output_generations g JOIN workflow_output_versions v
+                     USING(run_id,generation) WHERE v.run_id=$1 AND v.generation=$2 AND v.name=$3 AND v.sha256=$4"
+                ).bind(artifact.run_id.to_string()).bind(generation).bind(name)
+                    .bind(&artifact.checksum_sha256).fetch_one(pool).await?;
+                if let Some(fields) = readback.as_object_mut() {
+                    fields.insert("accepted_generation".into(), generation.into());
+                    fields.insert("input_generation".into(), base.into());
+                }
+            }
             map.insert("rollout_contract_readback".to_string(), readback);
             // P082 gate anchor: p082_recovery_matrix_readbacks_json(pool, artifact.run_id, principal_class
             map.insert(
@@ -2098,8 +2103,10 @@ mod tests {
     use super::*;
 
     use chrono::Utc;
-
-    use db::repos::{artifacts, ideas, runs, validation, workflow_conflicts};
+    use db::repos::{
+        artifact_contracts, artifacts, ideas, rollout_contract_checks, runs, validation,
+        workflow_conflicts,
+    };
     use domain::artifact::{Artifact, ArtifactFormat};
     use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
 
@@ -2153,7 +2160,147 @@ mod tests {
         }
     }
 
-    fn make_command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
+    async fn test_pool() -> sqlx::PgPool {
+        let pool = crate::pg_fixture::open("")
+            .await
+            .expect("isolated PostgreSQL owner");
+        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+        db::writer::register_shared_writer(&pool, writer)
+            .await
+            .expect("register shared DbWriter for test pool");
+        pool
+    }
+
+    async fn seed_validation_attempt(
+        pool: &sqlx::PgPool,
+        run_id: RunId,
+    ) -> (domain::ids::StageExecutionId, domain::ids::AgentExecutionId) {
+        let stage_execution_id = domain::ids::StageExecutionId::new();
+        let agent_execution_id = domain::ids::AgentExecutionId::new();
+        db::repos::stages::insert(
+            pool,
+            &domain::stage::StageExecution {
+                id: stage_execution_id,
+                run_id,
+                stage_id: "stage_1".to_string(),
+                label: "Stage 1".to_string(),
+                status: domain::stage::StageStatus::Failed,
+                iteration: 1,
+                attempt_number: 1,
+                settlement_kind: Some(domain::stage::StageSettlementKind::Failed),
+                started_at: Utc::now(),
+                completed_at: Some(Utc::now()),
+                owner_agent: Some("validation_agent".to_string()),
+                provider: Some("system".to_string()),
+                model: None,
+                stage_type: None,
+                validation_failure_json: None,
+                evidence_packet_json: None,
+                recovery_snapshot_json: None,
+                retry_reason: None,
+            },
+        )
+        .await
+        .unwrap();
+        db::repos::agent_executions::insert(
+            pool,
+            &domain::agent::AgentExecution {
+                id: agent_execution_id,
+                stage_execution_id: Some(stage_execution_id),
+                agent_id: "validation_agent".to_string(),
+                provider: "system".to_string(),
+                model: None,
+                started_at: Utc::now(),
+                completed_at: Some(Utc::now()),
+                status: domain::agent::AgentStatus::Failed,
+                owner_execution_lineage_id: None,
+                session_lineage_id: None,
+                session_generation_id: None,
+                rehydrated_from_checkpoint_artifact_id: None,
+                invocation_owner_key: None,
+                session_reuse_scope: None,
+                session_family_id: None,
+                session_reuse_disposition: Some("reused".into()),
+                session_reset_reason: Some("operator_reset".into()),
+                backend_profile_id: Some("codex_with_mcp".into()),
+                requested_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
+                predicted_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
+                predicted_mcp_runtime_ids_json: Some(r#"["fs-runtime"]"#.into()),
+                actual_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
+                actual_mcp_runtime_ids_json: Some(r#"["fs-runtime"]"#.into()),
+                denied_mcp_extensions_json: Some("[]".into()),
+                mcp_blocking_issues_json: Some("[]".into()),
+                actual_mcp_observation_json: Some(
+                    r#"{"source":"provider_session_new_response"}"#.into(),
+                ),
+                actual_xcode_runtime_observation_json: Some(
+                    serde_json::json!({
+                        "version": 1,
+                        "mcp_broker_observations": [{
+                            "source": "xcode_mcp_broker",
+                            "backend_start_disposition": "lease_reserved",
+                            "pool_id": "pool-1",
+                            "lease_id": "lease-1",
+                            "xcode_pid": "1234",
+                            "backend_process_id": 5678,
+                            "http_endpoint": "127.0.0.1:<redacted>",
+                            "xcode_home_disposition": "host_user_home",
+                            "xcode_tmpdir_disposition": "host_user_tmpdir",
+                            "simulator_selection": {
+                                "mode": "explicit_uuid",
+                                "simulator_id": "SIM-1"
+                            },
+                            "sibling_leases_at_spawn": 1,
+                            "backend_initialize_wait_ms": 42,
+                            "backend_startup_latency_ms": 73,
+                            "http_session_startup_latency_ms": 17,
+                            "backend_failure_class": null,
+                            "originating_execution_id": agent_execution_id.to_string(),
+                            "prompt_cycle_index": 0,
+                            "status_update": null
+                        }],
+                        "xcode_shim_events": [],
+                        "xcode_host_executor_events": [],
+                        "storage": {
+                            "max_events": 1000,
+                            "max_bytes": 1048576,
+                            "truncated": false,
+                            "total_events_dropped": 0,
+                            "mcp_broker_observations_dropped": 0,
+                            "xcode_shim_events_dropped": 0,
+                            "xcode_host_executor_events_dropped": 0,
+                            "corrupt_json_recovery_count": 0,
+                            "corrupt_json_quarantined_bytes": 0
+                        }
+                    })
+                    .to_string(),
+                ),
+                mcp_session_startup_latency_ms: Some(17),
+                owner_kind: None,
+                owner_id: None,
+                lead_mediation_record_id: None,
+                origin_stage_execution_id: None,
+                total_cost_cents: None,
+                input_tokens: None,
+                output_tokens: None,
+                cached_input_tokens: None,
+                transcript_artifact_id: None,
+                actual_toolchain_mapping_diagnostics_json: None,
+                escalation_policy_id: None,
+                escalation_policy_hash: None,
+                escalation_tier_id: None,
+                escalation_tier_kind_raw: None,
+                escalation_trigger_raw: None,
+                escalation_digest_version: None,
+                escalation_ledger_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        (stage_execution_id, agent_execution_id)
+    }
+
+    fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
         let events = event_bus::new_bus(64);
         let work_queue = WorkQueue::new(pool.clone());
         CommandHandler::new(pool, events, work_queue)
@@ -2295,7 +2442,7 @@ mod tests {
         )
     }
 
-    async fn persist_handoff_required_summary(pool: &sqlx::SqlitePool, run_id: RunId) {
+    async fn persist_handoff_required_summary(pool: &sqlx::PgPool, run_id: RunId) {
         let raw = serde_json::json!({
             "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
             "implementation_complete": true,
@@ -2359,7 +2506,7 @@ mod tests {
         .to_string()
     }
 
-    async fn operator_reports(pool: &SqlitePool, run_id: RunId) -> Vec<serde_json::Value> {
+    async fn operator_reports(pool: &PgPool, run_id: RunId) -> Vec<serde_json::Value> {
         let handler = make_command_handler(pool.clone());
         let mut result = execute(
             "reports.get",

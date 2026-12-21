@@ -27,7 +27,7 @@ use engine::{
     recovery::RecoveryService, work_queue::WorkQueue,
 };
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tokio::sync::Notify;
 use workflow::plan::{CompiledTask, RunPlan};
 
@@ -41,7 +41,7 @@ const OUTPUTS: [&str; 3] = [
 
 struct WriterAdapter {
     provider: &'static str,
-    pool: SqlitePool,
+    pool: PgPool,
     calls: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<ExecutionRequest>>>,
     result: Arc<Mutex<BTreeMap<String, String>>>,
@@ -61,7 +61,7 @@ struct WriterAdapter {
 
 impl WriterAdapter {
     fn new(
-        pool: SqlitePool,
+        pool: PgPool,
         provider: &'static str,
         result: BTreeMap<String, String>,
         stage_first_result: bool,
@@ -200,13 +200,13 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
                     amendment["basis"]["run_id"] = malformed.into();
                 } else if call == 2 {
                     let private_revisions: i64 = sqlx::query_scalar(
-                        "SELECT count(*) FROM workflow_proposal_draft_revisions WHERE run_id=?",
+                        "SELECT count(*) FROM workflow_proposal_draft_revisions WHERE run_id=$1",
                     )
                     .bind(req.run_id.to_string())
                     .fetch_one(&self.pool)
                     .await?;
                     let receipts: i64 = sqlx::query_scalar(
-                        "SELECT count(*) FROM workflow_proposal_draft_receipts WHERE run_id=?",
+                        "SELECT count(*) FROM workflow_proposal_draft_receipts WHERE run_id=$1",
                     )
                     .bind(req.run_id.to_string())
                     .fetch_one(&self.pool)
@@ -315,7 +315,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
                 .as_ref()
                 .and_then(|manifest| manifest.workflow_records())
                 .context("missing pinned records")?;
-            let generation: i64 = sqlx::query_scalar("SELECT json_extract(payload_json,'$.workflow_output_generation') FROM work_items WHERE run_id=? AND json_extract(payload_json,'$.workflow_output_execution')=?")
+            let generation: i64 = sqlx::query_scalar("SELECT forge.field(payload_json,'$.workflow_output_generation')::bigint FROM work_items WHERE run_id=$1 AND forge.field(payload_json,'$.workflow_output_execution')=$2")
                 .bind(req.run_id.to_string()).bind(execution.to_string()).fetch_one(&self.pool).await?;
             let inputs: Vec<_> = records
                 .iter()
@@ -386,7 +386,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
 struct Harness {
     _directory: Option<tempfile::TempDir>,
     database_url: String,
-    pool: SqlitePool,
+    pool: PgPool,
     run: RunId,
     stage: StageExecutionId,
     invoke_id: String,
@@ -397,8 +397,8 @@ struct Harness {
     adapter: Arc<WriterAdapter>,
 }
 
-async fn pool(url: &str) -> Result<SqlitePool> {
-    let pool = db::pool::create_pool(url).await?;
+async fn pool(url: &str) -> Result<PgPool> {
+    let pool = crate::pg_fixture::open(url).await?;
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await?;
     Ok(pool)
@@ -578,7 +578,7 @@ impl Harness {
         targeted: bool,
     ) -> Result<Self> {
         let root = directory.path().canonicalize()?;
-        let database_url = format!("sqlite://{}", root.join("control-plane.db").display());
+        let database_url = format!("{}", root.join("control-plane.db").display());
         let pool = pool(&database_url).await?;
         let plan = compile_stock_opt_in(&root, targeted)?;
         assert_eq!(
@@ -593,9 +593,9 @@ impl Harness {
         let stage = StageExecutionId::new();
         let idea = IdeaId::new();
         let now = chrono::Utc::now().to_rfc3339();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'P114 normal writer','Refine current-pass changes',?)")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'P114 normal writer','Refine current-pass changes',$2)")
             .bind(idea.to_string()).bind(&now).execute(&pool).await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,workflow_yaml_path,agent_catalog_yaml_path,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash,chainworks_meta_root) VALUES (?,?,'running','full_mvp_live','Full MVP Live',?,?,?,?,?,?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,workflow_yaml_path,agent_catalog_yaml_path,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash,chainworks_meta_root) VALUES ($1,$2,'running','full_mvp_live','Full MVP Live',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
             .bind(run.to_string()).bind(idea.to_string()).bind(root.to_str().unwrap()).bind(root.to_str().unwrap()).bind(&now).bind(state)
             .bind(root.join("workflow.yaml").to_str().unwrap()).bind(stock_catalog().to_str().unwrap())
             .bind(&plan.workflow_snapshot_json).bind(&plan.catalog_snapshot_json).bind(&plan.workflow_snapshot_hash).bind(&plan.catalog_snapshot_hash)
@@ -603,10 +603,10 @@ impl Harness {
         if targeted {
             // Fixture release is local to this synthetic DB. Production uses
             // evidence-checked StartRun admission; no global policy is enabled.
-            sqlx::query("INSERT INTO p114_run_admissions(run_id,enable_revision,mode,status,reasons_json,workflow_sha256,catalog_sha256) SELECT id,0,'targeted_v1','pass','[]',workflow_snapshot_hash,catalog_snapshot_hash FROM runs WHERE id=?")
+            sqlx::query("INSERT INTO p114_run_admissions(run_id,enable_revision,mode,status,reasons_json,workflow_sha256,catalog_sha256) SELECT id,0,'targeted_v1','pass','[]',workflow_snapshot_hash,catalog_snapshot_hash FROM runs WHERE id=$1")
                 .bind(run.to_string()).execute(&pool).await?;
         }
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number,iteration) VALUES (?,?,?,'Actual proposal writer','running',?,?,1)")
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number,iteration) VALUES ($1,$2,$3,'Actual proposal writer','running',$4,$5,1)")
             .bind(stage.to_string()).bind(run.to_string()).bind(state).bind(now).bind(attempt).execute(&pool).await?;
         let mut result = reply("pass-A", count, "Current review changes.");
         if state == INITIAL {
@@ -638,7 +638,7 @@ impl Harness {
     }
 
     fn runtime(
-        pool: SqlitePool,
+        pool: PgPool,
         adapter: Arc<WriterAdapter>,
     ) -> (WorkQueue, Arc<BackgroundExecutor>) {
         let events = event_bus::new_bus(64);
@@ -716,7 +716,7 @@ impl Harness {
     }
 
     async fn due(&self) -> Result<()> {
-        sqlx::query("UPDATE work_items SET scheduled_at=? WHERE run_id=? AND status='pending'")
+        sqlx::query("UPDATE work_items SET scheduled_at=$1 WHERE run_id=$2 AND status='pending'")
             .bind((chrono::Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
             .bind(self.run.to_string())
             .execute(&self.pool)
@@ -742,12 +742,12 @@ impl Harness {
         let reopened = pool(&self.database_url).await?;
         let (queue, executor) = Self::runtime(reopened.clone(), self.adapter.clone());
         let recovery = RecoveryService::new(reopened, queue, event_bus::new_bus(64));
-        Box::pin(recovery.run_startup_repair()).await?;
+        Box::pin(recovery.run_startup_repair_and_drain()).await?;
         self.due().await?;
         for _ in 0..16 {
             self.due().await?;
             let result = Box::pin(executor.process_next_item()).await;
-            let status: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=?")
+            let status: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=$1")
                 .bind(&self.invoke_id)
                 .fetch_one(&self.pool)
                 .await?;
@@ -760,7 +760,7 @@ impl Harness {
                 return Ok(());
             }
             if !result? {
-                let state:Vec<String>=sqlx::query_scalar("SELECT json_object('run_status',r.status,'stage_status',s.status,'invoke_status',w.status,'scheduled_at',w.scheduled_at,'attempt_count',w.attempt_count,'last_error',w.last_error,'claimed_execution',json_extract(w.payload_json,'$.p058_claimed.agent_execution_id')) FROM work_items w JOIN runs r ON r.id=w.run_id JOIN stage_executions s ON s.id=json_extract(w.payload_json,'$.stage_execution_id') WHERE w.id=?")
+                let state:Vec<String>=sqlx::query_scalar("SELECT json_build_object('run_status',r.status,'stage_status',s.status,'invoke_status',w.status,'scheduled_at',w.scheduled_at,'attempt_count',w.attempt_count,'last_error',w.last_error,'claimed_execution',forge.field(w.payload_json,'$.p058_claimed.agent_execution_id'))::text FROM work_items w JOIN runs r ON r.id=w.run_id JOIN stage_executions s ON s.id=forge.field(w.payload_json,'$.stage_execution_id') WHERE w.id=$1")
                     .bind(&self.invoke_id).fetch_all(&self.pool).await?;
                 anyhow::bail!("restart queue emptied before recovering its invocation: {state:?}");
             }
@@ -772,13 +772,13 @@ impl Harness {
         let reopened = pool(&self.database_url).await?;
         let (queue, executor) = Self::runtime(reopened.clone(), self.adapter.clone());
         let recovery = RecoveryService::new(reopened, queue, event_bus::new_bus(64));
-        Box::pin(recovery.run_startup_repair()).await?;
+        Box::pin(recovery.run_startup_repair_and_drain()).await?;
         let pool = self.pool.clone();
         let run = self.run;
         let mut invocation: tokio::task::JoinHandle<Result<()>> = tokio::spawn(async move {
             for _ in 0..16 {
                 sqlx::query(
-                    "UPDATE work_items SET scheduled_at=? WHERE run_id=? AND status='pending'",
+                    "UPDATE work_items SET scheduled_at=$1 WHERE run_id=$2 AND status='pending'",
                 )
                 .bind((chrono::Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
                 .bind(run.to_string())
@@ -869,13 +869,13 @@ impl Harness {
             &catalog.to_string(),
             stock_catalog().to_str().unwrap(),
         )?;
-        sqlx::query("UPDATE runs SET catalog_snapshot_json=?,catalog_snapshot_hash=? WHERE id=?")
+        sqlx::query("UPDATE runs SET catalog_snapshot_json=$1,catalog_snapshot_hash=$2 WHERE id=$3")
             .bind(plan.catalog_snapshot_json)
             .bind(plan.catalog_snapshot_hash)
             .bind(self.run.to_string())
             .execute(&self.pool)
             .await?;
-        sqlx::query("UPDATE p114_run_admissions SET catalog_sha256=(SELECT catalog_snapshot_hash FROM runs WHERE id=?) WHERE run_id=?")
+        sqlx::query("UPDATE p114_run_admissions SET catalog_sha256=(SELECT catalog_snapshot_hash FROM runs WHERE id=$1) WHERE run_id=$2")
             .bind(self.run.to_string()).bind(self.run.to_string()).execute(&self.pool).await?;
         Ok(())
     }
@@ -888,9 +888,9 @@ impl Harness {
         workflow["workflow"]["execution"]["proposal_file_control"] = "atomic_v1".into();
         let plan = workflow::compiler::compile_from_snapshot_json(&workflow.to_string(),
             run.catalog_snapshot_json.as_deref().unwrap(), stock_catalog().to_str().unwrap())?;
-        sqlx::query("UPDATE runs SET workflow_snapshot_json=?,workflow_snapshot_hash=? WHERE id=?")
+        sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2 WHERE id=$3")
             .bind(plan.workflow_snapshot_json).bind(plan.workflow_snapshot_hash).bind(self.run.to_string()).execute(&self.pool).await?;
-        sqlx::query("UPDATE p114_run_admissions SET workflow_sha256=(SELECT workflow_snapshot_hash FROM runs WHERE id=?) WHERE run_id=?")
+        sqlx::query("UPDATE p114_run_admissions SET workflow_sha256=(SELECT workflow_snapshot_hash FROM runs WHERE id=$1) WHERE run_id=$2")
             .bind(self.run.to_string()).bind(self.run.to_string()).execute(&self.pool).await?;
         Ok(())
     }
@@ -907,17 +907,17 @@ impl Harness {
         )?;
         self.task = plan.states[self.state].tasks[0].clone();
         assert_eq!(self.task.agent.provider, "ollama_text");
-        sqlx::query("UPDATE runs SET workflow_snapshot_json=?,workflow_snapshot_hash=?,catalog_snapshot_json=?,catalog_snapshot_hash=? WHERE id=?")
+        sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2,catalog_snapshot_json=$3,catalog_snapshot_hash=$4 WHERE id=$5")
             .bind(plan.workflow_snapshot_json).bind(plan.workflow_snapshot_hash)
             .bind(plan.catalog_snapshot_json).bind(plan.catalog_snapshot_hash).bind(self.run.to_string())
             .execute(&self.pool).await?;
-        sqlx::query("UPDATE p114_run_admissions SET workflow_sha256=(SELECT workflow_snapshot_hash FROM runs WHERE id=?),catalog_sha256=(SELECT catalog_snapshot_hash FROM runs WHERE id=?) WHERE run_id=?")
+        sqlx::query("UPDATE p114_run_admissions SET workflow_sha256=(SELECT workflow_snapshot_hash FROM runs WHERE id=$1),catalog_sha256=(SELECT catalog_snapshot_hash FROM runs WHERE id=$2) WHERE run_id=$3")
             .bind(self.run.to_string()).bind(self.run.to_string()).bind(self.run.to_string()).execute(&self.pool).await?;
         let object: BTreeMap<String, Value> = self.expected().into_iter()
             .map(|(name, body)| (name, Value::String(body))).collect();
         let prompt = format!("This is a deterministic provider integration case using the current frozen refinement task. Return exactly this JSON object, preserving every field and text value. Do not execute tools, change the contents, or add commentary. {}",
             json!({"CHAINWORKS_OUTPUT":object}));
-        sqlx::query("UPDATE work_items SET payload_json=json_set(payload_json,'$.provider','ollama_text','$.backend_profile_id','p114_local_text','$.model',?,'$.effort',NULL,'$.prompt',?) WHERE id=? AND status='pending'")
+        sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('provider','ollama_text','backend_profile_id','p114_local_text','model',$1::text,'effort',NULL,'prompt',$2))::text WHERE id=$3 AND status='pending'")
             .bind(acp::adapters::ollama_text::PINNED_MODEL).bind(prompt).bind(&self.invoke_id).execute(&self.pool).await?;
         let events = event_bus::new_bus(64);
         let queue = WorkQueue::new(self.pool.clone());
@@ -932,10 +932,10 @@ impl Harness {
         match Box::pin(self.executor.process_next_item()).await {
             Ok(value) => Ok(value),
             Err(error) => {
-                let facts:Vec<String>=sqlx::query_scalar("SELECT json_object('execution_status',a.status,'owner_id',a.owner_id,'output_settlement',f.output_settlement,'valid_required_outputs',f.valid_required_outputs,'claim_state',c.claim_state,'claim_owner',c.owner_id) FROM agent_executions a LEFT JOIN agent_execution_runtime_facts f ON f.agent_execution_id=a.id LEFT JOIN artifact_source_generation_claims c ON c.agent_execution_id=a.id WHERE a.stage_execution_id=?")
+                let facts:Vec<String>=sqlx::query_scalar("SELECT json_build_object('execution_status',a.status,'owner_id',a.owner_id,'output_settlement',f.output_settlement,'valid_required_outputs',f.valid_required_outputs,'claim_state',c.claim_state,'claim_owner',c.owner_id)::text FROM agent_executions a LEFT JOIN agent_execution_runtime_facts f ON f.agent_execution_id=a.id LEFT JOIN artifact_source_generation_claims c ON c.agent_execution_id=a.id WHERE a.stage_execution_id=$1")
                     .bind(self.stage.to_string()).fetch_all(&self.pool).await?;
                 let grants: Vec<String> = sqlx::query_scalar(
-                    "SELECT grant_json FROM workflow_proposal_draft_grants WHERE run_id=?",
+                    "SELECT grant_json FROM workflow_proposal_draft_grants WHERE run_id=$1",
                 )
                 .bind(self.run.to_string())
                 .fetch_all(&self.pool)
@@ -961,16 +961,16 @@ async fn actual_refinement_accepts_one_provider_call_and_registers_a_checked_dur
         agent_executions::find_by_stage(&h.pool, h.stage).await?[0].status,
         AgentStatus::Completed
     );
-    let settlement:String=sqlx::query_scalar("SELECT f.output_settlement FROM agent_execution_runtime_facts f JOIN agent_executions a ON a.id=f.agent_execution_id WHERE a.stage_execution_id=?")
+    let settlement:String=sqlx::query_scalar("SELECT f.output_settlement FROM agent_execution_runtime_facts f JOIN agent_executions a ON a.id=f.agent_execution_id WHERE a.stage_execution_id=$1")
         .bind(h.stage.to_string()).fetch_one(&h.pool).await?;
     assert_eq!(settlement, "valid_outputs_from_completed_execution");
-    let roots:i64=sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_revisions WHERE run_id=? AND parent_revision_id IS NULL").bind(h.run.to_string()).fetch_one(&h.pool).await?;
+    let roots:i64=sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND parent_revision_id IS NULL").bind(h.run.to_string()).fetch_one(&h.pool).await?;
     assert_eq!(
         roots, 1,
         "normal acceptance must retain the actual writer's root"
     );
     let checks: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_checks WHERE run_id=?")
+        sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_checks WHERE run_id=$1")
             .bind(h.run.to_string())
             .fetch_one(&h.pool)
             .await?;
@@ -979,8 +979,8 @@ async fn actual_refinement_accepts_one_provider_call_and_registers_a_checked_dur
         "normal acceptance must record checks for its exact root hashes"
     );
     let counts: String = sqlx::query_scalar(
-        "SELECT json_extract(checks_json,'$.coverage_counts') FROM workflow_proposal_draft_checks
-         WHERE run_id=? AND json_extract(checks_json,'$.passed')=1 LIMIT 1",
+        "SELECT forge.field(checks_json,'$.coverage_counts') FROM workflow_proposal_draft_checks
+         WHERE run_id=$1 AND CASE forge.field(checks_json,'$.passed') WHEN 'true' THEN 1::bigint WHEN 'false' THEN 0::bigint ELSE forge.field(checks_json,'$.passed')::bigint END=1 LIMIT 1",
     ).bind(h.run.to_string()).fetch_one(&h.pool).await?;
     let counts: Value = serde_json::from_str(&counts)?;
     for id in 1..=9 {
@@ -1021,7 +1021,7 @@ async fn p114_unknown_coverage_id_stays_in_private_bytes_and_out_of_stage_failur
     let _ = h.invoke().await;
     assert_eq!(outputs::current_generation(&h.pool, h.run).await?, 1);
     let stage: String =
-        sqlx::query_scalar("SELECT validation_failure_json FROM stage_executions WHERE id=?")
+        sqlx::query_scalar("SELECT validation_failure_json FROM stage_executions WHERE id=$1")
             .bind(h.stage.to_string())
             .fetch_one(&h.pool)
             .await?;
@@ -1040,7 +1040,7 @@ async fn p114_unknown_coverage_id_stays_in_private_bytes_and_out_of_stage_failur
     }
 
     let hashes: String = sqlx::query_scalar(
-        "SELECT output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=?",
+        "SELECT output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=$1",
     )
     .bind(h.run.to_string())
     .fetch_one(&h.pool)
@@ -1149,7 +1149,7 @@ async fn restart_after_real_writer_staging_accepts_original_root_without_second_
             .count(),
         1
     );
-    let roots:Vec<String>=sqlx::query_scalar("SELECT source_agent_execution_id FROM workflow_proposal_draft_revisions WHERE run_id=? AND parent_revision_id IS NULL")
+    let roots:Vec<String>=sqlx::query_scalar("SELECT source_agent_execution_id FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND parent_revision_id IS NULL")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(
         roots.len(),
@@ -1184,7 +1184,7 @@ async fn changed_review_pass_never_delivers_prior_private_draft_bytes_to_retry()
     let first_b = h.adapter.requests.lock().unwrap()[1]
         .agent_execution_id
         .unwrap();
-    let first_b_staged:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_output_submissions WHERE run_id=? AND agent_execution_id=?)")
+    let first_b_staged:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_output_submissions WHERE run_id=$1 AND agent_execution_id=$2)")
         .bind(h.run.to_string()).bind(first_b.to_string()).fetch_one(&h.pool).await?;
     assert!(
         !first_b_staged,
@@ -1278,22 +1278,22 @@ async fn changed_readset_at_same_generation_never_delivers_prior_private_draft_b
     // workflow record store. Adding it changes the full readset without adding
     // any record/hash or advancing the accepted generation.
     let recovery = RecoveryService::new(h.pool.clone(), h.queue.clone(), event_bus::new_bus(64));
-    Box::pin(recovery.run_startup_repair()).await?;
+    Box::pin(recovery.run_startup_repair_and_drain()).await?;
     // Model an explicit next stage attempt, keeping source A's immutable
     // declaration and the generation unchanged. This is a new work item,
     // rather than the same-item crash restoration route tested separately.
-    sqlx::query("UPDATE work_items SET status='cancelled' WHERE run_id=? AND status IN ('pending','running')")
+    sqlx::query("UPDATE work_items SET status='cancelled' WHERE run_id=$1 AND status IN ('pending','running')")
         .bind(h.run.to_string()).execute(&h.pool).await?;
-    sqlx::query("UPDATE stage_executions SET status='failed' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET status='failed' WHERE id=$1")
         .bind(h.stage.to_string())
         .execute(&h.pool)
         .await?;
     h.stage = StageExecutionId::new();
     h.invoke_id = format!("p114-invoke:{}", h.stage);
     h.task.inputs.push("input.file".to_owned());
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number,iteration) VALUES (?,?,?,'Actual proposal writer retry','running',?,2,1)")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number,iteration) VALUES ($1,$2,$3,'Actual proposal writer retry','running',$4,2,1)")
         .bind(h.stage.to_string()).bind(h.run.to_string()).bind(REFINE).bind(chrono::Utc::now().to_rfc3339()).execute(&h.pool).await?;
-    sqlx::query("UPDATE runs SET status='running' WHERE id=?")
+    sqlx::query("UPDATE runs SET status='running' WHERE id=$1")
         .bind(h.run.to_string())
         .execute(&h.pool)
         .await?;
@@ -1342,30 +1342,30 @@ async fn ordinary_stage_retry_keeps_repaired_tip_and_spent_budget_without_new_au
     let mut h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
     let expected = h.configure_notes_repair(3)?;
     h.interrupt_after_staging().await?;
-    let before: (String, i64) = sqlx::query_as("SELECT root_revision_id,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=?")
+    let before: (String, i64) = sqlx::query_as("SELECT root_revision_id,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=$1")
         .bind(h.run.to_string()).fetch_one(&h.pool).await?;
     assert_eq!(before.1, 1);
     let recovery = RecoveryService::new(h.pool.clone(), h.queue.clone(), event_bus::new_bus(64));
-    Box::pin(recovery.run_startup_repair()).await?;
-    sqlx::query("UPDATE work_items SET status='cancelled' WHERE run_id=? AND status IN ('pending','running')")
+    Box::pin(recovery.run_startup_repair_and_drain()).await?;
+    sqlx::query("UPDATE work_items SET status='cancelled' WHERE run_id=$1 AND status IN ('pending','running')")
         .bind(h.run.to_string()).execute(&h.pool).await?;
-    sqlx::query("UPDATE stage_executions SET status='failed' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET status='failed' WHERE id=$1")
         .bind(h.stage.to_string()).execute(&h.pool).await?;
     h.stage = StageExecutionId::new();
     h.invoke_id = format!("p114-invoke:{}", h.stage);
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number,iteration) VALUES (?,?,?,'Actual proposal writer retry','running',?,2,1)")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number,iteration) VALUES ($1,$2,$3,'Actual proposal writer retry','running',$4,2,1)")
         .bind(h.stage.to_string()).bind(h.run.to_string()).bind(REFINE)
         .bind(chrono::Utc::now().to_rfc3339()).execute(&h.pool).await?;
-    sqlx::query("UPDATE runs SET status='running' WHERE id=?").bind(h.run.to_string()).execute(&h.pool).await?;
+    sqlx::query("UPDATE runs SET status='running' WHERE id=$1").bind(h.run.to_string()).execute(&h.pool).await?;
     h.adapter.repair_crash_mode.store(0, Ordering::SeqCst);
     h.enqueue().await?;
     assert!(h.invoke().await?);
     h.accepted_reply(&expected, 2).await?;
     assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 2, "one full and one short call before retry; no third send");
-    let budgets: Vec<(String, i64)> = sqlx::query_as("SELECT root_revision_id,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=?")
+    let budgets: Vec<(String, i64)> = sqlx::query_as("SELECT root_revision_id,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=$1")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(budgets, [before]);
-    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_successors WHERE run_id=? AND stage_execution_id=?")
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_successors WHERE run_id=$1 AND stage_execution_id=$2")
         .bind(h.run.to_string()).bind(h.stage.to_string()).fetch_one(&h.pool).await?;
     assert_eq!(links, 1);
     Ok(())
@@ -1386,7 +1386,7 @@ async fn p114_ordinary_pass_repairs_existing_wrong_coverage_shape_and_keeps_othe
 
     let revisions: Vec<(String, Option<String>, String)> = sqlx::query_as(
         "SELECT draft_revision_id,parent_revision_id,output_hashes_json
-         FROM workflow_proposal_draft_revisions WHERE run_id=? ORDER BY rowid",
+         FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY rowid",
     ).bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(revisions.len(), 2);
     assert_eq!(revisions[1].1.as_deref(), Some(revisions[0].0.as_str()));
@@ -1410,10 +1410,10 @@ async fn normal_executor_repairs_one_missing_field_without_regenerating_three_ou
         "one root result plus one field-only correction"
     );
     h.accepted_reply(&expected, 2).await?;
-    let settlement:String=sqlx::query_scalar("SELECT f.output_settlement FROM agent_execution_runtime_facts f JOIN agent_executions a ON a.id=f.agent_execution_id WHERE a.stage_execution_id=?")
+    let settlement:String=sqlx::query_scalar("SELECT f.output_settlement FROM agent_execution_runtime_facts f JOIN agent_executions a ON a.id=f.agent_execution_id WHERE a.stage_execution_id=$1")
         .bind(h.stage.to_string()).fetch_one(&h.pool).await?;
     assert_eq!(settlement, "valid_outputs_from_repair");
-    let revisions:Vec<(String,Option<String>,String)>=sqlx::query_as("SELECT draft_revision_id,parent_revision_id,output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=? ORDER BY rowid")
+    let revisions:Vec<(String,Option<String>,String)>=sqlx::query_as("SELECT draft_revision_id,parent_revision_id,output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY rowid")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(revisions.len(), 2);
     assert_eq!(revisions[0].1, None);
@@ -1427,7 +1427,7 @@ async fn normal_executor_repairs_one_missing_field_without_regenerating_three_ou
         );
     }
     assert_ne!(root_hashes[OUTPUTS[2]], child_hashes[OUTPUTS[2]]);
-    let checked:Vec<(String,i64)>=sqlx::query_as("SELECT draft_revision_id,json_extract(checks_json,'$.passed') FROM workflow_proposal_draft_checks WHERE run_id=?")
+    let checked:Vec<(String,i64)>=sqlx::query_as("SELECT draft_revision_id,CASE forge.field(checks_json,'$.passed') WHEN 'true' THEN 1::bigint WHEN 'false' THEN 0::bigint ELSE forge.field(checks_json,'$.passed')::bigint END FROM workflow_proposal_draft_checks WHERE run_id=$1")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert!(
         checked.contains(&(revisions[0].0.clone(), 0)),
@@ -1437,7 +1437,7 @@ async fn normal_executor_repairs_one_missing_field_without_regenerating_three_ou
         checked.contains(&(revisions[1].0.clone(), 1)),
         "child success must be retained: {checked:?}"
     );
-    let publications:i64=sqlx::query_scalar("SELECT count(*) FROM workflow_output_generations WHERE run_id=? AND agent_execution_id IS NOT NULL")
+    let publications:i64=sqlx::query_scalar("SELECT count(*) FROM workflow_output_generations WHERE run_id=$1 AND agent_execution_id IS NOT NULL")
         .bind(h.run.to_string()).fetch_one(&h.pool).await?;
     assert_eq!(publications, 1);
     let requests = h.adapter.requests.lock().unwrap();
@@ -1462,32 +1462,25 @@ async fn normal_executor_repairs_one_missing_field_without_regenerating_three_ou
 async fn accepted_repaired_child_and_work_completion_commit_as_one_transaction() -> Result<()> {
     let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
     let expected = h.configure_notes_repair(0)?;
-    // A deferred FK observes the transaction boundary, not the eventual state
-    // after process_next_item's outer queue completion. It fails at COMMIT if
-    // an accepted author generation still belongs to a running work item.
-    sqlx::raw_sql(
-        "CREATE UNIQUE INDEX p114_work_item_completion_identity ON work_items(id,status);
-         CREATE TABLE p114_atomic_completion_probe (
-           work_item_id TEXT NOT NULL, expected_status TEXT NOT NULL,
-           FOREIGN KEY(work_item_id,expected_status) REFERENCES work_items(id,status)
-             DEFERRABLE INITIALLY DEFERRED
-         );
-         CREATE TRIGGER p114_require_completed_accepted_attempt
-         AFTER INSERT ON workflow_output_generations
-         WHEN NEW.agent_execution_id IS NOT NULL
-         BEGIN
-           INSERT INTO p114_atomic_completion_probe(work_item_id,expected_status)
-           SELECT id,'completed' FROM work_items
-           WHERE run_id=NEW.run_id AND kind='invoke_agent'
-             AND json_extract(payload_json,'$.p058_claimed.agent_execution_id')=NEW.agent_execution_id;
-         END;",
-    ).execute(&h.pool).await?;
+    // A deferred PostgreSQL constraint inspects the exact generation when
+    // COMMIT runs, before an outer queue handler could finish the attempt.
+    let completed=crate::pg_fixture::WriteProbe::at_commit(&h.pool,"workflow_output_generations","INSERT",
+        "NEW.agent_execution_id IS NOT NULL",
+        "IF NOT EXISTS(SELECT 1 FROM public.work_items w JOIN public.work_item_completions c
+            ON c.store_id=w.store_id AND c.work_item_id=w.id AND c.attempt_count=w.attempt_count
+            WHERE w.store_id=NEW.store_id AND w.run_id=NEW.run_id AND w.kind='invoke_agent'
+              AND c.agent_execution_id=NEW.agent_execution_id AND w.status='completed'
+              AND w.xmin=c.xmin AND c.xmin=pg_current_xact_id()::xid)
+         THEN RAISE EXCEPTION 'attempt not completed at commit'; END IF;
+         INSERT INTO @log@(entry) VALUES(NEW.agent_execution_id)",true).await?;
     assert!(h.invoke().await?, "accepted bytes and queue completion must share COMMIT");
+    assert_eq!(completed.entries().await?.len(),1);
+    completed.remove().await?;
     h.accepted_reply(&expected, 2).await?;
-    let state: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=?")
+    let state: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=$1")
         .bind(&h.invoke_id).fetch_one(&h.pool).await?;
     assert_eq!(state, "completed");
-    let advances: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items WHERE id=?")
+    let advances: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items WHERE id=$1")
         .bind(format!("advance-after-invoke:{}", h.invoke_id)).fetch_one(&h.pool).await?;
     assert_eq!(advances, 1, "acceptance enqueues one attempt-bound advancement");
     Ok(())
@@ -1511,7 +1504,7 @@ async fn native_file_writer_publishes_actual_private_files_manifest_index_and_co
     for path in &request.expected_output_paths {
         assert!(!PathBuf::from(path).starts_with(&root), "provider writes must stay outside the source worktree");
     }
-    let completed: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=?")
+    let completed: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=$1")
         .bind(&h.invoke_id).fetch_one(&h.pool).await?;
     assert_eq!(completed, "completed");
     assert_eq!(db::repos::p114_rollout::metrics(&h.pool, Some(h.run)).await?.p114_bundle_publications_total, 1);
@@ -1530,7 +1523,7 @@ async fn p114_ollama_text_real_stock_task_api_and_native_file() -> Result<()> {
         h.accepted_reply(&h.expected(), 2).await?;
         assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 0, "real default manager must not dispatch the fixture");
         let (kind, ended, pid): (String, Option<String>, Option<i64>) = sqlx::query_as(
-            "SELECT process_kind,terminated_at,process_id FROM workflow_proposal_provider_processes WHERE run_id=?")
+            "SELECT process_kind,terminated_at,process_id FROM workflow_proposal_provider_processes WHERE run_id=$1")
             .bind(h.run.to_string()).fetch_one(&h.pool).await?;
         assert_eq!(kind, "bounded_model_api");
         assert!(ended.is_some());
@@ -1565,10 +1558,10 @@ async fn native_file_writer_rejects_partial_files_and_bad_direct_ref_without_api
         h.adapter.file_result_mode.store(mode, Ordering::SeqCst);
         assert!(h.invoke().await.is_err(), "incomplete or unverified private files must be rejected");
         assert_eq!(outputs::current_generation(&h.pool, h.run).await?, 1);
-        let manifests: i64 = sqlx::query_scalar("SELECT count(*) FROM p114_native_file_bundles WHERE run_id=?")
+        let manifests: i64 = sqlx::query_scalar("SELECT count(*) FROM p114_native_file_bundles WHERE run_id=$1")
             .bind(h.run.to_string()).fetch_one(&h.pool).await?;
         assert_eq!(manifests, 0);
-        let roots: i64 = sqlx::query_scalar("SELECT count(*) FROM workflow_output_submissions WHERE run_id=?")
+        let roots: i64 = sqlx::query_scalar("SELECT count(*) FROM workflow_output_submissions WHERE run_id=$1")
             .bind(h.run.to_string()).fetch_one(&h.pool).await?;
         assert_eq!(roots, 0, "bad file receipts cannot stage a private root");
         assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 1);
@@ -1592,7 +1585,7 @@ async fn native_file_staged_repaired_child_recovers_without_reopening_provider_f
     let pinned = engine::workflow_bundle::pin_runtime_at(&h.pool, h.run, 2).await?.unwrap();
     for (name, body) in expected { assert_eq!(pinned.read(&name)?, body); }
     assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 2, "no new full or short send after restart");
-    let lineage: (String, String) = sqlx::query_as("SELECT json_extract(manifest_json,'$.source_agent_execution_id'),json_extract(manifest_json,'$.settling_agent_execution_id') FROM p114_native_file_bundles WHERE run_id=?")
+    let lineage: (String, String) = sqlx::query_as("SELECT forge.field(manifest_json,'$.source_agent_execution_id'),forge.field(manifest_json,'$.settling_agent_execution_id') FROM p114_native_file_bundles WHERE run_id=$1")
         .bind(h.run.to_string()).fetch_one(&h.pool).await?;
     assert_ne!(lineage.0, lineage.1);
     Ok(())
@@ -1611,19 +1604,31 @@ async fn native_file_publication_failure_holds_advance_and_startup_repairs_accep
     assert!(h.invoke().await?);
     h.accepted_reply(&h.expected(), 2).await?;
     assert!(engine::workflow_bundle::pin_runtime_at(&h.pool, h.run, 2).await.is_err());
-    let published: Option<String> = sqlx::query_scalar("SELECT published_at FROM p114_native_file_bundles WHERE run_id=?")
+    let published: Option<String> = sqlx::query_scalar("SELECT published_at FROM p114_native_file_bundles WHERE run_id=$1")
         .bind(h.run.to_string()).fetch_one(&h.pool).await?;
     assert!(published.is_none());
     assert_eq!(db::repos::p114_rollout::metrics(&h.pool, Some(h.run)).await?.p114_bundle_publications_total, 0);
     // The real queued advancement must remain pending at this file boundary.
-    assert!(h.executor.process_next_item().await?);
-    let advance: (String, Option<String>) = sqlx::query_as("SELECT status,last_error FROM work_items WHERE id=?")
+    let advance_id = format!("advance-after-invoke:{}", h.invoke_id);
+    // The scheduler makes an enqueue eligible on its next whole-second tick.
+    // Wait for this exact queued attempt to record its hold.
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            h.executor.process_next_item().await?;
+            let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_items
+                WHERE id=$1 AND status='pending' AND last_error='p114_file_export_pending')")
+                .bind(&advance_id).fetch_one(&h.pool).await?;
+            if held { return anyhow::Ok(()); }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }).await??;
+    let advance: (String, Option<String>) = sqlx::query_as("SELECT status,last_error FROM work_items WHERE id=$1")
         .bind(format!("advance-after-invoke:{}", h.invoke_id)).fetch_one(&h.pool).await?;
     assert_eq!(advance.0, "pending");
     assert_eq!(advance.1.as_deref(), Some("p114_file_export_pending"));
     std::fs::remove_dir_all(&obstruction)?;
     let recovery = RecoveryService::new(h.pool.clone(), h.queue.clone(), event_bus::new_bus(64));
-    Box::pin(recovery.run_startup_repair()).await?;
+    Box::pin(recovery.run_startup_repair_and_drain()).await?;
     let pinned = engine::workflow_bundle::pin_runtime_at(&h.pool, h.run, 2).await?.unwrap();
     for (name, body) in h.expected() { assert_eq!(pinned.read(&name)?, body); }
     assert_eq!(db::repos::p114_rollout::metrics(&h.pool, Some(h.run)).await?.p114_bundle_publications_total, 1);
@@ -1697,7 +1702,7 @@ async fn malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnost
     drop(requests);
 
     let sends: Vec<(String, String)> = sqlx::query_as(
-        "SELECT reconciliation_outcome,result_json FROM workflow_proposal_draft_dispatches WHERE run_id=? ORDER BY rowid",
+        "SELECT reconciliation_outcome,result_json FROM workflow_proposal_draft_dispatches WHERE run_id=$1 ORDER BY rowid",
     )
     .bind(h.run.to_string())
     .fetch_all(&h.pool)
@@ -1721,7 +1726,7 @@ async fn malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnost
         h.run.to_string()
     );
     let revisions: Vec<(String, Option<String>, String)> = sqlx::query_as(
-        "SELECT draft_revision_id,parent_revision_id,output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=? ORDER BY rowid",
+        "SELECT draft_revision_id,parent_revision_id,output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY rowid",
     )
     .bind(h.run.to_string())
     .fetch_all(&h.pool)
@@ -1746,13 +1751,13 @@ async fn malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnost
     }
     assert_ne!(root[OUTPUTS[2]], child[OUTPUTS[2]]);
     let receipts: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_receipts WHERE run_id=?")
+        sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_receipts WHERE run_id=$1")
             .bind(h.run.to_string())
             .fetch_one(&h.pool)
             .await?;
     assert_eq!(receipts, 1);
     let budget: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT budget_limit,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=?",
+        "SELECT budget_limit,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=$1",
     )
     .bind(h.run.to_string())
     .fetch_all(&h.pool)
@@ -1775,13 +1780,13 @@ async fn restart_consumes_recorded_patch_response_without_another_provider_send(
         2,
         "a saved response is replayed, never resent"
     );
-    let dispatches:Vec<(Option<String>,Option<String>)>=sqlx::query_as("SELECT result_json,reconciliation_outcome FROM workflow_proposal_draft_dispatches WHERE run_id=?")
+    let dispatches:Vec<(Option<String>,Option<String>)>=sqlx::query_as("SELECT result_json,reconciliation_outcome FROM workflow_proposal_draft_dispatches WHERE run_id=$1")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(dispatches.len(), 1);
     assert!(dispatches[0].0.is_some());
     assert_eq!(dispatches[0].1.as_deref(), Some("applied"));
     let revision_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_revisions WHERE run_id=?")
+        sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_revisions WHERE run_id=$1")
             .bind(h.run.to_string())
             .fetch_one(&h.pool)
             .await?;
@@ -1802,17 +1807,17 @@ async fn restart_holds_unknown_prior_send_without_refunding_budget_or_sending_ag
     );
     assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 2);
     assert_eq!(outputs::current_generation(&h.pool, h.run).await?, 1);
-    let held:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_proposal_draft_checks WHERE run_id=? AND json_extract(checks_json,'$.failure_summary')='p114_repair_send_requires_reconciliation')")
+    let held:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_proposal_draft_checks WHERE run_id=$1 AND forge.field(checks_json,'$.failure_summary')='p114_repair_send_requires_reconciliation')")
         .bind(h.run.to_string()).fetch_one(&h.pool).await?;
     assert!(held, "hold must identify the unresolved send");
     let budget: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT budget_limit,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=?",
+        "SELECT budget_limit,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=$1",
     )
     .bind(h.run.to_string())
     .fetch_all(&h.pool)
     .await?;
     assert_eq!(budget, [(2, 1)]);
-    let unknown:i64=sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_dispatches WHERE run_id=? AND result_json IS NULL AND reconciled_at IS NULL")
+    let unknown:i64=sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_dispatches WHERE run_id=$1 AND result_json IS NULL AND reconciled_at IS NULL")
         .bind(h.run.to_string()).fetch_one(&h.pool).await?;
     assert_eq!(unknown, 1);
     Ok(())
@@ -1829,7 +1834,7 @@ async fn double_restart_keeps_original_root_child_and_budget_after_intermediate_
         .unwrap()
         .to_string();
     let recovery = RecoveryService::new(h.pool.clone(), h.queue.clone(), event_bus::new_bus(64));
-    Box::pin(recovery.run_startup_repair()).await?;
+    Box::pin(recovery.run_startup_repair_and_drain()).await?;
     h.due().await?;
     let middle = engine::executor::claim_next_invoke_agent_with_start(&h.pool)
         .await?
@@ -1837,7 +1842,7 @@ async fn double_restart_keeps_original_root_child_and_budget_after_intermediate_
     assert_eq!(middle.work_item_id, h.invoke_id);
     // Seed the durable middle checkpoint through the same public persistence
     // boundary used by the executor, before its validation/acceptance resumes.
-    sqlx::query("UPDATE work_items SET payload_json=json_set(payload_json,'$.workflow_data_plane','forge_api_v1','$.workflow_output_generation',1,'$.workflow_output_execution',?1) WHERE id=?2 AND status='running' AND json_extract(payload_json,'$.p058_claimed.agent_execution_id')=?1")
+    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('workflow_data_plane','forge_api_v1','workflow_output_generation',1,'workflow_output_execution',$1::text))::text WHERE id=$2 AND status='running' AND forge.field(payload_json,'$.p058_claimed.agent_execution_id')=$1")
         .bind(middle.agent_execution_id.to_string()).bind(&h.invoke_id).execute(&h.pool).await?;
     let retained = outputs::interrupted_submission(
         &h.pool,
@@ -1871,11 +1876,11 @@ async fn double_restart_keeps_original_root_child_and_budget_after_intermediate_
         2,
         "neither restart may regenerate or resend the correction"
     );
-    let roots:Vec<String>=sqlx::query_scalar("SELECT source_agent_execution_id FROM workflow_proposal_draft_revisions WHERE run_id=? AND parent_revision_id IS NULL")
+    let roots:Vec<String>=sqlx::query_scalar("SELECT source_agent_execution_id FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND parent_revision_id IS NULL")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(roots, [original]);
     let revisions: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_revisions WHERE run_id=?")
+        sqlx::query_scalar("SELECT count(*) FROM workflow_proposal_draft_revisions WHERE run_id=$1")
             .bind(h.run.to_string())
             .fetch_one(&h.pool)
             .await?;
@@ -1884,7 +1889,7 @@ async fn double_restart_keeps_original_root_child_and_budget_after_intermediate_
         "the original root and child must remain the only revisions"
     );
     let budget: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT budget_limit,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=?",
+        "SELECT budget_limit,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=$1",
     )
     .bind(h.run.to_string())
     .fetch_all(&h.pool)
@@ -1932,7 +1937,7 @@ async fn semantic_stderr_repair_updates_three_outputs_and_preserves_passing_stat
     );
     h.accepted_reply(&encode_bundle(&after), 3).await?;
     let checks: Vec<String> =
-        sqlx::query_scalar("SELECT checks_json FROM workflow_proposal_draft_checks WHERE run_id=?")
+        sqlx::query_scalar("SELECT checks_json FROM workflow_proposal_draft_checks WHERE run_id=$1")
             .bind(h.run.to_string())
             .fetch_all(&h.pool)
             .await?;
@@ -1975,7 +1980,7 @@ async fn semantic_stderr_repair_updates_three_outputs_and_preserves_passing_stat
         );
         assert_eq!(check["implementation_sha256"].as_str().unwrap().len(), 64);
     }
-    let hashes:Vec<String>=sqlx::query_scalar("SELECT output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=? ORDER BY rowid")
+    let hashes:Vec<String>=sqlx::query_scalar("SELECT output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY rowid")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(hashes.len(), 2);
     let root: Value = serde_json::from_str(&hashes[0])?;
@@ -2016,7 +2021,7 @@ async fn semantic_false_status_claim_remains_held_after_bounded_author_amendment
         "the original result permits at most two charged corrections"
     );
     let checks: Vec<String> =
-        sqlx::query_scalar("SELECT checks_json FROM workflow_proposal_draft_checks WHERE run_id=?")
+        sqlx::query_scalar("SELECT checks_json FROM workflow_proposal_draft_checks WHERE run_id=$1")
             .bind(h.run.to_string())
             .fetch_all(&h.pool)
             .await?;
@@ -2030,7 +2035,7 @@ async fn semantic_false_status_claim_remains_held_after_bounded_author_amendment
                 .any(|entry| entry["issue_id"] == "P070-OBS-R14-001"
                     && !entry["failures"].as_array().unwrap().is_empty()))));
     let budget: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT budget_limit,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=?",
+        "SELECT budget_limit,grants_issued FROM workflow_proposal_draft_heads WHERE run_id=$1",
     )
     .bind(h.run.to_string())
     .fetch_all(&h.pool)
@@ -2078,7 +2083,7 @@ async fn active_stock_escalation_policy_still_holds_unaccounted_provider_process
     let h = Harness::new(REFINE, "fixture", 9, true, 1).await?;
     h.enable_writer_escalation().await?;
     h.interrupt_after_staging().await?;
-    sqlx::query("DELETE FROM workflow_proposal_provider_processes WHERE run_id=?")
+    sqlx::query("DELETE FROM workflow_proposal_provider_processes WHERE run_id=$1")
         .bind(h.run.to_string()).execute(&h.pool).await?;
     let error = h
         .recover_and_invoke()
@@ -2088,7 +2093,7 @@ async fn active_stock_escalation_policy_still_holds_unaccounted_provider_process
         format!("{error:#}").contains("p058_startup_force_detach_replay"),
         "{error:#}"
     );
-    let statuses:(String,String,String)=sqlx::query_as("SELECT r.status,s.status,w.status FROM work_items w JOIN runs r ON r.id=w.run_id JOIN stage_executions s ON s.id=json_extract(w.payload_json,'$.stage_execution_id') WHERE w.id=?")
+    let statuses:(String,String,String)=sqlx::query_as("SELECT r.status,s.status,w.status FROM work_items w JOIN runs r ON r.id=w.run_id JOIN stage_executions s ON s.id=forge.field(w.payload_json,'$.stage_execution_id') WHERE w.id=$1")
         .bind(&h.invoke_id).fetch_one(&h.pool).await?;
     assert_eq!(
         statuses,
@@ -2165,7 +2170,7 @@ async fn p114_native_owned_crash_cutpoints() -> Result<()> {
         }
         let pre_commit = matches!(point, "during_second_file" | "before_commit");
         assert_eq!(outputs::current_generation(&reopened, run).await?, if pre_commit {1} else {2});
-        let rows: Vec<(i64, Option<String>)> = sqlx::query_as("SELECT generation,published_at FROM p114_native_file_bundles WHERE run_id=?")
+        let rows: Vec<(i64, Option<String>)> = sqlx::query_as("SELECT generation,published_at FROM p114_native_file_bundles WHERE run_id=$1")
             .bind(run.to_string()).fetch_all(&reopened).await?;
         if pre_commit {
             assert!(rows.is_empty());
@@ -2204,10 +2209,10 @@ async fn p114_native_owned_crash_cutpoints() -> Result<()> {
         for (name, body) in expected { assert_eq!(pinned.read(&name)?, body); }
         assert_eq!(h.adapter.calls.load(Ordering::SeqCst), usize::from(point == "during_second_file"));
         assert_eq!(std::fs::read_to_string(root.join("provider-calls.jsonl"))?.lines().count(), 2);
-        let completed: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=?")
+        let completed: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=$1")
             .bind(&h.invoke_id).fetch_one(&h.pool).await?;
         assert_eq!(completed, "completed");
-        let advances: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items WHERE id=?")
+        let advances: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items WHERE id=$1")
             .bind(format!("advance-after-invoke:{}", h.invoke_id)).fetch_one(&h.pool).await?;
         assert_eq!(advances, 1);
         assert_eq!(db::repos::p114_rollout::metrics(&h.pool, Some(run)).await?.p114_bundle_publications_total, 1);
@@ -2279,7 +2284,7 @@ async fn sigkill_after_repaired_acceptance_preserves_completed_work_and_single_a
     let adapter = Arc::new(WriterAdapter::new(reopened.clone(), "fixture", expected.clone(), false));
     let (queue, _) = Harness::runtime(reopened.clone(), adapter.clone());
     let recovery = RecoveryService::new(reopened.clone(), queue, event_bus::new_bus(64));
-    Box::pin(recovery.run_startup_repair()).await?;
+    Box::pin(recovery.run_startup_repair_and_drain()).await?;
     assert_eq!(outputs::current_generation(&reopened, run).await?, 2);
     for (name, body) in expected {
         let accepted = outputs::read_at(&reopened, run, &name, 2).await?.unwrap();
@@ -2287,13 +2292,13 @@ async fn sigkill_after_repaired_acceptance_preserves_completed_work_and_single_a
         assert_eq!(accepted.sha256, db::evidence_spool::sha256_hex(body.as_bytes()));
     }
     let invoke = marker["invoke_id"].as_str().unwrap();
-    let state: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=?")
+    let state: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=$1")
         .bind(invoke).fetch_one(&reopened).await?;
     assert_eq!(state, "completed");
-    let advances: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items WHERE id=?")
+    let advances: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items WHERE id=$1")
         .bind(format!("advance-after-invoke:{invoke}")).fetch_one(&reopened).await?;
     assert_eq!(advances, 1);
-    let executions: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_executions a JOIN stage_executions s ON s.id=a.stage_execution_id WHERE s.run_id=?")
+    let executions: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_executions a JOIN stage_executions s ON s.id=a.stage_execution_id WHERE s.run_id=$1")
         .bind(run.to_string()).fetch_one(&reopened).await?;
     assert_eq!(executions, 1);
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 0);
@@ -2406,7 +2411,7 @@ async fn sigkill_of_executor_test_process_preserves_root_and_avoids_second_autho
             .count(),
         1
     );
-    let sources:Vec<String>=sqlx::query_scalar("SELECT source_agent_execution_id FROM workflow_proposal_draft_revisions WHERE run_id=? AND parent_revision_id IS NULL")
+    let sources:Vec<String>=sqlx::query_scalar("SELECT source_agent_execution_id FROM workflow_proposal_draft_revisions WHERE run_id=$1 AND parent_revision_id IS NULL")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(
         sources,
@@ -2431,3 +2436,8 @@ mod p114_matched_native;
 
 #[path = "support/p114_transport_cost.rs"]
 mod p114_transport_cost;
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

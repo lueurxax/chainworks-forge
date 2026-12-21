@@ -36,7 +36,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::Serialize;
 use sha2::Digest;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
@@ -277,7 +277,7 @@ pub async fn verify_spool_file(
 /// not insert any metadata rows.  All counters are still updated so callers
 /// get a faithful inventory of what *would* be recovered.
 pub async fn sweep_evidence_orphans(
-    pool: &SqlitePool,
+    pool: &PgPool,
     artifact_root: &Path,
     run_id: Option<&str>,
     max_files: u64,
@@ -434,7 +434,7 @@ enum OrphanCandidateOutcome {
 }
 
 async fn recover_orphan_candidate(
-    pool: &SqlitePool,
+    pool: &PgPool,
     canonical_artifact_root: &Path,
     absolute_path: &Path,
     run_id_filter: Option<&str>,

@@ -1,21 +1,26 @@
 use chrono::Utc;
-use db::repos::{artifact_contracts, rollout_contract_checks};
-use domain::artifact_contracts::ActiveArtifactGenerationInput;
-use domain::ids::{ArtifactId, RunId};
+use db::repos::{artifact_contracts, ideas, rollout_contract_checks, runs};
+use domain::artifact_contracts::{ActiveArtifactGenerationInput, ArtifactContractOverrideInput};
+use domain::idea::{Idea, IdeaStatus};
+use domain::ids::{ArtifactId, IdeaId, RunId};
+use domain::run::{Run, RunStatus};
 
-#[path = "../../../test-support/northbound/contracts.rs"]
-mod fixtures;
-use fixtures::test_pool;
-
-async fn seed_p094_boundary_status(pool: &sqlx::SqlitePool, run_id: RunId) {
-    fixtures::seed_p094_boundary_status(pool, run_id, "p094-mcp").await;
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(
+        &pool,
+        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
+    )
+    .await
+    .unwrap();
+    pool
 }
 
 fn principal(class: auth::PrincipalClass) -> auth::Principal {
     auth::Principal::new("p", class)
 }
 
-async fn seed_p094_release_rollout_contract(pool: &sqlx::SqlitePool, run_id: RunId) {
+async fn seed_p094_release_rollout_contract(pool: &sqlx::PgPool, run_id: RunId) {
     use rollout_contract_checks::{
         ProjectionIntegrity, RolloutContractDecision, RolloutContractEnforcementMode,
         RolloutContractLifecycleState, RolloutContractStatus, UpsertRolloutContractCheck,
@@ -410,5 +415,7 @@ async fn artifacts_override_contract_attaches_ambient_mcp_request_id_to_journal(
     );
 }
 
-#[path = "../../domain/test-support/records.rs"]
-mod test_records;
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

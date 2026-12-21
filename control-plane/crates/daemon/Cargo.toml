@@ -7,6 +7,13 @@ edition = "2021"
 name = "control-plane"
 path = "src/main.rs"
 
+# The historical stdio and quarantine controls need unmodified stdin/stdout
+# and CLI arguments. The ordinary libtest runner owns both.
+[[test]]
+name = "historical_control"
+path = "tests/support/historical_control.rs"
+harness = false
+
 [dependencies]
 domain = { path = "../domain" }
 db = { path = "../db" }

@@ -1,6 +1,7 @@
-#[path = "fixtures/executor_queue.rs"]
-mod executor_queue;
-use executor_queue::process_due_item;
+#[path = "support/p117_historical_upload.rs"]
+mod p117_historical_upload;
+#[path = "support/p117_release_supervision.rs"]
+mod p117_release_supervision;
 #[path = "support/versioned_release_pairs.rs"]
 mod versioned_release_pairs;
 
@@ -9,7 +10,6 @@ use std::process::Command;
 use std::sync::Arc;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{agent_executions, artifacts, ideas, runs, stages};
 use db::writer::{register_shared_writer, DbWriter};
 use domain::agent::AgentStatus;
@@ -26,10 +26,10 @@ use engine::release::git::GitReleaseService;
 use engine::release::receipt::DeliveryReceiptBuilder;
 use engine::work_queue::WorkQueue;
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
         .await
-        .expect("in-memory pool failed");
+        .expect("isolated PostgreSQL owner");
     register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
         .await
         .expect("register shared writer");
@@ -195,7 +195,7 @@ fn configure_release_plan_paths(run: &mut Run) {
 }
 
 // boundary-no-op: the release scenarios use the same queue, executor and caller payloads.
-fn release_executor(pool: &sqlx::SqlitePool) -> (WorkQueue, BackgroundExecutor) {
+fn release_executor(pool: &sqlx::PgPool) -> (WorkQueue, BackgroundExecutor) {
     let events = event_bus::new_bus(16);
     let work_queue = WorkQueue::new(pool.clone());
     let orchestrator = Arc::new(Orchestrator::new(
@@ -242,7 +242,7 @@ async fn enqueue_release_agent(
 }
 
 async fn persist_json_artifact<T: serde::Serialize>(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     stage_id: &str,
     agent_id: &str,
@@ -553,6 +553,7 @@ async fn versioned_release_receipts(review_context_v1: bool) {
     let pool = test_pool().await;
     let temp = tempfile::tempdir().unwrap();
     let (repo, remote) = init_release_repo(temp.path());
+    versioned_release_pairs::install_build_fixture(&repo);
     let hook = Path::new(&remote).join("hooks/post-receive");
     std::fs::write(&hook, "#!/bin/sh\ncat >> p117-received-updates\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -595,6 +596,9 @@ async fn versioned_release_receipts(review_context_v1: bool) {
         if name == "delivery_receipt" {
             let body: serde_json::Value = serde_json::from_str(&record.content).unwrap();
             assert_eq!(body["release_result"]["commit_sha"], hash);
+            let lane = &body["rollout_contract_readback"];
+            assert_eq!(lane["input_generation"],record.base_generation);
+            assert_eq!(lane["accepted_generation"],generation);
             if review_context_v1 {
                 assert!(record.agent_execution_id.is_none());
                 assert_eq!(
@@ -623,7 +627,7 @@ async fn versioned_release_receipts(review_context_v1: bool) {
         }
     }
     let states: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT status, evidence_root FROM side_effects WHERE run_id = ? ORDER BY created_at",
+        "SELECT status, evidence_root FROM side_effects WHERE run_id = $1 ORDER BY created_at",
     )
     .bind(run_id.to_string())
     .fetch_all(&pool)
@@ -633,7 +637,7 @@ async fn versioned_release_receipts(review_context_v1: bool) {
     let indexed_receipts: Vec<String> = sqlx::query_scalar(
         "SELECT a.name FROM side_effect_settlements s JOIN artifacts a ON a.id=s.receipt_artifact_id
          JOIN side_effects e ON e.id=s.side_effect_id AND e.run_id=a.run_id
-         WHERE a.run_id=? ORDER BY a.name",
+         WHERE a.run_id=$1 ORDER BY a.name",
     )
     .bind(run_id.to_string())
     .fetch_all(&pool)
@@ -647,12 +651,12 @@ async fn versioned_release_receipts(review_context_v1: bool) {
         engine::side_effects::DurableEffectCoordinator::new(pool.clone(), "test-watchdog".into());
     assert_eq!(watchdog.watchdog_pass().await.unwrap(), 0);
     sqlx::query("UPDATE side_effects SET observed_evidence_summary_json=
-        json_set(observed_evidence_summary_json,'$.sha256','tampered')
-        WHERE run_id=? AND json_extract(observed_evidence_summary_json,'$.output_name')='git_push_receipt'")
+        (observed_evidence_summary_json::jsonb||jsonb_build_object('sha256','tampered'))::text
+        WHERE run_id=$1 AND forge.field(observed_evidence_summary_json,'$.output_name')='git_push_receipt'")
         .bind(run_id.to_string()).execute(&pool).await.unwrap();
     assert_eq!(watchdog.watchdog_pass().await.unwrap(), 1);
     let unresolved: String = sqlx::query_scalar("SELECT status FROM side_effects
-        WHERE run_id=? AND json_extract(observed_evidence_summary_json,'$.output_name')='git_push_receipt'")
+        WHERE run_id=$1 AND forge.field(observed_evidence_summary_json,'$.output_name')='git_push_receipt'")
         .bind(run_id.to_string()).fetch_one(&pool).await.unwrap();
     assert_eq!(unresolved, "needs_reconciliation");
     assert_eq!(
@@ -661,6 +665,462 @@ async fn versioned_release_receipts(review_context_v1: bool) {
     );
     assert!(!Path::new(&repo).join(".chainworks/release").exists());
     assert!(!artifact_root.join("evidence").exists());
+}
+
+#[tokio::test]
+async fn versioned_release_rejects_an_unsupported_target_before_git() {
+    Box::pin(unsupported_target_before_git(false)).await;
+}
+
+#[tokio::test]
+async fn versioned_split_release_rejects_an_unsupported_target_before_git() {
+    Box::pin(unsupported_target_before_git(true)).await;
+}
+
+async fn unsupported_target_before_git(split_stages: bool) {
+    enable_release_side_effects();
+    let pool = test_pool().await;
+    let temp = tempfile::tempdir().unwrap();
+    let (repo, remote) = init_release_repo(temp.path());
+    git(Path::new(&repo), &["branch", "main"]);
+    let idea = make_idea(IdeaId::new());
+    let id = RunId::new();
+    let stage = StageExecutionId::new();
+    let mut run = make_run(id, idea.id, &repo, temp.path().to_str().unwrap());
+    configure_release_plan_paths(&mut run);
+    if split_stages {
+        // Put the second task in a separate reachable stage in the frozen plan.
+        let mut definition: serde_yaml::Value = serde_yaml::from_str(
+            &std::fs::read_to_string(run.workflow_yaml_path.as_deref().unwrap()).unwrap(),
+        )
+        .unwrap();
+        let states = definition["states"].as_mapping_mut().unwrap();
+        let git = states.get_mut("state_11_manual_release").unwrap();
+        let connect = git["run_after_approval"]["sequence"]
+            .as_sequence_mut()
+            .unwrap()
+            .pop()
+            .unwrap();
+        let prior = git["transitions"].clone();
+        git["transitions"][0]["to"] = "connect_after_git".into();
+        states.insert(
+            "connect_after_git".into(),
+            serde_yaml::to_value(serde_json::json!({
+                "label": "Connect", "owner": "build_archive_and_push_connect",
+                "run":{"sequence":[connect]}, "transitions":prior
+            }))
+            .unwrap(),
+        );
+        let split = temp.path().join("split.yaml");
+        std::fs::write(&split, serde_yaml::to_string(&definition).unwrap()).unwrap();
+        run.workflow_yaml_path = Some(split.to_str().unwrap().into());
+    }
+    let admission = test_pool().await;
+    ideas::insert(&admission, &idea).await.unwrap();
+    let handler = engine::command_handler::CommandHandler::new(
+        admission.clone(),
+        event_bus::new_bus(8),
+        WorkQueue::new(admission.clone()),
+    );
+    let command = domain::commands::Command::StartRun(domain::commands::StartRunCmd {
+        idea_id: idea.id,
+        workflow_id: run.workflow_id.clone(),
+        workflow_title: run.workflow_title.clone(),
+        workspace_root: repo.clone(),
+        artifact_root: run.artifact_root.clone(),
+        workflow_yaml_path: run.workflow_yaml_path.clone().unwrap(),
+        agent_catalog_yaml_path: run.agent_catalog_yaml_path.clone().unwrap(),
+        delivery_configuration_json: run.delivery_configuration_json.clone(),
+        review_routing_json: None,
+        rollout_contract_preflight_policy_json: None,
+        closeout_readiness_mode: None,
+    });
+    let outcome =
+        Box::pin(handler.handle(command, domain::commands::CallerContext::test_fixture()))
+            .await
+            .unwrap();
+    let engine::command_handler::CommandResult::StartRunBlockedByDeliveryPreflight(blocked) =
+        outcome.result
+    else {
+        panic!("run admission accepted an unsupported Connect target");
+    };
+    assert!(blocked
+        .delivery_preflight
+        .checks
+        .iter()
+        .any(|c| c.id == "verified_connect_receiver" && !c.passed));
+    assert!(blocked
+        .delivery_preflight
+        .checks
+        .iter()
+        .all(|c| c.passed || c.id == "verified_connect_receiver"));
+    let counts: (i64, i64) =
+        sqlx::query_as("SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM work_items)")
+            .fetch_one(&admission)
+            .await
+            .unwrap();
+    assert_eq!(counts, (0, 0));
+    // Dispatch protects previously admitted snapshots with the same split.
+    let executor = versioned_release_pairs::start(
+        &pool,
+        run,
+        &make_stage(stage, id, "state_11_manual_release"),
+        &idea,
+        false,
+    )
+    .await;
+    let err = process_until_publish_failure(&executor).await;
+    assert!(
+        err.to_string().contains("verified_receiver_unavailable"),
+        "{err:#}"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM side_effects WHERE run_id=$1")
+        .bind(id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    assert!(!Path::new(&remote).join("refs/heads/release/test").exists());
+}
+
+#[tokio::test]
+async fn versioned_connect_builds_the_pushed_revision_after_the_checkout_changes() {
+    enable_release_side_effects();
+    let temp = tempfile::tempdir().unwrap();
+    let pool = test_pool().await;
+    let (repo, remote) = init_release_repo(temp.path());
+    versioned_release_pairs::install_build_fixture(&repo);
+    let project = Path::new(&repo).join("Fixture.xcodeproj/project.pbxproj");
+    let definition = std::fs::read_to_string(&project)
+        .unwrap()
+        .replace(
+            "buildPhases = (00000000000000000000000C);",
+            "buildPhases = (00000000000000000000000C, 00000000000000000000000F);",
+        )
+        .replace(
+            " objects = {",
+            r#" objects = {
+  00000000000000000000000F = {
+   isa = PBXShellScriptBuildPhase;
+   buildActionMask = 2147483647;
+   files = ();
+   outputPaths = ("$(CONFIGURATION_BUILD_DIR)/bundled-daemon-build-sha.txt");
+   runOnlyForDeploymentPostprocessing = 0;
+   shellPath = /bin/sh;
+   shellScript = "sh stamp.sh";
+  };"#,
+        );
+    std::fs::write(&project, definition).unwrap();
+    // Match the Git identity read by the host application's embed phase.
+    std::fs::write(Path::new(&repo).join("stamp.sh"), r#"
+cd "$SRCROOT/Sources"
+{ git rev-parse --short HEAD 2>/dev/null || echo dev; } > "$CONFIGURATION_BUILD_DIR/bundled-daemon-build-sha.txt"
+"#).unwrap();
+    let source = Path::new(&repo).join("Sources/main.c");
+    let module = |marker: &str| {
+        format!("#include <stdio.h>\nint main(void) {{ puts(\"{marker}\"); return 0; }}\n")
+    };
+    std::fs::write(&source, module("P117_ACCEPTED_REVISION")).unwrap();
+    let idea = make_idea(IdeaId::new());
+    let id = RunId::new();
+    let stage = make_stage(StageExecutionId::new(), id, "state_11_manual_release");
+    let mut run = make_run(id, idea.id, &repo, temp.path().to_str().unwrap());
+    configure_release_plan_paths(&mut run);
+    let storage = temp.path().join("receiver");
+    let receiver = versioned_release_pairs::p117_receiver::Receiver::start(&storage, false);
+    let mut config: DeliveryConfiguration =
+        serde_json::from_str(run.delivery_configuration_json.as_ref().unwrap()).unwrap();
+    config.release_target_id = Some(receiver.target.clone());
+    run.delivery_configuration_json = Some(serde_json::to_string(&config).unwrap());
+    let executor = versioned_release_pairs::start(&pool, run, &stage, &idea, false).await;
+    versioned_release_pairs::drive_to_generation(&pool, id, &executor, 1).await;
+    assert_eq!(
+        git_output(
+            Path::new(&remote),
+            &["show", "refs/heads/release/test:Sources/main.c"]
+        ),
+        module("P117_ACCEPTED_REVISION")
+    );
+    std::fs::write(&source, module("P117_UPDATED_HEAD")).unwrap();
+    git(Path::new(&repo), &["commit", "-am", "later revision"]);
+    std::fs::write(&source, module("P117_UNSTAGED_BYTES")).unwrap();
+    versioned_release_pairs::drive_to_generation(&pool, id, &executor, 2).await;
+    let db = crate::pg_fixture::open(&format!(
+        "{}?mode=ro",
+        storage.join("receiver.db").display()
+    ))
+    .await
+    .unwrap();
+    let upload: String = sqlx::query_scalar("SELECT upload_id FROM uploads")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let executable = Command::new("/usr/bin/tar")
+        .arg("-xOf")
+        .arg(storage.join(&upload))
+        .arg("./Fixture")
+        .output()
+        .unwrap();
+    assert!(executable.status.success());
+    let stamp = Command::new("/usr/bin/tar")
+        .arg("-xOf")
+        .arg(storage.join(&upload))
+        .arg("./bundled-daemon-build-sha.txt")
+        .output()
+        .unwrap();
+    assert!(
+        stamp.status.success(),
+        "Xcode phase did not write the stamp"
+    );
+    assert_eq!(
+        String::from_utf8(stamp.stdout).unwrap(),
+        git_output(
+            Path::new(&remote),
+            &["rev-parse", "--short", "refs/heads/release/test"]
+        ),
+        "Xcode phase must see the pushed HEAD in its own Git repository"
+    );
+    let bytes = String::from_utf8_lossy(&executable.stdout);
+    assert!(
+        bytes.contains("P117_ACCEPTED_REVISION"),
+        "receiver executable must contain the marker from the pushed commit"
+    );
+    assert!(!bytes.contains("P117_UPDATED_HEAD") && !bytes.contains("P117_UNSTAGED_BYTES"));
+    assert_eq!(
+        std::fs::read_to_string(source).unwrap(),
+        module("P117_UNSTAGED_BYTES")
+    );
+}
+
+#[tokio::test]
+async fn versioned_connect_lost_acknowledgement_holds_without_another_upload() {
+    Box::pin(p117_connect_lost_acknowledgement()).await;
+}
+
+async fn p117_connect_lost_acknowledgement() {
+    use db::repos::{side_effects, work_items, workflow_outputs};
+    use engine::release::connect_recovery;
+
+    enable_release_side_effects();
+    let temp = tempfile::tempdir().unwrap();
+    let db_url = format!("{}", temp.path().join("run.db").display());
+    let pool = crate::pg_fixture::open(&db_url).await.unwrap();
+    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    let (repo, _) = init_release_repo(temp.path());
+    versioned_release_pairs::install_build_fixture(&repo);
+    let idea = make_idea(IdeaId::new());
+    let run_id = RunId::new();
+    let stage = StageExecutionId::new();
+    let artifact_root = temp.path().join("artifacts");
+    std::fs::create_dir(&artifact_root).unwrap();
+    let mut run = make_run(run_id, idea.id, &repo, artifact_root.to_str().unwrap());
+    configure_release_plan_paths(&mut run);
+    let storage = temp.path().join("receiver");
+    let receiver = versioned_release_pairs::p117_receiver::Receiver::start(&storage, true);
+    let mut config: DeliveryConfiguration =
+        serde_json::from_str(run.delivery_configuration_json.as_deref().unwrap()).unwrap();
+    config.release_target_id = Some(receiver.target.clone());
+    run.delivery_configuration_json = Some(serde_json::to_string(&config).unwrap());
+    let executor = versioned_release_pairs::start(
+        &pool,
+        run,
+        &make_stage(stage, run_id, "state_11_manual_release"),
+        &idea,
+        false,
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(60),async {
+        loop {
+            let _=Box::pin(executor.process_next_item()).await.unwrap();
+            let held:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM side_effects WHERE run_id=$1 AND effect_kind='connect_upload' AND status='needs_reconciliation')")
+                .bind(run_id.to_string()).fetch_one(&pool).await.unwrap();
+            if held {break}
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+    }).await.expect("receiver acceptance must leave a durable unknown-effect hold");
+    let head = workflow_outputs::current_generation(&pool, run_id)
+        .await
+        .unwrap();
+    assert!(
+        workflow_outputs::read_at(&pool, run_id, "connect_upload_receipt", head)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (id,item):(String,String)=sqlx::query_as("SELECT e.id,w.id FROM side_effects e JOIN work_items w ON w.run_id=e.run_id AND forge.field(w.payload_json,'$.workflow_output_execution')=e.agent_execution_id WHERE e.effect_kind='connect_upload' AND e.run_id=$1 AND w.status='running'")
+        .bind(run_id.to_string()).fetch_one(&pool).await.unwrap();
+    drop(executor);
+    pool.close().await;
+    let pool = crate::pg_fixture::open(&db_url).await.unwrap();
+    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    work_items::requeue_running_invoke_agent_on_startup(&pool, Utc::now(), "restart")
+        .await
+        .unwrap();
+    let item_status = |pool: sqlx::PgPool, item: String| async move {
+        sqlx::query_scalar::<_, String>("SELECT status FROM work_items WHERE id=$1")
+            .bind(item)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(item_status(pool.clone(), item.clone()).await, "running");
+    assert_eq!(
+        work_items::requeue_running_preclaimed_invoke_for_stage(
+            &pool,
+            run_id,
+            stage,
+            "state_11_manual_release"
+        )
+        .await
+        .unwrap(),
+        0
+    );
+    // Duplicate transport delivery after restart: retain the original payload, ID
+    // and grant, and submit that exact row to the normal worker claim path.
+    sqlx::query("UPDATE work_items SET status='pending',scheduled_at='2000-01-01T00:00:00Z' WHERE id=$1 AND status='running'")
+        .bind(&item).execute(&pool).await.unwrap();
+    let executor = versioned_release_pairs::restart(&pool);
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        while item_status(pool.clone(), item.clone()).await == "pending" {
+            let _ = Box::pin(executor.process_next_item()).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("worker must claim the original redelivered row");
+    assert_eq!(item_status(pool.clone(), item.clone()).await, "running");
+    let id = domain::side_effect::SideEffectId::from_str(&id);
+    let effect = side_effects::find_by_id(&pool, &id).await.unwrap().unwrap();
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let handler = engine::command_handler::CommandHandler::new(
+        pool.clone(),
+        event_bus::new_bus(8),
+        WorkQueue::new(pool.clone()),
+    );
+    let force = Box::pin(handler.handle(
+        domain::commands::Command::ForceReconcileSideEffect(domain::commands::ForceReconcileSideEffectCmd {
+            effect_id: id.to_string(), request_id: request_id.clone(),
+            decision_json: serde_json::json!({"schema_version":"side_effect_decision_v1","decision":"manual_verified","operator_notes":"simulated operator observation"}).to_string(),
+        }),
+        domain::commands::CallerContext::mcp("operator", &domain::PrincipalClass::Operator, "side_effects.force_reconcile").with_request_id(request_id),
+    )).await;
+    assert!(
+        force.err().is_some_and(|e| e
+            .to_string()
+            .contains("effects.clear_after_manual_verification")),
+        "force must preserve the Connect hold for verified settlement"
+    );
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM workflow_native_release_holds WHERE run_id=$1)",
+    )
+    .bind(run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(held);
+    let observed: sqlx::PgPool = crate::pg_fixture::open(&format!(
+        "{}?mode=ro",
+        storage.join("receiver.db").display()
+    ))
+    .await
+    .unwrap();
+    let upload_id: String = sqlx::query_scalar("SELECT upload_id FROM uploads")
+        .fetch_one(&observed)
+        .await
+        .unwrap();
+    let stored = storage.join(upload_id);
+    let bytes = std::fs::read(&stored).unwrap();
+    std::fs::write(&stored, b"incomplete receiver artifact").unwrap();
+    let unverified = connect_recovery::observe(&pool, &effect).await;
+    assert_eq!(unverified.report["status"], "unavailable");
+    let mut tx = db::writer::begin_repository_transaction(&pool,"test.release.recovery").await.unwrap();
+    assert!(connect_recovery::clear_tx(
+        &mut tx,
+        &id,
+        &unverified,
+        &uuid::Uuid::new_v4().to_string(),
+        "{}",
+        "x",
+        "test"
+    )
+    .await
+    .is_err());
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        workflow_outputs::current_generation(&pool, run_id)
+            .await
+            .unwrap(),
+        head
+    );
+    std::fs::write(&stored, bytes).unwrap();
+    let check = connect_recovery::observe(&pool, &effect).await;
+    assert_eq!(check.report["status"], "verified");
+    let decision=serde_json::json!({"decision":"manual_verified","effect_id":id,"verified_upload_id":check.report["upload_id"]}).to_string();
+    let hash = db::evidence_spool::sha256_hex(decision.as_bytes());
+    let disposition = uuid::Uuid::new_v4().to_string();
+    let mut tx = db::writer::begin_repository_transaction(&pool,"test.release.recovery").await.unwrap();
+    let (applied, receipt) =
+        connect_recovery::clear_tx(&mut tx, &id, &check, &disposition, &decision, &hash, "test")
+            .await
+            .unwrap();
+    assert!(applied);
+    tx.commit().await.unwrap();
+    assert_eq!(item_status(pool.clone(), item).await, "completed");
+    let generation = receipt["generation"].as_i64().unwrap();
+    let record = workflow_outputs::read_at(&pool, run_id, "delivery_receipt", generation)
+        .await
+        .unwrap()
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&record.content).unwrap();
+    assert_eq!(
+        body["rollout_contract_readback"]["accepted_generation"],
+        generation
+    );
+    assert_eq!(
+        body["rollout_contract_readback"]["input_generation"],
+        record.base_generation
+    );
+    let original = record.content;
+    let (requests, actions): (i64, i64) =
+        sqlx::query_as("SELECT (SELECT COUNT(*) FROM requests),(SELECT COUNT(*) FROM uploads)")
+            .fetch_one(&observed)
+            .await
+            .unwrap();
+    assert_eq!((requests, actions), (1, 1));
+    drop(receiver);
+    pool.close().await;
+    let pool = crate::pg_fixture::open(&db_url).await.unwrap();
+    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    let settled = side_effects::find_by_id(&pool, &id).await.unwrap().unwrap();
+    let check = connect_recovery::observe(&pool, &settled).await;
+    let mut tx = db::writer::begin_repository_transaction(&pool,"test.release.recovery").await.unwrap();
+    let (applied, replayed) =
+        connect_recovery::clear_tx(&mut tx, &id, &check, &disposition, &decision, &hash, "test")
+            .await
+            .unwrap();
+    assert!(!applied);
+    assert_eq!(replayed, receipt);
+    tx.commit().await.unwrap();
+    assert_eq!(
+        workflow_outputs::current_generation(&pool, run_id)
+            .await
+            .unwrap(),
+        generation
+    );
+    assert_eq!(
+        workflow_outputs::read_at(&pool, run_id, "delivery_receipt", generation)
+            .await
+            .unwrap()
+            .unwrap()
+            .content,
+        original
+    );
 }
 
 #[tokio::test]
@@ -1300,5 +1760,108 @@ async fn background_executor_preserves_existing_delivery_receipt_without_overwri
     assert_eq!(stored, sentinel_json);
 }
 
-#[path = "../../domain/test-support/records.rs"]
-mod test_records;
+#[tokio::test]
+async fn versioned_settled_archive_is_available_for_first_upload_after_restart(
+) -> anyhow::Result<()> {
+    // Give this test its own daemon scratch tree so losing it cannot affect another test.
+    let Ok(parent) = std::env::var("P117_ARCHIVE_RESTART_FIXTURE") else {
+        let fixture = tempfile::tempdir()?;
+        let scratch = fixture.path().join("first-daemon-scratch");
+        std::fs::create_dir(&scratch)?;
+        let result = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "versioned_settled_archive_is_available_for_first_upload_after_restart",
+                "--nocapture",
+            ])
+            .env("P117_ARCHIVE_RESTART_FIXTURE", fixture.path())
+            .env("TMPDIR", &scratch)
+            .output()?;
+        anyhow::ensure!(result.status.success(), "archive restart child failed: {} {}",
+            String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+        return Ok(());
+    };
+    enable_release_side_effects();
+    let temp = tempfile::tempdir_in(&parent)?;
+    let url = format!(
+        "{}",
+        temp.path().join("release.db").display()
+    );
+    let pool = crate::pg_fixture::open(&url).await?;
+    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
+    let (repo, _) = init_release_repo(temp.path());
+    versioned_release_pairs::install_build_fixture(&repo);
+    let id = RunId::new();
+    let idea = make_idea(IdeaId::new());
+    let stage = make_stage(StageExecutionId::new(), id, "state_11_manual_release");
+    let artifacts = temp.path().join("run-artifacts");
+    std::fs::create_dir(&artifacts)?;
+    let mut run = make_run(id, idea.id, &repo, artifacts.to_str().unwrap());
+    configure_release_plan_paths(&mut run);
+    let mut cfg: DeliveryConfiguration =
+        serde_json::from_str(run.delivery_configuration_json.as_ref().unwrap())?;
+    let unused_port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    cfg.release_target_id = Some(format!("http://127.0.0.1:{unused_port}/upload"));
+    run.delivery_configuration_json = Some(serde_json::to_string(&cfg)?);
+    let executor = versioned_release_pairs::start(&pool, run, &stage, &idea, false).await;
+    let error = process_until_publish_failure(&executor).await;
+    assert!(
+        format!("{error:#}").contains("connect receiver unavailable"),
+        "{error:#}"
+    );
+    let archive: String = sqlx::query_scalar("SELECT forge.field(forge.field(observed_evidence_summary_json,'$.content'),'$.archive_path')
+        FROM side_effects WHERE run_id=$1 AND effect_kind='build_archive' AND status='settled'")
+        .bind(id.to_string()).fetch_one(&pool).await?;
+    let archive = Path::new(&archive);
+    assert!(
+        archive.starts_with(&artifacts),
+        "settled archive must have durable run ownership: {}",
+        archive.display()
+    );
+    drop(executor);
+    pool.close().await;
+    let scratch = Path::new(&parent).join("first-daemon-scratch");
+    assert_eq!(std::env::temp_dir(), scratch);
+    std::fs::remove_dir_all(&scratch)?;
+    std::fs::create_dir(&scratch)?;
+    assert!(archive.is_file());
+    let pool = crate::pg_fixture::open(&url).await?;
+    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
+    let storage = temp.path().join("receiver");
+    let receiver = versioned_release_pairs::p117_receiver::Receiver::start(&storage, false);
+    cfg.release_target_id = Some(receiver.target.clone());
+    sqlx::query(
+        "UPDATE runs SET status='running',current_state=$1,delivery_configuration_json=$2 WHERE id=$3",
+    )
+    .bind(&stage.stage_id)
+    .bind(serde_json::to_string(&cfg)?)
+    .bind(id.to_string())
+    .execute(&pool)
+    .await?;
+    let retry = make_stage(StageExecutionId::new(), id, &stage.stage_id);
+    stages::insert(&pool, &retry).await?;
+    let key = "restart-before-first-post".to_string();
+    WorkQueue::new(pool.clone()).enqueue_with_id(key.clone(),db::work_item::WorkItemKind::InvokeAgent,Some(id),Some(retry.stage_id.clone()),serde_json::json!({
+        "run_id":id,"stage_id":retry.stage_id,"stage_execution_id":retry.id,"agent_id":"build_archive_and_push_connect",
+        "task_name":"build_and_distribute","task_inputs":["release_manifest","git_push_receipt"],
+        "task_outputs":["release_bundle_manifest","connect_upload_receipt"],"task_index":1,"total_tasks":2,
+        "provider":"claude","model":"test","effort":"low","session_reuse_scope":null
+    })).await?;
+    sqlx::query("UPDATE work_items SET scheduled_at='2000-01-01T00:00:00Z' WHERE id=$1")
+        .bind(key)
+        .execute(&pool)
+        .await?;
+    let executor = versioned_release_pairs::restart(&pool);
+    versioned_release_pairs::drive_to_generation(&pool, id, &executor, 2).await;
+    let counts:(i64,i64)=sqlx::query_as("SELECT count(*) FILTER(WHERE effect_kind='build_archive'),count(*) FILTER(WHERE effect_kind='connect_upload')
+        FROM side_effects WHERE run_id=$1 AND status='settled'").bind(id.to_string()).fetch_one(&pool).await?;
+    assert_eq!(counts, (1, 1));
+    Ok(())
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

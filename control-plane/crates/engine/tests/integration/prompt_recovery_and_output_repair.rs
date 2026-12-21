@@ -180,7 +180,7 @@ async fn assert_ordinary_active_prompt_recovery(at_limit_with_untrusted_marker: 
         .unwrap();
 
     // The scheduler's indexed legacy timestamp cutoff is one second behind now.
-    sqlx::query("UPDATE work_items SET scheduled_at = ?1, attempt_count = ?2 WHERE run_id = ?3")
+    sqlx::query("UPDATE work_items SET scheduled_at = $1, attempt_count = $2 WHERE run_id = $3")
         .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
         .bind(if at_limit_with_untrusted_marker { 2 } else { 0 })
         .bind(run_id.to_string())
@@ -188,7 +188,7 @@ async fn assert_ordinary_active_prompt_recovery(at_limit_with_untrusted_marker: 
         .await
         .unwrap();
     if at_limit_with_untrusted_marker {
-        sqlx::query("UPDATE work_items SET payload_json = json_set(payload_json, '$.host_interruption_retry', json(?1)) WHERE run_id = ?2")
+        sqlx::query("UPDATE work_items SET payload_json = json_set(payload_json, '$.host_interruption_retry', json($1)) WHERE run_id = $2")
             .bind(serde_json::json!({"stage_execution_id": stage_exec_id, "scheduled_at": Utc::now()}).to_string())
             .bind(run_id.to_string()).execute(&pool).await.unwrap();
         assert!(executor.process_next_item().await.is_err());
@@ -235,7 +235,7 @@ async fn assert_ordinary_active_prompt_recovery(at_limit_with_untrusted_marker: 
     assert_eq!(executions_after_first.len(), 1);
     assert_eq!(executions_after_first[0].status, AgentStatus::Failed);
 
-    sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE id = ?2")
+    sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE id = $2")
         .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
         .bind(&invoke.id)
         .execute(&pool)
@@ -662,10 +662,10 @@ async fn assert_host_interruption_prompt_result(
             AgentStatus::Cancelled
         );
         assert_eq!(
-            sqlite_fixture::scalar!(
+            pg_test_support::scalar!(
                 i64;
                 &pool,
-                "SELECT COUNT(*) FROM active_artifact_contracts WHERE run_id = ?1",
+                "SELECT COUNT(*) FROM active_artifact_contracts WHERE run_id = $1",
                 run_id.to_string(),
             ),
             0
@@ -702,7 +702,7 @@ async fn assert_host_interruption_prompt_result(
             }
         }).await.unwrap();
         if fail_diagnostic_read {
-            sqlite_fixture::execute!(
+            pg_test_support::execute!(
                 &pool,
                 "ALTER TABLE host_interruption_affected_executions RENAME TO fixture_host_evidence",
             );
@@ -718,7 +718,7 @@ async fn assert_host_interruption_prompt_result(
             .unwrap(),
         );
         if fail_diagnostic_read {
-            sqlite_fixture::execute!(
+            pg_test_support::execute!(
                 &pool,
                 "ALTER TABLE fixture_host_evidence RENAME TO host_interruption_affected_executions",
             );
@@ -735,9 +735,9 @@ async fn assert_host_interruption_prompt_result(
         );
         assert!(epochs[0].affected_executions[0].retry_enqueued_at.is_none());
         if complete_old_prompt {
-            let active_generations: i64 = sqlite_fixture::scalar!(
+            let active_generations: i64 = pg_test_support::scalar!(
                 &pool,
-                "SELECT COUNT(*) FROM active_artifact_contracts a JOIN artifact_contract_generations g ON g.generation_id = a.generation_id WHERE g.source_agent_execution_id = ?1",
+                "SELECT COUNT(*) FROM active_artifact_contracts a JOIN artifact_contract_generations g ON g.generation_id = a.generation_id WHERE g.source_agent_execution_id = $1",
                 execution.id.to_string(),
             );
             let source_claim = artifact_contracts::load_source_generation_claim(&pool, &claim_key)
@@ -766,7 +766,7 @@ async fn assert_host_interruption_prompt_result(
             assert!(source_claim.closed_at.is_none());
             assert!(before_execution.completed_at.is_none());
             assert_eq!(
-                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts WHERE run_id = ?1")
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts WHERE run_id = $1")
                     .bind(run_id.to_string())
                     .fetch_one(&pool)
                     .await
@@ -785,7 +785,7 @@ async fn assert_host_interruption_prompt_result(
             if progress == HostRetryProgress::InterruptedCleanupReplay {
                 let journal_id = uuid::Uuid::new_v4().to_string();
                 let repair_id = format!("p082-requeue:{journal_id}:{}:1", running[0].id);
-                sqlx::query("INSERT INTO command_journal (id, command_type, payload_json, result_status, run_id, created_at, completed_at) VALUES (?1, 'retry_stage', '{}', 'completed', ?2, ?3, ?3)")
+                sqlx::query("INSERT INTO command_journal (id, command_type, payload_json, result_status, run_id, created_at, completed_at) VALUES ($1, 'retry_stage', '{}', 'completed', $2, $3, $3)")
                     .bind(&journal_id).bind(run_id.to_string()).bind(Utc::now().to_rfc3339())
                     .execute(&pool).await.unwrap();
                 db::repos::startup_repairs::record(
@@ -804,7 +804,7 @@ async fn assert_host_interruption_prompt_result(
                 payload["p061_startup_recovery"] = serde_json::json!({
                     "startup_repair_id": repair_id, "source_work_item_id": running[0].id, "requeue_generation": 1,
                 });
-                sqlx::query("UPDATE work_items SET payload_json = ?1 WHERE id = ?2")
+                sqlx::query("UPDATE work_items SET payload_json = $1 WHERE id = $2")
                     .bind(payload.to_string())
                     .bind(&running[0].id)
                     .execute(&pool)
@@ -842,7 +842,7 @@ async fn assert_host_interruption_prompt_result(
                 epochs[0].affected_executions[0].cleanup_status,
                 "unknown_after_restart"
             );
-            sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE id = ?2")
+            sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE id = $2")
                 .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
                 .bind(&recovered.id)
                 .execute(&pool)
@@ -887,7 +887,7 @@ async fn assert_host_interruption_prompt_result(
         let held = stored_work_item(&pool, &running[0].id).await;
         assert_eq!(held.status, WorkItemStatus::Running);
         if fail_diagnostic_read {
-            sqlite_fixture::execute!(
+            pg_test_support::execute!(
                 &pool,
                 "ALTER TABLE host_interruption_affected_executions RENAME TO fixture_host_evidence",
             );
@@ -905,7 +905,7 @@ async fn assert_host_interruption_prompt_result(
             .unwrap()
         };
         if fail_diagnostic_read {
-            sqlite_fixture::execute!(
+            pg_test_support::execute!(
                 &pool,
                 "ALTER TABLE fixture_host_evidence RENAME TO host_interruption_affected_executions",
             );
@@ -1015,7 +1015,7 @@ async fn assert_host_interruption_prompt_result(
 
     let mut retry_processing = if progress != HostRetryProgress::Pending {
         // Make only the fixture's jittered retry eligible; Notify controls the race.
-        sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE id = ?2")
+        sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE id = $2")
             .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
             .bind(&pending.id)
             .execute(&pool)
@@ -1052,7 +1052,7 @@ async fn assert_host_interruption_prompt_result(
     if fail_diagnostic_read {
         // Force the old worker's generic error finalizer after host ownership
         // transferred, without a production-only test hook or live DB access.
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
             "ALTER TABLE host_interruption_affected_executions RENAME TO fixture_host_evidence",
         );
@@ -1072,7 +1072,7 @@ async fn assert_host_interruption_prompt_result(
         .unwrap()
     };
     if fail_diagnostic_read {
-        sqlite_fixture::execute!(
+        pg_test_support::execute!(
             &pool,
             "ALTER TABLE fixture_host_evidence RENAME TO host_interruption_affected_executions",
         );
@@ -1144,7 +1144,7 @@ async fn assert_host_interruption_prompt_result(
                 .unwrap()
         );
     } else if progress == HostRetryProgress::Pending {
-        sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE id = ?2")
+        sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE id = $2")
             .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
             .bind(&pending.id)
             .execute(&pool)
@@ -1171,7 +1171,7 @@ async fn assert_host_interruption_prompt_result(
     let final_items = work_items::list_by_run(&pool, run_id).await.unwrap();
     if complete_old_prompt {
         let active_sources: Vec<String> = sqlx::query_scalar(
-            "SELECT g.source_agent_execution_id FROM active_artifact_contracts a JOIN artifact_contract_generations g ON g.generation_id = a.generation_id WHERE a.run_id = ?1",
+            "SELECT g.source_agent_execution_id FROM active_artifact_contracts a JOIN artifact_contract_generations g ON g.generation_id = a.generation_id WHERE a.run_id = $1",
         )
         .bind(run_id.to_string())
         .fetch_all(&pool)
@@ -1206,7 +1206,7 @@ async fn failed_code_writer_invocation(
     acp: Arc<acp::AcpRuntimeManager>,
 ) -> (
     tempfile::TempDir,
-    sqlx::SqlitePool,
+    sqlx::PgPool,
     RunId,
     StageExecutionId,
     anyhow::Error,
@@ -1597,7 +1597,7 @@ async fn proposal_090_startup_repair_publishes_recovered_committed_active_pointe
     assert_eq!(summary.runs_repaired, 1);
 
     let active_generation: String = sqlx::query_scalar(
-        "SELECT generation_id FROM active_artifact_contracts WHERE run_id = ?1 AND contract_id = 'tests_result_v1'",
+        "SELECT generation_id FROM active_artifact_contracts WHERE run_id = $1 AND contract_id = 'tests_result_v1'",
     )
     .bind(run_id.to_string())
     .fetch_one(&pool)

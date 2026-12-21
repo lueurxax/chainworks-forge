@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 async fn publish_archive(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run: RunId,
     stage: StageExecutionId,
     key: &str,
@@ -35,7 +35,7 @@ async fn publish_archive(
 // The archive's original acceptance predates the v1 source-inventory gate.
 // Run its independent frozen-route check even when a new v1 enrollment holds.
 async fn frozen_archive_behavior(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run: &domain::run::Run,
     plan: &workflow::plan::RunPlan,
     case: &Value,
@@ -239,7 +239,7 @@ async fn review_context_four_original_archives_keep_all_seven_inputs_and_source_
             (source, "state_4_proposal_reviewed"),
             (writer, "state_5_proposal_refined"),
         ] {
-            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,?,?,'running',?)")
+            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,$3,$4,'running',$5)")
                 .bind(id.to_string()).bind(run.id.to_string()).bind(state).bind(state).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
         }
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");

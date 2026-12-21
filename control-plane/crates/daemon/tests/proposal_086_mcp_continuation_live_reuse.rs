@@ -5,7 +5,6 @@ use acp::adapters::claude::ClaudeAgentAdapter;
 use acp::adapters::AcpAdapter;
 use acp::{AcpRuntimeManager, ExecutionRequest};
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{agent_executions, artifacts, ideas, runs, sessions, stages};
 use domain::agent::{AgentExecution, AgentStatus};
 use domain::idea::Idea;
@@ -22,10 +21,10 @@ use mcp_server::protocol::JsonRpcRequest;
 use mcp_server::server::McpServer;
 use tokio::time::{timeout, Duration};
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
         .await
-        .expect("in-memory pool failed");
+        .expect("isolated PostgreSQL owner");
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .expect("register shared writer");
@@ -34,11 +33,11 @@ async fn test_pool() -> sqlx::SqlitePool {
 
 async fn process_due_item(
     executor: &BackgroundExecutor,
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
 ) -> anyhow::Result<bool> {
     // The scheduler's indexable cutoff trails wall time. Make fixture work due
     // explicitly instead of relying on the duration of unrelated test setup.
-    sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE status = 'pending'")
+    sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE status = 'pending'")
         .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
         .execute(pool)
         .await?;
@@ -383,7 +382,7 @@ fn continuation_catalog_snapshot_json() -> String {
 }
 
 async fn seed_run_with_completed_code_writer(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     workspace_root: &str,
 ) -> (RunId, StageExecutionId, AgentExecutionId) {
     let now = Utc::now();
@@ -562,14 +561,14 @@ async fn seed_run_with_completed_code_writer(
 }
 
 async fn enable_review_usage(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run: RunId,
     stage: StageExecutionId,
     agent: AgentExecutionId,
     prior_ledger: bool,
 ) {
     use db::repos::review_source_access::{admit_provider_release, Recipient};
-    let frozen: String = sqlx::query_scalar("SELECT workflow_snapshot_json FROM runs WHERE id=?")
+    let frozen: String = sqlx::query_scalar("SELECT workflow_snapshot_json FROM runs WHERE id=$1")
         .bind(run.to_string())
         .fetch_one(pool)
         .await
@@ -577,7 +576,7 @@ async fn enable_review_usage(
     let mut snapshot: serde_json::Value = serde_json::from_str(&frozen).unwrap();
     snapshot["workflow"]["review_context_contract_version"] = serde_json::json!("v1");
     let frozen = snapshot.to_string();
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=?,workflow_snapshot_hash=? WHERE id=?")
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2 WHERE id=$3")
         .bind(&frozen)
         .bind(db::evidence_spool::sha256_hex(frozen.as_bytes()))
         .bind(run.to_string())
@@ -596,17 +595,17 @@ async fn enable_review_usage(
     )
     .await
     .unwrap();
-    sqlx::query("UPDATE work_items SET payload_json=json_set(payload_json,'$.workflow_output_execution',?,'$.workflow_output_generation',12,'$.p113_reviewer_assignment.review_pass_id','pass-12') WHERE id=?")
+    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_execution',$1::text,'workflow_output_generation',12,'p113_reviewer_assignment.review_pass_id','pass-12'))::text WHERE id=$2")
         .bind(agent.to_string()).bind(format!("source-invoke:{agent}")).execute(pool).await.unwrap();
     if prior_ledger {
-        sqlx::query("INSERT INTO review_provider_calls (agent_execution_id,call_key,run_id,review_pass_id,input_generation,started_at_us,send_state,sent_at_us,send_evidence,provider_status) VALUES (?,'primary',?,'pass-12',12,1,'sent',1,'prompt_flushed','completed')")
+        sqlx::query("INSERT INTO review_provider_calls (agent_execution_id,call_key,run_id,review_pass_id,input_generation,started_at_us,send_state,sent_at_us,send_evidence,provider_status) VALUES ($1,'primary',$2,'pass-12',12,1,'sent',1,'prompt_flushed','completed')")
             .bind(agent.to_string()).bind(run.to_string()).execute(pool).await.unwrap();
     }
 }
 
 async fn assert_continuation_usage_after_redelivery(
     executor: &BackgroundExecutor,
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run: RunId,
     agent: AgentExecutionId,
     id: &str,
@@ -615,7 +614,7 @@ async fn assert_continuation_usage_after_redelivery(
 ) {
     use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
     let now = Utc::now();
-    let payload: String = sqlx::query_scalar("SELECT payload_json FROM work_items WHERE kind='process_continuation' AND json_extract(payload_json,'$.continuation_id')=? LIMIT 1")
+    let payload: String = sqlx::query_scalar("SELECT payload_json FROM work_items WHERE kind='process_continuation' AND forge.field(payload_json,'$.continuation_id')=$1 LIMIT 1")
         .bind(id).fetch_one(pool).await.unwrap();
     db::repos::work_items::enqueue(
         pool,
@@ -787,7 +786,7 @@ async fn p049_resurrection_missing_snapshot_never_launches_provider() {
     .unwrap();
     std::fs::remove_file(manifest["artifacts"][0]["path"].as_str().unwrap()).unwrap();
     sqlx::query(
-        "UPDATE work_items SET payload_json = json_set(payload_json, '$.prompt', ?1) WHERE id = ?2",
+        "UPDATE work_items SET payload_json = (payload_json::jsonb||jsonb_build_object('prompt',$1::text))::text WHERE id = $2",
     )
     .bind(prompt)
     .bind(format!("source-invoke:{agent_id}"))
@@ -1036,7 +1035,7 @@ async fn run_reused_continuation(interrupted: bool) {
 
     let ledger_kinds: Vec<String> = sqlx::query_scalar(
         "SELECT side_effect_kind FROM agent_external_side_effect_ledger
-         WHERE continuation_id = ? ORDER BY sequence_number ASC",
+         WHERE continuation_id = $1 ORDER BY sequence_number ASC",
     )
     .bind(&continuation_id)
     .fetch_all(&pool)
@@ -1262,7 +1261,7 @@ async fn p086_mcp_continue_work_resurrects_provider_session_and_records_v2_recei
     );
 
     let phase: String =
-        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = ?")
+        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = $1")
             .bind(&continuation_id)
             .fetch_one(&pool)
             .await
@@ -1393,7 +1392,7 @@ async fn p086_resurrection_rejects_uncorrelated_terminal_response() {
     );
 
     let phase: String =
-        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = ?")
+        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = $1")
             .bind(&continuation_id)
             .fetch_one(&pool)
             .await
@@ -1497,7 +1496,7 @@ async fn p086_resurrection_fail_closes_when_attach_receipt_persistence_fails() {
     assert!(row.attach_receipt_artifact_id.is_none());
 
     let phase: String =
-        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = ?")
+        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = $1")
             .bind(&continuation_id)
             .fetch_one(&pool)
             .await
@@ -1727,7 +1726,7 @@ async fn p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_pr
     assert!(receipt.is_none(), "mismatch must not persist a raw receipt");
 
     let phase: String =
-        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = ?")
+        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = $1")
             .bind(&continuation_id)
             .fetch_one(&pool)
             .await
@@ -1735,5 +1734,7 @@ async fn p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_pr
     assert_eq!(phase, "failed_closed");
 }
 
-#[path = "../../domain/test-support/records.rs"]
-mod test_records;
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

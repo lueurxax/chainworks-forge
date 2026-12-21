@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 use tracing::{error, info};
@@ -19,8 +19,10 @@ use domain::events::DomainEvent;
 use domain::CapabilityToolId;
 use domain::ResourceTemplateId;
 
+pub(crate) mod workflow_proofs;
+
 pub struct McpServer {
-    pool: SqlitePool,
+    pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     acp_runtime: Option<Arc<acp::AcpRuntimeManager>>,
     pub principal_table: auth::PrincipalTable,
@@ -122,44 +124,26 @@ fn scheduler_backpressure_mcp_notification(event: DomainEvent) -> Option<serde_j
     }))
 }
 
-async fn rollout_contract_readback_json(
-    pool: &SqlitePool,
+pub(crate) async fn rollout_contract_readback_json(
+    pool: &PgPool,
     run_id: domain::ids::RunId,
+    lane: &str,
 ) -> anyhow::Result<serde_json::Value> {
-    if let Some(readback) = engine::p114_rollout::readback(pool, run_id, "mcp").await? {
-        return Ok(readback);
+    if let Some(value) = engine::p114_rollout::readback(pool, run_id, lane).await? {
+        return Ok(value);
     }
-    Ok(
+    let Some(check) =
         rollout_contract_checks::find_terminal_rollout_contract_check_for_run(pool, run_id.inner())
             .await?
-            .map(|check| check.operator_readback_json_for_lane("mcp"))
-            .unwrap_or(serde_json::Value::Null),
+    else {
+        return Ok(engine::p117_readback::early(pool, run_id, lane)
+            .await?
+            .unwrap_or_default());
+    };
+    engine::rollout_contract_preflight::rollout_contract_readback_for_lane(
+        pool, run_id, &check, lane,
     )
-}
-
-async fn rollout_contract_readback_lanes_json(
-    pool: &SqlitePool,
-    run_id: domain::ids::RunId,
-) -> anyhow::Result<(serde_json::Value, serde_json::Value)> {
-    if let Some(mcp) = engine::p114_rollout::readback(pool, run_id, "mcp").await? {
-        let report = engine::p114_rollout::readback(pool, run_id, "run_report").await?
-            .unwrap_or(serde_json::Value::Null);
-        return Ok((mcp, report));
-    }
-    Ok(
-        match rollout_contract_checks::find_terminal_rollout_contract_check_for_run(
-            pool,
-            run_id.inner(),
-        )
-        .await?
-        {
-            Some(check) => (
-                check.operator_readback_json_for_lane("mcp"),
-                check.operator_readback_json_for_lane("run_report"),
-            ),
-            None => (serde_json::Value::Null, serde_json::Value::Null),
-        },
-    )
+    .await
 }
 
 impl McpServer {
@@ -174,7 +158,7 @@ impl McpServer {
     }
 
     pub fn new(
-        pool: SqlitePool,
+        pool: PgPool,
         cmd_handler: Arc<CommandHandler>,
         principal_table: auth::PrincipalTable,
     ) -> Self {
@@ -192,7 +176,7 @@ impl McpServer {
     }
 
     pub fn new_with_storage_writer(
-        pool: SqlitePool,
+        pool: PgPool,
         cmd_handler: Arc<CommandHandler>,
         principal_table: auth::PrincipalTable,
         storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
@@ -211,7 +195,7 @@ impl McpServer {
     }
 
     pub fn new_with_storage_writer_and_boundary_policy(
-        pool: SqlitePool,
+        pool: PgPool,
         cmd_handler: Arc<CommandHandler>,
         principal_table: auth::PrincipalTable,
         storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
@@ -970,9 +954,8 @@ impl McpServer {
                             db::repos::review_source_access::UNCONFINED_PROVIDER_SOURCE_CONFLICT,
                             serde_json::json!({"code":db::repos::review_source_access::UNCONFINED_PROVIDER_SOURCE_CONFLICT,"read_only":true}),
                         ),
-                        Err(_) => return JsonRpcResponse::error(
-                            id, -32000, "review_context_storage_state_unavailable".into(),
-                        ),
+                        // This read precedes validation, idempotency and command admission.
+                        Err(_) => return storage_unavailable_before_admission(id),
                     }
                 }
                 if canonical_tool_name == "automation.auto_retry.latest" {
@@ -1031,11 +1014,10 @@ impl McpServer {
                                 error = %e,
                                 "P081 audit-budget health unavailable; denying state-changing MCP call"
                             );
-                            return JsonRpcResponse::error(
-                                id,
-                                -32000,
-                                "audit budget health unavailable".to_string(),
-                            );
+                            // The budget lookup failed before command admission.
+                            // The operator may reconcile the original request
+                            // after storage recovers. No command was dispatched.
+                            return storage_unavailable_before_admission(id);
                         }
                         Ok(false) => {}
                     }
@@ -1159,12 +1141,16 @@ impl McpServer {
                             return JsonRpcResponse::error_with_data(id,-32009,"GIT_PUSH_RECONCILIATION_REQUIRED",
                                 serde_json::json!({"code":"GIT_PUSH_RECONCILIATION_REQUIRED","request_id":rid,"recommended_mcp_tool":"effects.clear_after_manual_verification"}));
                         }
+                        if e.is::<engine::release::connect_recovery::ConnectReconciliationRequired>() {
+                            return JsonRpcResponse::error_with_data(id,-32009,"CONNECT_UPLOAD_RECONCILIATION_REQUIRED",
+                                serde_json::json!({"code":"CONNECT_UPLOAD_RECONCILIATION_REQUIRED","request_id":rid,"recommended_mcp_tool":"effects.clear_after_manual_verification"}));
+                        }
                         if canonical_tool_name == tools::p114_rollout::NAME {
                             if let Some(response) = tools::p114_rollout::error_response(id.clone(), &e) {
                                 return response;
                             }
                         }
-                        if canonical_tool_name.starts_with("review_storage.") || canonical_tool_name == "review_history.search.v1" {
+                        if canonical_tool_name.starts_with("review_storage.") || matches!(canonical_tool_name, "review_history.search.v1" | "review_history.list.v1") {
                             return tools::review_storage::error_response(id.clone(), &e);
                         }
                         if let Some(response) = tools::review_context::error_response(id.clone(), &e) {
@@ -1495,6 +1481,10 @@ impl McpServer {
                 if id == CapabilityToolId::ReviewStorageManage {
                     tools::review_storage::tool_specs().into_iter()
                         .filter(|spec| spec.name.starts_with("review_storage.") && spec.name != "review_storage.get.v1").collect::<Vec<_>>()
+                } else if id == CapabilityToolId::ReviewContextGet {
+                    let mut specs=vec![tools::mcp_tool_for(id)];
+                    specs.extend(tools::review_storage::tool_specs().into_iter().filter(|spec|spec.name=="review_history.list.v1"));
+                    specs
                 } else if id == CapabilityToolId::ReviewContextAdmissionConfigure {
                     tools::review_context::tool_specs().into_iter()
                         .filter(|spec| spec.name.starts_with("review_context.admission.")).collect::<Vec<_>>()
@@ -1716,7 +1706,11 @@ impl McpServer {
             let run_artifacts =
                 db::repos::artifacts::list_by_run(&self.pool, run_id_parsed).await?;
             let (mcp_rollout_readback, run_report_rollout_readback) =
-                rollout_contract_readback_lanes_json(&self.pool, run_id_parsed).await?;
+                if principal.class == auth::PrincipalClass::Operator {
+                    self.authorize_artifact_index(run_id_parsed,principal).await?;
+                    (rollout_contract_readback_json(&self.pool, run_id_parsed,"mcp").await?,
+                     rollout_contract_readback_json(&self.pool, run_id_parsed,"run_report").await?)
+                } else {(serde_json::Value::Null,serde_json::Value::Null)};
             // Scan once per resource read and reuse across every artifact projected
             // below (SR-HIGH-002: avoids one full filesystem scan per report artifact).
             let temp_artifact_inventory_dto =
@@ -1938,7 +1932,7 @@ impl McpServer {
                 }
                 obj.insert(
                     "rollout_contract_readback".into(),
-                    rollout_contract_readback_json(&self.pool, run_id_parsed).await?,
+                    rollout_contract_readback_json(&self.pool, run_id_parsed,"mcp").await?,
                 );
             }
             if let Some(row) = projections::find_run_projection(&self.pool, run_id).await? {
@@ -2125,7 +2119,7 @@ impl McpServer {
             .await
         } else if tool_name == tools::p114_rollout::NAME {
             tools::p114_rollout::execute(pool, params, principal).await
-        } else if tool_name.starts_with("review_storage.") || tool_name == "review_history.search.v1" {
+        } else if tool_name.starts_with("review_storage.") || matches!(tool_name, "review_history.search.v1" | "review_history.list.v1") {
             Box::pin(tools::review_storage::execute(tool_name, pool, params, principal)).await
         } else if matches!(tool_name, "review_evidence.read.v1" | "review_context.get.v1" | "review_source_access.configure.v1" | "review_context.admission.get.v1" | "review_context.admission.attest.v1" | "review_context.admission.enable.v1" | "review_context.admission.disable.v1") {
             Box::pin(tools::review_context::execute(tool_name, pool, params, principal)).await
@@ -2537,8 +2531,10 @@ fn is_state_changing_tool(tool_name: &str) -> bool {
             | "workflow_outputs.amend_draft.v1"
             | "review_source_access.configure.v1"
             | "review_storage.route.v1"
-            | "review_storage.transfer.v1"
             | "review_storage.backup.v1"
+            | "review_storage.backup.cancel.v1"
+            | "review_storage.archive.v1"
+            | "review_storage.restore.v1"
             | "review_storage.admission.attest.v1"
             | "review_storage.admission.disable.v1"
             | "review_context.admission.attest.v1"
@@ -2631,6 +2627,7 @@ fn is_read_only_tool(tool_name: &str) -> bool {
             | "review_evidence.read.v1"
             | "review_context.get.v1"
             | "review_history.search.v1"
+            | "review_history.list.v1"
             | "review_storage.get.v1"
             | "review_storage.admission.get.v1"
             | "review_context.admission.get.v1"
@@ -2654,12 +2651,22 @@ fn is_read_only_tool(tool_name: &str) -> bool {
     )
 }
 
+fn storage_unavailable_before_admission(id: Option<serde_json::Value>) -> JsonRpcResponse {
+    JsonRpcResponse::error_with_data(
+        id,
+        -32009,
+        "storage_unavailable",
+        serde_json::json!({"code":"storage_unavailable","retryable":true}),
+    )
+    .with_error_request_id(crate::request_context::current_request_id().as_deref())
+}
+
 /// A bounded historical read surface, independent of mutating tools' dry-run
 /// flags. New tools require explicit review before becoming quarantine reads.
 fn quarantine_history_tool(tool_name: &str) -> bool {
     matches!(tool_name,
         "runs.list" | "runs.get" | "ideas.list" | "approvals.list" | "reports.get"
-        | "review_evidence.read.v1" | "review_context.get.v1" | "review_history.search.v1"
+        | "review_evidence.read.v1" | "review_context.get.v1" | "review_history.search.v1" | "review_history.list.v1"
         | "review_storage.get.v1" | "review_storage.admission.get.v1"
         | "review_context.admission.get.v1" | "steward.list_analyses" | "steward.get_analysis"
         | "runtime.health" | "boundary.runtime.get" | "storage.health" | "storage.write_pressure"
@@ -2809,7 +2816,7 @@ fn committed_unack_payload(journal: &str) -> serde_json::Value {
 /// If found, synthesize a recovery response and update the idempotency record so future
 /// retries see a cached result. Extracted to keep async stack frames small.
 async fn mcp_idempotency_committed_unack_recovery(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     id: Option<serde_json::Value>,
     canonical_tool_name: &str,
     idempotency_key: &str,
@@ -2819,7 +2826,7 @@ async fn mcp_idempotency_committed_unack_recovery(
     {
         Ok(Some(journal_id)) => {
             let recovery_json = committed_unack_payload(&journal_id).to_string();
-            let _ = db::repos::mcp_command_idempotency::update_result(
+            let persisted = db::repos::mcp_command_idempotency::update_result(
                 pool,
                 idempotency_key,
                 &recovery_json,
@@ -2827,6 +2834,18 @@ async fn mcp_idempotency_committed_unack_recovery(
                 Some(&journal_id),
             )
             .await;
+            if !matches!(persisted, Ok(true)) {
+                return IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
+                    id,
+                    -32603,
+                    "cannot confirm the recovery receipt",
+                    serde_json::json!({
+                        "code": "IDEMPOTENCY_COMMITTED_UNACK",
+                        "tool_name": canonical_tool_name,
+                        "request_id": rid,
+                    }),
+                ));
+            }
             IdempotencyOutcome::Cached(JsonRpcResponse::success(
                 id,
                 serde_json::json!({
@@ -2874,7 +2893,7 @@ async fn mcp_idempotency_committed_unack_recovery(
 /// Extracted into a module-level async fn to keep the async state machine of the
 /// outer request handler small enough to avoid stack overflows.
 async fn mcp_idempotency_precheck(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     id: Option<serde_json::Value>,
     canonical_tool_name: &str,
     tool_params: &serde_json::Value,
@@ -2926,7 +2945,18 @@ async fn mcp_idempotency_precheck(
             hash: canonical_hash,
         },
         Ok(Some(record)) => {
-            if record.result_json == db::repos::mcp_command_idempotency::PENDING_SENTINEL {
+            if record.canonical_request_hash != canonical_hash {
+                db::metrics::increment_counter("mcp_command_idempotency_conflict_total");
+                IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
+                    id,
+                    -32603,
+                    "idempotency conflict",
+                    serde_json::json!({
+                        "code": "IDEMPOTENCY_CONFLICT",
+                        "tool_name": canonical_tool_name,
+                    }),
+                ))
+            } else if record.result_json == db::repos::mcp_command_idempotency::PENDING_SENTINEL {
                 let age_ms = chrono::Utc::now().timestamp_millis() - record.committed_at_ms;
                 let rid = crate::request_context::current_request_id();
                 if age_ms < 30_000 {
@@ -2950,10 +2980,17 @@ async fn mcp_idempotency_precheck(
                     )
                     .await
                 }
-            } else if record.canonical_request_hash == canonical_hash {
+            } else {
                 db::metrics::increment_counter("mcp_command_idempotency_replay_total");
-                let result: serde_json::Value =
-                    serde_json::from_str(&record.result_json).unwrap_or(serde_json::Value::Null);
+                let Ok(result) = serde_json::from_str::<serde_json::Value>(&record.result_json)
+                else {
+                    return IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
+                        id,
+                        -32603,
+                        "stored response unavailable",
+                        serde_json::json!({"code": "IDEMPOTENCY_COMMITTED_UNACK"}),
+                    ));
+                };
                 // Replays bypass command handlers. Only the canonical journal-only
                 // recovery receipt contains no Idea-derived bytes to authorize.
                 let recovery = record.command_journal_id.as_deref().is_some_and(|journal| {
@@ -2999,17 +3036,6 @@ async fn mcp_idempotency_precheck(
                         "_idempotency": "duplicate_ok"
                     }),
                 ))
-            } else {
-                db::metrics::increment_counter("mcp_command_idempotency_conflict_total");
-                IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
-                    id,
-                    -32603,
-                    "idempotency conflict",
-                    serde_json::json!({
-                        "code": "IDEMPOTENCY_CONFLICT",
-                        "tool_name": canonical_tool_name,
-                    }),
-                ))
             }
         }
         Err(e) => {
@@ -3039,7 +3065,7 @@ async fn mcp_idempotency_precheck(
 /// `journal_id` is extracted from the result JSON (the `journal_id` field that state-changing
 /// tools return) and stored in `mcp_command_idempotency.command_journal_id` for audit linkage.
 async fn mcp_idempotency_commit(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     id: Option<serde_json::Value>,
     canonical_tool_name: &str,
     key: &str,
@@ -3133,7 +3159,7 @@ async fn mcp_idempotency_commit(
 /// already-resolved Principal, not from any caller-supplied header.
 // matrix_row: p081.agent_operator.mcp_tools_call.command
 async fn write_mcp_deny_audit(
-    pool: &SqlitePool,
+    pool: &PgPool,
     policy: Option<&auth::boundary::BoundaryPolicy>,
     principal: &auth::Principal,
     transport: &str,
@@ -3789,7 +3815,6 @@ mod tests {
     use super::*;
 
     use chrono::Utc;
-    use db::pool::create_pool;
     use db::repos::{
         artifacts, audit_log, command_journal, ideas, projections, runs, startup_repairs, steward,
         validation,
@@ -3829,7 +3854,7 @@ mod tests {
     }
 
     async fn persist_p082_startup_repair_readback(
-        pool: &sqlx::SqlitePool,
+        pool: &sqlx::PgPool,
         run_id: domain::ids::RunId,
     ) -> serde_json::Value {
         let now = Utc::now();
@@ -3886,16 +3911,18 @@ mod tests {
         readback
     }
 
-    // boundary-no-op: tests exercise the same MCP server with its original principal table.
-    fn test_server(pool: &SqlitePool) -> McpServer {
-        McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        )
+    async fn test_pool() -> sqlx::PgPool {
+        let pool = crate::pg_fixture::open("")
+            .await
+            .expect("isolated PostgreSQL owner");
+        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+        db::writer::register_shared_writer(&pool, writer)
+            .await
+            .expect("register shared DbWriter for test pool");
+        pool
     }
 
-    async fn seed_run(pool: &SqlitePool) -> RunId {
+    async fn seed_run(pool: &PgPool) -> RunId {
         let idea_id = IdeaId::new();
         let run_id = RunId::new();
         ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
@@ -3905,10 +3932,39 @@ mod tests {
         run_id
     }
 
-    fn make_command_handler(pool: sqlx::SqlitePool) -> Arc<CommandHandler> {
+    fn make_command_handler(pool: sqlx::PgPool) -> Arc<CommandHandler> {
         let events = event_bus::new_bus(64);
         let work_queue = WorkQueue::new(pool.clone());
         Arc::new(CommandHandler::new(pool, events, work_queue))
+    }
+
+    #[tokio::test]
+    async fn review_storage_listed_lifecycle_aliases_reach_native_handlers() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = crate::pg_fixture::open(&format!("{}",directory.path().join("control-plane.db").display())).await.unwrap();
+        db::writer::register_shared_writer(&pool,Arc::new(db::writer::DbWriter::new(pool.clone()))).await.unwrap();
+        let server = McpServer::new(pool.clone(),make_command_handler(pool.clone()),auth::PrincipalTable::test_fixture());
+        let request = |method:&str,params:serde_json::Value|JsonRpcRequest{
+            id:Some(serde_json::json!(1)),jsonrpc:"2.0".into(),method:method.into(),params:Some(params),
+        };
+        let operator = operator_principal();
+        let listed=server.handle_request(request("tools/list",serde_json::json!({})),&operator).await.result.unwrap();
+        let window=db::review_storage::recovery::begin_backup(&pool,&directory.path().join("backup")).await.unwrap();
+        let cases=[
+            ("review_storage_backup_cancel_v1",serde_json::json!({"backup_id":window.backup_id}),None),
+            ("review_storage_archive_v1",serde_json::json!({"event_id":0}),Some("invalid_request")),
+            ("review_storage_restore_v1",serde_json::json!({"expected_backup_id":uuid::Uuid::new_v4().to_string()}),Some("verified_backup_missing")),
+        ];
+        for (alias,args,expected_error) in cases {
+            let name=listed["tools"].as_array().unwrap().iter().find(|spec|spec["name"]==alias)
+                .unwrap_or_else(||panic!("operator lifecycle tool missing from tools/list: {alias}"))["name"].as_str().unwrap();
+            let response=server.handle_request(request("tools/call",serde_json::json!({"name":name,"arguments":args})),&operator).await;
+            match expected_error {
+                Some(expected)=>assert_eq!(response.error.unwrap().message,expected,"listed alias must reach its native handler: {alias}"),
+                None=>assert!(response.error.is_none(),"listed alias failed: {alias}: {:?}",response.error),
+            }
+        }
+        assert!(db::review_storage::recovery::pending_backup(&pool).await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -3940,20 +3996,20 @@ mod tests {
         r.status = RunStatus::Running;
         r.current_state = Some("test".to_owned());
         runs::insert(&pool, &r).await?;
-        sqlx::query("INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at) VALUES (?,?,'test','test','running','now')")
+        sqlx::query("INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'test','test','running','now')")
             .bind(&stage).bind(run.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO agent_executions (id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,'writer','test','running','now')")
+        sqlx::query("INSERT INTO agent_executions (id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'writer','test','running','now')")
             .bind(&agent).bind(&stage).bind(&stage).execute(&pool).await?;
         let payload = json!({
             "stage_execution_id":stage,"agent_id":"writer","task_name":"emit","task_inputs":[],"task_outputs":["proposal"],
             "workflow_output_generation":0,"workflow_output_execution":agent,"workflow_data_plane":"forge_api_v1",
             "p058_claimed":{"agent_execution_id":agent}
         });
-        sqlx::query("INSERT INTO work_items (id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES (?,'invoke_agent',?,'running',?,'test','now','now')")
+        sqlx::query("INSERT INTO work_items (id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,'test','now','now')")
             .bind(&agent).bind(payload.to_string()).bind(run.to_string()).execute(&pool).await?;
         sqlx::query("INSERT INTO artifact_source_generation_claims
             (run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at)
-            VALUES (?1,?2,?2,?3,?3,'now','now')")
+            VALUES ($1,$2,$2,$3,$3,'now','now')")
             .bind(run.to_string()).bind(&stage).bind(&agent).execute(&pool).await?;
         let req = |method: &str, params: Value| JsonRpcRequest {
             id: Some(json!(1)),
@@ -4142,6 +4198,247 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p117_readback_resource_and_runs_get_enforce_operator_visibility() -> anyhow::Result<()> {
+        let pool = test_pool().await;
+        let idea_id = IdeaId::new();
+        let run_id = RunId::new();
+        ideas::insert(&pool, &make_idea(idea_id)).await?;
+        let mut run = make_run(run_id, idea_id);
+        run.workflow_snapshot_json = Some(
+            serde_json::json!({"workflow":{"execution":{"artifact_transport":"versioned_api"}}})
+                .to_string(),
+        );
+        runs::insert(&pool, &run).await?;
+        projections::rebuild_all_for_run(&pool, run_id).await?;
+        let server = McpServer::new(
+            pool.clone(),
+            make_command_handler(pool),
+            auth::PrincipalTable::test_fixture(),
+        );
+        for principal in [operator_principal(), observer_principal()] {
+            let resource = server
+                .read_resource_for_principal(&format!("run://{run_id}"), &principal)
+                .await?;
+            let report = server
+                .read_resource_for_principal(&format!("report://{run_id}"), &principal)
+                .await?;
+            let tool = call_tool_and_parse(
+                &server,
+                &principal,
+                "runs.get",
+                serde_json::json!({"run_id":run_id}),
+            )
+            .await;
+            for value in [resource, report, tool] {
+                let readback = &value["rollout_contract_readback"];
+                if principal.class == auth::PrincipalClass::Operator {
+                    assert_eq!(readback["artifact_transport"], "versioned_api", "{value}");
+                    assert_eq!(readback["input_generation"], 0);
+                    assert_eq!(readback["accepted_generation"], 0);
+                    assert_eq!(readback["p117_behavioral_gate_status"], "not_run");
+                    assert_eq!(readback["p117_full_cutover_status"], "hold");
+                    assert!(readback["p117_missing_proofs"].is_array());
+                } else {
+                    assert!(readback.is_null());
+                }
+            }
+        }
+        let mut restricted = operator_principal();
+        restricted.run_scope = Some(vec![RunId::new().to_string()]);
+        for uri in [format!("run://{run_id}"), format!("report://{run_id}")] {
+            let req = JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(serde_json::json!(1)),
+                method: "resources/read".into(),
+                params: Some(serde_json::json!({"uri":uri})),
+            };
+            assert!(server
+                .handle_request(req, &restricted)
+                .await
+                .error
+                .is_some());
+        }
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(serde_json::json!(1)),
+            method: "tools/call".into(),
+            params: Some(serde_json::json!({"name":"runs.get","arguments":{"run_id":run_id}})),
+        };
+        assert!(server
+            .handle_request(req, &restricted)
+            .await
+            .error
+            .is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn p117_readback_public_start_and_receipt_generation_after_finalizer(
+    ) -> anyhow::Result<()> {
+        use db::repos::workflow_outputs::{commit, CommitOutputs};
+        use domain::commands::{CallerContext, Command, StartRunCmd};
+        use engine::command_handler::CommandResult;
+        let pool = test_pool().await;
+        let temp = tempfile::tempdir()?;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples");
+        let stock = examples.join("workflows/full-mvp-live.yaml");
+        let catalog = examples.join("agents/agents.yaml");
+        let repo = temp.path().join("repo");
+        let worktrees = temp.path().join("worktrees");
+        std::fs::create_dir(&repo)?;
+        std::fs::create_dir(&worktrees)?;
+        for args in [
+            vec!["init", "-b", "main"],
+            vec![
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Base",
+            ],
+        ] {
+            anyhow::ensure!(std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()?
+                .status
+                .success());
+        }
+        let handler = make_command_handler(pool.clone());
+        let server = McpServer::new(
+            pool.clone(),
+            handler.clone(),
+            auth::PrincipalTable::test_fixture(),
+        );
+        for atomic in [false, true] {
+            let workflow = if atomic {
+                let path = temp.path().join("atomic.yaml");
+                let stock_yaml = std::fs::read_to_string(&stock)?;
+                std::fs::write(&path, stock_yaml.replace("    artifact_transport: versioned_api",
+                    "    artifact_transport: versioned_api\n    proposal_repair: targeted_v1\n    proposal_file_control: atomic_v1"))?;
+                path
+            } else {
+                stock.clone()
+            };
+            let delivery = domain::run::DeliveryConfiguration {
+                repo_identifier: "fixture".into(),
+                repo_root: repo.display().to_string(),
+                base_branch: "main".into(),
+                worktree_base_path: worktrees.display().to_string(),
+                target_branch: format!("test/{atomic}"),
+                release_target_id: Some("http://127.0.0.1:12345/release".into()),
+                release_mode: Some("sandbox".into()),
+            };
+            let idea_id = IdeaId::new();
+            ideas::insert(&pool, &make_idea(idea_id)).await?;
+            let result = handler
+                .handle(
+                    Command::StartRun(StartRunCmd {
+                        idea_id,
+                        workflow_id: "full_mvp_live".into(),
+                        workflow_title: "Full MVP Live".into(),
+                        workspace_root: repo.display().to_string(),
+                        artifact_root: temp.path().display().to_string(),
+                        workflow_yaml_path: workflow.display().to_string(),
+                        agent_catalog_yaml_path: catalog.display().to_string(),
+                        delivery_configuration_json: Some(serde_json::to_string(&delivery)?),
+                        review_routing_json: None,
+                        rollout_contract_preflight_policy_json: None,
+                        closeout_readiness_mode: None,
+                    }),
+                    CallerContext::test_fixture(),
+                )
+                .await?;
+            let CommandResult::RunStarted { run_id } = result.result else {
+                anyhow::bail!("stock workflow did not pass start admission")
+            };
+            let run = server.read_resource(&format!("run://{run_id}")).await?;
+            let expected = if atomic {
+                "p114_atomic_file_control"
+            } else {
+                "versioned_api"
+            };
+            assert_eq!(
+                run["rollout_contract_readback"]["artifact_transport"],
+                expected
+            );
+            if atomic {
+                continue;
+            }
+            let stage = uuid::Uuid::new_v4().to_string();
+            sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'published','Published','running',$3)")
+                .bind(&stage).bind(run_id.to_string()).bind(Utc::now()).execute(&pool).await?;
+            let receipt =
+                r#"{"rollout_contract_readback":{"accepted_generation":1,"input_generation":0}}"#;
+            for (base, name, body) in [(0, "delivery_receipt", receipt), (1, "run_report", "{}")] {
+                commit(
+                    &pool,
+                    &CommitOutputs {
+                        run_id,
+                        stage_execution_id: &stage,
+                        agent_execution_id: None,
+                        expected_generation: base,
+                        idempotency_key: name,
+                        inputs: &[],
+                        outputs: &std::collections::BTreeMap::from([(name.into(), body.into())]),
+                    },
+                )
+                .await?;
+            }
+            let uri = format!("chainworks://runs/{run_id}/workflow-outputs/1/delivery_receipt");
+            artifacts::insert(
+                &pool,
+                &Artifact {
+                    id: ArtifactId::new(),
+                    run_id,
+                    stage_id: "published".into(),
+                    agent_id: "system_delivery".into(),
+                    name: "delivery_receipt".into(),
+                    contract_id: "delivery_receipt".into(),
+                    format: ArtifactFormat::Json,
+                    file_path: uri.clone(),
+                    checksum_sha256: Some(db::evidence_spool::sha256_hex(receipt.as_bytes())),
+                    size_bytes: Some(receipt.len() as i64),
+                    provider: "system".into(),
+                    model: None,
+                    created_at: Utc::now(),
+                    is_pinned: true,
+                    report_kind: None,
+                    report_version: None,
+                    agent_execution_id: None,
+                },
+            )
+            .await?;
+            let response = tools::reports::execute(
+                "reports.get",
+                serde_json::json!({"run_id":run_id}),
+                &pool,
+                &handler,
+                &operator_principal(),
+            )
+            .await?;
+            let reports = response["reports"].as_array().unwrap();
+            let read = |name| {
+                reports.iter().find(|r| r["name"] == name).unwrap()["rollout_contract_readback"]
+                    .clone()
+            };
+            let published = server.read_resource(&uri).await?;
+            let original: serde_json::Value =
+                serde_json::from_str(published["content"].as_str().unwrap())?;
+            assert_eq!(
+                read("delivery_receipt")["accepted_generation"],
+                original["rollout_contract_readback"]["accepted_generation"]
+            );
+            assert_eq!(read("delivery_receipt")["input_generation"], 0);
+            assert_eq!(read("mcp_execution_truth")["accepted_generation"], 2);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn p114_held_start_projects_one_decision_to_four_northbound_lanes() -> anyhow::Result<()>
     {
         use domain::commands::{CallerContext, Command, StartRunCmd};
@@ -4206,7 +4503,7 @@ states:
         };
         let run = runs::find_by_id(&pool, run_id).await?.unwrap();
         assert_eq!(run.status, RunStatus::Blocked);
-        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE run_id=?")
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE run_id=$1")
             .bind(run_id.to_string())
             .fetch_one(&pool)
             .await?;
@@ -4585,7 +4882,7 @@ states:
                 );
                 return;
             }
-            let pool = create_pool(&format!("sqlite://{}", db_path.to_string_lossy()))
+            let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy()))
                 .await
                 .expect("open P041 fixture DB");
             db::writer::register_shared_writer(
@@ -4884,7 +5181,7 @@ states:
         auth::Principal::new("test-observer", auth::PrincipalClass::Observer)
     }
 
-    async fn force_p081_audit_budget_safe_mode(pool: &sqlx::SqlitePool) {
+    async fn force_p081_audit_budget_safe_mode(pool: &sqlx::PgPool) {
         let now_ms = Utc::now().timestamp_millis();
         let payload = "x".repeat(16_100);
         let entry = audit_log::AuditEntry {
@@ -4957,6 +5254,43 @@ states:
     }
 
     #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL execution store"]
+    async fn unavailable_audit_owner_rejects_approval_before_dispatch_with_storage_error() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let pool = crate::pg_fixture::open(&format!("{}",root.path().join("operator.sqlite").display())).await?;
+        db::writer::register_shared_writer(&pool,Arc::new(db::writer::DbWriter::new(pool.clone()))).await?;
+        let handler = make_command_handler(pool.clone());
+        let pg = crate::pg_fixture::server().await?;
+        db::review_storage::verify_backend(&pg).await?;
+        crate::pg_fixture::require_owner(&pool,pg.clone()).await?;
+        let policy=Arc::new(auth::boundary::BoundaryPolicy::from_embedded_with_mode(
+            auth::boundary::PolicyMode::Enforce).unwrap());
+        let server=McpServer::new(pool.clone(),handler.clone(),auth::PrincipalTable::test_fixture())
+            .with_boundary_policy(policy);
+        let authority = db::review_storage::backend_for(&pool).await?.expect("fixture owner");
+        authority.close().await;
+        pg.close().await;
+        let response=server.handle_request(JsonRpcRequest{
+            jsonrpc:"2.0".to_string(), id:Some(serde_json::json!(115)),method:"tools/call".into(),
+            params:Some(serde_json::json!({"name":"approvals.resolve","arguments":{
+                "approval_id":uuid::Uuid::new_v4().to_string(),"resolution":"approve",
+                "caller_request_id":uuid::Uuid::new_v4().to_string()
+            }})),
+        },&operator_principal()).await;
+        let error=response.error.expect("an unavailable audit owner must deny approval");
+        assert_eq!(error.code,-32009);
+        assert_eq!(error.message,"storage_unavailable");
+        let data=error.data.expect("storage error details");
+        assert_eq!(data["code"],"storage_unavailable");
+        assert_eq!(data["retryable"],true);
+        let attempts:i64=sqlx::query_scalar("SELECT count(*) FROM command_journal").fetch_one(&pool).await?;
+        assert_eq!(attempts,0);
+        handler.db_writer().shutdown().await;
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn proposal_081_audit_budget_safe_mode_denies_state_changing_mcp_call() {
         let pool = test_pool().await;
         force_p081_audit_budget_safe_mode(&pool).await;
@@ -4994,7 +5328,7 @@ states:
         let data = error.data.expect("policy denial data");
         assert_eq!(data["reason_code"], "AUDIT_BUDGET_EXHAUSTED");
         assert_eq!(data["row_id"], "p081.audit_budget.safe_mode");
-        let ideas: i64 = sqlite_fixture::scalar!(&pool, "SELECT COUNT(*) FROM ideas");
+        let ideas: i64 = pg_test_support::scalar!(&pool, "SELECT COUNT(*) FROM ideas");
         assert_eq!(ideas, 0, "denied MCP call must not mutate domain state");
     }
 
@@ -5636,8 +5970,7 @@ states:
         );
 
         let row: (String, String, String, Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT command_type, result_status, mcp_idempotency_key, boundary_row_id, caller_class \
-             FROM command_journal WHERE id = ?1",
+            "SELECT command_type, result_status, mcp_idempotency_key, boundary_row_id, caller_class FROM command_journal WHERE id = $1",
         )
         .bind(journal_id)
         .fetch_one(&pool)
@@ -5649,8 +5982,7 @@ states:
         assert_eq!(row.4.as_deref(), Some("agent_operator"));
 
         let idempotency: (String, Option<String>) = sqlx::query_as(
-            "SELECT result_json, command_journal_id FROM mcp_command_idempotency \
-             WHERE idempotency_key = ?1",
+            "SELECT result_json, command_journal_id FROM mcp_command_idempotency WHERE idempotency_key = $1",
         )
         .bind(&key)
         .fetch_one(&pool)
@@ -5689,7 +6021,7 @@ states:
             "same idempotency key + same request must replay the original result"
         );
         let journal_count: (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM command_journal WHERE mcp_idempotency_key = ?1")
+            sqlx::query_as("SELECT COUNT(*) FROM command_journal WHERE mcp_idempotency_key = $1")
                 .bind(&key)
                 .fetch_one(&pool)
                 .await
@@ -5793,7 +6125,7 @@ states:
             .expect("storage projection clear must return journal_id");
 
         let journal_count: (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM command_journal WHERE mcp_idempotency_key = ?1")
+            sqlx::query_as("SELECT COUNT(*) FROM command_journal WHERE mcp_idempotency_key = $1")
                 .bind(&key)
                 .fetch_one(&pool)
                 .await
@@ -5804,8 +6136,7 @@ states:
         );
 
         let idempotency: (String, Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT result_json, command_journal_id, row_id FROM mcp_command_idempotency \
-             WHERE idempotency_key = ?1",
+            "SELECT result_json, command_journal_id, row_id FROM mcp_command_idempotency WHERE idempotency_key = $1",
         )
         .bind(&key)
         .fetch_one(&pool)
@@ -5839,18 +6170,32 @@ states:
         let journal_id = uuid::Uuid::new_v4().to_string();
         let row_id = "p081.agent_operator.mcp_tools_call.command";
 
+        let args = serde_json::json!({
+            "title": "committed before response",
+            "body": "retry must recover from journal instead of re-running",
+            "idempotency_key": key,
+        });
+        let principal = operator_principal();
+        let request_hash = compute_canonical_request_hash(
+            "ideas.create",
+            &args,
+            auth::derive_caller_class_for_mcp(&principal).as_str(),
+            &principal.id,
+            &derive_token_id_for_idempotency(&principal),
+            Some(row_id),
+        );
         db::repos::mcp_command_idempotency::insert_pending(
             &pool,
             &key,
             "ideas.create",
             "test-operator",
-            "hash-before-dispatch",
+            &request_hash,
             Some(row_id),
         )
         .await
         .expect("pending idempotency preclaim");
         sqlx::query(
-            "UPDATE mcp_command_idempotency SET committed_at_ms = ?1 WHERE idempotency_key = ?2",
+            "UPDATE mcp_command_idempotency SET committed_at_ms = $1 WHERE idempotency_key = $2",
         )
         .bind(Utc::now().timestamp_millis() - 60_000)
         .bind(&key)
@@ -5880,11 +6225,6 @@ states:
             .await
             .expect("journal complete");
 
-        let args = serde_json::json!({
-            "title": "committed before response",
-            "body": "retry must recover from journal instead of re-running",
-            "idempotency_key": key,
-        });
         let outcome = mcp_idempotency_precheck(
             &pool,
             Some(serde_json::json!(1)),
@@ -5906,7 +6246,7 @@ states:
         assert_eq!(recovery["journal_id"], journal_id);
 
         let rows: (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM command_journal WHERE mcp_idempotency_key = ?1")
+            sqlx::query_as("SELECT COUNT(*) FROM command_journal WHERE mcp_idempotency_key = $1")
                 .bind(&key)
                 .fetch_one(&pool)
                 .await
@@ -5925,6 +6265,65 @@ states:
             record.command_journal_id.as_deref(),
             Some(journal_id.as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn p081_idempotency_pending_recovery_rejects_another_intent_before_journal_lookup() {
+        let pool = test_pool().await;
+        let key = uuid::Uuid::now_v7().to_string();
+        let principal = operator_principal();
+        let row = Some("p081.agent_operator.mcp_tools_call.command");
+        let mut args = serde_json::json!({"title":"initial","idempotency_key":key});
+        let hash = compute_canonical_request_hash(
+            "ideas.create",
+            &args,
+            auth::derive_caller_class_for_mcp(&principal).as_str(),
+            &principal.id,
+            &derive_token_id_for_idempotency(&principal),
+            row,
+        );
+        assert!(db::repos::mcp_command_idempotency::insert_pending(
+            &pool,
+            &key,
+            "ideas.create",
+            &principal.id,
+            &hash,
+            row
+        )
+        .await
+        .unwrap());
+        sqlx::query("UPDATE mcp_command_idempotency SET committed_at_ms=$1 WHERE idempotency_key=$2")
+            .bind(Utc::now().timestamp_millis() - 60_000)
+            .bind(&key)
+            .execute(&pool)
+            .await
+            .unwrap();
+        args["title"] = serde_json::json!("another intent");
+        let outcome = mcp_idempotency_precheck(
+            &pool,
+            Some(serde_json::json!(1)),
+            "ideas.create",
+            &args,
+            &principal,
+            row,
+        )
+        .await;
+        let IdempotencyOutcome::Denied(reply) = outcome else {
+            panic!("different intent received a pending recovery receipt");
+        };
+        assert_eq!(
+            reply.error.unwrap().data.unwrap()["code"],
+            "IDEMPOTENCY_CONFLICT"
+        );
+        let row = db::repos::mcp_command_idempotency::find_by_key(&pool, &key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.result_json,
+            db::repos::mcp_command_idempotency::PENDING_SENTINEL
+        );
+        assert!(row.command_journal_id.is_none());
     }
 
     #[tokio::test]

@@ -40,6 +40,12 @@ pub const HEADER_NAME: &str = "x-request-id";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestId(pub String);
 
+tokio::task_local! { static INGRESS_US: u64; }
+
+pub fn ingress_us() -> Option<u64> {
+    INGRESS_US.try_with(|timestamp| *timestamp).ok()
+}
+
 impl std::fmt::Display for RequestId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -48,6 +54,7 @@ impl std::fmt::Display for RequestId {
 
 /// Middleware factory. Axum wiring is `app.layer(middleware::from_fn(layer))`.
 pub async fn layer(mut req: Request, next: Next) -> Response {
+    let ingress = db::writer::owner::trace_mono_us();
     let header_name = HeaderName::from_static(HEADER_NAME);
 
     // Accept the caller's id if it looks safe; otherwise mint a fresh one.
@@ -76,7 +83,7 @@ pub async fn layer(mut req: Request, next: Next) -> Response {
         path = %uri_path,
     );
 
-    let mut resp = async move { next.run(req).await }.instrument(span).await;
+    let mut resp = INGRESS_US.scope(ingress, next.run(req)).instrument(span).await;
     if let Ok(hv) = HeaderValue::from_str(&id) {
         resp.headers_mut().insert(header_name, hv);
     }

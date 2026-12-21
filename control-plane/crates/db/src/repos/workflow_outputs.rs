@@ -1,15 +1,22 @@
 //! Immutable workflow results. The engine is the sole acceptance authority.
 //! MCP submits only private candidates, which are guarded by the claimed work item.
 pub mod approval_link;
+pub mod scoped_body_read;
 #[cfg(test)]
 mod crash_tests;
 mod diagnostics;
 pub mod drafts;
 mod input_provenance;
-mod objects;
+pub mod native;
+mod native_read;
+pub(crate) use native_read::exact as exact_version;
+pub(super) mod objects;
 mod patch;
+pub mod proofs;
 pub use diagnostics::{read_diagnostic, store_diagnostic};
+pub(crate) mod response;
 mod submissions;
+pub(crate) use submissions::verify_private_submission;
 pub use submissions::{
     current_submission, interrupted_submission, latest_submission_for_task, read_submission, submit, OutputSubmission,
 };
@@ -20,10 +27,11 @@ use anyhow::Result;
 use chrono::Utc;
 use domain::ids::RunId;
 use serde::Serialize;
-use sqlx::{Connection, Row, SqliteConnection, SqlitePool};
+use sqlx::{Connection, Row, PgConnection, PgPool};
 
 use crate::evidence_spool::sha256_hex;
 use crate::review_storage::{self, bodies, candidates, routes, PreparedCandidate, StorageError};
+use crate::session_store::authority::publication;
 use crate::write_class::WriteLane;
 use crate::writer::{begin_registered_immediate_transaction, class_a_operation};
 use objects::{object_root, Objects};
@@ -73,14 +81,18 @@ pub struct OutputVersion {
     pub content: String,
 }
 
-pub async fn current_generation(pool: &SqlitePool, run_id: RunId) -> Result<i64> {
-    head(&mut *pool.acquire().await?, run_id).await
+pub async fn current_generation(pool: &PgPool, run_id: RunId) -> Result<i64> {
+    if let Some(head) = native_read::head(pool, run_id).await? {
+        return Ok(head);
+    }
+    let projected = head(&mut *pool.acquire().await?, run_id).await?;
+    publication::head(pool, run_id, projected).await
 }
 
 /// Read a daemon-created artifact pointer within its owner run. A pointer
 /// identifies the producing generation, never a later visible snapshot.
 pub async fn read_artifact_uri(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     uri: &str,
 ) -> Result<OutputVersion> {
@@ -109,28 +121,10 @@ pub fn artifact_key(run_id: RunId, uri: &str) -> Result<(i64, &str)> {
     Ok((generation, name))
 }
 
-pub(super) async fn content_for_uri_tx(
-    conn: &mut SqliteConnection,
-    run_id: RunId,
-    uri: &str,
-) -> Result<String> {
-    let (generation, name) = artifact_key(run_id, uri)?;
-    let hash: String = sqlx::query_scalar(
-        "SELECT sha256 FROM workflow_output_versions WHERE run_id=? AND name=? AND generation=?",
-    )
-    .bind(run_id.to_string())
-    .bind(name)
-    .bind(generation)
-    .fetch_optional(&mut *conn)
-    .await?
-    .ok_or(OutputError::NotFound)?;
-    objects::content_for_output(conn, run_id, name, generation, &hash).await
-}
-
-async fn head(conn: &mut SqliteConnection, run_id: RunId) -> Result<i64> {
+async fn head(conn: &mut PgConnection, run_id: RunId) -> Result<i64> {
     let value = sqlx::query_scalar(
         "SELECT COALESCE((SELECT MAX(generation) FROM workflow_output_generations WHERE run_id = r.id), 0)
-         FROM runs r WHERE r.id = ?",
+         FROM runs r WHERE r.id = $1",
     )
     .bind(run_id.to_string())
     .fetch_optional(conn)
@@ -142,25 +136,39 @@ async fn head(conn: &mut SqliteConnection, run_id: RunId) -> Result<i64> {
 /// file consumer uses the returned identity and checksum to verify its pinned
 /// catalog. The returned `content` is empty.
 pub async fn read_at_metadata(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     name: &str,
     at_generation: i64,
 ) -> Result<Option<OutputVersion>> {
-    read_at_metadata_conn(&mut *pool.acquire().await?, run_id, name, at_generation).await
+    if let native_read::Read::Settled(record) =
+        native_read::version(pool, run_id, name, at_generation, false).await?
+    {
+        return Ok(record);
+    }
+    let projected = read_at_metadata_conn(&mut *pool.acquire().await?, run_id, name, at_generation).await?;
+    publication::version(pool, run_id, name, at_generation, projected.as_ref(), None).await?;
+    Ok(projected)
 }
 
 /// Read the version visible at a particular accepted run frontier. A future
 /// frontier is never interpreted as a request for the current head.
 pub async fn read_at(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     name: &str,
     at_generation: i64,
 ) -> Result<Option<OutputVersion>> {
+    if let native_read::Read::Settled(record) =
+        native_read::version(pool, run_id, name, at_generation, true).await?
+    {
+        return Ok(record);
+    }
     let mut conn = pool.acquire().await?;
     let Some(mut record) = read_at_metadata_conn(&mut conn, run_id, name, at_generation).await?
     else {
+        drop(conn);
+        publication::version(pool,run_id,name,at_generation,None,None).await?;
         return Ok(None);
     };
     let route = routes::route_conn(&mut conn, run_id).await?;
@@ -168,22 +176,43 @@ pub async fn read_at(
         let location = candidates::location_tx(&mut conn, run_id, name, record.generation)
             .await?
             .ok_or(StorageError::Missing)?;
+        anyhow::ensure!(location.reference.sha256 == record.sha256, StorageError::Integrity);
         let backend = review_storage::backend_for_conn(&mut conn)
             .await?
             .ok_or(StorageError::Unavailable)?;
         let body_root = bodies::root_for_conn(&mut conn).await?;
         drop(conn);
+        publication::version(pool,run_id,name,at_generation,Some(&record),Some(&location)).await?;
         let bytes = candidates::read_postgres(&backend, run_id, name, &location).await?;
         review_storage::body_cache::remember(&body_root, &location.reference, &bytes)?;
         record.content = String::from_utf8(bytes).map_err(|_| StorageError::Integrity)?;
     } else {
-        record.content = objects::content(&mut conn, &record.sha256).await?;
+        let read = objects::prepare_read(&mut conn, &record.sha256).await?;
+        drop(conn);
+        publication::version(pool,run_id,name,at_generation,Some(&record),None).await?;
+        record.content = read.read_detached().await?;
     }
     Ok(Some(record))
 }
 
+/// Validate and pin only an exact accepted review body while repairing a
+/// missing version index. No bytes escape this boundary. The caller must
+/// recheck the same manifest and recipient policy before any delivery.
+pub async fn pin_retained_review_body(
+    conn: &mut PgConnection,
+    source: &domain::review_context::SourceReference,
+) -> Result<()> {
+    anyhow::ensure!(review_storage::body_cache::in_preflight()
+        && !conn.is_in_transaction() && review_storage::is_review_output(&source.name)
+        && source.producing_generation > 0, OutputError::Scope);
+    source.validate()?;
+    objects::content_for_output(conn, source.run_id, &source.name,
+        source.producing_generation, &source.source_sha256).await?;
+    Ok(())
+}
+
 pub async fn read_at_conn(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     name: &str,
     at_generation: i64,
@@ -199,8 +228,8 @@ pub async fn read_at_conn(
     Ok(Some(record))
 }
 
-async fn read_at_metadata_conn(
-    conn: &mut SqliteConnection,
+pub async fn read_at_metadata_conn(
+    conn: &mut PgConnection,
     run_id: RunId,
     name: &str,
     at_generation: i64,
@@ -214,9 +243,9 @@ async fn read_at_metadata_conn(
          FROM workflow_output_versions v
          JOIN workflow_output_generations g ON g.run_id = v.run_id AND g.generation = v.generation
          JOIN stage_executions s ON s.id = g.stage_execution_id AND s.run_id = g.run_id
-         WHERE v.run_id = ?1 AND v.name = ?2 AND v.generation <= ?3
+         WHERE v.run_id = $1 AND v.name = $2 AND v.generation <= $3
            AND NOT EXISTS (SELECT 1 FROM workflow_output_absences x WHERE x.run_id=v.run_id
-               AND x.name=v.name AND x.generation > v.generation AND x.generation <= ?3)
+               AND x.name=v.name AND x.generation > v.generation AND x.generation <= $3)
          ORDER BY v.generation DESC LIMIT 1",
     )
     .bind(run_id.to_string())
@@ -254,6 +283,13 @@ pub struct PreparedCommit<'a> {
     candidate: Option<PreparedCandidate>,
     route: Option<routes::Route>,
     replay_generation: Option<i64>,
+}
+
+#[cfg(test)]
+impl PreparedCommit<'_> {
+    pub(crate) fn confirmed_replay(&self) -> Option<i64> {
+        self.replay_generation
+    }
 }
 
 impl<'a> PreparedCommit<'a> {
@@ -333,28 +369,15 @@ pub(super) fn publication_fingerprint(
     Ok(sha256_hex(&serialized))
 }
 
-/// Hash and durably install large objects before acquiring the writer barrier.
-pub async fn prepare<'a>(
-    pool: &SqlitePool,
-    req: &'a CommitOutputs<'a>,
-) -> Result<PreparedCommit<'a>> {
-    let mut conn = pool.acquire().await?;
-    let root = object_root(&mut conn).await?;
-    let mut prepared = PreparedCommit::new(req, Objects::new(root, req.outputs)?)?;
-    // Replay is a SQLite operation, before route checks, task liveness, fsync,
-    // or a PostgreSQL connection. The same test is repeated at settlement.
-    if let Some(generation) = replay_tx(&mut conn, req, &prepared.request_hash).await? {
-        prepared.replay_generation = Some(generation);
-        return Ok(prepared);
-    }
-    super::review_source_access::require_source_production(&mut conn).await?;
-    let route = routes::route_conn(&mut conn, req.run_id).await?;
-    anyhow::ensure!(route.state == "active", StorageError::RouteChanged);
-    let task = if req.agent_execution_id.is_some() {
-        Some(submissions::active_task(&mut conn, req).await?)
-    } else {
-        None
-    };
+/// Both native producers freeze identical inputs, absences and body identities.
+fn candidate_manifest(
+    prepared: &PreparedCommit<'_>,
+    route:&routes::Route,
+    task:Option<submissions::TaskPayload>,
+    sources:BTreeMap<String,candidates::SourceBasis>,
+    extracted_decisions: review_storage::decisions::ExtractedDecisions,
+)->Result<(candidates::Manifest,BTreeMap<String,Vec<u8>>)> {
+    let req = prepared.req;
     let mut inputs: BTreeSet<String> = req.inputs.iter().cloned().collect();
     let mut absences = BTreeSet::new();
     if let Some(task) = task {
@@ -369,21 +392,6 @@ pub async fn prepare<'a>(
             }
         }
     }
-    let mut sources = BTreeMap::new();
-    for input in &inputs {
-        if let Some(value) =
-            read_at_metadata_conn(&mut conn, req.run_id, input, req.expected_generation).await?
-        {
-            sources.insert(
-                input.clone(),
-                candidates::SourceBasis {
-                    generation: value.generation,
-                    sha256: value.sha256,
-                },
-            );
-        }
-    }
-    let body_root = bodies::root_for_conn(&mut conn).await?;
     let remote_outputs: BTreeSet<String> = req
         .outputs
         .keys()
@@ -393,19 +401,12 @@ pub async fn prepare<'a>(
         })
         .cloned()
         .collect();
-    let extracted_decisions = review_storage::decisions::extract(req.run_id, req.outputs)?;
-    let placement = if remote_outputs.is_empty()
-        && (route.backend != review_storage::POSTGRES_BACKEND
-            || extracted_decisions.fragments.is_empty())
-    {
-        review_storage::SQLITE_BACKEND
-    } else {
-        review_storage::POSTGRES_BACKEND
-    };
+    // The route owns the index even when all bodies are ordinary
+    // workflow objects. Their location never selects a database.
     let manifest = candidates::Manifest {
         schema_version: 1,
         run_id: req.run_id.to_string(),
-        backend: placement.to_owned(),
+        backend: route.backend.clone(),
         expected_generation: req.expected_generation,
         inputs: inputs.into_iter().collect(),
         absences: absences.into_iter().collect(),
@@ -420,7 +421,7 @@ pub async fn prepare<'a>(
                     name.clone(),
                     bodies::BodyRef {
                         access_scope_id: format!("workflow-output:{}/{}", req.run_id, name),
-                        sha256: sha256_hex(value.as_bytes()),
+                        sha256: prepared.objects.hashes[name.as_str()].clone(),
                         size_bytes: value.len() as i64,
                         mime_type: "text/plain; charset=utf-8".to_owned(),
                     },
@@ -428,50 +429,144 @@ pub async fn prepare<'a>(
             })
             .collect(),
     };
-    drop(conn);
-    if manifest.backend == review_storage::POSTGRES_BACKEND {
-        // Prefetch is advisory for historical bodies this publication may not
-        // consume. Exact validators remain fail-closed on their own cache miss;
-        // unrelated history cannot block a local-only publication.
-        let _ = review_storage::validation_prefetch::prefetch_run(pool, req.run_id).await;
-    }
-    let candidate = candidates::reserve(
-        pool,
-        &route,
-        manifest,
-        req.idempotency_key,
-        &prepared.request_hash,
-    )
-    .await?;
+    Ok((manifest,extracted_decisions.bytes))
+}
+
+/// Hash and durably install large objects before acquiring the writer barrier.
+pub async fn prepare<'a>(
+    pool: &PgPool,
+    req: &'a CommitOutputs<'a>,
+) -> Result<PreparedCommit<'a>> {
+    let owner = crate::session_store::get(pool);
+    let root = match &owner {
+        Some(store) => store.object_root.clone(),
+        None => object_root(&mut *pool.acquire().await?).await?,
+    };
+    let mut prepared = PreparedCommit::new(req, Objects::new(root, req.outputs)?)?;
+    // Parse outside admission. A replay still returns before interpreting
+    // the parsed result, and the final transaction rechecks every fence.
+    let decisions = review_storage::decisions::extract(req.run_id, req.outputs);
+    let (route, task, sources, body_root, reservation) = if let Some(store) = &owner {
+        use crate::session_store::authority::guards;
+        let native::Basis { task, sources, mut reservation } =
+            native::basis(pool, req, &mut prepared).await?;
+        if prepared.replay_generation.is_some() { return Ok(prepared); }
+        let route = match reservation.as_mut() {
+            Some(tx) => guards::route_in_transaction(tx, req.run_id).await?,
+            None => guards::route(pool, req.run_id).await?,
+        };
+        anyhow::ensure!(route.state=="active",StorageError::RouteChanged);
+        (route, task, sources, store.body_root.clone(), reservation)
+    } else {
+        let mut conn = pool.acquire().await?;
+        // Replay precedes route and task liveness checks. A bound store must
+        // confirm the exact existing generation before it can be returned.
+        if let Some(generation) = replay_tx(&mut conn, req, &prepared.request_hash).await? {
+            drop(conn);
+            publication::replay(pool, req.run_id, req.idempotency_key, generation, &prepared.request_hash, &prepared.objects.hashes).await?;
+            prepared.replay_generation = Some(generation);
+            return Ok(prepared);
+        }
+        super::review_source_access::require_source_production(&mut conn).await?;
+        proofs::validate(&mut conn, req, true).await?;
+        let route = routes::route_conn(&mut conn, req.run_id).await?;
+        anyhow::ensure!(route.state == "active", StorageError::RouteChanged);
+        let task = if req.agent_execution_id.is_some() {
+            Some(submissions::active_task(&mut conn, req).await?)
+        } else {
+            None
+        };
+        let mut inputs:BTreeSet<_>=req.inputs.iter().cloned().collect();
+        if let Some(task)=&task { inputs.extend(task.task_inputs.iter().cloned()); }
+        let mut sources = BTreeMap::new();
+        for input in &inputs {
+            if let Some(value) =
+                read_at_metadata_conn(&mut conn, req.run_id, input, req.expected_generation).await?
+            {
+                sources.insert(
+                    input.clone(),
+                    candidates::SourceBasis {
+                        generation: value.generation,
+                        sha256: value.sha256,
+                    },
+                );
+            }
+        }
+        let body_root = bodies::root_for_conn(&mut conn).await?;
+        (route, task, sources, body_root, None)
+    };
+    let (manifest, decision_bytes) = candidate_manifest(&prepared, &route, task, sources, decisions?)?;
+    // Exact validation preflights and the bounded worker warm required history.
+    // Fresh preparation materializes this request without scanning unrelated versions.
+    let candidate = match reservation {
+        Some(tx) => candidates::reserve_postgres(
+            tx, &route, manifest, req.idempotency_key, &prepared.request_hash,
+        ).await?,
+        None => candidates::reserve(
+            pool, &route, manifest, req.idempotency_key, &prepared.request_hash,
+        ).await?,
+    };
+    // Reservation is durably committed before either body producer starts.
     prepared
         .objects
         .make_durable_except(&candidate.manifest.remote_outputs)
         .await?;
-    if candidate.manifest.backend == review_storage::POSTGRES_BACKEND {
-        for name in &candidate.manifest.remote_outputs {
-            let value = &req.outputs[name];
-            let reference = &candidate.manifest.outputs[name];
-            let actual = bodies::put(
-                &body_root,
-                &reference.access_scope_id,
-                value.as_bytes(),
-                &reference.mime_type,
-            )
-            .await?;
-            anyhow::ensure!(&actual == reference, StorageError::Integrity);
+    if candidate.manifest.requires_postgres_bodies() {
+        let remote = candidates::publish_postgres(pool, &candidate, req.outputs);
+        let published = if owner.is_some() {
+            // The producer checks its lease after acquiring the PostgreSQL
+            // candidate lock, verifies the rows and commits synchronously.
+            // Validation pins carry no durability or release authority.
+            candidate.retain_for_validation(&body_root, req.outputs, &decision_bytes)?;
+            remote.await
+        } else {
+            let local = async {
+                let owner =
+                    review_storage::cleanup::producer_lock(&body_root, &candidate.candidate_id)
+                        .await?;
+                candidates::ensure_publication_lease(pool, &candidate).await?;
+                for name in &candidate.manifest.remote_outputs {
+                    bodies::put_prepared(
+                        &body_root,
+                        &candidate.manifest.outputs[name],
+                        req.outputs[name].as_bytes(),
+                        &owner,
+                    )
+                    .await?;
+                }
+                for (id, fragment) in &candidate.manifest.decisions {
+                    bodies::put_prepared(
+                        &body_root,
+                        &fragment.body,
+                        &decision_bytes[id],
+                        &owner,
+                    )
+                    .await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            // Unbound stores also own a local recovery spool. Drain both
+            // producers even on error so retries can reuse their results.
+            let (spooled, published) = tokio::join!(local, remote);
+            spooled.and(published)
+        };
+        if let Err(error) = published {
+            if owner.is_some() {
+                if let Some(generation) = native::confirmed_replay(pool, &prepared).await? {
+                    prepared.replay_generation = Some(generation);
+                    return Ok(prepared);
+                }
+                return Err(error);
+            }
+            let mut conn = pool.acquire().await?;
+            if let Some(generation) = replay_tx(&mut conn, req, &prepared.request_hash).await? {
+                drop(conn);
+                publication::replay(pool, req.run_id, req.idempotency_key, generation, &prepared.request_hash, &prepared.objects.hashes).await?;
+                prepared.replay_generation = Some(generation);
+                return Ok(prepared);
+            }
+            return Err(error);
         }
-        for (id, fragment) in &candidate.manifest.decisions {
-            let actual = bodies::put(
-                &body_root,
-                &fragment.body.access_scope_id,
-                &extracted_decisions.bytes[id],
-                &fragment.body.mime_type,
-            )
-            .await?;
-            anyhow::ensure!(actual == fragment.body, StorageError::Integrity);
-        }
-        candidates::renew(pool, &candidate).await?;
-        candidates::publish_postgres(pool, &candidate, req.outputs).await?;
     }
     candidates::mark_prepared(pool, &candidate).await?;
     prepared.route = Some(route);
@@ -479,7 +574,7 @@ pub async fn prepare<'a>(
     Ok(prepared)
 }
 
-pub async fn commit(pool: &SqlitePool, req: &CommitOutputs<'_>) -> Result<i64> {
+pub async fn commit(pool: &PgPool, req: &CommitOutputs<'_>) -> Result<i64> {
     let prepared = prepare(pool, req).await?;
     let op = class_a_operation(
         "workflow_outputs.commit",
@@ -495,19 +590,21 @@ pub async fn commit(pool: &SqlitePool, req: &CommitOutputs<'_>) -> Result<i64> {
 
 /// For an engine transaction that already holds the writer. For large payloads,
 /// prepare before acquiring the transaction and call `commit_prepared_tx`.
-pub async fn commit_tx(conn: &mut SqliteConnection, req: &CommitOutputs<'_>) -> Result<i64> {
+pub async fn commit_tx(conn: &mut PgConnection, req: &CommitOutputs<'_>) -> Result<i64> {
     let mut prepared =
         PreparedCommit::new(req, Objects::new(object_root(conn).await?, req.outputs)?)?;
     if let Some(generation) = replay_tx(conn, req, &prepared.request_hash).await? {
         return Ok(generation);
     }
     super::review_source_access::require_source_production(conn).await?;
+    // Streaming payloads must be verified outside the settlement writer.
+    proofs::require_preparation(req)?;
     let route = routes::route_conn(conn, req.run_id).await?;
     let embedded_decisions = review_storage::decisions::extract(req.run_id, req.outputs)?;
     anyhow::ensure!(
         route.state == "active"
-            && (route.backend == review_storage::SQLITE_BACKEND
-                || req
+            && route.backend == review_storage::POSTGRES_BACKEND
+            && (req
                     .outputs
                     .keys()
                     .all(|name| !review_storage::is_review_output(name))
@@ -521,7 +618,7 @@ pub async fn commit_tx(conn: &mut SqliteConnection, req: &CommitOutputs<'_>) -> 
 
 /// Atomic with the caller's settlement transaction, including execution status.
 pub async fn commit_prepared_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     prepared: &PreparedCommit<'_>,
 ) -> Result<i64> {
     anyhow::ensure!(
@@ -547,11 +644,11 @@ pub async fn commit_prepared_tx(
     }
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM stage_executions s JOIN runs r ON r.id = s.run_id
-          WHERE s.id = ?1 AND s.run_id = ?2 AND r.status NOT IN ('completed','cancelled','failed','cancelling')
+          WHERE s.id = $1 AND s.run_id = $2 AND r.status NOT IN ('completed','cancelled','failed','cancelling')
             AND r.cancellation_requested_at IS NULL
             AND s.status NOT IN ('completed','failed','skipped')
-            AND (?3 IS NULL OR EXISTS (SELECT 1 FROM agent_executions a
-              WHERE a.id = ?3 AND a.stage_execution_id = s.id AND a.status = 'running')))",
+            AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM agent_executions a
+              WHERE a.id = $3 AND a.stage_execution_id = s.id AND a.status = 'running')))",
     ).bind(req.stage_execution_id).bind(&run).bind(req.agent_execution_id).fetch_one(&mut *conn).await?;
     if !active {
         return Err(OutputError::Scope.into());
@@ -617,7 +714,7 @@ pub async fn commit_prepared_tx(
         let manifest = candidates::Manifest {
             schema_version: 1,
             run_id: run.clone(),
-            backend: review_storage::SQLITE_BACKEND.to_owned(),
+            backend: review_storage::POSTGRES_BACKEND.to_owned(),
             expected_generation: req.expected_generation,
             inputs: accepted_inputs
                 .iter()
@@ -660,7 +757,7 @@ pub async fn commit_prepared_tx(
     sqlx::query(
         "INSERT INTO workflow_output_generations
          (run_id, generation, stage_execution_id, agent_execution_id, base_generation, inputs_json,
-          idempotency_key, request_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          idempotency_key, request_hash, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(&run)
     .bind(generation)
@@ -676,7 +773,7 @@ pub async fn commit_prepared_tx(
     input_provenance::record_tx(conn, req, generation, &accepted_inputs, task.as_ref()).await?;
     for name in absences {
         sqlx::query(
-            "INSERT INTO workflow_output_absences (run_id, name, generation) VALUES (?, ?, ?)",
+            "INSERT INTO workflow_output_absences (run_id, name, generation) VALUES ($1, $2, $3)",
         )
         .bind(&run)
         .bind(name)
@@ -688,7 +785,7 @@ pub async fn commit_prepared_tx(
         let advisory = prepared.advisories.get(*name);
         sqlx::query(
             "INSERT INTO workflow_output_versions
-             (run_id,generation,name,sha256,next_stage_hint,next_action_hint) VALUES (?,?,?,?,?,?)",
+             (run_id,generation,name,sha256,next_stage_hint,next_action_hint) VALUES ($1,$2,$3,$4,$5,$6)",
         )
         .bind(&run)
         .bind(generation)
@@ -699,17 +796,18 @@ pub async fn commit_prepared_tx(
         .execute(&mut *conn)
         .await?;
     }
+    proofs::accept_tx(conn, req, generation).await?;
     candidates::accept_tx(conn, candidate, generation).await?;
     Ok(generation)
 }
 
 async fn replay_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     req: &CommitOutputs<'_>,
     request_hash: &str,
 ) -> Result<Option<i64>> {
     if let Some((generation,digest))=sqlx::query_as::<_,(i64,String)>(
-        "SELECT generation,request_hash FROM workflow_output_generations WHERE run_id=? AND idempotency_key=?")
+        "SELECT generation,request_hash FROM workflow_output_generations WHERE run_id=$1 AND idempotency_key=$2")
         .bind(req.run_id.to_string()).bind(req.idempotency_key).fetch_optional(conn).await? {
         if digest!=request_hash {return Err(OutputError::IdempotencyConflict.into());}
         return Ok(Some(generation));
@@ -720,7 +818,7 @@ async fn replay_tx(
 /// Verify the same work-item grant and inputs used for accepting outputs at the
 /// point a native adapter acquires authority to start its external write.
 pub async fn verify_dispatch_basis(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run_id: RunId,
     stage: &str,
     execution: &str,
@@ -749,7 +847,7 @@ pub async fn verify_dispatch_basis(
 }
 
 async fn check_base(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     req: &CommitOutputs<'_>,
     inputs: &BTreeSet<&str>,
 ) -> Result<i64> {
@@ -766,10 +864,10 @@ async fn check_base(
             .chain(req.outputs.keys().map(String::as_str))
             .collect();
         let stale: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM workflow_output_versions WHERE run_id = ?1
-             AND name IN (SELECT value FROM json_each(?2)) AND generation > ?3)
-             OR EXISTS(SELECT 1 FROM workflow_output_absences WHERE run_id = ?1
-             AND name IN (SELECT value FROM json_each(?2)) AND generation > ?3)",
+            "SELECT EXISTS(SELECT 1 FROM workflow_output_versions WHERE run_id = $1
+             AND name IN (SELECT value FROM forge.entries($2)) AND generation > $3)
+             OR EXISTS(SELECT 1 FROM workflow_output_absences WHERE run_id = $1
+             AND name IN (SELECT value FROM forge.entries($2)) AND generation > $3)",
         )
         .bind(req.run_id.to_string())
         .bind(serde_json::to_string(&names)?)

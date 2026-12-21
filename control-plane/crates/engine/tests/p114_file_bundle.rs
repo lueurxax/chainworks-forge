@@ -4,7 +4,7 @@ use anyhow::Result;
 use db::repos::workflow_outputs::{self as outputs, CommitOutputs};
 use domain::ids::{IdeaId, RunId, StageExecutionId};
 use engine::workflow_bundle::{export_accepted_bundle, pin_file_bundle};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 const NAMES: [&str; 3] = [
     "proposal_current",
@@ -14,7 +14,7 @@ const NAMES: [&str; 3] = [
 
 struct Fixture {
     _directory: tempfile::TempDir,
-    pool: SqlitePool,
+    pool: PgPool,
     run: RunId,
     stage: String,
     root: PathBuf,
@@ -32,13 +32,13 @@ impl Fixture {
         std::fs::create_dir(&root)?;
         let database_url = if persistent {
             format!(
-                "sqlite://{}",
+                "{}",
                 root.parent().unwrap().join("control-plane.db").display()
             )
         } else {
-            "sqlite::memory:".to_owned()
+            "".to_owned()
         };
-        let pool = db::pool::create_pool(&database_url).await?;
+        let pool = crate::pg_fixture::open(&database_url).await?;
         db::writer::register_shared_writer(
             &pool,
             Arc::new(db::writer::DbWriter::new(pool.clone())),
@@ -47,13 +47,13 @@ impl Fixture {
         let run = RunId::new();
         let idea = IdeaId::new().to_string();
         let stage = StageExecutionId::new().to_string();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'test','test','now')")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'test','test','now')")
             .bind(&idea)
             .execute(&pool)
             .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES (?,?,'running','wf','wf','unused','unused','now','refine')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES ($1,$2,'running','wf','wf','unused','unused','now','refine')")
             .bind(run.to_string()).bind(idea).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'refine','refine','running','now')")
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'refine','refine','running','now')")
             .bind(&stage).bind(run.to_string()).execute(&pool).await?;
         Ok(Self {
             _directory: directory,
@@ -188,7 +188,7 @@ async fn interrupted_export_resumes_without_a_second_sqlite_acceptance() -> Resu
     let first = export_accepted_bundle(&f.pool, f.run, 1, &f.root).await?;
     drop(first);
     std::fs::remove_file(f.bundle_root().join("current.json"))?;
-    let reopened = db::pool::create_pool(&f.database_url).await?;
+    let reopened = crate::pg_fixture::open(&f.database_url).await?;
     let resumed = export_accepted_bundle(&reopened, f.run, 1, &f.root).await?;
     assert_eq!(resumed.generation, 1);
     for name in NAMES {
@@ -196,7 +196,7 @@ async fn interrupted_export_resumes_without_a_second_sqlite_acceptance() -> Resu
     }
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM workflow_output_generations WHERE run_id=?"
+            "SELECT count(*) FROM workflow_output_generations WHERE run_id=$1"
         )
         .bind(f.run.to_string())
         .fetch_one(&f.pool)
@@ -217,7 +217,7 @@ async fn accepted_absence_holds_export_while_unrelated_generations_do_not() -> R
         pin_file_bundle(&f.pool, f.run, &f.root).await?.generation,
         1
     );
-    sqlx::query("INSERT INTO workflow_output_absences(run_id,generation,name) VALUES (?,2,?)")
+    sqlx::query("INSERT INTO workflow_output_absences(run_id,generation,name) VALUES ($1,2,$2)")
         .bind(f.run.to_string())
         .bind(NAMES[2])
         .execute(&f.pool)
@@ -296,4 +296,9 @@ async fn symlinked_output_pointer_and_export_path_are_denied() -> Result<()> {
     assert_eq!(pinned.read(NAMES[1])?, "accepted:proposal_revision_summary");
     assert_eq!(std::fs::read_dir(outside.path())?.count(), 1);
     Ok(())
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

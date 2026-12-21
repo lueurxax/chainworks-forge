@@ -1,5 +1,4 @@
 use chrono::{Duration, Utc};
-use db::pool::create_pool;
 use db::repos::{agent_executions, escalation as escalation_repo, ideas, runs, stages, work_items};
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use domain::commands::{
@@ -22,7 +21,7 @@ const POLICY_ID: &str = "proposal-writer-escalation";
 const CURRENT_TIER_ID: &str = "codex_reasoning_fallback";
 
 struct Fixture {
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     handler: CommandHandler,
     run_id: RunId,
     source_stage_execution_id: StageExecutionId,
@@ -124,7 +123,7 @@ fn snapshot_hash(snapshot: &str) -> String {
 }
 
 async fn setup_fixture(pause_reason: &str) -> Fixture {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+    let pool = crate::pg_fixture::open("").await.unwrap();
     let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
     db::writer::register_shared_writer(&pool, writer)
         .await
@@ -206,9 +205,9 @@ async fn setup_fixture(pause_reason: &str) -> Fixture {
         (now - Duration::minutes(5)).to_rfc3339(),
         (now - Duration::minutes(1)).to_rfc3339(),
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
-        "INSERT INTO agent_executions (id,stage_execution_id,agent_id,provider,provider_family,model,status,started_at,completed_at,owner_kind,owner_id) VALUES (?1,?2,'proposal_writer','claude_acp','claude','opus','failed',?3,?4,'stage_execution',?2)",
+        "INSERT INTO agent_executions (id,stage_execution_id,agent_id,provider,provider_family,model,status,started_at,completed_at,owner_kind,owner_id) VALUES ($1,$2,'proposal_writer','claude_acp','claude','opus','failed',$3,$4,'stage_execution',$2)",
         source_agent_execution_id.to_string(),
         source_stage_execution_id.to_string(),
         start_iso,
@@ -320,9 +319,9 @@ async fn enable_v1_catalog_snapshot(fixture: &Fixture) {
     );
     let catalog_snapshot = serde_json::to_string(&catalog).unwrap();
     let catalog_snapshot_hash = snapshot_hash(&catalog_snapshot);
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &fixture.pool,
-        "UPDATE runs SET catalog_snapshot_json = ?1, catalog_snapshot_hash = ?2 WHERE id = ?3",
+        "UPDATE runs SET catalog_snapshot_json = $1, catalog_snapshot_hash = $2 WHERE id = $3",
         catalog_snapshot,
         catalog_snapshot_hash,
         fixture.run_id.to_string(),
@@ -445,17 +444,29 @@ async fn p095_targeted_retry_rehydrates_current_proposal_backlog_before_enqueue(
 #[tokio::test]
 async fn p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_profile() {
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
-    sqlite_fixture::execute!(
-        &fixture.pool,
-        "UPDATE escalation_ledger SET status_raw='active',stage_execution_id='prior-p058-resume',current_tier_id=?1,current_tier_kind_raw='backend_profile' WHERE id=?2",
-        CURRENT_TIER_ID,
-        LEDGER_ID,
-    );
-    sqlite_fixture::execute!(
-        &fixture.pool,
-        "UPDATE work_items SET payload_json=json_set(payload_json,'$.targeted_retry.escalation',json(?1)) WHERE id='p058-deadline-source-invoke'",
-        format!(r#"{{"ledger_id":"{LEDGER_ID}","tier_id":"claude_writer_fallback","tier_kind_raw":"backend_profile"}}"#),
-    );
+    sqlx::query(
+        "UPDATE escalation_ledger SET status_raw = 'active', stage_execution_id = 'prior-p058-resume', current_tier_id = $1, current_tier_kind_raw = 'backend_profile' WHERE id = $2",
+    )
+    .bind(CURRENT_TIER_ID)
+    .bind(LEDGER_ID)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE work_items SET payload_json = (payload_json::jsonb||jsonb_build_object('targeted_retry',coalesce(payload_json::jsonb->'targeted_retry','{}'::jsonb)||jsonb_build_object('escalation',$1::text::jsonb)))::text WHERE id = 'p058-deadline-source-invoke'",
+    )
+    .bind(
+        serde_json::json!({
+            "ledger_id": LEDGER_ID,
+            "tier_id": "claude_writer_fallback",
+            "tier_kind_raw": "backend_profile"
+        })
+        .to_string(),
+    )
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
     fixture
         .retry_source_stage()
         .await
@@ -468,10 +479,25 @@ async fn p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_pro
             .and_then(serde_json::Value::as_str),
         Some(CURRENT_TIER_ID)
     );
-    sqlite_fixture::execute!(
-        &fixture.pool,
-        "UPDATE work_items SET payload_json=json_set(payload_json,'$.session_reuse_scope','per_execution'),scheduled_at='2000-01-01T00:00:00Z' WHERE id=?1",
-        &pending.id,
+
+    sqlx::query(
+        "UPDATE work_items SET payload_json = (payload_json::jsonb||jsonb_build_object('session_reuse_scope','per_execution'))::text, scheduled_at = $1 WHERE id = $2",
+    )
+    .bind("2000-01-01T00:00:00Z")
+    .bind(&pending.id)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
+    let claim = engine::executor::claim_next_invoke_agent_with_start(&fixture.pool)
+        .await
+        .unwrap();
+    assert!(
+        claim.is_some(),
+        "targeted retry InvokeAgent should be claimed; work items: {:?}",
+        work_items::list_by_run(&fixture.pool, fixture.run_id)
+            .await
+            .unwrap()
     );
     let claimed = engine::executor::claim_next_invoke_agent_with_start(&fixture.pool)
         .await
@@ -495,10 +521,10 @@ async fn p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_pro
 async fn p058_operator_resume_rejects_malformed_v1_source_prompt_without_mutation() {
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
     enable_v1_catalog_snapshot(&fixture).await;
-    let stage_count_before = sqlite_fixture::scalar!(
+    let stage_count_before = pg_test_support::scalar!(
         i64;
         &fixture.pool,
-        "SELECT COUNT(*) FROM stage_executions WHERE run_id = ?1",
+        "SELECT COUNT(*) FROM stage_executions WHERE run_id = $1",
         fixture.run_id.to_string(),
     );
     assert_err_contains(
@@ -512,10 +538,10 @@ async fn p058_operator_resume_rejects_malformed_v1_source_prompt_without_mutatio
         "V1 resume must reject a copied prompt without mission context",
         "P058_RESUME_SOURCE_WORK_INVALID",
     );
-    let stage_count_after = sqlite_fixture::scalar!(
+    let stage_count_after = pg_test_support::scalar!(
         i64;
         &fixture.pool,
-        "SELECT COUNT(*) FROM stage_executions WHERE run_id = ?1",
+        "SELECT COUNT(*) FROM stage_executions WHERE run_id = $1",
         fixture.run_id.to_string(),
     );
     assert_eq!(stage_count_after, stage_count_before);
@@ -526,9 +552,9 @@ async fn p058_operator_resume_rejects_malformed_v1_source_prompt_without_mutatio
 
 async fn setup_exhausted_chain_fixture() -> Fixture {
     let fixture = setup_fixture("escalation_chain_exhausted").await;
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &fixture.pool,
-        "UPDATE escalation_ledger SET current_tier_id='human_pause',current_tier_kind_raw='pause',chain_attempt_index=4,operator_action_hint='Operator recovery required',runbook_anchor='escalation/chain-exhausted' WHERE id=?1",
+        "UPDATE escalation_ledger SET current_tier_id='human_pause',current_tier_kind_raw='pause',chain_attempt_index=4,operator_action_hint='Operator recovery required',runbook_anchor='escalation/chain-exhausted' WHERE id=$1",
         LEDGER_ID,
     );
     fixture
@@ -736,15 +762,15 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
             && prompt.contains("review_pass_id: `stale-review-pass`")
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM retry_stage_execution_authorities WHERE target_stage_execution_id = ?1 AND authority_state = 'active'", retry_stage_execution_id.to_string()),
+        pg_test_support::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM retry_stage_execution_authorities WHERE target_stage_execution_id = $1 AND authority_state = 'active'", retry_stage_execution_id.to_string()),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM retry_operator_instruction_bindings WHERE retry_stage_execution_id = ?1 AND instruction_text = ?2", retry_stage_execution_id.to_string(), instr),
+        pg_test_support::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM retry_operator_instruction_bindings WHERE retry_stage_execution_id = $1 AND instruction_text = $2", retry_stage_execution_id.to_string(), instr),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM retry_operator_instruction_deliveries WHERE work_item_id = ?1 AND status = 'pending'", &work_item_id),
+        pg_test_support::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM retry_operator_instruction_deliveries WHERE work_item_id = $1 AND status = 'pending'", &work_item_id),
         1
     );
     let replay = fixture
@@ -827,5 +853,7 @@ async fn p058_exhausted_chain_resume_requires_operator_at_engine_boundary() {
     );
 }
 
-#[path = "../../domain/test-support/records.rs"]
-mod test_records;
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

@@ -5,17 +5,74 @@
 /// - Stored disabled_by_policy JSON → correct MCP key exposure
 /// - policy_source is always runplan_snapshot or synthesized_legacy (never agent_catalog)
 /// - Absolute paths are not exposed in MCP reports
-use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
+use chrono::Utc;
+use db::repos::{agent_executions, ideas, runs, stages};
+use domain::agent::{AgentExecution, AgentStatus};
+use domain::idea::{Idea, IdeaStatus};
+use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
+use domain::run::{Run, RunStatus};
+use domain::stage::{StageExecution, StageStatus};
 use engine::command_handler::CommandHandler;
 use engine::event_bus;
 use engine::work_queue::WorkQueue;
 
-#[path = "../../../test-support/northbound/toolchain_mapping.rs"]
-mod fixtures;
-use fixtures::test_pool;
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(
+        &pool,
+        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
+    )
+    .await
+    .unwrap();
+    pool
+}
+
+fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
+    Run {
+        id: run_id,
+        idea_id,
+        status: RunStatus::Running,
+        workflow_id: "wf-p066-mcp".into(),
+        workflow_title: "P066 MCP Test".into(),
+        workspace_root: "/tmp/ws".into(),
+        artifact_root: "/tmp/artifacts".into(),
+        started_at: Utc::now(),
+        completed_at: None,
+        cancellation_requested_at: None,
+        cancellation_settled_at: None,
+        cancellation_settlement_log: None,
+        current_state: Some("state_1".into()),
+        workflow_yaml_path: None,
+        agent_catalog_yaml_path: None,
+        worktree_root: None,
+        base_branch: None,
+        base_revision: None,
+        target_branch: None,
+        delivery_configuration_json: None,
+        delivery_preflight_json: None,
+        workflow_family: None,
+        project_key: None,
+        risk_class: None,
+        stack: None,
+        workflow_snapshot_hash: None,
+        catalog_snapshot_hash: None,
+        workflow_snapshot_json: None,
+        catalog_snapshot_json: None,
+        drift_detected_at: None,
+        drift_details_json: None,
+        chainworks_meta_root: None,
+        review_routing_json: None,
+        closeout_readiness_mode: None,
+    }
+}
+
+fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
+    let events = event_bus::new_bus(16);
+    CommandHandler::new(pool.clone(), events, WorkQueue::new(pool))
+}
 
 async fn seed_execution_with_diagnostics(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     diagnostics_json: Option<&str>,
 ) -> (RunId, StageExecutionId, AgentExecutionId) {
     fixtures::seed_execution(
@@ -28,7 +85,7 @@ async fn seed_execution_with_diagnostics(
     .await
 }
 
-fn make_command_handler(pool: sqlx::SqlitePool) -> CommandHandler {
+fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
     let events = event_bus::new_bus(16);
     CommandHandler::new(pool.clone(), events, WorkQueue::new(pool))
 }
@@ -159,4 +216,9 @@ async fn p066_mcp_absolute_paths_not_exposed_in_reports() {
         "absolute paths must not appear in MCP diagnostics payload"
     );
     assert_eq!(diag["mapping_state"], "active");
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

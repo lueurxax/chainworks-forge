@@ -5,9 +5,29 @@
 /// - Post-migration row with stored JSON → fields exposed correctly (active, disabled_by_policy)
 /// - policy_source is always runplan_snapshot or synthesized_legacy (never agent_catalog)
 /// - Absolute paths are not exposed on the northbound surface
-#[path = "support/operator.rs"]
-mod operator_fixture;
-use operator_fixture::operator_request;
+use std::sync::Arc;
+
+use async_graphql::Request;
+use chrono::Utc;
+use db::repos::{agent_executions, ideas, runs, stages};
+use domain::agent::{AgentExecution, AgentStatus};
+use domain::idea::{Idea, IdeaStatus};
+use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
+use domain::run::{Run, RunStatus};
+use domain::stage::{StageExecution, StageStatus};
+use engine::command_handler::CommandHandler;
+use engine::event_bus;
+use engine::lifecycle_reporter::LifecycleReporter;
+use engine::work_queue::WorkQueue;
+use graphql_server::schema::build_schema;
+
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    pool
+}
 
 #[path = "support/schema.rs"]
 mod schema_fixture;
@@ -20,7 +40,7 @@ mod fixtures;
 use fixtures::test_pool;
 
 async fn seed_execution(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     toolchain_diagnostics_json: Option<&str>,
 ) -> (RunId, StageExecutionId, AgentExecutionId) {
     fixtures::seed_execution(
@@ -362,4 +382,9 @@ async fn p066_queue_timeout_diagnostics_exposed_correctly() {
         diag["mappingState"], "setup_failed",
         "DEC-007: queue_timeout is not a setup failure"
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

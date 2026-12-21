@@ -39,6 +39,34 @@ pub fn missing_delivery_configuration_preflight() -> DeliveryPreflightResult {
     }
 }
 
+pub(crate) fn plan_uses_connect(plan: &workflow::plan::RunPlan) -> bool {
+    plan.states.values().any(|state| {
+        state
+            .tasks
+            .iter()
+            .chain(&state.post_approval_tasks)
+            .any(|task| task.agent.agent_id == "build_archive_and_push_connect")
+    })
+}
+
+pub(crate) fn run_plan_delivery_preflight(
+    config: &DeliveryConfiguration,
+    plan: &workflow::plan::RunPlan,
+) -> DeliveryPreflightResult {
+    let mut result = run_delivery_preflight(config);
+    if plan.versioned_outputs && plan_uses_connect(plan) {
+        let check = crate::release::ConnectPublishService::validate_verified_target(config);
+        result.passed &= check.is_ok();
+        result.checks.push(PreflightCheck {
+            id: "verified_connect_receiver".into(),
+            label: "Connect target has a verified delivery adapter".into(),
+            passed: check.is_ok(),
+            detail: check.err().map(|error| error.to_string()),
+        });
+    }
+    result
+}
+
 pub fn run_delivery_preflight(config: &DeliveryConfiguration) -> DeliveryPreflightResult {
     let mut checks = Vec::new();
     checks.push(check_repo_root_exists(&config.repo_root));

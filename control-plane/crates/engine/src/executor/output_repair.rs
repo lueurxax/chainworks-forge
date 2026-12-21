@@ -810,7 +810,7 @@ struct CommittedRepair {
 impl RepairOutcome {
     pub(super) async fn settle_after_import(
         &self,
-        pool: &SqlitePool,
+        pool: &PgPool,
         disposition: domain::agent::AgentOutputSettlement,
     ) {
         let Some((repair, recovered_settlement)) = &self.materialized else {
@@ -859,7 +859,7 @@ fn failure_class_slug(failure: &domain::validation::ValidationFailureClass) -> &
 impl CommittedRepair {
     async fn settle(
         &self,
-        pool: &SqlitePool,
+        pool: &PgPool,
         status: &str,
         action: &str,
         settlement: Option<&str>,

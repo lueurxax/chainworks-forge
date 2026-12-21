@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 async fn fixture(
     transport: &str,
 ) -> Result<(
-    SqlitePool,
+    PgPool,
     tempfile::TempDir,
     domain::run::Run,
     String,
@@ -19,7 +19,7 @@ async fn fixture_db(
     transport: &str,
     persisted: bool,
 ) -> Result<(
-    SqlitePool,
+    PgPool,
     tempfile::TempDir,
     domain::run::Run,
     String,
@@ -27,11 +27,11 @@ async fn fixture_db(
 )> {
     let dir = tempfile::tempdir()?;
     let url = if persisted {
-        format!("sqlite://{}", dir.path().join("control.db").display())
+        format!("{}", dir.path().join("control.db").display())
     } else {
-        "sqlite::memory:".into()
+        "".into()
     };
-    let pool = db::pool::create_pool(&url).await?;
+    let pool = crate::pg_fixture::open(&url).await?;
     db::writer::register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
     let definition = format!(
         r#"schema_version: 1
@@ -80,7 +80,7 @@ agents:
     let run_id = RunId::new();
     let stage = StageExecutionId::new().to_string();
     let idea = domain::ids::IdeaId::new();
-    sqlx::query("INSERT INTO ideas(id,title,body,status,created_at) VALUES(?,'Receipt parity','Review source','active',?)")
+    sqlx::query("INSERT INTO ideas(id,title,body,status,created_at) VALUES($1,'Receipt parity','Review source','active',$2)")
         .bind(idea.to_string()).bind(chrono::Utc::now().to_rfc3339()).execute(&pool).await?;
     let run: domain::run::Run = serde_json::from_value(json!({
         "id":run_id,"idea_id":idea,"status":"running","workflow_id":"receipt-parity","workflow_title":"Receipt parity",
@@ -90,7 +90,7 @@ agents:
         "workflow_snapshot_hash":plan.workflow_snapshot_hash,"catalog_snapshot_hash":plan.catalog_snapshot_hash,
     }))?;
     runs::insert(&pool, &run).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,'release','Release','running',?)")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'release','Release','running',$3)")
         .bind(&stage).bind(run_id.to_string()).bind(chrono::Utc::now().to_rfc3339()).execute(&pool).await?;
     let outputs = BTreeMap::from([
         ("proposal_current".into(), "Accepted proposal".into()),
@@ -604,22 +604,22 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
             .remove(0)
             .scope_plan;
         plan.review_pass_id = "selected-review".into();
-        sqlx::query("UPDATE runs SET current_state='release' WHERE id=?")
+        sqlx::query("UPDATE runs SET current_state='release' WHERE id=$1")
             .bind(run.id.to_string())
             .execute(&pool)
             .await?;
         let mut owners = Vec::new();
         for n in 0..5 {
             let id = uuid::Uuid::new_v4().to_string();
-            sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,?,'fixture','running','now')")
+            sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,$4,'fixture','running','now')")
                 .bind(&id).bind(&stage).bind(&stage).bind(format!("reviewer{n}")).execute(&pool).await?;
             let payload = json!({"task_name":format!("reviewer{n}"),"agent_id":format!("reviewer{n}"),
                 "stage_execution_id":stage,"task_inputs":[],"task_outputs":[format!("reviewer_{n}")],
                 "workflow_output_generation":0,"workflow_output_execution":id,
                 "workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":id}});
-            sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES(?,'invoke_agent',?,'running',?,'release','now','now')")
+            sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES($1,'invoke_agent',$2,'running',$3,'release','now','now')")
                 .bind(&id).bind(payload.to_string()).bind(run.id.to_string()).execute(&pool).await?;
-            sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES(?1,?2,?2,?3,?3,'now','now')")
+            sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES($1,$2,$2,$3,$3,'now','now')")
                 .bind(run.id.to_string()).bind(&stage).bind(&id).execute(&pool).await?;
             owners.push(DecisionIssuer::Reviewer {
                 agent_execution_id: id,
@@ -665,7 +665,7 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
             let outputs = BTreeMap::from([(name.clone(), body.clone())]);
             let mut tx =
                 db::writer::begin_repository_transaction(&pool, "workflow_outputs.commit").await?;
-            sqlx::query("UPDATE work_items SET payload_json=json_set(payload_json,'$.workflow_output_generation',?) WHERE id=?")
+            sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_generation',$1::text))::text WHERE id=$2")
                 .bind(n as i64+1).bind(agent_execution_id).execute(&mut **tx).await?;
             let generation = workflow_outputs::commit_tx(
                 &mut tx,
@@ -750,8 +750,8 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
         let digest = manifest["snapshot_sha256"].as_str().unwrap();
         drop(executor);
         pool.close().await;
-        let reopened = db::pool::create_pool(&format!(
-            "sqlite://{}",
+        let reopened = crate::pg_fixture::open(&format!(
+            "{}",
             dir.path().join("control.db").display()
         ))
         .await?;

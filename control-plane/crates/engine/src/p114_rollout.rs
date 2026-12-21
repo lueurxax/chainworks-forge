@@ -9,7 +9,7 @@ use domain::{ids::RunId, run::Run, CapabilityToolId};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, PgPool};
 
 mod proof;
 use proof::{check_pair, Scope};
@@ -43,7 +43,7 @@ fn require_operator(principal: &auth::Principal) -> Result<()> {
     Ok(())
 }
 
-pub async fn status(pool: &SqlitePool, principal: &auth::Principal) -> Result<Value> {
+pub async fn status(pool: &PgPool, principal: &auth::Principal) -> Result<Value> {
     require_operator(principal)?;
     let policy = store::policy(&mut *pool.acquire().await?).await?;
     let evaluated = evaluate(&policy, Utc::now());
@@ -61,7 +61,7 @@ pub async fn status(pool: &SqlitePool, principal: &auth::Principal) -> Result<Va
 /// Install the immutable bytes and their independently supplied hashes under
 /// global operator authority. New-run evaluation rechecks the saved pair.
 pub async fn install(
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
     expected: i64,
     gate: &Receipt,
@@ -96,7 +96,7 @@ pub async fn install(
 }
 
 pub async fn disable(
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
     expected: i64,
     now: DateTime<Utc>,
@@ -172,7 +172,7 @@ fn evaluate(
 /// Call in the transaction inserting the run, before queuing any work. The
 /// policy revision, decision, and binding are frozen by the same commit.
 pub async fn freeze_admission_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     run: &Run,
     now: DateTime<Utc>,
 ) -> Result<Option<Admission>> {
@@ -206,7 +206,7 @@ pub async fn freeze_admission_tx(
 
 /// Protect the provider entry point from old or fabricated opt-in runs. An
 /// admitted run uses its stored decision even after policy disable or expiry.
-pub async fn require_frozen_repair(pool: &SqlitePool, run: &Run, now: DateTime<Utc>) -> Result<()> {
+pub async fn require_frozen_repair(pool: &PgPool, run: &Run, now: DateTime<Utc>) -> Result<()> {
     let Some(record) = store::admission(pool, run.id).await? else {
         runtime_hold(pool, run.id, "admission", MISSING_EVIDENCE, now).await?;
         anyhow::bail!("p114_targeted_repair_admission_hold");
@@ -221,7 +221,7 @@ pub async fn require_frozen_repair(pool: &SqlitePool, run: &Run, now: DateTime<U
 }
 
 pub async fn record_author_call(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     agent_execution_id: &str,
     now: DateTime<Utc>,
@@ -242,7 +242,7 @@ pub async fn record_author_call(
 }
 
 pub async fn runtime_hold(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     operation_id: &str,
     reason: &'static str,
@@ -284,7 +284,7 @@ pub struct CheckerCostReceipt {
 }
 
 pub async fn ingest_checker_cost(
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
     receipt: CheckerCostReceipt,
     now: DateTime<Utc>,
@@ -322,7 +322,7 @@ pub async fn ingest_checker_cost(
 
 /// The only projector for the frozen decision. Readback encodes one
 /// authoritative row using each existing surface's key spelling.
-pub async fn readback(pool: &SqlitePool, run: RunId, lane: &str) -> Result<Option<Value>> {
+pub async fn readback(pool: &PgPool, run: RunId, lane: &str) -> Result<Option<Value>> {
     let Some(record) = store::admission(pool, run).await? else {
         return Ok(None);
     };
@@ -378,6 +378,8 @@ pub async fn readback(pool: &SqlitePool, run: RunId, lane: &str) -> Result<Optio
     } else {
         Value::Object(projection)
     };
+    let mut projection = projection;
+    crate::p117_readback::decorate(pool, run, lane, false, &mut projection).await?;
     Ok(Some(projection))
 }
 

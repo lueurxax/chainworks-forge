@@ -193,19 +193,19 @@ async fn execute_arm(request: &Value, wire: &Path) -> Result<Value> {
     );
     let read = Instant::now();
     let (work_status, work_error): (String, Option<String>) =
-        sqlx::query_as("SELECT status,last_error FROM work_items WHERE id=?")
+        sqlx::query_as("SELECT status,last_error FROM work_items WHERE id=$1")
             .bind(&h.invoke_id)
             .fetch_one(&h.pool)
             .await?;
     let (owner, execution_status): (String, String) =
-        sqlx::query_as("SELECT id,status FROM agent_executions WHERE stage_execution_id=? ORDER BY started_at DESC LIMIT 1")
+        sqlx::query_as("SELECT id,status FROM agent_executions WHERE stage_execution_id=$1 ORDER BY started_at DESC LIMIT 1")
             .bind(h.stage.to_string()).fetch_one(&h.pool).await?;
     let runtime: Option<(String, bool)> = sqlx::query_as(
-        "SELECT output_settlement,valid_required_outputs FROM agent_execution_runtime_facts WHERE agent_execution_id=?"
+        "SELECT output_settlement,valid_required_outputs FROM agent_execution_runtime_facts WHERE agent_execution_id=$1"
     ).bind(&owner).fetch_optional(&h.pool).await?;
     let generation = outputs::current_generation(&h.pool, h.run).await?;
     let failure_record: Option<String> = sqlx::query_scalar(
-        "SELECT record_json FROM validation_failure_records WHERE agent_execution_id=? ORDER BY timestamp DESC LIMIT 1"
+        "SELECT record_json FROM validation_failure_records WHERE agent_execution_id=$1 ORDER BY timestamp DESC LIMIT 1"
     ).bind(&owner).fetch_optional(&h.pool).await?;
     if let Err(failure) = &processed {
         ensure!(
@@ -232,7 +232,7 @@ async fn execute_arm(request: &Value, wire: &Path) -> Result<Value> {
             "durable generation lacks completed work and valid output settlement"
         );
         let (created_at, producer): (String, String) = sqlx::query_as(
-            "SELECT created_at,agent_execution_id FROM workflow_output_generations WHERE run_id=? AND generation=?"
+            "SELECT created_at,agent_execution_id FROM workflow_output_generations WHERE run_id=$1 AND generation=$2"
         ).bind(h.run.to_string()).bind(generation).fetch_one(&h.pool).await?;
         ensure!(owner == producer, "accepted generation has wrong producer");
         let indexed = db::repos::artifacts::list_by_agent_execution(&h.pool, &owner).await?;
@@ -263,7 +263,7 @@ async fn execute_arm(request: &Value, wire: &Path) -> Result<Value> {
         json!({"generation":generation,"producer_execution_id":producer,"created_at":created_at,"outputs":accepted})
     };
     let checks: Vec<(String, String, String)> =
-        sqlx::query_as("SELECT draft_revision_id,created_at,checks_json FROM workflow_proposal_draft_checks WHERE run_id=? ORDER BY created_at,checks_hash")
+        sqlx::query_as("SELECT draft_revision_id,created_at,checks_json FROM workflow_proposal_draft_checks WHERE run_id=$1 ORDER BY created_at,checks_hash")
             .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     let checks: Vec<Value> = checks
         .into_iter()
@@ -274,7 +274,7 @@ async fn execute_arm(request: &Value, wire: &Path) -> Result<Value> {
         .collect::<serde_json::Result<_>>()?;
     let draft = drafts::summary(&h.pool, h.run).await?;
     let tip: Option<String> = sqlx::query_scalar(
-        "SELECT tip_revision_id FROM workflow_proposal_draft_heads WHERE run_id=?",
+        "SELECT tip_revision_id FROM workflow_proposal_draft_heads WHERE run_id=$1",
     )
     .bind(h.run.to_string())
     .fetch_optional(&h.pool)
@@ -284,7 +284,7 @@ async fn execute_arm(request: &Value, wire: &Path) -> Result<Value> {
         None => None,
     };
     let amendment_receipts: Vec<(String, String)> = sqlx::query_as(
-        "SELECT receipt_json,created_at FROM workflow_proposal_draft_receipts WHERE run_id=? ORDER BY created_at"
+        "SELECT receipt_json,created_at FROM workflow_proposal_draft_receipts WHERE run_id=$1 ORDER BY created_at"
     ).bind(h.run.to_string()).fetch_all(&h.pool).await?;
     let amendment_receipts: Vec<Value> = amendment_receipts
         .into_iter()
@@ -294,7 +294,7 @@ async fn execute_arm(request: &Value, wire: &Path) -> Result<Value> {
         })
         .collect::<serde_json::Result<_>>()?;
     let work_completion_utc: Option<String> =
-        sqlx::query_scalar("SELECT completed_at FROM work_items WHERE id=?")
+        sqlx::query_scalar("SELECT completed_at FROM work_items WHERE id=$1")
             .bind(&h.invoke_id)
             .fetch_one(&h.pool)
             .await?;

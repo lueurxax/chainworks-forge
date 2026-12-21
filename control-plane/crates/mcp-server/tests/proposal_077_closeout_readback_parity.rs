@@ -1,6 +1,23 @@
-#[path = "../../../test-support/northbound/closeout.rs"]
-mod fixtures;
-use fixtures::seed_run_with_closeout_summary;
+use chrono::Utc;
+use db::repos::{closeout, ideas, runs};
+use domain::closeout_readiness::{
+    CloseoutFingerprint, CloseoutReadiness, CloseoutReadinessDecision, CloseoutReadinessStatus,
+};
+use domain::idea::{Idea, IdeaStatus};
+use domain::ids::{IdeaId, RunId};
+use domain::proposal_gate_result::{ProposalGateResult, ProposalGateStatus};
+use domain::run::{Run, RunStatus};
+
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(
+        &pool,
+        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
+    )
+    .await
+    .unwrap();
+    pool
+}
 
 fn principal(class: auth::PrincipalClass) -> auth::Principal {
     auth::Principal::new("p077-test", class)
@@ -79,7 +96,7 @@ async fn runs_list_uses_projected_p077_closeout_summary_without_detail_lookup() 
         .await
         .unwrap();
 
-    sqlx::query("DELETE FROM closeout_gate_generations WHERE run_id = ?1")
+    sqlx::query("DELETE FROM closeout_gate_generations WHERE run_id = $1")
         .bind(run_id.to_string())
         .execute(&pool)
         .await
@@ -149,4 +166,9 @@ async fn reports_get_exposes_p077_documented_and_legacy_closeout_summary_names()
         &mcp_truth["implementation_closeout_readiness_summary"],
         &fingerprint_hash,
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

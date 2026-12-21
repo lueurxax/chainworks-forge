@@ -1,7 +1,7 @@
 use anyhow::Result;
 use domain::review_context::SourceReference;
 use serde::{Deserialize, Serialize};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, PgPool};
 
 use crate::{
     evidence_spool::sha256_hex, repos::review_context::verify_source_tx,
@@ -31,7 +31,7 @@ pub struct AdmissionReleaseProof {
 }
 
 async fn verify_proof(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     source: &SourceReference,
 ) -> Result<AdmissionReleaseProof> {
     let record = verify_source_tx(conn, source).await?;
@@ -71,7 +71,7 @@ async fn verify_proof(
 }
 
 pub async fn enable_admission(
-    pool: &SqlitePool,
+    pool: &PgPool,
     expected_revision: i64,
     source: &SourceReference,
 ) -> Result<AdmissionState> {
@@ -82,7 +82,7 @@ pub async fn enable_admission(
 }
 
 pub async fn enable_admission_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     expected_revision: i64,
     source: &SourceReference,
 ) -> Result<AdmissionState> {
@@ -108,20 +108,20 @@ pub async fn enable_admission_tx(
     {
         return Err(AdmissionError::InvalidProof.into());
     }
-    sqlx::query("UPDATE review_context_admission SET revision=revision+1,enabled=1,reason='enabled',proof_json=?,gate_attestation_json=NULL WHERE singleton=1 AND revision=?")
+    sqlx::query("UPDATE review_context_admission SET revision=revision+1,enabled=1,reason='enabled',proof_json=$1,gate_attestation_json=NULL WHERE singleton=1 AND revision=$2")
         .bind(serde_json::to_string(source)?).bind(expected_revision).execute(&mut *conn).await?;
     readback_conn(conn).await
 }
 
 /// Use only at new enrollment. Resume obeys the run's already frozen version.
-pub async fn check_admission(pool: &SqlitePool, requested_version: Option<u32>) -> Result<()> {
+pub async fn check_admission(pool: &PgPool, requested_version: Option<u32>) -> Result<()> {
     check_admission_tx(&mut *pool.acquire().await?, requested_version).await
 }
 
 /// StartRun calls this while holding its enrollment write transaction so a
 /// concurrent mismatch/disable cannot race the creation of a v1 run.
 pub async fn check_admission_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     requested_version: Option<u32>,
 ) -> Result<()> {
     let Some(version) = requested_version else {

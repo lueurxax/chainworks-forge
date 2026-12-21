@@ -7,7 +7,7 @@ use engine::run_carry_forward::{
     CarryForwardFinalizer, CarryForwardService, PreparationJob, PreparationLane, ServiceConfig,
 };
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{
     collections::BTreeMap,
     fs,
@@ -24,7 +24,7 @@ pub(crate) struct Fixture {
     pub(crate) root: PathBuf,
     pub(crate) owned: PathBuf,
     pub(crate) metadata: PathBuf,
-    pub(crate) pool: SqlitePool,
+    pub(crate) pool: PgPool,
     pub(crate) input: PreviewInput,
     pub(crate) seed: Vec<u8>,
 }
@@ -200,7 +200,7 @@ impl Fixture {
     }
 
     async fn new_with_storage(
-        storage: Option<(SqlitePool, PathBuf)>,
+        storage: Option<(PgPool, PathBuf)>,
         source_rename: Option<&str>,
     ) -> Self {
         let temp = tempfile::tempdir().unwrap();

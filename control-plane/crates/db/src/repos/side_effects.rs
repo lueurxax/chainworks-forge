@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 
 use domain::side_effect::{
     SideEffect, SideEffectAttempt, SideEffectAttemptId, SideEffectId, SideEffectSettlementId,
@@ -39,19 +39,25 @@ fn parse_dt_opt(s: Option<String>) -> Result<Option<DateTime<Utc>>> {
     s.map(|v| parse_dt(&v)).transpose()
 }
 
-fn parse_side_effect(row: sqlx::sqlite::SqliteRow) -> Result<SideEffect> {
+use crate::session_store::reader::{Reader, diagnostics::Record};
+
+fn parse_side_effect(row: sqlx::postgres::PgRow) -> Result<SideEffect> {
+    decode_effect(Record::Local(&row))
+}
+
+fn decode_effect(row: Record<'_>) -> Result<SideEffect> {
     use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
     use std::str::FromStr;
 
-    let effect_kind: String = row.try_get("effect_kind")?;
-    let status: String = row.try_get("status")?;
-    let run_id: String = row.try_get("run_id")?;
-    let stage_execution_id: String = row.try_get("stage_execution_id")?;
-    let agent_execution_id: Option<String> = row.try_get("agent_execution_id")?;
-    let external_write_attempted: i64 = row.try_get("external_write_attempted")?;
+    let effect_kind: String = row.field("effect_kind")?;
+    let status: String = row.field("status")?;
+    let run_id: String = row.field("run_id")?;
+    let stage_execution_id: String = row.field("stage_execution_id")?;
+    let agent_execution_id: Option<String> = row.field("agent_execution_id")?;
+    let external_write_attempted: i64 = row.field("external_write_attempted")?;
 
     Ok(SideEffect {
-        id: SideEffectId::from_str(row.try_get::<&str, _>("id")?),
+        id: SideEffectId::from_str(&row.field::<String>("id")?),
         run_id: RunId::from_str(&run_id).with_context(|| format!("parse run_id: {run_id}"))?,
         stage_execution_id: StageExecutionId::from_str(&stage_execution_id)
             .with_context(|| format!("parse stage_execution_id: {stage_execution_id}"))?,
@@ -61,34 +67,35 @@ fn parse_side_effect(row: sqlx::sqlite::SqliteRow) -> Result<SideEffect> {
             .transpose()
             .with_context(|| "parse agent_execution_id")?,
         effect_kind: effect_kind.parse().map_err(|e: String| anyhow!("{}", e))?,
-        target_key: row.try_get("target_key")?,
-        idempotency_key: row.try_get("idempotency_key")?,
-        idempotency_key_version: row.try_get("idempotency_key_version")?,
-        request_fingerprint: row.try_get("request_fingerprint")?,
-        request_fingerprint_version: row.try_get("request_fingerprint_version")?,
+        target_key: row.field("target_key")?,
+        idempotency_key: row.field("idempotency_key")?,
+        idempotency_key_version: row.field("idempotency_key_version")?,
+        request_fingerprint: row.field("request_fingerprint")?,
+        request_fingerprint_version: row.field("request_fingerprint_version")?,
         status: status.parse().map_err(|e: String| anyhow!("{}", e))?,
-        owner_instance_id: row.try_get("owner_instance_id")?,
-        lease_acquired_at: parse_dt_opt(row.try_get("lease_acquired_at")?)?,
-        lease_renewed_at: parse_dt_opt(row.try_get("lease_renewed_at")?)?,
-        lease_expires_at: parse_dt_opt(row.try_get("lease_expires_at")?)?,
-        deadline_at: parse_dt_opt(row.try_get("deadline_at")?)?,
-        external_write_started_at: parse_dt_opt(row.try_get("external_write_started_at")?)?,
+        owner_instance_id: row.field("owner_instance_id")?,
+        lease_acquired_at: parse_dt_opt(row.field("lease_acquired_at")?)?,
+        lease_renewed_at: parse_dt_opt(row.field("lease_renewed_at")?)?,
+        lease_expires_at: parse_dt_opt(row.field("lease_expires_at")?)?,
+        deadline_at: parse_dt_opt(row.field("deadline_at")?)?,
+        external_write_started_at: parse_dt_opt(row.field("external_write_started_at")?)?,
         external_write_attempted: external_write_attempted != 0,
-        attempt_budget_remaining: row.try_get("attempt_budget_remaining")?,
-        expected_evidence_json: row.try_get("expected_evidence_json")?,
-        observed_evidence_summary_json: row.try_get("observed_evidence_summary_json")?,
-        evidence_root: row.try_get("evidence_root")?,
-        last_error_kind: row.try_get("last_error_kind")?,
-        last_error: row.try_get("last_error")?,
-        settlement_txn_id: row.try_get("settlement_txn_id")?,
-        created_at: parse_dt(row.try_get("created_at")?)?,
-        updated_at: parse_dt(row.try_get("updated_at")?)?,
+        attempt_budget_remaining: row.field("attempt_budget_remaining")?,
+        expected_evidence_json: row.field("expected_evidence_json")?,
+        observed_evidence_summary_json: row.field("observed_evidence_summary_json")?,
+        evidence_root: row.field("evidence_root")?,
+        last_error_kind: row.field("last_error_kind")?,
+        last_error: row.field("last_error")?,
+        settlement_txn_id: row.field("settlement_txn_id")?,
+        created_at: parse_dt(&row.field::<String>("created_at")?)?,
+        updated_at: parse_dt(&row.field::<String>("updated_at")?)?,
     })
 }
 
 // ── Insert ────────────────────────────────────────────────────────────────────
 
-pub async fn insert(pool: &SqlitePool, effect: &SideEffect) -> Result<()> {
+pub async fn insert(pool: &PgPool, effect: &SideEffect) -> Result<()> {
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"side_effects.insert").await?;
     sqlx::query(
         r#"INSERT INTO side_effects (
                id, run_id, stage_execution_id, agent_execution_id,
@@ -103,9 +110,9 @@ pub async fn insert(pool: &SqlitePool, effect: &SideEffect) -> Result<()> {
                last_error_kind, last_error, settlement_txn_id,
                created_at, updated_at
            ) VALUES (
-               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-               ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
-               ?21, ?22, ?23, ?24, ?25, ?26, ?27
+               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+               $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+               $21, $22, $23, $24, $25, $26, $27
            )"#,
     )
     .bind(effect.id.as_ref())
@@ -139,23 +146,24 @@ pub async fn insert(pool: &SqlitePool, effect: &SideEffect) -> Result<()> {
     .bind(&effect.settlement_txn_id)
     .bind(effect.created_at.to_rfc3339())
     .bind(effect.updated_at.to_rfc3339())
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("insert side_effect")?;
+    command_tx.commit().await?;
     Ok(())
 }
 
 // ── Find ──────────────────────────────────────────────────────────────────────
 
-pub async fn find_by_id(pool: &SqlitePool, id: &SideEffectId) -> Result<Option<SideEffect>> {
+pub async fn find_by_id(pool: &PgPool, id: &SideEffectId) -> Result<Option<SideEffect>> {
     find_by_id_conn(&mut *pool.acquire().await?, id).await
 }
 
 pub async fn find_by_id_conn(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::PgConnection,
     id: &SideEffectId,
 ) -> Result<Option<SideEffect>> {
-    let row = sqlx::query(select_side_effects!("WHERE id = ?1"))
+    let row = sqlx::query(select_side_effects!("WHERE id = $1"))
         .bind(id.as_ref())
         .fetch_optional(conn)
         .await
@@ -164,8 +172,8 @@ pub async fn find_by_id_conn(
     row.map(parse_side_effect).transpose()
 }
 
-pub async fn find_by_idempotency_key(pool: &SqlitePool, key: &str) -> Result<Option<SideEffect>> {
-    let row = sqlx::query(select_side_effects!("WHERE idempotency_key = ?1"))
+pub async fn find_by_idempotency_key(pool: &PgPool, key: &str) -> Result<Option<SideEffect>> {
+    let row = sqlx::query(select_side_effects!("WHERE idempotency_key = $1"))
         .bind(key)
         .fetch_optional(pool)
         .await
@@ -176,12 +184,41 @@ pub async fn find_by_idempotency_key(pool: &SqlitePool, key: &str) -> Result<Opt
 
 // ── List unresolved ───────────────────────────────────────────────────────────
 
-pub async fn list_unresolved_for_run(pool: &SqlitePool, run_id: &str) -> Result<Vec<SideEffect>> {
-    query_unresolved_for_run(pool, run_id, "list unresolved side_effects for run").await
+pub async fn list_unresolved_for_run(pool: &PgPool, run_id: &str) -> Result<Vec<SideEffect>> {
+    if let Some(reader) = Reader::operator(pool).await? {
+        return reader.unresolved(run_id).await?.iter()
+            .map(|facts| decode_effect(Record::Facts(facts))).collect();
+    }
+    let rows = sqlx::query(
+        r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
+                  effect_kind, target_key,
+                  idempotency_key, idempotency_key_version,
+                  request_fingerprint, request_fingerprint_version,
+                  status, owner_instance_id,
+                  lease_acquired_at, lease_renewed_at, lease_expires_at,
+                  deadline_at, external_write_started_at, external_write_attempted,
+                  attempt_budget_remaining, expected_evidence_json,
+                  observed_evidence_summary_json, evidence_root,
+                  last_error_kind, last_error, settlement_txn_id,
+                  created_at, updated_at
+           FROM side_effects
+           WHERE run_id = $1
+             AND status IN (
+               'prepared','executing','externally_observed',
+               'needs_reconciliation','conflict','unrecoverable'
+             )
+           ORDER BY created_at ASC"#,
+    )
+    .bind(run_id)
+    .fetch_all(pool)
+    .await
+    .context("list unresolved side_effects for run")?;
+
+    rows.into_iter().map(parse_side_effect).collect()
 }
 
 pub async fn list_unresolved_for_stage(
-    pool: &SqlitePool,
+    pool: &PgPool,
     stage_execution_id: &str,
 ) -> Result<Vec<SideEffect>> {
     query_unresolved_for_stage(pool, stage_execution_id).await
@@ -191,7 +228,7 @@ pub async fn list_unresolved_for_stage(
 /// hold an open `BEGIN IMMEDIATE` transaction on a single-connection pool (e.g.
 /// command handlers, in-memory test pools) must use this to avoid deadlocking.
 pub async fn list_unresolved_for_run_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
 ) -> Result<Vec<SideEffect>> {
     query_unresolved_for_run(
@@ -203,12 +240,12 @@ pub async fn list_unresolved_for_run_tx(
 }
 
 async fn query_unresolved_for_run<'e>(
-    reader: impl sqlx::Executor<'e, Database = Sqlite>,
+    reader: impl sqlx::Executor<'e, Database = Postgres>,
     run_id: &str,
     context: &'static str,
 ) -> Result<Vec<SideEffect>> {
     let rows = sqlx::query(select_side_effects!(
-        r#"WHERE run_id = ?1
+        r#"WHERE run_id = $1
              AND status IN (
                'prepared','executing','externally_observed',
                'needs_reconciliation','conflict','unrecoverable'
@@ -227,18 +264,18 @@ async fn query_unresolved_for_run<'e>(
 /// hold an open `BEGIN IMMEDIATE` transaction on a single-connection pool must use
 /// this to avoid deadlocking against themselves on pool acquire.
 pub async fn list_unresolved_for_stage_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     stage_execution_id: &str,
 ) -> Result<Vec<SideEffect>> {
     query_unresolved_for_stage(&mut **tx, stage_execution_id).await
 }
 
 async fn query_unresolved_for_stage<'e>(
-    reader: impl sqlx::Executor<'e, Database = Sqlite>,
+    reader: impl sqlx::Executor<'e, Database = Postgres>,
     stage_execution_id: &str,
 ) -> Result<Vec<SideEffect>> {
     let rows = sqlx::query(select_side_effects!(
-        r#"WHERE stage_execution_id = ?1
+        r#"WHERE stage_execution_id = $1
              AND status IN (
                'prepared','executing','externally_observed',
                'needs_reconciliation','conflict','unrecoverable'
@@ -256,13 +293,13 @@ async fn query_unresolved_for_stage<'e>(
 /// List unresolved effects for a run+target_key pair (cross-stage version-cutover check).
 /// Used to enforce that no two stages create concurrent intent for the same target_key.
 pub async fn list_unresolved_by_run_and_target_key(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
     target_key: &str,
 ) -> Result<Vec<SideEffect>> {
     let rows = sqlx::query(select_side_effects!(
-        r#"WHERE run_id = ?1
-             AND target_key = ?2
+        r#"WHERE run_id = $1
+             AND target_key = $2
              AND status IN (
                'prepared','executing','externally_observed',
                'needs_reconciliation','conflict','unrecoverable'
@@ -279,14 +316,13 @@ pub async fn list_unresolved_by_run_and_target_key(
 }
 
 /// List up to `limit` unresolved effects across all runs (for GraphQL projection).
-pub async fn list_unresolved(pool: &SqlitePool, limit: u32) -> Result<Vec<SideEffect>> {
+pub async fn list_unresolved(pool: &PgPool, limit: u32) -> Result<Vec<SideEffect>> {
     list_unresolved_page(pool, None, limit, None).await
 }
 
 fn unresolved_page_sql(scoped: bool, later: bool) -> &'static str {
-    // The ordered partial indexes also bound the work on a fresh DB before ANALYZE.
     macro_rules! page {
-        ($index:literal, $bounds:literal) => {
+        ($bounds:literal) => {
             concat!(
                 r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
                   effect_kind, target_key,
@@ -299,28 +335,27 @@ fn unresolved_page_sql(scoped: bool, later: bool) -> &'static str {
                   observed_evidence_summary_json, evidence_root,
                   last_error_kind, last_error, settlement_txn_id,
                   created_at, updated_at
-           FROM side_effects INDEXED BY "#, $index,
+           FROM side_effects"#,
                 " WHERE status IN ('prepared','executing','externally_observed','needs_reconciliation','conflict','unrecoverable')",
-                $bounds, " ORDER BY created_at, id LIMIT ?1"
+                $bounds, " ORDER BY created_at, id LIMIT $1"
             )
         };
     }
-    // Binding the ID separately lets SQLite seek on both tuple components even
-    // when thousands of effects share the cursor timestamp.
+    // Include the row key so equal timestamps cannot skip an effect.
     match (scoped, later) {
-        (false, false) => page!("idx_side_effects_unresolved_page", ""),
-        (false, true) => page!("idx_side_effects_unresolved_page",
-            " AND (created_at,id)>((SELECT created_at FROM side_effects WHERE id=?2),?2)"),
-        (true, false) => page!("idx_side_effects_unresolved_run_page", " AND run_id=?2"),
-        (true, true) => page!("idx_side_effects_unresolved_run_page",
-            " AND run_id=?2 AND (created_at,id)>((SELECT created_at FROM side_effects WHERE id=?3),?3)"),
+        (false, false) => page!(""),
+        (false, true) => page!(
+            " AND (created_at,id)>((SELECT created_at FROM side_effects WHERE id=$2),$2)"),
+        (true, false) => page!(" AND run_id=$2"),
+        (true, true) => page!(
+            " AND run_id=$2 AND (created_at,id)>((SELECT created_at FROM side_effects WHERE id=$3),$3)"),
     }
 }
 
 /// Public projections may need more candidates after filtering by the reader's
 /// authorized sources. Use the durable row key to advance even across equal timestamps.
 pub async fn list_unresolved_page(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: Option<&str>,
     limit: u32,
     after: Option<&SideEffectId>,
@@ -357,24 +392,24 @@ pub struct ExecutorStartCasParams<'a> {
 /// Returns Ok(true) if exactly one row was updated (CAS won), Ok(false) if
 /// the CAS predicate did not match (row was raced or already executing).
 pub async fn executor_start_cas(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &ExecutorStartCasParams<'_>,
 ) -> Result<bool> {
     let mut tx =
-        crate::pool::begin_immediate_with_retry(pool, "side_effects.executor_start_cas").await?;
+        crate::writer::begin_repository_transaction(pool, "side_effects.executor_start_cas").await?;
 
     let rows_updated: u64 = sqlx::query(
         r#"UPDATE side_effects
            SET status = 'executing',
-               owner_instance_id = ?1,
-               lease_acquired_at = ?2,
-               lease_renewed_at = ?2,
-               lease_expires_at = ?3,
-               deadline_at = COALESCE(?4, deadline_at),
-               updated_at = ?5
-           WHERE id = ?6
+               owner_instance_id = $1,
+               lease_acquired_at = $2,
+               lease_renewed_at = $2,
+               lease_expires_at = $3,
+               deadline_at = COALESCE($4, deadline_at),
+               updated_at = $5
+           WHERE id = $6
              AND status = 'prepared'
-             AND (lease_expires_at IS NULL OR lease_expires_at < ?5)
+             AND (lease_expires_at IS NULL OR lease_expires_at < $5)
              AND external_write_attempted = 0"#,
     )
     .bind(params.owner_instance_id)
@@ -383,7 +418,7 @@ pub async fn executor_start_cas(
     .bind(params.deadline_at.map(|t| t.to_rfc3339()))
     .bind(params.now.to_rfc3339())
     .bind(params.effect_id.as_ref())
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .context("executor_start_cas update")?
     .rows_affected();
@@ -397,16 +432,16 @@ pub async fn executor_start_cas(
     sqlx::query(
         r#"INSERT INTO side_effect_attempts
                (id, side_effect_id, attempt_number, attempt_kind, owner_instance_id, started_at, deadline_at)
-           SELECT ?1, ?2, COALESCE(MAX(attempt_number), 0) + 1, 'initial', ?3, ?4, ?5
+           SELECT $1, $2, COALESCE(MAX(attempt_number), 0) + 1, 'initial', $3, $4, $5
            FROM side_effect_attempts
-           WHERE side_effect_id = ?2"#,
+           WHERE side_effect_id = $2"#,
     )
     .bind(params.attempt_id.as_ref())
     .bind(params.effect_id.as_ref())
     .bind(params.owner_instance_id)
     .bind(params.now.to_rfc3339())
     .bind(params.deadline_at.map(|t| t.to_rfc3339()))
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .context("executor_start_cas insert attempt")?;
 
@@ -418,30 +453,32 @@ pub async fn executor_start_cas(
 
 /// Returns Ok(true) if lease was renewed successfully.
 pub async fn lease_renew_cas(
-    pool: &SqlitePool,
+    pool: &PgPool,
     effect_id: &SideEffectId,
     owner_instance_id: &str,
     new_expires_at: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<bool> {
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"side_effects.lease_renew_cas").await?;
     let rows_updated: u64 = sqlx::query(
         r#"UPDATE side_effects
-           SET lease_renewed_at = ?1,
-               lease_expires_at = ?2,
-               updated_at = ?1
-           WHERE id = ?3
+           SET lease_renewed_at = $1,
+               lease_expires_at = $2,
+               updated_at = $1
+           WHERE id = $3
              AND status = 'executing'
-             AND owner_instance_id = ?4
-             AND lease_expires_at >= ?1"#,
+             AND owner_instance_id = $4
+             AND lease_expires_at >= $1"#,
     )
     .bind(now.to_rfc3339())
     .bind(new_expires_at.to_rfc3339())
     .bind(effect_id.as_ref())
     .bind(owner_instance_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("lease_renew_cas")?
     .rows_affected();
+    command_tx.commit().await?;
 
     Ok(rows_updated == 1)
 }
@@ -469,11 +506,11 @@ pub struct ExecutorSettleCasParams<'a> {
 /// Settle an executing effect with strict CAS predicate.
 /// Returns Ok(true) if settlement was applied, Ok(false) if CAS lost.
 pub async fn executor_settle_cas(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &ExecutorSettleCasParams<'_>,
 ) -> Result<bool> {
     let mut tx =
-        crate::pool::begin_immediate_with_retry(pool, "side_effects.executor_settle_cas").await?;
+        crate::writer::begin_repository_transaction(pool, "side_effects.executor_settle_cas").await?;
     let settled = executor_settle_cas_tx(&mut tx, params).await?;
     if !settled {
         return Ok(false);
@@ -483,7 +520,7 @@ pub async fn executor_settle_cas(
 }
 
 pub async fn executor_settle_cas_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     params: &ExecutorSettleCasParams<'_>,
 ) -> Result<bool> {
     let settlement_id = SideEffectSettlementId::new();
@@ -494,21 +531,21 @@ pub async fn executor_settle_cas_tx(
     // - externally_observed: require matching owner only (lease may have lapsed after external observation)
     let rows_updated: u64 = sqlx::query(
         r#"UPDATE side_effects
-           SET status = ?1,
-               observed_evidence_summary_json = COALESCE(?2, observed_evidence_summary_json),
-               last_error_kind = ?3,
-               last_error = ?4,
-               settlement_txn_id = ?5,
-               updated_at = ?6
-           WHERE id = ?7
-             AND owner_instance_id = ?8
+           SET status = $1,
+               observed_evidence_summary_json = COALESCE($2, observed_evidence_summary_json),
+               last_error_kind = $3,
+               last_error = $4,
+               settlement_txn_id = $5,
+               updated_at = $6
+           WHERE id = $7
+             AND owner_instance_id = $8
              AND NOT EXISTS (
-               SELECT 1 FROM side_effect_settlements WHERE side_effect_id = ?7
+               SELECT 1 FROM side_effect_settlements WHERE side_effect_id = $7
              )
              AND (
                (status = 'executing'
-                AND lease_expires_at >= ?6
-                AND lease_renewed_at = ?9)
+                AND lease_expires_at >= $6
+                AND lease_renewed_at = $9)
                OR
                (status = 'externally_observed')
              )"#,
@@ -536,13 +573,13 @@ pub async fn executor_settle_cas_tx(
     // leaving the effect settled with no matching attempt record.
     let attempt_rows: u64 = sqlx::query(
         r#"UPDATE side_effect_attempts
-           SET completed_at = ?1,
-               exit_status = ?2,
-               observed_evidence_summary_json = ?3,
-               error_kind = ?4,
-               error = ?5
-           WHERE id = ?6
-             AND side_effect_id = ?7"#,
+           SET completed_at = $1,
+               exit_status = $2,
+               observed_evidence_summary_json = $3,
+               error_kind = $4,
+               error = $5
+           WHERE id = $6
+             AND side_effect_id = $7"#,
     )
     .bind(params.now.to_rfc3339())
     .bind(if params.new_status == SideEffectStatus::Settled {
@@ -571,7 +608,7 @@ pub async fn executor_settle_cas_tx(
                (id, side_effect_id, settlement_status, settlement_source,
                 receipt_artifact_id, applied_at, applied_by,
                 disposition_id, settlement_attempt_id, decision_json, decision_json_hash)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
     )
     .bind(settlement_id.as_ref())
     .bind(params.effect_id.as_ref())
@@ -612,11 +649,11 @@ pub struct ExecutorFailCasParams<'a> {
 /// Returns Ok(true) on success, Ok(false) if CAS lost (reaper already transitioned),
 /// Err(e) on DB error.
 pub async fn executor_fail_cas(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &ExecutorFailCasParams<'_>,
 ) -> Result<bool> {
     let mut tx =
-        crate::pool::begin_immediate_with_retry(pool, "side_effects.executor_fail_cas").await?;
+        crate::writer::begin_repository_transaction(pool, "side_effects.executor_fail_cas").await?;
     let transitioned = executor_fail_cas_tx(&mut tx, params).await?;
     if !transitioned {
         return Ok(false);
@@ -626,19 +663,19 @@ pub async fn executor_fail_cas(
 }
 
 pub async fn executor_fail_cas_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     params: &ExecutorFailCasParams<'_>,
 ) -> Result<bool> {
     let rows_updated: u64 = sqlx::query(
         r#"UPDATE side_effects
            SET status = 'needs_reconciliation',
-               last_error_kind = ?1,
-               last_error = ?2,
-               updated_at = ?3
-           WHERE id = ?4
+               last_error_kind = $1,
+               last_error = $2,
+               updated_at = $3
+           WHERE id = $4
              AND status = 'executing'
-             AND owner_instance_id = ?5
-             AND COALESCE(lease_renewed_at, lease_acquired_at) = ?6"#,
+             AND owner_instance_id = $5
+             AND COALESCE(lease_renewed_at, lease_acquired_at) = $6"#,
     )
     .bind(params.last_error_kind)
     .bind(params.last_error)
@@ -658,12 +695,12 @@ pub async fn executor_fail_cas_tx(
     // Mark the attempt record as failed.
     sqlx::query(
         r#"UPDATE side_effect_attempts
-           SET completed_at = ?1,
+           SET completed_at = $1,
                exit_status = 'failed',
-               error_kind = ?2,
-               error = ?3
-           WHERE id = ?4
-             AND side_effect_id = ?5"#,
+               error_kind = $2,
+               error = $3
+           WHERE id = $4
+             AND side_effect_id = $5"#,
     )
     .bind(params.now.to_rfc3339())
     .bind(params.last_error_kind)
@@ -695,24 +732,24 @@ pub struct ReaperTransitionCasParams<'a> {
 /// Transition a stale/expired effect to needs_reconciliation via watchdog.
 /// Returns Ok(true) if transition committed, Ok(false) if CAS predicate failed.
 pub async fn reaper_transition_cas(
-    pool: &SqlitePool,
+    pool: &PgPool,
     params: &ReaperTransitionCasParams<'_>,
 ) -> Result<bool> {
     let mut tx =
-        crate::pool::begin_immediate_with_retry(pool, "side_effects.reaper_transition_cas").await?;
+        crate::writer::begin_repository_transaction(pool, "side_effects.reaper_transition_cas").await?;
 
     let rows_updated: u64 = match params.observed_status {
         SideEffectStatus::Executing => sqlx::query(
             r#"UPDATE side_effects
                    SET status = 'needs_reconciliation',
-                       last_error_kind = ?1,
-                       last_error = ?2,
-                       updated_at = ?3
-                   WHERE id = ?4
+                       last_error_kind = $1,
+                       last_error = $2,
+                       updated_at = $3
+                   WHERE id = $4
                      AND status = 'executing'
-                     AND owner_instance_id = ?5
-                     AND COALESCE(lease_renewed_at, lease_acquired_at) = ?6
-                     AND (lease_expires_at < ?3 OR deadline_at < ?3)"#,
+                     AND owner_instance_id = $5
+                     AND COALESCE(lease_renewed_at, lease_acquired_at) = $6
+                     AND (lease_expires_at < $3 OR deadline_at < $3)"#,
         )
         .bind(params.last_error_kind)
         .bind(params.last_error)
@@ -720,49 +757,49 @@ pub async fn reaper_transition_cas(
         .bind(params.effect_id.as_ref())
         .bind(params.observed_owner)
         .bind(params.observed_lease_renewed_at.map(|t| t.to_rfc3339()))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .context("reaper_transition_cas executing")?
         .rows_affected(),
         SideEffectStatus::Prepared => sqlx::query(
             r#"UPDATE side_effects
                    SET status = 'needs_reconciliation',
-                       last_error_kind = ?1,
-                       last_error = ?2,
-                       updated_at = ?3
-                   WHERE id = ?4
+                       last_error_kind = $1,
+                       last_error = $2,
+                       updated_at = $3
+                   WHERE id = $4
                      AND status = 'prepared'
-                     AND updated_at = ?5
+                     AND updated_at = $5
                      AND deadline_at IS NOT NULL
-                     AND deadline_at < ?3"#,
+                     AND deadline_at < $3"#,
         )
         .bind(params.last_error_kind)
         .bind(params.last_error)
         .bind(params.now.to_rfc3339())
         .bind(params.effect_id.as_ref())
         .bind(params.observed_updated_at.to_rfc3339())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .context("reaper_transition_cas prepared")?
         .rows_affected(),
         SideEffectStatus::ExternallyObserved => sqlx::query(
             r#"UPDATE side_effects
                    SET status = 'needs_reconciliation',
-                       last_error_kind = ?1,
-                       last_error = ?2,
-                       updated_at = ?3
-                   WHERE id = ?4
+                       last_error_kind = $1,
+                       last_error = $2,
+                       updated_at = $3
+                   WHERE id = $4
                      AND status = 'externally_observed'
-                     AND updated_at = ?5
+                     AND updated_at = $5
                      AND deadline_at IS NOT NULL
-                     AND deadline_at < ?3"#,
+                     AND deadline_at < $3"#,
         )
         .bind(params.last_error_kind)
         .bind(params.last_error)
         .bind(params.now.to_rfc3339())
         .bind(params.effect_id.as_ref())
         .bind(params.observed_updated_at.to_rfc3339())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .context("reaper_transition_cas externally_observed")?
         .rows_affected(),
@@ -792,7 +829,7 @@ pub async fn reaper_transition_cas(
 /// must roll back and return the appropriate replay/denial response on
 /// `AlreadyApplied`, `PayloadMismatch`, or `NotApplicable`.
 pub async fn apply_operator_disposition_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     effect_id: &SideEffectId,
     new_status: SideEffectStatus,
     settlement_source: &str,
@@ -806,7 +843,7 @@ pub async fn apply_operator_disposition_tx(
     let existing: Option<(String, String, String, Option<String>)> = sqlx::query_as(
         r#"SELECT side_effect_id, settlement_status, decision_json_hash, decision_json
            FROM side_effect_settlements
-           WHERE disposition_id = ?1"#,
+           WHERE disposition_id = $1"#,
     )
     .bind(disposition_id)
     .fetch_optional(&mut **tx)
@@ -825,7 +862,7 @@ pub async fn apply_operator_disposition_tx(
     }
 
     let existing_for_effect: Option<String> = sqlx::query_scalar(
-        r#"SELECT disposition_id FROM side_effect_settlements WHERE side_effect_id = ?1"#,
+        r#"SELECT disposition_id FROM side_effect_settlements WHERE side_effect_id = $1"#,
     )
     .bind(effect_id.as_ref())
     .fetch_optional(&mut **tx)
@@ -844,9 +881,9 @@ pub async fn apply_operator_disposition_tx(
 
     let rows_updated: u64 = sqlx::query(
         r#"UPDATE side_effects
-           SET status = ?1,
-               updated_at = ?2
-           WHERE id = ?3
+           SET status = $1,
+               updated_at = $2
+           WHERE id = $3
              AND status IN ('needs_reconciliation', 'conflict', 'unrecoverable')"#,
     )
     .bind(&new_status_str)
@@ -865,7 +902,7 @@ pub async fn apply_operator_disposition_tx(
         r#"INSERT INTO side_effect_settlements
                (id, side_effect_id, settlement_status, settlement_source,
                 applied_at, applied_by, disposition_id, decision_json, decision_json_hash)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
     )
     .bind(settlement_id.as_ref())
     .bind(effect_id.as_ref())
@@ -886,7 +923,7 @@ pub async fn apply_operator_disposition_tx(
 /// Apply an operator disposition to a needs_reconciliation/conflict/unrecoverable effect.
 /// Enforces disposition_id idempotency: same id + same payload → idempotent success.
 pub async fn apply_operator_disposition(
-    pool: &SqlitePool,
+    pool: &PgPool,
     effect_id: &SideEffectId,
     new_status: SideEffectStatus,
     settlement_source: &str,
@@ -904,7 +941,7 @@ pub async fn apply_operator_disposition(
     let existing: Option<(String, String, String, Option<String>)> = sqlx::query_as(
         r#"SELECT side_effect_id, settlement_status, decision_json_hash, decision_json
            FROM side_effect_settlements
-           WHERE disposition_id = ?1"#,
+           WHERE disposition_id = $1"#,
     )
     .bind(disposition_id)
     .fetch_optional(pool)
@@ -929,7 +966,7 @@ pub async fn apply_operator_disposition(
     // The UNIQUE index on side_effect_id would cause an INSERT failure, so we detect this
     // upfront and return NotApplicable rather than an opaque constraint error.
     let existing_for_effect: Option<String> = sqlx::query_scalar(
-        r#"SELECT disposition_id FROM side_effect_settlements WHERE side_effect_id = ?1"#,
+        r#"SELECT disposition_id FROM side_effect_settlements WHERE side_effect_id = $1"#,
     )
     .bind(effect_id.as_ref())
     .fetch_optional(pool)
@@ -949,20 +986,20 @@ pub async fn apply_operator_disposition(
     let new_status_str = new_status.to_string();
 
     let mut tx =
-        crate::pool::begin_immediate_with_retry(pool, "side_effects.apply_operator_disposition")
+        crate::writer::begin_repository_transaction(pool, "side_effects.apply_operator_disposition")
             .await?;
 
     let rows_updated: u64 = sqlx::query(
         r#"UPDATE side_effects
-           SET status = ?1,
-               updated_at = ?2
-           WHERE id = ?3
+           SET status = $1,
+               updated_at = $2
+           WHERE id = $3
              AND status IN ('needs_reconciliation', 'conflict', 'unrecoverable')"#,
     )
     .bind(&new_status_str)
     .bind(now.to_rfc3339())
     .bind(effect_id.as_ref())
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .context("apply_operator_disposition update")?
     .rows_affected();
@@ -975,7 +1012,7 @@ pub async fn apply_operator_disposition(
         r#"INSERT INTO side_effect_settlements
                (id, side_effect_id, settlement_status, settlement_source,
                 applied_at, applied_by, disposition_id, decision_json, decision_json_hash)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
     )
     .bind(settlement_id.as_ref())
     .bind(effect_id.as_ref())
@@ -986,7 +1023,7 @@ pub async fn apply_operator_disposition(
     .bind(disposition_id)
     .bind(decision_json)
     .bind(decision_json_hash)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .context("apply_operator_disposition insert settlement")?;
 
@@ -1007,7 +1044,7 @@ pub enum DispositionOutcome {
 // ── Attempt helpers ───────────────────────────────────────────────────────────
 
 pub async fn list_attempts(
-    pool: &SqlitePool,
+    pool: &PgPool,
     effect_id: &SideEffectId,
 ) -> Result<Vec<SideEffectAttempt>> {
     let rows = sqlx::query(
@@ -1016,7 +1053,7 @@ pub async fn list_attempts(
                   exit_status, stdout_path, stderr_path, trace_path,
                   observed_evidence_summary_json, error_kind, error
            FROM side_effect_attempts
-           WHERE side_effect_id = ?1
+           WHERE side_effect_id = $1
            ORDER BY attempt_number ASC"#,
     )
     .bind(effect_id.as_ref())
@@ -1053,22 +1090,22 @@ pub async fn list_attempts(
 /// Requires: status='executing', matching owner_instance_id, external_write_attempted=0,
 /// and no existing settlement. Returns Ok(false) on CAS miss (caller must abort).
 pub async fn mark_external_write_started<'e>(
-    executor: impl sqlx::Executor<'e, Database = Sqlite>,
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
     effect_id: &SideEffectId,
     owner_instance_id: &str,
     started_at: DateTime<Utc>,
 ) -> Result<bool> {
     let rows_updated: u64 = sqlx::query(
         r#"UPDATE side_effects
-           SET external_write_started_at = ?1,
+           SET external_write_started_at = $1,
                external_write_attempted = 1,
-               updated_at = ?1
-           WHERE id = ?2
+               updated_at = $1
+           WHERE id = $2
              AND status = 'executing'
-             AND owner_instance_id = ?3
+             AND owner_instance_id = $3
              AND external_write_attempted = 0
              AND NOT EXISTS (
-               SELECT 1 FROM side_effect_settlements WHERE side_effect_id = ?2
+               SELECT 1 FROM side_effect_settlements WHERE side_effect_id = $2
              )"#,
     )
     .bind(started_at.to_rfc3339())
@@ -1089,26 +1126,26 @@ pub async fn mark_external_write_started<'e>(
 /// - `externally_observed`: external write happened but settlement did not complete
 /// - `settled`: readback must verify evidence durability before the run can be trusted
 pub async fn list_watchdog_recovery_candidates(
-    pool: &SqlitePool,
+    pool: &PgPool,
     now: DateTime<Utc>,
     limit: i64,
 ) -> Result<Vec<SideEffect>> {
     let rows = sqlx::query(select_side_effects!(
         r#"WHERE (
                status = 'executing'
-               AND (lease_expires_at < ?1 OR deadline_at < ?1)
+               AND (lease_expires_at < $1 OR deadline_at < $1)
              )
               OR (
                status IN ('prepared', 'externally_observed')
                AND deadline_at IS NOT NULL
-               AND deadline_at < ?1
+               AND deadline_at < $1
              )
               OR (
                status = 'settled'
                AND observed_evidence_summary_json IS NOT NULL
              )
            ORDER BY updated_at ASC
-           LIMIT ?2"#
+           LIMIT $2"#
     ))
     .bind(now.to_rfc3339())
     .bind(limit)
@@ -1122,32 +1159,34 @@ pub async fn list_watchdog_recovery_candidates(
 /// Mark a previously settled side effect as needing operator reconciliation
 /// because its evidence manifest or referenced files failed startup verification.
 pub async fn mark_settled_evidence_failed(
-    pool: &SqlitePool,
+    pool: &PgPool,
     effect_id: &SideEffectId,
     observed_updated_at: DateTime<Utc>,
     last_error_kind: &str,
     last_error: &str,
     now: DateTime<Utc>,
 ) -> Result<bool> {
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"side_effects.mark_settled_evidence_failed").await?;
     let rows_updated = sqlx::query(
         r#"UPDATE side_effects
            SET status = 'needs_reconciliation',
-               last_error_kind = ?1,
-               last_error = ?2,
-               updated_at = ?3
-           WHERE id = ?4
+               last_error_kind = $1,
+               last_error = $2,
+               updated_at = $3
+           WHERE id = $4
              AND status = 'settled'
-             AND updated_at = ?5"#,
+             AND updated_at = $5"#,
     )
     .bind(last_error_kind)
     .bind(last_error)
     .bind(now.to_rfc3339())
     .bind(effect_id.as_ref())
     .bind(observed_updated_at.to_rfc3339())
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("mark settled side_effect evidence failed")?
     .rows_affected();
+    command_tx.commit().await?;
 
     Ok(rows_updated == 1)
 }

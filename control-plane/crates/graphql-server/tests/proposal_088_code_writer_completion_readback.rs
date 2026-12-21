@@ -9,8 +9,7 @@ use schema_fixture::make_schema;
 use std::sync::Arc;
 
 use chrono::Utc;
-use db::pool::create_pool;
-use db::repos::work_items;
+use db::repos::{code_writer_completion_receipts, ideas, runs, stages, work_items};
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use domain::commands::{CallerContext, CallerSurface, Command, RetryStageCmd};
 use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
@@ -22,8 +21,8 @@ use engine::work_queue::WorkQueue;
 #[path = "../../../test-support/northbound/completion.rs"]
 mod fixtures;
 
-async fn setup_p088_pool_and_receipt() -> (sqlx::SqlitePool, RunId, StageExecutionId, AgentExecutionId, String) {
-    let pool = create_pool("sqlite::memory:").await.unwrap();
+async fn setup_p088_pool_and_receipt() -> (sqlx::PgPool, RunId, StageExecutionId, AgentExecutionId, String) {
+    let pool = pg_fixture::open("").await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await.unwrap();
     let (run_id, stage_execution_id, agent_execution_id, receipt_id) = fixtures::seed_receipt(
         &pool,
@@ -51,7 +50,7 @@ fn operator_caller() -> CallerContext {
 }
 
 async fn seed_p088_source_invoke_work_item(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run_id: RunId,
     stage_execution_id: StageExecutionId,
     agent_execution_id: AgentExecutionId,
@@ -104,8 +103,13 @@ async fn seed_p088_source_invoke_work_item(
 }
 
 #[tokio::test]
-async fn proposal_088_targeted_retry_recovery_carries_preserved_evidence_to_activation_and_readback() {
-    let (pool, run_id, stage_execution_id, agent_execution_id, receipt_id) = setup_p088_pool_and_receipt().await;
+async fn proposal_088_targeted_retry_recovery_carries_preserved_evidence_to_activation_and_readback(
+) {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    let (run_id, stage_execution_id, agent_execution_id, receipt_id) = seed_receipt(&pool).await;
     seed_p088_source_invoke_work_item(&pool, run_id, stage_execution_id, agent_execution_id).await;
 
     let handler = CommandHandler::new(pool.clone(), event_bus::new_bus(16), WorkQueue::new(pool.clone()));
@@ -176,7 +180,11 @@ async fn proposal_088_targeted_retry_recovery_carries_preserved_evidence_to_acti
 
 #[tokio::test]
 async fn proposal_088_graphql_exposes_code_writer_completion_receipts_by_run_and_execution() {
-    let (pool, run_id, stage_execution_id, agent_execution_id, receipt_id) = setup_p088_pool_and_receipt().await;
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    let (run_id, stage_execution_id, agent_execution_id, receipt_id) = seed_receipt(&pool).await;
     let schema = make_schema(pool);
     let response = operator_request(
         &schema,
@@ -272,4 +280,9 @@ async fn proposal_088_graphql_exposes_code_writer_completion_receipts_by_run_and
     let execution_receipt = &data["stage"]["executions"][0]["codeWriterCompletionReceipt"];
     assert_eq!(execution_receipt["id"], receipt_id);
     assert_eq!(execution_receipt["completionTurnResult"], "unknown_future_completion_result");
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

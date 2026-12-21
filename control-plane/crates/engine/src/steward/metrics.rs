@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use domain::run::{Run, RunStatus};
 use serde::Serialize;
-use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use sqlx::{QueryBuilder, Row, Postgres, PgPool};
 
 use super::cohort::CohortKey;
 
@@ -45,7 +45,7 @@ struct StageMetricRow {
 }
 
 pub async fn collect_metrics(
-    pool: &SqlitePool,
+    pool: &PgPool,
     runs: &[Run],
     cohort: Option<&CohortKey>,
     legacy_pre_p049_excluded_count: usize,
@@ -155,11 +155,11 @@ pub async fn collect_metrics(
     })
 }
 
-async fn load_stage_rows(pool: &SqlitePool, run_ids: &[String]) -> Result<Vec<StageMetricRow>> {
+async fn load_stage_rows(pool: &PgPool, run_ids: &[String]) -> Result<Vec<StageMetricRow>> {
     if run_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut builder = QueryBuilder::<Sqlite>::new(
+    let mut builder = QueryBuilder::<Postgres>::new(
         "SELECT run_id, stage_id, stage_type, status, iteration, attempt_number, started_at, completed_at FROM stage_executions WHERE run_id IN (",
     );
     push_bind_list(&mut builder, run_ids);
@@ -185,11 +185,11 @@ async fn load_stage_rows(pool: &SqlitePool, run_ids: &[String]) -> Result<Vec<St
         .collect()
 }
 
-async fn load_approval_wait_seconds(pool: &SqlitePool, run_ids: &[String]) -> Result<Vec<f64>> {
+async fn load_approval_wait_seconds(pool: &PgPool, run_ids: &[String]) -> Result<Vec<f64>> {
     if run_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut builder = QueryBuilder::<Sqlite>::new(
+    let mut builder = QueryBuilder::<Postgres>::new(
         "SELECT requested_at, decided_at FROM approvals WHERE decided_at IS NOT NULL AND run_id IN (",
     );
     push_bind_list(&mut builder, run_ids);
@@ -208,11 +208,11 @@ async fn load_approval_wait_seconds(pool: &SqlitePool, run_ids: &[String]) -> Re
         .collect()
 }
 
-async fn load_approval_rejection_rate(pool: &SqlitePool, run_ids: &[String]) -> Result<f64> {
+async fn load_approval_rejection_rate(pool: &PgPool, run_ids: &[String]) -> Result<f64> {
     if run_ids.is_empty() {
         return Ok(0.0);
     }
-    let mut builder = QueryBuilder::<Sqlite>::new(
+    let mut builder = QueryBuilder::<Postgres>::new(
         "SELECT decision FROM approvals WHERE decision IN ('granted', 'rejected') AND run_id IN (",
     );
     push_bind_list(&mut builder, run_ids);
@@ -232,12 +232,12 @@ async fn load_approval_rejection_rate(pool: &SqlitePool, run_ids: &[String]) -> 
     Ok(rejected as f64 / rows.len() as f64)
 }
 
-async fn load_run_costs(pool: &SqlitePool, run_ids: &[String]) -> Result<BTreeMap<String, i64>> {
+async fn load_run_costs(pool: &PgPool, run_ids: &[String]) -> Result<BTreeMap<String, i64>> {
     if run_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let mut builder = QueryBuilder::<Sqlite>::new(
-        "SELECT se.run_id AS run_id, COALESCE(SUM(sg.cumulative_cost_cents), 0) AS cost
+    let mut builder = QueryBuilder::<Postgres>::new(
+        "SELECT se.run_id AS run_id, COALESCE(SUM(sg.cumulative_cost_cents)::bigint, 0) AS cost
          FROM stage_executions se
          JOIN agent_executions ae ON ae.stage_execution_id = se.id
          LEFT JOIN session_generations sg ON sg.id = ae.session_generation_id
@@ -257,15 +257,15 @@ async fn load_run_costs(pool: &SqlitePool, run_ids: &[String]) -> Result<BTreeMa
 }
 
 async fn load_cost_by_stage_family(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_ids: &[String],
     stage_family_lookup: &HashMap<(String, String), String>,
 ) -> Result<BTreeMap<String, i64>> {
     if run_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let mut builder = QueryBuilder::<Sqlite>::new(
-        "SELECT se.run_id AS run_id, se.stage_id AS stage_id, se.stage_type AS stage_type, COALESCE(SUM(sg.cumulative_cost_cents), 0) AS cost
+    let mut builder = QueryBuilder::<Postgres>::new(
+        "SELECT se.run_id AS run_id, se.stage_id AS stage_id, se.stage_type AS stage_type, COALESCE(SUM(sg.cumulative_cost_cents)::bigint, 0) AS cost
          FROM stage_executions se
          JOIN agent_executions ae ON ae.stage_execution_id = se.id
          LEFT JOIN session_generations sg ON sg.id = ae.session_generation_id
@@ -292,11 +292,11 @@ async fn load_cost_by_stage_family(
     Ok(costs)
 }
 
-async fn load_resumed_run_count(pool: &SqlitePool, run_ids: &[String]) -> Result<usize> {
+async fn load_resumed_run_count(pool: &PgPool, run_ids: &[String]) -> Result<usize> {
     if run_ids.is_empty() {
         return Ok(0);
     }
-    let mut builder = QueryBuilder::<Sqlite>::new(
+    let mut builder = QueryBuilder::<Postgres>::new(
         "SELECT DISTINCT se.run_id AS run_id
          FROM stage_executions se
          JOIN agent_executions ae ON ae.stage_execution_id = se.id
@@ -313,7 +313,7 @@ async fn load_resumed_run_count(pool: &SqlitePool, run_ids: &[String]) -> Result
     Ok(rows.len())
 }
 
-fn push_bind_list<'args>(builder: &mut QueryBuilder<Sqlite>, values: &'args [String]) {
+fn push_bind_list<'args>(builder: &mut QueryBuilder<Postgres>, values: &'args [String]) {
     let mut separated = builder.separated(", ");
     for value in values {
         separated.push_bind(value);

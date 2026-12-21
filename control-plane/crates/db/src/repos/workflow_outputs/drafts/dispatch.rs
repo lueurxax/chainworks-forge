@@ -1,6 +1,6 @@
 use super::*;
 
-pub async fn reserve_provider_send(pool: &SqlitePool, grant: &AmendmentGrant) -> Result<bool> {
+pub async fn reserve_provider_send(pool: &PgPool, grant: &AmendmentGrant) -> Result<bool> {
     let request = &grant.request;
     let operation = class_a_operation(
         "workflow_outputs.draft_dispatch",
@@ -12,7 +12,7 @@ pub async fn reserve_provider_send(pool: &SqlitePool, grant: &AmendmentGrant) ->
             .await?;
     let stored: Option<String> = sqlx::query_scalar(
         "SELECT g.grant_json FROM workflow_proposal_draft_grants g
-         WHERE g.grant_id=? AND g.run_id=?",
+         WHERE g.grant_id=$1 AND g.run_id=$2",
     )
     .bind(&grant.grant_id)
     .bind(request.basis.run_id.to_string())
@@ -23,7 +23,7 @@ pub async fn reserve_provider_send(pool: &SqlitePool, grant: &AmendmentGrant) ->
         return Err(OutputError::Scope.into());
     }
     let sent: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM workflow_proposal_draft_dispatches WHERE grant_id=?)",
+        "SELECT EXISTS(SELECT 1 FROM workflow_proposal_draft_dispatches WHERE grant_id=$1)",
     )
     .bind(&grant.grant_id)
     .fetch_one(&mut **transaction)
@@ -34,7 +34,7 @@ pub async fn reserve_provider_send(pool: &SqlitePool, grant: &AmendmentGrant) ->
     }
     let available: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM workflow_proposal_draft_attempts
-         WHERE grant_id=? AND outcome='reserved')",
+         WHERE grant_id=$1 AND outcome='reserved')",
     )
     .bind(&grant.grant_id)
     .fetch_one(&mut **transaction)
@@ -59,7 +59,7 @@ pub async fn reserve_provider_send(pool: &SqlitePool, grant: &AmendmentGrant) ->
     let unresolved: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM workflow_proposal_draft_dispatches d
          JOIN workflow_proposal_draft_grants g ON g.grant_id=d.grant_id
-         WHERE g.run_id=? AND g.root_revision_id=? AND d.reconciled_at IS NULL)",
+         WHERE g.run_id=$1 AND g.root_revision_id=$2 AND d.reconciled_at IS NULL)",
     )
     .bind(request.basis.run_id.to_string())
     .bind(&parent.root_revision_id)
@@ -69,7 +69,7 @@ pub async fn reserve_provider_send(pool: &SqlitePool, grant: &AmendmentGrant) ->
         return Err(OutputError::Scope.into());
     }
     sqlx::query(
-        "INSERT INTO workflow_proposal_draft_dispatches (grant_id,run_id,agent_execution_id,sent_at) VALUES (?,?,?,?)",
+        "INSERT INTO workflow_proposal_draft_dispatches (grant_id,run_id,agent_execution_id,sent_at) VALUES ($1,$2,$3,$4)",
     ).bind(&grant.grant_id).bind(request.basis.run_id.to_string())
         .bind(&request.current_agent_execution_id).bind(Utc::now().to_rfc3339())
         .execute(&mut **transaction).await?;
@@ -81,7 +81,7 @@ pub async fn reserve_provider_send(pool: &SqlitePool, grant: &AmendmentGrant) ->
 /// An unknown outcome holds; a durable response is consumed without resending.
 /// This is engine-only: the ordinary amendment boundary never substitutes callers.
 pub async fn reconcile_provider_sends(
-    pool: &SqlitePool,
+    pool: &PgPool,
     basis: &DraftBasis,
     current_stage: &str,
     current_agent: &str,
@@ -101,7 +101,7 @@ pub async fn reconcile_provider_sends(
     let rows: Vec<(String, Option<String>, String)> = sqlx::query_as(
         "SELECT d.grant_id,d.result_json,g.grant_json FROM workflow_proposal_draft_dispatches d
          JOIN workflow_proposal_draft_grants g ON g.grant_id=d.grant_id
-         WHERE g.run_id=? AND g.root_revision_id=? AND d.reconciled_at IS NULL
+         WHERE g.run_id=$1 AND g.root_revision_id=$2 AND d.reconciled_at IS NULL
          ORDER BY d.sent_at,d.grant_id",
     )
     .bind(basis.run_id.to_string())
@@ -179,11 +179,11 @@ pub async fn reconcile_provider_sends(
             &BTreeMap::new(),
         )
         .await?;
-        sqlx::query("UPDATE workflow_proposal_draft_dispatches SET reconciled_at=?,reconciliation_outcome=? WHERE grant_id=? AND reconciled_at IS NULL")
+        sqlx::query("UPDATE workflow_proposal_draft_dispatches SET reconciled_at=$1,reconciliation_outcome=$2 WHERE grant_id=$3 AND reconciled_at IS NULL")
             .bind(Utc::now().to_rfc3339()).bind(outcome).bind(&grant_id)
             .execute(&mut **transaction).await?;
         sqlx::query(
-            "UPDATE workflow_proposal_draft_attempts SET outcome=? WHERE grant_id=? AND outcome='reserved'",
+            "UPDATE workflow_proposal_draft_attempts SET outcome=$1 WHERE grant_id=$2 AND outcome='reserved'",
         )
         .bind(outcome)
         .bind(&grant_id)
@@ -214,7 +214,7 @@ fn response_matches_grant(
 /// Engine-only diagnostic readback from rejected, durably received responses.
 /// A new execution may reuse diagnostics only for its exact selected parent.
 pub async fn rejected_amendment_responses(
-    pool: &SqlitePool,
+    pool: &PgPool,
     revision: &DraftRevision,
     current_stage: &str,
     current_agent: &str,
@@ -240,7 +240,7 @@ pub async fn rejected_amendment_responses(
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT g.grant_json,d.result_json FROM workflow_proposal_draft_dispatches d
          JOIN workflow_proposal_draft_grants g ON g.grant_id=d.grant_id
-         WHERE g.run_id=? AND g.root_revision_id=? AND g.parent_revision_id=?
+         WHERE g.run_id=$1 AND g.root_revision_id=$2 AND g.parent_revision_id=$3
            AND d.reconciliation_outcome='rejected' AND d.result_json IS NOT NULL
          ORDER BY d.sent_at DESC,d.grant_id DESC LIMIT 2",
     )
@@ -277,7 +277,7 @@ pub async fn rejected_amendment_responses(
     Ok(responses)
 }
 
-pub async fn finish_provider_send(pool: &SqlitePool, grant_id: &str, result: &Value) -> Result<()> {
+pub async fn finish_provider_send(pool: &PgPool, grant_id: &str, result: &Value) -> Result<()> {
     let serialized = serde_json::to_string(result)?;
     if !result.is_object() || serialized.len() > 64 * 1024 * 1024 {
         return Err(OutputError::InvalidRequest.into());
@@ -294,7 +294,7 @@ pub async fn finish_provider_send(pool: &SqlitePool, grant_id: &str, result: &Va
     )
     .await?;
     let prior: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT result_json FROM workflow_proposal_draft_dispatches WHERE grant_id=?",
+        "SELECT result_json FROM workflow_proposal_draft_dispatches WHERE grant_id=$1",
     )
     .bind(grant_id)
     .fetch_optional(&mut **transaction)
@@ -308,7 +308,7 @@ pub async fn finish_provider_send(pool: &SqlitePool, grant_id: &str, result: &Va
         }
         Some(None) => {
             sqlx::query(
-                "UPDATE workflow_proposal_draft_dispatches SET result_json=? WHERE grant_id=?",
+                "UPDATE workflow_proposal_draft_dispatches SET result_json=$1 WHERE grant_id=$2",
             )
             .bind(serialized)
             .bind(grant_id)
@@ -321,28 +321,28 @@ pub async fn finish_provider_send(pool: &SqlitePool, grant_id: &str, result: &Va
 }
 
 /// Safe report projection. Returned patches and validator evidence stay private.
-pub async fn summary(pool: &SqlitePool, run_id: RunId) -> Result<Value> {
+pub async fn summary(pool: &PgPool, run_id: RunId) -> Result<Value> {
     let mut connection = pool.acquire().await?;
     let revisions: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM workflow_proposal_draft_revisions WHERE run_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM workflow_proposal_draft_revisions WHERE run_id=$1")
             .bind(run_id.to_string())
             .fetch_one(&mut *connection)
             .await?;
     let grants: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM workflow_proposal_draft_attempts WHERE run_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM workflow_proposal_draft_attempts WHERE run_id=$1")
             .bind(run_id.to_string())
             .fetch_one(&mut *connection)
             .await?;
     let rows = sqlx::query(
         "SELECT grant_id,agent_execution_id,sent_at,
-         json_extract(result_json,'$.status') AS status,
-         COALESCE(json_extract(result_json,'$.duration_ms'),json_extract(result_json,'$.elapsed_ms')) AS duration_ms,
-         json_extract(result_json,'$.usage.input_tokens') AS input_count,
-         json_extract(result_json,'$.usage.output_tokens') AS output_count,
-         json_extract(result_json,'$.usage.cached_input_tokens') AS cached_count,
-         json_extract(result_json,'$.cost_cents') AS cost_cents,
+         forge.field(result_json,'$.status') AS status,
+         COALESCE(forge.field(result_json,'$.duration_ms')::bigint,forge.field(result_json,'$.elapsed_ms')::bigint) AS duration_ms,
+         forge.field(result_json,'$.usage.input_tokens')::bigint AS input_count,
+         forge.field(result_json,'$.usage.output_tokens')::bigint AS output_count,
+         forge.field(result_json,'$.usage.cached_input_tokens')::bigint AS cached_count,
+         forge.field(result_json,'$.cost_cents')::bigint AS cost_cents,
          reconciliation_outcome
-         FROM workflow_proposal_draft_dispatches WHERE run_id=? ORDER BY sent_at,grant_id",
+         FROM workflow_proposal_draft_dispatches WHERE run_id=$1 ORDER BY sent_at,grant_id",
     ).bind(run_id.to_string()).fetch_all(&mut *connection).await?;
     let mut attempts = Vec::new();
     for row in rows {
@@ -372,11 +372,11 @@ pub async fn summary(pool: &SqlitePool, run_id: RunId) -> Result<Value> {
     let rows = sqlx::query(
         "SELECT r.draft_revision_id,r.parent_revision_id,r.source_agent_execution_id,
          r.settling_agent_execution_id,r.output_hashes_json,
-         (SELECT json_extract(c.checks_json,'$.passed') FROM workflow_proposal_draft_checks c
+         (SELECT CASE forge.field(c.checks_json,'$.passed') WHEN 'true' THEN 1::bigint WHEN 'false' THEN 0::bigint ELSE forge.field(c.checks_json,'$.passed')::bigint END FROM workflow_proposal_draft_checks c
           WHERE c.draft_revision_id=r.draft_revision_id ORDER BY c.created_at DESC,c.checks_hash DESC LIMIT 1) AS checks_passed,
-         (SELECT json_extract(c.checks_json,'$.check_version') FROM workflow_proposal_draft_checks c
+         (SELECT forge.field(c.checks_json,'$.check_version') FROM workflow_proposal_draft_checks c
           WHERE c.draft_revision_id=r.draft_revision_id ORDER BY c.created_at DESC,c.checks_hash DESC LIMIT 1) AS check_version
-         FROM workflow_proposal_draft_revisions r WHERE r.run_id=? ORDER BY r.created_at,r.draft_revision_id",
+         FROM workflow_proposal_draft_revisions r WHERE r.run_id=$1 ORDER BY r.created_at,r.draft_revision_id",
     ).bind(run_id.to_string()).fetch_all(&mut *connection).await?;
     let mut revision_evidence = Vec::new();
     for row in rows {

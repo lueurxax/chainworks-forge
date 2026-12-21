@@ -126,30 +126,17 @@ with original source digests and package verification p95. See
 
 ### `review-storage`
 
-Native review-history storage, source-authorized search, logical recovery, route
-transfer, credential isolation, and paired PostgreSQL/SQLite load proof. The gate
-uses the `review_storage_v1` rollout declaration, executes native test filters
-(zero executed tests fail), and binds evidence to the current source, executable,
-and registered operating budgets. It uses an isolated cached PostgreSQL 17
-fixture; trust-only fixtures cannot attest production credentials.
+`./scripts/test-gate.sh review-storage` verifies the PostgreSQL-only daemon
+against disposable stores. It checks installation, publication, search
+visibility and permissions, replay, interruption, recovery, WAL and latency.
+The 20 measurement windows run first at concurrency 10, then at 1.
+The [PostgreSQL reference](../evidence/review-storage/postgres-transition/postgresql-reference-v1.json)
+is fixed before measurement. The gate does not require an archive build.
 
-A subprocess matrix kills the storage publisher at six durable publication
-boundaries and verifies restart, atomic acceptance, and original receipt replay.
-
-```bash
-./scripts/test-gate.sh review-storage
-```
-
-The trial budget is RPO 60 seconds, RTO 120 seconds, backup pause 60 seconds,
-10 GiB minimum free space, and no new paid services. Reports include
-`receipt.json`, `build-receipt.json`, `credential-boundary.json`,
-`recovery-measurements.json`, and `load/comparison.json`.
-
-PostgreSQL admission remains closed until the server executes current-source,
-current-binary behavior/load/recovery proof and a positive native credential
-proof. An unsigned candidate or `production_eligible: false` receipt cannot
-enable admission. The fixed RU/EN corpus has a separate quality proof;
-user-facing search admission remains explicit. See [review storage](review-storage.md).
+[Isolated evidence](../evidence/review-storage/README.md) cannot activate a
+working installation. Admission requires current source and binary bindings,
+a provisioned credential proof and a valid receipt for the active revision.
+See [review storage](review-storage.md).
 
 ### `agent-context-skills`
 

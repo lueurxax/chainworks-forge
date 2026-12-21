@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use domain::agent::{AgentStatus, ArtifactSourceClaimState};
 use domain::artifact_contracts::ArtifactSourceGenerationClaimKey;
 use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 
@@ -25,8 +25,8 @@ impl<'a> RunSeed<'a> {
         }
     }
 
-    pub(super) async fn insert(&self, pool: &SqlitePool, run_id: RunId, at: &str) {
-        sqlx::query("INSERT INTO ideas (id, title, body, status, created_at) VALUES (?1, ?2, ?3, 'active', ?4)")
+    pub(super) async fn insert(&self, pool: &PgPool, run_id: RunId, at: &str) {
+        sqlx::query("INSERT INTO ideas (id, title, body, status, created_at) VALUES ($1, $2, $3, 'active', $4)")
             .bind(self.idea_id)
             .bind(self.title)
             .bind(self.body)
@@ -36,7 +36,7 @@ impl<'a> RunSeed<'a> {
             .expect("insert idea");
         sqlx::query(
             "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
-             VALUES (?1, ?2, 'running', ?3, ?4, '/tmp/ws', '/tmp/artifacts', ?5)"
+             VALUES ($1, $2, 'running', $3, $4, '/tmp/ws', '/tmp/artifacts', $5)"
         )
         .bind(run_id.to_string())
         .bind(self.idea_id)
@@ -50,7 +50,7 @@ impl<'a> RunSeed<'a> {
 }
 
 pub(super) async fn insert_running_stage(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: StageExecutionId,
     identity: (&str, &str),
@@ -61,7 +61,7 @@ pub(super) async fn insert_running_stage(
     let (stage_id, label) = identity;
     sqlx::query(
         "INSERT INTO stage_executions (id, run_id, stage_id, label, status, iteration, attempt_number, started_at)
-         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7)"
+         VALUES ($1, $2, $3, $4, 'running', $5, $6, $7)"
     )
     .bind(stage.to_string())
     .bind(run.to_string())
@@ -76,7 +76,7 @@ pub(super) async fn insert_running_stage(
 }
 
 pub(super) async fn insert_codex_agent(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: AgentExecutionId,
     stage: StageExecutionId,
     agent: &str,
@@ -86,7 +86,7 @@ pub(super) async fn insert_codex_agent(
     let completed_at = (status != AgentStatus::Running).then_some(at);
     sqlx::query(
         "INSERT INTO agent_executions (id, stage_execution_id, agent_id, provider, status, started_at, completed_at)
-         VALUES (?1, ?2, ?3, 'codex', ?4, ?5, ?6)"
+         VALUES ($1, $2, $3, 'codex', $4, $5, $6)"
     )
     .bind(id.to_string())
     .bind(stage.to_string())
@@ -156,7 +156,7 @@ pub(super) fn closed_claim(
 
 // Use the typed repository APIs so these recovery cases also exercise their encoders.
 pub(super) async fn insert_review_attempt(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     stage_execution_id: StageExecutionId,
     now: DateTime<Utc>,

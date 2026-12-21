@@ -9,15 +9,15 @@ use tempfile::TempDir;
 
 struct TestCtx {
     dir: TempDir,
-    pool: SqlitePool,
+    pool: PgPool,
     run: Run,
 }
 
 impl TestCtx {
     async fn new() -> Self {
         let dir = TempDir::new().unwrap();
-        let url = format!("sqlite://{}?mode=rwc", dir.path().join("test.db").display());
-        let pool = db::pool::create_pool(&url).await.unwrap();
+        let url = format!("{}", dir.path().join("test.db").display());
+        let pool = crate::pg_fixture::open(&url).await.unwrap();
         let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
         db::writer::register_shared_writer(&pool, writer)
             .await
@@ -215,10 +215,10 @@ fn apply_enforce_policy(run: &mut Run) {
     }).to_string());
 }
 
-async fn insert_test_command_journal(pool: &SqlitePool, id: &str, cmd: &str, principal_id: &str, class: &str) {
-    sqlite_fixture::execute!(
+async fn insert_test_command_journal(pool: &PgPool, id: &str, cmd: &str, principal_id: &str, class: &str) {
+    pg_test_support::execute!(
         pool,
-        "INSERT INTO command_journal (id, command_type, payload_json, result_status, run_id, created_at, caller_surface, caller_principal_id, caller_principal_class, caller_tool, request_id) VALUES (?1, ?2, '{}', 'completed', NULL, ?3, 'test', ?4, ?5, 'test', NULL)",
+        "INSERT INTO command_journal (id, command_type, payload_json, result_status, run_id, created_at, caller_surface, caller_principal_id, caller_principal_class, caller_tool, request_id) VALUES ($1, $2, '{}', 'completed', NULL, $3, 'test', $4, $5, 'test', NULL)",
         id, cmd, Utc::now().to_rfc3339(), principal_id, class,
     );
 }
@@ -736,9 +736,9 @@ async fn concurrent_preflight_reuses_same_terminal_record() {
     assert_eq!(first.action, RolloutContractPreflightAction::Allow);
     assert_eq!(second.action, RolloutContractPreflightAction::Allow);
     assert_eq!(first.check.id, second.check.id);
-    let terminal_count: i64 = sqlite_fixture::scalar!(
+    let terminal_count: i64 = pg_test_support::scalar!(
         &ctx.pool,
-        "SELECT COUNT(*) FROM rollout_contract_checks WHERE run_id = ?1 AND lifecycle_state = 'terminal'",
+        "SELECT COUNT(*) FROM rollout_contract_checks WHERE run_id = $1 AND lifecycle_state = 'terminal'",
         ctx.run.id.inner().to_string(),
     );
     assert_eq!(terminal_count, 1);

@@ -2351,7 +2351,8 @@ Available gates:
   proposal-087|p087  Proposal 087 read-path liveness and storage tiering gate
   agent-context-skills  Provider-free mission context, frozen Agent Skills, and source-inventory gate
   review-context      Versioned review provenance, independent decisions, authorized evidence and handoff gate
-  review-storage      Native review-history storage, search, backup, transfer and paired-load gate
+  review-storage      PostgreSQL installation, authority, recovery, search and 20 load windows
+  execution-isolation Native execution-scoped source confinement, broker and restart proof
   proposal-114|p114   Retained proposal drafts, bounded repair, recovery and bundle-publication gate
   codex-planned-variant-slice
                   Pinned Codex model/effort admission, ACP, readback, and SwiftUI label gate
@@ -5148,6 +5149,9 @@ JSON
       "$ROOT_DIR/scripts/cargo-managed" test --locked --offline -p mcp-server --lib p114 -- --nocapture
     )
     log "Proposal 114 behavioral gate passed; paired and heldout live acceptance remain separate"
+    ;;
+  execution-isolation)
+    python3 "$ROOT_DIR/scripts/execution-isolation-gate.py" "${@:2}"
     ;;
   review-storage)
     bash "$ROOT_DIR/scripts/review-storage-gate.sh"

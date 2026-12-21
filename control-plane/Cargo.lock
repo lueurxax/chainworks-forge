@@ -19,6 +19,7 @@ dependencies = [
  "dirs",
  "domain",
  "libc",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -613,12 +614,13 @@ dependencies = [
  "domain",
  "futures-util",
  "libc",
+ "pg-test-support",
  "quote",
  "rand 0.10.2",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sqlite-fixture",
  "sqlx",
  "syn 2.0.119",
  "tempfile",
@@ -628,6 +630,7 @@ dependencies = [
  "toml",
  "tracing",
  "uuid",
+ "workflow",
 ]
 
 [[package]]
@@ -774,12 +777,13 @@ dependencies = [
  "libc",
  "md-5 0.10.6",
  "percent-encoding",
+ "pg-test-support",
  "proc-macro2",
+ "rustix",
  "serde",
  "serde_json",
  "serde_yaml",
  "sha2 0.10.9",
- "sqlite-fixture",
  "sqlx",
  "syn 2.0.119",
  "tempfile",
@@ -1065,10 +1069,10 @@ dependencies = [
  "engine",
  "futures-util",
  "libc",
+ "pg-test-support",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sqlite-fixture",
  "sqlx",
  "tempfile",
  "tokio",
@@ -1437,7 +1441,6 @@ version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f111c8c41e7c61a49cd34e44c7619462967221a6443b0ec299e0ac30cfb9b1"
 dependencies = [
- "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -1500,13 +1503,14 @@ dependencies = [
  "domain",
  "engine",
  "frozen-fixtures",
+ "futures-util",
  "graphql-server",
  "libc",
  "percent-encoding",
+ "pg-test-support",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sqlite-fixture",
  "sqlx",
  "tempfile",
  "tokio",
@@ -1703,6 +1707,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adba4db388f687393c18c51348d44a41d870ca9df71a2c98172ea3035dc6936e"
 dependencies = [
  "pest",
+]
+
+[[package]]
+name = "pg-test-support"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
 ]
 
 [[package]]
@@ -2174,13 +2185,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
  "lock_api",
-]
-
-[[package]]
-name = "sqlite-fixture"
-version = "0.1.0"
-dependencies = [
- "sqlx",
 ]
 
 [[package]]

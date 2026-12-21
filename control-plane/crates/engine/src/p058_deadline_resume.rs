@@ -11,7 +11,7 @@ use domain::ids::{AgentExecutionId, StageExecutionId};
 use domain::run::RunStatus;
 use domain::stage::{StageExecution, StageStatus};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, Sqlite, Transaction};
+use sqlx::{Row, Postgres, Transaction};
 
 #[derive(Clone, Debug)]
 pub struct ResumeEscalationDeadlineOutcome {
@@ -126,7 +126,7 @@ impl<'a> ResumeEscalationRequest<'a> {
 }
 
 pub async fn resume_escalation_deadline_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     command: &ResumeEscalationDeadlineCmd,
     principal_id: &str,
     command_journal_id: &str,
@@ -143,7 +143,7 @@ pub async fn resume_escalation_deadline_tx(
 }
 
 pub async fn resume_escalation_chain_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     command: &ResumeEscalationChainCmd,
     principal_id: &str,
     command_journal_id: &str,
@@ -160,7 +160,7 @@ pub async fn resume_escalation_chain_tx(
 }
 
 async fn resume_escalation_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     request: ResumeEscalationRequest<'_>,
     principal_id: &str,
     command_journal_id: &str,
@@ -649,7 +649,7 @@ async fn resume_escalation_tx(
         },
     )
     .await?;
-    sqlx::query("UPDATE runs SET status = ?1, current_state = ?2 WHERE id = ?3")
+    sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
         .bind(RunStatus::Running.to_string())
         .bind(&source_stage.stage_id)
         .bind(run_id.to_string())
@@ -721,14 +721,14 @@ fn resume_request_hash(request: ResumeEscalationRequest<'_>) -> String {
 }
 
 async fn latest_failed_execution_for_ledger(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     escalation_ledger_id: &str,
 ) -> Result<(AgentExecutionId, StageExecutionId, String)> {
     let row = sqlx::query(
         r#"SELECT ae.id AS agent_execution_id, ae.stage_execution_id, ae.agent_id
            FROM escalation_execution_metadata em
            JOIN agent_executions ae ON ae.id = em.agent_execution_id
-           WHERE em.escalation_ledger_id = ?1
+           WHERE em.escalation_ledger_id = $1
              AND ae.status = 'failed'
              AND ae.stage_execution_id IS NOT NULL
            ORDER BY em.created_at DESC, ae.id DESC

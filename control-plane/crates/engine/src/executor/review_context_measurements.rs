@@ -8,21 +8,23 @@ use std::{
 use acp::ExecutionResult;
 use anyhow::Result;
 use db::repos::review_context::measurements::{CallResult, DeliverySample, ProviderCall};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 pub(super) fn invocation_pass_id(
     payload: &serde_json::Value,
     task: &str,
     stage: Option<String>,
 ) -> Option<String> {
-    if task == "aggregate_proposal_reviews" || task.starts_with("dynamic_review_") {
+    if task == "aggregate_proposal_reviews" {
         return stage;
     }
     payload
         .pointer("/p113_review_context/review_pass_id")
+        .or_else(|| payload.pointer("/reviewer_assignment_ref/review_pass_id"))
         .or_else(|| payload.pointer("/p113_reviewer_assignment/review_pass_id"))
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
+        .or_else(|| task.starts_with("dynamic_review_").then_some(stage).flatten())
 }
 
 impl super::BackgroundExecutor {
@@ -36,8 +38,8 @@ impl super::BackgroundExecutor {
         // use the primary call's original pass/generation even after a later retry.
         let original: Option<(Option<i64>, Option<String>)> = sqlx::query_as(
             "SELECT c.input_generation,c.review_pass_id FROM runs r
-             LEFT JOIN review_provider_calls c ON c.run_id=r.id AND c.agent_execution_id=? AND c.call_key='primary'
-             WHERE r.id=? AND (c.agent_execution_id IS NOT NULL OR json_extract(r.workflow_snapshot_json,'$.workflow.review_context_contract_version')='v1')",
+             LEFT JOIN review_provider_calls c ON c.run_id=r.id AND c.agent_execution_id=$1 AND c.call_key='primary'
+             WHERE r.id=$2 AND (c.agent_execution_id IS NOT NULL OR forge.field(r.workflow_snapshot_json,'$.workflow.review_context_contract_version')='v1')",
         )
         .bind(&continuation.agent_execution_id)
         .bind(request.run_id.to_string())
@@ -68,7 +70,7 @@ impl super::BackgroundExecutor {
 /// validation, later repair, or restored submission cannot erase the original
 /// observations or manufacture a billed model turn.
 pub(super) async fn measured_call(
-    pool: &SqlitePool,
+    pool: &PgPool,
     call: Option<&ProviderCall>,
     key: &str,
     package: Option<&DeliveryAttempt>,
@@ -191,7 +193,7 @@ struct Observation {
 }
 
 struct CallMeter {
-    pool: SqlitePool,
+    pool: PgPool,
     call: ProviderCall,
     key: String,
     package: Option<DeliveryAttempt>,
@@ -289,7 +291,7 @@ impl DeliveryAttempt {
             started_at_us: payload["p113_package_started_at_us"].as_i64(),
         })
     }
-    pub(super) async fn observe(&self, pool: &SqlitePool, key: &str, outcome: &str) -> Result<()> {
+    pub(super) async fn observe(&self, pool: &PgPool, key: &str, outcome: &str) -> Result<()> {
         self.record(pool, key, chrono::Utc::now().timestamp_micros(), outcome)
             .await
     }
@@ -310,7 +312,7 @@ impl DeliveryAttempt {
     }
     async fn record(
         &self,
-        pool: &SqlitePool,
+        pool: &PgPool,
         key: &str,
         finished_at_us: i64,
         outcome: &str,
@@ -329,7 +331,7 @@ impl DeliveryAttempt {
 }
 
 pub(super) async fn verify_inputs(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: domain::ids::RunId,
     handoff: &crate::review_context_handoff::WriterHandoff,
     attempt: Option<&DeliveryAttempt>,
@@ -346,7 +348,7 @@ pub(super) async fn verify_inputs(
 }
 
 pub(super) async fn admit_repair(
-    pool: &SqlitePool,
+    pool: &PgPool,
     request: &acp::ExecutionRequest,
     payload: &serde_json::Value,
     package: Option<&DeliveryAttempt>,
@@ -369,13 +371,13 @@ mod tests {
     use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
     use serde_json::{json, Value};
 
-    async fn fixture() -> Result<(SqlitePool, RunId, StageExecutionId, AgentExecutionId)> {
-        fixture_on(db::pool::create_pool("sqlite::memory:").await?).await
+    async fn fixture() -> Result<(PgPool, RunId, StageExecutionId, AgentExecutionId)> {
+        fixture_on(crate::pg_fixture::registered("").await?).await
     }
 
     async fn fixture_on(
-        pool: SqlitePool,
-    ) -> Result<(SqlitePool, RunId, StageExecutionId, AgentExecutionId)> {
+        pool: PgPool,
+    ) -> Result<(PgPool, RunId, StageExecutionId, AgentExecutionId)> {
         let (idea, run, stage, exec) = (
             IdeaId::new(),
             RunId::new(),
@@ -383,16 +385,16 @@ mod tests {
             AgentExecutionId::new(),
         );
         sqlx::query(
-            "INSERT INTO ideas(id,title,body,created_at) VALUES(?,'review','review','now')",
+            "INSERT INTO ideas(id,title,body,created_at) VALUES($1,'review','review','now')",
         )
         .bind(idea.to_string())
         .execute(&pool)
         .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES(?,?,'running','test','test','test','test','now')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','test','test','test','test','now')")
             .bind(run.to_string()).bind(idea.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,'refine','refine','running','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'refine','refine','running','2026-12-09T00:00:00Z')")
             .bind(stage.to_string()).bind(run.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'writer','fixture','running','now')")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,'writer','fixture','running','now')")
             .bind(exec.to_string()).bind(stage.to_string()).execute(&pool).await?;
         Ok((pool, run, stage, exec))
     }

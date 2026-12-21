@@ -4,29 +4,29 @@ use domain::{
     ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId},
     review_context::SourceReference,
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
-async fn seed(pool: &SqlitePool) -> Result<(RunId, String, Vec<String>)> {
+async fn seed(pool: &PgPool) -> Result<(RunId, String, Vec<String>)> {
     let run = RunId::new();
     let idea = IdeaId::new().to_string();
     let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES(?,'p113','test','now')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'p113','test','now')")
         .bind(&idea)
         .execute(pool)
         .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES(?,?,'p113','P113','unused','unused','now')").bind(run.to_string()).bind(idea).execute(pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,started_at) VALUES(?,?,'refine','refine','now')").bind(&stage).bind(run.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'p113','P113','unused','unused','now')").bind(run.to_string()).bind(idea).execute(pool).await?;
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,started_at) VALUES($1,$2,'refine','refine','now')").bind(&stage).bind(run.to_string()).execute(pool).await?;
     let mut agents = vec![];
     for _ in 0..2 {
         let id = AgentExecutionId::new().to_string();
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,started_at) VALUES(?,?,'author','fixture','now')").bind(&id).bind(&stage).execute(pool).await?;
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,started_at) VALUES($1,$2,$2,'author','fixture','now')").bind(&id).bind(&stage).execute(pool).await?;
         agents.push(id);
     }
     Ok((run, stage, agents))
 }
 
 async fn publish_source(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &str,
     name: &str,
@@ -56,7 +56,7 @@ async fn publish_source(
 
 #[tokio::test]
 async fn p113_same_run_recipients_revocation_cache_provenance_and_policy_cas() -> Result<()> {
-    let pool = db::pool::create_pool("sqlite::memory:").await?;
+    let pool = crate::pg_fixture::registered("").await?;
     let (run, stage, agents) = seed(&pool).await?;
     let recipient = |index: usize| Recipient::Agent {
         run_id: run,
@@ -113,7 +113,7 @@ async fn p113_same_run_recipients_revocation_cache_provenance_and_policy_cas() -
         .await
         .is_err());
     let admissions_after_revocation: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=$1")
             .bind(run.to_string())
             .fetch_one(&pool)
             .await?;
@@ -145,7 +145,7 @@ async fn p113_same_run_recipients_revocation_cache_provenance_and_policy_cas() -
         .is_err());
     access::admit_release(&pool, &a, &sources, Some(&fresh)).await?;
     let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=$1")
             .bind(run.to_string())
             .fetch_one(&pool)
             .await?;
@@ -168,15 +168,10 @@ async fn p113_same_run_recipients_revocation_cache_provenance_and_policy_cas() -
 async fn p113_source_revocation_survives_database_reopen() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let url = format!(
-        "sqlite://{}?mode=rwc",
+        "{}",
         directory.path().join("review.db").display()
     );
-    let pool = db::pool::create_pool(&url).await?;
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await?;
+    let pool = crate::pg_fixture::registered(&url).await?;
     let (run, stage, _) = seed(&pool).await?;
     let recipient = Recipient::Principal {
         run_id: run,
@@ -196,12 +191,7 @@ async fn p113_source_revocation_survives_database_reopen() -> Result<()> {
     )
     .await?;
     pool.close().await;
-    let reopened = db::pool::create_pool(&url).await?;
-    db::writer::register_shared_writer(
-        &reopened,
-        std::sync::Arc::new(db::writer::DbWriter::new(reopened.clone())),
-    )
-    .await?;
+    let reopened = crate::pg_fixture::registered(&url).await?;
     for cached in [Some(&cached), None] {
         assert!(matches!(
             access::admit_release(&reopened, &recipient, std::slice::from_ref(&source), cached)
@@ -215,7 +205,7 @@ async fn p113_source_revocation_survives_database_reopen() -> Result<()> {
 }
 
 async fn claimed_output(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &str,
     agent: &str,
@@ -227,10 +217,14 @@ async fn claimed_output(
 ) -> Result<SourceReference> {
     let payload = serde_json::json!({"task_name":task,"agent_id":"author","stage_execution_id":stage,
         "task_inputs":inputs,"task_outputs":[name],"workflow_output_generation":generation,
-        "workflow_output_execution":agent,"workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":agent}});
-    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES(?,'invoke_agent',?,'running',?,'refine','now','now')")
+        "workflow_output_execution":agent,"workflow_data_plane":"forge_api_v1","run_id":run,"stage_id":"refine",
+        "p058_claimed":{"agent_execution_id":agent,"artifact_claim_key":{
+            "run_id":run,"stage_execution_id":stage,"owner_kind":"stage_execution",
+            "owner_id":stage,"agent_execution_id":agent,"source_work_item_id":agent
+        }}});
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,attempt_count,created_at,scheduled_at) VALUES($1,'invoke_agent',$2,'running',$3,'refine',1,'now','now')")
         .bind(agent).bind(payload.to_string()).bind(run.to_string()).execute(pool).await?;
-    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES(?1,?2,?2,?3,?3,'now','now')")
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES($1,$2,$2,$3,$3,'now','now')")
         .bind(run.to_string()).bind(stage).bind(agent).execute(pool).await?;
     let outputs = std::collections::BTreeMap::from([(name.to_owned(), body.to_owned())]);
     // The request does not declare any optional/inline kind. The server derives
@@ -259,13 +253,13 @@ async fn claimed_output(
 #[tokio::test]
 async fn p113_claimed_lineage_proves_inline_and_first_review_absence_without_hiding_required_loss(
 ) -> Result<()> {
-    let pool = db::pool::create_pool("sqlite::memory:").await?;
+    let pool = crate::pg_fixture::registered("").await?;
     let (run, stage, agents) = seed(&pool).await?;
-    sqlx::query("UPDATE runs SET status='running',current_state='refine' WHERE id=?")
+    sqlx::query("UPDATE runs SET status='running',current_state='refine' WHERE id=$1")
         .bind(run.to_string())
         .execute(&pool)
         .await?;
-    sqlx::query("UPDATE stage_executions SET status='running' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET status='running' WHERE id=$1")
         .bind(&stage)
         .execute(&pool)
         .await?;
@@ -310,7 +304,7 @@ async fn p113_claimed_lineage_proves_inline_and_first_review_absence_without_hid
         Some(&cached),
     )
     .await?;
-    let kinds:Vec<(String,String)>=sqlx::query_as("SELECT name,kind FROM workflow_output_input_provenance WHERE run_id=? ORDER BY generation,name").bind(run.to_string()).fetch_all(&pool).await?;
+    let kinds:Vec<(String,String)>=sqlx::query_as("SELECT name,kind FROM workflow_output_input_provenance WHERE run_id=$1 ORDER BY generation,name").bind(run.to_string()).fetch_all(&pool).await?;
     assert!(kinds.contains(&("input.idea".into(), "inline_idea".into())));
     assert_eq!(
         kinds
@@ -319,7 +313,7 @@ async fn p113_claimed_lineage_proves_inline_and_first_review_absence_without_hid
             .count(),
         3
     );
-    assert!(sqlx::query("UPDATE workflow_output_input_provenance SET kind='absent_first_review' WHERE run_id=? AND name='proposal_current'").bind(run.to_string()).execute(&pool).await.is_err());
+    assert!(sqlx::query("UPDATE workflow_output_input_provenance SET kind='absent_first_review' WHERE run_id=$1 AND name='proposal_current'").bind(run.to_string()).execute(&pool).await.is_err());
     // Both genuine output and inline seed restrictions remain source-specific.
     for (version, name) in [(0, "proposal_current"), (1, "input.idea")] {
         access::configure(
@@ -344,7 +338,7 @@ async fn p113_claimed_lineage_proves_inline_and_first_review_absence_without_hid
     }
     access::configure(&pool, run, 2, &[]).await?;
     // Projection loss cannot retroactively relabel a real original optional.
-    sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=? AND generation=? AND name=?")
+    sqlx::query("DELETE FROM workflow_output_versions WHERE run_id=$1 AND generation=$2 AND name=$3")
         .bind(run.to_string())
         .bind(proposal.producing_generation)
         .bind(&proposal.name)
@@ -364,7 +358,7 @@ async fn p113_claimed_lineage_proves_inline_and_first_review_absence_without_hid
 
 #[tokio::test]
 async fn p113_unproven_missing_input_is_never_inline_or_optional() -> Result<()> {
-    let pool = db::pool::create_pool("sqlite::memory:").await?;
+    let pool = crate::pg_fixture::registered("").await?;
     let (run, stage, agents) = seed(&pool).await?;
     let inputs = vec![
         "input.idea".into(),
@@ -404,16 +398,16 @@ async fn p113_unproven_missing_input_is_never_inline_or_optional() -> Result<()>
         Some(AccessError::NotFound)
     ));
     let kinds: Vec<String> =
-        sqlx::query_scalar("SELECT kind FROM workflow_output_input_provenance WHERE run_id=?")
+        sqlx::query_scalar("SELECT kind FROM workflow_output_input_provenance WHERE run_id=$1")
             .bind(run.to_string())
             .fetch_all(&pool)
             .await?;
     assert!(kinds.iter().all(|kind| kind == "missing_required"));
-    sqlx::query("UPDATE runs SET status='running',current_state='refine' WHERE id=?")
+    sqlx::query("UPDATE runs SET status='running',current_state='refine' WHERE id=$1")
         .bind(run.to_string())
         .execute(&pool)
         .await?;
-    sqlx::query("UPDATE stage_executions SET status='running',iteration=2 WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET status='running',iteration=2 WHERE id=$1")
         .bind(&stage)
         .execute(&pool)
         .await?;
@@ -436,7 +430,7 @@ async fn p113_unproven_missing_input_is_never_inline_or_optional() -> Result<()>
             .downcast_ref(),
         Some(AccessError::NotFound)
     ));
-    let kind:String=sqlx::query_scalar("SELECT kind FROM workflow_output_input_provenance WHERE run_id=? AND generation=2 AND name='score_lift_backlog'").bind(run.to_string()).fetch_one(&pool).await?;
+    let kind:String=sqlx::query_scalar("SELECT kind FROM workflow_output_input_provenance WHERE run_id=$1 AND generation=2 AND name='score_lift_backlog'").bind(run.to_string()).fetch_one(&pool).await?;
     assert_eq!(
         kind, "missing_required",
         "later review absence must never get the first-review exemption"
@@ -451,13 +445,13 @@ async fn p113_prompt_only_accepted_assignment_sources_remain_provenance_after_cl
         CriterionAssignment, DecisionIssuer, EvidenceReference, EvidenceSelector, ReviewCriterion,
         ReviewItemRevision, ReviewerScopePlan, SourceIssueReference,
     };
-    let pool = db::pool::create_pool("sqlite::memory:").await?;
+    let pool = crate::pg_fixture::registered("").await?;
     let (run, stage, agents) = seed(&pool).await?;
-    sqlx::query("UPDATE runs SET status='running',current_state='refine' WHERE id=?")
+    sqlx::query("UPDATE runs SET status='running',current_state='refine' WHERE id=$1")
         .bind(run.to_string())
         .execute(&pool)
         .await?;
-    sqlx::query("UPDATE stage_executions SET status='running' WHERE id=?")
+    sqlx::query("UPDATE stage_executions SET status='running' WHERE id=$1")
         .bind(&stage)
         .execute(&pool)
         .await?;
@@ -572,7 +566,7 @@ async fn p113_prompt_only_accepted_assignment_sources_remain_provenance_after_cl
     .await?;
     let declared: Vec<String> = serde_json::from_str(
         &sqlx::query_scalar::<_, String>(
-            "SELECT inputs_json FROM workflow_output_generations WHERE run_id=? AND generation=?",
+            "SELECT inputs_json FROM workflow_output_generations WHERE run_id=$1 AND generation=$2",
         )
         .bind(run.to_string())
         .bind(reviewer.producing_generation)
@@ -648,7 +642,7 @@ async fn p113_prompt_only_accepted_assignment_sources_remain_provenance_after_cl
 #[tokio::test]
 async fn p113_system_delivery_receipt_keeps_exact_snapshot_sources_without_tainting_other_outputs(
 ) -> Result<()> {
-    let pool = db::pool::create_pool("sqlite::memory:").await?;
+    let pool = crate::pg_fixture::registered("").await?;
     let (run, stage, _) = seed(&pool).await?;
     let old = publish_source(&pool, run, &stage, "same_source").await?;
     let replacement =
@@ -695,12 +689,12 @@ async fn p113_system_delivery_receipt_keeps_exact_snapshot_sources_without_taint
     // acceptance transaction; its content is never inferred from receipt JSON.
     let digest = db::evidence_spool::sha256_hex(&serde_json::to_vec(&sources)?);
     let receipt_hash = db::evidence_spool::sha256_hex(receipt_body.as_bytes());
-    sqlx::query("INSERT INTO workflow_output_input_provenance(run_id,generation,name,kind,basis_json) VALUES(?,?,?,'missing_required',?)")
+    sqlx::query("INSERT INTO workflow_output_input_provenance(run_id,generation,name,kind,basis_json) VALUES($1,$2,$3,'missing_required',$4)")
         .bind(run.to_string()).bind(generation).bind("@p113_system_delivery_receipt")
         .bind(serde_json::json!({"purpose":"system_delivery_receipt_v1","receipt_sha256":receipt_hash,"source_count":sources.len(),"sources_sha256":digest}).to_string())
         .execute(&mut *tx).await?;
     for (index, source) in sources.iter().enumerate() {
-        sqlx::query("INSERT INTO workflow_output_input_provenance(run_id,generation,name,kind,source_generation,source_sha256,basis_json) VALUES(?,?,?,'workflow_output',?,?,?)")
+        sqlx::query("INSERT INTO workflow_output_input_provenance(run_id,generation,name,kind,source_generation,source_sha256,basis_json) VALUES($1,$2,$3,'workflow_output',$4,$5,$6)")
             .bind(run.to_string()).bind(generation).bind(format!("@p113_system_delivery_receipt/{index:04}"))
             .bind(source.producing_generation).bind(&source.source_sha256)
             .bind(serde_json::json!({"purpose":"system_delivery_source_v1","receipt_sha256":receipt_hash,"source_name":source.name}).to_string())
@@ -751,7 +745,7 @@ async fn p113_system_delivery_receipt_keeps_exact_snapshot_sources_without_taint
     let ordinary = publish_source(&pool, run, &stage, "ordinary_output").await?;
     // Even purpose-shaped supplemental rows do not turn an ordinary system
     // generation into a delivery-receipt authority.
-    sqlx::query("INSERT INTO workflow_output_input_provenance(run_id,generation,name,kind,basis_json) VALUES(?,?,?,'missing_required',?)")
+    sqlx::query("INSERT INTO workflow_output_input_provenance(run_id,generation,name,kind,basis_json) VALUES($1,$2,$3,'missing_required',$4)")
         .bind(run.to_string()).bind(ordinary.producing_generation).bind("@p113_system_delivery_receipt")
         .bind(serde_json::json!({"purpose":"system_delivery_receipt_v1","receipt_sha256":ordinary.source_sha256,"source_count":999,"sources_sha256":"x"}).to_string())
         .execute(&pool).await?;
@@ -761,7 +755,7 @@ async fn p113_system_delivery_receipt_keeps_exact_snapshot_sources_without_taint
 
 #[tokio::test]
 async fn p113_system_delivery_binding_is_atomic_exact_and_fails_closed() -> Result<()> {
-    let pool = db::pool::create_pool("sqlite::memory:").await?;
+    let pool = crate::pg_fixture::registered("").await?;
     let (run, stage, _) = seed(&pool).await?;
     let source = publish_source(&pool, run, &stage, "private_source").await?;
     let outputs = std::collections::BTreeMap::from([(
@@ -815,7 +809,7 @@ async fn p113_system_delivery_binding_is_atomic_exact_and_fails_closed() -> Resu
             .is_err()
     );
     let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM workflow_output_input_provenance WHERE run_id=? AND generation=?",
+        "SELECT COUNT(*) FROM workflow_output_input_provenance WHERE run_id=$1 AND generation=$2",
     )
     .bind(run.to_string())
     .bind(generation)
@@ -844,8 +838,13 @@ async fn p113_system_delivery_binding_is_atomic_exact_and_fails_closed() -> Resu
             .await
             .is_err()
     );
-    assert!(sqlx::query("UPDATE workflow_output_input_provenance SET basis_json='{}' WHERE run_id=? AND generation=?")
+    // A deliberately rejected statement aborts PostgreSQL's entire current
+    // transaction level. Retain the successful binding, not its attempted edit.
+    sqlx::query("SAVEPOINT rejected_edit").execute(&mut *tx).await?;
+    assert!(sqlx::query("UPDATE workflow_output_input_provenance SET basis_json='{}' WHERE run_id=$1 AND generation=$2")
         .bind(run.to_string()).bind(generation).execute(&mut *tx).await.is_err());
+    sqlx::query("ROLLBACK TO rejected_edit").execute(&mut *tx).await?;
+    sqlx::query("RELEASE rejected_edit").execute(&mut *tx).await?;
     tx.commit().await?;
     let reader = Recipient::Principal {
         run_id: run,
@@ -930,7 +929,7 @@ async fn p113_system_delivery_binding_is_atomic_exact_and_fails_closed() -> Resu
             .downcast_ref(),
         Some(AccessError::NotFound)
     ));
-    sqlx::query("INSERT INTO workflow_output_input_provenance(run_id,generation,name,kind,basis_json) VALUES(?,?,?,'missing_required',?)")
+    sqlx::query("INSERT INTO workflow_output_input_provenance(run_id,generation,name,kind,basis_json) VALUES($1,$2,$3,'missing_required',$4)")
         .bind(run.to_string()).bind(unbound.producing_generation).bind("@p113_system_delivery_receipt")
         .bind(serde_json::json!({"purpose":"system_delivery_receipt_v1","receipt_sha256":"0".repeat(64),"source_count":0,"sources_sha256":db::evidence_spool::sha256_hex(b"[]")}).to_string())
         .execute(&pool).await?;
@@ -948,7 +947,7 @@ async fn p113_system_delivery_binding_is_atomic_exact_and_fails_closed() -> Resu
 async fn p113_native_receipt_rechecks_over_a_thousand_accepted_sources() -> Result<()> {
     use db::repos::workflow_outputs::{commit, commit_tx, CommitOutputs};
     use std::collections::BTreeMap;
-    let pool = db::pool::create_pool("sqlite::memory:").await?;
+    let pool = crate::pg_fixture::registered("").await?;
     let (run, stage, _) = seed(&pool).await?;
     let values: BTreeMap<_, _> = (0..1025)
         .map(|i| (format!("source-{i}"), "body".to_owned()))
@@ -1026,3 +1025,8 @@ async fn p113_native_receipt_rechecks_over_a_thousand_accepted_sources() -> Resu
 
 #[path = "review_source_access/idea_paging.rs"]
 mod idea_paging;
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}

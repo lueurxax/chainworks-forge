@@ -1,18 +1,10 @@
-use crate::command_journal_redact::{JournalOwner, JournalPolicy};
-use crate::provider_health_fallback::{
-    is_health_fallback_source_provider, provider_health_fallback_failure, HealthFallbackRoute,
-    HealthFallbackTask,
-};
-use crate::stage_retry::{
-    MissingBackendField, PreparedStageRetry, RetryProviderOverride as TargetedRetryProviderFallback,
-};
 use acp::AcpRuntimeManager;
 use anyhow::{anyhow, Context, Result};
 use auth;
 use chrono::{DateTime, Utc};
 #[cfg(unix)]
 use libc;
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 use std::future::Future;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -29,13 +21,14 @@ use db::repos::{
     agent_retry_budget_ledger, approval_mutation_idempotency, approvals, artifact_contracts,
     audit_log, closeout, code_writer_completion_receipts, command_idempotency, command_journal,
     escalation as escalation_repo, ideas, legacy_discovery_overrides, mcp_command_idempotency,
-    projections, provider_sessions, retry_operator_instructions, runs, scheduler, sessions,
-    side_effects as side_effects_repo, stages, work_items, workflow_conflicts,
+    projections, provider_sessions, retry_operator_instructions, retry_stage_execution_authorities,
+    runs, scheduler, sessions, side_effects as side_effects_repo, stages, work_items,
+    workflow_conflicts,
 };
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 use db::write_class::WriteLane;
 use db::writer::{class_a_operation, DbWriter};
-use domain::agent::AgentExecutionRuntimeFacts;
+use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
 use domain::approval::ApprovalDecision;
 use domain::closeout_readiness_mode::resolve_closeout_readiness_mode;
 use domain::commands::{
@@ -56,7 +49,8 @@ use domain::proposal_gate_result::{
 };
 use domain::provider::{InvokeAgentCapacityConfig, ProviderFamily};
 use domain::retry_authority::{
-    sanitize_targeted_retry_invoke_payload, TargetedRetryPayloadIdentity,
+    sanitize_targeted_retry_invoke_payload, RetryAuthorityEntryKind, RetryAuthorityState,
+    RetryStageExecutionAuthority, TargetedRetryPayloadIdentity,
 };
 use domain::run::{Run, RunStatus};
 use domain::stage::{StageExecution, StageSettlementKind, StageStatus};
@@ -76,7 +70,7 @@ use crate::closeout_loop_budget::closeout_loop_budget_remaining;
 use crate::event_bus::EventSender;
 use crate::failure_classifier::provider_quota_retry_after_from_message_at;
 use crate::preflight::{
-    missing_delivery_configuration_preflight, run_delivery_preflight, DeliveryPreflightResult,
+    missing_delivery_configuration_preflight, run_plan_delivery_preflight, DeliveryPreflightResult,
 };
 use crate::side_effects::{retry_preflight_within_tx, run_cancel_preflight_within_tx};
 use crate::synthesizers::closeout_readiness::{
@@ -84,6 +78,14 @@ use crate::synthesizers::closeout_readiness::{
     SynthesizerInputs, NO_DIFF_CONVERGENCE_THRESHOLD,
 };
 use crate::work_queue::WorkQueue;
+
+mod post_approval_preparation;
+
+#[derive(Default)]
+struct PostApprovalInspection {
+    prepared: Option<post_approval_preparation::Prepared>,
+    fallback: bool,
+}
 
 /// A retry was correctly rejected because its provider quota reset window has
 /// not elapsed. MCP maps this typed error to an operator-safe response rather
@@ -370,7 +372,8 @@ struct NarrowIdempotencyGuard {
 }
 
 pub struct CommandHandler {
-    pool: SqlitePool,
+    pool: PgPool,
+    versioned_admission_paused: bool,
     events: EventSender,
     work_queue: WorkQueue,
     db_writer: Arc<DbWriter>,
@@ -579,6 +582,101 @@ impl std::fmt::Display for CommittedApprovalReplay {
 }
 
 impl std::error::Error for CommittedApprovalReplay {}
+
+#[derive(Debug, ThisError, serde::Deserialize)]
+#[error("committed retry replay for journal {journal_id}")]
+struct CommittedRetryReplay {
+    journal_id: String,
+    request_id: String,
+    run_id: RunId,
+    stage_id: String,
+    legacy_discovery_override_id: Option<String>,
+    retry_instruction_binding_id: Option<String>,
+}
+
+async fn retry_replay(
+    pool: &PgPool,
+    lease: &command_idempotency::CommandIdempotencyLease,
+    run_id: RunId,
+    stage_id: &str,
+) -> Result<CommittedRetryReplay> {
+    let outcome = lease
+        .outcome_json
+        .as_deref()
+        .context("IDEMPOTENCY_REPLAY_CORRUPT: committed retry has no outcome")?;
+    let replay: CommittedRetryReplay = serde_json::from_str(outcome)
+        .context("IDEMPOTENCY_REPLAY_CORRUPT: invalid retry outcome")?;
+    anyhow::ensure!(
+        replay.request_id == lease.request_id
+            && replay.run_id == run_id
+            && replay.stage_id == stage_id
+            && !replay.journal_id.is_empty(),
+        "IDEMPOTENCY_REPLAY_CORRUPT: retry outcome mismatch"
+    );
+    command_journal::verify_operator_replay(
+        pool,
+        &replay.journal_id,
+        &lease.principal_id,
+        run_id,
+        "RetryStage",
+        Some(&lease.request_id),
+    )
+    .await?;
+    Ok(replay)
+}
+
+async fn approval_replay(
+    pool: &PgPool,
+    lease: &command_idempotency::CommandIdempotencyLease,
+    command: &domain::commands::ResolveApprovalCmd,
+) -> Result<CommittedApprovalReplay> {
+    let outcome: serde_json::Value = serde_json::from_str(
+        lease
+            .outcome_json
+            .as_deref()
+            .context("IDEMPOTENCY_REPLAY_CORRUPT: committed approval has no outcome")?,
+    )
+    .context("IDEMPOTENCY_REPLAY_CORRUPT: invalid approval outcome")?;
+    let journal_id = outcome["journal_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .context("IDEMPOTENCY_REPLAY_CORRUPT: approval outcome missing journal_id")?;
+    let (action, decision) = match command.decision {
+        ApprovalResolutionDecision::Approved => ("approve", ApprovalDecision::Granted),
+        ApprovalResolutionDecision::Rejected => ("reject", ApprovalDecision::Rejected),
+    };
+    anyhow::ensure!(
+        outcome["approval_id"] == command.approval_id.to_string()
+            && outcome["decision"] == action
+            && outcome["request_id"] == lease.request_id
+            && outcome["run_id"] == command.run_id.to_string()
+            && outcome["stage_id"] == command.stage_id,
+        "IDEMPOTENCY_REPLAY_CORRUPT: approval outcome mismatch"
+    );
+    command_journal::verify_operator_replay(
+        pool,
+        journal_id,
+        &lease.principal_id,
+        command.run_id,
+        "ResolveApproval",
+        Some(&lease.request_id),
+    )
+    .await?;
+    let current = command_journal::approval(pool, command.approval_id)
+        .await?
+        .context("IDEMPOTENCY_REPLAY_CORRUPT: missing approval")?;
+    anyhow::ensure!(
+        current.run_id == command.run_id
+            && current.stage_id == command.stage_id
+            && current.decision == decision,
+        "IDEMPOTENCY_REPLAY_CORRUPT: approval decision mismatch"
+    );
+    Ok(CommittedApprovalReplay {
+        command_journal_id: journal_id.to_owned(),
+        was_approved: command.decision == ApprovalResolutionDecision::Approved,
+        approval_id: command.approval_id,
+    })
+}
 
 #[derive(Debug, ThisError)]
 pub enum ApprovalResolutionConflict {
@@ -1238,12 +1336,12 @@ fn find_loop_budget_variable(snapshot: &serde_json::Value, counter: &str) -> Res
 }
 
 async fn extend_workflow_loop_budget_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
     extension: &WorkflowLoopBudgetExtensionCmd,
 ) -> Result<LoopBudgetExtensionResult> {
     validate_loop_budget_extension(extension)?;
-    let row = sqlx::query("SELECT workflow_snapshot_json FROM runs WHERE id = ?1")
+    let row = sqlx::query("SELECT workflow_snapshot_json FROM runs WHERE id = $1")
         .bind(run_id.to_string())
         .fetch_one(&mut **tx)
         .await
@@ -1268,7 +1366,7 @@ async fn extend_workflow_loop_budget_tx(
     let updated_snapshot = serde_json::to_string(&snapshot)?;
     let updated_hash = workflow_snapshot_hash(&updated_snapshot);
     sqlx::query(
-        "UPDATE runs SET workflow_snapshot_json = ?1, workflow_snapshot_hash = ?2 WHERE id = ?3",
+        "UPDATE runs SET workflow_snapshot_json = $1, workflow_snapshot_hash = $2 WHERE id = $3",
     )
     .bind(updated_snapshot)
     .bind(&updated_hash)
@@ -1354,16 +1452,83 @@ struct PhaseBDogfoodMetricSnapshot {
 }
 
 impl CommandJournalEntry {
-    fn new(cmd: &Command, caller: &CallerContext, policy: &JournalPolicy) -> Self {
+    fn new(cmd: &Command, caller: &CallerContext) -> Self {
+        let command_type = match cmd {
+            Command::CreateIdea(_) => "CreateIdea",
+            Command::StartRun(_) => "StartRun",
+            Command::ApproveStage(_) => "ApproveStage",
+            Command::RejectStage(_) => "RejectStage",
+            Command::RetryStage(_) => "RetryStage",
+            Command::ConsumeProviderQuotaHold(_) => "ConsumeProviderQuotaHold",
+            Command::ResolveWorkflowConflictTransition(_) => "ResolveWorkflowConflictTransition",
+            Command::ExtendWorkflowLoopBudget(_) => "ExtendWorkflowLoopBudget",
+            Command::OverrideLegacyDiscoveryPolicy(_) => "OverrideLegacyDiscoveryPolicy",
+            Command::MainSyncRequest(_) => "MainSyncRequest",
+            Command::MainSyncRetry(_) => "MainSyncRetry",
+            Command::MainSyncSetRunOverride(_) => "MainSyncSetRunOverride",
+            Command::MainSyncRepairState(_) => "MainSyncRepairState",
+            Command::MainSyncRecordRecoveryDecision(_) => "MainSyncRecordRecoveryDecision",
+            Command::KnowledgeCapsuleIgnore(_) => "KnowledgeCapsuleIgnore",
+            Command::RetrofitCatalogSnapshot(_) => "RetrofitCatalogSnapshot",
+            Command::ResumeEscalationDeadline(_) => "ResumeEscalationDeadline",
+            Command::ResumeEscalationChain(_) => "ResumeEscalationChain",
+            Command::CancelRun(_) => "CancelRun",
+            Command::RetryRun(_) => "RetryRun",
+            Command::ResetSession(_) => "ResetSession",
+            Command::RunStewardAnalysis(_) => "RunStewardAnalysis",
+            Command::OverrideArtifactContract(_) => "OverrideArtifactContract",
+            Command::ResolveLeadMediationConfirmation(_) => "ResolveLeadMediationConfirmation",
+            Command::ResolveApproval(_) => "ResolveApproval",
+            Command::SettleProposalGate(_) => "SettleProposalGate",
+            Command::ShutdownProviderSession(_) => "ShutdownProviderSession",
+            Command::P083RollbackExecution(_) => "P083RollbackExecution",
+            Command::P083SetEnforcementMode(_) => "P083SetEnforcementMode",
+            Command::ForceReconcileSideEffect(_) => "ForceReconcileSideEffect",
+            Command::MarkProviderSessionProcessAbsent(_) => "MarkProviderSessionProcessAbsent",
+        };
         let raw = serde_json::to_string(cmd).unwrap_or_default();
-        let payload_json = policy.redact(&raw);
+        let payload_json = crate::command_journal_redact::redact_for_journal(cmd, &raw);
+        let run_id = match cmd {
+            Command::CreateIdea(_) => None,
+            Command::StartRun(_) => None,
+            Command::ApproveStage(c) => Some(c.run_id.to_string()),
+            Command::RejectStage(c) => Some(c.run_id.to_string()),
+            Command::RetryStage(c) => Some(c.run_id.to_string()),
+            Command::ConsumeProviderQuotaHold(c) => Some(c.run_id.to_string()),
+            Command::ResolveWorkflowConflictTransition(c) => Some(c.run_id.to_string()),
+            Command::ExtendWorkflowLoopBudget(c) => Some(c.run_id.to_string()),
+            Command::OverrideLegacyDiscoveryPolicy(c) => Some(c.run_id.to_string()),
+            Command::MainSyncRequest(c) => Some(c.run_id.to_string()),
+            Command::MainSyncRetry(c) => Some(c.run_id.to_string()),
+            Command::MainSyncSetRunOverride(c) => Some(c.run_id.to_string()),
+            Command::MainSyncRepairState(c) => Some(c.run_id.to_string()),
+            Command::MainSyncRecordRecoveryDecision(c) => Some(c.run_id.to_string()),
+            Command::KnowledgeCapsuleIgnore(c) => Some(c.run_id.to_string()),
+            Command::RetrofitCatalogSnapshot(c) => Some(c.run_id.to_string()),
+            Command::ResumeEscalationDeadline(c) => Some(c.run_id.to_string()),
+            Command::ResumeEscalationChain(c) => Some(c.run_id.to_string()),
+            Command::CancelRun(c) => Some(c.run_id.to_string()),
+            Command::RetryRun(c) => Some(c.run_id.to_string()),
+            Command::ResetSession(c) => Some(c.run_id.to_string()),
+            Command::RunStewardAnalysis(_) => None,
+            Command::OverrideArtifactContract(c) => Some(c.run_id.to_string()),
+            Command::ResolveLeadMediationConfirmation(c) => Some(c.run_id.to_string()),
+            Command::ResolveApproval(c) => Some(c.run_id.to_string()),
+            Command::SettleProposalGate(c) => Some(c.run_id.to_string()),
+            // P083: no run_id scoping; these are global enforcement/session commands
+            Command::ShutdownProviderSession(_) => None,
+            Command::P083RollbackExecution(_) => None,
+            Command::P083SetEnforcementMode(_) => None,
+            Command::ForceReconcileSideEffect(_) => None,
+            Command::MarkProviderSessionProcessAbsent(_) => None,
+        };
         let principal_class = caller.principal_class.to_string();
 
         Self {
             id: uuid::Uuid::new_v4().to_string(),
-            command_type: policy.name,
+            command_type,
             payload_json,
-            run_id: policy.run_id.map(|id| id.to_string()),
+            run_id,
             created_at: Utc::now(),
             caller_surface: Some(caller.surface.to_string()),
             caller_principal_id: Some(caller.principal_id.clone()),
@@ -1377,10 +1542,46 @@ impl CommandJournalEntry {
             boundary_row_id: caller.boundary_row_id.clone(),
         }
     }
+
+    fn is_recorded_in_command_transaction(&self) -> bool {
+        matches!(
+            self.command_type,
+            "CreateIdea"
+                | "StartRun"
+                | "ApproveStage"
+                | "RejectStage"
+                | "RetryStage"
+                | "ConsumeProviderQuotaHold"
+                | "ResolveWorkflowConflictTransition"
+                | "ExtendWorkflowLoopBudget"
+                | "OverrideLegacyDiscoveryPolicy"
+                | "CancelRun"
+                | "ResetSession"
+                | "ResolveLeadMediationConfirmation"
+                | "ResolveApproval"
+                | "SettleProposalGate"
+                | "RunStewardAnalysis"
+                | "MainSyncRequest"
+                | "MainSyncRetry"
+                | "MainSyncSetRunOverride"
+                | "MainSyncRepairState"
+                | "MainSyncRecordRecoveryDecision"
+                | "KnowledgeCapsuleIgnore"
+                | "RetrofitCatalogSnapshot"
+                | "ResumeEscalationDeadline"
+                | "ResumeEscalationChain"
+                | "ShutdownProviderSession"
+                | "MarkProviderSessionProcessAbsent"
+                | "P083RollbackExecution"
+                | "P083SetEnforcementMode"
+                | "RetryRun"
+                | "ForceReconcileSideEffect"
+        )
+    }
 }
 
 async fn record_command_journal_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     journal: &CommandJournalEntry,
 ) -> Result<()> {
     if let Some(idempotency_key) = journal.mcp_idempotency_key.as_deref() {
@@ -1430,371 +1631,6 @@ async fn record_command_journal_tx(
     )
     .await
     .map_err(|e| anyhow::anyhow!("command journal insert failed: {e}"))
-}
-
-/// The identity and write policy shared by lifecycle commands with a P083 lease.
-struct LifecycleCommand<'a> {
-    name: &'static str,
-    write_context: &'static str,
-    in_flight_label: &'static str,
-    principal_id: &'a str,
-    request_id: &'a str,
-    intent_hash: &'a str,
-}
-
-/// Replay diagnostics are part of each operator-facing command's historical contract.
-enum ReplayDiagnostics<'a> {
-    Enforcement(&'static str),
-    Shutdown(&'a str),
-    MarkProcessAbsent,
-    Journal(&'static str),
-}
-
-impl ReplayDiagnostics<'_> {
-    fn log_name(&self) -> &str {
-        match self {
-            Self::Enforcement(name) | Self::Journal(name) => name,
-            Self::Shutdown(_) => "P083 ShutdownProviderSession",
-            Self::MarkProcessAbsent => "P083 MarkProviderSessionProcessAbsent",
-        }
-    }
-}
-
-// boundary-no-op: replay uses the original command's recorded fields and public error wording.
-struct RecordedOutcome<'a> {
-    value: serde_json::Value,
-    request_id: &'a str,
-    prefix: &'static str,
-    source_field: &'static str,
-    source_value: &'a str,
-}
-
-impl RecordedOutcome<'_> {
-    fn required<T>(&self, field: &str, value: Option<T>) -> Result<T> {
-        value.ok_or_else(|| {
-            anyhow!(
-                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} missing {field}",
-                self.prefix,
-                self.source_field,
-                self.source_value
-            )
-        })
-    }
-
-    fn journal_id(&self) -> Result<String> {
-        self.required("journal_id", self.value["journal_id"].as_str())
-            .map(str::to_owned)
-    }
-
-    fn cancellation_epoch(&self) -> Result<i64> {
-        self.required(
-            "cancellation_epoch",
-            self.value["cancellation_epoch"].as_i64(),
-        )
-    }
-
-    fn mode(&self, key: &str, legacy_key: &str) -> Result<String> {
-        let value = self.value.get(key).or_else(|| self.value.get(legacy_key));
-        self.required(key, value.and_then(serde_json::Value::as_str))
-            .map(str::to_owned)
-    }
-}
-
-// boundary-no-op: lease settlement keeps the same journal and transaction as the command.
-struct AcquiredCommandLease<'a> {
-    command: LifecycleCommand<'a>,
-    journal_id: &'a str,
-    generation: i64,
-    started: Instant,
-}
-
-impl AcquiredCommandLease<'_> {
-    async fn record_failure(
-        self,
-        mut tx: db::writer::QueuedTransaction,
-        reason: &str,
-        message: &str,
-    ) -> Result<()> {
-        // Lease failure is best effort. The journal write and commit must succeed.
-        command_idempotency::fail_lease_tx(
-            &mut tx,
-            self.command.principal_id,
-            self.command.request_id,
-            self.generation,
-            reason,
-        )
-        .await
-        .ok();
-        command_journal::fail_entry_tx(&mut tx, self.journal_id, Utc::now(), message).await?;
-        tx.commit().await?;
-        db::pool::log_write_transaction(self.command.write_context, self.started);
-        Ok(())
-    }
-
-    async fn commit(
-        self,
-        mut tx: db::writer::QueuedTransaction,
-        outcome: &serde_json::Value,
-    ) -> Result<()> {
-        let result = match command_idempotency::commit_tx(
-            &mut tx,
-            self.command.principal_id,
-            self.command.request_id,
-            self.generation,
-            &outcome.to_string(),
-        )
-        .await
-        {
-            Err(error) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    self.command.principal_id,
-                    self.command.request_id,
-                    self.generation,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    self.journal_id,
-                    Utc::now(),
-                    &error.to_string(),
-                )
-                .await?;
-                Err(error)
-            }
-            Ok(false) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    self.journal_id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
-                )
-                .await?;
-                Err(anyhow!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    self.command.request_id
-                ))
-            }
-            Ok(true) => {
-                command_journal::complete_entry_tx(&mut tx, self.journal_id, Utc::now()).await?;
-                Ok(())
-            }
-        };
-        tx.commit().await?;
-        db::pool::log_write_transaction(self.command.write_context, self.started);
-        result
-    }
-}
-
-impl<'a> LifecycleCommand<'a> {
-    async fn begin(
-        self,
-        handler: &CommandHandler,
-        journal: &'a CommandJournalEntry,
-        now: DateTime<Utc>,
-        started: Instant,
-    ) -> Result<(db::writer::QueuedTransaction, AcquiredCommandLease<'a>)> {
-        let ttl = domain::commands::p083_ttl_policy_for(self.name)
-            .with_context(|| format!("missing lifecycle command TTL policy for {}", self.name))?;
-        let expires_at = (now + chrono::Duration::seconds(ttl.ttl_seconds as i64)).to_rfc3339();
-        let mut tx = handler
-            .begin_command_transaction(self.write_context, journal.id.clone())
-            .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
-
-        let generation = match command_idempotency::reacquire_expired_tx(
-            &mut tx,
-            self.principal_id,
-            self.request_id,
-            self.name,
-            self.intent_hash,
-            &expires_at,
-        )
-        .await?
-        {
-            Some(generation) => generation,
-            None => {
-                let acquired = command_idempotency::acquire_tx(
-                    &mut tx,
-                    self.principal_id,
-                    self.request_id,
-                    self.name,
-                    self.intent_hash,
-                    1,
-                    &expires_at,
-                )
-                .await?;
-                if !acquired {
-                    tx.rollback().await.ok();
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: concurrent {} for request_id {}",
-                        self.in_flight_label,
-                        self.request_id
-                    );
-                }
-                1
-            }
-        };
-        Ok((
-            tx,
-            AcquiredCommandLease {
-                command: self,
-                journal_id: &journal.id,
-                generation,
-                started,
-            },
-        ))
-    }
-
-    /// Resolve a retry using the durable request lease first, then its per-principal intent.
-    /// An alias must be recorded before decoding even when the stored outcome is corrupt.
-    async fn replay_lease(
-        &self,
-        pool: &SqlitePool,
-        in_flight_label: &str,
-    ) -> Result<Option<command_idempotency::CommandIdempotencyLease>> {
-        if let Some(existing) =
-            command_idempotency::find_active_by_request(pool, self.principal_id, self.request_id)
-                .await?
-        {
-            if existing.command != self.name || existing.intent_hash != self.intent_hash {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    self.request_id,
-                    existing.command
-                );
-            }
-            if existing.lease_state == "committed" {
-                return Ok(Some(existing));
-            }
-            if existing.lease_state == "pending" {
-                let expires_at = DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|expires_at| expires_at.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at > Utc::now() {
-                    let retry_after = (expires_at - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: {} already in progress for request_id {}, retry_after_seconds={}",
-                        in_flight_label,
-                        self.request_id,
-                        retry_after
-                    );
-                }
-            }
-        }
-
-        if let Some(canonical) = command_idempotency::find_committed_by_intent(
-            pool,
-            self.principal_id,
-            self.name,
-            self.intent_hash,
-        )
-        .await?
-        {
-            if canonical.request_id != self.request_id {
-                command_idempotency::insert_alias(
-                    pool,
-                    self.principal_id,
-                    self.name,
-                    self.intent_hash,
-                    self.request_id,
-                    &canonical.request_id,
-                )
-                .await?;
-                return Ok(Some(canonical));
-            }
-        }
-        Ok(None)
-    }
-
-    async fn replay(
-        &self,
-        pool: &SqlitePool,
-        diagnostics: ReplayDiagnostics<'_>,
-        project: impl FnOnce(&RecordedOutcome<'_>) -> Result<CommandResult>,
-    ) -> Result<Option<CommandResult>> {
-        // Shutdown distinguishes replay contention from contention during lease acquisition.
-        let in_flight_label = match diagnostics {
-            ReplayDiagnostics::Shutdown(_) => "shutdown",
-            _ => self.in_flight_label,
-        };
-        let Some(lease) = self.replay_lease(pool, in_flight_label).await? else {
-            return Ok(None);
-        };
-        let via_alias = lease.request_id != self.request_id;
-        let log_name = diagnostics.log_name();
-        if !via_alias {
-            match diagnostics {
-                ReplayDiagnostics::Shutdown(provider_session_id) => tracing::info!(
-                    %provider_session_id, request_id = %self.request_id, "{log_name}: replaying committed lease"
-                ),
-                ReplayDiagnostics::MarkProcessAbsent => {}
-                _ => {
-                    tracing::info!(request_id = %self.request_id, "{log_name}: replaying committed lease")
-                }
-            }
-        }
-        let (lease_kind, prefix, source_field, source_value) = if via_alias {
-            ("canonical", "canonical ", "intent_hash", self.intent_hash)
-        } else {
-            ("committed", "", "request_id", self.request_id)
-        };
-        let error_context = match diagnostics {
-            ReplayDiagnostics::MarkProcessAbsent => "mark_process_absent",
-            _ => self.name,
-        };
-        let raw = lease.outcome_json.as_deref().ok_or_else(|| {
-            if let ReplayDiagnostics::Journal(_) = diagnostics {
-                return anyhow!(
-                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {} lease for {source_field} {source_value} missing outcome_json",
-                    self.name
-                );
-            }
-            if via_alias {
-                tracing::error!(
-                    request_id = %self.request_id, canonical_request_id = %lease.request_id,
-                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {error_context} lease missing outcome_json"
-                );
-            } else {
-                tracing::error!(request_id = %self.request_id,
-                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {error_context} lease missing outcome_json"
-                );
-            }
-            anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} lease for {source_field} {source_value} missing outcome_json")
-        })?;
-        let value = serde_json::from_str(raw).map_err(|error| {
-            if let ReplayDiagnostics::Journal(_) = diagnostics {
-                return anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {prefix}outcome_json for {source_field} {source_value} is not valid JSON: {error}");
-            }
-            if via_alias {
-                tracing::error!(
-                    request_id = %self.request_id, canonical_request_id = %lease.request_id, %error,
-                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {error_context} outcome_json unparsable"
-                );
-            } else {
-                tracing::error!(request_id = %self.request_id, %error,
-                    "IDEMPOTENCY_REPLAY_CORRUPT: {lease_kind} {error_context} outcome_json unparsable"
-                );
-            }
-            anyhow!("IDEMPOTENCY_REPLAY_CORRUPT: {prefix}outcome_json for {source_field} {source_value} is not valid JSON")
-        })?;
-        let result = project(&RecordedOutcome {
-            value,
-            request_id: &lease.request_id,
-            prefix,
-            source_field,
-            source_value,
-        })?;
-        if via_alias {
-            tracing::info!(
-                request_id = %self.request_id, canonical_request_id = %lease.request_id,
-                "{log_name}: alias replay for same-intent committed lease"
-            );
-        }
-        Ok(Some(result))
-    }
 }
 
 const MAX_ROLLOUT_CONTRACT_PREFLIGHT_POLICY_JSON_BYTES: usize = 64 * 1024;
@@ -2009,6 +1845,7 @@ fn retry_state_has_release_post_approval_tasks(run: &Run, stage_id: &str) -> Res
 }
 
 pub fn compile_run_plan_for_run(run: &Run) -> Result<Option<workflow::plan::RunPlan>> {
+    let _compile_observation = post_approval_preparation::observe_compile(run.id);
     match verified_run_snapshot_pair(run)? {
         Some((workflow_snapshot_json, catalog_snapshot_json)) => {
             let catalog_path = run.agent_catalog_yaml_path.as_deref().unwrap_or(".");
@@ -2022,10 +1859,9 @@ pub fn compile_run_plan_for_run(run: &Run) -> Result<Option<workflow::plan::RunP
             run.workflow_yaml_path.as_deref(),
             run.agent_catalog_yaml_path.as_deref(),
         ) {
-            (Some(workflow_path), Some(catalog_path)) => Ok(Some(workflow::compiler::compile(
-                workflow_path,
-                catalog_path,
-            )?)),
+            (Some(workflow_path), Some(catalog_path)) => Ok(Some(
+                workflow::compiler::compile_legacy_file_run(workflow_path, catalog_path)?,
+            )),
             _ => Ok(None),
         },
     }
@@ -2082,7 +1918,7 @@ fn verified_run_snapshot_pair(run: &Run) -> Result<Option<(&str, &str)>> {
 }
 
 async fn closeout_loop_budget_remaining_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &Run,
     refine_state_id: &str,
 ) -> Result<bool> {
@@ -2131,8 +1967,21 @@ pub(crate) fn find_source_invoke_work_item<'a>(
         .max_by_key(|item| item.created_at)
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct TargetedRetryProviderFallback {
+    reason: &'static str,
+    from_backend_profile_id: Option<String>,
+    from_provider: String,
+    backend_profile_id: String,
+    provider: String,
+    model: Option<String>,
+    effort: Option<String>,
+    max_turns: Option<i64>,
+    temperature: Option<f64>,
+}
+
 async fn active_p058_escalation_context_for_targeted_retry(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     stage_id: &str,
     source_stage_execution_id: StageExecutionId,
@@ -2238,13 +2087,29 @@ fn targeted_retry_catalog_profile_override(
         .get(current_backend_profile_id)?
         .as_object()?;
     let provider = profile.get("provider")?.as_str()?.to_string();
-    Some(TargetedRetryProviderFallback::new(
-        "current_catalog_binding_changed",
-        retry_payload,
-        current_backend_profile_id,
+    Some(TargetedRetryProviderFallback {
+        reason: "current_catalog_binding_changed",
+        from_backend_profile_id,
+        from_provider: retry_payload
+            .get("provider")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .to_string(),
+        backend_profile_id: current_backend_profile_id.to_string(),
         provider,
-        profile,
-    ))
+        model: profile
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+        effort: profile
+            .get("effort")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+        max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64),
+        temperature: profile
+            .get("temperature")
+            .and_then(serde_json::Value::as_f64),
+    })
 }
 
 fn targeted_retry_provider_fallback(
@@ -2254,23 +2119,91 @@ fn targeted_retry_provider_fallback(
     runtime_facts: Option<&AgentExecutionRuntimeFacts>,
 ) -> Option<TargetedRetryProviderFallback> {
     let from_provider = retry_payload.get("provider")?.as_str()?.to_string();
-    if !is_health_fallback_source_provider(&from_provider) {
+    if !matches!(
+        from_provider.as_str(),
+        "antigravity"
+            | "antigravity_acp"
+            | "claude"
+            | "claude_acp"
+            | "codex"
+            | "codex_acp"
+            | "junie"
+            | "junie_acp"
+    ) {
         return None;
     }
     let output_contract = retry_payload
         .get("output_contract")
         .and_then(serde_json::Value::as_str);
-    let task_outputs = retry_payload
+    let task_outputs: Vec<&str> = retry_payload
         .get("task_outputs")
         .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str);
-    let task = HealthFallbackTask::classify(agent_id, task_outputs, output_contract)?;
+        .map(|outputs| {
+            outputs
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_proposal_review = output_contract == Some("proposal_review_v1");
+    let is_proposal_review_aggregation =
+        agent_id == "lead_orchestrator" && task_outputs.contains(&"proposal_review_summary");
+    let is_proposal_authoring =
+        agent_id == "proposal_writer" && task_outputs.contains(&"proposal_current");
+    let is_docs_guardian = agent_id == "docs_guardian" && output_contract == Some("docs_report_v1");
+    let is_security_checker =
+        agent_id == "security_checker" && output_contract == Some("security_report_v1");
+    let is_prepush_reviewer =
+        agent_id == "prepush_code_reviewer" && output_contract == Some("prepush_review_v1");
+    let is_code_writer_implementation = agent_id == "code_writer"
+        && (output_contract == Some("implementation_self_assessment_v2")
+            || task_outputs.iter().any(|output| {
+                matches!(
+                    *output,
+                    "implementation_progress"
+                        | "implementation_self_assessment"
+                        | "implementation_self_assessment_v2"
+                        | "changed_files_manifest"
+                        | "tests_result"
+                )
+            }));
+    if !is_proposal_review
+        && !is_proposal_review_aggregation
+        && !is_proposal_authoring
+        && !is_docs_guardian
+        && !is_security_checker
+        && !is_prepush_reviewer
+        && !is_code_writer_implementation
+    {
+        return None;
+    }
+    let source_failed_without_required_outputs = runtime_facts
+        .map(|facts| {
+            matches!(
+                facts.failure_kind,
+                Some(AgentFailureKind::ProviderQuota)
+                    | Some(AgentFailureKind::MissingRequiredOutputs)
+            ) || facts.output_settlement == AgentOutputSettlement::MissingRequiredOutputs
+        })
+        .unwrap_or(true);
+    let source_had_transient_runtime_failure = runtime_facts
+        .map(|facts| {
+            matches!(
+                facts.failure_kind,
+                Some(
+                    AgentFailureKind::ProviderTimeout
+                        | AgentFailureKind::TransportClosed
+                        | AgentFailureKind::TransportEpipe
+                        | AgentFailureKind::TransportProtocolError
+                )
+            )
+        })
+        .unwrap_or(false);
     if matches!(
         from_provider.as_str(),
         "claude" | "claude_acp" | "codex" | "codex_acp"
-    ) && runtime_facts.is_some_and(|facts| !provider_health_fallback_failure(facts))
+    ) && !source_failed_without_required_outputs
+        && !source_had_transient_runtime_failure
     {
         return None;
     }
@@ -2278,24 +2211,45 @@ fn targeted_retry_provider_fallback(
     let catalog: serde_json::Value =
         serde_json::from_str(run.catalog_snapshot_json.as_deref()?).ok()?;
     let profiles = catalog.get("backend_profiles")?.as_object()?;
-    let fallback_id = task
-        .candidates(&from_provider, HealthFallbackRoute::TargetedRetry)
-        .iter()
-        .copied()
-        .find(|candidate| profiles.contains_key(*candidate))?;
+    let fallback_id = targeted_retry_fallback_profile_id(
+        agent_id,
+        &from_provider,
+        is_proposal_review_aggregation,
+        is_proposal_authoring,
+        is_docs_guardian,
+        is_security_checker,
+        is_prepush_reviewer,
+        is_code_writer_implementation,
+        profiles,
+    )?;
     let profile = profiles.get(fallback_id)?.as_object()?;
     let provider = profile.get("provider")?.as_str()?.to_string();
     if provider == from_provider {
         return None;
     }
 
-    Some(TargetedRetryProviderFallback::new(
-        "source_provider_failed_without_required_output",
-        retry_payload,
-        fallback_id,
+    Some(TargetedRetryProviderFallback {
+        reason: "source_provider_failed_without_required_output",
+        from_backend_profile_id: retry_payload
+            .get("backend_profile_id")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+        from_provider,
+        backend_profile_id: fallback_id.to_string(),
         provider,
-        profile,
-    ))
+        model: profile
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+        effort: profile
+            .get("effort")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+        max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64),
+        temperature: profile
+            .get("temperature")
+            .and_then(serde_json::Value::as_f64),
+    })
 }
 
 fn attach_p088_operator_retry_completion_recovery_payload(
@@ -2379,6 +2333,114 @@ fn rebase_safe_legacy_artifact_path_for_targeted_retry(path: &str, run: &Run) ->
     meta_root.join(relative).to_string_lossy().into_owned()
 }
 
+fn targeted_retry_fallback_profile_id<'a>(
+    agent_id: &str,
+    from_provider: &str,
+    is_proposal_review_aggregation: bool,
+    is_proposal_authoring: bool,
+    is_docs_guardian: bool,
+    is_security_checker: bool,
+    is_prepush_reviewer: bool,
+    is_code_writer_implementation: bool,
+    profiles: &'a serde_json::Map<String, serde_json::Value>,
+) -> Option<&'a str> {
+    if is_code_writer_implementation && matches!(from_provider, "junie" | "junie_acp") {
+        return ["claude_builder_high"]
+            .iter()
+            .copied()
+            .find(|candidate| profiles.contains_key(*candidate));
+    }
+    if is_proposal_review_aggregation {
+        return ["codex_writer_high", "codex_architect_high"]
+            .iter()
+            .copied()
+            .find(|candidate| profiles.contains_key(*candidate));
+    }
+    if is_proposal_authoring {
+        let candidates: &[&str] = if matches!(from_provider, "codex" | "codex_acp") {
+            &["claude_writer_high", "claude_product_high"]
+        } else {
+            &["codex_writer_high", "codex_architect_high"]
+        };
+        return candidates
+            .iter()
+            .copied()
+            .find(|candidate| profiles.contains_key(*candidate));
+    }
+    if is_docs_guardian {
+        let candidates: &[&str] = if matches!(from_provider, "antigravity" | "antigravity_acp") {
+            &[
+                "claude_docs_medium",
+                "claude_design_medium",
+                "codex_architect_high",
+            ]
+        } else {
+            &[
+                "gemini_docs_flash",
+                "claude_docs_medium",
+                "codex_architect_high",
+            ]
+        };
+        return candidates
+            .iter()
+            .copied()
+            .find(|candidate| profiles.contains_key(*candidate));
+    }
+    if is_security_checker {
+        let candidates: &[&str] = if matches!(from_provider, "claude" | "claude_acp") {
+            &[
+                "codex_architect_high",
+                "codex_audit_high",
+                "codex_writer_high",
+            ]
+        } else {
+            &["claude_security_high", "claude_product_high"]
+        };
+        return candidates
+            .iter()
+            .copied()
+            .find(|candidate| profiles.contains_key(*candidate));
+    }
+    if is_prepush_reviewer {
+        let candidates: &[&str] = if matches!(from_provider, "claude" | "claude_acp") {
+            &["codex_architect_high", "codex_writer_high"]
+        } else {
+            &["claude_prepush_medium", "claude_product_high"]
+        };
+        return candidates
+            .iter()
+            .copied()
+            .find(|candidate| profiles.contains_key(*candidate));
+    }
+    if matches!(from_provider, "claude" | "claude_acp") {
+        return ["codex_architect_high", "codex_writer_high"]
+            .iter()
+            .copied()
+            .find(|candidate| profiles.contains_key(*candidate));
+    }
+    if matches!(from_provider, "codex" | "codex_acp") {
+        return ["claude_product_high", "claude_design_medium"]
+            .iter()
+            .copied()
+            .find(|candidate| profiles.contains_key(*candidate));
+    }
+    let design_reviewer =
+        agent_id.contains("ux") || agent_id.contains("ui") || agent_id.contains("macos");
+    let candidates: &[&str] = if design_reviewer {
+        &[
+            "claude_design_medium",
+            "claude_product_high",
+            "codex_architect_high",
+        ]
+    } else {
+        &["claude_product_high", "codex_architect_high"]
+    };
+    candidates
+        .iter()
+        .copied()
+        .find(|candidate| profiles.contains_key(*candidate))
+}
+
 /// OPS-002 (P017 R4): classify the workflow-compile error so the
 /// `phase_c_validation_outcome_total` fail-path metric carries a
 /// bounded `failure_kind` label.
@@ -2453,11 +2515,11 @@ fn validate_operator_selected_candidate(candidate: &CandidateTransitionEvaluatio
 impl CommandHandler {
     /// Read-only access to the pool for pre-flight lookups (e.g. MCP server
     /// deriving mediation_record_id before building a command).
-    pub fn pool(&self) -> &SqlitePool {
+    pub fn pool(&self) -> &PgPool {
         &self.pool
     }
 
-    pub fn new(pool: SqlitePool, events: EventSender, work_queue: WorkQueue) -> Self {
+    pub fn new(pool: PgPool, events: EventSender, work_queue: WorkQueue) -> Self {
         Self::new_with_capacity(
             pool,
             events,
@@ -2467,7 +2529,7 @@ impl CommandHandler {
     }
 
     pub fn new_with_capacity(
-        pool: SqlitePool,
+        pool: PgPool,
         events: EventSender,
         work_queue: WorkQueue,
         capacity_config: InvokeAgentCapacityConfig,
@@ -2479,10 +2541,18 @@ impl CommandHandler {
             work_queue,
             db_writer,
             acp: None,
+            versioned_admission_paused: false,
             capacity_config: Arc::new(capacity_config),
             retry_stage_failure_injection: None,
             boundary_policy: None,
         }
+    }
+
+    /// Rollback only affects new StartRun commands. Existing snapshots and
+    /// idempotent command replay must remain usable in their original mode.
+    pub fn with_versioned_admission_paused(mut self, paused: bool) -> Self {
+        self.versioned_admission_paused = paused;
+        self
     }
 
     /// P081 Phase 3: inject the shared immutable BoundaryPolicy for audit-log entries.
@@ -2492,7 +2562,7 @@ impl CommandHandler {
     }
 
     pub fn new_with_acp(
-        pool: SqlitePool,
+        pool: PgPool,
         events: EventSender,
         work_queue: WorkQueue,
         acp: Arc<AcpRuntimeManager>,
@@ -2507,7 +2577,7 @@ impl CommandHandler {
     }
 
     pub fn new_with_acp_and_capacity(
-        pool: SqlitePool,
+        pool: PgPool,
         events: EventSender,
         work_queue: WorkQueue,
         acp: Arc<AcpRuntimeManager>,
@@ -2524,7 +2594,7 @@ impl CommandHandler {
     }
 
     pub fn new_with_acp_capacity_and_db_writer(
-        pool: SqlitePool,
+        pool: PgPool,
         events: EventSender,
         work_queue: WorkQueue,
         acp: Arc<AcpRuntimeManager>,
@@ -2538,6 +2608,7 @@ impl CommandHandler {
             work_queue,
             db_writer,
             acp: Some(acp),
+            versioned_admission_paused: false,
             capacity_config: Arc::new(capacity_config),
             retry_stage_failure_injection: None,
             boundary_policy: None,
@@ -2553,6 +2624,21 @@ impl CommandHandler {
             .begin_immediate_transaction(
                 class_a_operation(operation_name, WriteLane::OperatorCommand, idempotency_key),
                 operation_name,
+            )
+            .await
+    }
+
+    async fn begin_run_command(
+        &self,
+        operation: &'static str,
+        journal: &CommandJournalEntry,
+        run: RunId,
+    ) -> Result<db::writer::QueuedTransaction> {
+        self.db_writer
+            .begin_run_command(
+                class_a_operation(operation, WriteLane::OperatorCommand, journal.id.clone()),
+                operation,
+                run,
             )
             .await
     }
@@ -2769,6 +2855,7 @@ impl CommandHandler {
     }
 
     async fn handle_inner(&self, cmd: Command, caller: CallerContext) -> Result<Commanded> {
+        let engine_start_us = db::writer::owner::trace_mono_us();
         if matches!(&cmd, Command::OverrideArtifactContract(_))
             && caller.principal_class != PrincipalClass::Operator
         {
@@ -2880,12 +2967,16 @@ impl CommandHandler {
         }
 
         // ── Command journal: record before execution (proposal §6.4) ────────
-        let policy = JournalPolicy::for_command(&cmd);
-        let journal = CommandJournalEntry::new(&cmd, &caller, &policy);
+        let journal = CommandJournalEntry::new(&cmd, &caller);
+        if matches!(&cmd, Command::RetryStage(_) | Command::ResolveApproval(_)) {
+            tracing::debug!(target:"db::pool", write_id_hash=%db::writer::owner::trace_item_id(&journal.id),
+                engine_start_us, journal_ready_us=db::writer::owner::trace_mono_us(),
+                "operator command preparation");
+        }
         if let Some(run_id) = journal.run_id.as_deref() {
             db::repos::run_continuations::check_source_guard(&self.pool, run_id).await?;
         }
-        if policy.owner == JournalOwner::Handler {
+        if !journal.is_recorded_in_command_transaction() {
             // INSERT is mandatory — fail closed (P029 §P2-005)
             command_journal::record(
                 &self.pool,
@@ -2907,10 +2998,8 @@ impl CommandHandler {
             .map_err(|e| anyhow::anyhow!("command journal insert failed: {e}"))?;
         }
 
-        // P081 Phase 5: idempotency short-circuit for ResolveApproval.
-        // SEC-P081-MED-001: Use a dedicated BEGIN IMMEDIATE transaction for the lookup
-        // to serialize against the settlement transaction and prevent concurrent retries
-        // from observing the absence of a record before the first commit lands.
+        // The committed owner can resolve a lost reply before opening the
+        // settlement transaction. An absent key still needs the in-tx claim.
         if let Command::ResolveApproval(ref c) = cmd {
             if let Some(ref key) = c.idempotency_key {
                 let action_name = match c.decision {
@@ -2942,151 +3031,137 @@ impl CommandHandler {
                     h.update(canonical.as_bytes());
                     format!("{:x}", h.finalize())
                 };
-                // Open a short-lived BEGIN IMMEDIATE to serialize against settlement.
-                match db::pool::begin_immediate_with_retry(&self.pool, "idempotency.check").await {
-                    Ok(mut check_tx) => {
-                        let lookup =
-                            approval_mutation_idempotency::find_by_key_tx(&mut check_tx, key).await;
-                        drop(check_tx); // release lock before settlement starts
-                        match lookup {
-                            Ok(Some(record)) => {
-                                // SEC-P081-M002: check request_hash first when present.
-                                // Same key + different canonical request → IDEMPOTENCY_CONFLICT.
-                                if let (Some(stored_hash), _) =
-                                    (&record.request_hash, &current_request_hash)
-                                {
-                                    if stored_hash != &current_request_hash {
-                                        return Err(anyhow::anyhow!("IDEMPOTENCY_CONFLICT"));
-                                    }
-                                }
-                                if record.approval_id == c.approval_id.to_string()
-                                    && record.action == action_name
-                                    && record.caller_fingerprint == current_fp
-                                {
-                                    let replay_result = match c.decision {
-                                        ApprovalResolutionDecision::Approved => {
-                                            CommandResult::StageApproved {
-                                                approval_id: c.approval_id,
-                                            }
-                                        }
-                                        ApprovalResolutionDecision::Rejected => {
-                                            CommandResult::StageRejected {
-                                                approval_id: c.approval_id,
-                                            }
-                                        }
-                                    };
-                                    // P081 Defect8: write approval_idempotency_duplicate audit row.
-                                    // Best-effort: inability to write must not block returning the cached result.
-                                    {
-                                        db::metrics::record_p081_approval_idempotency_duplicate(
-                                            action_name,
-                                            journal.caller_class.as_deref().unwrap_or("unknown"),
-                                        );
-                                        let audit_id = uuid::Uuid::now_v7().to_string();
-                                        let now_ms = chrono::Utc::now().timestamp_millis();
-                                        let key_digest = {
-                                            let mut h = Sha256::new();
-                                            h.update(key.as_bytes());
-                                            let full = h.finalize();
-                                            full[..8]
-                                                .iter()
-                                                .map(|b| format!("{:02x}", b))
-                                                .collect::<String>()
-                                        };
-                                        let raw_payload = serde_json::json!({
-                                            "idempotency_key_digest": key_digest,
-                                            "approval_id": record.approval_id,
-                                            "action": action_name,
-                                        })
-                                        .to_string();
-                                        let (stored_payload, _, truncated) =
-                                            audit_log::build_envelope(&raw_payload);
-                                        let transport = match journal.caller_surface.as_deref() {
-                                            Some("mcp") => "mcp_tools_call",
-                                            _ => "graphql_mutation",
-                                        };
-                                        // P081 Defect4: audit_log CHECK requires non-empty request_id.
-                                        // Fall back to the journal id (unique, non-empty) rather than "".
-                                        let effective_request_id = journal
-                                            .request_id
-                                            .as_deref()
-                                            .filter(|s| !s.is_empty())
-                                            .unwrap_or(&journal.id);
-                                        let (dup_policy_mode, dup_fixture_ver) =
-                                            match &self.boundary_policy {
-                                                Some(p) => (
-                                                    p.mode().to_string(),
-                                                    p.fixture_digest().to_string(),
-                                                ),
-                                                None => (
-                                                    "legacy_compat".to_string(),
-                                                    "embedded".to_string(),
-                                                ),
-                                            };
-                                        let entry = audit_log::AuditEntry {
-                                            id: &audit_id,
-                                            request_id: effective_request_id,
-                                            timestamp_ms: now_ms,
-                                            event_type: "approval_idempotency_duplicate",
-                                            principal_id: journal.caller_principal_id.as_deref(),
-                                            principal_class: journal
-                                                .caller_principal_class
-                                                .as_deref(),
-                                            caller_class: journal.caller_class.as_deref(),
-                                            token_id: journal.token_id.as_deref(),
-                                            transport,
-                                            action_attempted: action_name,
-                                            decision: "allow",
-                                            denial_reason_code: None,
-                                            row_id: None,
-                                            env_gate_state: None,
-                                            source_ip_hash_or_local_process_id: None,
-                                            boundary_policy_mode: &dup_policy_mode,
-                                            fixture_version: &dup_fixture_ver,
-                                            payload: &stored_payload,
-                                            original_payload_bytes: if truncated {
-                                                Some(&raw_payload)
-                                            } else {
-                                                None
-                                            },
-                                            diagnostic_truncated: truncated,
-                                            checkpoint_id: None,
-                                            created_at_ms: now_ms,
-                                        };
-                                        if let Err(e) = audit_log::append(&self.pool, &entry).await
-                                        {
-                                            tracing::warn!(
-                                                error = %e,
-                                                "approval_idempotency_duplicate audit write failed (best-effort); returning cached result"
-                                            );
-                                        }
-                                    }
-                                    return Ok(Commanded {
-                                        result: replay_result,
-                                        journal_id: record.command_journal_id,
-                                    });
-                                }
+                match approval_mutation_idempotency::lookup_for_replay(&self.pool, key).await {
+                    Ok(Some(record)) => {
+                        // SEC-P081-M002: check request_hash first when present.
+                        // Same key + different canonical request → IDEMPOTENCY_CONFLICT.
+                        if let (Some(stored_hash), _) =
+                            (&record.request_hash, &current_request_hash)
+                        {
+                            if stored_hash != &current_request_hash {
                                 return Err(anyhow::anyhow!("IDEMPOTENCY_CONFLICT"));
                             }
-                            Ok(None) => {}
-                            Err(e) => {
-                                tracing::error!(
-                                    error = %e,
-                                    "approval_mutation_idempotency lookup failed; failing closed"
-                                );
-                                return Err(anyhow::anyhow!(
-                                    "IDEMPOTENCY_LOOKUP_ERROR: storage error during idempotency check"
-                                ));
-                            }
                         }
+                        if record.approval_id == c.approval_id.to_string()
+                            && record.action == action_name
+                            && record.caller_fingerprint == current_fp
+                        {
+                            command_journal::verify_operator_replay(
+                                &self.pool,
+                                &record.command_journal_id,
+                                &caller.principal_id,
+                                c.run_id,
+                                "ResolveApproval",
+                                None,
+                            )
+                            .await?;
+                            let replay_result = match c.decision {
+                                ApprovalResolutionDecision::Approved => {
+                                    CommandResult::StageApproved {
+                                        approval_id: c.approval_id,
+                                    }
+                                }
+                                ApprovalResolutionDecision::Rejected => {
+                                    CommandResult::StageRejected {
+                                        approval_id: c.approval_id,
+                                    }
+                                }
+                            };
+                            // P081 Defect8: write approval_idempotency_duplicate audit row.
+                            // Best-effort: inability to write must not block returning the cached result.
+                            {
+                                db::metrics::record_p081_approval_idempotency_duplicate(
+                                    action_name,
+                                    journal.caller_class.as_deref().unwrap_or("unknown"),
+                                );
+                                let audit_id = uuid::Uuid::now_v7().to_string();
+                                let now_ms = chrono::Utc::now().timestamp_millis();
+                                let key_digest = {
+                                    let mut h = Sha256::new();
+                                    h.update(key.as_bytes());
+                                    let full = h.finalize();
+                                    full[..8]
+                                        .iter()
+                                        .map(|b| format!("{:02x}", b))
+                                        .collect::<String>()
+                                };
+                                let raw_payload = serde_json::json!({
+                                    "idempotency_key_digest": key_digest,
+                                    "approval_id": record.approval_id,
+                                    "action": action_name,
+                                })
+                                .to_string();
+                                let (stored_payload, _, truncated) =
+                                    audit_log::build_envelope(&raw_payload);
+                                let transport = match journal.caller_surface.as_deref() {
+                                    Some("mcp") => "mcp_tools_call",
+                                    _ => "graphql_mutation",
+                                };
+                                // P081 Defect4: audit_log CHECK requires non-empty request_id.
+                                // Fall back to the journal id (unique, non-empty) rather than "".
+                                let effective_request_id = journal
+                                    .request_id
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(&journal.id);
+                                let (dup_policy_mode, dup_fixture_ver) = match &self.boundary_policy
+                                {
+                                    Some(p) => {
+                                        (p.mode().to_string(), p.fixture_digest().to_string())
+                                    }
+                                    None => ("legacy_compat".to_string(), "embedded".to_string()),
+                                };
+                                let entry = audit_log::AuditEntry {
+                                    id: &audit_id,
+                                    request_id: effective_request_id,
+                                    timestamp_ms: now_ms,
+                                    event_type: "approval_idempotency_duplicate",
+                                    principal_id: journal.caller_principal_id.as_deref(),
+                                    principal_class: journal.caller_principal_class.as_deref(),
+                                    caller_class: journal.caller_class.as_deref(),
+                                    token_id: journal.token_id.as_deref(),
+                                    transport,
+                                    action_attempted: action_name,
+                                    decision: "allow",
+                                    denial_reason_code: None,
+                                    row_id: None,
+                                    env_gate_state: None,
+                                    source_ip_hash_or_local_process_id: None,
+                                    boundary_policy_mode: &dup_policy_mode,
+                                    fixture_version: &dup_fixture_ver,
+                                    payload: &stored_payload,
+                                    original_payload_bytes: if truncated {
+                                        Some(&raw_payload)
+                                    } else {
+                                        None
+                                    },
+                                    diagnostic_truncated: truncated,
+                                    checkpoint_id: None,
+                                    created_at_ms: now_ms,
+                                };
+                                if let Err(e) = audit_log::append(&self.pool, &entry).await
+                                {
+                                    tracing::warn!(
+                                        error = %e,
+                                        "approval_idempotency_duplicate audit write failed (best-effort); returning cached result"
+                                    );
+                                }
+                            }
+                            return Ok(Commanded {
+                                result: replay_result,
+                                journal_id: record.command_journal_id,
+                            });
+                        }
+                        return Err(anyhow::anyhow!("IDEMPOTENCY_CONFLICT"));
                     }
+                    Ok(None) => {}
                     Err(e) => {
                         tracing::error!(
                             error = %e,
-                            "failed to open idempotency check transaction; failing closed"
+                            "approval_mutation_idempotency lookup failed; failing closed"
                         );
                         return Err(anyhow::anyhow!(
-                            "IDEMPOTENCY_LOOKUP_ERROR: could not open check transaction"
+                            "IDEMPOTENCY_LOOKUP_ERROR: storage error during idempotency check"
                         ));
                     }
                 }
@@ -3097,6 +3172,17 @@ impl CommandHandler {
 
         // P081/P083 replays reference the journal that actually committed the decision.
         if let Err(ref e) = result {
+            if let Some(replay) = e.downcast_ref::<CommittedRetryReplay>() {
+                return Ok(Commanded {
+                    journal_id: replay.journal_id.clone(),
+                    result: CommandResult::StageRetryScheduled {
+                        run_id: replay.run_id,
+                        stage_id: replay.stage_id.clone(),
+                        legacy_discovery_override_id: replay.legacy_discovery_override_id.clone(),
+                        retry_instruction_binding_id: replay.retry_instruction_binding_id.clone(),
+                    },
+                });
+            }
             if let Some(replay) = e.downcast_ref::<CommittedApprovalReplay>() {
                 let replay_result = if replay.was_approved {
                     CommandResult::StageApproved {
@@ -3115,7 +3201,7 @@ impl CommandHandler {
         }
 
         // Completion/failure are best-effort — log errors but don't fail the command
-        if policy.owner == JournalOwner::Handler {
+        if !journal.is_recorded_in_command_transaction() {
             let completed_at = Utc::now();
             match &result {
                 Ok(_) => {
@@ -3165,6 +3251,13 @@ impl CommandHandler {
                     created_at: Utc::now(),
                     archived_at: None,
                 };
+                let creation=db::repos::ideas::Creation {
+                    idea:&idea, journal_id:&journal.id, payload_json:&journal.payload_json,
+                    created_at:journal.created_at, caller,
+                };
+                if Box::pin(self.db_writer.create_idea(&creation)).await?{
+                    return Ok(CommandResult::IdeaCreated { idea });
+                }
                 let mut tx = self
                     .begin_command_transaction("command.CreateIdea", journal.id.clone())
                     .await?;
@@ -3208,6 +3301,13 @@ impl CommandHandler {
                     }
                 };
                 let plan = admission.into_plan();
+                if self.versioned_admission_paused && plan.versioned_outputs {
+                    let message =
+                        "versioned_workflow_admission_paused: new versioned_api runs are paused";
+                    self.record_failed_command_transaction(journal, "command.StartRun", message)
+                        .await?;
+                    return Err(anyhow!(message));
+                }
 
                 let mission_idea = match ideas::find_by_id(&self.pool, c.idea_id).await {
                     Ok(Some(idea)) => idea,
@@ -3261,7 +3361,7 @@ impl CommandHandler {
                                     return Err(error.into());
                                 }
                             };
-                        let preflight = run_delivery_preflight(&delivery_config);
+                        let preflight = run_plan_delivery_preflight(&delivery_config, &plan);
                         if !preflight.passed {
                             self.record_completed_command_transaction(journal, "command.StartRun")
                                 .await?;
@@ -3304,37 +3404,65 @@ impl CommandHandler {
                 )?;
                 let phase_b_dogfood_snapshot =
                     phase_b_dogfood_exit_metric_snapshot(&c.workspace_root);
-                let review_storage_revision = crate::review_storage_activation::enrollment_revision(&self.pool).await?;
+                let permit = crate::review_storage_activation::start_permit(&self.pool).await?;
                 let tx_started = Instant::now();
-                let mut tx = self
-                    .begin_command_transaction("command.StartRun", journal.id.clone())
-                    .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
-                if crate::review_context_handoff::enabled(&plan) {
-                    let admission = async {
-                        db::repos::review_context_admission::check_admission_tx(&mut tx, Some(1)).await?;
-                        db::repos::review_source_access::require_protected_run_admission_tx(&mut tx, run_id).await
-                    }.await;
-                    if let Err(error) = admission {
-                        command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string()).await?;
-                        tx.commit().await?;
-                        return Err(error);
-                    }
-                }
-                let idea = if let Some(idea) = ideas::find_by_id_tx(&mut tx, c.idea_id).await? {
-                    idea
+                // Protected admissions and targeted repair still freeze their
+                // own contracts before any workspace or work item can appear.
+                let execution: serde_json::Value =
+                    serde_json::from_str(&plan.workflow_snapshot_json)?;
+                let direct = db::session_store::installed(&self.pool)
+                    && caller.principal_class == PrincipalClass::Operator
+                    && plan.versioned_outputs
+                    && !crate::review_context_handoff::enabled(&plan)
+                    && execution["workflow"]["execution"]["proposal_repair"] != "targeted_v1";
+                let (mut reservation, idea) = if direct {
+                    (None, mission_idea)
                 } else {
-                    let error = anyhow!("Idea {} not found", c.idea_id);
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &error.to_string(),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction("command.StartRun", tx_started);
-                    return Err(error);
+                    let mut tx = self
+                        .begin_command_transaction("command.StartRun", journal.id.clone())
+                        .await?;
+                    record_command_journal_tx(&mut tx, journal).await?;
+                    if crate::review_context_handoff::enabled(&plan) {
+                        let admission = async {
+                            db::repos::review_context_admission::check_admission_tx(
+                                &mut tx,
+                                Some(1),
+                            )
+                            .await?;
+                            db::repos::review_source_access::require_protected_run_admission_tx(
+                                &mut tx, run_id,
+                            )
+                            .await
+                        }
+                        .await;
+                        if let Err(error) = admission {
+                            command_journal::fail_entry_tx(
+                                &mut tx,
+                                &journal.id,
+                                Utc::now(),
+                                &error.to_string(),
+                            )
+                            .await?;
+                            tx.commit().await?;
+                            return Err(error);
+                        }
+                    }
+                    let idea = if let Some(idea) = ideas::find_by_id_tx(&mut tx, c.idea_id).await? {
+                        idea
+                    } else {
+                        let error = anyhow!("Idea {} not found", c.idea_id);
+                        command_journal::fail_entry_tx(
+                            &mut tx,
+                            &journal.id,
+                            Utc::now(),
+                            &error.to_string(),
+                        )
+                        .await?;
+                        tx.commit().await?;
+                        db::pool::log_write_transaction("command.StartRun", tx_started);
+                        return Err(error);
+                    };
+                    (Some(tx), idea)
                 };
                 let project_key = idea
                     .project_key
@@ -3352,10 +3480,24 @@ impl CommandHandler {
                     Ok(json) => Some(json),
                     Err(error) => {
                         let message = format!("review_routing_json: {error}");
-                        command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &message)
+                        if let Some(mut tx) = reservation.take() {
+                            command_journal::fail_entry_tx(
+                                &mut tx,
+                                &journal.id,
+                                Utc::now(),
+                                &message,
+                            )
                             .await?;
-                        tx.commit().await?;
-                        db::pool::log_write_transaction("command.StartRun", tx_started);
+                            tx.commit().await?;
+                            db::pool::log_write_transaction("command.StartRun", tx_started);
+                        } else {
+                            self.record_failed_command_transaction(
+                                journal,
+                                "command.StartRun",
+                                &message,
+                            )
+                            .await?;
+                        }
                         return Err(anyhow!(message));
                     }
                 };
@@ -3416,103 +3558,103 @@ impl CommandHandler {
                         .or_else(|| c.closeout_readiness_mode.clone()),
                 };
                 ensure_run_meta_root_exists(&run)?;
-                runs::insert_tx(&mut tx, &run).await?;
-                let targeted_admission =
-                    crate::p114_rollout::freeze_admission_tx(&mut tx, &run, now).await?;
-                let p114_held = targeted_admission.as_ref().is_some_and(|admission| !admission.released());
-                if p114_held {
-                    runs::update_status_tx(&mut tx, run.id, RunStatus::Blocked).await?;
-                }
-                crate::review_storage_activation::enroll_new_run_tx(&mut tx, run.id, review_storage_revision).await?;
-                // OPS-001 (P017 R2 audit): the workflow compiler ran
-                // Phase C lead-validation as part of `compile()`. Reaching
-                // this point means it passed; record the outcome so the
-                // metric has at least one production caller per run start.
-                db::repos::workflow_conflicts::record_phase_c_validation_outcome_tx(
-                    &mut tx, run_id, "pass", "compile", now,
-                )
-                .await?;
-                // OPS-002 (P017 R4): emit phase_c_lead_inventory_external_catalog_total
-                // per-run with the inventory result observed at compile time.
-                // For the bundled-only catalog path (the local operator's
-                // current evidence inventory says zero active externals),
-                // this is `inventory_result=zero_active_externals` +
-                // `enforcement_decision=waive_warning_window` per the
-                // attested evidence at
-                // docs/reference/workflow-conflict-evidence/phase-c-external-catalog-enforcement-inventory.json.
-                db::repos::workflow_conflicts::record_phase_c_lead_inventory_external_catalog_tx(
-                    &mut tx,
-                    Some(&run_id.to_string()),
-                    "zero_active_externals",
-                    "waive_warning_window",
-                    Some(c.agent_catalog_yaml_path.as_str()),
-                    now,
-                )
-                .await?;
-                // P017 R6 / OPS-001: keep the Phase B dogfood exit evidence
-                // visible in the same runtime metric stream as other P017
-                // operational metrics. These are snapshot emissions from the
-                // signed dogfood exit record, not live mediation counters.
+                use db::repos::workflow_conflicts as metrics;
+                let key = run_id.to_string();
+                let mut events = vec![
+                    metrics::phase_c_validation_outcome_event(run_id, "pass", "compile", now),
+                    metrics::phase_c_lead_inventory_external_catalog_event(
+                        Some(&key),
+                        "zero_active_externals",
+                        "waive_warning_window",
+                        Some(c.agent_catalog_yaml_path.as_str()),
+                        now,
+                    ),
+                ];
                 if let Some(snapshot) = phase_b_dogfood_snapshot.as_ref() {
-                    db::repos::workflow_conflicts::record_phase_b_dogfood_mediation_completion_rate_tx(
-                        &mut tx,
-                        Some(&run_id.to_string()),
-                        run.workflow_id.as_str(),
+                    events.push(metrics::phase_b_dogfood_mediation_completion_rate_event(
+                        Some(&key),
+                        &run.workflow_id,
                         "all_phase_b_dogfood_conflicts",
                         snapshot.completion_rate,
                         snapshot.sample_size,
-                        snapshot.evidence_source.as_str(),
+                        &snapshot.evidence_source,
                         now,
-                    )
-                    .await?;
-                    db::repos::workflow_conflicts::record_phase_b_dogfood_operator_guidance_sufficient_tx(
-                        &mut tx,
-                        Some(&run_id.to_string()),
+                    ));
+                    events.push(metrics::phase_b_dogfood_operator_guidance_sufficient_event(
+                        Some(&key),
                         "lead_mediation_guidance",
                         "sufficient",
                         snapshot.guidance_sufficient_count,
-                        snapshot.evidence_source.as_str(),
+                        &snapshot.evidence_source,
                         now,
-                    )
-                    .await?;
+                    ));
                 }
-                // Activate the idea when its first run starts.
-                db::repos::ideas::update_status_tx(
-                    &mut tx,
-                    c.idea_id,
-                    domain::idea::IdeaStatus::Active,
-                )
-                .await?;
-                if !p114_held {
-                    work_items::enqueue_tx(
+                let scheduler_refresh = if let Some(mut tx) = reservation {
+                    permit.require_tx(&self.pool, &mut tx).await?;
+                    runs::insert_tx(&mut tx, &run).await?;
+                    let targeted_admission =
+                        crate::p114_rollout::freeze_admission_tx(&mut tx, &run, now).await?;
+                    let p114_held = targeted_admission
+                        .as_ref()
+                        .is_some_and(|admission| !admission.released());
+                    if p114_held {
+                        runs::update_status_tx(&mut tx, run.id, RunStatus::Blocked).await?;
+                    }
+                    for event in &events {
+                        metrics::insert_metric_event_tx(&mut tx, event).await?;
+                    }
+                    // Activate the idea when its first run starts.
+                    db::repos::ideas::update_status_tx(
                         &mut tx,
-                        &WorkItem {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            kind: WorkItemKind::AdvanceRun,
-                            payload_json: serde_json::json!({ "run_id": run_id.to_string() })
-                                .to_string(),
-                            status: WorkItemStatus::Pending,
-                            run_id: Some(run_id),
-                            stage_id: None,
-                            created_at: now,
-                            scheduled_at: now,
-                            attempt_count: 0,
-                            last_error: None,
-                        },
+                        c.idea_id,
+                        domain::idea::IdeaStatus::Active,
                     )
                     .await?;
-                }
-                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-                    &mut tx,
-                    &self.capacity_config,
-                    now,
-                    "command.StartRun",
-                    0,
-                )
-                .await?;
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.StartRun", tx_started);
+                    if !p114_held {
+                        work_items::enqueue_coupled(
+                            &mut tx,
+                            &WorkItem {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                kind: WorkItemKind::AdvanceRun,
+                                payload_json: serde_json::json!({ "run_id": run_id.to_string() })
+                                    .to_string(),
+                                status: WorkItemStatus::Pending,
+                                run_id: Some(run_id),
+                                stage_id: None,
+                                created_at: now,
+                                scheduled_at: now,
+                                attempt_count: 0,
+                                last_error: None,
+                            },
+                        )
+                        .await?;
+                    }
+                    let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
+                        &mut tx,
+                        &self.capacity_config,
+                        now,
+                        "command.StartRun",
+                        0,
+                    )
+                    .await?;
+                    command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
+                    tx.commit().await?;
+                    db::pool::log_write_transaction("command.StartRun", tx_started);
+                    scheduler_refresh
+                } else {
+                    let request = runs::Start {
+                        permit: &permit,
+                        run: &run,
+                        idea: &idea,
+                        caller,
+                        journal_id: &journal.id,
+                        payload_json: &journal.payload_json,
+                        created_at: journal.created_at,
+                        capacity: &self.capacity_config,
+                        metrics: &events,
+                    };
+                    Box::pin(self.db_writer.start_run(&request)).await?
+                };
                 info!(run_id = %run_id, "Run started");
                 self.work_queue
                     .publish_scheduler_notification(scheduler_refresh);
@@ -3547,10 +3689,7 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_command_transaction(
-                        "command.ResumeEscalationDeadline",
-                        journal.id.clone(),
-                    )
+                    .begin_run_command("command.ResumeEscalationDeadline", journal, c.run_id)
                     .await?;
                 record_command_journal_tx(&mut tx, journal).await?;
                 let outcome = crate::p058_deadline_resume::resume_escalation_deadline_tx(
@@ -3606,7 +3745,7 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_command_transaction("command.ResumeEscalationChain", journal.id.clone())
+                    .begin_run_command("command.ResumeEscalationChain", journal, c.run_id)
                     .await?;
                 record_command_journal_tx(&mut tx, journal).await?;
                 let outcome = crate::p058_deadline_resume::resume_escalation_chain_tx(
@@ -3690,12 +3829,12 @@ impl CommandHandler {
                 )
                 .await?;
                 let now = Utc::now();
-                let has_post_tasks = self
-                    .check_has_post_approval_tasks(c.run_id, &c.stage_id)
+                let post_approval = self
+                    .inspect_post_approval_tasks(c.run_id, &c.stage_id)
                     .await;
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_command_transaction("command.ApproveStage", journal.id.clone())
+                    .begin_run_command("command.ApproveStage", journal, c.run_id)
                     .await?;
                 record_command_journal_tx(&mut tx, journal).await?;
                 let pending = approvals::list_by_run_tx(&mut tx, c.run_id).await?;
@@ -3741,6 +3880,7 @@ impl CommandHandler {
                 .await?;
 
                 let mut stage_status_event = None;
+                let mut resumed_run = false;
                 let run_stages = stages::list_by_run_tx(&mut tx, c.run_id).await?;
                 if let Some(stage) = run_stages.iter().find(|s| {
                     s.stage_id == c.stage_id
@@ -3750,6 +3890,13 @@ impl CommandHandler {
                     if stage.stage_type.as_deref() == Some("manual_gate") {
                         // P044 §3d: If post-approval tasks exist, set stage to Running
                         // so the orchestrator can enqueue them. Otherwise settle as Completed.
+                        let has_post_tasks = Self::current_post_approval_tasks_tx(
+                            &mut tx,
+                            &post_approval,
+                            c.run_id,
+                            &stage.stage_id,
+                        )
+                        .await;
                         if has_post_tasks {
                             stages::update_status_tx(&mut tx, stage.id, StageStatus::Running)
                                 .await?;
@@ -3762,6 +3909,10 @@ impl CommandHandler {
                                 now,
                             )
                             .await?;
+                            resumed_run = runs::resume_granted_gate_tx(
+                                &mut tx, c.run_id, stage.id, approval.id,
+                            )
+                            .await?;
                             stage_status_event = Some((stage.id, StageStatus::Completed));
                         }
                     } else {
@@ -3770,10 +3921,12 @@ impl CommandHandler {
                     }
                 }
 
-                work_items::enqueue_tx(
+                let advance_work_item_id = uuid::Uuid::new_v4().to_string();
+                let advance_requested_mono_us = db::writer::owner::trace_mono_us();
+                work_items::enqueue_coupled(
                     &mut tx,
                     &WorkItem {
-                        id: uuid::Uuid::new_v4().to_string(),
+                        id: advance_work_item_id.clone(),
                         kind: WorkItemKind::AdvanceRun,
                         payload_json: serde_json::json!({ "run_id": c.run_id.to_string() })
                             .to_string(),
@@ -3797,7 +3950,12 @@ impl CommandHandler {
                 .await?;
                 command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
                 tx.commit().await?;
+                let advance_acknowledged_mono_us = db::writer::owner::trace_mono_us();
                 db::pool::log_write_transaction("command.ApproveStage", tx_started);
+                crate::work_queue::trace_advance_enqueued(
+                    Some(c.run_id), &advance_work_item_id, "command.ApproveStage", Some(&journal.id),
+                    advance_requested_mono_us, advance_acknowledged_mono_us,
+                );
                 self.work_queue
                     .publish_scheduler_notification(scheduler_refresh);
                 if let Some((stage_execution_id, status)) = stage_status_event {
@@ -3805,6 +3963,12 @@ impl CommandHandler {
                         run_id: c.run_id,
                         stage_execution_id,
                         status,
+                    });
+                }
+                if resumed_run {
+                    let _ = self.events.send(DomainEvent::RunStatusChanged {
+                        run_id: c.run_id,
+                        status: RunStatus::Running,
                     });
                 }
                 let _ = self.events.send(DomainEvent::ApprovalResolved {
@@ -3828,7 +3992,7 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_command_transaction("command.RejectStage", journal.id.clone())
+                    .begin_run_command("command.RejectStage", journal, c.run_id)
                     .await?;
                 record_command_journal_tx(&mut tx, journal).await?;
                 let pending = approvals::list_by_run_tx(&mut tx, c.run_id).await?;
@@ -3896,7 +4060,7 @@ impl CommandHandler {
                 }
 
                 if should_enqueue_advance {
-                    work_items::enqueue_tx(
+                    work_items::enqueue_coupled(
                         &mut tx,
                         &WorkItem {
                             id: uuid::Uuid::new_v4().to_string(),
@@ -4001,13 +4165,15 @@ impl CommandHandler {
                             serde_json::Value::from(c.operator_instruction.clone()),
                         ),
                     ]);
-                    if let Some(existing) = command_idempotency::find_active_by_request(
+                    let leases = Box::pin(command_idempotency::operator_leases(
                         &self.pool,
                         &narrow_principal,
                         retry_req_id_str,
-                    )
-                    .await?
-                    {
+                        "stages.retry",
+                        &narrow_intent_hash,
+                    ))
+                    .await?;
+                    if let Some(existing) = leases.active {
                         if existing.command != "stages.retry"
                             || existing.intent_hash != narrow_intent_hash
                         {
@@ -4018,12 +4184,9 @@ impl CommandHandler {
                         }
                         if existing.lease_state == "committed" {
                             tracing::info!(request_id = %retry_req_id_str, "RetryStage(narrow): replaying committed lease");
-                            return Ok(CommandResult::StageRetryScheduled {
-                                run_id: c.run_id,
-                                stage_id: c.stage_id.clone(),
-                                legacy_discovery_override_id: None,
-                                retry_instruction_binding_id: None,
-                            });
+                            return Err(retry_replay(&self.pool, &existing, c.run_id, &c.stage_id)
+                                .await?
+                                .into());
                         } else if existing.lease_state == "failed" {
                             anyhow::bail!(
                                 "IDEMPOTENCY_TERMINAL_FAILURE: request_id {} previously failed with code '{}'; submit a new request_id to retry",
@@ -4045,14 +4208,7 @@ impl CommandHandler {
                             // Expired pending — fall through to acquire.
                         }
                     }
-                    if let Some(canonical) = command_idempotency::find_committed_by_intent(
-                        &self.pool,
-                        &narrow_principal,
-                        "stages.retry",
-                        &narrow_intent_hash,
-                    )
-                    .await?
-                    {
+                    if let Some(canonical) = leases.committed {
                         if canonical.request_id != *retry_req_id_str {
                             command_idempotency::insert_alias(
                                 &self.pool,
@@ -4064,12 +4220,14 @@ impl CommandHandler {
                             )
                             .await?;
                             tracing::info!(request_id = %retry_req_id_str, "RetryStage(narrow): alias replay for same-intent committed lease");
-                            return Ok(CommandResult::StageRetryScheduled {
-                                run_id: c.run_id,
-                                stage_id: c.stage_id.clone(),
-                                legacy_discovery_override_id: None,
-                                retry_instruction_binding_id: None,
-                            });
+                            return Err(retry_replay(
+                                &self.pool,
+                                &canonical,
+                                c.run_id,
+                                &c.stage_id,
+                            )
+                            .await?
+                            .into());
                         }
                     }
                     let narrow_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
@@ -4097,6 +4255,7 @@ impl CommandHandler {
                 // ── P083: command_idempotency_contract_v1 for full stage retry ──────────
                 // (request_id and now already validated/captured above)
 
+                let fresh_retry;
                 let (p083_retry_intent_hash, p083_retry_expires_at, p083_retry_generation): (
                     Option<String>,
                     Option<String>,
@@ -4130,13 +4289,16 @@ impl CommandHandler {
                         ),
                     ]);
                     // Fast-path replay: check for existing active lease.
-                    if let Some(existing) = command_idempotency::find_active_by_request(
+                    let leases = Box::pin(command_idempotency::operator_leases(
                         &self.pool,
                         principal_id,
                         req_id,
-                    )
-                    .await?
-                    {
+                        "stages.retry",
+                        &intent_hash,
+                    ))
+                    .await?;
+                    fresh_retry = leases.active.is_none();
+                    if let Some(existing) = leases.active {
                         if existing.command != "stages.retry" || existing.intent_hash != intent_hash
                         {
                             anyhow::bail!(
@@ -4146,12 +4308,9 @@ impl CommandHandler {
                         }
                         if existing.lease_state == "committed" {
                             tracing::info!(request_id = %req_id, "RetryStage: replaying committed lease");
-                            return Ok(CommandResult::StageRetryScheduled {
-                                run_id: c.run_id,
-                                stage_id: c.stage_id.clone(),
-                                legacy_discovery_override_id: None,
-                                retry_instruction_binding_id: None,
-                            });
+                            return Err(retry_replay(&self.pool, &existing, c.run_id, &c.stage_id)
+                                .await?
+                                .into());
                         } else if existing.lease_state == "failed" {
                             let failure_code = existing.failure_code.clone().unwrap_or_default();
                             anyhow::bail!(
@@ -4176,14 +4335,7 @@ impl CommandHandler {
                         }
                     }
                     // Same-intent alias: check if a different request_id already committed this retry.
-                    if let Some(canonical) = command_idempotency::find_committed_by_intent(
-                        &self.pool,
-                        principal_id,
-                        "stages.retry",
-                        &intent_hash,
-                    )
-                    .await?
-                    {
+                    if let Some(canonical) = leases.committed {
                         if canonical.request_id != *req_id {
                             command_idempotency::insert_alias(
                                 &self.pool,
@@ -4195,12 +4347,14 @@ impl CommandHandler {
                             )
                             .await?;
                             tracing::info!(request_id = %req_id, "RetryStage: alias replay for same-intent committed lease");
-                            return Ok(CommandResult::StageRetryScheduled {
-                                run_id: c.run_id,
-                                stage_id: c.stage_id.clone(),
-                                legacy_discovery_override_id: None,
-                                retry_instruction_binding_id: None,
-                            });
+                            return Err(retry_replay(
+                                &self.pool,
+                                &canonical,
+                                c.run_id,
+                                &c.stage_id,
+                            )
+                            .await?
+                            .into());
                         }
                     }
                     let expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
@@ -4212,9 +4366,57 @@ impl CommandHandler {
                 // a prior expired row. commit_tx must match the generation that was acquired.
                 let mut p083_retry_active_gen = p083_retry_generation;
 
+                // Pure advisory compilation finishes before acquiring any write owner.
+                // Replays and narrow retries have already returned above.
+                let prepared_post_approval = match runs::find_by_id(&self.pool, c.run_id).await {
+                    Ok(Some(run)) => {
+                        post_approval_preparation::prepare(Arc::new(run), &c.stage_id).await
+                    }
+                    _ => None,
+                };
                 let retry_tx_started = Instant::now();
+                if fresh_retry && !c.consume_quota_budget_now && c.operator_instruction.is_none()
+                    && c.legacy_discovery_override_policy.is_none() && c.legacy_discovery_override_reason.is_none()
+                    && caller.principal_class == domain::commands::PrincipalClass::Operator
+                    && journal.mcp_idempotency_key.is_none() && journal.mcp_idempotency_request_hash.is_none()
+                    && self.retry_stage_failure_injection.is_none() && uuid::Uuid::parse_str(&c.stage_id).is_err()
+                {
+                    if let Some((workflow,catalog,path))=prepared_post_approval.as_ref()
+                        .and_then(|plan| plan.plain_manual_gate(c.run_id,&c.stage_id))
+                    {
+                        let attempts=stages::list_by_run(&self.pool,c.run_id).await?;
+                        let mut matching=attempts.iter().filter(|s|s.stage_id==c.stage_id);
+                        if let Some(stage)=matching.next().filter(|s|s.status==StageStatus::Failed
+                            && s.stage_type.as_deref()==Some("manual_gate") && s.completed_at.is_some()
+                            && s.attempt_number==1 && !retry_requires_effect_reconciliation(s,None,false)
+                            && matching.next().is_none())
+                        {
+                            crate::side_effects::require_retry_ledger_available()?;
+                            let retry=command_journal::ManualRetry {
+                                command:&c,source:stage.id,caller,journal_id:&journal.id,
+                                payload_json:&journal.payload_json,created_at:journal.created_at,at:now,
+                                intent_hash:p083_retry_intent_hash.as_deref().context("missing retry intent")?,
+                                workflow,catalog,catalog_path:Some(path),capacity:&self.capacity_config,
+                            };
+                            if let Some(saved)=Box::pin(self.db_writer.retry_manual(&retry)).await? {
+                                let acknowledged=db::writer::owner::trace_mono_us();
+                                self.work_queue.notify_ready();
+                                crate::work_queue::trace_advance_enqueued(
+                                    Some(c.run_id),&saved.work_id,"command.RetryStage",Some(&journal.id),
+                                    saved.requested_mono_us,acknowledged,
+                                );
+                                db::pool::log_write_transaction("command.RetryStage",retry_tx_started);
+                                self.work_queue.publish_scheduler_notification(saved.scheduler);
+                                return Ok(CommandResult::StageRetryScheduled {
+                                    run_id:c.run_id,stage_id:c.stage_id,legacy_discovery_override_id:None,
+                                    retry_instruction_binding_id:None,
+                                })
+                            }
+                        }
+                    }
+                }
                 let mut retry_tx = self
-                    .begin_command_transaction("command.RetryStage", journal.id.clone())
+                    .begin_run_command("command.RetryStage", journal, c.run_id)
                     .await?;
                 record_command_journal_tx(&mut retry_tx, journal).await?;
                 self.maybe_inject_retry_stage_failure("record_journal")?;
@@ -4315,6 +4517,14 @@ impl CommandHandler {
                         &error.to_string(),
                     )
                     .await?;
+                    command_idempotency::fail_operator_tx(
+                        &mut retry_tx,
+                        &caller.principal_id,
+                        retry_req_id_str,
+                        p083_retry_active_gen.context("missing retry lease generation")?,
+                        "stage_not_found",
+                    )
+                    .await?;
                     retry_tx.commit().await?;
                     db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
                     return Err(error);
@@ -4329,6 +4539,14 @@ impl CommandHandler {
                         &journal.id,
                         Utc::now(),
                         &error.to_string(),
+                    )
+                    .await?;
+                    command_idempotency::fail_operator_tx(
+                        &mut retry_tx,
+                        &caller.principal_id,
+                        retry_req_id_str,
+                        p083_retry_active_gen.context("missing retry lease generation")?,
+                        "run_not_retryable",
                     )
                     .await?;
                     retry_tx.commit().await?;
@@ -4360,24 +4578,40 @@ impl CommandHandler {
                         &error.to_string(),
                     )
                     .await?;
+                    command_idempotency::fail_operator_tx(
+                        &mut retry_tx,
+                        &caller.principal_id,
+                        retry_req_id_str,
+                        p083_retry_active_gen.context("missing retry lease generation")?,
+                        "stage_not_retryable",
+                    )
+                    .await?;
                     retry_tx.commit().await?;
                     db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
                     return Err(error);
                 }
 
-                let has_release_post_approval_tasks =
-                    match retry_state_has_release_post_approval_tasks(&run, &old_stage.stage_id) {
-                        Ok(has_release_post_approval_tasks) => has_release_post_approval_tasks,
-                        Err(e) => {
-                            warn!(
-                                run_id = %c.run_id,
-                                stage_id = %old_stage.stage_id,
-                                error = %e,
-                                "RetryStage side-effect preflight could not inspect post_approval_tasks"
-                            );
-                            false
+                let has_release_post_approval_tasks = match prepared_post_approval
+                    .as_ref()
+                    .and_then(|prepared| prepared.facts_for(&run, &old_stage.stage_id))
+                {
+                    Some(facts) => facts.release,
+                    None => {
+                        match retry_state_has_release_post_approval_tasks(&run, &old_stage.stage_id)
+                        {
+                            Ok(has_release_post_approval_tasks) => has_release_post_approval_tasks,
+                            Err(e) => {
+                                warn!(
+                                    run_id = %c.run_id,
+                                    stage_id = %old_stage.stage_id,
+                                    error = %e,
+                                    "RetryStage side-effect preflight could not inspect post_approval_tasks"
+                                );
+                                false
+                            }
                         }
-                    };
+                    }
+                };
                 // Ledger-backed preflight: check actual unresolved side effects for this stage.
                 // Always enforced regardless of CHAINWORKS_RELEASE_SIDE_EFFECTS_ENABLED.
                 // Uses the open transaction to avoid deadlocking on pool acquire when
@@ -4390,6 +4624,14 @@ impl CommandHandler {
                         &journal.id,
                         Utc::now(),
                         &ledger_err.to_string(),
+                    )
+                    .await?;
+                    command_idempotency::fail_operator_tx(
+                        &mut retry_tx,
+                        &caller.principal_id,
+                        retry_req_id_str,
+                        p083_retry_active_gen.context("missing retry lease generation")?,
+                        "side_effect_preflight",
                     )
                     .await?;
                     retry_tx.commit().await?;
@@ -4411,21 +4653,45 @@ impl CommandHandler {
                         &error.to_string(),
                     )
                     .await?;
+                    command_idempotency::fail_operator_tx(
+                        &mut retry_tx,
+                        &caller.principal_id,
+                        retry_req_id_str,
+                        p083_retry_active_gen.context("missing retry lease generation")?,
+                        "requires_effect_reconciliation",
+                    )
+                    .await?;
                     retry_tx.commit().await?;
                     db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
                     return Err(error);
                 }
 
-                let retry = PreparedStageRetry::new(
-                    old_stage,
-                    matching_stages.iter().copied(),
-                    None,
-                    "operator_retry",
-                    "",
-                    now,
-                );
-                let new_stage = &retry.stage;
-                let next_attempt_number = new_stage.attempt_number;
+                let next_attempt_number = matching_stages
+                    .iter()
+                    .map(|s| s.attempt_number)
+                    .max()
+                    .unwrap_or(old_stage.attempt_number)
+                    + 1;
+                let new_stage = StageExecution {
+                    id: domain::ids::StageExecutionId::new(),
+                    run_id: c.run_id,
+                    stage_id: old_stage.stage_id.clone(),
+                    label: old_stage.label.clone(),
+                    status: StageStatus::Pending,
+                    iteration: old_stage.iteration,
+                    attempt_number: next_attempt_number,
+                    settlement_kind: None,
+                    started_at: now,
+                    completed_at: None,
+                    owner_agent: old_stage.owner_agent.clone(),
+                    provider: old_stage.provider.clone(),
+                    model: old_stage.model.clone(),
+                    stage_type: old_stage.stage_type.clone(),
+                    validation_failure_json: None,
+                    evidence_packet_json: None,
+                    recovery_snapshot_json: None,
+                    retry_reason: Some("operator_retry".into()),
+                };
                 let legacy_discovery_override_input = if let Some(requested_policy) =
                     c.legacy_discovery_override_policy
                 {
@@ -4450,7 +4716,9 @@ impl CommandHandler {
                 } else {
                     None
                 };
+                let retry_advance_work_item_id = new_stage.id.to_string();
                 let retry_invoke_work_item_id = format!("p058-invoke:{}:0", new_stage.id);
+                let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
                 apply_quota_retry_budget_for_stage_tx(
                     &mut retry_tx,
                     c.run_id,
@@ -4480,13 +4748,42 @@ impl CommandHandler {
                 )
                 .await?;
                 self.maybe_inject_retry_stage_failure("settle_old_stage")?;
-                stages::insert_tx(&mut retry_tx, new_stage).await?;
+                stages::insert_tx(&mut retry_tx, &new_stage).await?;
                 self.maybe_inject_retry_stage_failure("insert_new_stage")?;
-                retry
-                    .record_authority_tx(&mut retry_tx, Some(journal_id))
-                    .await?;
+                retry_stage_execution_authorities::supersede_active_for_stage_tx(
+                    &mut retry_tx,
+                    c.run_id,
+                    &c.stage_id,
+                    now,
+                    "superseded_by_new_retry",
+                )
+                .await?;
+                retry_stage_execution_authorities::create_tx(
+                    &mut retry_tx,
+                    &RetryStageExecutionAuthority {
+                        id: retry_authority_id.clone(),
+                        run_id: c.run_id,
+                        stage_id: c.stage_id.clone(),
+                        target_stage_execution_id: new_stage.id,
+                        entry_kind: RetryAuthorityEntryKind::FullStageRetry,
+                        source_command_journal_id: Some(journal_id.to_string()),
+                        source_retry_work_item_id: Some(retry_advance_work_item_id.clone()),
+                        source_invoke_work_item_id: None,
+                        source_agent_execution_id: None,
+                        authority_state: RetryAuthorityState::Active,
+                        created_at: now,
+                        updated_at: now,
+                        terminal_reason: None,
+                    },
+                )
+                .await?;
                 self.maybe_inject_retry_stage_failure("create_retry_authority")?;
-                retry.mark_run_running_tx(&mut retry_tx).await?;
+                sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
+                    .bind(RunStatus::Running.to_string())
+                    .bind(c.stage_id.clone())
+                    .bind(c.run_id.to_string())
+                    .execute(&mut **retry_tx)
+                    .await?;
                 self.maybe_inject_retry_stage_failure("update_run_for_retry")?;
                 supersede_current_workflow_conflict_for_stage_retry_tx(
                     &mut retry_tx,
@@ -4561,9 +4858,32 @@ impl CommandHandler {
                 )
                 .await?;
                 self.maybe_inject_retry_stage_failure("supersede_artifact_claims")?;
-                work_items::enqueue_tx(
+                let advance_requested_mono_us = db::writer::owner::trace_mono_us();
+                work_items::enqueue_coupled(
                     &mut retry_tx,
-                    &retry.advance_work_item(old_stage.id, "operator_full_stage_retry")?,
+                    &WorkItem {
+                        id: retry_advance_work_item_id.clone(),
+                        kind: WorkItemKind::AdvanceRun,
+                        payload_json: serde_json::json!({
+                            "schema_version": "advance_run_payload.v1",
+                            "run_id": c.run_id.to_string(),
+                            "stage_id": c.stage_id.clone(),
+                            "target_stage_execution_id": new_stage.id.to_string(),
+                            "retry_authority_id": retry_authority_id,
+                            "source_stage_execution_id": old_stage.id.to_string(),
+                            "source_work_item_id": retry_advance_work_item_id,
+                            "enqueue_reason": "retry_stage",
+                            "reason": "operator_full_stage_retry"
+                        })
+                        .to_string(),
+                        status: WorkItemStatus::Pending,
+                        run_id: Some(c.run_id),
+                        stage_id: Some(c.stage_id.clone()),
+                        created_at: now,
+                        scheduled_at: now,
+                        attempt_count: 0,
+                        last_error: None,
+                    },
                 )
                 .await?;
                 self.maybe_inject_retry_stage_failure("enqueue_retry_wake")?;
@@ -4582,10 +4902,15 @@ impl CommandHandler {
                 if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_retry_active_gen) {
                     let outcome = serde_json::json!({
                         "command": "stages.retry",
-                        "run_id": c.run_id.to_string(),
-                        "stage_id": c.stage_id
+                        "run_id": c.run_id,
+                        "stage_id": c.stage_id,
+                        "request_id": req_id,
+                        "journal_id": journal.id,
+                        "advance_work_item_id": retry_advance_work_item_id,
+                        "legacy_discovery_override_id": legacy_discovery_override_id,
+                        "retry_instruction_binding_id": retry_instruction_binding_id,
                     });
-                    command_idempotency::commit_tx(
+                    let committed = command_idempotency::commit_tx(
                         &mut retry_tx,
                         &caller.principal_id,
                         req_id,
@@ -4593,8 +4918,15 @@ impl CommandHandler {
                         &outcome.to_string(),
                     )
                     .await?;
+                    anyhow::ensure!(committed, "retry lost its command lease");
                 }
                 retry_tx.commit().await?;
+                let advance_acknowledged_mono_us = db::writer::owner::trace_mono_us();
+                self.work_queue.notify_ready();
+                crate::work_queue::trace_advance_enqueued(
+                    Some(c.run_id), &retry_advance_work_item_id, "command.RetryStage", Some(&journal.id),
+                    advance_requested_mono_us, advance_acknowledged_mono_us,
+                );
                 db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
                 self.work_queue
                     .publish_scheduler_notification(scheduler_refresh);
@@ -4623,10 +4955,7 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_command_transaction(
-                        "command.ResolveWorkflowConflictTransition",
-                        journal.id.clone(),
-                    )
+                    .begin_run_command("command.ResolveWorkflowConflictTransition", journal, c.run_id)
                     .await?;
                 record_command_journal_tx(&mut tx, journal).await?;
 
@@ -4811,7 +5140,7 @@ impl CommandHandler {
                     None
                 };
 
-                sqlx::query("UPDATE runs SET status = ?1, current_state = ?2 WHERE id = ?3")
+                sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
                     .bind(RunStatus::Running.to_string())
                     .bind(&selected_next_state_id)
                     .bind(c.run_id.to_string())
@@ -4835,7 +5164,7 @@ impl CommandHandler {
                     },
                 )
                 .await?;
-                work_items::enqueue_tx(
+                work_items::enqueue_coupled(
                     &mut tx,
                     &WorkItem {
                         id: format!(
@@ -4897,10 +5226,7 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_command_transaction(
-                        "command.ExtendWorkflowLoopBudget",
-                        journal.id.clone(),
-                    )
+                    .begin_run_command("command.ExtendWorkflowLoopBudget", journal, run_id)
                     .await?;
                 record_command_journal_tx(&mut tx, journal).await?;
 
@@ -4908,12 +5234,12 @@ impl CommandHandler {
                     .await?
                     .ok_or_else(|| anyhow!("Run {run_id} not found"))?;
                 let result = extend_workflow_loop_budget_tx(&mut tx, run_id, &extension).await?;
-                sqlx::query("UPDATE runs SET status = ?1 WHERE id = ?2")
+                sqlx::query("UPDATE runs SET status = $1 WHERE id = $2")
                     .bind(RunStatus::Running.to_string())
                     .bind(run_id.to_string())
                     .execute(&mut **tx)
                     .await?;
-                work_items::enqueue_tx(
+                work_items::enqueue_coupled(
                     &mut tx,
                     &WorkItem {
                         id: format!(
@@ -5051,7 +5377,7 @@ impl CommandHandler {
                 let new_catalog_snapshot_hash = new_plan.catalog_snapshot_hash.clone();
 
                 sqlx::query(
-                    "UPDATE runs SET catalog_snapshot_json = ?1, catalog_snapshot_hash = ?2 WHERE id = ?3",
+                    "UPDATE runs SET catalog_snapshot_json = $1, catalog_snapshot_hash = $2 WHERE id = $3",
                 )
                 .bind(&new_plan.catalog_snapshot_json)
                 .bind(&new_catalog_snapshot_hash)
@@ -5309,7 +5635,7 @@ impl CommandHandler {
 
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_command_transaction("command.CancelRun", journal.id.clone())
+                    .begin_run_command("command.CancelRun", journal, c.run_id)
                     .await?;
                 record_command_journal_tx(&mut tx, journal).await?;
 
@@ -5916,16 +6242,21 @@ impl CommandHandler {
 
                 // P083: request_id is required; fail closed per command_idempotency_contract_v1.
                 // TTL=300s per command_idempotency_contract_v1.ttl_seconds.approvals.resolve.
-                // boundary-no-op: mandatory P083 leases keep the historical P081 replay preflight unchanged.
-                let req_id = c.request_id.as_deref().ok_or_else(|| {
+                let approval_req_id_str = c.request_id.as_deref().ok_or_else(|| {
                     anyhow!(
                         "MISSING_REQUEST_ID: request_id is required for ResolveApproval per \
                      command_idempotency_contract_v1; supply a lowercase UUIDv4"
                     )
                 })?;
-                validate_caller_request_id(req_id)?;
+                validate_caller_request_id(approval_req_id_str)?;
 
-                let (intent_hash, expires_at) = {
+                let fresh_request;
+                let (p083_intent_hash, p083_expires_at, p083_generation): (
+                    Option<String>,
+                    Option<String>,
+                    Option<i64>,
+                ) = {
+                    let req_id = approval_req_id_str;
                     let principal_id = &caller.principal_id;
                     let intent_hash = canonical_intent_hash(&[
                         (
@@ -5941,13 +6272,16 @@ impl CommandHandler {
                             serde_json::Value::String(action_name.to_string()),
                         ),
                     ]);
-                    if let Some(existing) = command_idempotency::find_active_by_request(
+                    let leases = Box::pin(command_idempotency::operator_leases(
                         &self.pool,
                         principal_id,
                         req_id,
-                    )
-                    .await?
-                    {
+                        "approvals.resolve",
+                        &intent_hash,
+                    ))
+                    .await?;
+                    fresh_request = leases.active.is_none();
+                    if let Some(existing) = leases.active {
                         if existing.command != "approvals.resolve"
                             || existing.intent_hash != intent_hash
                         {
@@ -5958,19 +6292,9 @@ impl CommandHandler {
                         }
                         if existing.lease_state == "committed" {
                             tracing::info!(request_id = %req_id, "ResolveApproval: replaying committed lease");
-                            let outcome: serde_json::Value =
-                                serde_json::from_str(existing.outcome_json.as_deref().context(
-                                    "IDEMPOTENCY_REPLAY_CORRUPT: committed approval has no outcome",
-                                )?)
-                                .context("IDEMPOTENCY_REPLAY_CORRUPT: invalid approval outcome")?;
-                            let journal_id = outcome["journal_id"].as_str().filter(|id| !id.is_empty())
-                                .context("IDEMPOTENCY_REPLAY_CORRUPT: approval outcome missing journal_id")?;
-                            return Err(CommittedApprovalReplay {
-                                command_journal_id: journal_id.to_owned(),
-                                was_approved: c.decision == ApprovalResolutionDecision::Approved,
-                                approval_id: c.approval_id,
-                            }
-                            .into());
+                            let replay =
+                                Box::pin(approval_replay(&self.pool, &existing, &c)).await?;
+                            return Err(replay.into());
                         } else if existing.lease_state == "failed" {
                             let failure_code = existing.failure_code.clone().unwrap_or_default();
                             anyhow::bail!(
@@ -5995,15 +6319,10 @@ impl CommandHandler {
                         }
                     }
                     // Same-intent alias: check if a different request_id already committed this resolution.
-                    if let Some(canonical) = command_idempotency::find_committed_by_intent(
-                        &self.pool,
-                        principal_id,
-                        "approvals.resolve",
-                        &intent_hash,
-                    )
-                    .await?
-                    {
+                    if let Some(canonical) = leases.committed {
                         if canonical.request_id != *req_id {
+                            let replay =
+                                Box::pin(approval_replay(&self.pool, &canonical, &c)).await?;
                             command_idempotency::insert_alias(
                                 &self.pool,
                                 principal_id,
@@ -6013,53 +6332,20 @@ impl CommandHandler {
                                 &canonical.request_id,
                             )
                             .await?;
-                            tracing::info!(request_id = %req_id, "ResolveApproval: alias replay for same-intent committed lease");
-                            // P081/P083: The intent was committed, but if the approval is now
-                            // terminal, the caller must receive ApprovalNotActionable rather than
-                            // a silent Ok. This preserves P081 conflict semantics where a new
-                            // caller request against an already-resolved approval gets a typed
-                            // conflict code regardless of whether the intent hash matches.
-                            let current = approvals::find_by_id(&self.pool, c.approval_id).await?;
-                            if let Some(a) = current {
-                                if !matches!(
-                                    a.decision,
-                                    ApprovalDecision::Pending | ApprovalDecision::Requested
-                                ) {
-                                    return Err(
-                                        ApprovalResolutionConflict::ApprovalNotActionable {
-                                            approval_id: c.approval_id,
-                                            journal_id: journal.id.clone(),
-                                        }
-                                        .into(),
-                                    );
-                                }
+                            // P081 requires a typed conflict for a different request
+                            // against an already resolved approval. No journal was
+                            // created for this alias, so refer to the committed one.
+                            return Err(ApprovalResolutionConflict::ApprovalNotActionable {
+                                approval_id: c.approval_id,
+                                journal_id: replay.command_journal_id,
                             }
-                            let result = match c.decision {
-                                ApprovalResolutionDecision::Approved => {
-                                    CommandResult::StageApproved {
-                                        approval_id: c.approval_id,
-                                    }
-                                }
-                                ApprovalResolutionDecision::Rejected => {
-                                    CommandResult::StageRejected {
-                                        approval_id: c.approval_id,
-                                    }
-                                }
-                            };
-                            return Ok(result);
+                            .into());
                         }
                     }
                     // P083-HARDEN-007: approvals.resolve retry_allowed=Never.
                     // A new same-intent request after a terminal failure is denied per the
                     // centralized failed-terminal retry policy table.
-                    if let Some(failed) = command_idempotency::find_failed_by_intent(
-                        &self.pool,
-                        principal_id,
-                        "approvals.resolve",
-                        &intent_hash,
-                    )
-                    .await?
-                    {
+                    if let Some(failed) = leases.failed {
                         anyhow::bail!(
                             "IDEMPOTENCY_TERMINAL_FAILURE: approvals.resolve previously failed for \
                              this intent (failed_request_id={}, failure_code={}); retry is not \
@@ -6069,8 +6355,9 @@ impl CommandHandler {
                         );
                     }
                     let expires_at = (now + chrono::Duration::seconds(300)).to_rfc3339();
-                    (intent_hash, expires_at)
+                    (Some(intent_hash), Some(expires_at), Some(1i64))
                 };
+                let mut p083_active_gen = p083_generation;
 
                 let p039 = crate::run_carry_forward::approval::resolution_evidence(
                     &self.pool,
@@ -6078,40 +6365,94 @@ impl CommandHandler {
                     &c.stage_id,
                 )
                 .await?;
-                let has_post_tasks = if decision == ApprovalDecision::Granted {
-                    self.check_has_post_approval_tasks(c.run_id, &c.stage_id)
+                let post_approval = if decision == ApprovalDecision::Granted {
+                    self.inspect_post_approval_tasks(c.run_id, &c.stage_id)
                         .await
                 } else {
-                    false
+                    PostApprovalInspection::default()
                 };
 
                 let tx_started = Instant::now();
+                let direct = if fresh_request && journal.mcp_idempotency_key.is_none()
+                    && journal.mcp_idempotency_request_hash.is_none() {
+                    post_approval.prepared.as_ref()
+                        .and_then(|plan| plan.plain_manual_gate(c.run_id, &c.stage_id))
+                } else {
+                    None
+                };
+                if let Some((workflow, catalog, path)) = direct {
+                    let current = command_journal::approval(&self.pool,c.approval_id).await?;
+                    if current.is_some_and(|a| a.run_id==c.run_id && a.stage_id==c.stage_id
+                        && a.decision==ApprovalDecision::Requested && a.expires_at.is_none())
+                    {
+                        let (policy_mode, fixture_version) = match &self.boundary_policy {
+                            Some(p) => (p.mode().to_string(),p.fixture_digest().to_string()),
+                            None => ("legacy_compat".to_string(),"embedded".to_string()),
+                        };
+                        let grant = command_journal::ApprovalGrant {
+                            command: &c, caller, journal_id: &journal.id,
+                            payload_json: &journal.payload_json, created_at: journal.created_at,
+                            at: now, intent_hash: p083_intent_hash.as_deref().context("missing approval intent")?,
+                            workflow, catalog, catalog_path: Some(path),
+                            policy_mode:&policy_mode, fixture_version:&fixture_version, capacity:&self.capacity_config,
+                        };
+                        if let Some(saved) = Box::pin(self.db_writer.grant_manual(&grant)).await? {
+                            let acknowledged = db::writer::owner::trace_mono_us();
+                            self.work_queue.notify_ready();
+                            crate::work_queue::trace_advance_enqueued(
+                                Some(c.run_id), &saved.work_id, "command.ResolveApproval", Some(&journal.id),
+                                saved.requested_mono_us, acknowledged,
+                            );
+                            db::pool::log_write_transaction("command.ResolveApproval", tx_started);
+                            db::metrics::record_p081_boundary_commit_transaction_latency(
+                                "graphql_mutation", action_name, "committed", tx_started.elapsed(),
+                            );
+                            self.work_queue.publish_scheduler_notification(saved.scheduler);
+                            let _ = self.events.send(DomainEvent::StageStatusChanged {
+                                run_id: c.run_id, stage_execution_id:saved.stage, status: StageStatus::Completed,
+                            });
+                            let _ = self.events.send(DomainEvent::RunStatusChanged {
+                                run_id: c.run_id, status: RunStatus::Running,
+                            });
+                            let _ = self.events.send(DomainEvent::ApprovalResolved {
+                                approval_id: c.approval_id, decision,
+                            });
+                            return Ok(CommandResult::StageApproved { approval_id:c.approval_id });
+                        }
+                    }
+                }
                 let mut tx = self
-                    .begin_command_transaction("command.ResolveApproval", journal.id.clone())
+                    .begin_run_command("command.ResolveApproval", journal, c.run_id)
                     .await?;
 
                 // P083: acquire idempotency lease inside transaction (atomic with settlement).
                 // Try reacquire first (handles expired-pending recovery); fall back to fresh acquire.
-                let gen = match command_idempotency::reacquire_expired_tx(
-                    &mut tx,
-                    &caller.principal_id,
-                    req_id,
-                    "approvals.resolve",
-                    &intent_hash,
-                    &expires_at,
-                )
-                .await?
-                {
-                    Some(generation) => generation,
-                    None => {
+                if let (Some(ref req_id), Some(ref intent_hash), Some(ref expires_at), Some(gen)) = (
+                    &c.request_id,
+                    &p083_intent_hash,
+                    &p083_expires_at,
+                    p083_generation,
+                ) {
+                    let reacquired = command_idempotency::reacquire_expired_tx(
+                        &mut tx,
+                        &caller.principal_id,
+                        req_id,
+                        "approvals.resolve",
+                        intent_hash,
+                        expires_at,
+                    )
+                    .await?;
+                    if let Some(new_gen) = reacquired {
+                        p083_active_gen = Some(new_gen);
+                    } else {
                         let acquired = command_idempotency::acquire_tx(
                             &mut tx,
                             &caller.principal_id,
                             req_id,
                             "approvals.resolve",
-                            &intent_hash,
-                            1,
-                            &expires_at,
+                            intent_hash,
+                            gen,
+                            expires_at,
                         )
                         .await?;
                         if !acquired {
@@ -6121,9 +6462,8 @@ impl CommandHandler {
                                 req_id
                             );
                         }
-                        1
                     }
-                };
+                }
 
                 // P081: check terminal state BEFORE command_journal::record_tx so that
                 // denied/terminal attempts create zero command_journal rows.
@@ -6141,16 +6481,63 @@ impl CommandHandler {
                         // P083: when using request_id, the fast-path check already replayed
                         // committed leases. If we reach here with a terminal approval, fail the
                         // lease and commit to prevent future spurious retries.
-                        command_idempotency::fail_lease_tx(
-                            &mut tx,
-                            &caller.principal_id,
-                            req_id,
-                            gen,
-                            "approval_not_actionable",
-                        )
-                        .await
-                        .ok();
-                        tx.commit().await?;
+                        if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
+                            command_idempotency::fail_operator_tx(
+                                &mut tx,
+                                &caller.principal_id,
+                                req_id,
+                                gen,
+                                "approval_not_actionable",
+                            )
+                            .await?;
+                            tx.commit().await?;
+                        } else {
+                            // P081 committed-unack replay: if the caller supplied an idempotency
+                            // key, check whether this key was committed by a prior attempt.
+                            if let Some(ref key) = c.idempotency_key {
+                                let caller_fp = {
+                                    let canonical = format!(
+                                        "{}\x1e{}",
+                                        journal.caller_principal_id.as_deref().unwrap_or(""),
+                                        journal.caller_class.as_deref().unwrap_or("")
+                                    );
+                                    let mut h = Sha256::new();
+                                    h.update(canonical.as_bytes());
+                                    format!("{:x}", h.finalize())
+                                };
+                                if let Ok(Some(record)) =
+                                    approval_mutation_idempotency::find_by_key_tx(&mut tx, key)
+                                        .await
+                                {
+                                    if record.approval_id == c.approval_id.to_string()
+                                        && record.action == action_name
+                                        && record.caller_fingerprint == caller_fp
+                                    {
+                                        drop(tx);
+                                        db::pool::log_write_transaction(
+                                            "command.ResolveApproval",
+                                            tx_started,
+                                        );
+                                        db::metrics::record_p081_boundary_commit_transaction_latency(
+                                            "graphql_mutation",
+                                            action_name,
+                                            "idempotency_replay",
+                                            tx_started.elapsed(),
+                                        );
+                                        let was_approved = matches!(
+                                            c.decision,
+                                            ApprovalResolutionDecision::Approved
+                                        );
+                                        return Err(anyhow::Error::new(CommittedApprovalReplay {
+                                            command_journal_id: record.command_journal_id.clone(),
+                                            was_approved,
+                                            approval_id: c.approval_id,
+                                        }));
+                                    }
+                                }
+                            }
+                            drop(tx);
+                        }
                         db::pool::log_write_transaction("command.ResolveApproval", tx_started);
                         db::metrics::record_p081_boundary_commit_transaction_latency(
                             "graphql_mutation",
@@ -6166,16 +6553,19 @@ impl CommandHandler {
                     }
                     None => {
                         // P083: fail lease and commit before returning not-found error.
-                        command_idempotency::fail_lease_tx(
-                            &mut tx,
-                            &caller.principal_id,
-                            req_id,
-                            gen,
-                            "approval_not_found",
-                        )
-                        .await
-                        .ok();
-                        tx.commit().await?;
+                        if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
+                            command_idempotency::fail_operator_tx(
+                                &mut tx,
+                                &caller.principal_id,
+                                req_id,
+                                gen,
+                                "approval_not_found",
+                            )
+                            .await?;
+                            tx.commit().await?;
+                        } else {
+                            drop(tx);
+                        }
                         db::pool::log_write_transaction("command.ResolveApproval", tx_started);
                         db::metrics::record_p081_boundary_commit_transaction_latency(
                             "graphql_mutation",
@@ -6192,16 +6582,19 @@ impl CommandHandler {
                         c.approval_id, c.run_id, c.stage_id, approval.run_id, approval.stage_id
                     );
                     // P083: fail lease and commit before returning provenance-mismatch error.
-                    command_idempotency::fail_lease_tx(
-                        &mut tx,
-                        &caller.principal_id,
-                        req_id,
-                        gen,
-                        "provenance_mismatch",
-                    )
-                    .await
-                    .ok();
-                    tx.commit().await?;
+                    if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
+                        command_idempotency::fail_operator_tx(
+                            &mut tx,
+                            &caller.principal_id,
+                            req_id,
+                            gen,
+                            "provenance_mismatch",
+                        )
+                        .await?;
+                        tx.commit().await?;
+                    } else {
+                        drop(tx);
+                    }
                     db::pool::log_write_transaction("command.ResolveApproval", tx_started);
                     db::metrics::record_p081_boundary_commit_transaction_latency(
                         "graphql_mutation",
@@ -6230,6 +6623,7 @@ impl CommandHandler {
                     .await?;
 
                 let mut stage_status_event = None;
+                let mut resumed_run = false;
                 let mut export_loopback_state = false;
                 let mut should_enqueue_advance = decision == ApprovalDecision::Granted;
                 let run_stages = stages::list_by_run_tx(&mut tx, authoritative_run_id).await?;
@@ -6241,6 +6635,13 @@ impl CommandHandler {
                             && p039.as_ref().is_none_or(|fresh| fresh.stage == s.id)
                     }) {
                         if stage.stage_type.as_deref() == Some("manual_gate") {
+                            let has_post_tasks = Self::current_post_approval_tasks_tx(
+                                &mut tx,
+                                &post_approval,
+                                authoritative_run_id,
+                                &stage.stage_id,
+                            )
+                            .await;
                             if has_post_tasks {
                                 stages::update_status_tx(&mut tx, stage.id, StageStatus::Running)
                                     .await?;
@@ -6251,6 +6652,10 @@ impl CommandHandler {
                                     stage.id,
                                     StageSettlementKind::Completed,
                                     now,
+                                )
+                                .await?;
+                                resumed_run = runs::resume_granted_gate_tx(
+                                    &mut tx, authoritative_run_id, stage.id, approval.id,
                                 )
                                 .await?;
                                 stage_status_event = Some((stage.id, StageStatus::Completed));
@@ -6280,7 +6685,7 @@ impl CommandHandler {
                             should_enqueue_advance = true;
                             if stage.stage_id == "state_11_manual_release" {
                                 sqlx::query(
-                                    "UPDATE runs SET status = ?1, current_state = ?2 WHERE id = ?3",
+                                    "UPDATE runs SET status = $1, current_state = $2 WHERE id = $3",
                                 )
                                 .bind(RunStatus::Running.to_string())
                                 .bind("state_10_implementation_refined")
@@ -6310,11 +6715,14 @@ impl CommandHandler {
                     }
                 }
 
+                let mut advance_trace = None;
                 if should_enqueue_advance {
-                    work_items::enqueue_tx(
+                    let advance_work_item_id = uuid::Uuid::new_v4().to_string();
+                    let advance_requested_mono_us = db::writer::owner::trace_mono_us();
+                    work_items::enqueue_coupled(
                         &mut tx,
                         &WorkItem {
-                            id: uuid::Uuid::new_v4().to_string(),
+                            id: advance_work_item_id.clone(),
                             kind: WorkItemKind::AdvanceRun,
                             payload_json: serde_json::json!({
                                 "run_id": authoritative_run_id.to_string()
@@ -6330,6 +6738,7 @@ impl CommandHandler {
                         },
                     )
                     .await?;
+                    advance_trace = Some((advance_work_item_id, advance_requested_mono_us));
                 }
                 projections::refresh_approval_resolution_tx(
                     &mut tx,
@@ -6347,21 +6756,74 @@ impl CommandHandler {
                 )
                 .await?;
 
-                // P083: commit idempotency lease atomically with settlement.
-                let outcome = serde_json::json!({
-                    "approval_id": c.approval_id.to_string(),
-                    "decision": action_name,
-                    "journal_id": journal.id,
-                    "request_id": req_id,
-                });
-                command_idempotency::commit_tx(
-                    &mut tx,
-                    &caller.principal_id,
-                    req_id,
-                    gen,
-                    &outcome.to_string(),
-                )
-                .await?;
+                // P083/P081 idempotency record — mutually exclusive: P083 takes precedence.
+                if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
+                    // P083: commit idempotency lease atomically with settlement.
+                    let outcome = serde_json::json!({
+                        "approval_id": c.approval_id,
+                        "run_id": authoritative_run_id,
+                        "stage_id": authoritative_stage_id,
+                        "decision": action_name,
+                        "advance_work_item_id": advance_trace.as_ref().map(|(id, _)| id),
+                        "journal_id": journal.id,
+                        "request_id": req_id,
+                    });
+                    let committed = command_idempotency::commit_tx(
+                        &mut tx,
+                        &caller.principal_id,
+                        req_id,
+                        gen,
+                        &outcome.to_string(),
+                    )
+                    .await?;
+                    anyhow::ensure!(committed, "approval lost its command lease");
+                } else if let Some(ref key) = c.idempotency_key {
+                    // P081 Phase 5: idempotency record in same transaction as settlement.
+                    // SEC-P081-001: SHA-256 over canonical fields separated by RS (0x1E).
+                    let caller_fp = {
+                        let canonical = format!(
+                            "{}\x1e{}",
+                            journal.caller_principal_id.as_deref().unwrap_or(""),
+                            journal.caller_class.as_deref().unwrap_or("")
+                        );
+                        let mut h = Sha256::new();
+                        h.update(canonical.as_bytes());
+                        format!("{:x}", h.finalize())
+                    };
+                    // SEC-P081-M002: canonical request hash for conflict detection.
+                    let req_hash = {
+                        let canonical = format!(
+                            "{}\x1e{}\x1e{}\x1e{}",
+                            action_name,
+                            c.approval_id,
+                            journal.caller_class.as_deref().unwrap_or(""),
+                            journal.caller_principal_id.as_deref().unwrap_or(""),
+                        );
+                        let mut h = Sha256::new();
+                        h.update(canonical.as_bytes());
+                        format!("{:x}", h.finalize())
+                    };
+                    let record = approval_mutation_idempotency::build_record(
+                        key,
+                        &c.approval_id.to_string(),
+                        action_name,
+                        &caller_fp,
+                        journal.request_id.as_deref(),
+                        Some(&req_hash),
+                        &journal.id,
+                        None,
+                    );
+                    approval_mutation_idempotency::insert_tx(&mut tx, &record)
+                        .await
+                        .map_err(|e| {
+                            let msg = e.to_string();
+                            if msg.contains("UNIQUE") || msg.contains("unique") {
+                                anyhow::anyhow!("IDEMPOTENCY_CONFLICT")
+                            } else {
+                                anyhow::anyhow!("idempotency insert failed: {e}")
+                            }
+                        })?;
+                }
 
                 // P081 Phase 3: audit_log row for the allowed approval resolution.
                 // Committed in the same write unit as command_journal and settlement.
@@ -6431,6 +6893,16 @@ impl CommandHandler {
 
                 command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
                 tx.commit().await?;
+                let advance_acknowledged_mono_us = db::writer::owner::trace_mono_us();
+                if should_enqueue_advance {
+                    self.work_queue.notify_ready();
+                }
+                if let Some((work_item_id, requested_mono_us)) = advance_trace {
+                    crate::work_queue::trace_advance_enqueued(
+                        Some(authoritative_run_id), &work_item_id, "command.ResolveApproval", Some(&journal.id),
+                        requested_mono_us, advance_acknowledged_mono_us,
+                    );
+                }
                 db::pool::log_write_transaction("command.ResolveApproval", tx_started);
                 db::metrics::record_p081_boundary_commit_transaction_latency(
                     "graphql_mutation",
@@ -6445,6 +6917,12 @@ impl CommandHandler {
                         run_id: authoritative_run_id,
                         stage_execution_id,
                         status,
+                    });
+                }
+                if resumed_run {
+                    let _ = self.events.send(DomainEvent::RunStatusChanged {
+                        run_id: authoritative_run_id,
+                        status: RunStatus::Running,
                     });
                 }
                 let _ = self.events.send(DomainEvent::ApprovalResolved {
@@ -6948,21 +7426,40 @@ impl CommandHandler {
                 old_stage.status
             ));
         }
+        let next_attempt_number = matching_stages
+            .iter()
+            .map(|s| s.attempt_number)
+            .max()
+            .unwrap_or(old_stage.attempt_number)
+            + 1;
+
         let now = Utc::now();
-        let retry = PreparedStageRetry::new(
-            old_stage,
-            matching_stages.iter().copied(),
-            None,
-            retry_reason,
-            "",
-            now,
-        );
-        let new_stage = &retry.stage;
-        let next_attempt_number = new_stage.attempt_number;
+        let new_stage = StageExecution {
+            id: domain::ids::StageExecutionId::new(),
+            run_id,
+            stage_id: old_stage.stage_id.clone(),
+            label: old_stage.label.clone(),
+            status: StageStatus::Pending,
+            iteration: old_stage.iteration,
+            attempt_number: next_attempt_number,
+            settlement_kind: None,
+            started_at: now,
+            completed_at: None,
+            owner_agent: old_stage.owner_agent.clone(),
+            provider: old_stage.provider.clone(),
+            model: old_stage.model.clone(),
+            stage_type: old_stage.stage_type.clone(),
+            validation_failure_json: None,
+            evidence_packet_json: None,
+            recovery_snapshot_json: None,
+            retry_reason: Some(retry_reason.into()),
+        };
+        let retry_advance_work_item_id = new_stage.id.to_string();
         let retry_invoke_work_item_id = format!("p058-invoke:{}:0", new_stage.id);
+        let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
         let retry_tx_started = Instant::now();
         let mut retry_tx = self
-            .begin_command_transaction("command.RetryStage", journal.id.clone())
+            .begin_run_command("command.RetryStage", journal, run_id)
             .await?;
         record_command_journal_tx(&mut retry_tx, journal).await?;
         apply_quota_retry_budget_for_stage_tx(
@@ -6980,10 +7477,34 @@ impl CommandHandler {
             now,
         )
         .await?;
-        stages::insert_tx(&mut retry_tx, new_stage).await?;
-        retry
-            .record_authority_tx(&mut retry_tx, Some(journal_id))
-            .await?;
+        stages::insert_tx(&mut retry_tx, &new_stage).await?;
+        retry_stage_execution_authorities::supersede_active_for_stage_tx(
+            &mut retry_tx,
+            run_id,
+            stage_id,
+            now,
+            "superseded_by_new_retry",
+        )
+        .await?;
+        retry_stage_execution_authorities::create_tx(
+            &mut retry_tx,
+            &RetryStageExecutionAuthority {
+                id: retry_authority_id.clone(),
+                run_id,
+                stage_id: stage_id.to_string(),
+                target_stage_execution_id: new_stage.id,
+                entry_kind: RetryAuthorityEntryKind::FullStageRetry,
+                source_command_journal_id: Some(journal_id.to_string()),
+                source_retry_work_item_id: Some(retry_advance_work_item_id.clone()),
+                source_invoke_work_item_id: None,
+                source_agent_execution_id: None,
+                authority_state: RetryAuthorityState::Active,
+                created_at: now,
+                updated_at: now,
+                terminal_reason: None,
+            },
+        )
+        .await?;
         artifact_contracts::mark_active_claims_superseded_pending_retry_for_stage_tx(
             &mut retry_tx,
             run_id,
@@ -6992,7 +7513,12 @@ impl CommandHandler {
             journal_id,
         )
         .await?;
-        retry.mark_run_running_tx(&mut retry_tx).await?;
+        sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
+            .bind(RunStatus::Running.to_string())
+            .bind(stage_id)
+            .bind(run_id.to_string())
+            .execute(&mut **retry_tx)
+            .await?;
         supersede_current_workflow_conflict_for_stage_retry_tx(
             &mut retry_tx,
             run_id,
@@ -7029,9 +7555,31 @@ impl CommandHandler {
         } else {
             None
         };
-        work_items::enqueue_tx(
+        work_items::enqueue_coupled(
             &mut retry_tx,
-            &retry.advance_work_item(old_stage.id, retry_reason)?,
+            &WorkItem {
+                id: retry_advance_work_item_id.clone(),
+                kind: WorkItemKind::AdvanceRun,
+                payload_json: serde_json::json!({
+                    "schema_version": "advance_run_payload.v1",
+                    "run_id": run_id.to_string(),
+                    "stage_id": stage_id,
+                    "target_stage_execution_id": new_stage.id.to_string(),
+                    "retry_authority_id": retry_authority_id,
+                    "source_stage_execution_id": old_stage.id.to_string(),
+                    "source_work_item_id": retry_advance_work_item_id,
+                    "enqueue_reason": "retry_stage",
+                    "reason": retry_reason
+                })
+                .to_string(),
+                status: WorkItemStatus::Pending,
+                run_id: Some(run_id),
+                stage_id: Some(stage_id.to_string()),
+                created_at: now,
+                scheduled_at: now,
+                attempt_count: 0,
+                last_error: None,
+            },
         )
         .await?;
         command_journal::complete_entry_tx(&mut retry_tx, &journal.id, Utc::now()).await?;
@@ -7386,19 +7934,38 @@ impl CommandHandler {
                         runtime_facts.as_ref(),
                     )
                 });
+        let next_attempt_number = matching_stages
+            .iter()
+            .map(|s| s.attempt_number)
+            .max()
+            .unwrap_or(old_stage.attempt_number)
+            + 1;
         let now = Utc::now();
-        let retry = PreparedStageRetry::new(
-            &old_stage,
-            matching_stages.iter().copied(),
-            Some(agent_execution_id),
-            &format!("operator_targeted_retry:{}", target_exec.agent_id),
-            "p058-targeted-retry",
-            now,
+        let new_stage = StageExecution {
+            id: domain::ids::StageExecutionId::new(),
+            run_id,
+            stage_id: old_stage.stage_id.clone(),
+            label: old_stage.label.clone(),
+            status: StageStatus::Running,
+            iteration: old_stage.iteration,
+            attempt_number: next_attempt_number,
+            settlement_kind: None,
+            started_at: now,
+            completed_at: None,
+            owner_agent: old_stage.owner_agent.clone(),
+            provider: old_stage.provider.clone(),
+            model: old_stage.model.clone(),
+            stage_type: old_stage.stage_type.clone(),
+            validation_failure_json: None,
+            evidence_packet_json: None,
+            recovery_snapshot_json: None,
+            retry_reason: Some(format!("operator_targeted_retry:{}", target_exec.agent_id)),
+        };
+        let retry_work_item_id = format!(
+            "p058-targeted-retry:{}:{}",
+            new_stage.id, agent_execution_id
         );
-        let new_stage = &retry.stage;
-        let next_attempt_number = new_stage.attempt_number;
-        let retry_work_item_id = retry.work_item_id.clone();
-        let retry_authority_id = retry.authority_id.clone();
+        let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
         if retry_payload.as_object().is_some() {
             sanitize_targeted_retry_invoke_payload(
                 &mut retry_payload,
@@ -7434,12 +8001,38 @@ impl CommandHandler {
                 );
             }
             if let Some(fallback) = provider_fallback {
-                fallback.apply_binding(object, MissingBackendField::KeepSource);
+                object.insert(
+                    "backend_profile_id".into(),
+                    serde_json::json!(fallback.backend_profile_id.clone()),
+                );
+                object.insert(
+                    "provider".into(),
+                    serde_json::json!(fallback.provider.clone()),
+                );
+                object.insert("model".into(), serde_json::json!(fallback.model.clone()));
+                if let Some(effort) = fallback.effort.clone() {
+                    object.insert("effort".into(), serde_json::json!(effort));
+                }
+                if let Some(max_turns) = fallback.max_turns {
+                    object.insert("max_turns".into(), serde_json::json!(max_turns));
+                }
+                if let Some(temperature) = fallback.temperature {
+                    object.insert("temperature".into(), serde_json::json!(temperature));
+                }
                 if let Some(targeted_retry) = object
                     .get_mut("targeted_retry")
                     .and_then(serde_json::Value::as_object_mut)
                 {
-                    targeted_retry.insert("provider_fallback".into(), fallback.provenance());
+                    targeted_retry.insert(
+                        "provider_fallback".into(),
+                        serde_json::json!({
+                            "reason": fallback.reason,
+                            "from_backend_profile_id": fallback.from_backend_profile_id,
+                            "from_provider": fallback.from_provider,
+                            "to_backend_profile_id": fallback.backend_profile_id,
+                            "to_provider": fallback.provider,
+                        }),
+                    );
                 }
             }
 
@@ -7496,7 +8089,7 @@ impl CommandHandler {
 
         let retry_tx_started = Instant::now();
         let mut retry_tx = self
-            .begin_command_transaction("command.RetryAgentExecution", journal.id.clone())
+            .begin_run_command("command.RetryAgentExecution", journal, run_id)
             .await?;
         record_command_journal_tx(&mut retry_tx, journal).await?;
         // P083: narrow-path idempotency — acquire or reacquire inside the retry transaction
@@ -7526,14 +8119,7 @@ impl CommandHandler {
                     )
                     .await?;
                     if !acquired {
-                        command_journal::fail_entry_tx(
-                            &mut retry_tx,
-                            &journal.id,
-                            Utc::now(),
-                            "idempotency_in_flight",
-                        )
-                        .await?;
-                        retry_tx.commit().await?;
+                        retry_tx.rollback().await?;
                         anyhow::bail!(
                             "IDEMPOTENCY_IN_FLIGHT: concurrent narrow retry for request_id {}",
                             idempotency.request_id
@@ -7550,10 +8136,33 @@ impl CommandHandler {
             journal_id,
         )
         .await?;
-        retry
-            .start_targeted_tx(&mut retry_tx, old_stage.id, Some(journal_id))
+        stages::settle_tx(
+            &mut retry_tx,
+            old_stage.id,
+            StageSettlementKind::Skipped,
+            now,
+        )
+        .await?;
+        stages::insert_tx(&mut retry_tx, &new_stage).await?;
+        let authority = retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
+            &mut retry_tx,
+            run_id,
+            stage_id,
+            new_stage.id,
+            Some(journal_id.to_string()),
+            None,
+            retry_work_item_id.clone(),
+            Some(agent_execution_id.to_string()),
+            now,
+        )
+        .await?;
+        debug_assert_eq!(authority.id, retry_authority_id);
+        sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
+            .bind(RunStatus::Running.to_string())
+            .bind(stage_id)
+            .bind(run_id.to_string())
+            .execute(&mut **retry_tx)
             .await?;
-        retry.mark_run_running_tx(&mut retry_tx).await?;
         // P065: create parent binding + child delivery for targeted retry
         let retry_instruction_binding_id = if let Some(instruction_text) = validated_instruction {
             let binding = retry_operator_instructions::create_for_retry_attempt_tx(
@@ -7600,7 +8209,18 @@ impl CommandHandler {
         };
         work_items::enqueue_tx(
             &mut retry_tx,
-            &retry.work_item(WorkItemKind::InvokeAgent, &retry_payload)?,
+            &WorkItem {
+                id: retry_work_item_id.clone(),
+                kind: WorkItemKind::InvokeAgent,
+                payload_json: serde_json::to_string(&retry_payload)?,
+                status: WorkItemStatus::Pending,
+                run_id: Some(run_id),
+                stage_id: Some(stage_id.to_string()),
+                created_at: now,
+                scheduled_at: now,
+                attempt_count: 0,
+                last_error: None,
+            },
         )
         .await?;
         // This compact scheduler projection is part of the retry transaction and
@@ -7618,26 +8238,24 @@ impl CommandHandler {
         // P083: commit the narrow idempotency lease inside the same transaction.
         if let Some(ref idempotency) = narrow_idempotency {
             let outcome = serde_json::json!({
-                "run_id": run_id.to_string(),
+                "command": "stages.retry",
+                "run_id": run_id,
                 "stage_id": stage_id,
+                "request_id": idempotency.request_id,
                 "journal_id": journal.id,
+                "retry_work_item_id": retry_work_item_id,
+                "retry_instruction_binding_id": retry_instruction_binding_id,
             })
             .to_string();
-            if let Err(e) = command_idempotency::commit_tx(
+            let committed = command_idempotency::commit_tx(
                 &mut retry_tx,
                 &idempotency.principal_id,
                 &idempotency.request_id,
                 narrow_active_gen,
                 &outcome,
             )
-            .await
-            {
-                tracing::warn!(
-                    request_id = %idempotency.request_id,
-                    error = %e,
-                    "RetryAgentExecution: narrow idempotency commit_tx failed"
-                );
-            }
+            .await?;
+            anyhow::ensure!(committed, "targeted retry lost its command lease");
         }
         command_journal::complete_entry_tx(&mut retry_tx, &journal.id, Utc::now()).await?;
         retry_tx.commit().await?;
@@ -7701,22 +8319,56 @@ impl CommandHandler {
         Ok(())
     }
 
-    /// P044 §3d helper: Check whether the workflow plan for the given run has
-    /// `post_approval_tasks` on the state identified by `stage_id`.
-    ///
-    /// Returns `false` on any error (run not found, missing paths, plan compile
-    /// failure, state not found) so that the caller falls back to the existing
-    /// "settle as Completed" behaviour.
-    async fn check_has_post_approval_tasks(&self, run_id: RunId, stage_id: &str) -> bool {
+    /// Prepare only immutable facts. Unsupported contexts retain the existing
+    /// pre-transaction inspection and its false-on-error behavior.
+    async fn inspect_post_approval_tasks(
+        &self,
+        run_id: RunId,
+        stage_id: &str,
+    ) -> PostApprovalInspection {
         let run = match runs::find_by_id(&self.pool, run_id).await {
-            Ok(Some(r)) => r,
+            Ok(Some(r)) => Arc::new(r),
+            _ => {
+                warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found");
+                return PostApprovalInspection::default();
+            }
+        };
+        let prepared = post_approval_preparation::prepare(Arc::clone(&run), stage_id).await;
+        let fallback = if prepared.is_none() {
+            Self::has_post_approval_tasks_for_run(&run, stage_id)
+        } else {
+            false
+        };
+        PostApprovalInspection { prepared, fallback }
+    }
+
+    async fn current_post_approval_tasks_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        inspection: &PostApprovalInspection,
+        run_id: RunId,
+        stage_id: &str,
+    ) -> bool {
+        let Some(prepared) = inspection.prepared.as_ref() else {
+            return inspection.fallback;
+        };
+        let run = match runs::find_by_id_tx(tx, run_id).await {
+            Ok(Some(run)) => run,
             _ => {
                 warn!(run_id = %run_id, "check_has_post_approval_tasks: run not found");
                 return false;
             }
         };
+        match prepared.facts_for(&run, stage_id) {
+            Some(facts) => facts.any,
+            None => Self::has_post_approval_tasks_for_run(&run, stage_id),
+        }
+    }
 
-        let plan = match compile_run_plan_for_run(&run) {
+    /// Preserve the canonical warning/false behavior for failures or a stale
+    /// preparation. This function never downgrades an invalid frozen quartet.
+    fn has_post_approval_tasks_for_run(run: &Run, stage_id: &str) -> bool {
+        let run_id = run.id;
+        let plan = match compile_run_plan_for_run(run) {
             Ok(Some(plan)) => plan,
             Ok(None) => return false,
             Err(e) => {
@@ -7780,47 +8432,191 @@ impl CommandHandler {
             ),
         ]);
 
-        let lifecycle = LifecycleCommand {
-            name: "provider_session.shutdown",
-            write_context: "command.ShutdownProviderSession",
-            in_flight_label: "shutdown request",
-            principal_id,
-            request_id: &c.request_id,
-            intent_hash: &intent_hash,
-        };
-        if let Some(result) = lifecycle
-            .replay(
-                &self.pool,
-                ReplayDiagnostics::Shutdown(&c.provider_session_id),
-                |replay| {
-                    let cancellation_epoch = replay.cancellation_epoch()?;
-                    let journal_id = replay.journal_id()?;
-                    let idempotency_request_id = replay.request_id.to_owned();
-                    if replay.value["held"].as_bool().unwrap_or(false) {
-                        let operator_next_step_code = replay.value["operator_next_step_code"]
-                            .as_str()
-                            .unwrap_or("manual_process_identity_check")
-                            .to_owned();
-                        return Ok(CommandResult::ProviderSessionShutdownHeld {
-                            provider_session_id: c.provider_session_id.clone(),
-                            journal_id,
-                            idempotency_request_id,
-                            cancellation_epoch,
-                            operator_next_step_code,
-                        });
-                    }
-                    Ok(CommandResult::ProviderSessionShutdownRecorded {
-                        provider_session_id: c.provider_session_id.clone(),
-                        journal_id,
-                        idempotency_request_id,
-                        cancellation_epoch,
-                        dispatched_count: 0,
-                    })
-                },
-            )
-            .await?
+        // Fast-path replay check (read-only, before opening transaction).
+        if let Some(existing) =
+            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
+                .await?
         {
-            return Ok(result);
+            // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
+            if existing.command != "provider_session.shutdown"
+                || existing.intent_hash != intent_hash
+            {
+                anyhow::bail!(
+                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
+                    c.request_id, existing.command
+                );
+            }
+            if existing.lease_state == "committed" {
+                tracing::info!(
+                    provider_session_id = %c.provider_session_id,
+                    request_id = %c.request_id,
+                    "P083 ShutdownProviderSession: replaying committed lease"
+                );
+                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed provider_session.shutdown lease missing outcome_json"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
+                        c.request_id
+                    )
+                })?;
+                let v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        error = %e,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed provider_session.shutdown outcome_json unparsable"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
+                        c.request_id
+                    )
+                })?;
+                let cancellation_epoch = v
+                    .get("cancellation_epoch")
+                    .and_then(|e| e.as_i64())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing cancellation_epoch",
+                        c.request_id
+                    ))?;
+                let replayed_journal_id = v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
+                        c.request_id
+                    ))?
+                    .to_string();
+                // SEC-HIGH-003: preserve held identity state on replay.
+                let held = v.get("held").and_then(|h| h.as_bool()).unwrap_or(false);
+                if held {
+                    let operator_next_step_code = v
+                        .get("operator_next_step_code")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("manual_process_identity_check")
+                        .to_string();
+                    return Ok(CommandResult::ProviderSessionShutdownHeld {
+                        provider_session_id: c.provider_session_id.clone(),
+                        journal_id: replayed_journal_id,
+                        idempotency_request_id: c.request_id.clone(),
+                        cancellation_epoch,
+                        operator_next_step_code,
+                    });
+                }
+                return Ok(CommandResult::ProviderSessionShutdownRecorded {
+                    provider_session_id: c.provider_session_id.clone(),
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: c.request_id.clone(),
+                    cancellation_epoch,
+                    dispatched_count: 0, // Replay: original dispatch already occurred
+                });
+            } else if existing.lease_state == "pending" {
+                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
+                    .map(|e| e.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                if expires_at_dt > Utc::now() {
+                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
+                    anyhow::bail!(
+                        "IDEMPOTENCY_IN_FLIGHT: shutdown already in progress for request_id {}, retry_after_seconds={}",
+                        c.request_id, retry_after
+                    );
+                }
+                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
+            }
+        }
+
+        // Same-intent alias replay: check if a different request_id already committed this intent.
+        // Per command_idempotency_contract_v1: same-intent new-request_id replays committed outcome.
+        if let Some(canonical) = command_idempotency::find_committed_by_intent(
+            &self.pool,
+            principal_id,
+            "provider_session.shutdown",
+            &intent_hash,
+        )
+        .await?
+        {
+            if canonical.request_id != c.request_id {
+                command_idempotency::insert_alias(
+                    &self.pool,
+                    principal_id,
+                    "provider_session.shutdown",
+                    &intent_hash,
+                    &c.request_id,
+                    &canonical.request_id,
+                )
+                .await?;
+                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        canonical_request_id = %canonical.request_id,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical provider_session.shutdown lease missing outcome_json"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
+                        intent_hash
+                    )
+                })?;
+                let outcome_v: serde_json::Value =
+                    serde_json::from_str(outcome).map_err(|e| {
+                        tracing::error!(
+                            request_id = %c.request_id,
+                            canonical_request_id = %canonical.request_id,
+                            error = %e,
+                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical provider_session.shutdown outcome_json unparsable"
+                        );
+                        anyhow::anyhow!(
+                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
+                            intent_hash
+                        )
+                    })?;
+                let cancellation_epoch = outcome_v
+                    .get("cancellation_epoch")
+                    .and_then(|e| e.as_i64())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing cancellation_epoch",
+                        intent_hash
+                    ))?;
+                let replayed_journal_id = outcome_v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
+                        intent_hash
+                    ))?
+                    .to_string();
+                tracing::info!(
+                    request_id = %c.request_id,
+                    canonical_request_id = %canonical.request_id,
+                    "P083 ShutdownProviderSession: alias replay for same-intent committed lease"
+                );
+                // SEC-HIGH-003: preserve held identity state on alias replay.
+                let held = outcome_v
+                    .get("held")
+                    .and_then(|h| h.as_bool())
+                    .unwrap_or(false);
+                if held {
+                    let operator_next_step_code = outcome_v
+                        .get("operator_next_step_code")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("manual_process_identity_check")
+                        .to_string();
+                    return Ok(CommandResult::ProviderSessionShutdownHeld {
+                        provider_session_id: c.provider_session_id.clone(),
+                        journal_id: replayed_journal_id,
+                        idempotency_request_id: canonical.request_id,
+                        cancellation_epoch,
+                        operator_next_step_code,
+                    });
+                }
+                return Ok(CommandResult::ProviderSessionShutdownRecorded {
+                    provider_session_id: c.provider_session_id.clone(),
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: canonical.request_id,
+                    cancellation_epoch,
+                    dispatched_count: 0, // Alias replay: original dispatch already occurred
+                });
+            }
         }
 
         // SEC-M-001: verify provider_session_id exists and capture the session for provider label.
@@ -7837,7 +8633,7 @@ impl CommandHandler {
                 r#"SELECT sl.run_id, sg.runtime_provider
                    FROM session_generations sg
                    JOIN session_lineages sl ON sl.lineage_id = sg.lineage_id
-                   WHERE sg.provider_session_id = ?1
+                   WHERE sg.provider_session_id = $1
                    LIMIT 1"#,
             )
             .bind(&c.provider_session_id)
@@ -7888,48 +8684,90 @@ impl CommandHandler {
         // CLOCK_MONOTONIC per provider_cancellation_intent_contract_v1.
         let cancellation_epoch = now.timestamp_millis();
         let monotonic_ms = monotonic_clock_ms();
-        let (mut tx, lease) = lifecycle.begin(self, journal, now, tx_started).await?;
+        // TTL: 120s per command_idempotency_contract_v1.ttl_seconds for provider_session.shutdown.
+        let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
 
-        let baseline_sample_id: Option<String> = sqlx::query_scalar(
-            "SELECT sample_id FROM durable_monotonic_clock_samples \
-             WHERE sample_state = 'baseline' \
-             ORDER BY baseline_generation DESC, created_at DESC LIMIT 1",
+        // The baseline is immutable and is installed once, before serving.
+        // Resolve it from the admitted owner before reserving the command lane.
+        let baseline_sample_id = db::session_store::clock::current(&self.pool).await?;
+        let mut tx = self
+            .begin_command_transaction("command.ShutdownProviderSession", journal.id.clone())
+            .await?;
+        record_command_journal_tx(&mut tx, journal).await?;
+
+        // Acquire idempotency lease inside the transaction (atomic with side effects).
+        let mut p083_active_gen: i64 = 1;
+        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            "provider_session.shutdown",
+            &intent_hash,
+            &lease_expires_at,
         )
-        .fetch_optional(&mut **tx)
-        .await?;
+        .await?
+        {
+            p083_active_gen = new_gen;
+        } else {
+            let acquired = command_idempotency::acquire_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                "provider_session.shutdown",
+                &intent_hash,
+                1,
+                &lease_expires_at,
+            )
+            .await?;
+            if !acquired {
+                // Unique constraint violation: concurrent request. Rollback and report.
+                tx.rollback().await.ok();
+                anyhow::bail!(
+                    "IDEMPOTENCY_IN_FLIGHT: concurrent shutdown request for request_id {}",
+                    c.request_id
+                );
+            }
+        }
 
         // Record the cancellation intent (planned/requested state).
-        // SEC-P083-002: After INSERT OR IGNORE, check rows_affected. If 0, a concurrent request
-        // already holds a row for this (provider_session_id, cancellation_epoch) — timestamp
-        // collision. Fail the command so we never commit idempotency success without a durable
-        // intent row owned by this request.
+        // A TEMP view does not contribute to SQLite changes(). Use the
+        // reserved writer and a conditional RETURNING for both schemas.
         let insert_result = sqlx::query(
-            r#"INSERT OR IGNORE INTO provider_cancellation_intents
+            r#"INSERT INTO provider_cancellation_intents
                (provider_session_id, cancellation_epoch, intent_state, reason,
                 requested_at_monotonic_ms, requested_at_wall_clock, baseline_sample_id)
-               VALUES (?1, ?2, 'requested', 'operator_cancel', ?3, ?4, ?5)"#,
+               SELECT $1, $2, 'requested', 'operator_cancel', $3, $4, $5
+               WHERE NOT EXISTS (SELECT 1 FROM provider_cancellation_intents
+                 WHERE provider_session_id=$1 AND cancellation_epoch=$2)
+               RETURNING provider_session_id"#,
         )
         .bind(&c.provider_session_id)
         .bind(cancellation_epoch)
         .bind(monotonic_ms)
         .bind(now.to_rfc3339())
         .bind(baseline_sample_id.as_deref())
-        .execute(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await;
 
         match insert_result {
             Err(e) => {
-                lease
-                    .record_failure(
-                        tx,
-                        "provider_cancellation_intents_insert_failed",
-                        &e.to_string(),
-                    )
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    p083_active_gen,
+                    "provider_cancellation_intents_insert_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
                     .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
                 return Err(e.into());
             }
-            Ok(r) if r.rows_affected() == 0 => {
-                // INSERT OR IGNORE was silently suppressed: epoch collision with another concurrent
+            Ok(None) => {
+                // Conditional insert skipped due to an epoch collision with another concurrent
                 // shutdown for the same session. Fail this command so idempotency is not committed
                 // without a durable intent row.
                 let col_err = anyhow::anyhow!(
@@ -7938,9 +8776,24 @@ impl CommandHandler {
                     c.provider_session_id,
                     cancellation_epoch
                 );
-                lease
-                    .record_failure(tx, "cancellation_epoch_collision", &col_err.to_string())
-                    .await?;
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    p083_active_gen,
+                    "cancellation_epoch_collision",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    &col_err.to_string(),
+                )
+                .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
                 return Err(col_err);
             }
             Ok(_) => {}
@@ -7957,8 +8810,7 @@ impl CommandHandler {
         // pid/start-identity material in durable shutdown intent rows.
         let (session_process_id, session_process_start_identity): (Option<i64>, Option<String>) =
             sqlx::query(
-                "SELECT process_id, process_start_identity FROM provider_sessions \
-                 WHERE provider_session_id = ?1",
+                "SELECT process_id, process_start_identity FROM provider_sessions WHERE provider_session_id = $1",
             )
             .bind(&c.provider_session_id)
             .fetch_optional(&mut **tx)
@@ -7978,11 +8830,12 @@ impl CommandHandler {
             let signal_id_graceful = uuid::Uuid::new_v4().to_string();
             let signal_id_kill = uuid::Uuid::new_v4().to_string();
             if let Err(e) = sqlx::query(
-                r#"INSERT OR IGNORE INTO shutdown_signal_side_effects
-                   (signal_effect_id, provider_session_id, shutdown_epoch,
-                    process_id, process_start_identity, signal_kind, generation, intent_state,
-                    baseline_sample_id)
-                   VALUES (?1, ?2, ?3, ?4, ?5, 'graceful', 1, 'planned', ?6)"#,
+                r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS signal_effect_id, ($2)::text AS provider_session_id, ($3)::bigint AS shutdown_epoch, ($4)::bigint AS process_id, ($5)::text AS process_start_identity, ('graceful')::text AS signal_kind, (1)::bigint AS generation, ('planned')::text AS intent_state, ($6)::text AS baseline_sample_id
+)
+INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,shutdown_epoch,process_id,process_start_identity,signal_kind,generation,intent_state,baseline_sample_id)
+    SELECT excluded.signal_effect_id,excluded.provider_session_id,excluded.shutdown_epoch,excluded.process_id,excluded.process_start_identity,excluded.signal_kind,excluded.generation,excluded.intent_state,excluded.baseline_sample_id FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM shutdown_signal_side_effects WHERE (shutdown_signal_side_effects.signal_effect_id=excluded.signal_effect_id) OR (shutdown_signal_side_effects.provider_session_id=excluded.provider_session_id AND shutdown_signal_side_effects.shutdown_epoch=excluded.shutdown_epoch AND shutdown_signal_side_effects.signal_kind=excluded.signal_kind AND shutdown_signal_side_effects.generation=excluded.generation) OR (shutdown_signal_side_effects.provider_session_id=excluded.provider_session_id AND shutdown_signal_side_effects.shutdown_epoch=excluded.shutdown_epoch AND shutdown_signal_side_effects.signal_kind=excluded.signal_kind AND shutdown_signal_side_effects.generation=excluded.generation))"#,
             )
             .bind(&signal_id_graceful)
             .bind(&c.provider_session_id)
@@ -7993,21 +8846,28 @@ impl CommandHandler {
             .execute(&mut **tx)
             .await
             {
-                lease
-                    .record_failure(
-                        tx,
-                        "shutdown_signal_planned_graceful_insert_failed",
-                        &e.to_string(),
-                    )
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    p083_active_gen,
+                    "shutdown_signal_planned_graceful_insert_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
                     .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
                 return Err(e.into());
             }
             if let Err(e) = sqlx::query(
-                r#"INSERT OR IGNORE INTO shutdown_signal_side_effects
-                   (signal_effect_id, provider_session_id, shutdown_epoch,
-                    process_id, process_start_identity, signal_kind, generation, intent_state,
-                    baseline_sample_id)
-                   VALUES (?1, ?2, ?3, ?4, ?5, 'kill', 1, 'planned', ?6)"#,
+                r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS signal_effect_id, ($2)::text AS provider_session_id, ($3)::bigint AS shutdown_epoch, ($4)::bigint AS process_id, ($5)::text AS process_start_identity, ('kill')::text AS signal_kind, (1)::bigint AS generation, ('planned')::text AS intent_state, ($6)::text AS baseline_sample_id
+)
+INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,shutdown_epoch,process_id,process_start_identity,signal_kind,generation,intent_state,baseline_sample_id)
+    SELECT excluded.signal_effect_id,excluded.provider_session_id,excluded.shutdown_epoch,excluded.process_id,excluded.process_start_identity,excluded.signal_kind,excluded.generation,excluded.intent_state,excluded.baseline_sample_id FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM shutdown_signal_side_effects WHERE (shutdown_signal_side_effects.signal_effect_id=excluded.signal_effect_id) OR (shutdown_signal_side_effects.provider_session_id=excluded.provider_session_id AND shutdown_signal_side_effects.shutdown_epoch=excluded.shutdown_epoch AND shutdown_signal_side_effects.signal_kind=excluded.signal_kind AND shutdown_signal_side_effects.generation=excluded.generation) OR (shutdown_signal_side_effects.provider_session_id=excluded.provider_session_id AND shutdown_signal_side_effects.shutdown_epoch=excluded.shutdown_epoch AND shutdown_signal_side_effects.signal_kind=excluded.signal_kind AND shutdown_signal_side_effects.generation=excluded.generation))"#,
             )
             .bind(&signal_id_kill)
             .bind(&c.provider_session_id)
@@ -8018,13 +8878,19 @@ impl CommandHandler {
             .execute(&mut **tx)
             .await
             {
-                lease
-                    .record_failure(
-                        tx,
-                        "shutdown_signal_planned_kill_insert_failed",
-                        &e.to_string(),
-                    )
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    p083_active_gen,
+                    "shutdown_signal_planned_kill_insert_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
                     .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
                 return Err(e.into());
             }
             tracing::debug!(
@@ -8045,33 +8911,49 @@ impl CommandHandler {
             );
             let now_held = Utc::now().to_rfc3339();
             if let Err(e) = sqlx::query(
-                "UPDATE provider_cancellation_intents \
-                 SET intent_state='held' \
-                 WHERE provider_session_id=?1 AND cancellation_epoch=?2",
+                "UPDATE provider_cancellation_intents SET intent_state='held' WHERE provider_session_id=$1 AND cancellation_epoch=$2",
             )
             .bind(&c.provider_session_id)
             .bind(cancellation_epoch)
             .execute(&mut **tx)
             .await
             {
-                lease
-                    .record_failure(tx, "held_intent_update_failed", &e.to_string())
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    p083_active_gen,
+                    "held_intent_update_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
                     .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
                 return Err(e.into());
             }
             if let Err(e) = sqlx::query(
-                "UPDATE provider_sessions \
-                 SET process_fate='identity_ambiguous', process_fate_updated_at=?1 \
-                 WHERE provider_session_id=?2",
+                "UPDATE provider_sessions SET process_fate='identity_ambiguous', process_fate_updated_at=$1 WHERE provider_session_id=$2",
             )
             .bind(&now_held)
             .bind(&c.provider_session_id)
             .execute(&mut **tx)
             .await
             {
-                lease
-                    .record_failure(tx, "process_fate_update_failed", &e.to_string())
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    p083_active_gen,
+                    "process_fate_update_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
                     .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
                 return Err(e.into());
             }
             let held_outcome = serde_json::json!({
@@ -8082,7 +8964,56 @@ impl CommandHandler {
                 "held": true,
                 "operator_next_step_code": "manual_process_identity_check"
             });
-            lease.commit(tx, &held_outcome).await?;
+            match command_idempotency::commit_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                p083_active_gen,
+                &held_outcome.to_string(),
+            )
+            .await
+            {
+                Err(e) => {
+                    command_idempotency::fail_lease_tx(
+                        &mut tx,
+                        principal_id,
+                        &c.request_id,
+                        p083_active_gen,
+                        "commit_tx_failed",
+                    )
+                    .await
+                    .ok();
+                    command_journal::fail_entry_tx(
+                        &mut tx,
+                        &journal.id,
+                        Utc::now(),
+                        &e.to_string(),
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                    return Err(e);
+                }
+                Ok(false) => {
+                    command_journal::fail_entry_tx(
+                        &mut tx,
+                        &journal.id,
+                        Utc::now(),
+                        "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                    anyhow::bail!(
+                        "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
+                        c.request_id
+                    );
+                }
+                Ok(true) => {}
+            }
+            command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
+            tx.commit().await?;
+            db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
             db::metrics::record_p083_provider_cancellation_intent(
                 &provider_label,
                 "held",
@@ -8105,7 +9036,52 @@ impl CommandHandler {
             "request_id": c.request_id,
             "journal_id": journal.id
         });
-        lease.commit(tx, &outcome).await?;
+        let commit_result = command_idempotency::commit_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            p083_active_gen,
+            &outcome.to_string(),
+        )
+        .await;
+        match commit_result {
+            Err(e) => {
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    p083_active_gen,
+                    "commit_tx_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
+                    .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                return Err(e);
+            }
+            Ok(false) => {
+                // CAS update matched 0 rows: lease was abandoned or changed state concurrently.
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                )
+                .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                anyhow::bail!(
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
+                    c.request_id
+                );
+            }
+            Ok(true) => {}
+        }
+        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
+        tx.commit().await?;
+        db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
 
         db::metrics::record_p083_provider_cancellation_intent(
             &provider_label,
@@ -8185,29 +9161,151 @@ impl CommandHandler {
             ),
         ]);
 
-        let lifecycle = LifecycleCommand {
-            name: "p083.rollback_execution",
-            write_context: "command.P083RollbackExecution",
-            in_flight_label: "rollback",
-            principal_id,
-            request_id: &c.request_id,
-            intent_hash: &intent_hash,
-        };
-        if let Some(result) = lifecycle
-            .replay(
-                &self.pool,
-                ReplayDiagnostics::Enforcement("P083 RollbackExecution"),
-                |replay| {
-                    Ok(CommandResult::P083RollbackExecutionScheduled {
-                        rollback_mode: replay.mode("target_enforcement_mode", "rollback_mode")?,
-                        journal_id: replay.journal_id()?,
-                        idempotency_request_id: replay.request_id.to_owned(),
-                    })
-                },
-            )
-            .await?
+        if let Some(existing) =
+            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
+                .await?
         {
-            return Ok(result);
+            // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
+            if existing.command != "p083.rollback_execution" || existing.intent_hash != intent_hash
+            {
+                anyhow::bail!(
+                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
+                    c.request_id, existing.command
+                );
+            }
+            if existing.lease_state == "committed" {
+                tracing::info!(request_id = %c.request_id, "P083 RollbackExecution: replaying committed lease");
+                // Replay from stored outcome_json — both mode and journal_id must be byte-for-byte
+                // identical to the original committed response per command_idempotency_contract_v1.
+                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.rollback_execution lease missing outcome_json"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
+                        c.request_id
+                    )
+                })?;
+                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        error = %e,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.rollback_execution outcome_json unparsable"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
+                        c.request_id
+                    )
+                })?;
+                let rollback_mode = outcome_v
+                    .get("target_enforcement_mode")
+                    .or_else(|| outcome_v.get("rollback_mode"))
+                    .and_then(|m| m.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing target_enforcement_mode",
+                        c.request_id
+                    ))?
+                    .to_string();
+                let replayed_journal_id = outcome_v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
+                        c.request_id
+                    ))?
+                    .to_string();
+                return Ok(CommandResult::P083RollbackExecutionScheduled {
+                    rollback_mode,
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: c.request_id.clone(),
+                });
+            } else if existing.lease_state == "pending" {
+                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
+                    .map(|e| e.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                if expires_at_dt > Utc::now() {
+                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
+                    anyhow::bail!(
+                        "IDEMPOTENCY_IN_FLIGHT: rollback already in progress for request_id {}, retry_after_seconds={}",
+                        c.request_id, retry_after
+                    );
+                }
+                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
+            }
+        }
+
+        // Same-intent alias replay: check if a different request_id already committed this intent.
+        if let Some(canonical) = command_idempotency::find_committed_by_intent(
+            &self.pool,
+            principal_id,
+            "p083.rollback_execution",
+            &intent_hash,
+        )
+        .await?
+        {
+            if canonical.request_id != c.request_id {
+                command_idempotency::insert_alias(
+                    &self.pool,
+                    principal_id,
+                    "p083.rollback_execution",
+                    &intent_hash,
+                    &c.request_id,
+                    &canonical.request_id,
+                )
+                .await?;
+                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        canonical_request_id = %canonical.request_id,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.rollback_execution lease missing outcome_json"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
+                        intent_hash
+                    )
+                })?;
+                let outcome_v: serde_json::Value =
+                    serde_json::from_str(outcome).map_err(|e| {
+                        tracing::error!(
+                            request_id = %c.request_id,
+                            canonical_request_id = %canonical.request_id,
+                            error = %e,
+                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.rollback_execution outcome_json unparsable"
+                        );
+                        anyhow::anyhow!(
+                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
+                            intent_hash
+                        )
+                    })?;
+                let rollback_mode = outcome_v
+                    .get("target_enforcement_mode")
+                    .or_else(|| outcome_v.get("rollback_mode"))
+                    .and_then(|m| m.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing target_enforcement_mode",
+                        intent_hash
+                    ))?
+                    .to_string();
+                let replayed_journal_id = outcome_v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
+                        intent_hash
+                    ))?
+                    .to_string();
+                tracing::info!(
+                    request_id = %c.request_id,
+                    canonical_request_id = %canonical.request_id,
+                    "P083 RollbackExecution: alias replay for same-intent committed lease"
+                );
+                return Ok(CommandResult::P083RollbackExecutionScheduled {
+                    rollback_mode,
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: canonical.request_id,
+                });
+            }
         }
 
         // Per command_idempotency_contract_v1 transaction_rule: acquisition, side-effect writes,
@@ -8220,18 +9318,59 @@ impl CommandHandler {
             "disabled" => "rollback_disable",
             _ => "enforce_to_permissive",
         };
-        let (mut tx, lease) = lifecycle.begin(self, journal, now, tx_started).await?;
+        let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
+
+        let mut tx = self
+            .begin_command_transaction("command.P083RollbackExecution", journal.id.clone())
+            .await?;
+        record_command_journal_tx(&mut tx, journal).await?;
+
+        // Acquire idempotency lease inside the transaction (atomic with side effects).
+        let mut p083_active_gen: i64 = 1;
+        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            "p083.rollback_execution",
+            &intent_hash,
+            &lease_expires_at,
+        )
+        .await?
+        {
+            p083_active_gen = new_gen;
+        } else {
+            let acquired = command_idempotency::acquire_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                "p083.rollback_execution",
+                &intent_hash,
+                1,
+                &lease_expires_at,
+            )
+            .await?;
+            if !acquired {
+                tx.rollback().await.ok();
+                anyhow::bail!(
+                    "IDEMPOTENCY_IN_FLIGHT: concurrent rollback for request_id {}",
+                    c.request_id
+                );
+            }
+        }
 
         // Update enforcement mode state to the rollback target.
         let upsert_result = sqlx::query(
-            r#"INSERT INTO p083_enforcement_mode_state
-               (state_id, proposal_id, enforcement_mode, mode_reason, effective_at, updated_at)
-               VALUES ('singleton', 'P083', ?1, ?2, ?3, ?3)
-               ON CONFLICT(state_id) DO UPDATE
-               SET enforcement_mode = excluded.enforcement_mode,
-                   mode_reason = excluded.mode_reason,
-                   effective_at = excluded.effective_at,
-                   updated_at = excluded.updated_at"#,
+            r#"WITH proposed AS MATERIALIZED (
+    SELECT ('singleton')::text AS state_id, ('P083')::text AS proposal_id, ($1)::text AS enforcement_mode, ($2)::text AS mode_reason, ($3)::text AS effective_at, ($3)::text AS updated_at
+), changed AS (
+    UPDATE p083_enforcement_mode_state SET enforcement_mode = excluded.enforcement_mode, mode_reason = excluded.mode_reason, effective_at = excluded.effective_at, updated_at = excluded.updated_at
+    FROM proposed excluded WHERE (p083_enforcement_mode_state.state_id=excluded.state_id) RETURNING 1
+), added AS (
+    INSERT INTO p083_enforcement_mode_state (state_id,proposal_id,enforcement_mode,mode_reason,effective_at,updated_at)
+    SELECT excluded.state_id,excluded.proposal_id,excluded.enforcement_mode,excluded.mode_reason,excluded.effective_at,excluded.updated_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM p083_enforcement_mode_state WHERE (p083_enforcement_mode_state.state_id=excluded.state_id)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         )
         .bind(&c.target_enforcement_mode)
         .bind(&c.reason)
@@ -8240,9 +9379,19 @@ impl CommandHandler {
         .await;
 
         if let Err(e) = upsert_result {
-            lease
-                .record_failure(tx, "enforcement_mode_upsert_failed", &e.to_string())
+            command_idempotency::fail_lease_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                p083_active_gen,
+                "enforcement_mode_upsert_failed",
+            )
+            .await
+            .ok();
+            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
                 .await?;
+            tx.commit().await?;
+            db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
             return Err(e.into());
         }
 
@@ -8251,7 +9400,7 @@ impl CommandHandler {
             r#"INSERT INTO p083_rollback_audit
                (audit_id, action, status, target_enforcement_mode, reason, principal_id, request_id,
                 ttl_expires_at, audited_at)
-               VALUES (?1, ?2, 'pass', ?3, ?4, ?5, ?6, NULL, ?7)"#,
+               VALUES ($1, $2, 'pass', $3, $4, $5, $6, NULL, $7)"#,
         )
         .bind(&audit_id)
         .bind(action)
@@ -8264,9 +9413,19 @@ impl CommandHandler {
         .await;
 
         if let Err(e) = insert_result {
-            lease
-                .record_failure(tx, "rollback_audit_insert_failed", &e.to_string())
+            command_idempotency::fail_lease_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                p083_active_gen,
+                "rollback_audit_insert_failed",
+            )
+            .await
+            .ok();
+            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
                 .await?;
+            tx.commit().await?;
+            db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
             return Err(e.into());
         }
 
@@ -8277,7 +9436,51 @@ impl CommandHandler {
             "audit_id": audit_id,
             "journal_id": journal.id
         });
-        lease.commit(tx, &outcome).await?;
+        let commit_result = command_idempotency::commit_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            p083_active_gen,
+            &outcome.to_string(),
+        )
+        .await;
+        match commit_result {
+            Err(e) => {
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    p083_active_gen,
+                    "commit_tx_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
+                    .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
+                return Err(e);
+            }
+            Ok(false) => {
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                )
+                .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
+                anyhow::bail!(
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
+                    c.request_id
+                );
+            }
+            Ok(true) => {}
+        }
+        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
+        tx.commit().await?;
+        db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
 
         // status=pass: rollback committed successfully; reason=gate_failed: operator-initiated rollback.
         db::metrics::record_p083_rollback_execution(action, "pass", "gate_failed");
@@ -8319,29 +9522,152 @@ impl CommandHandler {
             ),
         ]);
 
-        let lifecycle = LifecycleCommand {
-            name: "p083.set_enforcement_mode",
-            write_context: "command.P083SetEnforcementMode",
-            in_flight_label: "mode change",
-            principal_id,
-            request_id: &c.request_id,
-            intent_hash: &intent_hash,
-        };
-        if let Some(result) = lifecycle
-            .replay(
-                &self.pool,
-                ReplayDiagnostics::Enforcement("P083 SetEnforcementMode"),
-                |replay| {
-                    Ok(CommandResult::P083EnforcementModeSet {
-                        enforcement_mode: replay.mode("target_mode", "enforcement_mode")?,
-                        journal_id: replay.journal_id()?,
-                        idempotency_request_id: replay.request_id.to_owned(),
-                    })
-                },
-            )
-            .await?
+        if let Some(existing) =
+            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
+                .await?
         {
-            return Ok(result);
+            // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
+            if existing.command != "p083.set_enforcement_mode"
+                || existing.intent_hash != intent_hash
+            {
+                anyhow::bail!(
+                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
+                    c.request_id, existing.command
+                );
+            }
+            if existing.lease_state == "committed" {
+                tracing::info!(request_id = %c.request_id, "P083 SetEnforcementMode: replaying committed lease");
+                // Replay from stored outcome_json — enforcement_mode and journal_id must be
+                // byte-for-byte identical per command_idempotency_contract_v1.
+                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.set_enforcement_mode lease missing outcome_json"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
+                        c.request_id
+                    )
+                })?;
+                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        error = %e,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.set_enforcement_mode outcome_json unparsable"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
+                        c.request_id
+                    )
+                })?;
+                let enforcement_mode = outcome_v
+                    .get("target_mode")
+                    .or_else(|| outcome_v.get("enforcement_mode"))
+                    .and_then(|m| m.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing target_mode",
+                        c.request_id
+                    ))?
+                    .to_string();
+                let replayed_journal_id = outcome_v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
+                        c.request_id
+                    ))?
+                    .to_string();
+                return Ok(CommandResult::P083EnforcementModeSet {
+                    enforcement_mode,
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: c.request_id.clone(),
+                });
+            } else if existing.lease_state == "pending" {
+                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
+                    .map(|e| e.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                if expires_at_dt > Utc::now() {
+                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
+                    anyhow::bail!(
+                        "IDEMPOTENCY_IN_FLIGHT: mode change already in progress for request_id {}, retry_after_seconds={}",
+                        c.request_id, retry_after
+                    );
+                }
+                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
+            }
+        }
+
+        // Same-intent alias replay: check if a different request_id already committed this intent.
+        if let Some(canonical) = command_idempotency::find_committed_by_intent(
+            &self.pool,
+            principal_id,
+            "p083.set_enforcement_mode",
+            &intent_hash,
+        )
+        .await?
+        {
+            if canonical.request_id != c.request_id {
+                command_idempotency::insert_alias(
+                    &self.pool,
+                    principal_id,
+                    "p083.set_enforcement_mode",
+                    &intent_hash,
+                    &c.request_id,
+                    &canonical.request_id,
+                )
+                .await?;
+                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        canonical_request_id = %canonical.request_id,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.set_enforcement_mode lease missing outcome_json"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
+                        intent_hash
+                    )
+                })?;
+                let outcome_v: serde_json::Value =
+                    serde_json::from_str(outcome).map_err(|e| {
+                        tracing::error!(
+                            request_id = %c.request_id,
+                            canonical_request_id = %canonical.request_id,
+                            error = %e,
+                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.set_enforcement_mode outcome_json unparsable"
+                        );
+                        anyhow::anyhow!(
+                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
+                            intent_hash
+                        )
+                    })?;
+                let enforcement_mode = outcome_v
+                    .get("target_mode")
+                    .or_else(|| outcome_v.get("enforcement_mode"))
+                    .and_then(|m| m.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing target_mode",
+                        intent_hash
+                    ))?
+                    .to_string();
+                let replayed_journal_id = outcome_v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
+                        intent_hash
+                    ))?
+                    .to_string();
+                tracing::info!(
+                    request_id = %c.request_id,
+                    canonical_request_id = %canonical.request_id,
+                    "P083 SetEnforcementMode: alias replay for same-intent committed lease"
+                );
+                return Ok(CommandResult::P083EnforcementModeSet {
+                    enforcement_mode,
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: canonical.request_id,
+                });
+            }
         }
 
         // Per command_idempotency_contract_v1 transaction_rule: acquisition, side-effect writes,
@@ -8350,7 +9676,45 @@ impl CommandHandler {
         let now = Utc::now();
         let tx_started = Instant::now();
         let journal_id_inner = uuid::Uuid::new_v4().to_string();
-        let (mut tx, lease) = lifecycle.begin(self, journal, now, tx_started).await?;
+        let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
+
+        let mut tx = self
+            .begin_command_transaction("command.P083SetEnforcementMode", journal.id.clone())
+            .await?;
+        record_command_journal_tx(&mut tx, journal).await?;
+
+        // Acquire idempotency lease inside the transaction (atomic with side effects).
+        let mut p083_active_gen: i64 = 1;
+        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            "p083.set_enforcement_mode",
+            &intent_hash,
+            &lease_expires_at,
+        )
+        .await?
+        {
+            p083_active_gen = new_gen;
+        } else {
+            let acquired = command_idempotency::acquire_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                "p083.set_enforcement_mode",
+                &intent_hash,
+                1,
+                &lease_expires_at,
+            )
+            .await?;
+            if !acquired {
+                tx.rollback().await.ok();
+                anyhow::bail!(
+                    "IDEMPOTENCY_IN_FLIGHT: concurrent mode change for request_id {}",
+                    c.request_id
+                );
+            }
+        }
 
         // Read current mode (default to "disabled" if no row exists yet).
         let current_mode: String = sqlx::query_scalar(
@@ -8365,7 +9729,24 @@ impl CommandHandler {
         if current_mode == "disabled" && c.target_mode == "enforce" {
             let transition_label = "disabled_to_enforce_denied";
             db::metrics::record_p083_enforcement_mode_transition(transition_label, &current_mode);
-            lease.record_failure(tx, "disabled_to_enforce_denied", "ENFORCEMENT_TRANSITION_DENIED: disabled to enforce is not valid; transition through permissive first").await?;
+            command_idempotency::fail_lease_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                p083_active_gen,
+                "disabled_to_enforce_denied",
+            )
+            .await
+            .ok();
+            command_journal::fail_entry_tx(
+                &mut tx,
+                &journal.id,
+                Utc::now(),
+                "ENFORCEMENT_TRANSITION_DENIED: disabled to enforce is not valid; transition through permissive first",
+            )
+            .await?;
+            tx.commit().await?;
+            db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
             anyhow::bail!(
                 "ENFORCEMENT_TRANSITION_DENIED: cannot transition directly from disabled to enforce; use permissive first"
             );
@@ -8376,7 +9757,7 @@ impl CommandHandler {
             r#"INSERT INTO p083_enforcement_mode_transition_journal
                (journal_id, from_mode, to_mode, transition_state,
                 principal_id, request_id, commit_marker, initiated_at, committed_at)
-               VALUES (?1, ?2, ?3, 'transitioning', ?4, ?5, NULL, ?6, NULL)"#,
+               VALUES ($1, $2, $3, 'transitioning', $4, $5, NULL, $6, NULL)"#,
         )
         .bind(&journal_id_inner)
         .bind(&current_mode)
@@ -8388,22 +9769,35 @@ impl CommandHandler {
         .await;
 
         if let Err(e) = insert_result {
-            lease
-                .record_failure(tx, "transition_journal_insert_failed", &e.to_string())
+            command_idempotency::fail_lease_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                p083_active_gen,
+                "transition_journal_insert_failed",
+            )
+            .await
+            .ok();
+            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
                 .await?;
+            tx.commit().await?;
+            db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
             return Err(e.into());
         }
 
         // Update the singleton enforcement mode state.
         sqlx::query(
-            r#"INSERT INTO p083_enforcement_mode_state
-               (state_id, proposal_id, enforcement_mode, mode_reason, effective_at, updated_at)
-               VALUES ('singleton', 'P083', ?1, ?2, ?3, ?3)
-               ON CONFLICT(state_id) DO UPDATE
-               SET enforcement_mode = excluded.enforcement_mode,
-                   mode_reason = excluded.mode_reason,
-                   effective_at = excluded.effective_at,
-                   updated_at = excluded.updated_at"#,
+            r#"WITH proposed AS MATERIALIZED (
+    SELECT ('singleton')::text AS state_id, ('P083')::text AS proposal_id, ($1)::text AS enforcement_mode, ($2)::text AS mode_reason, ($3)::text AS effective_at, ($3)::text AS updated_at
+), changed AS (
+    UPDATE p083_enforcement_mode_state SET enforcement_mode = excluded.enforcement_mode, mode_reason = excluded.mode_reason, effective_at = excluded.effective_at, updated_at = excluded.updated_at
+    FROM proposed excluded WHERE (p083_enforcement_mode_state.state_id=excluded.state_id) RETURNING 1
+), added AS (
+    INSERT INTO p083_enforcement_mode_state (state_id,proposal_id,enforcement_mode,mode_reason,effective_at,updated_at)
+    SELECT excluded.state_id,excluded.proposal_id,excluded.enforcement_mode,excluded.mode_reason,excluded.effective_at,excluded.updated_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM p083_enforcement_mode_state WHERE (p083_enforcement_mode_state.state_id=excluded.state_id)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         )
         .bind(&c.target_mode)
         .bind(&c.reason)
@@ -8415,8 +9809,8 @@ impl CommandHandler {
         let committed_at = now.to_rfc3339();
         sqlx::query(
             r#"UPDATE p083_enforcement_mode_transition_journal
-               SET transition_state = 'committed', commit_marker = ?1, committed_at = ?2
-               WHERE journal_id = ?3"#,
+               SET transition_state = 'committed', commit_marker = $1, committed_at = $2
+               WHERE journal_id = $3"#,
         )
         .bind(&journal_id_inner)
         .bind(&committed_at)
@@ -8431,7 +9825,51 @@ impl CommandHandler {
             "transition_journal_id": journal_id_inner,
             "journal_id": journal.id
         });
-        lease.commit(tx, &outcome).await?;
+        let commit_result = command_idempotency::commit_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            p083_active_gen,
+            &outcome.to_string(),
+        )
+        .await;
+        match commit_result {
+            Err(e) => {
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    p083_active_gen,
+                    "commit_tx_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
+                    .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
+                return Err(e);
+            }
+            Ok(false) => {
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                )
+                .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
+                anyhow::bail!(
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
+                    c.request_id
+                );
+            }
+            Ok(true) => {}
+        }
+        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
+        tx.commit().await?;
+        db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
 
         let transition_label = format!("{current_mode}_to_{}", c.target_mode);
         db::metrics::record_p083_enforcement_mode_transition(&transition_label, &c.target_mode);
@@ -8458,42 +9896,173 @@ impl CommandHandler {
             ("run_id", serde_json::Value::String(c.run_id.to_string())),
         ]);
 
-        let lifecycle = LifecycleCommand {
-            name: "runs.retry",
-            write_context: "command.RetryRun",
-            in_flight_label: "retry",
-            principal_id,
-            request_id: &c.request_id,
-            intent_hash: &intent_hash,
-        };
-        if let Some(result) = lifecycle
-            .replay(
-                &self.pool,
-                ReplayDiagnostics::Journal("RetryRun"),
-                |replay| {
-                    Ok(CommandResult::RunRetried {
-                        run_id: c.run_id,
-                        journal_id: replay.journal_id()?,
-                        idempotency_request_id: replay.request_id.to_owned(),
-                    })
-                },
-            )
-            .await?
+        if let Some(existing) =
+            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
+                .await?
         {
-            return Ok(result);
+            if existing.command != "runs.retry" || existing.intent_hash != intent_hash {
+                anyhow::bail!(
+                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
+                    c.request_id, existing.command
+                );
+            }
+            if existing.lease_state == "committed" {
+                tracing::info!(request_id = %c.request_id, "RetryRun: replaying committed lease");
+                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed runs.retry lease for request_id {} missing outcome_json",
+                        c.request_id
+                    )
+                })?;
+                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON: {}",
+                        c.request_id, e
+                    )
+                })?;
+                let replayed_journal_id = outcome_v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
+                        c.request_id
+                    ))?
+                    .to_string();
+                return Ok(CommandResult::RunRetried {
+                    run_id: c.run_id,
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: c.request_id,
+                });
+            } else if existing.lease_state == "pending" {
+                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
+                    .map(|e| e.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                if expires_at_dt > Utc::now() {
+                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
+                    anyhow::bail!(
+                        "IDEMPOTENCY_IN_FLIGHT: retry already in progress for request_id {}, retry_after_seconds={}",
+                        c.request_id, retry_after
+                    );
+                }
+                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
+            }
+        }
+
+        // Same-intent alias replay: another request_id already committed this run retry.
+        if let Some(canonical) = command_idempotency::find_committed_by_intent(
+            &self.pool,
+            principal_id,
+            "runs.retry",
+            &intent_hash,
+        )
+        .await?
+        {
+            if canonical.request_id != c.request_id {
+                command_idempotency::insert_alias(
+                    &self.pool,
+                    principal_id,
+                    "runs.retry",
+                    &intent_hash,
+                    &c.request_id,
+                    &canonical.request_id,
+                )
+                .await?;
+                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical runs.retry lease for intent_hash {} missing outcome_json",
+                        intent_hash
+                    )
+                })?;
+                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON: {}",
+                        intent_hash, e
+                    )
+                })?;
+                let replayed_journal_id = outcome_v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
+                        intent_hash
+                    ))?
+                    .to_string();
+                tracing::info!(
+                    request_id = %c.request_id,
+                    canonical_request_id = %canonical.request_id,
+                    "RetryRun: alias replay for same-intent committed lease"
+                );
+                return Ok(CommandResult::RunRetried {
+                    run_id: c.run_id,
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: canonical.request_id,
+                });
+            }
         }
 
         let now = Utc::now();
         let tx_started = Instant::now();
-        let (mut tx, lease) = lifecycle.begin(self, journal, now, tx_started).await?;
+        let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
+
+        let mut tx = self
+            .begin_run_command("command.RetryRun", journal, c.run_id)
+            .await?;
+        record_command_journal_tx(&mut tx, journal).await?;
+
+        let mut active_gen: i64 = 1;
+        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            "runs.retry",
+            &intent_hash,
+            &lease_expires_at,
+        )
+        .await?
+        {
+            active_gen = new_gen;
+        } else {
+            let acquired = command_idempotency::acquire_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                "runs.retry",
+                &intent_hash,
+                1,
+                &lease_expires_at,
+            )
+            .await?;
+            if !acquired {
+                tx.rollback().await.ok();
+                anyhow::bail!(
+                    "IDEMPOTENCY_IN_FLIGHT: concurrent retry for request_id {}",
+                    c.request_id
+                );
+            }
+        }
 
         let run = match runs::find_by_id_tx(&mut tx, c.run_id).await? {
             Some(r) => r,
             None => {
                 let error = anyhow!("RUN_NOT_FOUND: run {} does not exist", c.run_id);
-                lease
-                    .record_failure(tx, "run_not_found", &error.to_string())
-                    .await?;
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    active_gen,
+                    "run_not_found",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    &error.to_string(),
+                )
+                .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.RetryRun", tx_started);
                 return Err(error);
             }
         };
@@ -8504,14 +10073,24 @@ impl CommandHandler {
                 c.run_id,
                 run.status
             );
-            lease
-                .record_failure(tx, "run_terminal", &error.to_string())
+            command_idempotency::fail_lease_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                active_gen,
+                "run_terminal",
+            )
+            .await
+            .ok();
+            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string())
                 .await?;
+            tx.commit().await?;
+            db::pool::log_write_transaction("command.RetryRun", tx_started);
             return Err(error);
         }
 
         let work_item_id = uuid::Uuid::new_v4().to_string();
-        work_items::enqueue_tx(
+        work_items::enqueue_coupled(
             &mut tx,
             &WorkItem {
                 id: work_item_id.clone(),
@@ -8550,7 +10129,51 @@ impl CommandHandler {
             "work_item_id": work_item_id,
             "journal_id": journal.id
         });
-        lease.commit(tx, &outcome).await?;
+        let commit_result = command_idempotency::commit_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            active_gen,
+            &outcome.to_string(),
+        )
+        .await;
+        match commit_result {
+            Err(e) => {
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    active_gen,
+                    "commit_tx_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
+                    .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.RetryRun", tx_started);
+                return Err(e);
+            }
+            Ok(false) => {
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                )
+                .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.RetryRun", tx_started);
+                anyhow::bail!(
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
+                    c.request_id
+                );
+            }
+            Ok(true) => {}
+        }
+        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
+        tx.commit().await?;
+        db::pool::log_write_transaction("command.RetryRun", tx_started);
 
         self.work_queue
             .publish_scheduler_notification(scheduler_refresh);
@@ -8607,34 +10230,151 @@ impl CommandHandler {
             ),
         ]);
 
-        let lifecycle = LifecycleCommand {
-            name: "side_effects.force_reconcile",
-            write_context: "command.ForceReconcileSideEffect",
-            in_flight_label: "force_reconcile",
-            principal_id,
-            request_id: &c.request_id,
-            intent_hash: &intent_hash,
-        };
-        if let Some(result) = lifecycle
-            .replay(
-                &self.pool,
-                ReplayDiagnostics::Journal("ForceReconcileSideEffect"),
-                |replay| {
-                    Ok(CommandResult::SideEffectForceReconciled {
-                        effect_id: c.effect_id.clone(),
-                        journal_id: replay.journal_id()?,
-                        idempotency_request_id: replay.request_id.to_owned(),
-                    })
-                },
-            )
-            .await?
+        if let Some(existing) =
+            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
+                .await?
         {
-            return Ok(result);
+            if existing.command != "side_effects.force_reconcile"
+                || existing.intent_hash != intent_hash
+            {
+                anyhow::bail!(
+                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
+                    c.request_id, existing.command
+                );
+            }
+            if existing.lease_state == "committed" {
+                tracing::info!(request_id = %c.request_id, "ForceReconcileSideEffect: replaying committed lease");
+                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed side_effects.force_reconcile lease for request_id {} missing outcome_json",
+                        c.request_id
+                    )
+                })?;
+                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON: {}",
+                        c.request_id, e
+                    )
+                })?;
+                let replayed_journal_id = outcome_v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
+                        c.request_id
+                    ))?
+                    .to_string();
+                return Ok(CommandResult::SideEffectForceReconciled {
+                    effect_id: c.effect_id,
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: c.request_id,
+                });
+            } else if existing.lease_state == "pending" {
+                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
+                    .map(|e| e.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                if expires_at_dt > Utc::now() {
+                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
+                    anyhow::bail!(
+                        "IDEMPOTENCY_IN_FLIGHT: force_reconcile already in progress for request_id {}, retry_after_seconds={}",
+                        c.request_id, retry_after
+                    );
+                }
+            }
+        }
+
+        if let Some(canonical) = command_idempotency::find_committed_by_intent(
+            &self.pool,
+            principal_id,
+            "side_effects.force_reconcile",
+            &intent_hash,
+        )
+        .await?
+        {
+            if canonical.request_id != c.request_id {
+                command_idempotency::insert_alias(
+                    &self.pool,
+                    principal_id,
+                    "side_effects.force_reconcile",
+                    &intent_hash,
+                    &c.request_id,
+                    &canonical.request_id,
+                )
+                .await?;
+                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical side_effects.force_reconcile lease for intent_hash {} missing outcome_json",
+                        intent_hash
+                    )
+                })?;
+                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON: {}",
+                        intent_hash, e
+                    )
+                })?;
+                let replayed_journal_id = outcome_v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
+                        intent_hash
+                    ))?
+                    .to_string();
+                tracing::info!(
+                    request_id = %c.request_id,
+                    canonical_request_id = %canonical.request_id,
+                    "ForceReconcileSideEffect: alias replay for same-intent committed lease"
+                );
+                return Ok(CommandResult::SideEffectForceReconciled {
+                    effect_id: c.effect_id,
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: canonical.request_id,
+                });
+            }
         }
 
         let now = Utc::now();
         let tx_started = Instant::now();
-        let (mut tx, lease) = lifecycle.begin(self, journal, now, tx_started).await?;
+        // TTL=300s per command_idempotency_contract_v1.ttl_seconds for side_effects.force_reconcile.
+        let lease_expires_at = (now + chrono::Duration::seconds(300)).to_rfc3339();
+
+        let mut tx = self
+            .begin_command_transaction("command.ForceReconcileSideEffect", journal.id.clone())
+            .await?;
+        record_command_journal_tx(&mut tx, journal).await?;
+
+        let mut active_gen: i64 = 1;
+        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            "side_effects.force_reconcile",
+            &intent_hash,
+            &lease_expires_at,
+        )
+        .await?
+        {
+            active_gen = new_gen;
+        } else {
+            let acquired = command_idempotency::acquire_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                "side_effects.force_reconcile",
+                &intent_hash,
+                1,
+                &lease_expires_at,
+            )
+            .await?;
+            if !acquired {
+                tx.rollback().await.ok();
+                anyhow::bail!(
+                    "IDEMPOTENCY_IN_FLIGHT: concurrent force_reconcile for request_id {}",
+                    c.request_id
+                );
+            }
+        }
 
         let effect_id = domain::side_effect::SideEffectId::from_str(&c.effect_id);
         let effect = match side_effects_repo::find_by_id_conn(&mut tx, &effect_id).await? {
@@ -8644,21 +10384,54 @@ impl CommandHandler {
                     "EFFECT_NOT_FOUND: side effect {} does not exist",
                     c.effect_id
                 );
-                lease
-                    .record_failure(tx, "effect_not_found", &error.to_string())
-                    .await?;
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    active_gen,
+                    "effect_not_found",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    &error.to_string(),
+                )
+                .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
                 return Err(error);
             }
         };
 
-        if effect.effect_kind == domain::side_effect::EffectKind::GitPush
-            && runs::find_by_id_tx(&mut tx, effect.run_id)
-                .await?
-                .is_some_and(|run| run.uses_versioned_outputs())
+        if matches!(
+            effect.effect_kind,
+            domain::side_effect::EffectKind::GitPush
+                | domain::side_effect::EffectKind::ConnectUpload
+        ) && runs::find_by_id_tx(&mut tx, effect.run_id)
+            .await?
+            .is_some_and(|run| run.uses_versioned_outputs())
         {
-            let error = crate::release::git_recovery::GitReconciliationRequired;
-            lease.record_failure(tx, "side_effect_not_reconcilable", &error.to_string()).await?;
-            return Err(error.into());
+            let error: anyhow::Error =
+                if effect.effect_kind == domain::side_effect::EffectKind::GitPush {
+                    crate::release::git_recovery::GitReconciliationRequired.into()
+                } else {
+                    crate::release::connect_recovery::ConnectReconciliationRequired.into()
+                };
+            command_idempotency::fail_lease_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                active_gen,
+                "side_effect_not_reconcilable",
+            )
+            .await?;
+            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string())
+                .await?;
+            tx.commit().await?;
+            return Err(error);
         }
         if !effect.status.is_unresolved() {
             let error = anyhow!(
@@ -8666,9 +10439,19 @@ impl CommandHandler {
                 c.effect_id,
                 effect.status
             );
-            lease
-                .record_failure(tx, "effect_terminal", &error.to_string())
+            command_idempotency::fail_lease_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                active_gen,
+                "effect_terminal",
+            )
+            .await
+            .ok();
+            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string())
                 .await?;
+            tx.commit().await?;
+            db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
             return Err(error);
         }
 
@@ -8698,9 +10481,24 @@ impl CommandHandler {
                     "DISPOSITION_PAYLOAD_MISMATCH: request_id {} already used for effect {} with different decision_json",
                     c.request_id, c.effect_id
                 );
-                lease
-                    .record_failure(tx, "disposition_payload_mismatch", &error.to_string())
-                    .await?;
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    active_gen,
+                    "disposition_payload_mismatch",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    &error.to_string(),
+                )
+                .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
                 return Err(error);
             }
             db::repos::side_effects::DispositionOutcome::NotApplicable => {
@@ -8708,9 +10506,24 @@ impl CommandHandler {
                     "EFFECT_NOT_RECONCILABLE: side effect {} is not in a reconcilable state",
                     c.effect_id
                 );
-                lease
-                    .record_failure(tx, "effect_not_reconcilable", &error.to_string())
-                    .await?;
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    active_gen,
+                    "effect_not_reconcilable",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    &error.to_string(),
+                )
+                .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
                 return Err(error);
             }
         }
@@ -8721,7 +10534,51 @@ impl CommandHandler {
             "request_id": c.request_id,
             "journal_id": journal.id
         });
-        lease.commit(tx, &outcome).await?;
+        let commit_result = command_idempotency::commit_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            active_gen,
+            &outcome.to_string(),
+        )
+        .await;
+        match commit_result {
+            Err(e) => {
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    active_gen,
+                    "commit_tx_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
+                    .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
+                return Err(e);
+            }
+            Ok(false) => {
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                )
+                .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
+                anyhow::bail!(
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
+                    c.request_id
+                );
+            }
+            Ok(true) => {}
+        }
+        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
+        tx.commit().await?;
+        db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
 
         Ok(CommandResult::SideEffectForceReconciled {
             effect_id: c.effect_id,
@@ -8770,30 +10627,193 @@ impl CommandHandler {
 
         let now = Utc::now();
         let tx_started = Instant::now();
+        let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
 
-        let lifecycle = LifecycleCommand {
-            name: "provider_session.mark_process_absent",
-            write_context: "command.MarkProviderSessionProcessAbsent",
-            in_flight_label: "mark_process_absent",
-            principal_id,
-            request_id: &c.request_id,
-            intent_hash: &intent_hash,
-        };
-        if let Some(result) = lifecycle
-            .replay(&self.pool, ReplayDiagnostics::MarkProcessAbsent, |replay| {
-                Ok(CommandResult::ProviderSessionMarkedAbsent {
-                    provider_session_id: c.provider_session_id.clone(),
-                    cancellation_epoch: replay.cancellation_epoch()?,
-                    journal_id: replay.journal_id()?,
-                    idempotency_request_id: replay.request_id.to_owned(),
-                })
-            })
-            .await?
+        // Fast-path replay check (read-only, before opening transaction).
+        // Per command_idempotency_contract_v1: active-by-request check first to
+        // catch mismatch, pending TTL, and same-request committed replay.
+        if let Some(existing) =
+            command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
+                .await?
         {
-            return Ok(result);
+            // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
+            if existing.command != "provider_session.mark_process_absent"
+                || existing.intent_hash != intent_hash
+            {
+                anyhow::bail!(
+                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
+                    c.request_id, existing.command
+                );
+            }
+            if existing.lease_state == "committed" {
+                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed mark_process_absent lease missing outcome_json"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
+                        c.request_id
+                    )
+                })?;
+                let v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        error = %e,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: committed mark_process_absent outcome_json unparsable"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
+                        c.request_id
+                    )
+                })?;
+                let cancellation_epoch = v
+                    .get("cancellation_epoch")
+                    .and_then(|e| e.as_i64())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing cancellation_epoch",
+                        c.request_id
+                    ))?;
+                let replayed_journal_id = v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
+                        c.request_id
+                    ))?
+                    .to_string();
+                return Ok(CommandResult::ProviderSessionMarkedAbsent {
+                    provider_session_id: c.provider_session_id.clone(),
+                    cancellation_epoch,
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: c.request_id.clone(),
+                });
+            } else if existing.lease_state == "pending" {
+                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
+                    .map(|e| e.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                if expires_at_dt > Utc::now() {
+                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
+                    anyhow::bail!(
+                        "IDEMPOTENCY_IN_FLIGHT: mark_process_absent already in progress for request_id {}, retry_after_seconds={}",
+                        c.request_id, retry_after
+                    );
+                }
+                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
+            }
         }
 
-        let (mut tx, lease) = lifecycle.begin(self, journal, now, tx_started).await?;
+        // Same-intent alias replay: check if a different request_id already committed this intent.
+        if let Some(canonical) = command_idempotency::find_committed_by_intent(
+            &self.pool,
+            principal_id,
+            "provider_session.mark_process_absent",
+            &intent_hash,
+        )
+        .await?
+        {
+            if canonical.request_id != c.request_id {
+                command_idempotency::insert_alias(
+                    &self.pool,
+                    principal_id,
+                    "provider_session.mark_process_absent",
+                    &intent_hash,
+                    &c.request_id,
+                    &canonical.request_id,
+                )
+                .await?;
+                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
+                    tracing::error!(
+                        request_id = %c.request_id,
+                        canonical_request_id = %canonical.request_id,
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical mark_process_absent lease missing outcome_json"
+                    );
+                    anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
+                        intent_hash
+                    )
+                })?;
+                let outcome_v: serde_json::Value =
+                    serde_json::from_str(outcome).map_err(|e| {
+                        tracing::error!(
+                            request_id = %c.request_id,
+                            canonical_request_id = %canonical.request_id,
+                            error = %e,
+                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical mark_process_absent outcome_json unparsable"
+                        );
+                        anyhow::anyhow!(
+                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
+                            intent_hash
+                        )
+                    })?;
+                let cancellation_epoch = outcome_v
+                    .get("cancellation_epoch")
+                    .and_then(|e| e.as_i64())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing cancellation_epoch",
+                        intent_hash
+                    ))?;
+                let replayed_journal_id = outcome_v
+                    .get("journal_id")
+                    .and_then(|j| j.as_str())
+                    .ok_or_else(|| anyhow::anyhow!(
+                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
+                        intent_hash
+                    ))?
+                    .to_string();
+                tracing::info!(
+                    request_id = %c.request_id,
+                    canonical_request_id = %canonical.request_id,
+                    "P083 MarkProviderSessionProcessAbsent: alias replay for same-intent committed lease"
+                );
+                return Ok(CommandResult::ProviderSessionMarkedAbsent {
+                    provider_session_id: c.provider_session_id.clone(),
+                    cancellation_epoch,
+                    journal_id: replayed_journal_id,
+                    idempotency_request_id: canonical.request_id,
+                });
+            }
+        }
+
+        let mut tx = self
+            .begin_command_transaction(
+                "command.MarkProviderSessionProcessAbsent",
+                journal.id.clone(),
+            )
+            .await?;
+        record_command_journal_tx(&mut tx, journal).await?;
+
+        let mut active_gen: i64 = 1;
+        if let Some(new_gen) = command_idempotency::reacquire_expired_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            "provider_session.mark_process_absent",
+            &intent_hash,
+            &lease_expires_at,
+        )
+        .await?
+        {
+            active_gen = new_gen;
+        } else {
+            let acquired = command_idempotency::acquire_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                "provider_session.mark_process_absent",
+                &intent_hash,
+                1,
+                &lease_expires_at,
+            )
+            .await?;
+            if !acquired {
+                tx.rollback().await.ok();
+                anyhow::bail!(
+                    "IDEMPOTENCY_IN_FLIGHT: concurrent mark_process_absent for request_id {}",
+                    c.request_id
+                );
+            }
+        }
 
         // Atomically: set process_fate=absent_verified and re-open the held intent.
         let updated = provider_sessions::mark_process_absent_verified_tx(
@@ -8810,9 +10830,19 @@ impl CommandHandler {
                 c.provider_session_id,
                 c.cancellation_epoch
             );
-            lease
-                .record_failure(tx, "held_intent_not_found", &error.to_string())
+            command_idempotency::fail_lease_tx(
+                &mut tx,
+                principal_id,
+                &c.request_id,
+                active_gen,
+                "held_intent_not_found",
+            )
+            .await
+            .ok();
+            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string())
                 .await?;
+            tx.commit().await?;
+            db::pool::log_write_transaction("command.MarkProviderSessionProcessAbsent", tx_started);
             return Err(error);
         }
 
@@ -8822,7 +10852,57 @@ impl CommandHandler {
             "request_id": c.request_id,
             "journal_id": journal.id,
         });
-        lease.commit(tx, &outcome).await?;
+        let commit_result = command_idempotency::commit_tx(
+            &mut tx,
+            principal_id,
+            &c.request_id,
+            active_gen,
+            &outcome.to_string(),
+        )
+        .await;
+        match commit_result {
+            Err(e) => {
+                command_idempotency::fail_lease_tx(
+                    &mut tx,
+                    principal_id,
+                    &c.request_id,
+                    active_gen,
+                    "commit_tx_failed",
+                )
+                .await
+                .ok();
+                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
+                    .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction(
+                    "command.MarkProviderSessionProcessAbsent",
+                    tx_started,
+                );
+                return Err(e);
+            }
+            Ok(false) => {
+                command_journal::fail_entry_tx(
+                    &mut tx,
+                    &journal.id,
+                    Utc::now(),
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                )
+                .await?;
+                tx.commit().await?;
+                db::pool::log_write_transaction(
+                    "command.MarkProviderSessionProcessAbsent",
+                    tx_started,
+                );
+                anyhow::bail!(
+                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
+                    c.request_id
+                );
+            }
+            Ok(true) => {}
+        }
+        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
+        tx.commit().await?;
+        db::pool::log_write_transaction("command.MarkProviderSessionProcessAbsent", tx_started);
 
         let provider_label = session.provider.clone();
         db::metrics::record_p083_provider_cancellation_intent(
@@ -8847,7 +10927,7 @@ impl CommandHandler {
 }
 
 async fn apply_quota_retry_budget_for_stage_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     run_id: RunId,
     stage_execution_id: domain::ids::StageExecutionId,
     consume_quota_budget_now: bool,
@@ -9007,7 +11087,7 @@ fn yaml_lookup_string_list(value: &serde_yaml::Value, path: &[&str]) -> Vec<Stri
 }
 
 async fn supersede_current_workflow_conflict_for_stage_retry_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
     stage_id: &str,
     now: DateTime<Utc>,
@@ -9060,7 +11140,7 @@ async fn supersede_current_workflow_conflict_for_stage_retry_tx(
 }
 
 async fn supersede_current_workflow_conflict_for_manual_release_rejection_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
     stage_id: &str,
     now: DateTime<Utc>,
@@ -9156,6 +11236,9 @@ fn validate_accepted_risk_lineage(c: &SettleProposalGateCmd) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod post_approval_preparation_tests;
 
 #[cfg(test)]
 mod tests {
@@ -9405,21 +11488,46 @@ reviewer_override:
 
     #[test]
     fn compile_run_plan_prefers_frozen_snapshots_over_yaml_paths() {
-        let frozen = crate::test_workflow::full_mvp_plan();
+        let workflow_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples/workflows/full-mvp-live.yaml");
+        let catalog_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples/agents/agents.yaml");
+        let frozen = workflow::compiler::compile(workflow_path, catalog_path)
+            .expect("example workflow should compile for snapshot fixture");
 
         let run = Run {
+            id: RunId::new(),
+            idea_id: IdeaId::new(),
+            status: RunStatus::Running,
             workflow_id: "full-mvp-live".into(),
             workflow_title: "Full MVP Live".into(),
             workspace_root: "/tmp".into(),
             artifact_root: "/tmp".into(),
+            started_at: Utc::now(),
+            completed_at: None,
+            cancellation_requested_at: None,
+            cancellation_settled_at: None,
+            cancellation_settlement_log: None,
             current_state: Some("state_11_manual_release".into()),
             workflow_yaml_path: Some("/definitely/missing/workflow.yaml".into()),
             agent_catalog_yaml_path: Some("/definitely/missing/agents.yaml".into()),
+            worktree_root: None,
+            base_branch: None,
+            base_revision: None,
+            target_branch: None,
+            delivery_configuration_json: None,
+            delivery_preflight_json: None,
+            workflow_family: None,
+            project_key: None,
+            risk_class: None,
+            stack: None,
             workflow_snapshot_hash: Some(frozen.workflow_snapshot_hash.clone()),
             catalog_snapshot_hash: Some(frozen.catalog_snapshot_hash.clone()),
             workflow_snapshot_json: Some(frozen.workflow_snapshot_json.clone()),
             catalog_snapshot_json: Some(frozen.catalog_snapshot_json.clone()),
-            ..crate::test_records::test_run(IdeaId::new())
+            drift_detected_at: None,
+            drift_details_json: None,
+            chainworks_meta_root: None,
+            review_routing_json: None,
+            closeout_readiness_mode: None,
         };
 
         let plan = compile_run_plan_for_run(&run)
@@ -9757,13 +11865,16 @@ reviewer_override:
             from_state_id: "state_9_implementation_reviewed".into(),
             to_state_id: "state_10_implementation_refined".into(),
             condition_expression_id: Some("transition_condition_1".into()),
+            result: CandidateTransitionResult::NotMatched,
             required_artifacts: vec!["implementation_review_summary".into()],
+            missing_artifacts: vec![],
+            missing_fields: vec![],
             source_artifact_ids: vec!["implementation_review_summary".into()],
+            source_agent_execution_id: None,
             sanitized_diagnostic: Some(
                 "implementation_review_summary.status=needs_code_fixes requires refinement, but loop budget exhausted for implementation_revision_count: 12/12 iterations"
                     .into(),
             ),
-            ..crate::test_records::test_transition_evaluation()
         };
 
         validate_operator_selected_candidate(&candidate)
@@ -9823,13 +11934,40 @@ reviewer_override:
         let legacy_root = workspace.path().join(".chainworks/legacy-artifacts");
         let meta_root = workspace.path().join(".chainworks/runs/run-1");
         let run = Run {
+            id: RunId::new(),
+            idea_id: IdeaId::new(),
             status: RunStatus::Blocked,
             workflow_id: "workflow".into(),
+            workflow_title: "Workflow".into(),
             workspace_root: workspace.path().to_string_lossy().into_owned(),
             artifact_root: legacy_root.to_string_lossy().into_owned(),
+            started_at: Utc::now(),
+            completed_at: None,
+            cancellation_requested_at: None,
+            cancellation_settled_at: None,
+            cancellation_settlement_log: None,
             current_state: Some("finalize".into()),
+            workflow_yaml_path: None,
+            agent_catalog_yaml_path: None,
+            worktree_root: None,
+            base_branch: None,
+            base_revision: None,
+            target_branch: None,
+            delivery_configuration_json: None,
+            delivery_preflight_json: None,
+            workflow_family: None,
+            project_key: None,
+            risk_class: None,
+            stack: None,
+            workflow_snapshot_hash: None,
+            catalog_snapshot_hash: None,
+            workflow_snapshot_json: None,
+            catalog_snapshot_json: None,
+            drift_detected_at: None,
+            drift_details_json: None,
             chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            ..crate::test_records::test_run(IdeaId::new())
+            review_routing_json: None,
+            closeout_readiness_mode: None,
         };
         let escaped = legacy_root.join("../outside.json");
         let mut payload = serde_json::json!({

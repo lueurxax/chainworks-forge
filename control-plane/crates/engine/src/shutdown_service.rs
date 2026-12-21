@@ -14,7 +14,7 @@
 use anyhow::{Context, Result};
 #[cfg(unix)]
 use libc;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -76,7 +76,7 @@ pub struct ShutdownRecoveryReport {
 ///
 /// This function does NOT issue signals — it only classifies and emits metrics.
 /// Callers are responsible for dispatching the resulting actions.
-pub async fn recover_shutdown_state(pool: &SqlitePool) -> Result<ShutdownRecoveryReport> {
+pub async fn recover_shutdown_state(pool: &PgPool) -> Result<ShutdownRecoveryReport> {
     let mut report = ShutdownRecoveryReport::default();
 
     // Per provider_cancellation_intent_contract_v1 identity_ambiguous_canonical_rule:
@@ -268,7 +268,7 @@ pub async fn recover_shutdown_state(pool: &SqlitePool) -> Result<ShutdownRecover
 /// Record an interrupted receipt when a graceful or abrupt shutdown could not
 /// complete cleanly for a provider session. Emits the bounded metric.
 pub async fn record_shutdown_interrupted(
-    pool: &SqlitePool,
+    pool: &PgPool,
     provider_session_id: &str,
     provider: &str,
     shutdown_epoch: i64,
@@ -298,7 +298,7 @@ pub async fn record_shutdown_interrupted(
 /// Per duplicate_suppression rule: calling this on an already-issued generation
 /// is not an error; it records the suppression and emits the duplicate metric.
 pub async fn suppress_duplicate_signal(
-    pool: &SqlitePool,
+    pool: &PgPool,
     provider: &str,
     provider_session_id: &str,
     shutdown_epoch: i64,
@@ -338,7 +338,7 @@ struct IssuedSignalRow {
 }
 
 async fn load_unrecovered_interrupted_receipts(
-    pool: &SqlitePool,
+    pool: &PgPool,
 ) -> Result<Vec<(String, String, i64, String, Option<i64>)>> {
     // Returns (provider_session_id, provider, shutdown_epoch, interrupted_state, queue_rank)
     // for receipts that have not been recovered yet.
@@ -373,7 +373,7 @@ async fn load_unrecovered_interrupted_receipts(
 /// Load planned signals that were never dispatched (crash-after-planned recovery).
 /// Per shutdown_contract_v1.recovery_rules: intent_state='planned' with NULL
 /// issued_at_monotonic_ms means the signal was recorded but never sent.
-async fn load_planned_without_issued(pool: &SqlitePool) -> Result<Vec<IssuedSignalRow>> {
+async fn load_planned_without_issued(pool: &PgPool) -> Result<Vec<IssuedSignalRow>> {
     let rows = sqlx::query(
         r#"SELECT provider_session_id, shutdown_epoch, signal_kind, generation
              FROM shutdown_signal_side_effects
@@ -397,7 +397,7 @@ async fn load_planned_without_issued(pool: &SqlitePool) -> Result<Vec<IssuedSign
         .collect())
 }
 
-async fn load_issued_without_observation(pool: &SqlitePool) -> Result<Vec<IssuedSignalRow>> {
+async fn load_issued_without_observation(pool: &PgPool) -> Result<Vec<IssuedSignalRow>> {
     let rows = sqlx::query(
         r#"SELECT provider_session_id, shutdown_epoch, signal_kind, generation
              FROM shutdown_signal_side_effects
@@ -433,7 +433,7 @@ struct PlannedSignalDetail {
     process_start_identity: String,
 }
 
-async fn load_planned_for_dispatch(pool: &SqlitePool) -> Result<Vec<PlannedSignalDetail>> {
+async fn load_planned_for_dispatch(pool: &PgPool) -> Result<Vec<PlannedSignalDetail>> {
     // SEC-P083-HIGH-001 guards:
     //   1. Skip sessions whose process_fate is 'identity_ambiguous' — recover_shutdown_state
     //      already marked them as held; dispatching here would bypass the manual hold.
@@ -504,7 +504,7 @@ async fn load_planned_for_dispatch(pool: &SqlitePool) -> Result<Vec<PlannedSigna
 /// session rows, not the global set. Without this scope, committing a shutdown for
 /// session A could dispatch signals to unrelated session B if B also has planned rows.
 async fn load_planned_for_dispatch_scoped(
-    pool: &SqlitePool,
+    pool: &PgPool,
     provider_session_id: &str,
     shutdown_epoch: i64,
 ) -> Result<Vec<PlannedSignalDetail>> {
@@ -515,8 +515,8 @@ async fn load_planned_for_dispatch_scoped(
              LEFT JOIN provider_sessions ps ON ps.provider_session_id = s.provider_session_id
             WHERE s.intent_state = 'planned'
               AND s.issued_at_monotonic_ms IS NULL
-              AND s.provider_session_id = ?1
-              AND s.shutdown_epoch = ?2
+              AND s.provider_session_id = $1
+              AND s.shutdown_epoch = $2
               AND (ps.process_fate IS NULL OR ps.process_fate != 'identity_ambiguous')
             ORDER BY s.generation"#,
     )
@@ -556,7 +556,7 @@ async fn load_planned_for_dispatch_scoped(
 /// Called from the command path after `handle_shutdown_provider_session` commits.
 /// Scoped to avoid dispatching signals to unrelated sessions.
 pub async fn dispatch_planned_shutdown_signals_scoped(
-    pool: &SqlitePool,
+    pool: &PgPool,
     provider_session_id: &str,
     shutdown_epoch: i64,
 ) -> Result<usize> {
@@ -688,7 +688,7 @@ fn verify_process_identity(pid: i64, stored_identity: &str) -> IdentityVerificat
 ///
 /// This function is intentionally non-fatal: individual signal dispatch failures
 /// are logged as warnings and do not abort the startup sequence.
-pub async fn dispatch_planned_shutdown_signals(pool: &SqlitePool) -> Result<usize> {
+pub async fn dispatch_planned_shutdown_signals(pool: &PgPool) -> Result<usize> {
     let planned = load_planned_for_dispatch(pool).await?;
     if planned.is_empty() {
         return Ok(0);
@@ -719,15 +719,12 @@ pub async fn dispatch_planned_shutdown_signals(pool: &SqlitePool) -> Result<usiz
 /// same session/epoch is terminal (observed, suppressed, or identity_mismatch). This guard
 /// prevents SIGKILL from being issued back-to-back with SIGTERM before any grace window.
 async fn has_unobserved_graceful_signal(
-    pool: &SqlitePool,
+    pool: &PgPool,
     provider_session_id: &str,
     shutdown_epoch: i64,
 ) -> Result<bool> {
     let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM shutdown_signal_side_effects \
-         WHERE provider_session_id = ?1 AND shutdown_epoch = ?2 \
-           AND signal_kind = 'graceful' \
-           AND intent_state IN ('planned', 'dispatching', 'issued')",
+        "SELECT COUNT(*) FROM shutdown_signal_side_effects WHERE provider_session_id = $1 AND shutdown_epoch = $2 AND signal_kind = 'graceful' AND intent_state IN ('planned', 'dispatching', 'issued')",
     )
     .bind(provider_session_id)
     .bind(shutdown_epoch)
@@ -743,7 +740,7 @@ async fn has_unobserved_graceful_signal(
 /// and identity verification per SEC-P083-HIGH-001. Non-fatal: individual failures are
 /// logged as warnings.
 async fn dispatch_signal_batch(
-    pool: &SqlitePool,
+    pool: &PgPool,
     planned: &[PlannedSignalDetail],
 ) -> Result<usize> {
     let mut dispatched = 0usize;
@@ -1051,10 +1048,10 @@ async fn dispatch_signal_batch(
 }
 
 async fn resolve_provider_for_session(
-    pool: &SqlitePool,
+    pool: &PgPool,
     provider_session_id: &str,
 ) -> Option<String> {
-    sqlx::query_scalar("SELECT provider FROM provider_sessions WHERE provider_session_id = ?1")
+    sqlx::query_scalar("SELECT provider FROM provider_sessions WHERE provider_session_id = $1")
         .bind(provider_session_id)
         .fetch_optional(pool)
         .await
@@ -1068,7 +1065,7 @@ async fn resolve_provider_for_session(
 /// dispatch_planned_shutdown_signals must update provider_sessions.process_fate and
 /// hold the active cancellation intent so the manual-check UI source state is populated.
 /// Both writes are best-effort: failures are logged but do not abort signal dispatch.
-async fn mark_session_identity_ambiguous(pool: &SqlitePool, provider_session_id: &str) {
+async fn mark_session_identity_ambiguous(pool: &PgPool, provider_session_id: &str) {
     // Update process_fate to identity_ambiguous.
     if let Err(e) =
         provider_sessions::update_process_fate(pool, provider_session_id, "identity_ambiguous")
@@ -1112,11 +1109,11 @@ async fn mark_session_identity_ambiguous(pool: &SqlitePool, provider_session_id:
 /// Load the process identity (pid, start_identity) for a provider session.
 /// Returns (None, None) if the session has no recorded process_id.
 async fn load_process_identity_for_session(
-    pool: &SqlitePool,
+    pool: &PgPool,
     provider_session_id: &str,
 ) -> (Option<i64>, Option<String>) {
     let row: Option<(Option<i64>, Option<String>)> = sqlx::query_as(
-        "SELECT process_id, process_start_identity FROM provider_sessions WHERE provider_session_id = ?1",
+        "SELECT process_id, process_start_identity FROM provider_sessions WHERE provider_session_id = $1",
     )
     .bind(provider_session_id)
     .fetch_optional(pool)
@@ -1135,7 +1132,7 @@ async fn load_process_identity_for_session(
 ///
 /// Returns (true, reason) when the intent should be held as identity_ambiguous.
 async fn should_hold_requested_null_epoch_as_ambiguous(
-    pool: &SqlitePool,
+    pool: &PgPool,
     provider_session_id: &str,
 ) -> (bool, &'static str) {
     let (pid_opt, psi_opt) = load_process_identity_for_session(pool, provider_session_id).await;
@@ -1182,10 +1179,10 @@ async fn should_hold_requested_null_epoch_as_ambiguous(
 /// Used by recover_shutdown_state to guard RetrySignal classification:
 /// a session with process_fate='identity_ambiguous' must be held, not retried.
 async fn resolve_process_fate_for_session(
-    pool: &SqlitePool,
+    pool: &PgPool,
     provider_session_id: &str,
 ) -> Option<String> {
-    sqlx::query_scalar("SELECT process_fate FROM provider_sessions WHERE provider_session_id = ?1")
+    sqlx::query_scalar("SELECT process_fate FROM provider_sessions WHERE provider_session_id = $1")
         .bind(provider_session_id)
         .fetch_optional(pool)
         .await

@@ -2,14 +2,20 @@
 //! loading, matching, rank, counts and pagination. Indexes are disposable.
 use crate::{
     evidence_spool::sha256_hex,
-    repos::review_source_access::{self as access, Recipient},
-    writer::begin_repository_transaction,
+    repos::review_source_access::Recipient,
 };
 use anyhow::{anyhow, ensure, Result};
 use domain::{ids::RunId, review_context::SourceReference};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row, SqlitePool};
+use sqlx::{PgPool, Row};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+
+pub mod admission;
+pub(crate) mod owner;
+mod owner_segments;
+mod snapshots;
+pub(super) use owner::checkpoint as owner_checkpoint;
+pub use snapshots::latest_snapshot_metadata;
 
 const INDEX_VERSION: &str = "review_storage_v1";
 const TTL_MS: i64 = 600_000;
@@ -69,7 +75,6 @@ struct Segment {
 #[derive(Clone)]
 pub enum SearchIndex {
     Postgresql(PgPool),
-    Sqlite(SqlitePool),
 }
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -91,32 +96,122 @@ async fn bounded<T>(f: impl std::future::Future<Output = Result<T, sqlx::Error>>
 /// A stream skip acknowledges delivery, not a run's indexed corpus. In
 /// particular, an old SQLite worker may reach this after a PostgreSQL cutover;
 /// it must never manufacture `search_applied` for that replacement index.
+const PROJECTION_BATCH: i64 = 256;
+
+async fn owner_suffix(
+    store: &crate::session_store::Store,
+    pg: &PgPool,
+    database: &str,
+) -> Result<(i64, Vec<i64>)> {
+    let prior:i64=bounded(sqlx::query_scalar("SELECT COALESCE((SELECT checkpoint FROM review_storage_projection_cursors_v1 WHERE database_id=$1),0)").bind(database).fetch_one(pg)).await?;
+    ensure!(
+        owner::database(store)? == database,
+        super::StorageError::Integrity
+    );
+    let ids = bounded(
+        sqlx::query_scalar(
+            "SELECT a.event_id FROM public.publication_acceptances a
+             JOIN public.session_stores s USING(store_id)
+             WHERE a.store_id=$1 AND s.import_sha256=$2 AND a.event_id>$3
+             ORDER BY a.event_id LIMIT $4",
+        )
+        .bind(&store.id)
+        .bind(&store.digest)
+        .bind(prior)
+        .bind(PROJECTION_BATCH)
+        .fetch_all(&store.pg),
+    )
+    .await?;
+    Ok((prior, ids))
+}
+
+/// One set-based suffix read, irrespective of the acknowledged prefix size.
+/// The writer lock also fences resets; a suffix captured before a rewind cannot
+/// jump over the newly missing prefix.
+async fn advance_remote_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    database: &str,
+    basis: i64,
+    ids: &[i64],
+) -> Result<i64> {
+    let saved:i64=sqlx::query_scalar("SELECT COALESCE((SELECT checkpoint FROM review_storage_projection_cursors_v1 WHERE database_id=$1),0)").bind(database).fetch_one(&mut **tx).await?;
+    ensure!(saved >= basis, super::StorageError::RouteChanged);
+    ensure!(
+        ids.len() <= PROJECTION_BATCH as usize,
+        "projection_batch_too_large"
+    );
+    let checkpoint:i64=sqlx::query_scalar("WITH suffix AS (SELECT id FROM unnest($2::bigint[]) AS id WHERE id>$3), gap AS (SELECT MIN(s.id) AS id FROM suffix s LEFT JOIN review_storage_projection_events_v1 e ON e.database_id=$1 AND e.event_id=s.id WHERE e.event_id IS NULL) SELECT COALESCE(MAX(s.id),$3) FROM suffix s CROSS JOIN gap g WHERE g.id IS NULL OR s.id<g.id")
+        .bind(database).bind(ids).bind(saved).fetch_one(&mut **tx).await?;
+    if checkpoint > saved {
+        sqlx::query("INSERT INTO review_storage_projection_cursors_v1 VALUES($1,$2) ON CONFLICT(database_id) DO UPDATE SET checkpoint=GREATEST(review_storage_projection_cursors_v1.checkpoint,excluded.checkpoint)")
+        .bind(database).bind(checkpoint).execute(&mut **tx).await?;
+    }
+    Ok(checkpoint)
+}
+
 async fn acknowledge_remote_stream(
     pg: &PgPool,
-    (database, event, ids): (String, i64, Vec<i64>),
+    event: (String, i64, i64, Vec<i64>),
 ) -> Result<()> {
-    super::bounded(async {
+    acknowledge_stream(pg, event, None).await
+}
+
+async fn acknowledge_stream(
+    pg: &PgPool,
+    (database, event, basis, ids): (String, i64, i64, Vec<i64>),
+    comparison: Option<(owner::Fence<'_>, RunId, i64)>,
+) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(2), async {
         let mut tx = pg.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
-            .bind(&database).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO review_storage_projection_events_v1 VALUES($1,$2) ON CONFLICT DO NOTHING")
-            .bind(&database).bind(event).execute(&mut *tx).await?;
-        let mut checkpoint = 0;
-        for id in ids {
-            let done: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_storage_projection_events_v1 WHERE database_id=$1 AND event_id=$2)")
-                .bind(&database).bind(id).fetch_one(&mut *tx).await?;
-            if !done { break; }
-            checkpoint = id;
+            .bind(&database)
+            .execute(&mut *tx)
+            .await?;
+        // A worker from before the reset cannot reinsert the old receipt.
+        if let Some((fence, run, generation)) = comparison {
+            fence.verify(&mut tx, run, generation).await?;
         }
-        sqlx::query("INSERT INTO review_storage_projection_cursors_v1 VALUES($1,$2) ON CONFLICT(database_id) DO UPDATE SET checkpoint=GREATEST(review_storage_projection_cursors_v1.checkpoint,excluded.checkpoint)")
-            .bind(database).bind(checkpoint).execute(&mut *tx).await?;
-        tx.commit().await
-    }).await
+        sqlx::query(
+            "INSERT INTO review_storage_projection_events_v1 VALUES($1,$2) ON CONFLICT DO NOTHING",
+        )
+        .bind(&database)
+        .bind(event)
+        .execute(&mut *tx)
+        .await?;
+        advance_remote_tx(&mut tx, &database, basis, &ids).await?;
+        tx.commit().await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .map_err(|_| super::StorageError::Unavailable)?
+}
+
+/// Also called on idle projector ticks: closing a historical gap can leave more
+/// than one bounded suffix to advance even when all local events are acked.
+async fn advance_remote_checkpoint(pool: &PgPool, pg: &PgPool) -> Result<i64> {
+    let store=crate::session_store::get(pool).ok_or(super::StorageError::Unavailable)?;
+    let database=owner::database(&store)?.to_owned();
+    let (basis,ids)=owner_suffix(&store,pg,&database).await?;
+    if ids.is_empty() {
+        return Ok(basis);
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let mut tx = pg.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+            .bind(&database)
+            .execute(&mut *tx)
+            .await?;
+        let checkpoint = advance_remote_tx(&mut tx, &database, basis, &ids).await?;
+        tx.commit().await?;
+        Ok::<_, anyhow::Error>(checkpoint)
+    })
+    .await
+    .map_err(|_| super::StorageError::Unavailable)?
 }
 
 /// Administrative migration path; runtime roles need no CREATE privilege.
 pub async fn initialize_backend(pool: &PgPool) -> Result<()> {
-    bounded(sqlx::raw_sql("SELECT pg_advisory_xact_lock(715115117); CREATE TABLE IF NOT EXISTS review_storage_search_segments(segment_id TEXT PRIMARY KEY,run_id TEXT NOT NULL,generation BIGINT NOT NULL,name TEXT NOT NULL,pass_id TEXT NOT NULL,item_id TEXT NOT NULL,item_revision BIGINT NOT NULL,sources_json TEXT NOT NULL,body TEXT NOT NULL,search_vector TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple',body)) STORED); CREATE INDEX IF NOT EXISTS review_storage_search_gin ON review_storage_search_segments USING GIN(search_vector); CREATE INDEX IF NOT EXISTS review_storage_search_scope ON review_storage_search_segments(run_id,generation,pass_id,item_id,item_revision); CREATE TABLE IF NOT EXISTS review_storage_search_applied(run_id TEXT NOT NULL,generation BIGINT NOT NULL,PRIMARY KEY(run_id,generation)); CREATE TABLE IF NOT EXISTS review_storage_projection_events_v1(database_id TEXT NOT NULL,event_id BIGINT NOT NULL,PRIMARY KEY(database_id,event_id)); CREATE TABLE IF NOT EXISTS review_storage_projection_cursors_v1(database_id TEXT PRIMARY KEY,checkpoint BIGINT NOT NULL)").execute(pool)).await?;
+    bounded(sqlx::raw_sql(include_str!("search/postgres.sql")).execute(pool)).await?;
     Ok(())
 }
 
@@ -132,33 +227,26 @@ impl SearchIndex {
         ensure!(exists, "review_storage_search_schema_missing");
         Ok(Self::Postgresql(pool))
     }
-    pub async fn sqlite(pool: SqlitePool) -> Result<Self> {
-        sqlx::raw_sql("CREATE TABLE IF NOT EXISTS review_storage_search_segments(segment_id TEXT PRIMARY KEY,run_id TEXT NOT NULL,generation INTEGER NOT NULL,name TEXT NOT NULL,pass_id TEXT NOT NULL,item_id TEXT NOT NULL,item_revision INTEGER NOT NULL,sources_json TEXT NOT NULL,body TEXT NOT NULL); CREATE INDEX IF NOT EXISTS review_storage_search_scope ON review_storage_search_segments(run_id,generation,pass_id,item_id,item_revision); CREATE VIRTUAL TABLE IF NOT EXISTS review_storage_search_fts USING fts5(segment_id UNINDEXED,body,tokenize='unicode61'); CREATE TABLE IF NOT EXISTS review_storage_search_applied(run_id TEXT NOT NULL,generation INTEGER NOT NULL,PRIMARY KEY(run_id,generation))").execute(&pool).await?;
-        if crate::writer::shared_writer_for(&pool).await.is_none() {
-            crate::writer::register_shared_writer(
-                &pool,
-                std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone())),
-            )
-            .await?;
-        }
-        Ok(Self::Sqlite(pool))
-    }
     async fn install(
         &self,
         run: RunId,
         generation: i64,
         segments: &[Segment],
-        event: Option<(String, i64, Vec<i64>)>,
-    ) -> Result<()> {
+        event: Option<(String, i64, i64, Vec<i64>)>,
+        fence: Option<owner::Fence<'_>>,
+    ) -> Result<i64> {
         match self {
             Self::Postgresql(pg) => {
                 tokio::time::timeout(Duration::from_secs(2), async {
                     let mut tx = pg.begin().await?;
-                    if let Some((database, _, _)) = &event {
+                    if let Some((database, _, _, _)) = &event {
                         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
                             .bind(database)
                             .execute(&mut *tx)
                             .await?;
+                    }
+                    if let Some(fence) = fence {
+                        fence.verify(&mut tx, run, generation).await?;
                     }
                     if !segments.is_empty() {
                         let mut serialized = Vec::with_capacity(segments.len());
@@ -185,13 +273,13 @@ impl SearchIndex {
                         }
                     }
                     sqlx::query(
-                        "INSERT INTO review_storage_search_applied VALUES($1,$2) ON CONFLICT DO NOTHING",
+                        "INSERT INTO review_storage_search_applied(run_id,generation) VALUES($1,$2) ON CONFLICT DO NOTHING",
                     )
                     .bind(run.to_string())
                     .bind(generation)
                     .execute(&mut *tx)
                     .await?;
-                    if let Some((database, event, ids)) = event {
+                    let checkpoint = if let Some((database, event, basis, ids)) = event {
                         sqlx::query(
                             "INSERT INTO review_storage_projection_events_v1 VALUES($1,$2) ON CONFLICT DO NOTHING",
                         )
@@ -199,84 +287,26 @@ impl SearchIndex {
                         .bind(event)
                         .execute(&mut *tx)
                         .await?;
-                        let mut checkpoint = 0;
-                        for id in ids {
-                            let done: bool = sqlx::query_scalar(
-                                "SELECT EXISTS(SELECT 1 FROM review_storage_projection_events_v1 WHERE database_id=$1 AND event_id=$2)",
-                            )
-                            .bind(&database)
-                            .bind(id)
-                            .fetch_one(&mut *tx)
-                            .await?;
-                            if !done {
-                                break;
-                            }
-                            checkpoint = id;
-                        }
-                        sqlx::query(
-                            "INSERT INTO review_storage_projection_cursors_v1 VALUES($1,$2) ON CONFLICT(database_id) DO UPDATE SET checkpoint=GREATEST(review_storage_projection_cursors_v1.checkpoint,excluded.checkpoint)",
-                        )
-                        .bind(database)
-                        .bind(checkpoint)
-                        .execute(&mut *tx)
-                        .await?;
-                    }
+                        advance_remote_tx(&mut tx,&database,basis,&ids).await?
+                    } else { 0 };
                     tx.commit().await?;
-                    Ok::<_, anyhow::Error>(())
+                    Ok::<_, anyhow::Error>(checkpoint)
                 })
                 .await
-                .map_err(|_| anyhow!("storage_unavailable"))??;
-            }
-            Self::Sqlite(index) => {
-                let mut tx =
-                    begin_repository_transaction(index, "review_storage.search_snapshot").await?;
-                for s in segments {
-                    let inserted=sqlx::query("INSERT INTO review_storage_search_segments VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING").bind(&s.id).bind(&s.run_id).bind(s.generation).bind(&s.name).bind(&s.pass).bind(&s.item).bind(s.revision).bind(serde_json::to_string(&s.sources)?).bind(&s.text).execute(&mut **tx).await?.rows_affected();
-                    if inserted > 0 {
-                        sqlx::query(
-                            "INSERT INTO review_storage_search_fts(segment_id,body) VALUES(?,?)",
-                        )
-                        .bind(&s.id)
-                        .bind(&s.text)
-                        .execute(&mut **tx)
-                        .await?;
-                    }
-                }
-                sqlx::query(
-                    "INSERT INTO review_storage_search_applied VALUES(?,?) ON CONFLICT DO NOTHING",
-                )
-                .bind(run.to_string())
-                .bind(generation)
-                .execute(&mut **tx)
-                .await?;
-                tx.commit().await?;
+                .map_err(|_| anyhow!("storage_unavailable"))?
             }
         }
-        Ok(())
     }
     /// Metadata-only phase. Never loads index text before native P113 authorization.
     async fn metadata(&self, run: RunId) -> Result<Vec<Segment>> {
+        // Bound transferred/decoded source metadata before allocating rows.
+        let metadata_bytes:i64=match self {
+            Self::Postgresql(pg)=>bounded(sqlx::query_scalar("SELECT COALESCE(SUM(octet_length(sources_json)::bigint+octet_length(segment_id)+octet_length(name)+octet_length(pass_id)+octet_length(item_id)),0)::bigint FROM (SELECT sources_json,segment_id,name,pass_id,item_id FROM public.review_storage_search_segments WHERE store_id=current_setting('chainworks.store_id') AND run_id=$1 LIMIT 16385) s").bind(run.to_string()).fetch_one(pg)).await?,
+        };
+        ensure!(metadata_bytes <= 8 * 1024 * 1024, "search_overloaded");
         match self {
             Self::Postgresql(pg) => {
-                let rows=bounded(sqlx::query("SELECT segment_id,run_id,generation,name,pass_id,item_id,item_revision,sources_json FROM review_storage_search_segments WHERE run_id=$1").bind(run.to_string()).fetch_all(pg)).await?;
-                rows.into_iter()
-                    .map(|r| {
-                        Ok(Segment {
-                            id: r.try_get(0)?,
-                            run_id: r.try_get(1)?,
-                            generation: r.try_get(2)?,
-                            name: r.try_get(3)?,
-                            pass: r.try_get(4)?,
-                            item: r.try_get(5)?,
-                            revision: r.try_get(6)?,
-                            sources: serde_json::from_str(r.try_get::<&str, _>(7)?)?,
-                            text: String::new(),
-                        })
-                    })
-                    .collect()
-            }
-            Self::Sqlite(index) => {
-                let rows=sqlx::query("SELECT segment_id,run_id,generation,name,pass_id,item_id,item_revision,sources_json FROM review_storage_search_segments WHERE run_id=?").bind(run.to_string()).fetch_all(index).await?;
+                let rows=bounded(sqlx::query("SELECT segment_id,run_id,generation,name,pass_id,item_id,item_revision,sources_json FROM public.review_storage_search_segments WHERE store_id=current_setting('chainworks.store_id') AND run_id=$1 LIMIT 16385").bind(run.to_string()).fetch_all(pg)).await?;
                 rows.into_iter()
                     .map(|r| {
                         Ok(Segment {
@@ -303,6 +333,20 @@ impl SearchIndex {
         if allowed.is_empty() {
             return Ok(vec![]);
         }
+        let text_bytes: i64 = match self {
+            Self::Postgresql(pg) => {
+                let mut query=sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT COALESCE(SUM(octet_length(body)::bigint),0)::bigint FROM public.review_storage_search_segments WHERE store_id=current_setting('chainworks.store_id') AND segment_id IN (");
+                {
+                    let mut ids = query.separated(",");
+                    for segment in allowed {
+                        ids.push_bind(&segment.id);
+                    }
+                }
+                query.push(")");
+                bounded(query.build_query_scalar().fetch_one(pg)).await?
+            }
+        };
+        ensure!(text_bytes <= 8 * 1024 * 1024, "search_overloaded");
         let authorized = allowed
             .iter()
             .map(|s| (s.id.as_str(), s))
@@ -311,7 +355,7 @@ impl SearchIndex {
             Self::Postgresql(pg) => {
                 let mut q=sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT segment_id,left(body,320),ts_rank(search_vector,plainto_tsquery('simple',");
                 q.push_bind(query)
-                    .push(")) FROM review_storage_search_segments WHERE segment_id IN (");
+                    .push(")) FROM public.review_storage_search_segments WHERE store_id=current_setting('chainworks.store_id') AND segment_id IN (");
                 {
                     let mut ids = q.separated(",");
                     for s in allowed {
@@ -337,86 +381,91 @@ impl SearchIndex {
                     })
                     .collect()
             }
-            Self::Sqlite(index) => {
-                // Quote each token so query syntax cannot change the authorized predicate.
-                let expression = query
-                    .split_whitespace()
-                    .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-                    .collect::<Vec<_>>()
-                    .join(" AND ");
-                let mut q=sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT s.segment_id,substr(s.body,1,320),s.body FROM review_storage_search_fts JOIN review_storage_search_segments s ON s.segment_id=review_storage_search_fts.segment_id WHERE s.segment_id IN (");
-                {
-                    let mut ids = q.separated(",");
-                    for s in allowed {
-                        ids.push_bind(&s.id);
-                    }
-                }
-                q.push(") AND review_storage_search_fts MATCH ")
-                    .push_bind(expression);
-                let rows = q.build().fetch_all(index).await?;
-                rows.into_iter()
-                    .map(|r| {
-                        let id: String = r.try_get(0)?;
-                        // FTS5 bm25 uses global corpus statistics even after an
-                        // authorized WHERE filter. Rank only this permitted document.
-                        let body: String = r.try_get(2)?;
-                        let words = body
-                            .split(|ch: char| !ch.is_alphanumeric())
-                            .filter(|word| !word.is_empty())
-                            .map(str::to_lowercase)
-                            .collect::<Vec<_>>();
-                        let rank = query
-                            .split(|ch: char| !ch.is_alphanumeric())
-                            .filter(|term| !term.is_empty())
-                            .map(str::to_lowercase)
-                            .map(|term| words.iter().filter(|word| **word == term).count())
-                            .sum::<usize>();
-                        Ok((
-                            (*authorized
-                                .get(id.as_str())
-                                .ok_or_else(|| anyhow!("integrity_mismatch"))?)
-                            .clone(),
-                            r.try_get(1)?,
-                            ((rank as u64 * 1_000_000) / words.len().max(1) as u64)
-                                .min(u32::MAX as u64) as u32,
-                        ))
-                    })
-                    .collect()
-            }
         }
     }
     async fn snippet(&self, hit: &SearchHit) -> Result<String> {
         match self {
             Self::Postgresql(pg) => bounded(
                 sqlx::query_scalar(
-                    "SELECT left(body,320) FROM review_storage_search_segments WHERE segment_id=$1",
+                    "SELECT left(body,320) FROM public.review_storage_search_segments WHERE store_id=current_setting('chainworks.store_id') AND segment_id=$1",
                 )
                 .bind(&hit.segment_id)
                 .fetch_one(pg),
             )
             .await,
-            Self::Sqlite(index) => Ok(sqlx::query_scalar(
-                "SELECT substr(body,1,320) FROM review_storage_search_segments WHERE segment_id=?",
-            )
-            .bind(&hit.segment_id)
-            .fetch_one(index)
-            .await?),
         }
     }
-    async fn applied(&self, run: RunId, generation: i64) -> Result<bool> {
-        match self {Self::Postgresql(pg)=>bounded(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_storage_search_applied WHERE run_id=$1 AND generation=$2)").bind(run.to_string()).bind(generation).fetch_one(pg)).await,Self::Sqlite(index)=>Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_storage_search_applied WHERE run_id=? AND generation=?)").bind(run.to_string()).bind(generation).fetch_one(index).await?)}
+    /// Compute coverage from one index snapshot for every visible generation.
+    /// A later generation never stands in for a gap in earlier history.
+    async fn covers(&self, run: RunId, sources: &[SourceReference]) -> Result<bool> {
+        if sources.is_empty() {
+            return Ok(true);
+        }
+        let run = run.to_string();
+        match self {
+            Self::Postgresql(pg) => {
+                let generations = sources.iter()
+                    .map(|s| s.producing_generation)
+                    .collect::<Vec<_>>();
+                bounded(sqlx::query_scalar(
+                    "SELECT NOT EXISTS (
+                        SELECT 1 FROM UNNEST($2::BIGINT[]) AS wanted(generation)
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM review_storage_search_applied a
+                            WHERE a.store_id=current_setting('chainworks.store_id')
+                              AND a.run_id=$1 AND a.generation=wanted.generation
+                        )
+                    )"
+                ).bind(run).bind(generations).fetch_one(pg)).await
+            }
+        }
     }
+
+    #[cfg(test)]
     pub async fn search(
         &self,
-        pool: &SqlitePool,
+        pool: &PgPool,
         recipient: &Recipient,
         request: &SearchRequest,
+    ) -> Result<SearchPage> {
+        let scope = snapshots::scope(pool, recipient.run_id()).await?;
+        self.search_guarded(&scope, recipient, request, None).await
+    }
+    async fn search_guarded(
+        &self,
+        access: snapshots::Access<'_>,
+        recipient: &Recipient,
+        request: &SearchRequest,
+        admission: Option<i64>,
+    ) -> Result<SearchPage> {
+        let started = std::time::Instant::now();
+        let mut phase = "preflight";
+        let result = self.read_page(access, recipient, request, admission, &mut phase).await;
+        if let Err(error) = &result {
+            if error.to_string() == "storage_unavailable" || error.is::<sqlx::Error>() {
+                let reason = error.downcast_ref::<sqlx::Error>()
+                    .map(super::failure_class).unwrap_or("unavailable");
+                tracing::warn!(target:"db::pool", phase, reason,
+                    elapsed_ms=started.elapsed().as_millis() as u64, "search stopped before release");
+            }
+        }
+        result
+    }
+
+    async fn read_page(
+        &self,
+        access: snapshots::Access<'_>,
+        recipient: &Recipient,
+        request: &SearchRequest,
+        admission: Option<i64>,
+        phase: &mut &'static str,
     ) -> Result<SearchPage> {
         ensure!(
             (1..=100).contains(&request.limit)
                 && matches!(request.language.as_str(), "ru" | "en" | "auto")
                 && !request.query.trim().is_empty()
-                && request.query.len() <= 4096,
+                && request.query.len() <= 4096
+                && request.query.split_whitespace().count() <= 64,
             "invalid_search_request"
         );
         let request_hash = sha256_hex(
@@ -429,50 +478,60 @@ impl SearchIndex {
             ))?
             .as_slice(),
         );
-        let policy = access::authorize(pool, recipient, &[]).await?;
-        let frozen = if let Some(token) = &request.cursor {
-            let record:Option<(String,String,i64,i64,String)>=sqlx::query_as("SELECT recipient_json,request_hash,policy_version,expires_at_ms,payload_json FROM review_storage_search_snapshots WHERE token=?").bind(token).fetch_optional(pool).await?;
-            let (who, hash, version, expires, payload) =
-                record.ok_or_else(|| anyhow!("search_snapshot_expired"))?;
-            ensure!(
-                who == serde_json::to_string(recipient)?
-                    && hash == request_hash
-                    && version == policy.policy_version
-                    && expires > now(),
-                "search_snapshot_expired"
-            );
-            let frozen: Frozen = serde_json::from_str(&payload)?;
-            access::authorize(pool, recipient, &frozen.sources)
+        let _work = snapshots::work(recipient)?;
+        let policy = snapshots::preflight(access, recipient, &[])
+            .await
+            .map_err(|error| {
+                if request.cursor.is_some() {
+                    anyhow!("search_snapshot_expired")
+                } else {
+                    error
+                }
+            })?;
+        let mut corpus_token = None;
+        let mut frozen = if let Some(token) = &request.cursor {
+            *phase = "cursor";
+            let (corpus, frozen) = snapshots::load(
+                access,
+                token,
+                &serde_json::to_string(recipient)?,
+                &request_hash,
+                policy.policy_version,
+            )
+            .await?;
+            snapshots::preflight(access, recipient, &frozen.sources)
                 .await
                 .map_err(|_| anyhow!("search_snapshot_expired"))?;
+            corpus_token = Some(corpus);
             frozen
         } else {
             let mut sources = vec![];
             let mut corpus = BTreeMap::new();
-            let mut complete = true;
-            let versions:Vec<(String,i64,String)>=sqlx::query_as("SELECT v.name,v.generation,v.sha256 FROM workflow_output_versions v WHERE v.run_id=? ORDER BY v.generation,v.name").bind(recipient.run_id().to_string()).fetch_all(pool).await?;
-            for (name, generation, hash) in versions {
-                if !super::is_review_output(&name) {
-                    let carries_decisions:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_storage_decisions WHERE run_id=? AND generation=? AND name=?)").bind(recipient.run_id().to_string()).bind(generation).bind(&name).fetch_one(pool).await?;
-                    if !carries_decisions {
-                        continue;
-                    }
-                }
-                let source = SourceReference {
+            *phase = "versions";
+            let versions = snapshots::versions(access, recipient.run_id()).await?;
+            ensure!(versions.len() <= 16384, "search_overloaded");
+            let candidates: Vec<_> = versions
+                .into_iter()
+                .filter(|(name, _, _, decisions)| super::is_review_output(name) || *decisions)
+                .map(|(name, generation, hash, _)| SourceReference {
                     run_id: recipient.run_id(),
                     name,
                     producing_generation: generation,
                     source_sha256: hash,
-                };
-                if access::authorize(pool, recipient, std::slice::from_ref(&source))
-                    .await
-                    .is_ok()
-                {
-                    complete &= self.applied(recipient.run_id(), generation).await?;
+                })
+                .collect();
+            *phase = "corpus_policy";
+            let groups: Vec<_> = candidates.iter().map(std::slice::from_ref).collect();
+            let visible = snapshots::allowed(access, recipient, &groups, policy.policy_version).await?;
+            for (source, permit) in candidates.into_iter().zip(visible) {
+                if permit {
+                    let generation = source.producing_generation;
                     corpus.insert((source.name.clone(), generation), source.clone());
                     sources.push(source);
                 }
             }
+            *phase = "coverage";
+            let complete = self.covers(recipient.run_id(), &sources).await?;
             // The search snapshot pins the authorized corpus, not the global run
             // head: a denied-only publication must not alter exposed hit metadata.
             let snapshot_generation = sources
@@ -480,28 +539,56 @@ impl SearchIndex {
                 .map(|source| source.producing_generation)
                 .max()
                 .unwrap_or(0);
+            let mut release_sources = sources
+                .into_iter()
+                .map(|source| {
+                    (
+                        (
+                            source.name.clone(),
+                            source.producing_generation,
+                            source.source_sha256.clone(),
+                        ),
+                        source,
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
             let mut allowed = vec![];
             let mut hits = vec![];
-            for segment in self.metadata(recipient.run_id()).await? {
-                if !corpus.contains_key(&(segment.name.clone(), segment.generation))
-                    || request
-                        .review_pass_id
-                        .as_ref()
-                        .is_some_and(|p| p != &segment.pass)
-                    || segment.sources.is_empty()
-                {
+            *phase = "metadata";
+            let metadata = self.metadata(recipient.run_id()).await?;
+            ensure!(metadata.len() <= 16384, "search_overloaded");
+            let candidates: Vec<_> = metadata
+                .into_iter()
+                .filter(|segment| {
+                    corpus.contains_key(&(segment.name.clone(), segment.generation))
+                        && request.review_pass_id.as_ref().is_none_or(|p| p == &segment.pass)
+                        && !segment.sources.is_empty()
+                })
+                .collect();
+            // The complete source intersection must pass before any body
+            // reads, matching or ranking. Preserve the metadata order.
+            *phase = "segment_policy";
+            let groups: Vec<_> = candidates.iter().map(|s| s.sources.as_slice()).collect();
+            let visible = snapshots::allowed(access, recipient, &groups, policy.policy_version).await?;
+            for (segment, permit) in candidates.into_iter().zip(visible) {
+                if !permit {
                     continue;
                 }
-                // Multi-source segments inherit the intersection. This authorization precedes
-                // both loading body text and any query-dependent operation.
-                if access::authorize(pool, recipient, &segment.sources)
-                    .await
-                    .is_err()
-                {
-                    continue;
+                ensure!(allowed.len() < snapshots::MAX_CORPUS, "search_overloaded");
+                for source in &segment.sources {
+                    release_sources.insert(
+                        (
+                            source.name.clone(),
+                            source.producing_generation,
+                            source.source_sha256.clone(),
+                        ),
+                        source.clone(),
+                    );
+                    ensure!(release_sources.len() <= 32768, "search_overloaded");
                 }
                 allowed.push(segment);
             }
+            *phase = "matches";
             for (segment, snippet, rank) in self.matches(&allowed, &request.query).await? {
                 let uri = format!(
                     "chainworks://runs/{}/workflow-outputs/{}/{}",
@@ -533,7 +620,7 @@ impl SearchIndex {
             });
             Frozen {
                 hits,
-                sources,
+                sources: release_sources.into_values().collect(),
                 coverage: if complete { "complete" } else { "lagging" }.into(),
                 position: opaque(),
                 offset: 0,
@@ -541,58 +628,26 @@ impl SearchIndex {
             }
         };
         let end = (frozen.offset + request.limit as usize).min(frozen.hits.len());
+        *phase = "snippets";
         let mut hits = frozen.hits[frozen.offset..end].to_vec();
         for hit in &mut hits {
             if hit.snippet.is_empty() {
                 hit.snippet = self.snippet(hit).await?;
             }
         }
-        // Serialize with policy replacement before a cached page or fresh snippets
-        // escape. This also protects zero-hit existence/count responses.
-        access::admit_release(
-            pool,
+        before_search_snapshot_release(recipient).await;
+        *phase = "release";
+        let next_cursor = snapshots::release(
+            access,
             recipient,
-            &frozen.sources,
-            Some(&policy_for_sources(pool, recipient, &frozen.sources).await?),
+            &request_hash,
+            policy.policy_version,
+            &mut frozen,
+            end,
+            corpus_token.as_deref(),
+            admission,
         )
         .await?;
-        ensure!(
-            access::authorize(pool, recipient, &[])
-                .await?
-                .policy_version
-                == policy.policy_version,
-            "search_snapshot_expired"
-        );
-        // Keep the first-query observation for operator readback even when a
-        // lagging/empty or single-page result has no continuation cursor.
-        let has_next_page = end < frozen.hits.len();
-        let next_cursor = if has_next_page || request.cursor.is_none() {
-            let token = opaque();
-            let mut next = frozen.clone();
-            next.offset = end;
-            for hit in &mut next.hits {
-                hit.snippet.clear();
-            }
-            let mut tx =
-                begin_repository_transaction(pool, "review_storage.search_snapshot").await?;
-            sqlx::query("DELETE FROM review_storage_search_snapshots WHERE expires_at_ms<=?")
-                .bind(now())
-                .execute(&mut **tx)
-                .await?;
-            sqlx::query("INSERT INTO review_storage_search_snapshots VALUES(?,?,?,?,?,?)")
-                .bind(&token)
-                .bind(serde_json::to_string(recipient)?)
-                .bind(&request_hash)
-                .bind(policy.policy_version)
-                .bind(frozen.expires_at_ms)
-                .bind(serde_json::to_string(&next)?)
-                .execute(&mut **tx)
-                .await?;
-            tx.commit().await?;
-            has_next_page.then_some(token)
-        } else {
-            None
-        };
         Ok(SearchPage {
             hits,
             coverage: frozen.coverage,
@@ -602,86 +657,112 @@ impl SearchIndex {
         })
     }
 }
-async fn policy_for_sources(
-    pool: &SqlitePool,
-    recipient: &Recipient,
-    sources: &[SourceReference],
-) -> Result<access::AuthorizationReceipt> {
-    access::authorize(pool, recipient, sources).await
-}
-
-/// The default control index has its own WAL and never stores search text in the
-/// canonical workflow database. In-memory callers retain an isolated index.
-pub async fn index_for(pool: &SqlitePool, run: RunId) -> Result<SearchIndex> {
-    let route = super::route(pool, run).await?;
+pub async fn index_for(pool: &PgPool, run: RunId) -> Result<SearchIndex> {
+    let route = snapshots::route(pool, run).await?;
     ensure!(route.state == "active", super::StorageError::Unavailable);
     index_for_backend(pool, &route.backend).await
 }
-pub(crate) async fn index_for_backend(pool: &SqlitePool, backend: &str) -> Result<SearchIndex> {
-    if backend == "postgresql_v1" {
-        return SearchIndex::postgresql(
-            super::backend_for(pool)
-                .await?
-                .ok_or_else(|| anyhow!("storage_unavailable"))?,
-        )
-        .await;
-    }
-    static INDEXES: std::sync::OnceLock<tokio::sync::Mutex<BTreeMap<String, SearchIndex>>> =
-        std::sync::OnceLock::new();
-    let identity: String =
-        sqlx::query_scalar("SELECT database_id FROM review_storage_identity WHERE singleton=1")
-            .fetch_one(pool)
-            .await?;
-    let mut indexes = INDEXES.get_or_init(Default::default).lock().await;
-    if let Some(index) = indexes.get(&identity) {
-        return Ok(index.clone());
-    }
-    let file: String =
-        sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name='main'")
-            .fetch_one(pool)
-            .await?;
-    let index = if file.is_empty() {
-        sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await?
-    } else {
-        let path = PathBuf::from(format!("{file}.review-search"));
-        sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(4)
-            .connect_with(
-                sqlx::sqlite::SqliteConnectOptions::new()
-                    .filename(path)
-                    .create_if_missing(true)
-                    .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal),
-            )
-            .await?
-    };
-    let index = SearchIndex::sqlite(index).await?;
-    indexes.insert(identity, index.clone());
-    Ok(index)
+pub(crate) async fn index_for_backend(pool: &PgPool, backend: &str) -> Result<SearchIndex> {
+    ensure!(backend == super::POSTGRES_BACKEND, super::StorageError::RouteChanged);
+    let store = crate::session_store::get(pool).ok_or(super::StorageError::Unavailable)?;
+    SearchIndex::postgresql(store.pg.clone()).await
 }
+
 pub async fn search(
-    pool: &SqlitePool,
+    pool: &PgPool,
     recipient: &Recipient,
     request: &SearchRequest,
 ) -> Result<SearchPage> {
-    index_for(pool, recipient.run_id())
-        .await?
-        .search(pool, recipient, request)
+    search_for_verification(pool, recipient, request).await
+}
+
+/// Select the index and bind final admission to the very same route epoch.
+async fn search_routed(
+    pool: &PgPool,
+    recipient: &Recipient,
+    request: &SearchRequest,
+    admission: Option<i64>,
+) -> Result<SearchPage> {
+    let scope = snapshots::scope(pool, recipient.run_id()).await?;
+    let index = index_for_backend(pool, &scope.route.backend).await?;
+    index
+        .search_guarded(
+            &scope,
+            recipient,
+            request,
+            admission,
+        )
         .await
+}
+
+pub(crate) async fn search_owned(
+    store: &std::sync::Arc<crate::session_store::Store>,
+    recipient: &Recipient,
+    request: &SearchRequest,
+    revision: i64,
+) -> Result<SearchPage> {
+    ensure!(
+        revision >= 0 && snapshots::admitted_owner(store, revision).await?,
+        "search_quality_proof_required"
+    );
+    let scope = snapshots::bound_scope(store.clone(), recipient.run_id()).await?;
+    ensure!(
+        scope.route.backend == super::POSTGRES_BACKEND,
+        super::StorageError::RouteChanged
+    );
+    let index = SearchIndex::postgresql(store.pg.clone()).await?;
+    index
+        .search_guarded(
+            &scope,
+            recipient,
+            request,
+            Some(revision),
+        )
+        .await
+}
+
+/// Public readers pass the effective revision obtained from the engine's
+/// current-source/native-proof admission authority. Recheck it at SQL release.
+pub async fn search_with_admission(
+    pool: &PgPool,
+    recipient: &Recipient,
+    request: &SearchRequest,
+    expected_revision: i64,
+) -> Result<SearchPage> {
+    if expected_revision < 0 {
+        ensure!(
+            expected_revision == -1
+                && std::env::var("MODE").as_deref() == Ok("test")
+                && super::is_fixture_backend(pool).await?,
+            "search_quality_proof_required"
+        );
+    } else {
+        let admitted = snapshots::admitted(pool, expected_revision).await?;
+        ensure!(admitted, "search_quality_proof_required");
+    }
+    search_routed(pool, recipient, request, Some(expected_revision)).await
+}
+
+/// INTERNAL native quality fixture path. No serialized success flag or
+/// production configuration can manufacture a fixture backend registration.
+pub async fn search_for_verification(
+    pool: &PgPool,
+    recipient: &Recipient,
+    request: &SearchRequest,
+) -> Result<SearchPage> {
+    search_with_admission(pool, recipient, request, -1).await
 }
 
 /// Rebuild one accepted generation. Preparing and losing candidates have no
 /// workflow version and therefore cannot be indexed through this entry point.
 async fn generation_segments(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     generation: i64,
 ) -> Result<Vec<Segment>> {
-    let refs:Vec<(String,String)>=sqlx::query_as("SELECT name,sha256 FROM workflow_output_versions WHERE run_id=? AND generation=? ORDER BY name").bind(run.to_string()).bind(generation).fetch_all(pool).await?;
+    let refs:Vec<(String,String)>=sqlx::query_as("SELECT name,sha256 FROM workflow_output_versions WHERE run_id=$1 AND generation=$2 ORDER BY name").bind(run.to_string()).bind(generation).fetch_all(pool).await?;
     let accepted: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM workflow_output_generations WHERE run_id=? AND generation=?)",
+        "SELECT EXISTS(SELECT 1 FROM workflow_output_generations WHERE run_id=$1 AND generation=$2)",
     )
     .bind(run.to_string())
     .bind(generation)
@@ -690,82 +771,100 @@ async fn generation_segments(
     ensure!(accepted, "not_found");
     let mut segments = vec![];
     for (name, hash) in refs {
-        let fragments=sqlx::query("SELECT fragment_id,candidate_id,selector,source_sha256,access_scope_id,sha256,size_bytes,mime_type,decision_id FROM review_storage_decisions WHERE run_id=? AND generation=? AND name=? ORDER BY fragment_id").bind(run.to_string()).bind(generation).bind(&name).fetch_all(pool).await?;
-        let has_fragments = !fragments.is_empty();
+        let fragments=sqlx::query("SELECT fragment_id,candidate_id,selector,source_sha256,access_scope_id,sha256,size_bytes,mime_type,decision_id FROM review_storage_decisions WHERE run_id=$1 AND generation=$2 AND name=$3 ORDER BY fragment_id").bind(run.to_string()).bind(generation).bind(&name).fetch_all(pool).await?;
         if !super::is_review_output(&name) && fragments.is_empty() {
             continue;
         }
-        let source = SourceReference {
-            run_id: run,
-            name: name.clone(),
-            producing_generation: generation,
-            source_sha256: hash.clone(),
-        };
-        let mut entries = vec![];
         let original = if super::is_review_output(&name) {
             Some(read_accepted_bytes(pool, run, &name, generation).await?)
         } else {
             None
         };
-        if super::is_review_output(&name) {
-            if let Some(body) = &original {
-                if let Ok(text) = std::str::from_utf8(body) {
-                    let structured: Option<serde_json::Value> = serde_json::from_str(text).ok();
-                    if let Some(mut value) = structured {
-                        if let Some(map) = value.as_object_mut() {
-                            map.remove("review_item_decisions");
-                        }
-                        collect_items(&value, &mut entries);
-                    }
-                    if entries.is_empty() && !has_fragments {
-                        entries.push((name.clone(), 1, name.clone(), text.to_owned(), vec![]));
-                    }
-                }
-            }
-        }
+        let mut decisions = Vec::with_capacity(fragments.len());
         for fragment in fragments {
             let decision_id: String = fragment.try_get(8)?;
             let source_hash: String = fragment.try_get(3)?;
             ensure!(source_hash == hash, super::StorageError::Integrity);
             let bytes =
                 super::decisions::read_fragment(pool, run, &name, generation, &decision_id).await?;
-            collect_items(
-                &serde_json::from_slice::<serde_json::Value>(&bytes)?,
-                &mut entries,
-            );
+            decisions.push(bytes);
         }
-        for (item, revision, pass, text, mut item_sources) in entries {
-            item_sources.insert(0, source.clone());
-            item_sources.dedup();
-            segments.push(Segment {
-                id: sha256_hex(
-                    format!(
-                        "{run}:{generation}:{name}:{pass}:{item}:{revision}:{}",
-                        sha256_hex(text.as_bytes())
-                    )
-                    .as_bytes(),
-                ),
-                run_id: run.to_string(),
-                generation,
-                name: name.clone(),
-                pass,
-                item,
-                revision,
-                sources: item_sources,
-                text,
-            });
-        }
+        append_segments(
+            &mut segments,
+            run,
+            generation,
+            &name,
+            &hash,
+            original.as_deref(),
+            &decisions,
+        )?;
     }
     Ok(segments)
 }
+
+fn append_segments(
+    segments: &mut Vec<Segment>,
+    run: RunId,
+    generation: i64,
+    name: &str,
+    hash: &str,
+    original: Option<&[u8]>,
+    decisions: &[Vec<u8>],
+) -> Result<()> {
+    let mut entries = vec![];
+    if let Some(body) = original {
+        if let Ok(text) = std::str::from_utf8(body) {
+            if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) {
+                if let Some(map) = value.as_object_mut() {
+                    map.remove("review_item_decisions");
+                }
+                collect_items(&value, &mut entries);
+            }
+            if entries.is_empty() && decisions.is_empty() {
+                entries.push((name.to_owned(), 1, name.to_owned(), text.to_owned(), vec![]));
+            }
+        }
+    }
+    for bytes in decisions {
+        collect_items(&serde_json::from_slice(bytes)?, &mut entries);
+    }
+    let source = SourceReference {
+        run_id: run,
+        name: name.to_owned(),
+        producing_generation: generation,
+        source_sha256: hash.to_owned(),
+    };
+    for (item, revision, pass, text, mut item_sources) in entries {
+        item_sources.insert(0, source.clone());
+        item_sources.dedup();
+        segments.push(Segment {
+            id: sha256_hex(
+                format!(
+                    "{run}:{generation}:{name}:{pass}:{item}:{revision}:{}",
+                    sha256_hex(text.as_bytes())
+                )
+                .as_bytes(),
+            ),
+            run_id: run.to_string(),
+            generation,
+            name: name.to_owned(),
+            pass,
+            item,
+            revision,
+            sources: item_sources,
+            text,
+        });
+    }
+    Ok(())
+}
 pub async fn project_generation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     index: &SearchIndex,
     run: RunId,
     generation: i64,
 ) -> Result<()> {
     let segments = generation_segments(pool, run, generation).await?;
-    index.install(run, generation, &segments, None).await
+    index.install(run, generation, &segments, None, None).await.map(drop)
 }
 
 fn collect_items(
@@ -825,182 +924,46 @@ fn collect_sources(value: &serde_json::Value, result: &mut Vec<SourceReference>)
 }
 
 /// Apply out-of-order delivery without treating MAX(event_id) as a checkpoint.
-/// The projection and remote ack commit together; the durable SQLite progress
-/// advances only through acknowledged native acceptance events.
-pub async fn project_event(pool: &SqlitePool, event_id: i64) -> Result<i64> {
-    let event: Option<(String, i64)> =
-        sqlx::query_as("SELECT run_id,generation FROM review_storage_acceptances WHERE event_id=?")
-            .bind(event_id)
-            .fetch_optional(pool)
-            .await?;
-    let (run, generation) = event.ok_or_else(|| anyhow!("not_found"))?;
-    let run: RunId = run.parse()?;
-    let route = super::route(pool, run).await?;
-    ensure!(route.state == "active", super::StorageError::Unavailable);
-    let index = index_for_backend(pool, &route.backend).await?;
-    let database: String =
-        sqlx::query_scalar("SELECT database_id FROM review_storage_identity WHERE singleton=1")
-            .fetch_one(pool)
-            .await?;
-    let ids: Vec<i64> =
-        sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances ORDER BY event_id")
-            .fetch_all(pool)
-            .await?;
-    let segments = generation_segments(pool, run, generation).await?;
-    let event = Some((database, event_id, ids));
-    index
-        .install(run, generation, &segments, event.clone())
-        .await?;
-    if matches!(&index, SearchIndex::Sqlite(_)) {
-        if let Some(pg) = super::backend_for(pool).await? {
-            // Explicitly acknowledge irrelevant/local-route events in the same
-            // durable remote stream so they cannot make a permanent prefix gap.
-            if let Some(event) = event {
-                acknowledge_remote_stream(&pg, event).await?;
-            }
-        }
-    }
-    let mut tx = begin_repository_transaction(pool, "review_storage.projection_ack").await?;
-    let current = super::routes::route_conn(&mut tx, run).await?;
-    ensure!(
-        current == route && current.state == "active",
-        super::StorageError::RouteChanged
-    );
-    sqlx::query("INSERT INTO review_storage_projection_acks VALUES(?,?) ON CONFLICT DO NOTHING")
-        .bind(event_id)
-        .bind(now())
-        .execute(&mut **tx)
-        .await?;
-    let prior: i64 = sqlx::query_scalar(
-        "SELECT checkpoint FROM review_storage_projection_state WHERE singleton=1",
-    )
-    .fetch_one(&mut **tx)
-    .await?;
-    let next:Option<i64>=sqlx::query_scalar("SELECT MIN(a.event_id) FROM review_storage_acceptances a LEFT JOIN review_storage_projection_acks p ON p.event_id=a.event_id WHERE a.event_id>? AND p.event_id IS NULL").bind(prior).fetch_one(&mut **tx).await?;
-    let checkpoint: i64 = if let Some(first) = next {
-        sqlx::query_scalar(
-            "SELECT COALESCE(MAX(event_id),?) FROM review_storage_acceptances WHERE event_id<?",
-        )
-        .bind(prior)
-        .bind(first)
-        .fetch_one(&mut **tx)
-        .await?
-    } else {
-        sqlx::query_scalar("SELECT COALESCE(MAX(event_id),0) FROM review_storage_acceptances")
-            .fetch_one(&mut **tx)
-            .await?
-    };
-    sqlx::query("UPDATE review_storage_projection_state SET checkpoint=? WHERE singleton=1")
-        .bind(checkpoint)
-        .execute(&mut **tx)
-        .await?;
-    tx.commit().await?;
-    Ok(checkpoint)
+/// The PostgreSQL projection, event receipt and contiguous cursor commit
+/// together. Only historical index fixtures record a local acknowledgement.
+pub async fn project_event(pool: &PgPool, event_id: i64) -> Result<i64> {
+    let store = crate::session_store::get(pool).ok_or(super::StorageError::Unavailable)?;
+    owner::project_owned(&store, event_id).await
 }
 
-/// Invalidate derived target state while the affected routes remain fenced.
-/// No SQLite writer is held across index calls. Replayed accepted events are the
-/// only mechanism that can mark the replacement corpus complete again.
-pub(crate) async fn reset_index(
-    pool: &SqlitePool,
-    index: &SearchIndex,
-    runs: &[RunId],
+/// Run inside the final fenced repair transaction. No stale search page or
+/// acknowledgement may survive publication of the restored epoch.
+pub(super) async fn reset_held_tx(
+    tx:&mut sqlx::PgConnection, store:&crate::session_store::Store, runs:&[RunId],
 ) -> Result<()> {
-    let database: String =
-        sqlx::query_scalar("SELECT database_id FROM review_storage_identity WHERE singleton=1")
-            .fetch_one(pool)
-            .await?;
-    let events:Vec<(i64,String,String,bool)>=sqlx::query_as("SELECT a.event_id,a.run_id,r.backend,p.event_id IS NOT NULL FROM review_storage_acceptances a JOIN review_storage_routes r ON r.run_id=a.run_id LEFT JOIN review_storage_projection_acks p USING(event_id) ORDER BY a.event_id").fetch_all(pool).await?;
-    match index {
-        SearchIndex::Postgresql(pg) => {
-            tokio::time::timeout(Duration::from_secs(2),async {
-    let mut tx=pg.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)").bind(&database).execute(&mut *tx).await?;
-    for run in runs{
-     sqlx::query("DELETE FROM review_storage_search_segments WHERE run_id=$1").bind(run.to_string()).execute(&mut *tx).await?;
-     sqlx::query("DELETE FROM review_storage_search_applied WHERE run_id=$1").bind(run.to_string()).execute(&mut *tx).await?;
-    }
-    let affected=runs.iter().map(ToString::to_string).collect::<std::collections::BTreeSet<_>>();
-    for (event,run,backend,ack) in &events {
-     if affected.contains(run){sqlx::query("DELETE FROM review_storage_projection_events_v1 WHERE database_id=$1 AND event_id=$2").bind(&database).bind(event).execute(&mut *tx).await?;}
-     else if backend==super::SQLITE_BACKEND&&*ack {sqlx::query("INSERT INTO review_storage_projection_events_v1 VALUES($1,$2) ON CONFLICT DO NOTHING").bind(&database).bind(event).execute(&mut *tx).await?;}
-    }
-    let mut checkpoint=0;
-    for (event,_,_,_) in &events{let applied:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_storage_projection_events_v1 WHERE database_id=$1 AND event_id=$2)").bind(&database).bind(event).fetch_one(&mut *tx).await?;if !applied{break;}checkpoint=*event;}
-    sqlx::query("INSERT INTO review_storage_projection_cursors_v1 VALUES($1,$2) ON CONFLICT(database_id) DO UPDATE SET checkpoint=excluded.checkpoint").bind(&database).bind(checkpoint).execute(&mut *tx).await?;
-    tx.commit().await?;Ok::<_,anyhow::Error>(())
-   }).await.map_err(|_|super::StorageError::Unavailable)??;
-        }
-        SearchIndex::Sqlite(index) => {
-            let mut tx =
-                begin_repository_transaction(index, "review_storage.projection_ack").await?;
-            for run in runs {
-                sqlx::query("DELETE FROM review_storage_search_fts WHERE segment_id IN (SELECT segment_id FROM review_storage_search_segments WHERE run_id=?)").bind(run.to_string()).execute(&mut **tx).await?;
-                sqlx::query("DELETE FROM review_storage_search_segments WHERE run_id=?")
-                    .bind(run.to_string())
-                    .execute(&mut **tx)
-                    .await?;
-                sqlx::query("DELETE FROM review_storage_search_applied WHERE run_id=?")
-                    .bind(run.to_string())
-                    .execute(&mut **tx)
-                    .await?;
-            }
-            tx.commit().await?;
-        }
-    }
-    Ok(())
-}
-/// The final route/recovery CAS invalidates old acknowledgments and cursors in
-/// the same SQLite transaction that reopens the route. Stale workers are fenced
-/// by their captured route epoch before they can acknowledge old placement.
-pub(crate) async fn reset_run_acks_tx(
-    conn: &mut sqlx::SqliteConnection,
-    runs: &[RunId],
-) -> Result<()> {
-    for run in runs {
-        sqlx::query("DELETE FROM review_storage_projection_acks WHERE event_id IN (SELECT event_id FROM review_storage_acceptances WHERE run_id=?)").bind(run.to_string()).execute(&mut *conn).await?;
-        sqlx::query("DELETE FROM review_storage_search_snapshots WHERE json_extract(recipient_json,'$.run_id')=?").bind(run.to_string()).execute(&mut *conn).await?;
-    }
-    let missing:Option<i64>=sqlx::query_scalar("SELECT MIN(a.event_id) FROM review_storage_acceptances a LEFT JOIN review_storage_projection_acks p USING(event_id) WHERE p.event_id IS NULL").fetch_one(&mut *conn).await?;
-    let checkpoint: i64 = if let Some(first) = missing {
-        sqlx::query_scalar(
-            "SELECT COALESCE(MAX(event_id),0) FROM review_storage_acceptances WHERE event_id<?",
-        )
-        .bind(first)
-        .fetch_one(&mut *conn)
-        .await?
-    } else {
-        sqlx::query_scalar("SELECT COALESCE(MAX(event_id),0) FROM review_storage_acceptances")
-            .fetch_one(&mut *conn)
-            .await?
-    };
-    sqlx::query("UPDATE review_storage_projection_state SET checkpoint=? WHERE singleton=1")
-        .bind(checkpoint)
-        .execute(conn)
-        .await?;
-    Ok(())
+    owner::rewind_held(tx,store,runs).await
 }
 
 /// Internal exact-byte materialization, independent of the search projection.
 pub async fn read_accepted_bytes(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     name: &str,
     generation: i64,
 ) -> Result<Vec<u8>> {
-    let route = super::route(pool, run).await?;
-    if route.backend == super::POSTGRES_BACKEND && super::is_review_output(name) {
-        let location =
-            super::candidates::location_tx(&mut *pool.acquire().await?, run, name, generation)
-                .await?
-                .ok_or(super::StorageError::Missing)?;
-        let pg = super::backend_for(pool)
-            .await?
-            .ok_or(super::StorageError::Unavailable)?;
-        let pin = super::cleanup::pin_reader(pool, &location.candidate_id).await?;
-        let result = super::candidates::read_postgres(&pg, run, name, &location).await;
-        super::cleanup::release_reader(pool, &pin).await?;
-        return result;
+    let store = crate::session_store::get(pool).ok_or(super::StorageError::Unavailable)?;
+    if super::is_review_output(name) {
+        // A command may hold the writer while the last confirmed publication
+        // is still readable. Pin that exact frontier and the route, acceptance
+        // and candidate rows in PostgreSQL for the duration of verification.
+        let confirmed = || {
+            crate::session_store::authority::native::require_confirmed(&store)
+                .map_err(|_| super::StorageError::Unavailable)?;
+            Ok::<_, super::StorageError>((store.execution_confirmed(), store.execution_token()))
+        };
+        let frontier = confirmed()?;
+        let read = tokio::time::timeout(super::REMOTE_DEADLINE,
+            owner_segments::review_body(&store, run, name, generation, &frontier))
+            .await.map_err(|_| super::StorageError::Unavailable)?;
+        ensure!(confirmed()? == frontier, super::StorageError::Unavailable);
+        return read.map_err(|err| if err.is::<sqlx::Error>() {
+            super::StorageError::Unavailable.into()
+        } else { err })?.ok_or_else(|| super::StorageError::Missing.into());
     }
     let version = crate::repos::workflow_outputs::read_at(pool, run, name, generation)
         .await?
@@ -1014,17 +977,23 @@ pub async fn read_accepted_bytes(
 
 /// A separate bounded worker follows accepted events. A broken dependency in
 /// one run does not occupy a continuation worker or suppress another run's work.
-pub async fn run_projector(pool: SqlitePool, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+pub async fn run_projector(pool: PgPool, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {_ = shutdown.changed()=>{if *shutdown.borrow()||shutdown.has_changed().is_err(){return}},_ = tick.tick()=>{}}
-        let pending:Result<Vec<i64>,sqlx::Error>=sqlx::query_scalar("WITH pending AS (SELECT a.event_id,ROW_NUMBER() OVER(PARTITION BY a.run_id ORDER BY a.event_id) turn FROM review_storage_acceptances a LEFT JOIN review_storage_projection_acks p USING(event_id) WHERE p.event_id IS NULL) SELECT event_id FROM pending WHERE turn<=4 ORDER BY turn,event_id LIMIT 64").fetch_all(&pool).await;
-        let Ok(events) = pending else { continue };
+        let Some(store) = crate::session_store::get(&pool) else {
+            tracing::error!("Search projector lost the execution owner");
+            return;
+        };
+        if advance_remote_checkpoint(&pool, &store.pg).await.is_err() {
+            tracing::debug!("review storage checkpoint advancement deferred");
+        }
+        let Ok(events) = owner::pending(&store).await else { continue };
         let mut tasks = tokio::task::JoinSet::new();
         for event in events {
             while tasks.len() >= 8 {
-                tokio::select! {_ = shutdown.changed()=>{if *shutdown.borrow()||shutdown.has_changed().is_err(){tasks.abort_all();return}},_ = tasks.join_next()=>{}}
+                tokio::select! {_ = shutdown.changed()=>{if *shutdown.borrow()||shutdown.has_changed().is_err(){tasks.shutdown().await;return}},_ = tasks.join_next()=>{}}
             }
             let pool = pool.clone();
             tasks.spawn(async move {
@@ -1034,7 +1003,7 @@ pub async fn run_projector(pool: SqlitePool, mut shutdown: tokio::sync::watch::R
             });
         }
         while !tasks.is_empty() {
-            tokio::select! {_ = shutdown.changed()=>{if *shutdown.borrow()||shutdown.has_changed().is_err(){tasks.abort_all();return}},_ = tasks.join_next()=>{}}
+            tokio::select! {_ = shutdown.changed()=>{if *shutdown.borrow()||shutdown.has_changed().is_err(){tasks.shutdown().await;return}},_ = tasks.join_next()=>{}}
         }
     }
 }
@@ -1063,7 +1032,6 @@ pub struct BilingualSearchQualityReport {
     pub schema_version: String,
     pub corpus_items: usize,
     pub manifest_verified: bool,
-    pub sqlite_control: BackendBilingualMetrics,
     pub postgresql_candidate: BackendBilingualMetrics,
     pub passed: bool,
 }
@@ -1287,20 +1255,44 @@ fn load_verified_studies_items() -> Result<(bool, BTreeMap<(String, String), ser
     Ok((true, loaded))
 }
 
-async fn evaluate_backend_bilingual_p113(
-    backend_name: &str,
-    pg: Option<&PgPool>,
-    studies_items: &BTreeMap<(String, String), serde_json::Value>,
-) -> Result<BackendBilingualMetrics> {
-    let dir_path = std::env::temp_dir().join(format!(
-        "chainworks-p113-bilingual-eval-{}",
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::create_dir_all(&dir_path)?;
-    let _guard = TempDirGuard(dir_path.clone());
+/// Qualification runs the fixed bilingual comparison in its isolated test
+/// installation. Admission verifies every counter from the source- and
+/// executable-bound evidence while running exclusively on PostgreSQL.
+pub fn verify_bilingual_quality(raw: &[u8]) -> Result<BilingualSearchQualityReport> {
+    let report:BilingualSearchQualityReport=serde_json::from_slice(raw)?;
+    let (manifest, _) = load_verified_studies_items()?;
+    let count=P113_BILINGUAL_CASES.len();
+    ensure!(manifest && report.manifest_verified && report.passed
+        && report.schema_version=="p113_bilingual_search_quality_v2"
+        && report.corpus_items==count && count>0
+        && report.postgresql_candidate.backend==super::POSTGRES_BACKEND,
+        "bilingual_manifest_unverified");
+    {
+        let backend = &report.postgresql_candidate;
+        ensure!(backend.source_auth_leaks==0, "source_authorization_mismatch");
+        for language in [&backend.en,&backend.ru] {
+            ensure!(language.total_queries==count && language.cyrillic_losses==0
+                && language.mandatory_id_losses==0
+                && language.top3_hits==count && language.verified_citations==count
+                && language.top3_recall==1.0 && language.verified_citation_rate==1.0,
+                "search_quality_incomplete");
+        }
+    }
+    Ok(report)
+}
 
-    let db_path = dir_path.join("eval.sqlite");
-    let pool = crate::pool::create_pool(&format!("sqlite://{}?mode=rwc", db_path.display())).await?;
+#[cfg(not(test))]
+#[inline(always)]
+async fn before_search_snapshot_release(_: &Recipient) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::repos::review_source_access as access;
+
+    async fn evaluate_postgres(studies_items:&BTreeMap<(String,String),serde_json::Value>) -> Result<BackendBilingualMetrics> {
+        let pool=crate::pg_fixture::open("").await?;
     crate::writer::register_shared_writer(
         &pool,
         std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone())),
@@ -1310,25 +1302,22 @@ async fn evaluate_backend_bilingual_p113(
     let run = RunId::new();
     let idea = domain::ids::IdeaId::new().to_string();
     let stage = domain::ids::StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES(?,'p113-eval','bilingual','now')")
-        .bind(&idea)
-        .execute(&pool)
-        .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES(?,?,'running','wf','wf','unused','unused','now','review')")
+    sqlx::query(
+        "INSERT INTO ideas(id,title,body,created_at) VALUES($1,'p113-eval','bilingual','now')",
+    )
+    .bind(&idea)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES($1,$2,'running','wf','wf','unused','unused','now','review')")
         .bind(run.to_string())
         .bind(&idea)
         .execute(&pool)
         .await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES(?,?,'review','review','running','now')")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')")
         .bind(&stage)
         .bind(run.to_string())
         .execute(&pool)
         .await?;
-
-    if let Some(pg_pool) = pg {
-        super::install_backend(&pool, pg_pool.clone()).await?;
-        super::set_route(&pool, run, 1, super::POSTGRES_BACKEND).await?;
-    }
 
     let mut expected_outputs: Vec<(&P113BilingualCase, String, i64)> = Vec::new();
     for (idx, spec) in P113_BILINGUAL_CASES.iter().enumerate() {
@@ -1372,7 +1361,7 @@ async fn evaluate_backend_bilingual_p113(
         )
         .await?;
         let event_id: i64 = sqlx::query_scalar(
-            "SELECT event_id FROM review_storage_acceptances WHERE run_id=? AND generation=?",
+            "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=$2",
         )
         .bind(run.to_string())
         .bind(generation)
@@ -1406,7 +1395,7 @@ async fn evaluate_backend_bilingual_p113(
     )
     .await?;
     let restricted_event: i64 = sqlx::query_scalar(
-        "SELECT event_id FROM review_storage_acceptances WHERE run_id=? AND generation=?",
+        "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=$2",
     )
     .bind(run.to_string())
     .bind(restricted_gen)
@@ -1585,7 +1574,7 @@ async fn evaluate_backend_bilingual_p113(
 
     let total = expected_outputs.len();
     Ok(BackendBilingualMetrics {
-        backend: backend_name.to_owned(),
+        backend: crate::review_storage::POSTGRES_BACKEND.to_owned(),
         en: LanguageSearchMetrics {
             total_queries: total,
             top3_hits: en_top3,
@@ -1608,122 +1597,18 @@ async fn evaluate_backend_bilingual_p113(
     })
 }
 
-pub async fn evaluate_bilingual_p113_sqlite_control() -> Result<BackendBilingualMetrics> {
-    let (_manifest_verified, studies_items) = load_verified_studies_items()?;
-    let metrics =
-        evaluate_backend_bilingual_p113(super::SQLITE_BACKEND, None, &studies_items).await?;
-    ensure!(
-        metrics.source_auth_leaks == 0,
-        "source_authorization_mismatch: sqlite control leaked {} restricted queries",
-        metrics.source_auth_leaks
-    );
-    ensure!(
-        metrics.ru.cyrillic_losses == 0,
-        "cyrillic_text_loss: sqlite control lost Cyrillic text in {} queries",
-        metrics.ru.cyrillic_losses
-    );
-    ensure!(
-        metrics.en.mandatory_id_losses == 0 && metrics.ru.mandatory_id_losses == 0,
-        "mandatory_id_loss: sqlite control lost mandatory item/source IDs (en={}, ru={})",
-        metrics.en.mandatory_id_losses,
-        metrics.ru.mandatory_id_losses
-    );
-    ensure!(
-        metrics.en.top3_hits == P113_BILINGUAL_CASES.len()
-            && metrics.ru.top3_hits == P113_BILINGUAL_CASES.len()
-            && metrics.en.verified_citations == P113_BILINGUAL_CASES.len()
-            && metrics.ru.verified_citations == P113_BILINGUAL_CASES.len(),
-        "sqlite control failed bilingual recall/citation baseline"
-    );
-    Ok(metrics)
-}
-
-pub async fn evaluate_bilingual_p113_search_quality(
-    pg: &PgPool,
-) -> Result<BilingualSearchQualityReport> {
-    let (manifest_verified, studies_items) = load_verified_studies_items()?;
-    ensure!(manifest_verified, "search_quality_source_manifest_unverified");
-    let sqlite_control =
-        evaluate_backend_bilingual_p113(super::SQLITE_BACKEND, None, &studies_items).await?;
-    let postgresql_candidate =
-        evaluate_backend_bilingual_p113(super::POSTGRES_BACKEND, Some(pg), &studies_items).await?;
-
-    ensure!(
-        sqlite_control.source_auth_leaks == 0 && postgresql_candidate.source_auth_leaks == 0,
-        "source_authorization_mismatch: leak detected (sqlite={}, pg={})",
-        sqlite_control.source_auth_leaks,
-        postgresql_candidate.source_auth_leaks
-    );
-    ensure!(
-        sqlite_control.ru.cyrillic_losses == 0 && postgresql_candidate.ru.cyrillic_losses == 0,
-        "cyrillic_text_loss: Cyrillic text loss detected (sqlite={}, pg={})",
-        sqlite_control.ru.cyrillic_losses,
-        postgresql_candidate.ru.cyrillic_losses
-    );
-    ensure!(
-        sqlite_control.en.mandatory_id_losses == 0
-            && sqlite_control.ru.mandatory_id_losses == 0
-            && postgresql_candidate.en.mandatory_id_losses == 0
-            && postgresql_candidate.ru.mandatory_id_losses == 0,
-        "mandatory_id_loss: mandatory item or source ID missing"
-    );
-    ensure!(
-        postgresql_candidate.en.top3_recall >= sqlite_control.en.top3_recall
-            && postgresql_candidate.ru.top3_recall >= sqlite_control.ru.top3_recall
-            && postgresql_candidate.en.verified_citation_rate
-                >= sqlite_control.en.verified_citation_rate
-            && postgresql_candidate.ru.verified_citation_rate
-                >= sqlite_control.ru.verified_citation_rate,
-        "search_quality_regression_below_sqlite_control"
-    );
-    ensure!(
-        postgresql_candidate.en.top3_hits == P113_BILINGUAL_CASES.len()
-            && postgresql_candidate.ru.top3_hits == P113_BILINGUAL_CASES.len()
-            && postgresql_candidate.en.verified_citations == P113_BILINGUAL_CASES.len()
-            && postgresql_candidate.ru.verified_citations == P113_BILINGUAL_CASES.len(),
-        "postgresql search quality failed full P113 bilingual top3/citation proof"
-    );
-
-    Ok(BilingualSearchQualityReport {
-        schema_version: "p113_bilingual_search_quality_v1".into(),
-        corpus_items: P113_BILINGUAL_CASES.len(),
-        manifest_verified,
-        sqlite_control,
-        postgresql_candidate,
-        passed: true,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn bilingual_p113_sqlite_control_preserves_cyrillic_ids_and_auth_boundary() -> Result<()> {
-        let metrics = evaluate_bilingual_p113_sqlite_control().await?;
-        assert_eq!(metrics.en.top3_hits, 12);
-        assert_eq!(metrics.ru.top3_hits, 12);
-        assert_eq!(metrics.en.verified_citations, 12);
-        assert_eq!(metrics.ru.verified_citations, 12);
-        assert_eq!(metrics.ru.cyrillic_losses, 0);
-        assert_eq!(metrics.en.mandatory_id_losses, 0);
-        assert_eq!(metrics.ru.mandatory_id_losses, 0);
-        assert_eq!(metrics.source_auth_leaks, 0);
-        Ok(())
-    }
 
     #[tokio::test]
     #[ignore = "requires explicit isolated PostgreSQL fixture"]
-    async fn bilingual_p113_postgresql_matches_or_exceeds_sqlite_control() -> Result<()> {
-        let dsn = std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")
-            .or_else(|_| std::env::var("CHAINWORKS_REVIEW_STORAGE_TEST_POSTGRES"))
-            .expect("isolated PostgreSQL fixture DSN is required");
-        let pg = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(4)
-            .connect(&dsn)
-            .await?;
-        initialize_backend(&pg).await?;
-        let report = evaluate_bilingual_p113_search_quality(&pg).await?;
+    async fn bilingual_p113_postgresql_preserves_citations_and_access() -> Result<()> {
+        let (manifest_verified,studies)=load_verified_studies_items()?;
+        ensure!(manifest_verified,"search_quality_source_manifest_unverified");
+        let report=BilingualSearchQualityReport{
+            passed:true,manifest_verified,schema_version:"p113_bilingual_search_quality_v2".into(),
+            corpus_items:P113_BILINGUAL_CASES.len(),
+            postgresql_candidate:evaluate_postgres(&studies).await?,
+        };
+        let report=verify_bilingual_quality(&serde_json::to_vec(&report)?)?;
         assert!(report.passed);
         assert_eq!(report.corpus_items, 12);
         assert_eq!(report.postgresql_candidate.en.top3_hits, 12);
@@ -1742,3 +1627,759 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod bounded_projection_tests {
+    use super::*;
+
+    async fn insert_projection_prefix(pg:&PgPool,database:&str,count:i64)->Result<()> {
+        sqlx::query("INSERT INTO public.publication_acceptances
+            (store_id,event_id,run_id,generation,candidate_id,manifest_hash,request_hash,receipt_json,route_epoch,accepted_at_ms)
+            SELECT $1,id,'run',id,id::text,repeat('a',64),repeat('b',64),'{}',1,1
+            FROM generate_series(1::bigint,$2) id")
+            .bind(database).bind(count).execute(pg).await?;
+        Ok(())
+    }
+
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    struct Statements(Arc<AtomicUsize>);
+    impl tracing::Subscriber for Statements {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Fields(bool);
+            impl tracing::field::Visit for Fields {
+                fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    let value = format!("{value:?}");
+                    if value.contains("SELECT EXISTS")
+                        && value.contains("review_storage_projection_events_v1")
+                    {
+                        self.0 = true;
+                    }
+                }
+            }
+            let mut fields = Fields(false);
+            event.record(&mut fields);
+            if fields.0 {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    #[tokio::test]
+    #[ignore = "requires explicit isolated PostgreSQL fixture"]
+    async fn review_storage_write_cost_idle_projector_keeps_its_checkpoint_tuple() -> Result<()> {
+        let pool=crate::pg_fixture::open("").await?;
+        let store=crate::session_store::get(&pool).unwrap();
+        let pg=store.pg.clone();
+        let database=store.id.clone();
+        insert_projection_prefix(&pg,&database,1).await?;
+        let original: String = sqlx::query_scalar(
+            "INSERT INTO review_storage_projection_cursors_v1 VALUES ($1,1) RETURNING xmin::text"
+        ).bind(&database).fetch_one(&pg).await?;
+        assert_eq!(advance_remote_checkpoint(&pool, &pg).await?, 1);
+        let after: String = sqlx::query_scalar(
+            "SELECT xmin::text FROM review_storage_projection_cursors_v1 WHERE database_id=$1"
+        ).bind(&database).fetch_one(&pg).await?;
+        assert_eq!(original, after, "idle polling must not rewrite a durable checkpoint");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires explicit isolated PostgreSQL fixture"]
+    async fn acknowledged_prefix_does_not_add_remote_statements() -> Result<()> {
+        use tracing::instrument::WithSubscriber;
+        let pool=crate::pg_fixture::open("").await?;
+        let store=crate::session_store::get(&pool).unwrap();
+        let pg=store.pg.clone();
+        let database=store.id.clone();
+        insert_projection_prefix(&pg,&database,2049).await?;
+        sqlx::query("INSERT INTO review_storage_projection_events_v1 SELECT $1,id FROM generate_series(1,2048) id").bind(&database).execute(&pg).await?;
+        sqlx::query("INSERT INTO review_storage_projection_cursors_v1 VALUES($1,2048)")
+            .bind(&database)
+            .execute(&pg)
+            .await?;
+        let statements = Arc::new(AtomicUsize::new(0));
+        async {
+            let (basis,ids)=owner_suffix(&store,&pg,&database).await?;
+            assert_eq!(basis,2048);assert_eq!(ids,vec![2049]);
+            acknowledge_remote_stream(&pg,(database.clone(),2049,basis,ids)).await
+        }.with_subscriber(Statements(statements.clone())).await?;
+        let checkpoint: i64 = sqlx::query_scalar(
+            "SELECT checkpoint FROM review_storage_projection_cursors_v1 WHERE database_id=$1",
+        )
+        .bind(&database)
+        .fetch_one(&pg)
+        .await?;
+        assert_eq!(checkpoint, 2049);
+        assert!(
+            statements.load(Ordering::Relaxed) <= 2,
+            "acknowledged prefix added {} remote per-event probes",
+            statements.load(Ordering::Relaxed)
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn quarantined_search_rejects_new_and_retained_cursors_and_source_writes() -> Result<()> {
+        let pool = crate::pg_fixture::registered("").await?;
+        let idea = domain::ids::IdeaId::new().to_string();
+        let run = RunId::new();
+        let stage = domain::ids::StageExecutionId::new().to_string();
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'test','test','now')")
+            .bind(&idea)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'test','test','unused','unused','now')").bind(run.to_string()).bind(&idea).execute(&pool).await?;
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+        for i in 0..3 {
+            let name = format!("proposal_review_quarantine_{i}");
+            crate::repos::workflow_outputs::commit(
+                &pool,
+                &crate::repos::workflow_outputs::CommitOutputs {
+                    run_id: run,
+                    stage_execution_id: &stage,
+                    agent_execution_id: None,
+                    expected_generation: i,
+                    idempotency_key: &name,
+                    inputs: &[],
+                    outputs: &BTreeMap::from([(name.clone(), "finding accepted history".into())]),
+                },
+            )
+            .await?;
+        }
+        for id in 1..=3 {
+            project_event(&pool, id).await?;
+        }
+        let recipient = Recipient::Principal {
+            run_id: run,
+            principal_id: "reader".into(),
+        };
+        let mut request = SearchRequest {
+            query: "finding".into(),
+            language: "auto".into(),
+            review_pass_id: None,
+            limit: 1,
+            cursor: None,
+        };
+        let first = search(&pool, &recipient, &request).await?;
+        assert_eq!(first.hits.len(), 1);
+        request.cursor = first.next_cursor;
+        assert_eq!(search(&pool, &recipient, &request).await?.hits.len(), 1);
+        sqlx::query(
+            "INSERT INTO review_source_quarantine VALUES($1,'unconfined_provider_source_conflict')",
+        )
+        .bind(run.to_string())
+        .execute(&pool)
+        .await?;
+        // A quarantine closes release even for previously admitted
+        // continuations. Only the frozen comparison had local cursors.
+        assert!(request.cursor.is_some());
+        assert!(search(&pool, &recipient, &request).await.is_err());
+        request.cursor = None;
+        assert!(search(&pool, &recipient, &request).await.is_err());
+        assert!(
+            sqlx::query("UPDATE workflow_output_versions SET content='tamper' WHERE run_id=$1")
+                .bind(run.to_string())
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        assert!(sqlx::query("DELETE FROM review_source_quarantine")
+            .execute(&pool)
+            .await
+            .is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod fts_release_tests {
+    use super::*;
+    use crate::repos::review_source_access::{
+        self as real_access, AccessError, PolicyRule,
+    };
+    use crate::writer::DbWriter;
+    use anyhow::Context;
+    use std::sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, OnceLock,
+    };
+    use tokio::sync::Notify;
+    use tracing::{span, subscriber::Interest, Event, Metadata, Subscriber};
+
+    #[derive(Default)]
+    struct Work {
+        recording: AtomicBool,
+        queries: AtomicU64,
+        scalar_inputs: AtomicU64,
+        input_batches: AtomicU64,
+    }
+
+    impl Work {
+        fn reset(&self) {
+            self.queries.store(0, Ordering::SeqCst);
+            self.scalar_inputs.store(0, Ordering::SeqCst);
+            self.input_batches.store(0, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Default)]
+    struct Shape {
+        scalar: bool,
+        batch: bool,
+    }
+    impl tracing::field::Visit for Shape {
+        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "db.statement" {
+                let value = value.trim_start();
+                self.scalar = value.starts_with("SELECT kind,source_generation,source_sha256,basis_json FROM public.workflow_output_input_provenance");
+                self.batch = value.starts_with("SELECT name,kind,source_generation,source_sha256,basis_json");
+            }
+        }
+    }
+    struct Counter(Arc<Work>);
+    impl Subscriber for Counter {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target() == "sqlx::query"
+        }
+        fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+            if self.enabled(metadata) {
+                Interest::always()
+            } else {
+                Interest::never()
+            }
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, event: &Event<'_>) {
+            if event.metadata().target() != "sqlx::query"
+                || !self.0.recording.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            self.0.queries.fetch_add(1, Ordering::SeqCst);
+            let mut shape = Shape::default();
+            event.record(&mut shape);
+            if shape.scalar {
+                self.0.scalar_inputs.fetch_add(1, Ordering::SeqCst);
+            }
+            if shape.batch {
+                self.0.input_batches.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+        fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
+            Some(tracing::metadata::LevelFilter::TRACE)
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Mode {
+        Production,
+        DirectReference,
+    }
+    #[derive(Debug)]
+    struct Measurement {
+        queries: u64,
+        reads: u64,
+        scalar_inputs: u64,
+        input_batches: u64,
+        probe_queries: u64,
+        probe_reads: u64,
+        receipt: Option<serde_json::Value>,
+        typed_error: Option<String>,
+        after_auth_queries: u64,
+        after_auth_reads: u64,
+    }
+    #[derive(Default)]
+    struct Pause {
+        entered: Notify,
+        proceed: Notify,
+    }
+    struct Observation {
+        run: RunId,
+        mode: Mode,
+        work: Option<Arc<Work>>,
+        pause: Option<Arc<Pause>>,
+        measurements: Mutex<Vec<Measurement>>,
+    }
+    tokio::task_local! { static CURRENT: Arc<Observation>; }
+    pub(super) async fn before_search_snapshot_release(recipient: &Recipient) {
+        let state = CURRENT.try_with(Arc::clone).ok();
+        if let Some(pause) = state
+            .filter(|s| s.run == recipient.run_id())
+            .and_then(|s| s.pause.clone())
+        {
+            pause.entered.notify_one();
+            pause.proceed.notified().await;
+        }
+    }
+
+    // This observer is present only on test builds.
+    // Capture only relation counters outside the measured authorization.
+    // The total below includes every scan, index lookup and fetched row.
+    async fn graph_work(conn: &mut sqlx::PgConnection) -> Result<std::collections::BTreeMap<String, [i64; 4]>> {
+        let rows: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT relname::text,seq_scan,seq_tup_read,coalesce(idx_scan,0),coalesce(idx_tup_fetch,0)
+             FROM pg_stat_xact_user_tables WHERE schemaname='public' AND current_setting('track_counts')='on'"
+        ).fetch_all(conn).await?;
+        Ok(rows.into_iter().map(|(name, a, b, c, d)| (name, [a,b,c,d])).collect())
+    }
+
+    pub(super) async fn measure_graph(
+        conn:&mut sqlx::PgConnection,store:&crate::session_store::Store,
+        frontier:i64,recipient:&Recipient,roots:&[SourceReference]
+    ) -> Result<real_access::search_postgres::SearchGraph> {
+        let Some(state)=CURRENT.try_with(Arc::clone).ok().filter(|s|s.run==recipient.run_id()) else {
+            return real_access::search_graph(conn,store,frontier,recipient,roots).await;
+        };
+        let mut probe_queries=0;
+        let mut probe_reads=0;
+        let mut before=0;
+        let mut counters = std::collections::BTreeMap::new();
+        if let Some(work)=&state.work {
+            let start=crate::pg_fixture::transaction_reads(conn).await?;
+            work.reset();
+            work.recording.store(true,Ordering::SeqCst);
+            for _ in 0..3 {
+                sqlx::query("SELECT store_id FROM public.session_stores WHERE store_id=$1")
+                    .bind(&store.id).fetch_one(&mut *conn).await?;
+            }
+            work.recording.store(false,Ordering::SeqCst);
+            counters = graph_work(conn).await?;
+            before=crate::pg_fixture::transaction_reads(conn).await?;
+            probe_queries=work.queries.load(Ordering::SeqCst);
+            probe_reads=before-start;
+            work.reset();
+            work.recording.store(true,Ordering::SeqCst);
+        }
+        let call=real_access::search_graph(conn,store,frontier,recipient,roots);
+        let result=match state.mode {
+            Mode::Production=>call.await,
+            Mode::DirectReference=>real_access::search_postgres::DIRECT_INPUTS.scope((),call).await,
+        };
+        let (queries,reads,scalar_inputs,input_batches,after_auth_queries,after_auth_reads)=
+            if let Some(work)=&state.work {
+                work.recording.store(false,Ordering::SeqCst);
+                let queries=work.queries.load(Ordering::SeqCst);
+                let reads=crate::pg_fixture::transaction_reads(conn).await?-before;
+                let mut total = 0i64;
+                for (name, end) in graph_work(conn).await? {
+                    let start = counters.get(&name).context("missing relation at FTS release start")?;
+                    let work: [i64; 4] = std::array::from_fn(|i| end[i] - start[i]);
+                    if work != [0; 4] {
+                        eprintln!("FTS graph {:?} {name} seq_scan/rows/index_scan/rows {work:?}", state.mode);
+                    }
+                    total += work.iter().sum::<i64>();
+                }
+                ensure!(u64::try_from(total)? == reads, "FTS work breakdown mismatch");
+                sqlx::query("SELECT 1").execute(&mut *conn).await?;
+                (queries,reads,work.scalar_inputs.load(Ordering::SeqCst),
+                    work.input_batches.load(Ordering::SeqCst),work.queries.load(Ordering::SeqCst),
+                    crate::pg_fixture::transaction_reads(conn).await?-before)
+            }else{ (0,0,0,0,0,0) };
+        let receipt=result.as_ref().ok().map(|g|serde_json::to_value(&g.receipt)).transpose()?;
+        let typed_error=result.as_ref().err().map(|error| error.downcast_ref::<AccessError>()
+            .map(|error|format!("{error:?}")).unwrap_or_else(||error.to_string()));
+        state.measurements.lock().unwrap().push(Measurement {
+            queries,reads,scalar_inputs,input_batches,probe_queries,probe_reads,
+            receipt,typed_error,after_auth_queries,after_auth_reads
+        });
+        result
+    }
+
+    fn serial() -> &'static tokio::sync::Mutex<()> {
+        static SERIAL: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+        SERIAL.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    struct Fixture {
+        cleanup:crate::pg_fixture::Cleanup,
+        pool:PgPool,
+        writer:Arc<DbWriter>,
+        index: SearchIndex,
+        recipient: Recipient,
+        request: SearchRequest,
+        deny_name: String,
+        roots: Vec<SourceReference>,
+    }
+    impl Fixture {
+        async fn pinned() -> Result<Self> {
+            let (pool,cleanup)=crate::pg_fixture::pinned().await?;
+            // A process-wide SQL observer must count only this authorization.
+            crate::review_storage::validation_prefetch::shutdown(&pool).await?;
+            let writer=crate::writer::shared_writer_for(&pool).await.context("missing writer")?;
+            let rows: Vec<(String, String)> = sqlx::query_as("SELECT run_id,sources_json FROM review_storage_accepted_items ORDER BY source_review_pass_id,review_pass_id,item_id,item_revision").fetch_all(&pool).await?;
+            ensure!(rows.len() == 12, "pinned membership population changed");
+            let run: RunId = rows[0].0.parse()?;
+            let mut roots = Vec::new();
+            for (row_run, json) in rows {
+                ensure!(row_run == run.to_string(), "foreign pinned membership");
+                for source in serde_json::from_str::<Vec<SourceReference>>(&json)? {
+                    if !roots.contains(&source) {
+                        roots.push(source);
+                    }
+                }
+            }
+            ensure!(roots.len() == 15, "pinned root population changed");
+            let deny_name = roots[0].name.clone();
+            let index=index_for(&pool,run).await?;
+            let index_pool=crate::session_store::get(&pool).context("missing owner")?.pg.clone();
+            let generations: Vec<i64> = sqlx::query_scalar("SELECT generation FROM workflow_output_generations WHERE run_id=$1 ORDER BY generation").bind(run.to_string()).fetch_all(&pool).await?;
+            for generation in generations {
+                project_generation(&pool, &index, run, generation).await?;
+            }
+            let body: String = sqlx::query_scalar("SELECT body FROM public.review_storage_search_segments WHERE store_id=current_setting('chainworks.store_id') AND run_id=$1 ORDER BY segment_id LIMIT 1").bind(run.to_string()).fetch_one(&index_pool).await?;
+            // Pick an actual indexed word without modifying the accepted corpus.
+            let query = body
+                .split(|c: char| !c.is_alphabetic())
+                .find(|word| word.len() >= 4)
+                .context("real indexed body has no searchable word")?
+                .to_owned();
+            let request = SearchRequest {
+                query,
+                language: "auto".into(),
+                review_pass_id: None,
+                limit: 100,
+                cursor: None,
+            };
+            Ok(Self {
+                cleanup,pool,writer,
+                index,
+                recipient: Recipient::Principal {
+                    run_id: run,
+                    principal_id: "reader".into(),
+                },
+                request,
+                deny_name,
+                roots,
+            })
+        }
+
+        // Exercise two real generations in one worklist. Neither the caller
+        // hash nor the stored manifest proof may be shared across the pair.
+        async fn cross_generation(&self, denied: bool) -> Result<()> {
+            let store = crate::session_store::get(&self.pool).context("missing owner")?;
+            let first = &self.roots[0];
+            let next = self.roots.iter().find(|r| {
+                r.producing_generation != first.producing_generation && r.name != first.name
+            }).context("missing cross-generation membership")?;
+            let mut forged = next.clone();
+            forged.source_sha256 = "0".repeat(64);
+            ensure!(forged.source_sha256 != next.source_sha256);
+            let result = real_access::authorize_postgres(
+                &store, &self.recipient, &[forged.clone(), first.clone()],
+            ).await;
+            if denied {
+                ensure!(matches!(result.as_ref().err().and_then(|e| e.downcast_ref::<AccessError>()),
+                    Some(AccessError::NotFound)), "forged hash disclosed a denied source");
+                return Ok(());
+            }
+            ensure!(matches!(result.as_ref().err().and_then(|e| e.downcast_ref::<AccessError>()),
+                Some(AccessError::IntegrityMismatch)), "accepted a forged hash");
+
+            let pair = [first.clone(), next.clone()];
+            let mut tx = store.pg.begin().await?;
+            let frontier = store.execution_confirmed();
+            real_access::search_graph(&mut tx, &store, frontier, &self.recipient, &pair).await?;
+            let updated = sqlx::query(
+                "UPDATE public.workflow_output_versions SET sha256=$5
+                 WHERE store_id=$1 AND run_id=$2 AND generation=$3 AND name=$4 AND sha256=$6",
+            ).bind(&store.id).bind(next.run_id.to_string()).bind(next.producing_generation)
+             .bind(&next.name).bind(&forged.source_sha256).bind(&next.source_sha256)
+             .execute(&mut *tx).await?;
+            ensure!(updated.rows_affected() == 1, "wrong generation in release fixture");
+            let damaged = real_access::search_graph(&mut tx, &store, frontier, &self.recipient, &pair).await;
+            tx.rollback().await?;
+            ensure!(matches!(damaged.err().and_then(|e| e.downcast::<crate::review_storage::StorageError>().ok()),
+                Some(crate::review_storage::StorageError::Integrity)), "missed manifest mismatch");
+            real_access::authorize_postgres(&store, &self.recipient, &pair).await?;
+            Ok(())
+        }
+
+        async fn rows(&self) -> Result<(i64, i64)> {
+            Ok((
+                sqlx::query_scalar("SELECT COUNT(*) FROM public.review_storage_search_snapshots WHERE store_id=current_setting('chainworks.store_id')")
+                    .fetch_one(&self.pool)
+                    .await?,
+                sqlx::query_scalar("SELECT COUNT(*) FROM public.review_storage_search_continuations WHERE store_id=current_setting('chainworks.store_id')")
+                    .fetch_one(&self.pool)
+                    .await?,
+            ))
+        }
+        async fn close(self) -> Result<()> {
+            self.writer.shutdown().await;
+            self.pool.close().await;
+            self.cleanup.await??;
+            Ok(())
+        }
+    }
+
+    fn observation(
+        f: &Fixture,
+        mode: Mode,
+        work: Option<Arc<Work>>,
+        pause: Option<Arc<Pause>>,
+    ) -> Arc<Observation> {
+        Arc::new(Observation {
+            run: f.recipient.run_id(),
+            mode,
+            work,
+            pause,
+            measurements: Mutex::new(Vec::new()),
+        })
+    }
+    fn signature(page: &SearchPage) -> Result<serde_json::Value> {
+        Ok(
+            serde_json::json!({"hits":serde_json::to_value(&page.hits)?,"coverage":page.coverage,"total":page.total}),
+        )
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the sealed PostgreSQL fixture; run exact in an isolated process"]
+    async fn fts_release_queued_metadata_avoids_repeated_raw_sql_on_actual_search() -> Result<()> {
+        let _serial = serial().lock().await;
+        let work = Arc::new(Work::default());
+        tracing::subscriber::set_global_default(Counter(work.clone()))
+            .map_err(|error| anyhow!("isolated query observer unavailable: {error}"))?;
+        let mut orders = Vec::new();
+        for order in [
+            [Mode::DirectReference, Mode::Production],
+            [Mode::Production, Mode::DirectReference],
+        ] {
+            let mut rows = Vec::new();
+            for mode in order {
+                let fixture = Fixture::pinned().await?;
+                // Each arm restores the same sealed image into a *new* database.
+                // Auto-analyze can run between restores. Start both orders with
+                // statistics on all graph tables before enabling the counters.
+                sqlx::query(
+                    "ANALYZE public.execution_frontiers, public.session_stores,
+                     public.publication_acceptances, public.publication_candidates,
+                     public.publication_guards, public.publication_settlements,
+                     public.workflow_output_generations, public.workflow_output_input_provenance,
+                     public.workflow_output_versions",
+                ).execute(&fixture.pool).await?;
+                let state = observation(&fixture, mode, Some(work.clone()), None);
+                let result = CURRENT
+                    .scope(
+                        state.clone(),
+                        fixture
+                            .index
+                            .search(&fixture.pool, &fixture.recipient, &fixture.request),
+                    )
+                    .await;
+                let closed = fixture.close().await;
+                let measurements = std::mem::take(&mut *state.measurements.lock().unwrap());
+                closed?;
+                let page = result.context("real FTS search/release failed before work oracle")?;
+                ensure!(
+                    !page.hits.is_empty()
+                        && page.coverage == "complete"
+                        && page.next_cursor.is_none(),
+                    "real pinned FTS page was not complete/nonempty"
+                );
+                ensure!(!page.position.is_empty(), "real corpus position missing");
+                ensure!(
+                    measurements.len() == 1,
+                    "actual release observer was not called exactly once"
+                );
+                let measurement = measurements.into_iter().next().unwrap();
+                ensure!(
+                    measurement.probe_queries == 3 && measurement.probe_reads > 0,
+                    "canonical PostgreSQL observer was not live"
+                );
+                ensure!(
+                    measurement.queries > 0
+                        && measurement.reads > 0
+                        && measurement.scalar_inputs + measurement.input_batches > 0,
+                    "actual canonical authorization work was not observed"
+                );
+                ensure!(
+                    measurement.after_auth_queries == measurement.queries
+                        && measurement.after_auth_reads == measurement.reads,
+                    "authorization counter escaped its physical completion boundary"
+                );
+                ensure!(
+                    measurement.typed_error.is_none() && measurement.receipt.is_some(),
+                    "real release authorization did not succeed"
+                );
+                rows.push((mode, signature(&page)?, measurement));
+            }
+            ensure!(
+                rows[0].1 == rows[1].1 && rows[0].2.receipt == rows[1].2.receipt,
+                "candidate/control changed actual FTS hits or exact source receipt"
+            );
+            let (control, production) = if matches!(rows[0].0, Mode::DirectReference) {
+                (rows.remove(0).2, rows.remove(0).2)
+            } else {
+                let production = rows.remove(0).2;
+                (rows.remove(0).2, production)
+            };
+            orders.push((control, production));
+        }
+        // Both actual FTS searches and all physical writer/pool cleanup have
+        // succeeded. Only the intended work regression may fail here.
+        for (control, production) in orders {
+            eprintln!("FTS release canonical work: control_queries={} control_reads={} production_queries={} production_reads={} control_scalar_inputs={} production_scalar_inputs={} production_batches={}", control.queries, control.reads, production.queries, production.reads, control.scalar_inputs, production.scalar_inputs, production.input_batches);
+            assert!(production.queries < control.queries && production.reads < control.reads,
+                "fts_release_kept_repeating_direct_authorization_sql: control={control:?}, production={production:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the sealed PostgreSQL fixture on private canonical and FTS stores"]
+    async fn fts_release_rechecks_changed_policy_before_retaining_real_page() -> Result<()> {
+        let _serial = serial().lock().await;
+        let mut outcomes = Vec::new();
+        for deny in [false, true] {
+            let fixture = Fixture::pinned().await?;
+            fixture.cross_generation(false).await?;
+            let pause = Arc::new(Pause::default());
+            let state = observation(&fixture, Mode::Production, None, Some(pause.clone()));
+            let before = fixture.rows().await?;
+            let initial = real_access::authorize(&fixture.pool, &fixture.recipient, &[]).await?;
+            let index = fixture.index.clone();
+            let pool = fixture.pool.clone();
+            let recipient = fixture.recipient.clone();
+            let request = fixture.request.clone();
+            let task = tokio::spawn(CURRENT.scope(state.clone(), async move {
+                index.search(&pool, &recipient, &request).await
+            }));
+            let entered = tokio::time::timeout(Duration::from_secs(5), pause.entered.notified())
+                .await
+                .is_ok();
+            let changed: Result<i64> = if entered {
+                let rules = if deny {
+                    vec![PolicyRule {
+                        recipient: fixture.recipient.clone(),
+                        source_name: fixture.deny_name.clone(),
+                        allowed: false,
+                    }]
+                } else {
+                    vec![]
+                };
+                real_access::configure(
+                    &fixture.pool,
+                    fixture.recipient.run_id(),
+                    initial.policy_version,
+                    &rules,
+                )
+                .await
+            } else {
+                Err(anyhow!("real page did not reach pre-release pause"))
+            };
+            pause.proceed.notify_one();
+            let result = task.await;
+            let after = fixture.rows().await;
+            let refreshed: Result<_> = async {
+                let version = changed
+                    .as_ref()
+                    .map_err(|error| anyhow!(error.to_string()))?;
+                if deny {
+                    fixture.cross_generation(true).await?;
+                }
+                let cleared = real_access::configure(
+                    &fixture.pool,
+                    fixture.recipient.run_id(),
+                    *version,
+                    &[],
+                )
+                .await?;
+                let fresh_state = observation(&fixture, Mode::Production, None, None);
+                let page = CURRENT
+                    .scope(
+                        fresh_state.clone(),
+                        fixture
+                            .index
+                            .search(&fixture.pool, &fixture.recipient, &fixture.request),
+                    )
+                    .await?;
+                let receipts = std::mem::take(&mut *fresh_state.measurements.lock().unwrap());
+                Ok((cleared, page, receipts))
+            }
+            .await;
+            let measurements = std::mem::take(&mut *state.measurements.lock().unwrap());
+            let closed = fixture.close().await;
+            outcomes.push((
+                deny,
+                entered,
+                changed,
+                result,
+                before,
+                after,
+                refreshed,
+                measurements,
+                closed,
+            ));
+        }
+        for (deny, entered, changed, result, before, after, refreshed, measurements, closed) in
+            outcomes
+        {
+            closed?;
+            ensure!(entered, "real page preparation was not paused");
+            let version = changed?;
+            ensure!(
+                result?.unwrap_err().to_string() == "search_snapshot_expired",
+                "release error mapping changed"
+            );
+            ensure!(
+                after? == before,
+                "fts_release_policy_change_retained_a_page"
+            );
+            ensure!(
+                measurements.len() == 1,
+                "failed release authorization was not observed"
+            );
+            if deny {
+                ensure!(
+                    measurements[0].typed_error.as_deref() == Some("NotFound"),
+                    "current denial did not reach the actual typed authorization result"
+                );
+            } else {
+                ensure!(
+                    measurements[0]
+                        .receipt
+                        .as_ref()
+                        .and_then(|r| r["policy_version"].as_i64())
+                        == Some(version),
+                    "actual release did not read the changed policy version"
+                );
+            }
+            let (cleared, page, receipts) = refreshed?;
+            ensure!(
+                !page.hits.is_empty() && page.coverage == "complete",
+                "fresh request did not recover after normal policy clear"
+            );
+            ensure!(
+                receipts.len() == 1
+                    && receipts[0]
+                        .receipt
+                        .as_ref()
+                        .and_then(|r| r["policy_version"].as_i64())
+                        == Some(cleared),
+                "metadata or authority escaped the one fresh release call"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+use fts_release_tests::before_search_snapshot_release;

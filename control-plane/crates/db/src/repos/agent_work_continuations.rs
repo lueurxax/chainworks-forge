@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, Postgres, PgPool, Transaction};
 
 use domain::continuation::{ContinuationCandidate, ContinuationRecord, ResurrectionPhase};
 
@@ -156,7 +156,7 @@ fn bounded_p086_metric_labels(labels: serde_json::Value) -> serde_json::Value {
 }
 
 pub async fn record_p086_continuation_metric_event_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: Option<&str>,
     stage_execution_id: Option<&str>,
     agent_execution_id: Option<&str>,
@@ -172,7 +172,7 @@ pub async fn record_p086_continuation_metric_event_tx(
         "INSERT INTO p086_continuation_metric_events
          (id, run_id, stage_execution_id, agent_execution_id, continuation_id,
           metric_name, labels_json, value, occurred_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(&event_id)
     .bind(run_id)
@@ -190,7 +190,7 @@ pub async fn record_p086_continuation_metric_event_tx(
 }
 
 pub async fn record_p086_continuation_metric_event(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: Option<&str>,
     stage_execution_id: Option<&str>,
     agent_execution_id: Option<&str>,
@@ -220,7 +220,7 @@ pub async fn record_p086_continuation_metric_event(
 }
 
 pub async fn list_p086_continuation_metric_events_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
     limit: i64,
 ) -> Result<Vec<P086ContinuationMetricEvent>> {
@@ -228,9 +228,9 @@ pub async fn list_p086_continuation_metric_events_for_run(
         "SELECT id, run_id, stage_execution_id, agent_execution_id, continuation_id,
                 metric_name, labels_json, value, occurred_at
          FROM p086_continuation_metric_events
-         WHERE run_id = ?
+         WHERE run_id = $1
          ORDER BY occurred_at DESC
-         LIMIT ?",
+         LIMIT $2",
     )
     .bind(run_id)
     .bind(limit.clamp(1, 500))
@@ -241,7 +241,7 @@ pub async fn list_p086_continuation_metric_events_for_run(
 }
 
 pub async fn p086_continuation_metrics_summary_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
 ) -> Result<P086ContinuationMetricsSummary> {
     let events = list_p086_continuation_metric_events_for_run(pool, run_id, 500).await?;
@@ -401,12 +401,11 @@ pub async fn p086_continuation_metrics_summary_for_run(
 /// Capped at 200 rows to prevent O(N) reads at the SQLite reader pool; a pagination
 /// cursor must be added before Phase 2 enablement if deeper history is needed.
 pub async fn list_for_agent_execution(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_execution_id: &str,
 ) -> Result<Vec<ContinuationRecord>> {
     let query = format!(
-        "SELECT {SELECT_COLS} FROM agent_work_continuations \
-         WHERE agent_execution_id = ? ORDER BY created_at DESC LIMIT 200"
+        "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE agent_execution_id = $1 ORDER BY created_at DESC LIMIT 200"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(agent_execution_id)
@@ -418,10 +417,9 @@ pub async fn list_for_agent_execution(
 }
 
 /// P086: Run-level continuation history for operator readback.
-pub async fn list_for_run(pool: &SqlitePool, run_id: &str) -> Result<Vec<ContinuationRecord>> {
+pub async fn list_for_run(pool: &PgPool, run_id: &str) -> Result<Vec<ContinuationRecord>> {
     let query = format!(
-        "SELECT {SELECT_COLS} FROM agent_work_continuations \
-         WHERE run_id = ? ORDER BY created_at DESC LIMIT 200"
+        "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE run_id = $1 ORDER BY created_at DESC LIMIT 200"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(run_id)
@@ -434,14 +432,11 @@ pub async fn list_for_run(pool: &SqlitePool, run_id: &str) -> Result<Vec<Continu
 
 /// P086: Find active (non-terminal) continuation for a given agent_execution_id.
 pub async fn find_active_for_agent_execution(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_execution_id: &str,
 ) -> Result<Option<ContinuationRecord>> {
     let query = format!(
-        "SELECT {SELECT_COLS} FROM agent_work_continuations \
-         WHERE agent_execution_id = ? \
-           AND status NOT IN ('succeeded', 'no_progress', 'failed', 'cancelled') \
-         ORDER BY created_at DESC LIMIT 1"
+        "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE agent_execution_id = $1 AND status NOT IN ('succeeded', 'no_progress', 'failed', 'cancelled') ORDER BY created_at DESC LIMIT 1"
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(agent_execution_id)
@@ -468,7 +463,7 @@ const CANDIDATES_SQL: &str = r#"SELECT
            JOIN stage_executions se ON se.id = ae.owner_id
            JOIN runs r ON r.id = se.run_id
            LEFT JOIN session_generations sg ON sg.id = ae.session_generation_id
-           WHERE r.id = ?
+           WHERE r.id = $1
              AND ae.owner_kind = 'stage_execution'
              AND ae.agent_id = 'code_writer'
              AND ae.status IN ('completed', 'failed')
@@ -479,7 +474,7 @@ const CANDIDATES_SQL: &str = r#"SELECT
 /// that have no already-active continuation. Uses a single query with an
 /// EXISTS subquery to avoid the N+1 per-row active-continuation lookup.
 pub async fn list_candidates_for_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
 ) -> Result<Vec<ContinuationCandidate>> {
     let rows = sqlx::query(CANDIDATES_SQL)
@@ -521,7 +516,7 @@ pub async fn list_candidates_for_run(
 /// is the caller's responsibility (see handle_continue_work).
 /// Returns None when the agent execution does not exist or does not meet role/ownership criteria.
 pub async fn check_eligibility(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_execution_id: &str,
 ) -> Result<Option<ContinuationEligibilityInfo>> {
     let row = sqlx::query(
@@ -537,7 +532,7 @@ pub async fn check_eligibility(
          JOIN stage_executions se ON se.id = ae.owner_id
          JOIN runs r ON r.id = se.run_id
          LEFT JOIN session_generations sg ON sg.id = ae.session_generation_id
-         WHERE ae.id = ?
+         WHERE ae.id = $1
            AND ae.agent_id = 'code_writer'
            AND ae.owner_kind = 'stage_execution'
            AND ae.owner_id IS NOT NULL",
@@ -566,14 +561,14 @@ pub async fn check_eligibility(
 /// Continuation is only an implementation/code-editing lane; release/publish side-effect
 /// recovery remains owned by P078/P080.
 pub async fn has_unresolved_side_effects_for_stage(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: &str,
     stage_execution_id: &str,
 ) -> Result<bool> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM side_effects
-         WHERE run_id = ?
-           AND stage_execution_id = ?
+         WHERE run_id = $1
+           AND stage_execution_id = $2
            AND status IN (
              'prepared','executing','externally_observed',
              'needs_reconciliation','conflict','unrecoverable'
@@ -590,10 +585,10 @@ pub async fn has_unresolved_side_effects_for_stage(
 /// P086: Check whether a run has any pending (unresolved) approvals.
 /// Used at admission to enforce approval_required rejection before any continuation
 /// can be enqueued against a stage that still awaits operator decision.
-pub async fn has_pending_approval_for_run(pool: &SqlitePool, run_id: &str) -> Result<bool> {
+pub async fn has_pending_approval_for_run(pool: &PgPool, run_id: &str) -> Result<bool> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM approvals
-         WHERE run_id = ?
+         WHERE run_id = $1
            AND (decision = 'pending' OR decision = 'requested')
            AND EXISTS (
                  SELECT 1 FROM runs r
@@ -606,6 +601,27 @@ pub async fn has_pending_approval_for_run(pool: &SqlitePool, run_id: &str) -> Re
     .await
     .context("has_pending_approval_for_run: query approvals")?;
     Ok(count > 0)
+}
+
+/// P086: Find the most recent continuation row matching the given idempotency scope+key.
+/// Used for replay detection (same scope+key+fingerprint) and conflict detection
+/// (same scope+key, different fingerprint → -32044).
+pub async fn find_by_idempotency(
+    pool: &PgPool,
+    idempotency_scope: &str,
+    idempotency_key: &str,
+) -> Result<Option<ContinuationRecord>> {
+    let query = format!(
+        "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE idempotency_scope = $1 AND idempotency_key = $2 ORDER BY created_at DESC LIMIT 1"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
+        .bind(idempotency_scope)
+        .bind(idempotency_key)
+        .fetch_optional(pool)
+        .await
+        .context("find_by_idempotency: query")?;
+
+    Ok(row.as_ref().map(row_to_record))
 }
 
 /// P086: Seconds before an accepted/queued/starting row is swept to failed=admission_timeout.
@@ -621,48 +637,52 @@ pub const CONCURRENCY_MAX: i64 = 16;
 /// Updates both `status` and `updated_at`; sets `failure_reason` when provided.
 /// Returns the number of rows affected (0 if the id was not found).
 pub async fn update_continuation_status(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     new_status: &str,
     failure_reason: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.update_continuation_status").await?;
     let rows = sqlx::query(
         "UPDATE agent_work_continuations
-         SET status = ?, failure_reason = ?, updated_at = ?
-         WHERE id = ?",
+         SET status = $1, failure_reason = $2, updated_at = $3
+         WHERE id = $4",
     )
     .bind(new_status)
     .bind(failure_reason)
     .bind(&now)
     .bind(continuation_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("update_continuation_status")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
 /// P086: Transition a continuation row unless cancellation has claimed it.
 /// Used after provider_send so a late provider result cannot erase run cancellation.
 pub async fn update_continuation_status_unless_cancelling(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     new_status: &str,
     failure_reason: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.update_continuation_status_unless_cancelling").await?;
     let rows = sqlx::query(
         "UPDATE agent_work_continuations
-         SET status = ?, failure_reason = ?, updated_at = ?
-         WHERE id = ? AND status != 'cancelling'",
+         SET status = $1, failure_reason = $2, updated_at = $3
+         WHERE id = $4 AND status != 'cancelling'",
     )
     .bind(new_status)
     .bind(failure_reason)
     .bind(&now)
     .bind(continuation_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("update_continuation_status_unless_cancelling")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
@@ -674,24 +694,26 @@ pub async fn update_continuation_status_unless_cancelling(
 /// materializes missing terminal artifacts immediately after this transition.
 ///
 /// Returns the number of rows swept.
-pub async fn sweep_admission_timeouts(pool: &SqlitePool, max_seconds: i64) -> Result<u64> {
+pub async fn sweep_admission_timeouts(pool: &PgPool, max_seconds: i64) -> Result<u64> {
     let cutoff = (chrono::Utc::now()
         - chrono::Duration::try_seconds(max_seconds).unwrap_or(chrono::Duration::zero()))
     .to_rfc3339();
     let now = chrono::Utc::now().to_rfc3339();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.sweep_admission_timeouts").await?;
     let rows = sqlx::query(
         "UPDATE agent_work_continuations
          SET status = 'failed',
              failure_reason = 'admission_timeout',
-             updated_at = ?
+             updated_at = $1
          WHERE status IN ('accepted', 'queued', 'starting')
-           AND created_at < ?",
+           AND created_at < $2",
     )
     .bind(&now)
     .bind(&cutoff)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("sweep_admission_timeouts")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
@@ -699,7 +721,7 @@ pub async fn sweep_admission_timeouts(pool: &SqlitePool, max_seconds: i64) -> Re
 /// artifacts.  Used by admission-timeout recovery and startup repair to fail closed
 /// instead of leaving terminal rows without durable evidence.
 pub async fn list_terminal_missing_artifacts(
-    pool: &SqlitePool,
+    pool: &PgPool,
     limit: i64,
 ) -> Result<Vec<ContinuationRecord>> {
     let limit = limit.clamp(1, 500);
@@ -708,7 +730,7 @@ pub async fn list_terminal_missing_artifacts(
          WHERE status IN ('succeeded', 'no_progress', 'failed', 'cancelled')
            AND (response_artifact_id IS NULL OR result_or_no_progress_artifact_id IS NULL)
          ORDER BY updated_at ASC
-         LIMIT ?"
+         LIMIT $1"
     )))
     .bind(limit)
     .fetch_all(pool)
@@ -757,7 +779,7 @@ pub enum ContinuationClaimOutcome {
 /// (active-row non-atomic). Saturation is computed in-transaction so concurrent admits
 /// don't race past the cap.
 pub async fn admit_continuation_atomic(
-    pool: &SqlitePool,
+    pool: &PgPool,
     admission: &ContinuationAdmission,
     payload_json: &str,
 ) -> Result<AtomicAdmissionOutcome> {
@@ -768,9 +790,7 @@ pub async fn admit_continuation_atomic(
     // 1. Idempotency check inside the transaction (P086-SEC-MED-001 fix).
     //    Any duplicate request with the same scope+key is detected here before insert.
     let idempotency_query = format!(
-        "SELECT {SELECT_COLS} FROM agent_work_continuations \
-         WHERE idempotency_scope = ? AND idempotency_key = ? \
-         ORDER BY created_at DESC LIMIT 1"
+        "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE idempotency_scope = $1 AND idempotency_key = $2 ORDER BY created_at DESC LIMIT 1"
     );
     let existing_row = sqlx::query(sqlx::AssertSqlSafe(idempotency_query.as_str()))
         .bind(&admission.idempotency_scope)
@@ -806,7 +826,7 @@ pub async fn admit_continuation_atomic(
             // so repeated conflicts are durably tracked for forensic coverage and abuse detection.
             sqlx::query(
                 "UPDATE agent_work_continuations SET conflict_count = conflict_count + 1
-                 WHERE id = ?",
+                 WHERE id = $1",
             )
             .bind(&record.id)
             .execute(&mut **tx)
@@ -837,10 +857,7 @@ pub async fn admit_continuation_atomic(
     // 2. Active-continuation check inside the transaction (P086-SEC-MED-002 fix).
     //    Prevents two concurrent requests from each seeing "no active" and both inserting.
     let active_query = format!(
-        "SELECT {SELECT_COLS} FROM agent_work_continuations \
-         WHERE agent_execution_id = ? \
-           AND status NOT IN ('succeeded', 'no_progress', 'failed', 'cancelled') \
-         ORDER BY created_at DESC LIMIT 1"
+        "SELECT {SELECT_COLS} FROM agent_work_continuations WHERE agent_execution_id = $1 AND status NOT IN ('succeeded', 'no_progress', 'failed', 'cancelled') ORDER BY created_at DESC LIMIT 1"
     );
     let active_row = sqlx::query(sqlx::AssertSqlSafe(active_query.as_str()))
         .bind(&admission.agent_execution_id)
@@ -877,7 +894,7 @@ pub async fn admit_continuation_atomic(
     if admission.trigger_kind == "lead_auto" {
         let lead_auto_agent_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM agent_work_continuations
-             WHERE trigger_kind = 'lead_auto' AND agent_execution_id = ?",
+             WHERE trigger_kind = 'lead_auto' AND agent_execution_id = $1",
         )
         .bind(&admission.agent_execution_id)
         .fetch_one(&mut **tx)
@@ -911,7 +928,7 @@ pub async fn admit_continuation_atomic(
 
         let lead_auto_stage_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM agent_work_continuations
-             WHERE trigger_kind = 'lead_auto' AND stage_execution_id = ?",
+             WHERE trigger_kind = 'lead_auto' AND stage_execution_id = $1",
         )
         .bind(&admission.stage_execution_id)
         .fetch_one(&mut **tx)
@@ -972,8 +989,8 @@ pub async fn admit_continuation_atomic(
             "INSERT INTO command_journal
              (id, command_type, payload_json, result_status, run_id, created_at,
               caller_surface, caller_principal_id, caller_principal_class, caller_tool)
-             VALUES (?1, 'agents.continue_work', ?2, 'rejected', ?3, ?4,
-                     ?5, ?6, ?7, ?8)",
+             VALUES ($1, 'agents.continue_work', $2, 'rejected', $3, $4,
+                     $5, $6, $7, $8)",
         )
         .bind(&admission.command_journal_id)
         .bind(payload_json)
@@ -1018,8 +1035,8 @@ pub async fn admit_continuation_atomic(
         "INSERT INTO command_journal
          (id, command_type, payload_json, result_status, run_id, created_at,
           caller_surface, caller_principal_id, caller_principal_class, caller_tool)
-         VALUES (?1, 'agents.continue_work', ?2, 'completed', ?3, ?4,
-                 ?5, ?6, ?7, ?8)",
+         VALUES ($1, 'agents.continue_work', $2, 'completed', $3, $4,
+                 $5, $6, $7, $8)",
     )
     .bind(&admission.command_journal_id)
     .bind(payload_json)
@@ -1045,11 +1062,11 @@ pub async fn admit_continuation_atomic(
           created_at, updated_at,
           resurrection_phase, resurrection_deadline_at, resurrection_last_heartbeat_at)
          VALUES
-         (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'accepted', ?8, ?9, ?10, 0,
-          ?11, ?12, ?13, ?14, ?15, ?15,
-          CASE WHEN ?6 = 'provider_session_resurrection' THEN 'admitted' ELSE NULL END,
-          CASE WHEN ?6 = 'provider_session_resurrection' THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+300 seconds') ELSE NULL END,
-          CASE WHEN ?6 = 'provider_session_resurrection' THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE NULL END)",
+         ($1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9, $10, 0,
+          $11, $12, $13, $14, $15, $15,
+          CASE WHEN $6 = 'provider_session_resurrection' THEN 'admitted' ELSE NULL END,
+          CASE WHEN $6 = 'provider_session_resurrection' THEN to_char(clock_timestamp() AT TIME ZONE 'UTC' + interval '300 seconds','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') ELSE NULL END,
+          CASE WHEN $6 = 'provider_session_resurrection' THEN to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') ELSE NULL END)",
     )
     .bind(&admission.continuation_id)
     .bind(&admission.run_id)
@@ -1110,7 +1127,7 @@ fn status_is_prompt_sent_or_later(status: &str) -> bool {
 /// This is the replay guard for duplicate ProcessContinuation work items.  A
 /// row that has reached `prompt_sent` is never rewound to queued/starting.
 pub async fn claim_for_continuation_worker(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     worker_pid: i64,
     daemon_generation_id: &str,
@@ -1120,7 +1137,7 @@ pub async fn claim_for_continuation_worker(
         crate::writer::begin_repository_transaction(pool, "agent_work_continuations.claim_worker")
             .await?;
 
-    let query = format!("SELECT {SELECT_COLS} FROM agent_work_continuations WHERE id = ?");
+    let query = format!("SELECT {SELECT_COLS} FROM agent_work_continuations WHERE id = $1");
     let Some(row) = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(continuation_id)
         .fetch_optional(&mut **tx)
@@ -1148,8 +1165,8 @@ pub async fn claim_for_continuation_worker(
     let now = chrono::Utc::now().to_rfc3339();
     let changed = sqlx::query(
         "UPDATE agent_work_continuations
-         SET status = 'starting', updated_at = ?
-         WHERE id = ? AND status IN ('accepted', 'queued', 'starting')",
+         SET status = 'starting', updated_at = $1
+         WHERE id = $2 AND status IN ('accepted', 'queued', 'starting')",
     )
     .bind(&now)
     .bind(continuation_id)
@@ -1166,10 +1183,12 @@ pub async fn claim_for_continuation_worker(
     }
 
     sqlx::query(
-        "INSERT OR IGNORE INTO supervised_workers_continuation
-         (continuation_id, worker_pid, daemon_generation_id, session_generation_id,
-          registered_at, last_heartbeat_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS continuation_id, ($2)::bigint AS worker_pid, ($3)::text AS daemon_generation_id, ($4)::text AS session_generation_id, ($5)::text AS registered_at, ($6)::text AS last_heartbeat_at
+)
+INSERT INTO supervised_workers_continuation (continuation_id,worker_pid,daemon_generation_id,session_generation_id,registered_at,last_heartbeat_at)
+    SELECT excluded.continuation_id,excluded.worker_pid,excluded.daemon_generation_id,excluded.session_generation_id,excluded.registered_at,excluded.last_heartbeat_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM supervised_workers_continuation WHERE (supervised_workers_continuation.continuation_id=excluded.continuation_id AND supervised_workers_continuation.worker_pid=excluded.worker_pid AND supervised_workers_continuation.daemon_generation_id=excluded.daemon_generation_id))",
     )
     .bind(continuation_id)
     .bind(worker_pid)
@@ -1191,7 +1210,7 @@ pub async fn claim_for_continuation_worker(
 
 /// P086 Phase 2: Insert an ordered side-effect ledger row.
 pub async fn insert_side_effect_ledger_row(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     idempotency_key: &str,
     side_effect_kind: &str,
@@ -1201,11 +1220,14 @@ pub async fn insert_side_effect_ledger_row(
     response_fingerprint_sha256: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.insert_side_effect_ledger_row").await?;
     let rows = sqlx::query(
-        "INSERT OR IGNORE INTO agent_external_side_effect_ledger
-         (continuation_id, idempotency_key, side_effect_kind, sequence_number,
-          status, request_fingerprint_sha256, response_fingerprint_sha256, committed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS continuation_id, ($2)::text AS idempotency_key, ($3)::text AS side_effect_kind, ($4)::bigint AS sequence_number, ($5)::text AS status, ($6)::text AS request_fingerprint_sha256, ($7)::text AS response_fingerprint_sha256, ($8)::text AS committed_at
+)
+INSERT INTO agent_external_side_effect_ledger (continuation_id,idempotency_key,side_effect_kind,sequence_number,status,request_fingerprint_sha256,response_fingerprint_sha256,committed_at)
+    SELECT excluded.continuation_id,excluded.idempotency_key,excluded.side_effect_kind,excluded.sequence_number,excluded.status,excluded.request_fingerprint_sha256,excluded.response_fingerprint_sha256,excluded.committed_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM agent_external_side_effect_ledger WHERE (agent_external_side_effect_ledger.continuation_id=excluded.continuation_id AND agent_external_side_effect_ledger.sequence_number=excluded.sequence_number))",
     )
     .bind(continuation_id)
     .bind(idempotency_key)
@@ -1219,16 +1241,17 @@ pub async fn insert_side_effect_ledger_row(
     } else {
         None
     })
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("insert side-effect ledger row")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
 /// P086: advance the provider-session resurrection phase and heartbeat.
 /// Terminal phases must clear the active deadline to satisfy the DB invariant.
 pub async fn update_resurrection_phase(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     phase: ResurrectionPhase,
     timeout_class: Option<&str>,
@@ -1240,14 +1263,15 @@ pub async fn update_resurrection_phase(
         Some((chrono::Utc::now() + chrono::Duration::seconds(300)).to_rfc3339())
     };
     let phase = phase.to_string();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.update_resurrection_phase").await?;
     let rows = sqlx::query(
         "UPDATE agent_work_continuations
-         SET resurrection_phase = ?,
-             resurrection_deadline_at = ?,
-             resurrection_last_heartbeat_at = ?,
-             resurrection_timeout_class = ?,
-             updated_at = ?
-         WHERE id = ? AND mode = 'provider_session_resurrection'",
+         SET resurrection_phase = $1,
+             resurrection_deadline_at = $2,
+             resurrection_last_heartbeat_at = $3,
+             resurrection_timeout_class = $4,
+             updated_at = $5
+         WHERE id = $6 AND mode = 'provider_session_resurrection'",
     )
     .bind(&phase)
     .bind(deadline)
@@ -1255,21 +1279,22 @@ pub async fn update_resurrection_phase(
     .bind(timeout_class)
     .bind(&now)
     .bind(continuation_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("update_resurrection_phase")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
 pub async fn has_side_effect_ledger_row(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     side_effect_kind: &str,
 ) -> Result<bool> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)
          FROM agent_external_side_effect_ledger
-         WHERE continuation_id = ? AND side_effect_kind = ?",
+         WHERE continuation_id = $1 AND side_effect_kind = $2",
     )
     .bind(continuation_id)
     .bind(side_effect_kind)
@@ -1280,26 +1305,28 @@ pub async fn has_side_effect_ledger_row(
 }
 
 pub async fn release_supervised_worker(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     release_reason: &str,
     stale_generation_evidence_json: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.release_supervised_worker").await?;
     let rows = sqlx::query(
         "UPDATE supervised_workers_continuation
-         SET released_at = ?,
-             release_reason = ?,
-             stale_generation_evidence_json = COALESCE(?, stale_generation_evidence_json)
-         WHERE continuation_id = ? AND released_at IS NULL",
+         SET released_at = $1,
+             release_reason = $2,
+             stale_generation_evidence_json = COALESCE($3, stale_generation_evidence_json)
+         WHERE continuation_id = $4 AND released_at IS NULL",
     )
     .bind(&now)
     .bind(release_reason)
     .bind(stale_generation_evidence_json)
     .bind(continuation_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("release supervised continuation worker")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
@@ -1307,7 +1334,7 @@ pub async fn release_supervised_worker(
 /// worker. Recovery uses this binding to target only the process group that was
 /// registered while the live session was still present in memory.
 pub async fn set_supervised_worker_provider_process(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     worker_pid: i64,
     daemon_generation_id: &str,
@@ -1315,14 +1342,15 @@ pub async fn set_supervised_worker_provider_process(
     provider_process_group_id: i64,
     provider_process_uid: i64,
 ) -> Result<u64> {
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.set_supervised_worker_provider_process").await?;
     let rows = sqlx::query(
         "UPDATE supervised_workers_continuation
-         SET provider_child_pid = ?,
-             provider_process_group_id = ?,
-             provider_process_uid = ?
-         WHERE continuation_id = ?
-           AND worker_pid = ?
-           AND daemon_generation_id = ?
+         SET provider_child_pid = $1,
+             provider_process_group_id = $2,
+             provider_process_uid = $3
+         WHERE continuation_id = $4
+           AND worker_pid = $5
+           AND daemon_generation_id = $6
            AND released_at IS NULL",
     )
     .bind(provider_child_pid)
@@ -1331,16 +1359,17 @@ pub async fn set_supervised_worker_provider_process(
     .bind(continuation_id)
     .bind(worker_pid)
     .bind(daemon_generation_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("set supervised continuation provider process binding")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
 /// P086 Phase 2: Settle terminal status while recording the mandatory response
 /// and result/no-progress artifacts.
 pub async fn settle_with_artifacts(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     terminal_status: &str,
     failure_reason: Option<&str>,
@@ -1349,15 +1378,16 @@ pub async fn settle_with_artifacts(
     result_or_no_progress_artifact_id: &str,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.settle_with_artifacts").await?;
     let rows = sqlx::query(
         "UPDATE agent_work_continuations
-         SET status = ?,
-             failure_reason = ?,
-             response_artifact_id = ?,
-             response_fingerprint_sha256 = ?,
-             result_or_no_progress_artifact_id = ?,
-             updated_at = ?
-         WHERE id = ?",
+         SET status = $1,
+             failure_reason = $2,
+             response_artifact_id = $3,
+             response_fingerprint_sha256 = $4,
+             result_or_no_progress_artifact_id = $5,
+             updated_at = $6
+         WHERE id = $7",
     )
     .bind(terminal_status)
     .bind(failure_reason)
@@ -1366,15 +1396,16 @@ pub async fn settle_with_artifacts(
     .bind(result_or_no_progress_artifact_id)
     .bind(&now)
     .bind(continuation_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("settle continuation with artifacts")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
 /// P086: Terminal settlement unless cancellation has claimed the row.
 pub async fn settle_with_artifacts_unless_cancelling(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     terminal_status: &str,
     failure_reason: Option<&str>,
@@ -1383,15 +1414,16 @@ pub async fn settle_with_artifacts_unless_cancelling(
     result_or_no_progress_artifact_id: &str,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.settle_with_artifacts_unless_cancelling").await?;
     let rows = sqlx::query(
         "UPDATE agent_work_continuations
-         SET status = ?,
-             failure_reason = ?,
-             response_artifact_id = ?,
-             response_fingerprint_sha256 = ?,
-             result_or_no_progress_artifact_id = ?,
-             updated_at = ?
-         WHERE id = ? AND status != 'cancelling'",
+         SET status = $1,
+             failure_reason = $2,
+             response_artifact_id = $3,
+             response_fingerprint_sha256 = $4,
+             result_or_no_progress_artifact_id = $5,
+             updated_at = $6
+         WHERE id = $7 AND status != 'cancelling'",
     )
     .bind(terminal_status)
     .bind(failure_reason)
@@ -1400,31 +1432,34 @@ pub async fn settle_with_artifacts_unless_cancelling(
     .bind(result_or_no_progress_artifact_id)
     .bind(&now)
     .bind(continuation_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("settle continuation with artifacts unless cancelling")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
 /// P086 Phase 2: Attach the canonical request artifact after the worker has
 /// materialized the exact prompt/session request snapshot it is about to use.
 pub async fn set_canonical_request_artifact(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     canonical_request_artifact_id: &str,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.set_canonical_request_artifact").await?;
     let rows = sqlx::query(
         "UPDATE agent_work_continuations
-         SET canonical_request_artifact_id = ?, updated_at = ?
-         WHERE id = ?",
+         SET canonical_request_artifact_id = $1, updated_at = $2
+         WHERE id = $3",
     )
     .bind(canonical_request_artifact_id)
     .bind(&now)
     .bind(continuation_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("set canonical request artifact")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
@@ -1433,7 +1468,7 @@ pub async fn set_canonical_request_artifact(
 /// provider-session resurrection can fail closed while still exposing the
 /// missing evidence in readback.
 pub async fn set_evidence_artifact_ids(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     attach_receipt_artifact_id: Option<&str>,
     evidence_bundle_artifact_id: Option<&str>,
@@ -1441,14 +1476,15 @@ pub async fn set_evidence_artifact_ids(
     continuation_report_artifact_id: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.set_evidence_artifact_ids").await?;
     let rows = sqlx::query(
         "UPDATE agent_work_continuations
-         SET attach_receipt_artifact_id = COALESCE(?, attach_receipt_artifact_id),
-             evidence_bundle_artifact_id = COALESCE(?, evidence_bundle_artifact_id),
-             worktree_readback_artifact_id = COALESCE(?, worktree_readback_artifact_id),
-             continuation_report_artifact_id = COALESCE(?, continuation_report_artifact_id),
-             updated_at = ?
-         WHERE id = ?",
+         SET attach_receipt_artifact_id = COALESCE($1, attach_receipt_artifact_id),
+             evidence_bundle_artifact_id = COALESCE($2, evidence_bundle_artifact_id),
+             worktree_readback_artifact_id = COALESCE($3, worktree_readback_artifact_id),
+             continuation_report_artifact_id = COALESCE($4, continuation_report_artifact_id),
+             updated_at = $5
+         WHERE id = $6",
     )
     .bind(attach_receipt_artifact_id)
     .bind(evidence_bundle_artifact_id)
@@ -1456,15 +1492,16 @@ pub async fn set_evidence_artifact_ids(
     .bind(continuation_report_artifact_id)
     .bind(&now)
     .bind(continuation_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("set P086 evidence artifact ids")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
 /// P086 Phase 2: Find a continuation row by its primary key.
-pub async fn find_by_id(pool: &SqlitePool, id: &str) -> Result<Option<ContinuationRecord>> {
-    let query = format!("SELECT {SELECT_COLS} FROM agent_work_continuations WHERE id = ?");
+pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<ContinuationRecord>> {
+    let query = format!("SELECT {SELECT_COLS} FROM agent_work_continuations WHERE id = $1");
     let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(id)
         .fetch_optional(pool)
@@ -1496,7 +1533,7 @@ pub struct ContinuationExecutionContext {
 /// P086 Phase 2: Load the execution context the worker needs to send a continuation prompt.
 /// Joins agent_executions → session_generations → stage_executions → runs in a single query.
 pub async fn find_continuation_execution_context(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation: &ContinuationRecord,
 ) -> Result<ContinuationExecutionContext> {
     let row = sqlx::query(
@@ -1513,7 +1550,7 @@ pub async fn find_continuation_execution_context(
            LEFT JOIN session_generations sg ON sg.id = ae.session_generation_id
            JOIN stage_executions se ON se.id = ae.owner_id
            JOIN runs r ON r.id = se.run_id
-           WHERE ae.id = ?"#,
+           WHERE ae.id = $1"#,
     )
     .bind(&continuation.agent_execution_id)
     .fetch_optional(pool)
@@ -1547,24 +1584,26 @@ pub async fn find_continuation_execution_context(
 /// P086 Phase 2: Stamp session_generation_id and provider_session_id onto the continuation row
 /// when the worker claims it, so the row carries provenance for recovery and reconciliation.
 pub async fn update_continuation_session(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     session_generation_id: &str,
     provider_session_id: Option<&str>,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.update_continuation_session").await?;
     let rows = sqlx::query(
         "UPDATE agent_work_continuations
-         SET session_generation_id = ?, provider_session_id = ?, updated_at = ?
-         WHERE id = ?",
+         SET session_generation_id = $1, provider_session_id = $2, updated_at = $3
+         WHERE id = $4",
     )
     .bind(session_generation_id)
     .bind(provider_session_id)
     .bind(&now)
     .bind(continuation_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("update_continuation_session")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
@@ -1572,27 +1611,29 @@ pub async fn update_continuation_session(
 /// this at each long-running boundary so startup recovery can distinguish active
 /// ownership from a stale daemon generation.
 pub async fn refresh_supervised_worker_heartbeat(
-    pool: &SqlitePool,
+    pool: &PgPool,
     continuation_id: &str,
     worker_pid: i64,
     daemon_generation_id: &str,
 ) -> Result<u64> {
     let now = chrono::Utc::now().to_rfc3339();
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"agent_work_continuations.refresh_supervised_worker_heartbeat").await?;
     let rows = sqlx::query(
         "UPDATE supervised_workers_continuation
-         SET last_heartbeat_at = ?
-         WHERE continuation_id = ?
-           AND worker_pid = ?
-           AND daemon_generation_id = ?
+         SET last_heartbeat_at = $1
+         WHERE continuation_id = $2
+           AND worker_pid = $3
+           AND daemon_generation_id = $4
            AND released_at IS NULL",
     )
     .bind(&now)
     .bind(continuation_id)
     .bind(worker_pid)
     .bind(daemon_generation_id)
-    .execute(pool)
+    .execute(&mut **command_tx)
     .await
     .context("refresh supervised continuation worker heartbeat")?;
+    command_tx.commit().await?;
     Ok(rows.rows_affected())
 }
 
@@ -1614,7 +1655,7 @@ pub struct StaleContinuationWorker {
 /// or have a stale heartbeat. Recovery uses these rows to prove orphan reap or
 /// fail closed before allowing provider-session resurrection.
 pub async fn list_stale_supervised_workers(
-    pool: &SqlitePool,
+    pool: &PgPool,
     current_daemon_generation_id: &str,
     stale_before: &str,
     limit: i64,
@@ -1628,9 +1669,9 @@ pub async fn list_stale_supervised_workers(
          FROM supervised_workers_continuation swc
          JOIN agent_work_continuations awc ON awc.id = swc.continuation_id
          WHERE swc.released_at IS NULL
-           AND (swc.daemon_generation_id != ? OR swc.last_heartbeat_at < ?)
+           AND (swc.daemon_generation_id != $1 OR swc.last_heartbeat_at < $2)
          ORDER BY swc.last_heartbeat_at ASC
-         LIMIT ?",
+         LIMIT $3",
     )
     .bind(current_daemon_generation_id)
     .bind(stale_before)
@@ -1659,14 +1700,14 @@ pub async fn list_stale_supervised_workers(
 /// Crash/replay recovery candidates. Rows at prompt_sent-or-later are never
 /// replayed; they must be settled from captured worktree/transcript evidence.
 pub async fn list_needing_continuation_reconciliation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     limit: i64,
 ) -> Result<Vec<ContinuationRecord>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {SELECT_COLS} FROM agent_work_continuations
          WHERE status = 'needs_continuation_reconciliation'
          ORDER BY updated_at ASC
-         LIMIT ?"
+         LIMIT $1"
     )))
     .bind(limit.clamp(1, 500))
     .fetch_all(pool)
@@ -1679,7 +1720,7 @@ pub async fn list_needing_continuation_reconciliation(
 /// into cancelled or reconciliation-needed outcomes depending on whether
 /// provider_send had already been committed.
 pub async fn mark_active_for_run_cancelling_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     run_id: &str,
     now: &str,
 ) -> Result<u64> {
@@ -1687,8 +1728,8 @@ pub async fn mark_active_for_run_cancelling_tx(
         "UPDATE agent_work_continuations
          SET status = 'cancelling',
              failure_reason = 'run_cancel_requested',
-             updated_at = ?
-         WHERE run_id = ?
+             updated_at = $1
+         WHERE run_id = $2
            AND status NOT IN ('succeeded', 'no_progress', 'failed', 'cancelled')",
     )
     .bind(now)
@@ -1780,9 +1821,9 @@ mod tests {
         let sql = "UPDATE agent_work_continuations
          SET status = 'failed',
              failure_reason = 'admission_timeout',
-             updated_at = ?
+             updated_at = $1
          WHERE status IN ('accepted', 'queued', 'starting')
-           AND created_at < ?";
+           AND created_at < $2";
         assert!(sql.contains("status IN ('accepted', 'queued', 'starting')"));
         assert!(sql.contains("failure_reason = 'admission_timeout'"));
     }
@@ -1792,8 +1833,8 @@ mod tests {
         // Regression: status updates must always refresh updated_at so idx_awc_recovery
         // and staleness queries remain correct.
         let sql = "UPDATE agent_work_continuations
-         SET status = ?, failure_reason = ?, updated_at = ?
-         WHERE id = ?";
+         SET status = $1, failure_reason = $2, updated_at = $3
+         WHERE id = $4";
         assert!(sql.contains("updated_at = ?"));
         assert!(sql.contains("failure_reason = ?"));
     }
@@ -1817,7 +1858,7 @@ mod tests {
                 se.run_id, ae.status AS agent_status
          FROM agent_executions ae
          JOIN stage_executions se ON se.id = ae.owner_id
-         WHERE ae.id = ?
+         WHERE ae.id = $1
            AND ae.agent_id = 'code_writer'
            AND ae.owner_kind = 'stage_execution'
            AND ae.owner_id IS NOT NULL";
@@ -1844,8 +1885,8 @@ mod tests {
         let rejection_sql = "INSERT INTO command_journal
              (id, command_type, payload_json, result_status, run_id, created_at,
               caller_surface, caller_principal_id, caller_principal_class, caller_tool)
-             VALUES (?1, 'agents.continue_work', ?2, 'rejected', ?3, ?4,
-                     'mcp', ?5, 'operator', 'agents.continue_work')";
+             VALUES ($1, 'agents.continue_work', $2, 'rejected', $3, $4,
+                     'mcp', $5, 'operator', 'agents.continue_work')";
         assert!(
             rejection_sql.contains("result_status, "),
             "saturation rejection SQL must include result_status column"

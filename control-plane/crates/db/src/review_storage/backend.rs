@@ -1,7 +1,7 @@
-use super::{bounded, StorageError};
+use super::{bounded, publication::CandidatePublisher, StorageError};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row, SqliteConnection, SqlitePool};
+use sqlx::{PgPool, Row, PgConnection};
 use std::{
     collections::HashMap,
     future::Future,
@@ -12,7 +12,9 @@ use std::{
 pub const MIGRATION_ROLE: &str = "review_storage_migration";
 pub const RUNTIME_ROLE: &str = "review_storage_runtime";
 pub const BACKUP_ROLE: &str = "review_storage_backup";
-pub const REVIEW_STORAGE_TABLES: [&str; 7] = [
+/// The complete public schema available to the native runtime and backup roles.
+/// Never derive grants from a prefix, a search path or catalog contents.
+pub const REVIEW_STORAGE_TABLES: [&str; 49] = [
     "review_storage_candidates",
     "review_storage_outputs",
     "review_storage_decisions",
@@ -20,9 +22,57 @@ pub const REVIEW_STORAGE_TABLES: [&str; 7] = [
     "review_storage_search_applied",
     "review_storage_projection_events_v1",
     "review_storage_projection_cursors_v1",
+    "session_stores",
+    "session_lineages_legacy",
+    "session_lineages",
+    "session_generations",
+    "session_events",
+    "provider_sessions",
+    "provider_cancellation_intents",
+    "run_progress",
+    "work_item_completions",
+    "execution_frontiers",
+    "publication_guards",
+    "principal_release_admissions",
+    "steward_runtime_state",
+    "review_storage_event_archives",
+    "execution_archive_heads",
+    "scheduler_reports",
+    "execution_clock_baselines",
+    "storage_write_pressure_snapshots",
+    "execution_source_custody",
+    "execution_source_epochs",
+    "publication_drafts",
+    "publication_settlements",
+    "work_items",
+    "workflow_output_objects",
+    "workflow_output_generations",
+    "workflow_output_versions",
+    "workflow_output_absences",
+    "workflow_output_submissions",
+    "workflow_output_submission_origins",
+    "workflow_output_recovery_sources",
+    "workflow_output_input_provenance",
+    "workflow_output_approval_link_intents",
+    "workflow_output_proofs",
+    "workflow_approval_versions",
+    "workflow_diagnostics",
+    "publication_candidates",
+    "publication_candidate_objects",
+    "publication_acceptances",
+    "publication_locations",
+    "publication_decisions",
+    "review_storage_search_snapshots",
+    "review_storage_search_continuations",
 ];
 
-static BACKENDS: OnceLock<Mutex<HashMap<String, (PgPool, bool)>>> = OnceLock::new();
+struct InstalledBackend {
+    pool: PgPool,
+    production_verified: bool,
+    publisher: Option<Arc<CandidatePublisher>>,
+}
+
+static BACKENDS: OnceLock<Mutex<HashMap<String, InstalledBackend>>> = OnceLock::new();
 static BACKUP_BACKENDS: OnceLock<Mutex<HashMap<String, PgPool>>> = OnceLock::new();
 static BACKUP_LOADERS: OnceLock<Mutex<HashMap<String, BackupLoader>>> = OnceLock::new();
 
@@ -45,25 +95,28 @@ impl BackupSession {
 }
 pub type BackupLoader = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<BackupSession>> + Send>> + Send + Sync>;
 
-pub async fn register_native_backup_loader(sqlite: &SqlitePool, loader: BackupLoader) -> Result<()> {
-    let id = identity(&mut *sqlite.acquire().await?).await?;
+pub async fn register_native_backup_loader(repository: &PgPool, loader: BackupLoader) -> Result<()> {
+    let id = identity(&mut *repository.acquire().await?).await?;
     BACKUP_LOADERS.get_or_init(Default::default).lock()
         .map_err(|_| StorageError::Unavailable)?.insert(id, loader);
     Ok(())
 }
 
-pub(crate) async fn load_backup_session(sqlite: &SqlitePool) -> Result<Option<BackupSession>> {
-    let id = identity(&mut *sqlite.acquire().await?).await?;
+pub(crate) async fn load_backup_session(repository: &PgPool) -> Result<Option<BackupSession>> {
+    let id = match crate::session_store::get(repository) {
+        Some(store) => store.review_identity.clone(),
+        None => identity(&mut *repository.acquire().await?).await?,
+    };
     let loader = BACKUP_LOADERS.get_or_init(Default::default).lock()
         .map_err(|_| StorageError::Unavailable)?.get(&id).cloned();
     if let Some(loader) = loader { return loader().await.map(Some); }
-    let verified = super::backend_is_production_verified(sqlite).await?;
+    let verified = production_verified(&id)?;
     ensure!(!verified, "backup_credentials_unavailable");
     // Explicitly unverified fixtures keep their isolated trust transport. This
     // branch cannot supply production backup credentials or admission proof.
-    let pool = match backup_backend_for(sqlite).await? {
+    let pool = match backup_backend_for_identity(&id)? {
         Some(pool) => Some(pool),
-        None => backend_for(sqlite).await?,
+        None => backend_for_identity(&id)?,
     };
     Ok(pool.map(|pool| BackupSession { pool, native: false }))
 }
@@ -76,63 +129,67 @@ pub struct RoleSeparationReport {
     pub verified_tables: Vec<String>,
 }
 
-async fn identity(conn: &mut SqliteConnection) -> Result<String> {
-    Ok(
-        sqlx::query_scalar("SELECT database_id || ':' || COALESCE((SELECT file FROM pragma_database_list WHERE name='main'),'') FROM review_storage_identity WHERE singleton=1")
-            .fetch_one(conn)
-            .await?,
-    )
+pub(crate) async fn identity(conn: &mut PgConnection) -> Result<String> {
+    // A cold restore keeps the durable store UUID. A new admission must
+    // neither inherit a publisher nor resolve the preceding backup loader.
+    Ok(sqlx::query_scalar(
+        "SELECT current_setting('chainworks.review_instance')
+           FROM public.session_stores
+          WHERE store_id=current_setting('chainworks.store_id')
+            AND current_setting('synchronous_commit')='on'
+            AND split_part(current_setting('chainworks.review_instance'),':',1)=store_id",
+    ).fetch_one(conn).await?)
+}
+
+pub(crate) fn unregister(id: &str) {
+    // Drop pools and closures after releasing the registry locks.
+    fn remove<T>(map: &OnceLock<Mutex<HashMap<String, T>>>, id: &str) -> Option<T> {
+        map.get()?.lock().ok()?.remove(id)
+    }
+    remove(&BACKUP_LOADERS, id);
+    remove(&BACKUP_BACKENDS, id);
+    remove(&BACKENDS, id);
 }
 
 /// The daemon supplies its authenticated native pool explicitly. Neither this
 /// registry nor a provider environment is a credential/configuration source.
-pub async fn install_backend(sqlite: &SqlitePool, postgres: PgPool) -> Result<()> {
-    install(sqlite, postgres, false).await
+pub async fn install_backend(repository: &PgPool, postgres: PgPool) -> Result<()> {
+    install(repository, postgres, false).await
 }
 
 /// The signed native service calls this only after checking its credential
 /// boundary. Placement admission still requires independent executed proof.
-pub async fn install_verified_backend(sqlite: &SqlitePool, postgres: PgPool) -> Result<()> {
-    install(sqlite, postgres, true).await
+pub async fn install_verified_backend(repository: &PgPool, postgres: PgPool) -> Result<()> {
+    install(repository, postgres, true).await
 }
-async fn install(sqlite: &SqlitePool, postgres: PgPool, production_verified: bool) -> Result<()> {
-    register_backend(sqlite, postgres, production_verified).await?;
-    super::validation_prefetch::start(sqlite.clone()).await?;
+async fn install(repository: &PgPool, postgres: PgPool, production_verified: bool) -> Result<()> {
+    let publisher = Arc::new(CandidatePublisher::new(postgres.clone()));
+    register_backend(repository, postgres, production_verified, Some(publisher)).await?;
+    super::validation_prefetch::start(repository.clone()).await?;
     Ok(())
 }
 
-/// Attach an already verified history database without starting any producers.
-pub async fn install_history_reader(
-    sqlite: &SqlitePool,
-    postgres: PgPool,
-    production_verified: bool,
-) -> Result<()> {
-    ensure!(
-        crate::repos::review_source_access::store_quarantined(sqlite).await?,
-        "historical_store_required"
-    );
-    let read_only: String = sqlx::query_scalar("SHOW default_transaction_read_only")
-        .fetch_one(&postgres)
-        .await?;
-    ensure!(read_only == "on", "history_reader_must_be_read_only");
-    register_backend(sqlite, postgres, production_verified).await
+#[cfg(test)]
+pub(crate) async fn install_unprimed(repository: &PgPool, postgres: PgPool) -> Result<()> {
+    register_backend(repository, postgres, false, None).await
 }
 
 async fn register_backend(
-    sqlite: &SqlitePool,
+    repository: &PgPool,
     postgres: PgPool,
     production_verified: bool,
+    publisher: Option<Arc<CandidatePublisher>>,
 ) -> Result<()> {
-    let id = identity(&mut *sqlite.acquire().await?).await?;
+    let id = identity(&mut *repository.acquire().await?).await?;
     BACKENDS
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| StorageError::Unavailable)?
-        .insert(id, (postgres, production_verified));
+        .insert(id, InstalledBackend { pool: postgres, production_verified, publisher });
     Ok(())
 }
-pub async fn install_backup_backend(sqlite: &SqlitePool, postgres: PgPool) -> Result<()> {
-    let id = identity(&mut *sqlite.acquire().await?).await?;
+pub async fn install_backup_backend(repository: &PgPool, postgres: PgPool) -> Result<()> {
+    let id = identity(&mut *repository.acquire().await?).await?;
     BACKUP_BACKENDS
         .get_or_init(Default::default)
         .lock()
@@ -141,31 +198,55 @@ pub async fn install_backup_backend(sqlite: &SqlitePool, postgres: PgPool) -> Re
     Ok(())
 }
 
-pub async fn backup_backend_for(sqlite: &SqlitePool) -> Result<Option<PgPool>> {
-    backup_backend_for_conn(&mut *sqlite.acquire().await?).await
+pub async fn backup_backend_for(repository: &PgPool) -> Result<Option<PgPool>> {
+    backup_backend_for_conn(&mut *repository.acquire().await?).await
 }
 
-pub async fn backup_backend_for_conn(conn: &mut SqliteConnection) -> Result<Option<PgPool>> {
-    let id = identity(conn).await?;
+pub async fn backup_backend_for_conn(conn: &mut PgConnection) -> Result<Option<PgPool>> {
+    backup_backend_for_identity(&identity(conn).await?)
+}
+
+fn backup_backend_for_identity(id: &str) -> Result<Option<PgPool>> {
     Ok(BACKUP_BACKENDS
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| StorageError::Unavailable)?
-        .get(&id)
+        .get(id)
         .cloned())
 }
 
-pub async fn backend_for(sqlite: &SqlitePool) -> Result<Option<PgPool>> {
-    backend_for_conn(&mut *sqlite.acquire().await?).await
+pub async fn backend_for(repository: &PgPool) -> Result<Option<PgPool>> {
+    if let Some(store) = crate::session_store::get(repository) {
+        return backend_for_identity(&store.review_identity);
+    }
+    backend_for_conn(&mut *repository.acquire().await?).await
 }
-pub async fn backend_for_conn(conn: &mut SqliteConnection) -> Result<Option<PgPool>> {
+pub async fn backend_for_conn(conn: &mut PgConnection) -> Result<Option<PgPool>> {
     let id = identity(conn).await?;
+    backend_for_identity(&id)
+}
+
+pub(crate) fn backend_for_identity(id: &str) -> Result<Option<PgPool>> {
     Ok(BACKENDS
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| StorageError::Unavailable)?
+        .get(id)
+        .map(|backend| backend.pool.clone()))
+}
+
+pub(super) async fn candidate_publisher(repository: &PgPool) -> Result<Arc<CandidatePublisher>> {
+    let id = match crate::session_store::get(repository) {
+        Some(store) => store.review_identity.clone(),
+        None => identity(&mut *repository.acquire().await?).await?,
+    };
+    BACKENDS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| StorageError::Unavailable)?
         .get(&id)
-        .map(|(pool, _)| pool.clone()))
+        .and_then(|backend| backend.publisher.clone())
+        .ok_or_else(|| StorageError::Unavailable.into())
 }
 
 /// Administrative schema preparation, never called by ordinary publication or
@@ -178,19 +259,19 @@ pub async fn initialize_backend(postgres: &PgPool) -> Result<()> {
         sqlx::query("SELECT pg_advisory_xact_lock(72657673746)")
             .execute(&mut *tx)
             .await?;
-        sqlx::raw_sql("CREATE TABLE IF NOT EXISTS review_storage_candidates (
-          candidate_id TEXT PRIMARY KEY, run_id TEXT NOT NULL,request_hash TEXT NOT NULL,
-          manifest_hash TEXT NOT NULL,manifest_json TEXT NOT NULL,created_at BIGINT NOT NULL);
-          CREATE TABLE IF NOT EXISTS review_storage_outputs (
-          candidate_id TEXT NOT NULL REFERENCES review_storage_candidates(candidate_id),name TEXT NOT NULL,
-          access_scope_id TEXT NOT NULL,sha256 TEXT NOT NULL,size_bytes BIGINT NOT NULL,
-          mime_type TEXT NOT NULL,body BYTEA NOT NULL,PRIMARY KEY(candidate_id,name));
-          CREATE TABLE IF NOT EXISTS review_storage_decisions (
-          candidate_id TEXT NOT NULL REFERENCES review_storage_candidates(candidate_id),fragment_id TEXT NOT NULL,
-          output_name TEXT NOT NULL,decision_id TEXT NOT NULL,selector TEXT NOT NULL,source_sha256 TEXT NOT NULL,
-          access_scope_id TEXT NOT NULL,sha256 TEXT NOT NULL,size_bytes BIGINT NOT NULL,mime_type TEXT NOT NULL,
-          body BYTEA NOT NULL,PRIMARY KEY(candidate_id,fragment_id));")
-          .execute(&mut *tx).await?;
+        sqlx::raw_sql(include_str!("postgres.sql"))
+            .execute(&mut *tx)
+            .await?;
+        sqlx::raw_sql(include_str!("../session_store/postgres.sql"))
+            .execute(&mut *tx)
+            .await?;
+        sqlx::raw_sql(include_str!("../session_store/authority/schema.sql")).execute(&mut *tx).await?;
+        sqlx::raw_sql(include_str!("../session_store/authority/scheduler.sql")).execute(&mut *tx).await?;
+        sqlx::raw_sql(include_str!("recovery/archive.sql")).execute(&mut *tx).await?;
+        sqlx::raw_sql(include_str!("../session_store/authority/drafts.sql")).execute(&mut *tx).await?;
+        sqlx::raw_sql(include_str!("../session_store/authority/commit.sql")).execute(&mut *tx).await?;
+        sqlx::raw_sql(include_str!("../review_storage/search/snapshot_store.sql")).execute(&mut *tx).await?;
+        crate::session_store::relational::install(&mut tx).await?;
         tx.commit().await?;
         Ok(())
     };
@@ -201,15 +282,79 @@ pub async fn initialize_backend(postgres: &PgPool) -> Result<()> {
 /// Read-only runtime capability check; migration privileges are not required.
 pub async fn verify_backend(postgres: &PgPool) -> Result<()> {
     bounded(async {
-        sqlx::query("SELECT candidate_id FROM review_storage_candidates LIMIT 0")
-            .execute(postgres)
-            .await?;
-        sqlx::query("SELECT candidate_id FROM review_storage_outputs LIMIT 0")
-            .execute(postgres)
-            .await?;
-        sqlx::query("SELECT candidate_id FROM review_storage_decisions LIMIT 0")
-            .execute(postgres)
-            .await?;
+        sqlx::raw_sql(
+            "SELECT candidate_id FROM review_storage_candidates LIMIT 0;
+             SELECT candidate_id FROM review_storage_outputs LIMIT 0;
+             SELECT candidate_id FROM review_storage_decisions LIMIT 0;
+             SELECT store_id, import_sha256, applied_seq FROM public.session_stores LIMIT 0;
+             SELECT store_id, id, run_id, stage_id, agent_id, lineage_kind, previous_session_id,
+                    created_at FROM public.session_lineages_legacy LIMIT 0;
+             SELECT store_id, id, run_id, agent_id, lineage_id, session_reuse_scope,
+                    session_family_id, active_generation_id, created_at, closed_at
+               FROM public.session_lineages LIMIT 0;
+             SELECT store_id, id, lineage_id, generation, invocation_owner_key, provider_session_id,
+                    binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
+                    workspace_mode, runtime_provider, runtime_model, status, turn_count,
+                    cumulative_prompt_tokens, cumulative_cost_cents, created_at, ended_at, end_reason,
+                    estimated_input_tokens, last_activity_at, latest_cached_input_tokens,
+                    latest_output_tokens, latest_model_context_window
+               FROM public.session_generations LIMIT 0;
+             SELECT store_id, id, lineage_id, generation_id, event_type, recorded_at, details_json
+               FROM public.session_events LIMIT 0;
+             SELECT store_id, provider_session_id, run_id, agent_execution_id, provider,
+                    lifecycle_state, process_id, process_start_identity, process_fate,
+                    process_fate_updated_at, created_at, updated_at FROM public.provider_sessions LIMIT 0;
+             SELECT store_id, provider_session_id, cancellation_epoch, intent_state, reason,
+                    requested_at_monotonic_ms, requested_at_wall_clock, baseline_sample_id,
+                    shutdown_epoch, shutdown_epoch_assigned_at
+               FROM public.provider_cancellation_intents LIMIT 0;
+             SELECT store_id, run_id, revision, run_status, current_state, completed_at, published_at,
+                    applied_revision FROM public.run_progress LIMIT 0;
+             SELECT store_id, work_item_id, attempt_count, kind, run_id, stage_id, agent_execution_id,
+                    completed_at, receipt_id FROM public.work_item_completions LIMIT 0;
+             SELECT generation,terminal FROM public.publication_settlements LIMIT 0;
+             SELECT store_id,state_key,state_value,updated_at FROM public.steward_runtime_state LIMIT 0;
+             SELECT store_id,event_id,run_id,generation,candidate_id,acceptance_hash,request_hash,
+                    next_attempt_ms,archive_path,manifest_hash,verified_at_ms
+               FROM public.review_storage_event_archives LIMIT 0;
+             SELECT store_id,segment_id FROM public.review_storage_search_segments LIMIT 0;
+             SELECT store_id,run_id,generation FROM public.review_storage_search_applied LIMIT 0;
+             SELECT store_id,current_point,pending_point,verified_at,pending_since FROM public.execution_archive_heads LIMIT 0;
+             SELECT store_id,revision,receipt_id,snapshot,summaries,wait_ms,operation,service,monitor_witness FROM public.scheduler_reports LIMIT 0;
+             SELECT store_id,revision,sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at,prior_digest,digest FROM public.execution_clock_baselines LIMIT 0;
+             SELECT store_id,id,window_start,window_end,payload_json,created_at FROM public.storage_write_pressure_snapshots LIMIT 0;
+             SELECT store_id,rotation,prior_epoch,epoch,identity_json FROM public.execution_source_epochs LIMIT 0;
+             SELECT store_id,scope_id,controller_epoch,controller_identity_json,lifetime_label,runtime_root,
+               custody_key,attempts,next_attempt_at,prepared_at,runtime_layout_json,execution_facts_json,
+               observation_json,observed_at,completed_at FROM public.execution_source_custody LIMIT 0;
+             SELECT relation,identity,facts FROM public.publication_guards LIMIT 0;
+             SELECT store_id,admission_id,run_id,principal_id,policy_version,sources_json,admitted_at
+               FROM public.principal_release_admissions LIMIT 0;
+             SELECT agent_execution_id,name,sha256,size_bytes,body,candidate_id,coupled_generation FROM public.publication_drafts LIMIT 0;
+             SELECT store_id FROM public.execution_frontiers LIMIT 0;
+             SELECT store_id FROM public.work_items LIMIT 0;
+             SELECT store_id FROM public.workflow_output_objects LIMIT 0;
+             SELECT store_id FROM public.workflow_output_generations LIMIT 0;
+             SELECT store_id FROM public.workflow_output_versions LIMIT 0;
+             SELECT store_id FROM public.workflow_output_absences LIMIT 0;
+             SELECT store_id FROM public.workflow_output_submissions LIMIT 0;
+             SELECT store_id FROM public.workflow_output_submission_origins LIMIT 0;
+             SELECT store_id FROM public.workflow_output_recovery_sources LIMIT 0;
+             SELECT store_id FROM public.workflow_output_input_provenance LIMIT 0;
+             SELECT store_id FROM public.workflow_output_approval_link_intents LIMIT 0;
+             SELECT store_id FROM public.workflow_output_proofs LIMIT 0;
+             SELECT store_id FROM public.workflow_approval_versions LIMIT 0;
+             SELECT store_id FROM public.workflow_diagnostics LIMIT 0;
+             SELECT store_id FROM public.publication_candidates LIMIT 0;
+             SELECT store_id FROM public.publication_candidate_objects LIMIT 0;
+             SELECT store_id FROM public.publication_acceptances LIMIT 0;
+             SELECT store_id FROM public.publication_locations LIMIT 0;
+             SELECT store_id FROM public.publication_decisions LIMIT 0;
+             SELECT store_id FROM public.review_storage_search_snapshots LIMIT 0;
+             SELECT store_id FROM public.review_storage_search_continuations LIMIT 0;",
+        )
+        .execute(postgres)
+        .await?;
         let fsync: String = sqlx::query_scalar("SHOW fsync").fetch_one(postgres).await?;
         if fsync != "on" {
             return Err(sqlx::Error::Protocol("durability unavailable".into()));
@@ -219,26 +364,35 @@ pub async fn verify_backend(postgres: &PgPool) -> Result<()> {
     .await
 }
 
-pub async fn backend_is_production_verified(sqlite: &SqlitePool) -> Result<bool> {
-    backend_is_production_verified_conn(&mut *sqlite.acquire().await?).await
+pub async fn backend_is_production_verified(repository: &PgPool) -> Result<bool> {
+    match crate::session_store::get(repository) {
+        Some(store) => production_verified(&store.review_identity),
+        None => backend_is_production_verified_conn(&mut *repository.acquire().await?).await,
+    }
 }
-pub async fn backend_is_production_verified_conn(conn: &mut SqliteConnection) -> Result<bool> {
-    let id = identity(conn).await?;
+pub async fn backend_is_production_verified_conn(conn: &mut PgConnection) -> Result<bool> {
+    production_verified(&identity(conn).await?)
+}
+
+fn production_verified(id: &str) -> Result<bool> {
+    Ok(BACKENDS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| StorageError::Unavailable)?
+        .get(id)
+        .is_some_and(|backend| backend.production_verified))
+}
+pub async fn is_fixture_backend(repository: &PgPool) -> Result<bool> {
+    let id = match crate::session_store::get(repository) {
+        Some(store) => store.review_identity.clone(),
+        None => identity(&mut *repository.acquire().await?).await?,
+    };
     Ok(BACKENDS
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| StorageError::Unavailable)?
         .get(&id)
-        .is_some_and(|(_, verified)| *verified))
-}
-pub async fn is_fixture_backend(sqlite: &SqlitePool) -> Result<bool> {
-    let id = identity(&mut *sqlite.acquire().await?).await?;
-    Ok(BACKENDS
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| StorageError::Unavailable)?
-        .get(&id)
-        .is_some_and(|(_, verified)| !verified))
+        .is_some_and(|backend| !backend.production_verified))
 }
 
 fn quote_ident(ident: &str) -> Result<String> {
@@ -323,17 +477,11 @@ pub async fn provision_roles(
              WHERE n.nspname NOT LIKE 'pg_%'
                AND n.nspname <> 'information_schema'
                AND c.relkind IN ('r','p','v','m','f')
-               AND NOT (n.nspname = 'public' AND c.relname IN (
-                   'review_storage_candidates',
-                   'review_storage_outputs',
-                   'review_storage_decisions',
-                   'review_storage_search_segments',
-                   'review_storage_search_applied',
-                   'review_storage_projection_events_v1',
-                   'review_storage_projection_cursors_v1'
-               ))
+               AND NOT (n.nspname = 'public' AND c.relkind IN ('r','p')
+                        AND c.relname::TEXT = ANY($1::TEXT[]))
              ORDER BY n.nspname, c.relname",
         )
+        .bind(REVIEW_STORAGE_TABLES.as_slice())
         .fetch_all(&mut *tx)
         .await?;
         for (schema, table) in non_review_tables {
@@ -349,19 +497,15 @@ pub async fn provision_roles(
              JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE n.nspname = 'public'
                AND c.relkind IN ('r','p')
-               AND c.relname IN (
-                   'review_storage_candidates',
-                   'review_storage_outputs',
-                   'review_storage_decisions',
-                   'review_storage_search_segments',
-                   'review_storage_search_applied',
-                   'review_storage_projection_events_v1',
-                   'review_storage_projection_cursors_v1'
-               )
+               AND c.relname::TEXT = ANY($1::TEXT[])
              ORDER BY c.relname",
         )
+        .bind(REVIEW_STORAGE_TABLES.as_slice())
         .fetch_all(&mut *tx)
         .await?;
+        if review_tables.len() != REVIEW_STORAGE_TABLES.len() {
+            return Err(sqlx::Error::Protocol("role_separation_incomplete_schema".into()));
+        }
         for table in review_tables {
             let t = quote_ident(&table).map_err(|_| sqlx::Error::Protocol("invalid table".into()))?;
             let sql = format!(
@@ -373,6 +517,16 @@ pub async fn provision_roles(
             sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&mut *tx).await?;
         }
 
+        sqlx::raw_sql(
+            "ALTER FUNCTION public.commit_execution(TEXT,TEXT,BIGINT,TEXT,JSONB)
+                 OWNER TO review_storage_migration;
+             REVOKE ALL ON FUNCTION public.commit_execution(TEXT,TEXT,BIGINT,TEXT,JSONB)
+                 FROM PUBLIC, review_storage_backup;
+             GRANT EXECUTE ON FUNCTION public.commit_execution(TEXT,TEXT,BIGINT,TEXT,JSONB)
+                 TO review_storage_runtime;"
+        ).execute(&mut *tx).await?;
+        crate::session_store::relational::provision(&mut tx).await?;
+
         tx.commit().await?;
         Ok(())
     })
@@ -380,15 +534,31 @@ pub async fn provision_roles(
 }
 
 /// Verify distinct least-privilege separation between `review_storage_migration`
-/// (DDL/table owner), `review_storage_runtime` (scoped DML on `public.review_storage_*`,
-/// no DDL/CREATE, no unrelated table privileges), and `review_storage_backup`
-/// (read-only SELECT on `public.review_storage_*`, no INSERT/UPDATE/DELETE/CREATE).
+/// (DDL/table owner), `review_storage_runtime` (DML only) and `review_storage_backup`
+/// (SELECT only) on the exact public review, session and execution tables.
 pub async fn verify_role_separation(postgres: &PgPool) -> Result<RoleSeparationReport> {
     bounded(async {
+        let execution_acl: bool = sqlx::query_scalar(
+            "SELECT NOT p.prosecdef AND PG_GET_USERBYID(p.proowner) = 'review_storage_migration'
+                AND HAS_FUNCTION_PRIVILEGE('review_storage_runtime', p.oid, 'EXECUTE')
+                AND NOT HAS_FUNCTION_PRIVILEGE('review_storage_backup', p.oid, 'EXECUTE')
+                AND EXISTS (SELECT 1 FROM pg_attribute
+                    WHERE attrelid='public.publication_drafts'::REGCLASS AND attname='coupled_generation'
+                      AND atttypid='bigint'::REGTYPE AND NOT attnotnull AND NOT attisdropped)
+             FROM pg_proc p WHERE p.oid =
+                'public.commit_execution(text,text,bigint,text,jsonb)'::REGPROCEDURE"
+        ).fetch_one(postgres).await?;
+        if !execution_acl {
+            return Err(sqlx::Error::Protocol("role_separation_execution_function".into()));
+        }
         let roles = sqlx::query(
-            "SELECT rolname, oid::bigint AS oid, rolcanlogin, rolsuper, rolcreaterole,
+            "SELECT rolname, oid::BIGINT AS oid, rolcanlogin, rolsuper, rolcreaterole,
                     rolcreatedb, rolreplication, rolbypassrls,
-                    EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid) AS has_memberships
+                    EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid) AS has_memberships,
+                    (EXISTS(SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid)
+                     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                               WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+                                 AND c.relowner = r.oid)) AS owns_objects
              FROM pg_roles r
              WHERE rolname IN ($1, $2, $3)",
         )
@@ -420,6 +590,7 @@ pub async fn verify_role_separation(postgres: &PgPool) -> Result<RoleSeparationR
                 || replication
                 || bypass_rls
                 || has_memberships
+                || (name != MIGRATION_ROLE && row.try_get::<bool, _>("owns_objects")?)
             {
                 return Err(sqlx::Error::Protocol(format!(
                     "role_separation_privilege_violation:{name}"
@@ -464,6 +635,7 @@ pub async fn verify_role_separation(postgres: &PgPool) -> Result<RoleSeparationR
             return Err(sqlx::Error::Protocol("role_separation_schema_violation".into()));
         }
 
+        crate::session_store::relational::verify(postgres).await?;
         let unrelated_privs: bool = sqlx::query_scalar(
             "SELECT EXISTS(
                 SELECT 1
@@ -472,15 +644,9 @@ pub async fn verify_role_separation(postgres: &PgPool) -> Result<RoleSeparationR
                 WHERE n.nspname NOT LIKE 'pg_%'
                   AND n.nspname <> 'information_schema'
                   AND c.relkind IN ('r','p','v','m','f')
-                  AND NOT (n.nspname = 'public' AND c.relname IN (
-                      'review_storage_candidates',
-                      'review_storage_outputs',
-                      'review_storage_decisions',
-                      'review_storage_search_segments',
-                      'review_storage_search_applied',
-                      'review_storage_projection_events_v1',
-                      'review_storage_projection_cursors_v1'
-                  ))
+                  AND NOT (n.nspname = 'public' AND c.relkind IN ('r','p')
+                        AND c.relname::TEXT = ANY($3::TEXT[]))
+                  AND NOT (n.nspname='forge' AND c.relkind='v' AND c.relname::text=ANY($4::text[]))
                   AND (
                       has_table_privilege($1, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                       OR has_any_column_privilege($1, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
@@ -491,6 +657,8 @@ pub async fn verify_role_separation(postgres: &PgPool) -> Result<RoleSeparationR
         )
         .bind(RUNTIME_ROLE)
         .bind(BACKUP_ROLE)
+        .bind(REVIEW_STORAGE_TABLES.as_slice())
+        .bind(crate::session_store::relational::names())
         .fetch_one(postgres)
         .await?;
         if unrelated_privs {
@@ -504,27 +672,28 @@ pub async fn verify_role_separation(postgres: &PgPool) -> Result<RoleSeparationR
                     has_table_privilege($1, c.oid, 'INSERT') AS rt_insert,
                     has_table_privilege($1, c.oid, 'UPDATE') AS rt_update,
                     has_table_privilege($1, c.oid, 'DELETE') AS rt_delete,
-                    has_table_privilege($1, c.oid, 'TRUNCATE,REFERENCES,TRIGGER') AS rt_extra,
+                    (HAS_TABLE_PRIVILEGE($1, c.oid, 'TRUNCATE,REFERENCES,TRIGGER')
+                     OR HAS_ANY_COLUMN_PRIVILEGE($1, c.oid, 'REFERENCES')) AS rt_extra,
                     has_table_privilege($2, c.oid, 'SELECT') AS bk_select,
                     has_table_privilege($2, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS bk_write,
-                    has_any_column_privilege($2, c.oid, 'INSERT,UPDATE,REFERENCES') AS bk_col_write
+                    HAS_ANY_COLUMN_PRIVILEGE($2, c.oid, 'INSERT,UPDATE,REFERENCES') AS bk_col_write,
+                    (EXISTS(SELECT 1 FROM ACLEXPLODE(c.relacl) acl
+                            WHERE acl.grantee <> c.relowner AND (
+                                acl.grantee = 0 OR acl.is_grantable
+                                OR acl.privilege_type NOT IN ('SELECT','INSERT','UPDATE','DELETE')))
+                     OR EXISTS(SELECT 1 FROM pg_attribute a CROSS JOIN LATERAL ACLEXPLODE(a.attacl) acl
+                               WHERE a.attrelid=c.oid AND acl.grantee <> c.relowner
+                                 AND (acl.grantee=0 OR acl.is_grantable))) AS unsafe_grant
              FROM pg_class c
              JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE n.nspname = 'public'
                AND c.relkind IN ('r','p')
-               AND c.relname IN (
-                   'review_storage_candidates',
-                   'review_storage_outputs',
-                   'review_storage_decisions',
-                   'review_storage_search_segments',
-                   'review_storage_search_applied',
-                   'review_storage_projection_events_v1',
-                   'review_storage_projection_cursors_v1'
-               )
+               AND c.relname::TEXT = ANY($3::TEXT[])
              ORDER BY c.relname",
         )
         .bind(RUNTIME_ROLE)
         .bind(BACKUP_ROLE)
+        .bind(REVIEW_STORAGE_TABLES.as_slice())
         .fetch_all(postgres)
         .await?;
 
@@ -549,6 +718,7 @@ pub async fn verify_role_separation(postgres: &PgPool) -> Result<RoleSeparationR
                 || !bk_select
                 || bk_write
                 || bk_col_write
+                || row.try_get::<bool, _>("unsafe_grant")?
             {
                 return Err(sqlx::Error::Protocol(format!(
                     "role_separation_table_violation:{table}"
@@ -557,11 +727,7 @@ pub async fn verify_role_separation(postgres: &PgPool) -> Result<RoleSeparationR
             verified_tables.push(table);
         }
 
-        for required in [
-            "review_storage_candidates",
-            "review_storage_outputs",
-            "review_storage_decisions",
-        ] {
+        for required in REVIEW_STORAGE_TABLES {
             if !verified_tables.iter().any(|t| t == required) {
                 return Err(sqlx::Error::Protocol(format!(
                     "role_separation_missing_table:{required}"
@@ -623,10 +789,6 @@ pub async fn verify_role_separation_pools(
     .await;
     ensure!(backup_insert.is_err(), "role_separation_backup_write_allowed");
 
-    bounded(
-        sqlx::query("SELECT candidate_id FROM public.review_storage_candidates LIMIT 0")
-            .execute(backup),
-    )
-    .await?;
+    verify_backend(backup).await?;
     Ok(report)
 }

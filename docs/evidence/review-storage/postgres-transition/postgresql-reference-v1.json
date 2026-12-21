@@ -1,0 +1,142 @@
+{
+  "backend": "postgresql_v1",
+  "binary_sha256": "3b7e00484bd5e8b1aace7d146c2a6e46579f5eb78bcbb8688cecc410d295b1e1",
+  "bodies_sha256": {
+    "1": "7c005d385b9ab999ecd3b230ab7159034e41340f38aeff588fb3529542052164",
+    "10": "867faf2e41a5325f66e61212158acf2d7c81889f5e0d07483b87e15f087e7675"
+  },
+  "commands_per_kind_per_window": 20,
+  "comparison_sha256": "3f0ca8348e9c1bd8bf8191dcbebe2329a7e47b8faba036b3996031049d5a637f",
+  "effect_poll_seconds": 0.025,
+  "host": {
+    "clock": "mach_absolute_time()",
+    "cpus": 18,
+    "host_sha256": "1a694df236511953c0e345cddd84ea7a9c519ffba9485174661cc730f8a8e163",
+    "machine": "arm64",
+    "python": "3.14.11",
+    "release": "27.2.0",
+    "sysname": "Darwin"
+  },
+  "metrics": {
+    "10:approve:effect:p95": {
+      "limit_ms": 754.36445935151,
+      "reference_ms": 687.53391729337,
+      "required": true,
+      "spread_ms": 66.83054205814005
+    },
+    "10:approve:effect:p99": {
+      "limit_ms": 1052.1073342435066,
+      "reference_ms": 772.7875411613877,
+      "required": true,
+      "spread_ms": 279.31979308211885
+    },
+    "10:approve:response:p95": {
+      "limit_ms": 325.402,
+      "reference_ms": 278.27,
+      "required": false,
+      "spread_ms": 47.132000000000005
+    },
+    "10:approve:response:p99": {
+      "limit_ms": 395.73699999999997,
+      "reference_ms": 343.349,
+      "required": false,
+      "spread_ms": 52.38799999999998
+    },
+    "10:retry:effect:p95": {
+      "limit_ms": 533.7862503191236,
+      "reference_ms": 430.95400016111125,
+      "required": true,
+      "spread_ms": 102.83225015801236
+    },
+    "10:retry:effect:p99": {
+      "limit_ms": 753.097209308803,
+      "reference_ms": 547.4086253409087,
+      "required": true,
+      "spread_ms": 205.68858396789437
+    },
+    "10:retry:response:p95": {
+      "limit_ms": 316.216,
+      "reference_ms": 275.343,
+      "required": false,
+      "spread_ms": 40.87299999999999
+    },
+    "10:retry:response:p99": {
+      "limit_ms": 571.855,
+      "reference_ms": 404.613,
+      "required": false,
+      "spread_ms": 167.24200000000002
+    },
+    "1:approve:effect:p95": {
+      "limit_ms": 244.45483315500633,
+      "reference_ms": 220.66629229134332,
+      "required": true,
+      "spread_ms": 23.788540863663002
+    },
+    "1:approve:effect:p99": {
+      "limit_ms": 302.3191657957136,
+      "reference_ms": 261.41479136133194,
+      "required": true,
+      "spread_ms": 40.90437443438168
+    },
+    "1:approve:response:p95": {
+      "limit_ms": 115.747,
+      "reference_ms": 78.472,
+      "required": false,
+      "spread_ms": 37.275000000000006
+    },
+    "1:approve:response:p99": {
+      "limit_ms": 139.04,
+      "reference_ms": 128.335,
+      "required": false,
+      "spread_ms": 10.704999999999984
+    },
+    "1:retry:effect:p95": {
+      "limit_ms": 178.69833419677616,
+      "reference_ms": 147.07283312964455,
+      "required": true,
+      "spread_ms": 31.62550106713161
+    },
+    "1:retry:effect:p99": {
+      "limit_ms": 235.7577921055854,
+      "reference_ms": 207.2070410477818,
+      "required": true,
+      "spread_ms": 28.55075105780361
+    },
+    "1:retry:response:p95": {
+      "limit_ms": 79.719,
+      "reference_ms": 69.629,
+      "required": false,
+      "spread_ms": 10.08999999999999
+    },
+    "1:retry:response:p99": {
+      "limit_ms": 168.977,
+      "reference_ms": 125.757,
+      "required": false,
+      "spread_ms": 43.22
+    }
+  },
+  "numeric_reference_only": true,
+  "origin": "gate-76/load/*-P",
+  "postgres_image": "postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193",
+  "publication_max_window_p95_ms": {
+    "1": 203,
+    "10": 439
+  },
+  "publication_p95_limit_ms": 439,
+  "publication_waves": 20,
+  "schema_version": "postgresql_reference_v1",
+  "search_diagnostic": {
+    "1": {
+      "count": 831,
+      "p95_ms": 287.7074577845633
+    },
+    "10": {
+      "count": 1000,
+      "p95_ms": 763.1002087146044
+    }
+  },
+  "source_sha256": "31aece851e36281dc5e6f5d3c01092ab652f16474be9d733a738f1d7110f2b0e",
+  "source_verdict": "HOLD",
+  "spread": "exact_window_bootstrap_p95_absolute_deviation",
+  "windows_per_profile": 10
+}

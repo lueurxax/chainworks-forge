@@ -103,7 +103,9 @@ struct BrokeredXcodeLeaseCleanup {
 /// Manages ACP provider adapters and owns any live reusable sessions.
 pub struct AcpRuntimeManager {
     adapters: HashMap<String, Arc<dyn AcpAdapter>>,
-    live_sessions: Mutex<HashMap<String, AcpSessionHandle>>,
+    pub(crate) generation_reservations: crate::source_confinement::GenerationReservations,
+    pub(crate) source_installations: HashMap<String, crate::source_confinement::SourceProviderInstallation>,
+    pub(crate) live_sessions: Mutex<HashMap<String, AcpSessionHandle>>,
     live_xcode_leases: Mutex<HashMap<String, BrokeredXcodeLeaseCleanup>>,
     provider_capability_cache: ProviderCapabilityCache,
     prompt_progress_sink: RwLock<Arc<dyn AcpPromptProgressSink>>,
@@ -210,7 +212,7 @@ impl AcpRuntimeManager {
     pub fn set_provider_launch_gate(&self, gate: Arc<dyn AcpProviderLaunchGate>) {
         write_rw(&self.provider_launch_gate, "provider launch gate", gate);
     }
-    fn prompt_progress_sink(&self) -> Arc<dyn AcpPromptProgressSink> {
+    pub(crate) fn prompt_progress_sink(&self) -> Arc<dyn AcpPromptProgressSink> {
         read_rw(&self.prompt_progress_sink, "prompt progress sink")
     }
     fn provider_launch_gate(&self) -> Arc<dyn AcpProviderLaunchGate> {
@@ -308,7 +310,7 @@ impl AcpRuntimeManager {
         if session.is_live().await {
             return Some(session);
         }
-        let cleanup = self.unregister_live_session(generation_id).await;
+        let cleanup = self.remove_observed_session(generation_id, &session).await;
         self.release_xcode_leases(cleanup).await;
         None
     }
@@ -319,17 +321,20 @@ impl AcpRuntimeManager {
             .ok_or_else(|| anyhow::anyhow!("No live ACP session registered for generation id '{generation_id}'"))
     }
 
-    async fn take_live_session(
+    async fn remove_observed_session(
         &self,
         generation_id: &str,
-    ) -> Result<(AcpSessionHandle, Option<BrokeredXcodeLeaseCleanup>)> {
-        let session = self.live_sessions.lock().await.remove(generation_id);
-        let lease_cleanup = self.live_xcode_leases.lock().await.remove(generation_id);
-        let Some(session) = session else {
-            self.release_xcode_leases(lease_cleanup).await;
-            bail!("No live ACP session registered for generation id '{generation_id}'");
-        };
-        Ok((session, lease_cleanup))
+        observed: &AcpSessionHandle,
+    ) -> Option<BrokeredXcodeLeaseCleanup> {
+        // A liveness query or failed prompt can resume after the generation
+        // was closed and claimed again. Remove only the handle it examined.
+        let mut sessions = self.live_sessions.lock().await;
+        if !sessions.get(generation_id).is_some_and(|handle| handle.same_session(observed)) {
+            return None;
+        }
+        let cleanup = self.live_xcode_leases.lock().await.remove(generation_id);
+        sessions.remove(generation_id);
+        cleanup
     }
 
     async fn remove_and_archive_failed_prompt(
@@ -340,7 +345,7 @@ impl AcpRuntimeManager {
         unregistered_cleanup: Option<BrokeredXcodeLeaseCleanup>,
     ) {
         let cleanup = match generation_id {
-            Some(id) => self.unregister_live_session(id).await,
+            Some(id) => self.remove_observed_session(id, session).await,
             None => unregistered_cleanup,
         };
         let provider_session_id = session.provider_session_id().await;
@@ -426,6 +431,7 @@ impl AcpRuntimeManager {
         launch_observer: Option<Arc<dyn AcpLaunchObserver>>,
     ) -> Result<ExecutionResult> {
         prepare_request_admission(&mut req, true)?;
+        let _reservation = self.reserve_ordinary_startup(req.session_generation_id.as_deref()).await?;
         let provider = req.provider.clone();
         let adapter = self.adapter_for(&provider).await?;
         if let Some(model) = adapter.bounded_ollama_text() {
@@ -557,6 +563,7 @@ impl AcpRuntimeManager {
         launch_observer: Option<Arc<dyn AcpLaunchObserver>>,
     ) -> Result<ProviderSessionResurrectionAttachResult> {
         prepare_request_admission(&mut req, true)?;
+        let _reservation = self.reserve_ordinary_startup(req.session_generation_id.as_deref()).await?;
         let provider = req.provider.clone();
         let adapter = self.adapter_for(&provider).await?;
         let capability = adapter
@@ -777,7 +784,11 @@ impl AcpRuntimeManager {
             bail!("headless_shim_reuse_requires_fresh_session");
         }
         prepare_request_admission(&mut req, false)?;
+        if self.live_sessions.lock().await.get(session_generation_id).is_some_and(AcpSessionHandle::is_source_confined) {
+            bail!("source_session_reuse_denied");
+        }
         let session = self.live_session(session_generation_id).await?;
+        if session.is_source_confined() { bail!("source_session_reuse_denied"); }
         if let Some(expected_id) = req.provider_session_id.as_deref() {
             let actual_id = session.provider_session_id().await;
             if actual_id != expected_id {
@@ -829,18 +840,45 @@ impl AcpRuntimeManager {
         Ok(result)
     }
 
+    async fn take_session_for_close(&self, generation: &str) -> (bool, Option<AcpSessionHandle>) {
+        let mut sessions = self.live_sessions.lock().await;
+        let cancelled_source = self.generation_reservations.cancel(generation);
+        (cancelled_source, sessions.remove(generation))
+    }
+
     /// Close and remove a live ACP session.
     pub async fn close_session(&self, session_generation_id: &str) -> Result<()> {
-        let (session, lease_cleanup) = self.take_live_session(session_generation_id).await?;
+        let (cancelled_source, session) = self.take_session_for_close(session_generation_id).await;
+        let lease_cleanup = self
+            .live_xcode_leases
+            .lock()
+            .await
+            .remove(session_generation_id);
+        let Some(session) = session else {
+            self.release_xcode_leases(lease_cleanup).await;
+            if cancelled_source { return Ok(()); }
+            bail!("No live ACP session registered for generation id '{session_generation_id}'");
+        };
         let close_result = session.close().await;
         self.release_xcode_leases(lease_cleanup).await;
         close_result
     }
 
     /// Remove a live session and signal its prompt to stop without waiting for
-    /// the prompt-held session lock.
+    /// the prompt-held session lock. Host-interruption recovery must use this
+    /// path so it can durably schedule the replacement after wake.
     pub async fn request_close_session(&self, session_generation_id: &str) -> Result<()> {
-        let (session, lease_cleanup) = self.take_live_session(session_generation_id).await?;
+        let (cancelled_source, session) = self.take_session_for_close(session_generation_id).await;
+        let lease_cleanup = self
+            .live_xcode_leases
+            .lock()
+            .await
+            .remove(session_generation_id);
+        let Some(session) = session else {
+            self.release_xcode_leases(lease_cleanup).await;
+            if cancelled_source { return Ok(()); }
+            bail!("No live ACP session registered for generation id '{session_generation_id}'");
+        };
         session.request_close();
         self.release_xcode_leases(lease_cleanup).await;
         Ok(())
@@ -848,27 +886,38 @@ impl AcpRuntimeManager {
 
     /// Close and remove all live ACP sessions.
     pub async fn close_all_sessions(&self) -> usize {
-        let sessions = std::mem::take(&mut *self.live_sessions.lock().await);
-        let lease_cleanups = std::mem::take(&mut *self.live_xcode_leases.lock().await);
+        let (mut closed, sessions) = {
+            let mut live_sessions = self.live_sessions.lock().await;
+            let cancelled_sources = self.generation_reservations.cancel_all();
+            (cancelled_sources, std::mem::take(&mut *live_sessions))
+        };
+        let lease_cleanups = {
+            let mut live_xcode_leases = self.live_xcode_leases.lock().await;
+            std::mem::take(&mut *live_xcode_leases)
+        };
         for cleanup in lease_cleanups.into_values() {
             self.release_xcode_leases(Some(cleanup)).await;
         }
-        let mut closed = 0;
         for (generation_id, session) in sessions {
             match session.close().await {
-                Ok(_) => closed += 1,
+                Ok(_) => {
+                    closed.insert(generation_id);
+                }
                 Err(error) => warn!(
                     session_generation_id = %generation_id,
                     "ACP live session close during shutdown failed: {error}"
                 ),
             }
         }
-        closed
+        closed.len()
     }
 
     /// Route an execution request to the matching adapter or live session.
-    pub async fn execute(&self, req: ExecutionRequest) -> Result<ExecutionResult> {
-        self.execute_inner(req, None).await
+    pub fn execute(
+        &self,
+        req: ExecutionRequest,
+    ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<ExecutionResult>> + '_>> {
+        Box::pin(self.execute_inner(req, None))
     }
 
     /// Persist the exact new process binding before the provider receives input.
@@ -987,6 +1036,7 @@ impl AcpRuntimeManager {
 
     /// Register an additional adapter.
     pub fn register(&mut self, adapter: Arc<dyn AcpAdapter>) {
+        self.source_installations.remove(adapter.provider_name());
         self.adapters.insert(adapter.provider_name().to_string(), adapter);
     }
 
@@ -994,6 +1044,8 @@ impl AcpRuntimeManager {
     pub fn new_with_adapters(adapters: Vec<Arc<dyn AcpAdapter>>) -> Self {
         Self {
             adapters: adapters.into_iter().map(|a| (a.provider_name().to_string(), a)).collect(),
+            generation_reservations: Default::default(),
+            source_installations: HashMap::new(),
             live_sessions: Mutex::new(HashMap::new()),
             live_xcode_leases: Mutex::new(HashMap::new()),
             provider_capability_cache: ProviderCapabilityCache::default(),

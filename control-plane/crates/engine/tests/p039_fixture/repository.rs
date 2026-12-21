@@ -10,7 +10,7 @@ use std::{
 use super::preview_types::{InputReference, PreviewInput, PreviewSelection, PreviewTarget};
 use domain::{ids::RunId, run::DeliveryConfiguration, run_carry_forward::ContentDigest};
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 pub(crate) fn git_output(root: &Path, args: &[&str]) -> Vec<u8> {
@@ -84,9 +84,9 @@ pub(crate) fn commit_fixture_base(root: &Path, message: &str) {
     git_commit(root, message);
 }
 
-pub(crate) async fn open_pool(path: &Path) -> (SqlitePool, Arc<db::writer::DbWriter>) {
-    let url = format!("sqlite://{}?mode=rwc", path.display());
-    let pool = db::pool::create_pool(&url).await.unwrap();
+pub(crate) async fn open_pool(path: &Path) -> (PgPool, Arc<db::writer::DbWriter>) {
+    let url = format!("{}", path.display());
+    let pool = pg_fixture::open(&url).await.unwrap();
     let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
     db::writer::register_shared_writer(&pool, writer.clone())
         .await
@@ -109,7 +109,7 @@ pub(crate) fn delivery_json(repo_id: &str, repo_root: &Path, wt_base: &Path) -> 
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn seed_blocked_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     idea: &str,
     run: RunId,
     ws_root: &Path,
@@ -128,22 +128,22 @@ pub(crate) async fn seed_blocked_run(
         catalog.to_str().unwrap(),
     );
     let rid = run.to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,workspace_root_path,created_at) VALUES (?,'Source','Body',?,'2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO ideas(id,title,body,workspace_root_path,created_at) VALUES ($1,'Source','Body',$2,'2026-09-20T00:00:00Z')")
         .bind(idea).bind(ws).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,worktree_root,chainworks_meta_root,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash,delivery_configuration_json,agent_catalog_yaml_path,base_branch,base_revision) VALUES (?,?,'blocked','proposal_to_release','Workflow',?,?,'2026-09-20T00:00:00Z','state_7_implementation_started',?,?,?,?,?,?,?,?,'HEAD',?)")
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,worktree_root,chainworks_meta_root,workflow_snapshot_json,catalog_snapshot_json,workflow_snapshot_hash,catalog_snapshot_hash,delivery_configuration_json,agent_catalog_yaml_path,base_branch,base_revision) VALUES ($1,$2,'blocked','proposal_to_release','Workflow',$3,$4,'2026-09-20T00:00:00Z','state_7_implementation_started',$5,$6,$7,$8,$9,$10,$11,$12,'HEAD',$13)")
         .bind(&rid).bind(idea).bind(ws).bind(md).bind(wt).bind(meta_val)
         .bind(&plan.workflow_snapshot_json).bind(&plan.catalog_snapshot_json)
         .bind(&plan.workflow_snapshot_hash).bind(&plan.catalog_snapshot_hash)
         .bind(delivery).bind(cat).bind(head).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES (?,?,'state_7_implementation_started','Implementation','blocked',0,1,'2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at) VALUES ($1,$2,'state_7_implementation_started','Implementation','blocked',0,1,'2026-09-20T00:00:00Z')")
         .bind(Uuid::new_v4().to_string()).bind(&rid).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES (?,?,'state_6_implementation_approval','granted','2026-09-19T00:00:00Z','2026-09-19T01:00:00Z')")
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,'state_6_implementation_approval','granted','2026-09-19T00:00:00Z','2026-09-19T01:00:00Z')")
         .bind(Uuid::new_v4().to_string()).bind(&rid).execute(pool).await.unwrap();
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn insert_artifact(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: Uuid,
     run: RunId,
     stage: &str,
@@ -154,7 +154,7 @@ pub(crate) async fn insert_artifact(
     bytes: &[u8],
 ) {
     let sha = ContentDigest::of(bytes);
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES (?,?,?,?,?,?,'markdown',?,?,?,'fixture','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES ($1,$2,$3,$4,$5,$6,'markdown',$7,$8,$9,'fixture','2026-09-20T00:00:00Z')")
         .bind(id.to_string()).bind(run.to_string()).bind(stage).bind(agent)
         .bind(name).bind(contract).bind(path.to_str().unwrap())
         .bind(sha.as_str().strip_prefix("sha256:").unwrap()).bind(bytes.len() as i64)
@@ -212,4 +212,9 @@ pub(crate) fn preview_input(
         cursor: None,
         limit,
     }
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

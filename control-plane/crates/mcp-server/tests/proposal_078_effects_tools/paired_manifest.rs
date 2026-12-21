@@ -3,8 +3,9 @@ use db::repos::review_source_access::{configure, PolicyRule, Recipient};
 use serde_json::{json, Value};
 
 struct Fixture {
-    _dirs: [TempDir; 3],
-    pool: sqlx::SqlitePool,
+    _receiver: super::versioned_release_pairs::p117_receiver::Receiver,
+    _dirs: [TempDir; 4],
+    pool: sqlx::PgPool,
     run: RunId,
     executor: engine::executor::BackgroundExecutor,
     server: mcp_server::server::McpServer,
@@ -35,7 +36,12 @@ async fn fixture() -> anyhow::Result<Fixture> {
     git(&["remote", "add", "origin", remote.path().to_str().unwrap()])?;
     std::fs::write(root.join("release.txt"), "release fixture")?;
     let artifacts = TempDir::new()?;
-    let pool = create_pool("sqlite::memory:").await?;
+    let receiver_storage = TempDir::new()?;
+    let receiver = super::versioned_release_pairs::p117_receiver::Receiver::start(
+        receiver_storage.path(),
+        false,
+    );
+    let pool = crate::pg_fixture::open("").await?;
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await?;
     let idea = Idea {
@@ -51,13 +57,14 @@ async fn fixture() -> anyhow::Result<Fixture> {
     let run_id = RunId::new();
     let mut run = make_run(run_id, idea.id, artifacts.path().to_str().unwrap());
     run.workspace_root = root.to_str().unwrap().into();
+    super::versioned_release_pairs::install_build_fixture(&run.workspace_root);
     run.worktree_root = Some(run.workspace_root.clone());
     run.target_branch = Some("release/test".into());
     run.base_branch = Some("main".into());
     run.delivery_configuration_json = Some(
         json!({"repo_identifier":"repo/test","repo_root":root,
         "worktree_base_path":root,"base_branch":"main","target_branch":"release/test",
-        "release_target_id":"sandbox-target","release_mode":"sandbox"})
+        "release_target_id":receiver.target,"release_mode":"sandbox"})
         .to_string(),
     );
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -86,7 +93,8 @@ async fn fixture() -> anyhow::Result<Fixture> {
         auth::PrincipalTable::test_fixture(),
     );
     Ok(Fixture {
-        _dirs: [temp, remote, artifacts],
+        _receiver: receiver,
+        _dirs: [temp, remote, artifacts, receiver_storage],
         pool,
         run: run_id,
         executor,
@@ -97,6 +105,7 @@ async fn fixture() -> anyhow::Result<Fixture> {
 #[tokio::test]
 async fn native_git_recovery_paired_manifests_follow_exact_output_policy() -> anyhow::Result<()> {
     let Fixture {
+        _receiver,
         _dirs,
         pool,
         run: run_id,
@@ -124,7 +133,7 @@ async fn native_git_recovery_paired_manifests_follow_exact_output_policy() -> an
         ),
     ] {
         let id: String = sqlx::query_scalar(
-            "SELECT id FROM side_effects WHERE run_id=? AND effect_kind=? AND status='settled'",
+            "SELECT id FROM side_effects WHERE run_id=$1 AND effect_kind=$2 AND status='settled'",
         )
         .bind(run_id.to_string())
         .bind(kind)
@@ -173,9 +182,9 @@ async fn native_git_recovery_paired_manifests_follow_exact_output_policy() -> an
                 }
             }
         }
-        let admitted:i64=sqlx::query_scalar("SELECT count(*) FROM review_source_release_admissions a,json_each(a.sources_json) s
-             WHERE a.run_id=? AND a.recipient_json->>'$.principal_id'=? AND s.value->>'$.source.name'=? AND
-             s.value->>'$.source.producing_generation'=? AND s.value->>'$.source.source_sha256'=?")
+        let admitted:i64=sqlx::query_scalar("SELECT count(*) FROM review_source_release_admissions a,forge.entries(a.sources_json) s
+             WHERE a.run_id=$1 AND forge.field(a.recipient_json,'$.principal_id')=$2 AND forge.field(s.value,'$.source.name')=$3 AND
+             forge.field(s.value,'$.source.producing_generation')::bigint=$4 AND s.value->>'$.source.source_sha256'=$5")
             .bind(run_id.to_string()).bind(&allowed.id).bind(name).bind(record.generation).bind(&record.sha256).fetch_one(&pool).await?;
         assert!(
             admitted >= 2,
@@ -204,11 +213,15 @@ async fn read_effect(
 async fn native_git_recovery_unpublished_archive_records_original_inputs() -> anyhow::Result<()> {
     for before_intent in [true, false] {
         let f = fixture().await?;
-        if before_intent {
-            sqlx::query("CREATE TRIGGER stop_upload_test BEFORE INSERT ON side_effects WHEN NEW.effect_kind='connect_upload' BEGIN SELECT RAISE(ABORT,'test stop before upload'); END").execute(&f.pool).await?;
+        let _fault=if before_intent {
+            crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","INSERT",
+                "NEW.relation='control_side_effects' AND NEW.facts->>'effect_kind'='connect_upload'",
+                "RAISE EXCEPTION 'test stop before upload'").await?
         } else {
-            sqlx::query("CREATE TRIGGER stop_upload_test BEFORE INSERT ON workflow_output_generations WHEN EXISTS(SELECT 1 FROM side_effects p WHERE NEW.idempotency_key='release:'||p.id AND p.effect_kind='connect_upload') BEGIN SELECT RAISE(ABORT,'test stop before pair commit'); END").execute(&f.pool).await?;
-        }
+            crate::pg_fixture::WriteProbe::install(&f.pool,"workflow_output_generations","INSERT",
+                "EXISTS(SELECT 1 FROM forge.side_effects p WHERE NEW.idempotency_key='release:'||p.id AND p.effect_kind='connect_upload')",
+                "RAISE EXCEPTION 'test stop before pair commit'").await?
+        };
         let archive:String=tokio::time::timeout(std::time::Duration::from_secs(30),async {
             loop {
                 let _=Box::pin(f.executor.process_next_item()).await;
@@ -247,7 +260,7 @@ async fn native_git_recovery_unpublished_archive_records_original_inputs() -> an
                 let record = db::repos::workflow_outputs::read_at(&f.pool, f.run, input, 1)
                     .await?
                     .unwrap();
-                let seen:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_source_release_admissions a,json_each(a.sources_json) s WHERE a.recipient_json->>'$.principal_id'=? AND s.value->>'$.source.name'=? AND s.value->>'$.source.producing_generation'=1 AND s.value->>'$.source.source_sha256'=?)")
+                let seen:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM review_source_release_admissions a,forge.entries(a.sources_json) s WHERE forge.field(a.recipient_json,'$.principal_id')=$1 AND forge.field(s.value,'$.source.name')=$2 AND forge.field(s.value,'$.source.producing_generation')::bigint=1 AND s.value->>'$.source.source_sha256'=$3)")
                     .bind(&allowed.id).bind(input).bind(record.sha256).fetch_one(&f.pool).await?;
                 assert!(
                     seen,
@@ -281,7 +294,7 @@ async fn native_git_recovery_published_manifests_hold_on_index_loss() -> anyhow:
             ["release_bundle_manifest", "connect_upload_receipt"],
         ),
     ] {
-        let id: String = sqlx::query_scalar("SELECT id FROM side_effects WHERE effect_kind=?")
+        let id: String = sqlx::query_scalar("SELECT id FROM side_effects WHERE effect_kind=$1")
             .bind(kind)
             .fetch_one(&f.pool)
             .await?;
@@ -291,7 +304,7 @@ async fn native_git_recovery_published_manifests_hold_on_index_loss() -> anyhow:
             .unwrap();
         for name in names {
             let (generation, hash): (i64, String) = sqlx::query_as(
-                "SELECT generation,sha256 FROM workflow_output_versions WHERE run_id=? AND name=?",
+                "SELECT generation,sha256 FROM workflow_output_versions WHERE run_id=$1 AND name=$2",
             )
             .bind(f.run.to_string())
             .bind(name)
@@ -299,7 +312,7 @@ async fn native_git_recovery_published_manifests_hold_on_index_loss() -> anyhow:
             .await?;
             // Retain the native ledger, generation transaction and artifact rows.
             sqlx::query(
-                "DELETE FROM workflow_output_versions WHERE run_id=? AND name=? AND generation=?",
+                "DELETE FROM workflow_output_versions WHERE run_id=$1 AND name=$2 AND generation=$3",
             )
             .bind(f.run.to_string())
             .bind(name)
@@ -314,7 +327,7 @@ async fn native_git_recovery_published_manifests_hold_on_index_loss() -> anyhow:
                     "{name}: {tool}"
                 );
             }
-            sqlx::query("INSERT INTO workflow_output_versions(run_id,name,generation,sha256) VALUES (?,?,?,?)")
+            sqlx::query("INSERT INTO workflow_output_versions(run_id,name,generation,sha256) VALUES ($1,$2,$3,$4)")
                 .bind(f.run.to_string()).bind(name).bind(generation).bind(hash).execute(&f.pool).await?;
             assert_eq!(
                 read_effect(&f, &id, &principal, "effects.inspect")
@@ -324,12 +337,12 @@ async fn native_git_recovery_published_manifests_hold_on_index_loss() -> anyhow:
             );
         }
         let raw: String = sqlx::query_scalar(
-            "SELECT observed_evidence_summary_json FROM side_effects WHERE id=?",
+            "SELECT observed_evidence_summary_json FROM side_effects WHERE id=$1",
         )
         .bind(&id)
         .fetch_one(&f.pool)
         .await?;
-        sqlx::query("UPDATE side_effects SET observed_evidence_summary_json=json_remove(observed_evidence_summary_json,'$.schema_version') WHERE id=?")
+        sqlx::query("UPDATE side_effects SET observed_evidence_summary_json=json_remove(observed_evidence_summary_json,'$.schema_version') WHERE id=$1")
             .bind(&id).execute(&f.pool).await?;
         for tool in ["effects.inspect", "effects.reconcile"] {
             assert_eq!(
@@ -342,7 +355,7 @@ async fn native_git_recovery_published_manifests_hold_on_index_loss() -> anyhow:
                 "not_found"
             );
         }
-        sqlx::query("UPDATE side_effects SET observed_evidence_summary_json=? WHERE id=?")
+        sqlx::query("UPDATE side_effects SET observed_evidence_summary_json=$1 WHERE id=$2")
             .bind(raw)
             .bind(id)
             .execute(&f.pool)
@@ -351,13 +364,34 @@ async fn native_git_recovery_published_manifests_hold_on_index_loss() -> anyhow:
     Ok(())
 }
 
+async fn queue_build_retry(f: &Fixture, attempt: i64) -> anyhow::Result<StageExecutionId> {
+    let run = f.run;
+    let mut retry = make_stage(StageExecutionId::new(), run);
+    retry.stage_id = "state_11_manual_release".into();
+    retry.stage_type = Some("release".into());
+    retry.attempt_number = attempt;
+    stages::insert(&f.pool, &retry).await?;
+    sqlx::query(
+        "UPDATE work_items SET status='completed' WHERE kind='advance_run' AND status='pending'",
+    )
+    .execute(&f.pool)
+    .await?;
+    engine::work_queue::WorkQueue::new(f.pool.clone()).enqueue(db::work_item::WorkItemKind::InvokeAgent,Some(run),Some(retry.stage_id.clone()),json!({
+        "run_id":run,"stage_id":retry.stage_id,"stage_execution_id":retry.id,"agent_id":"build_archive_and_push_connect",
+        "task_name":"build_archive_and_push_connect","task_inputs":["release_manifest","git_push_receipt"],
+        "task_outputs":["release_bundle_manifest","connect_upload_receipt"],"task_index":1,"total_tasks":2,
+        "provider":"claude","model":"test","effort":"low","session_reuse_scope":null
+    })).await?;
+    Ok(retry.id)
+}
+
 #[tokio::test]
 async fn native_git_recovery_reused_archive_retains_original_ancestry() -> anyhow::Result<()> {
     use db::repos::workflow_outputs::{self, CommitOutputs};
     use std::collections::BTreeMap;
     let f = fixture().await?;
     let run = f.run;
-    let stage: String = sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=?")
+    let stage: String = sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=$1")
         .bind(run.to_string())
         .fetch_one(&f.pool)
         .await?;
@@ -375,10 +409,10 @@ async fn native_git_recovery_reused_archive_retains_original_ancestry() -> anyho
         },
     )
     .await?;
-    sqlx::query("UPDATE work_items SET payload_json=json_set(payload_json,'$.task_inputs',json_array(?)) WHERE kind='invoke_agent' AND payload_json->>'$.agent_id'='commit_and_push_to_github'")
+    sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('task_inputs',json_build_array($1)::text))::text WHERE kind='invoke_agent' AND payload_json->>'$.agent_id'='commit_and_push_to_github'")
         .bind(original_source).execute(&f.pool).await?;
-    sqlx::query("CREATE TRIGGER stop_first_attempt_upload BEFORE INSERT ON side_effects WHEN NEW.effect_kind='connect_upload' BEGIN SELECT RAISE(ABORT,'test stop before upload'); END")
-        .execute(&f.pool).await?;
+    let stop_first_attempt_upload=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","INSERT",
+        "NEW.relation='control_side_effects' AND ((NEW.facts->>'effect_kind')='connect_upload')","RAISE EXCEPTION 'test stop before upload'").await?;
     let archive:String=tokio::time::timeout(std::time::Duration::from_secs(30),async {
         loop {
             let _=Box::pin(f.executor.process_next_item()).await;
@@ -386,8 +420,7 @@ async fn native_git_recovery_reused_archive_retains_original_ancestry() -> anyho
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
         }
     }).await??;
-    sqlx::query("DROP TRIGGER stop_first_attempt_upload")
-        .execute(&f.pool)
+    stop_first_attempt_upload.remove()
         .await?;
     let after_first = workflow_outputs::current_generation(&f.pool, run).await?;
     let mut copies = BTreeMap::new();
@@ -398,18 +431,24 @@ async fn native_git_recovery_reused_archive_retains_original_ancestry() -> anyho
         assert_eq!(version.generation, 2);
         copies.insert(name.into(), version.content);
     }
-    let mut retry = make_stage(StageExecutionId::new(), run);
-    retry.stage_id = "state_11_manual_release".into();
-    retry.stage_type = Some("release".into());
-    retry.attempt_number = 2;
-    stages::insert(&f.pool, &retry).await?;
+    // A restart may consume the retained archive with its exact original inputs.
+    let retry = queue_build_retry(&f, 2).await?;
+    super::versioned_release_pairs::drive_to_generation(&f.pool, run, &f.executor, after_first + 2)
+        .await;
+    let published = after_first + 1;
+    let replayed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM native_release_effect_basis b JOIN side_effects p ON p.id=b.effect_id JOIN side_effects f ON f.id=b.first_effect_id WHERE f.id=$1 AND f.agent_execution_id<>p.agent_execution_id AND p.stage_execution_id=$2)")
+        .bind(&archive).bind(retry.to_string()).fetch_one(&f.pool).await?;
+    assert!(replayed);
+    // Identical bytes can have independent publication ancestry. They cannot
+    // authorize a later execution to replay the first archive or its upload.
+    let independent = queue_build_retry(&f, 3).await?;
     let alternate = workflow_outputs::commit(
         &f.pool,
         &CommitOutputs {
             run_id: run,
-            stage_execution_id: &retry.id.to_string(),
+            stage_execution_id: &independent.to_string(),
             agent_execution_id: None,
-            expected_generation: after_first,
+            expected_generation: published + 1,
             idempotency_key: "independent-authority",
             inputs: &[],
             outputs: &copies,
@@ -417,23 +456,33 @@ async fn native_git_recovery_reused_archive_retains_original_ancestry() -> anyho
     )
     .await?;
 
-    sqlx::query(
-        "UPDATE work_items SET status='completed' WHERE kind='advance_run' AND status='pending'",
-    )
-    .execute(&f.pool)
+    let attempts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM side_effect_attempts")
+        .fetch_one(&f.pool)
+        .await?;
+    let rejected = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            match Box::pin(f.executor.process_next_item()).await {
+                Err(error) => return error,
+                Ok(false) => tokio::time::sleep(std::time::Duration::from_millis(40)).await,
+                Ok(true) => {}
+            }
+        }
+    })
     .await?;
-    engine::work_queue::WorkQueue::new(f.pool.clone()).enqueue(db::work_item::WorkItemKind::InvokeAgent,Some(run),Some(retry.stage_id.clone()),json!({
-        "run_id":run,"stage_id":retry.stage_id,"stage_execution_id":retry.id,"agent_id":"build_archive_and_push_connect",
-        "task_name":"build_archive_and_push_connect","task_inputs":["release_manifest","git_push_receipt"],
-        "task_outputs":["release_bundle_manifest","connect_upload_receipt"],"task_index":1,"total_tasks":2,
-        "provider":"claude","model":"test","effort":"low","session_reuse_scope":null
-    })).await?;
-    super::versioned_release_pairs::drive_to_generation(&f.pool, run, &f.executor, alternate + 2)
-        .await;
-    let published = alternate + 1;
-    let replayed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM native_release_effect_basis b JOIN side_effects p ON p.id=b.effect_id JOIN side_effects f ON f.id=b.first_effect_id WHERE f.id=? AND f.agent_execution_id<>p.agent_execution_id AND p.stage_execution_id=?)")
-        .bind(&archive).bind(retry.id.to_string()).fetch_one(&f.pool).await?;
-    assert!(replayed);
+    assert!(
+        format!("{rejected:#}").contains("accepted source version changed"),
+        "{rejected:#}"
+    );
+    assert_eq!(
+        workflow_outputs::current_generation(&f.pool, run).await?,
+        alternate
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM side_effect_attempts")
+            .fetch_one(&f.pool)
+            .await?,
+        attempts
+    );
     let allowed = Principal::new("original-and-retry-reader", PrincipalClass::Operator);
     let denied = Principal::new("retry-only-reader", PrincipalClass::Operator);
     configure(

@@ -15,7 +15,7 @@ use db::repos::escalation as escalation_repo;
 use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind};
 use domain::escalation::EscalationEvent;
 use domain::ids::AgentExecutionId;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tracing::warn;
 
 /// A host-side admission refusal cannot be recovered by changing providers.
@@ -105,7 +105,7 @@ fn find_next_tier<'a>(
 /// Prefer this from engine settlement paths. It preserves the legacy failure-kind mapping while
 /// allowing transport-specific runtime fields to select `transport_failure`.
 pub async fn try_write_shadow_escalation_from_runtime_facts(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_execution_id: AgentExecutionId,
     facts: &AgentExecutionRuntimeFacts,
     completed_at: DateTime<Utc>,
@@ -134,7 +134,7 @@ pub async fn try_write_shadow_escalation_from_runtime_facts(
 }
 
 async fn write_shadow_escalation_inner(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent_execution_id: AgentExecutionId,
     failure_kind: Option<&AgentFailureKind>,
     trigger_raw: Option<&'static str>,
@@ -215,7 +215,7 @@ async fn write_shadow_escalation_inner(
     });
     let decision_json_str = serde_json::to_string(&decision_json)?;
 
-    let mut tx = pool.begin().await?;
+    let mut tx = db::writer::begin_repository_transaction(pool, "shadow_escalation.write_shadow_escalation_inner").await?;
     escalation_repo::update_shadow_escalation_columns_tx(
         &mut tx,
         &agent_exec_id_str,
@@ -489,7 +489,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_058_scheduler_selection_writes_would_select_and_advances_ledger() {
-        let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
             .await
             .unwrap();

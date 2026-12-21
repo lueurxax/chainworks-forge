@@ -4,7 +4,6 @@ mod test_records;
 mod workflow;
 
 use chrono::Utc;
-use db::pool::create_pool;
 use db::repos::{
     agent_executions, agent_retry_budget_ledger, approvals,
     artifact_contracts as artifact_contract_repos, artifacts, ideas, projections, runs, stages,
@@ -33,20 +32,20 @@ use domain::xcode_runtime::{
     XCODE_RUNTIME_OBSERVATION_MAX_BYTES, XCODE_RUNTIME_OBSERVATION_MAX_EVENTS,
 };
 
-async fn test_pool() -> sqlx::SqlitePool {
-    let pool = create_pool("sqlite::memory:")
+async fn test_pool() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
         .await
-        .expect("in-memory pool failed");
+        .expect("isolated PostgreSQL owner");
     register_test_shared_writer(&pool).await;
     pool
 }
 
-async fn register_test_shared_writer(pool: &sqlx::SqlitePool) {
+async fn register_test_shared_writer(pool: &sqlx::PgPool) {
     let _ = register_test_shared_writer_handle(pool).await;
 }
 
 async fn register_test_shared_writer_handle(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
 ) -> std::sync::Arc<db::writer::DbWriter> {
     let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
     db::writer::register_shared_writer(pool, writer.clone())
@@ -55,7 +54,7 @@ async fn register_test_shared_writer_handle(
     writer
 }
 
-async fn insert_p017_run(pool: &sqlx::SqlitePool) -> RunId {
+async fn insert_p017_run(pool: &sqlx::PgPool) -> RunId {
     let idea = workflow::active_idea(IdeaId::new(), "P017", Utc::now());
     ideas::insert(pool, &idea).await.unwrap();
     let run = workflow::running_run(RunId::new(), idea.id, "wf-p017", "P017", Utc::now());
@@ -63,7 +62,7 @@ async fn insert_p017_run(pool: &sqlx::SqlitePool) -> RunId {
     run.id
 }
 
-async fn insert_p051_test_agent_execution(pool: &sqlx::SqlitePool) -> AgentExecutionId {
+async fn insert_p051_test_agent_execution(pool: &sqlx::PgPool) -> AgentExecutionId {
     let idea = workflow::active_idea(IdeaId::new(), "Idea", Utc::now());
     ideas::insert(pool, &idea).await.unwrap();
 
@@ -222,10 +221,10 @@ async fn session_lineage_migration_renames_legacy_table_and_creates_canonical_ta
     let pool = test_pool().await;
 
     let rows = sqlx::query(
-        r#"SELECT name
-           FROM sqlite_master
-           WHERE type = 'table'
-             AND name IN ('session_lineages_legacy', 'session_lineages', 'session_generations', 'session_events')
+        r#"SELECT viewname::text AS name
+           FROM pg_catalog.pg_views
+           WHERE schemaname='forge'
+             AND viewname IN ('session_lineages_legacy', 'session_lineages', 'session_generations', 'session_events')
            ORDER BY name ASC"#,
     )
     .fetch_all(&pool)
@@ -764,12 +763,14 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
         Some("lease-1")
     );
 
-    sqlite_fixture::execute!(
-        &pool,
-        "UPDATE agent_executions SET actual_xcode_runtime_observation_json = ? WHERE id = ?",
-        "{not-json",
-        execution_id.to_string(),
-    );
+    sqlx::query(
+        "UPDATE agent_executions SET actual_xcode_runtime_observation_json = $1 WHERE id = $2",
+    )
+    .bind("{not-json")
+    .bind(execution_id.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
 
     agent_executions::append_xcode_runtime_observation(
         &pool,
@@ -834,8 +835,8 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
 async fn proposal_051_xcode_runtime_observation_append_serializes_parallel_writers() {
     let tmp = tempfile::tempdir().unwrap();
     let db_file = tmp.path().join("p051-observation-contention.db");
-    let db_url = format!("sqlite://{}", db_file.display());
-    let pool = create_pool(&db_url).await.unwrap();
+    let db_url = format!("{}", db_file.display());
+    let pool = crate::pg_fixture::open(&db_url).await.unwrap();
     register_test_shared_writer(&pool).await;
     let execution_id = insert_p051_test_agent_execution(&pool).await;
     let writer_count = 12usize;
@@ -1278,7 +1279,7 @@ async fn test_projection_parity_after_rebuild() {
 async fn p075_projection_rebuild_uses_production_class_b_coalescing() {
     let tmp = tempfile::tempdir().unwrap();
     let db_file = tmp.path().join("p075-production-class-b.db");
-    let pool = create_pool(&format!("sqlite://{}", db_file.display()))
+    let pool = crate::pg_fixture::open(&format!("{}", db_file.display()))
         .await
         .unwrap();
     let writer = register_test_shared_writer_handle(&pool).await;
@@ -1301,7 +1302,7 @@ async fn p075_projection_rebuild_uses_production_class_b_coalescing() {
     }
 
     let summary_count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_summaries WHERE run_id = ?1")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_summaries WHERE run_id = $1")
             .bind(run_id.to_string())
             .fetch_one(&pool)
             .await
@@ -1539,7 +1540,7 @@ async fn cancelled_run_pending_approval_is_not_actionable_in_projection_or_inbox
 async fn test_file_backed_sqlite_durability_across_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let db_file = tmp.path().join("parity.db");
-    let db_url = format!("sqlite://{}", db_file.display());
+    let db_url = format!("{}", db_file.display());
 
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
@@ -1548,7 +1549,7 @@ async fn test_file_backed_sqlite_durability_across_restart() {
 
     // ── Write phase (simulates first daemon boot) ─────────────────────────────
     {
-        let pool = create_pool(&db_url).await.expect("first open failed");
+        let pool = crate::pg_fixture::open(&db_url).await.expect("first open failed");
         register_test_shared_writer(&pool).await;
 
         let idea = workflow::active_idea(idea_id, "Durable idea", Utc::now());
@@ -1607,7 +1608,7 @@ async fn test_file_backed_sqlite_durability_across_restart() {
 
     // ── Read phase (simulates daemon restart) ─────────────────────────────────
     {
-        let pool = create_pool(&db_url).await.expect("reopen failed");
+        let pool = crate::pg_fixture::open(&db_url).await.expect("reopen failed");
 
         // Canonical repos must return the written entities
         let found_idea = ideas::find_by_id(&pool, idea_id).await.unwrap();
@@ -2078,47 +2079,7 @@ async fn test_approval_inbox_projection_parity_vs_canonical() {
     }
 }
 
-#[tokio::test]
-async fn p111_run_cancellation_retires_pending_provider_work_before_capacity_is_freed() {
-    let pool = test_pool().await;
-    let cancelled_run = insert_p017_run(&pool).await;
-    let unrelated_run = insert_p017_run(&pool).await;
-    let now = Utc::now().to_rfc3339();
-    for (id, run, kind, status) in [
-        ("pending-invoke", cancelled_run, "invoke_agent", "pending"),
-        ("running-invoke", cancelled_run, "invoke_agent", "running"),
-        (
-            "completed-invoke",
-            cancelled_run,
-            "invoke_agent",
-            "completed",
-        ),
-        ("unrelated-invoke", unrelated_run, "invoke_agent", "pending"),
-        ("pending-control", cancelled_run, "advance_run", "pending"),
-    ] {
-        sqlx::query("INSERT INTO work_items (id,run_id,kind,status,payload_json,created_at,scheduled_at,attempt_count) VALUES (?,?,?,?, '{}',?,?,0)")
-            .bind(id).bind(run.to_string()).bind(kind).bind(status).bind(&now).bind(&now)
-            .execute(&pool).await.unwrap();
-    }
-    let mut tx = pool.begin().await.unwrap();
-    let changed =
-        db::repos::work_items::cancel_execution_work_by_run_tx(&mut tx, cancelled_run, Utc::now())
-            .await
-            .unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(changed, 2);
-    for (id, expected) in [
-        ("pending-invoke", "cancelled"),
-        ("running-invoke", "cancelled"),
-        ("completed-invoke", "completed"),
-        ("unrelated-invoke", "pending"),
-        ("pending-control", "pending"),
-    ] {
-        let actual: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id = ?")
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(actual, expected, "{id}");
-    }
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

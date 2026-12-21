@@ -1,14 +1,14 @@
 use std::path::Path;
 
 use anyhow::Result;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 pub use engine::steward::config::{
     load_effective_config, StewardConfig, StewardConfigLoadStatus, StewardRuntimeInputs,
 };
 
 pub async fn bootstrap_steward_runtime(
-    pool: &SqlitePool,
+    pool: &PgPool,
     config_path: Option<&Path>,
     catalog_path: Option<&Path>,
 ) -> Result<StewardRuntimeInputs> {

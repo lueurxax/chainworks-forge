@@ -17,7 +17,7 @@ crate::enum_text::text_enums! {
         RecoveredOrphan => "recovered_orphan", Invalid => "invalid",
     }
     pub enum AdvanceRunEnqueueReason {
-        NormalAdvance => "normal_advance", RetryStage => "retry_stage",
+        NormalAdvance => "normal_advance", RetryStage => "retry_stage", RetryRun => "retry_run",
         TargetedAgentRetry => "targeted_agent_retry", PostInvokeCompletion => "post_invoke_completion",
         PostInvokeFailure => "post_invoke_failure", StartupRecovery => "startup_recovery",
         AbandonedAdvanceRequeue => "abandoned_advance_requeue",
@@ -562,5 +562,100 @@ mod tests {
         assert_eq!(rb["schema_version"], "retry_payload_recovery_v1");
         assert_eq!(rb["unknown_reason_code"], true);
         assert_eq!(rb["current"]["retry_authority_id"], "authority-1");
+    }
+}
+
+#[cfg(test)]
+mod retry_run_compat_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn advance_retry_run_typed_payload_round_trips_as_legacy_run_scoped() {
+        let run_id = RunId::new();
+        let wire = json!({
+            "schema_version": "advance_run_payload.v1",
+            "run_id": run_id.to_string(),
+            "enqueue_reason": "retry_run",
+            "request_id": "public-request-preserved-by-the-work-item"
+        });
+        let payload = AdvanceRunPayloadV1::parse_value(&wire).unwrap();
+        assert_eq!(payload.run_id, run_id);
+        assert_eq!(payload.target_mode(), AdvanceRunTargetMode::LegacyRunScoped);
+        let reason = payload.enqueue_reason.as_ref().unwrap();
+        assert_eq!(reason.to_string(), "retry_run");
+        assert_eq!(serde_json::to_value(reason).unwrap(), json!("retry_run"));
+        let round_trip = serde_json::to_string(&payload).unwrap();
+        assert_eq!(
+            AdvanceRunPayloadV1::parse_json(&round_trip).unwrap(),
+            payload
+        );
+    }
+
+    #[test]
+    fn advance_retry_run_rejects_target_and_authority_fields() {
+        let run_id = RunId::new();
+        let target = StageExecutionId::new();
+        let cases = [
+            (
+                json!({"stage_id":"gate","target_stage_execution_id":target.to_string(),
+                    "retry_authority_id":"not-an-admitted-targeted-authority"}),
+                AdvanceRunPayloadError::TargetedFieldsNotAllowed,
+            ),
+            (
+                json!({"target_stage_execution_id":target.to_string()}),
+                AdvanceRunPayloadError::TargetedFieldsNotAllowed,
+            ),
+            (
+                json!({"retry_authority_id":"not-an-admitted-targeted-authority"}),
+                AdvanceRunPayloadError::MissingTargetField {
+                    field: "target_stage_execution_id",
+                },
+            ),
+            (
+                json!({"source_stage_execution_id":target.to_string(),
+                    "source_invoke_work_item_id":"untrusted-source"}),
+                AdvanceRunPayloadError::MissingTargetField {
+                    field: "target_stage_execution_id",
+                },
+            ),
+        ];
+        for (fields, expected) in cases {
+            let mut wire = json!({"schema_version":"advance_run_payload.v1",
+                "run_id":run_id.to_string(),"enqueue_reason":"retry_run"});
+            wire.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert_eq!(
+                AdvanceRunPayloadV1::parse_value(&wire).unwrap_err(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn advance_retry_run_rejects_unknown_reason_and_schema() {
+        let run_id = RunId::new();
+        for reason in ["retry_run_unknown", "RETRY_RUN", "RETRY_STAGE", ""] {
+            let wire = json!({"schema_version":"advance_run_payload.v1",
+                "run_id":run_id.to_string(),"enqueue_reason":reason});
+            assert_eq!(
+                AdvanceRunPayloadV1::parse_value(&wire).unwrap_err(),
+                AdvanceRunPayloadError::InvalidEnqueueReason,
+                "unexpected acceptance of reason {reason:?}"
+            );
+        }
+        let unsupported = json!({"schema_version":"advance_run_payload.v2",
+            "run_id":run_id.to_string(),"enqueue_reason":"retry_run"});
+        assert_eq!(
+            AdvanceRunPayloadV1::parse_value(&unsupported).unwrap_err(),
+            AdvanceRunPayloadError::UnsupportedSchemaVersion
+        );
+        let missing = json!({"schema_version":"advance_run_payload.v1",
+            "run_id":run_id.to_string()});
+        assert_eq!(
+            AdvanceRunPayloadV1::parse_value(&missing).unwrap_err(),
+            AdvanceRunPayloadError::MissingEnqueueReason
+        );
     }
 }

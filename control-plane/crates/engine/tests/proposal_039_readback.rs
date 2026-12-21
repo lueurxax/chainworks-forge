@@ -132,21 +132,21 @@ fn p039_public_links_keep_both_directions_and_only_activated_ids() {
 #[tokio::test]
 async fn p039_receipt_retains_canonical_links_but_requires_actual_release_result() {
     use engine::release::{coordinator::ReleaseResult, receipt::DeliveryReceiptBuilder};
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+    let pool = pg_fixture::open("").await.unwrap();
     let (id, successor, op) = (
         uuid::Uuid::new_v4().to_string(),
         uuid::Uuid::new_v4().to_string(),
         uuid::Uuid::new_v4().to_string(),
     );
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'P039','Body','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'P039','Body','2026-09-20T00:00:00Z')")
         .bind(&id).execute(&pool).await.unwrap();
     for run in [&id, &successor] {
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,worktree_root,started_at) VALUES (?,?,'completed','wf','Workflow','/private/ws','/private/meta','/private/tree','2026-09-20T00:00:00Z')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,worktree_root,started_at) VALUES ($1,$2,'completed','wf','Workflow','/private/ws','/private/meta','/private/tree','2026-09-20T00:00:00Z')")
             .bind(run).bind(&id).execute(&pool).await.unwrap();
     }
-    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}','2026-09-20T00:00:00Z')")
         .bind(&op).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,?,?,?,'private caller',?,?,'implementation_restart_v1','activated','/private/plan',?,'/private/target',?,'/private/missing-manifest',?,?,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
+    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,$5,'private caller',$6,$7,'implementation_restart_v1','activated','/private/plan',$8,'/private/target',$9,'/private/missing-manifest',$10,$11,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
         .bind(&op).bind(&id).bind(&id).bind(&successor).bind(&successor).bind(&op)
         .bind("a".repeat(64)).bind("b".repeat(64)).bind("c".repeat(64)).bind("d".repeat(64)).bind(&op)
         .execute(&pool).await.unwrap();
@@ -216,14 +216,14 @@ async fn p039_receipt_retains_canonical_links_but_requires_actual_release_result
     );
     assert_eq!(value["release_result"]["succeeded"], false);
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT count(*) FROM artifacts"),
+        pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM artifacts"),
         0
     );
 }
 
 #[tokio::test]
 async fn p039_compact_scope_check_precedes_lookup_for_every_scoped_class() {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+    let pool = pg_fixture::open("").await.unwrap();
     pool.close().await;
     for class in [
         auth::PrincipalClass::Operator,
@@ -243,4 +243,9 @@ async fn p039_compact_scope_check_precedes_lookup_for_every_scoped_class() {
         .unwrap_err();
         assert_eq!(err.to_string(), "continuation access denied");
     }
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

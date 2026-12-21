@@ -4,10 +4,13 @@ use domain::ids::{RunId, StageExecutionId};
 use domain::retry_authority::{
     RetryAuthorityEntryKind, RetryAuthorityState, RetryStageExecutionAuthority,
 };
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
+
+use super::command_journal::postgres::owner;
+pub(crate) mod postgres;
 
 pub async fn create_active(
-    pool: &SqlitePool,
+    pool: &PgPool,
     authority: &RetryStageExecutionAuthority,
 ) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(
@@ -21,14 +24,14 @@ pub async fn create_active(
 }
 
 pub async fn create_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     authority: &RetryStageExecutionAuthority,
 ) -> Result<()> {
     insert_tx(tx, authority).await
 }
 
 pub async fn create_recovered_orphan_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: impl Into<String>,
     run_id: RunId,
     stage_id: impl Into<String>,
@@ -56,7 +59,7 @@ pub async fn create_recovered_orphan_tx(
 }
 
 pub async fn create_active_targeted_agent_retry_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
     stage_id: &str,
     target_stage_execution_id: StageExecutionId,
@@ -94,7 +97,7 @@ pub async fn create_active_targeted_agent_retry_tx(
 }
 
 pub async fn supersede_active_for_stage_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
     stage_id: &str,
     now: DateTime<Utc>,
@@ -102,12 +105,12 @@ pub async fn supersede_active_for_stage_tx(
 ) -> Result<u64> {
     let result = sqlx::query(
         r#"UPDATE retry_stage_execution_authorities
-           SET authority_state = ?1,
-               terminal_reason = ?2,
-               updated_at = ?3
-           WHERE run_id = ?4
-             AND stage_id = ?5
-             AND authority_state = ?6"#,
+           SET authority_state = $1,
+               terminal_reason = $2,
+               updated_at = $3
+           WHERE run_id = $4
+             AND stage_id = $5
+             AND authority_state = $6"#,
     )
     .bind(RetryAuthorityState::Superseded.to_string())
     .bind(terminal_reason)
@@ -122,18 +125,18 @@ pub async fn supersede_active_for_stage_tx(
 }
 
 pub async fn mark_terminalized_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     id: &str,
     now: DateTime<Utc>,
     terminal_reason: &str,
 ) -> Result<u64> {
     let result = sqlx::query(
         r#"UPDATE retry_stage_execution_authorities
-           SET authority_state = ?1,
-               terminal_reason = ?2,
-               updated_at = ?3
-           WHERE id = ?4
-             AND authority_state = ?5"#,
+           SET authority_state = $1,
+               terminal_reason = $2,
+               updated_at = $3
+           WHERE id = $4
+             AND authority_state = $5"#,
     )
     .bind(RetryAuthorityState::Terminalized.to_string())
     .bind(terminal_reason)
@@ -147,10 +150,13 @@ pub async fn mark_terminalized_tx(
 }
 
 pub async fn find_by_id(
-    pool: &SqlitePool,
+    pool: &PgPool,
     id: &str,
 ) -> Result<Option<RetryStageExecutionAuthority>> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(select_sql("WHERE id = ?1")))
+    if let Some(store) = owner(pool).await? {
+        return postgres::one(postgres::read(&store, postgres::Filter::Id(id)).await?);
+    }
+    let row = sqlx::query(sqlx::AssertSqlSafe(select_sql("WHERE id = $1")))
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -159,12 +165,17 @@ pub async fn find_by_id(
 }
 
 pub async fn find_active_by_run_stage(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     stage_id: &str,
 ) -> Result<Option<RetryStageExecutionAuthority>> {
+    if let Some(store) = owner(pool).await? {
+        let mut rows = postgres::read(&store, postgres::Filter::Run(run_id.to_string())).await?;
+        rows.retain(|a| a.stage_id == stage_id && a.authority_state == RetryAuthorityState::Active);
+        return postgres::one(rows);
+    }
     let row = sqlx::query(sqlx::AssertSqlSafe(select_sql(
-        "WHERE run_id = ?1 AND stage_id = ?2 AND authority_state = 'active'",
+        "WHERE run_id = $1 AND stage_id = $2 AND authority_state = 'active'",
     )))
     .bind(run_id.to_string())
     .bind(stage_id)
@@ -175,11 +186,17 @@ pub async fn find_active_by_run_stage(
 }
 
 pub async fn find_active_by_target(
-    pool: &SqlitePool,
+    pool: &PgPool,
     target_stage_execution_id: StageExecutionId,
 ) -> Result<Option<RetryStageExecutionAuthority>> {
+    if let Some(store) = owner(pool).await? {
+        let filter = postgres::Filter::Target(target_stage_execution_id.to_string());
+        let mut rows = postgres::read(&store, filter).await?;
+        rows.retain(|a| a.authority_state == RetryAuthorityState::Active);
+        return postgres::one(rows);
+    }
     let row = sqlx::query(sqlx::AssertSqlSafe(select_sql(
-        "WHERE target_stage_execution_id = ?1 AND authority_state = 'active'",
+        "WHERE target_stage_execution_id = $1 AND authority_state = 'active'",
     )))
     .bind(target_stage_execution_id.to_string())
     .fetch_optional(pool)
@@ -189,11 +206,14 @@ pub async fn find_active_by_target(
 }
 
 pub async fn list_by_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
 ) -> Result<Vec<RetryStageExecutionAuthority>> {
+    if let Some(store) = owner(pool).await? {
+        return postgres::read(&store, postgres::Filter::Run(run_id.to_string())).await;
+    }
     let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql(
-        "WHERE run_id = ?1 ORDER BY created_at ASC",
+        "WHERE run_id = $1 ORDER BY created_at ASC",
     )))
     .bind(run_id.to_string())
     .fetch_all(pool)
@@ -203,7 +223,7 @@ pub async fn list_by_run(
 }
 
 async fn insert_tx(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut Transaction<'_, Postgres>,
     authority: &RetryStageExecutionAuthority,
 ) -> Result<()> {
     insert_retry_stage_execution_authority_query(authority)

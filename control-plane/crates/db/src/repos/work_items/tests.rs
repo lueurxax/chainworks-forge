@@ -2,8 +2,8 @@ use super::fixtures::*;
 use super::*;
 use chrono::Duration;
 
-async fn test_pool() -> SqlitePool {
-    let pool = crate::pool::create_pool("sqlite::memory:")
+async fn test_pool() -> PgPool {
+    let pool = crate::pg_fixture::open("")
         .await
         .expect("in-memory pool");
     crate::writer::register_shared_writer(
@@ -231,7 +231,7 @@ async fn complete_running_invoke_requires_valid_runtime_facts_before_mutation() 
             .is_none()
     );
     let agent_status: String =
-        sqlx::query_scalar("SELECT status FROM agent_executions WHERE id = ?1")
+        sqlx::query_scalar("SELECT status FROM agent_executions WHERE id = $1")
             .bind(agent_execution_id.to_string())
             .fetch_one(&pool)
             .await
@@ -338,7 +338,7 @@ async fn complete_running_invoke_accepts_valid_runtime_facts_with_closed_source_
             .is_some()
     );
     let agent_status: String =
-        sqlx::query_scalar("SELECT status FROM agent_executions WHERE id = ?1")
+        sqlx::query_scalar("SELECT status FROM agent_executions WHERE id = $1")
             .bind(agent_execution_id.to_string())
             .fetch_one(&pool)
             .await
@@ -399,7 +399,7 @@ async fn complete_running_invoke_repairs_valid_required_outputs_from_verified_ge
         r#"INSERT INTO artifacts
            (id, run_id, stage_id, agent_id, name, contract_id, format, file_path,
             provider, created_at, report_kind, report_version, agent_execution_id)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
     )
     .bind(artifact_id.to_string())
     .bind(run_id.to_string())
@@ -424,7 +424,7 @@ async fn complete_running_invoke_repairs_valid_required_outputs_from_verified_ge
             source_session_generation_id, source_work_item_id, output_settlement,
             source_generation_verified, valid, partial, warnings_json,
             validation_errors_json, canonical_dimensions_json, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)"#,
     )
     .bind(format!("{agent_execution_id}:{artifact_id}"))
     .bind(run_id.to_string())
@@ -492,9 +492,9 @@ async fn complete_running_invoke_repairs_valid_required_outputs_from_verified_ge
 
     let item = find_by_id(&pool, work_item_id).await.unwrap().unwrap();
     assert_eq!(item.status, WorkItemStatus::Completed);
-    let valid_required_outputs: i64 = sqlite_fixture::scalar!(
+    let valid_required_outputs: i64 = pg_test_support::scalar!(
         &pool,
-        "SELECT valid_required_outputs FROM agent_execution_runtime_facts WHERE agent_execution_id = ?1",
+        "SELECT valid_required_outputs FROM agent_execution_runtime_facts WHERE agent_execution_id = $1",
         agent_execution_id.to_string(),
     );
     assert_eq!(valid_required_outputs, 1);
@@ -733,7 +733,7 @@ async fn superseded_targeted_retry_invoke_falls_back_to_run_scoped_advance_paylo
     sqlx::query(
         r#"INSERT INTO agent_executions
            (id, stage_execution_id, agent_id, provider, model, status, started_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
     )
     .bind(agent_execution_id.to_string())
     .bind(stage_execution_id.to_string())
@@ -750,7 +750,7 @@ async fn superseded_targeted_retry_invoke_falls_back_to_run_scoped_advance_paylo
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, source_agent_execution_id, authority_state,
             created_at, updated_at, terminal_reason)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
     )
     .bind(&retry_authority_id)
     .bind(run_id.to_string())
@@ -1186,12 +1186,12 @@ async fn watchdog_requeues_stale_legacy_and_targeted_advance_items() {
         &stale.to_rfc3339(),
     )
     .await;
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         &pool,
         r#"INSERT INTO retry_stage_execution_authorities
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, authority_state, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
         "auth-watchdog-targeted",
         run_id.to_string(),
         "implement",
@@ -1251,7 +1251,7 @@ async fn watchdog_requeues_stale_legacy_and_targeted_advance_items() {
         },
     ] {
         enqueue(&pool, &item).await.unwrap();
-        sqlx::query("UPDATE work_items SET started_at = ?1 WHERE id = ?2")
+        sqlx::query("UPDATE work_items SET started_at = $1 WHERE id = $2")
             .bind(item.scheduled_at.to_rfc3339())
             .bind(&item.id)
             .execute(&pool)
@@ -1439,7 +1439,7 @@ async fn p091_short_watchdog_requeues_only_stale_targeted_advance_items() {
         },
     ] {
         enqueue(&pool, &item).await.unwrap();
-        sqlx::query("UPDATE work_items SET started_at = ?1 WHERE id = ?2")
+        sqlx::query("UPDATE work_items SET started_at = $1 WHERE id = $2")
             .bind(item.scheduled_at.to_rfc3339())
             .bind(&item.id)
             .execute(&pool)
@@ -1484,7 +1484,7 @@ async fn p091_short_watchdog_requeues_only_stale_targeted_advance_items() {
 }
 
 async fn seed_watchdog_targeted_retry_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     target: StageExecutionId,
     now: DateTime<Utc>,
@@ -1508,12 +1508,12 @@ async fn seed_watchdog_targeted_retry_run(
         &now.to_rfc3339(),
     )
     .await;
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         pool,
         r#"INSERT INTO retry_stage_execution_authorities
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, authority_state, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
         "auth-watchdog-targeted",
         run_id.to_string(),
         "implement",
@@ -1527,7 +1527,7 @@ async fn seed_watchdog_targeted_retry_run(
 }
 
 async fn seed_p091_post_invoke_rows(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run_id: RunId,
     target: StageExecutionId,
     agent_execution_id: AgentExecutionId,
@@ -1552,12 +1552,12 @@ async fn seed_p091_post_invoke_rows(
         &now,
     )
     .await;
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         pool,
         r#"INSERT INTO retry_stage_execution_authorities
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, authority_state, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
         "auth-post-invoke",
         run_id.to_string(),
         "implement",
@@ -1568,11 +1568,11 @@ async fn seed_p091_post_invoke_rows(
         &now,
         &now,
     );
-    sqlite_fixture::execute!(
+    pg_test_support::execute!(
         pool,
         r#"INSERT INTO agent_executions
            (id, stage_execution_id, agent_id, provider, status, started_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6)"#,
+           VALUES ($1, $2, $3, $4, $5, $6)"#,
         agent_execution_id.to_string(),
         target.to_string(),
         "code_writer",
@@ -2105,7 +2105,7 @@ async fn startup_recovery_completes_running_invoke_when_agent_already_has_valid_
             source_session_generation_id, source_work_item_id, output_settlement,
             source_generation_verified, valid, partial, warnings_json,
             validation_errors_json, canonical_dimensions_json, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)"#,
     )
     .bind(format!("{agent_execution_id}:{artifact_id}"))
     .bind(run_id.to_string())
@@ -2354,7 +2354,7 @@ async fn startup_recovery_completes_failed_invoke_when_discovery_accepted_output
             legacy_broad_discovery_used, missing_required_output_count, rejected_output_count,
             stale_output_count, meta_discovery_truncated, git_manifest_status,
             resume_warning_count, created_at, updated_at)
-           VALUES (?1, ?2, ?3, 0, 0, 0, 0, 0, ?4, 0, ?5, ?5)"#,
+           VALUES ($1, $2, $3, 0, 0, 0, 0, 0, $4, 0, $5, $5)"#,
     )
     .bind(agent_execution_id.to_string())
     .bind(
@@ -2688,7 +2688,7 @@ async fn startup_recovery_completes_targeted_retry_invoke_when_identity_matches_
         r#"INSERT INTO retry_stage_execution_authorities
            (id, run_id, stage_id, target_stage_execution_id, entry_kind,
             source_invoke_work_item_id, source_agent_execution_id, authority_state, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
     )
     .bind(&retry_authority_id)
     .bind(run_id.to_string())

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use anyhow::{ensure, Context, Result};
 use db::repos::workflow_outputs::{self, CommitOutputs, OutputVersion};
 use domain::ids::{AgentExecutionId, RunId};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::contracts::{CapturedOutput, DeclaredOutput};
 
@@ -12,6 +12,9 @@ use crate::contracts::{CapturedOutput, DeclaredOutput};
 pub(crate) struct ReadSnapshot {
     run: RunId,
     pub generation: i64,
+    pub controlled_fields: std::sync::Arc<BTreeMap<String, Option<serde_json::Value>>>,
+    pub gate_decision: Option<String>,
+    pub reads_approval: bool,
     files: Option<crate::workflow_bundle::PinnedFileBundle>,
 }
 
@@ -28,13 +31,20 @@ tokio::task_local! {
 }
 
 impl ReadSnapshot {
-    pub(crate) async fn pin_latest(pool: &SqlitePool, run: RunId) -> Result<Self> {
+    pub(crate) async fn pin_latest(pool: &PgPool, run: RunId) -> Result<Self> {
         Self::at(pool, run, workflow_outputs::current_generation(pool, run).await?).await
     }
 
-    pub(crate) async fn at(pool: &SqlitePool, run: RunId, generation: i64) -> Result<Self> {
+    pub(crate) async fn at(pool: &PgPool, run: RunId, generation: i64) -> Result<Self> {
         let files = crate::workflow_bundle::pin_runtime_at(pool, run, generation).await?;
-        Ok(Self { run, generation, files })
+        Ok(Self {
+            run,
+            generation,
+            files,
+            controlled_fields: Default::default(),
+            gate_decision: None,
+            reads_approval: false,
+        })
     }
 
     pub(crate) fn active(run: RunId) -> Option<Self> {
@@ -45,7 +55,7 @@ impl ReadSnapshot {
         READ_SNAPSHOT.scope(self, operation).await
     }
 
-    pub(crate) async fn read(&self, pool: &SqlitePool, name: &str) -> Result<Option<OutputVersion>> {
+    pub(crate) async fn read(&self, pool: &PgPool, name: &str) -> Result<Option<OutputVersion>> {
         let value = match &self.files {
             Some(files) if crate::workflow_bundle::NAMES.contains(&name) => {
                 let record = workflow_outputs::read_at_metadata(pool, self.run, name, self.generation)
@@ -77,7 +87,7 @@ impl ReadSnapshot {
 }
 
 pub(crate) async fn latest(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     name: &str,
 ) -> Result<Option<OutputVersion>> {
@@ -91,7 +101,7 @@ pub(crate) async fn latest(
 /// Read an explicitly bound generation, as used for durable review source
 /// comparison or a previously presented approval.
 pub(crate) async fn pinned_record(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     name: &str,
     generation: i64,
@@ -100,7 +110,7 @@ pub(crate) async fn pinned_record(
 }
 
 pub(crate) async fn freeze_approved_proposal(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: &domain::run::Run,
     stage: &domain::stage::StageExecution,
     gates: &[&str],
@@ -108,7 +118,7 @@ pub(crate) async fn freeze_approved_proposal(
     let decision: Option<(String, i64, i64)> = sqlx::query_as(
         "SELECT a.id,v.generation,COALESCE(v.observed_generation,v.generation)
          FROM approvals a JOIN workflow_approval_versions v ON v.approval_id=a.id
-         WHERE a.run_id=? AND a.decision='granted' AND a.stage_id IN (SELECT value FROM json_each(?))
+         WHERE a.run_id=$1 AND a.decision='granted' AND a.stage_id IN (SELECT value FROM forge.entries($2))
          ORDER BY a.decided_at DESC,a.rowid DESC LIMIT 1"
     ).bind(run.id.to_string()).bind(serde_json::to_string(&gates)?).fetch_optional(pool).await?;
     let Some((approval, pinned, observed)) = decision else {
@@ -117,9 +127,9 @@ pub(crate) async fn freeze_approved_proposal(
     let key = format!("approval:{approval}:freeze");
     let existing: Option<String> = sqlx::query_scalar(
         "SELECT a.id FROM workflow_output_generations g JOIN artifacts a ON a.run_id=g.run_id
-         AND a.file_path GLOB 'chainworks://*/workflow-outputs/*'
+         AND a.file_path LIKE 'chainworks://%/workflow-outputs/%'
          AND a.file_path='chainworks://runs/'||g.run_id||'/workflow-outputs/'||g.generation||'/approved_proposal'
-         WHERE g.run_id=? AND g.idempotency_key=?",
+         WHERE g.run_id=$1 AND g.idempotency_key=$2",
     ).bind(run.id.to_string()).bind(&key).fetch_optional(pool).await?;
     if let Some(id) = existing {
         return db::repos::artifacts::find_by_id(pool, id.parse()?).await;
@@ -158,8 +168,8 @@ pub(crate) async fn freeze_approved_proposal(
         run.id
     );
     if let Some((existing,)) = sqlx::query_as::<_, (String,)>(
-        "SELECT id FROM artifacts WHERE run_id=? AND file_path=?
-         AND file_path GLOB 'chainworks://*/workflow-outputs/*' LIMIT 1",
+        "SELECT id FROM artifacts WHERE run_id=$1 AND file_path=$2
+         AND file_path LIKE 'chainworks://%/workflow-outputs/%' LIMIT 1",
     )
     .bind(run.id.to_string())
     .bind(&uri)
@@ -196,53 +206,94 @@ pub(crate) async fn freeze_approved_proposal(
 /// Replaying one claimed invocation must address the same input snapshot. A new
 /// stage attempt receives a fresh binding, even when its payload came from retry.
 pub(crate) async fn pin(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     item: &str,
     execution: AgentExecutionId,
 ) -> Result<i64> {
+    if let Some(pinned) =
+        db::session_store::pin_workflow_inputs(pool, run, item, execution).await?
+    {
+        return Ok(pinned);
+    }
     let generation = workflow_outputs::current_generation(pool, run).await?;
     let mut tx = db::writer::begin_repository_transaction(pool, "workflow_outputs.pin").await?;
-    let bound = sqlx::query_scalar(
-        "UPDATE work_items SET payload_json=json_set(payload_json,
-          '$.workflow_data_plane','forge_api_v1',
-          '$.workflow_output_generation', CASE WHEN json_extract(payload_json,'$.workflow_output_execution')=?1
-              THEN json_extract(payload_json,'$.workflow_output_generation')
-              ELSE COALESCE(json_extract(payload_json,'$.p060_input_generation'),
-                  json_extract(payload_json,'$.p113_input_generation'), ?2) END,
-          '$.workflow_output_execution',?1)
-         WHERE id=?3 AND run_id=?4 AND status='running'
-           AND (json_type(payload_json,'$.p113_input_generation') IS NULL OR (
-             json_type(payload_json,'$.p113_input_generation')='integer'
-             AND json_extract(payload_json,'$.p113_input_generation') BETWEEN 1 AND ?2
-             AND json_extract(payload_json,'$.p113_review_context.accepted_generation')=json_extract(payload_json,'$.p113_input_generation')
-             AND json_extract(payload_json,'$.p113_review_context.stage_execution_id')=json_extract(payload_json,'$.stage_execution_id')
-             AND json_extract(payload_json,'$.p113_review_context.run_id')=?4
+    const PIN: &str = "UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('workflow_data_plane','forge_api_v1','workflow_output_generation',CASE WHEN forge.field(payload_json,'$.workflow_output_execution')=$1
+              THEN forge.field(payload_json,'$.workflow_output_generation')::bigint
+              ELSE COALESCE(forge.field(payload_json,'$.p117_branch_frontier')::bigint,forge.field(payload_json,'$.p060_input_generation')::bigint,
+                  forge.field(payload_json,'$.p113_input_generation')::bigint, $2) END,'workflow_output_execution',$1::text))::text
+         WHERE id=$3 AND run_id=$4 AND status='running'
+           AND (forge.field_type(payload_json,'$.p117_branch_frontier') IS NULL OR EXISTS(
+             SELECT 1 FROM workflow_output_versions v JOIN workflow_output_generations g USING(run_id,generation)
+             WHERE v.run_id=$4 AND v.name=forge.field(payload_json,'$.p117_branch_input.name')
+               AND g.stage_execution_id=forge.field(payload_json,'$.p117_branch_input.stage_execution_id')
+               AND g.agent_execution_id IS NOT DISTINCT FROM forge.field(payload_json,'$.p117_branch_input.agent_execution_id')
+               AND v.sha256=forge.field(payload_json,'$.p117_branch_input.source_sha256')
+               AND v.generation=forge.field(payload_json,'$.p117_branch_input.producing_generation')::bigint
+               AND v.generation=(SELECT MAX(n.generation) FROM workflow_output_versions n
+                    WHERE n.run_id=v.run_id AND n.name=v.name AND n.generation<=forge.field(payload_json,'$.p117_branch_frontier')::bigint)
+               AND forge.field(payload_json,'$.p117_branch_frontier')::bigint BETWEEN v.generation AND $2))
+           AND (forge.field_type(payload_json,'$.p113_input_generation') IS NULL OR (
+             forge.field_type(payload_json,'$.p113_input_generation')='integer'
+             AND forge.field(payload_json,'$.p113_input_generation')::bigint BETWEEN 1 AND $2
+             AND forge.field(payload_json,'$.p113_review_context.accepted_generation')::bigint=forge.field(payload_json,'$.p113_input_generation')::bigint
+             AND forge.field(payload_json,'$.p113_review_context.stage_execution_id')=forge.field(payload_json,'$.stage_execution_id')
+             AND forge.field(payload_json,'$.p113_review_context.run_id')=$4
              AND EXISTS (SELECT 1 FROM agent_executions a JOIN stage_executions s ON s.id=a.stage_execution_id
-                WHERE a.id=?1 AND a.status='running' AND s.run_id=?4
-                  AND s.id=json_extract(payload_json,'$.stage_execution_id')
-                  AND a.id=json_extract(payload_json,'$.p058_claimed.agent_execution_id'))))
+                WHERE a.id=$1 AND a.status='running' AND s.run_id=$4
+                  AND s.id=forge.field(payload_json,'$.stage_execution_id')
+                  AND a.id=forge.field(payload_json,'$.p058_claimed.agent_execution_id'))))
            AND (
-           (json_type(payload_json,'$.p060_input_generation') IS NULL AND json_type(payload_json,'$.p060_input_record') IS NULL)
-           OR (json_type(payload_json,'$.p060_input_generation')='integer' AND EXISTS (
+           (forge.field_type(payload_json,'$.p060_input_generation') IS NULL AND forge.field_type(payload_json,'$.p060_input_record') IS NULL)
+           OR (forge.field_type(payload_json,'$.p060_input_generation')='integer' AND EXISTS (
              SELECT 1 FROM workflow_output_generations g JOIN workflow_output_versions v
                ON v.run_id=g.run_id AND v.generation=g.generation
-             JOIN agent_executions a ON a.id=?1 AND a.stage_execution_id=g.stage_execution_id AND a.status='running'
-             WHERE g.run_id=?4 AND g.agent_execution_id IS NULL
-               AND a.id=json_extract(payload_json,'$.p058_claimed.agent_execution_id')
-               AND g.stage_execution_id=json_extract(payload_json,'$.stage_execution_id')
-               AND g.generation=json_extract(payload_json,'$.p060_input_generation')
-               AND v.name=json_extract(payload_json,'$.p060_input_record')
+             JOIN agent_executions a ON a.id=$1 AND a.stage_execution_id=forge.field(payload_json,'$.stage_execution_id') AND a.status='running'
+             WHERE g.run_id=$4 AND g.agent_execution_id IS NULL
+               AND a.id=forge.field(payload_json,'$.p058_claimed.agent_execution_id')
+               AND g.stage_execution_id=coalesce($5,a.stage_execution_id)
+               AND ($5::text IS NULL OR (v.name='agent_selection_plan_v1' AND a.agent_id=forge.field(payload_json,'$.agent_id')))
+               AND g.generation=forge.field(payload_json,'$.p060_input_generation')::bigint
+               AND v.name=forge.field(payload_json,'$.p060_input_record')
                AND v.name IN ('agent_selection_plan_v1','review_corpus_bundle_v2'))))
-         RETURNING json_extract(payload_json,'$.workflow_output_generation')"
-    ).bind(execution.to_string()).bind(generation).bind(item).bind(run.to_string())
-        .fetch_one(&mut **tx).await.context("bind accepted inputs to the running execution")?;
+         RETURNING forge.field(payload_json,'$.workflow_output_generation')::bigint";
+    let pin = |original_pass: Option<String>| {
+        sqlx::query_scalar::<_, i64>(PIN)
+            .bind(execution.to_string())
+            .bind(generation)
+            .bind(item.to_owned())
+            .bind(run.to_string())
+            .bind(original_pass)
+    };
+    let bound =
+        if let Some(frontier) = pin(None).fetch_optional(&mut **tx).await? {
+            frontier
+        } else {
+            // The retry's running Agent belongs to its new stage. Only its proven
+            // original reviewer work can supply a selection owned by another stage.
+            let payload: String = sqlx::query_scalar(
+            "SELECT payload_json FROM work_items WHERE id=$1 AND run_id=$2 AND kind='invoke_agent'
+             AND status='running' AND forge.field_type(payload_json,'$.targeted_retry')='object'
+             AND forge.field(payload_json,'$.p060_input_record')='agent_selection_plan_v1'")
+            .bind(item).bind(run.to_string()).fetch_optional(&mut **tx).await?
+            .context("bind accepted inputs to the running execution")?;
+            let payload: serde_json::Value = serde_json::from_str(&payload)?;
+            let assignment =
+                db::repos::review_context::reviewer_assignments::resolve_assignment_conn(
+                    &mut tx, run, item, &payload,
+                )
+                .await?;
+            pin(Some(assignment.review_pass_id))
+                .fetch_one(&mut **tx)
+                .await
+                .context("bind original reviewer selection to targeted retry")?
+        };
     tx.commit().await?;
     Ok(bound)
 }
 
 pub(crate) async fn inputs(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     generation: i64,
     names: &[String],
@@ -278,7 +329,7 @@ pub(crate) async fn inputs(
 }
 
 pub(crate) async fn input_hashes(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     generation: i64,
     names: &[String],
@@ -294,7 +345,7 @@ pub(crate) async fn input_hashes(
 }
 
 pub(crate) async fn draft_basis(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &str,
     execution: &str,
@@ -329,7 +380,7 @@ pub(crate) struct Candidate {
 /// Only an interrupted read-only invocation of this exact work item can be
 /// completed from a staged response. Manual retries have a new work-item ID.
 pub(crate) async fn interrupted_submission(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &str,
     item: &str,
@@ -340,7 +391,7 @@ pub(crate) async fn interrupted_submission(
 }
 
 pub(crate) async fn current_submission(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &str,
     item: &str,
@@ -351,7 +402,7 @@ pub(crate) async fn current_submission(
 }
 
 pub(crate) async fn candidate(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     stage: &str,
     execution: &str,
@@ -446,14 +497,7 @@ pub(crate) fn captured(
         .collect())
 }
 
-/// Keep the operator's artifact list and execution-attempt readback pointing at
-/// the same immutable output versions that drive the workflow.
-pub(crate) async fn index_accepted(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    req: &CommitOutputs<'_>,
-    generation: i64,
-    declared: &[DeclaredOutput],
-) -> Result<()> {
+pub(crate) fn artifact_schemas(declared: &[DeclaredOutput]) -> serde_json::Value {
     let mut schemas = serde_json::Map::new();
     for output in declared {
         let schema = output.schema.as_ref();
@@ -471,27 +515,34 @@ pub(crate) async fn index_accepted(
             schemas.insert(name.clone(), serde_json::json!([contract, "markdown"]));
         }
     }
-    let run = req.run_id.to_string();
-    sqlx::query("INSERT INTO artifacts
-         (id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,
-          provider,model,created_at,is_pinned,agent_execution_id)
-         SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)
-                    ||'-8'||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6))),
-          v.run_id,s.stage_id,COALESCE(a.agent_id,'system'),v.name,info.value ->> 0,info.value ->> 1,
-          'chainworks://runs/'||v.run_id||'/workflow-outputs/'||v.generation||'/'||v.name,
-          v.sha256,o.size_bytes,COALESCE(a.provider,'control_plane'),a.model,g.created_at,0,a.id
-         FROM workflow_output_versions v
-         JOIN workflow_output_generations g USING(run_id,generation)
-         JOIN workflow_output_objects o USING(sha256)
-         JOIN stage_executions s ON s.id=g.stage_execution_id
-         LEFT JOIN agent_executions a ON a.id=g.agent_execution_id
-         JOIN json_each(?3) info ON info.key=v.name
-         WHERE v.run_id=?1 AND v.generation=?2 AND NOT EXISTS
-            (SELECT 1 FROM artifacts old WHERE old.run_id=v.run_id AND old.name=v.name
-             AND old.file_path GLOB 'chainworks://*/workflow-outputs/*' AND
-             old.file_path='chainworks://runs/'||v.run_id||'/workflow-outputs/'||v.generation||'/'||v.name)")
-        .bind(run).bind(generation).bind(serde_json::Value::Object(schemas).to_string())
-        .execute(&mut **tx).await?;
+    serde_json::Value::Object(schemas)
+}
+
+/// Keep the operator's artifact list and execution-attempt readback pointing at
+/// the same immutable output versions that drive the workflow.
+pub(crate) async fn index_accepted(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    req: &CommitOutputs<'_>,
+    generation: i64,
+    declared: &[DeclaredOutput],
+) -> Result<()> {
+    if req.outputs.contains_key("run_report") {
+        let finalizer: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM workflow_output_submissions d
+             JOIN stage_executions s ON s.id=d.stage_execution_id AND s.run_id=d.run_id
+             WHERE d.run_id=$1 AND d.stage_execution_id=$2 AND d.agent_execution_id=$3
+               AND d.task_name='finalize_run_and_produce_receipts'
+               AND (s.stage_type='end' OR s.stage_id='state_12_workflow_complete'))",
+        ).bind(req.run_id.to_string()).bind(req.stage_execution_id).bind(req.agent_execution_id)
+         .fetch_one(&mut **tx).await?;
+        if finalizer {
+            db::repos::human_files::register_output_tx(
+                tx, req.run_id, generation, "run_report", "Run report", "application/json",
+                &format!("final-report:{generation}"), None,
+            ).await?;
+        }
+    }
+    workflow_outputs::native::index_artifacts(tx, &req.run_id.to_string(), generation, &artifact_schemas(declared)).await?;
     let mut projected = false;
     for output in declared {
         let Some(schema) = &output.schema else {
@@ -510,8 +561,8 @@ pub(crate) async fn index_accepted(
             req.run_id, output.output_name
         );
         let id: String = sqlx::query_scalar(
-            "SELECT id FROM artifacts WHERE run_id=? AND file_path=?
-                AND file_path GLOB 'chainworks://*/workflow-outputs/*'",
+            "SELECT id FROM artifacts WHERE run_id=$1 AND file_path=$2
+                AND file_path LIKE 'chainworks://%/workflow-outputs/%'",
         )
         .bind(req.run_id.to_string())
         .bind(&uri)
@@ -533,8 +584,8 @@ pub(crate) async fn index_accepted(
         db::repos::artifact_contracts::rebuild_run_state_projection_tx(tx, req.run_id).await?;
     }
     let review_context_v1: bool = sqlx::query_scalar(
-        "SELECT COALESCE(json_extract(workflow_snapshot_json, '$.workflow.review_context_contract_version') = 'v1', 0)
-         FROM runs WHERE id = ?",
+        "SELECT COALESCE(forge.field(workflow_snapshot_json,'$.workflow.review_context_contract_version') = 'v1', false)
+         FROM runs WHERE id = $1",
     )
     .bind(req.run_id.to_string())
     .fetch_one(&mut **tx)
@@ -558,7 +609,7 @@ pub(crate) async fn index_accepted(
 }
 
 async fn index_contract(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     req: &CommitOutputs<'_>,
     contract: &str,
     name: &str,
@@ -601,7 +652,7 @@ async fn index_contract(
     }
     let lineage: Option<(String,Option<String>)> = sqlx::query_as(
         "SELECT source_work_item_id,current_session_generation_id FROM artifact_source_generation_claims
-         WHERE run_id=? AND stage_execution_id=? AND agent_execution_id=? LIMIT 1"
+         WHERE run_id=$1 AND stage_execution_id=$2 AND agent_execution_id=$3 LIMIT 1"
     ).bind(req.run_id.to_string()).bind(req.stage_execution_id).bind(req.agent_execution_id)
         .fetch_optional(&mut **tx).await?;
     let (work, session) = lineage
@@ -634,7 +685,7 @@ async fn index_contract(
 
 /// System evaluators declare their own JSON contracts and share the accepted artifact index.
 pub(crate) async fn index_system_json(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     req: &CommitOutputs<'_>,
     generation: i64,
     contracts: &[(&str, &str)],
@@ -668,3 +719,6 @@ pub(crate) async fn index_system_json(
         .collect();
     index_accepted(tx, req, generation, &declared).await
 }
+
+#[cfg(test)]
+mod assignment_retry_tests;

@@ -1,7 +1,8 @@
 use anyhow::Result;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
+use tokio::sync::{Notify, futures::Notified};
 
 use chrono::Utc;
 use db::repos::{scheduler, work_items};
@@ -12,40 +13,118 @@ use domain::provider::InvokeAgentCapacityConfig;
 
 use crate::event_bus::EventSender;
 
+/// Observe only a successful durable enqueue acknowledgment, never row staging.
+/// The clock is process-local elapsed wall time, not CPU time or SQL commit time.
+pub(crate) fn trace_advance_enqueued(
+    run_id: Option<RunId>,
+    work_item_id: &str,
+    origin: &'static str,
+    command_journal_id: Option<&str>,
+    requested_mono_us: u64,
+    acknowledged_mono_us: u64,
+) {
+    tracing::info!(
+        advance_event = "enqueue_committed",
+        event_version = 1,
+        run_id = %run_id.map(|id| id.to_string()).unwrap_or_default(),
+        work_item_id_hash = %db::writer::owner::trace_item_id(work_item_id),
+        work_item_attempt = 0,
+        origin,
+        command_journal_id_hash = %command_journal_id.map(db::writer::owner::trace_item_id).unwrap_or_default(),
+        submitted_mono_us = requested_mono_us,
+        event_mono_us = acknowledged_mono_us,
+        enqueue_elapsed_us = acknowledged_mono_us.saturating_sub(requested_mono_us),
+        "AdvanceRun enqueue committed"
+    );
+}
+
+#[derive(Default)]
+pub(crate) struct StartupProjectionJobs {
+    // Each run submits a fan-out of projection writes to this queue's writer.
+    // Wait here, before any write is timed or any connection is reserved.
+    pub(crate) rebuild: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) handles: Vec<tokio::task::JoinHandle<()>>,
+    // Sticky across cancelled/resumed drains, including after a failed job was removed.
+    pub(crate) join_failure: Option<String>,
+    pub(crate) closed: bool,
+}
+
 #[derive(Clone)]
 pub struct WorkQueue {
-    pool: SqlitePool,
+    startup_projection_jobs: Arc<tokio::sync::Mutex<StartupProjectionJobs>>,
+    pool: PgPool,
     events: Option<EventSender>,
     capacity_config: Arc<InvokeAgentCapacityConfig>,
+    ready: Arc<Notify>,
+    diagnostic_family_seq: u64,
+    diagnostic_hint_generation: Arc<std::sync::atomic::AtomicU64>,
+    diagnostic_store_hash: Option<String>,
+}
+
+fn next_queue_diagnostic_family() -> u64 {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1)
 }
 
 impl WorkQueue {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self::with_capacity(pool, InvokeAgentCapacityConfig::default())
-    }
-
-    pub fn with_capacity(pool: SqlitePool, capacity_config: InvokeAgentCapacityConfig) -> Self {
+    pub fn new(pool: PgPool) -> Self {
+        let diagnostic_store_hash = db::writer::owner::diagnostic_store_hash(&pool);
         Self {
             pool,
             events: None,
-            capacity_config: Arc::new(capacity_config),
+            capacity_config: Arc::new(InvokeAgentCapacityConfig::default()),
+            ready: Arc::new(Notify::new()),
+            diagnostic_family_seq: next_queue_diagnostic_family(),
+            diagnostic_hint_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            diagnostic_store_hash,
+            startup_projection_jobs: Arc::new(tokio::sync::Mutex::new(StartupProjectionJobs::default())),
         }
     }
 
-    pub fn with_events(pool: SqlitePool, events: EventSender) -> Self {
+    pub fn with_events(pool: PgPool, events: EventSender) -> Self {
         Self::with_events_and_capacity(pool, events, InvokeAgentCapacityConfig::default())
     }
 
     pub fn with_events_and_capacity(
-        pool: SqlitePool,
+        pool: PgPool,
         events: EventSender,
         capacity_config: InvokeAgentCapacityConfig,
     ) -> Self {
+        let diagnostic_store_hash = db::writer::owner::diagnostic_store_hash(&pool);
         Self {
             pool,
             events: Some(events),
             capacity_config: Arc::new(capacity_config),
+            ready: Arc::new(Notify::new()),
+            diagnostic_family_seq: next_queue_diagnostic_family(),
+            diagnostic_hint_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            diagnostic_store_hash,
+            startup_projection_jobs: Arc::new(tokio::sync::Mutex::new(StartupProjectionJobs::default())),
         }
+    }
+
+    pub(crate) fn startup_projection_jobs(&self) -> &tokio::sync::Mutex<StartupProjectionJobs> {
+        &self.startup_projection_jobs
+    }
+
+    /// Lossy latency hint only: durable claim and timer remain authoritative.
+    pub(crate) fn notify_ready(&self) {
+        let hint_generation = self.diagnostic_hint_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
+        self.ready.notify_one();
+        tracing::trace!(target: "chainworks_queue_diagnostic",
+            diagnostic_event = "queue_hint", event_version = 1,
+            queue_family_seq = self.diagnostic_family_seq, hint_generation,
+            store_hash = self.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
+            event_mono_us = db::writer::owner::trace_mono_us(), "Queue turn diagnostic");
+    }
+
+    pub(crate) fn diagnostic_family_seq(&self) -> u64 { self.diagnostic_family_seq }
+    pub(crate) fn diagnostic_hint_generation(&self) -> u64 {
+        self.diagnostic_hint_generation.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn ready_notified(&self) -> Notified<'_> {
+        self.ready.notified()
     }
 
     pub async fn enqueue(
@@ -68,7 +147,15 @@ impl WorkQueue {
             attempt_count: 0,
             last_error: None,
         };
-        work_items::enqueue(&self.pool, &item).await
+        let requested_mono_us = db::writer::owner::trace_mono_us();
+        work_items::enqueue(&self.pool, &item).await?;
+        let acknowledged_mono_us = db::writer::owner::trace_mono_us();
+        self.notify_ready();
+        if item.kind == WorkItemKind::AdvanceRun {
+            trace_advance_enqueued(item.run_id, &item.id, "work_queue.enqueue", None,
+                requested_mono_us, acknowledged_mono_us);
+        }
+        Ok(())
     }
 
     pub async fn enqueue_with_id(
@@ -92,11 +179,26 @@ impl WorkQueue {
             attempt_count: 0,
             last_error: None,
         };
-        work_items::enqueue(&self.pool, &item).await
+        let requested_mono_us = db::writer::owner::trace_mono_us();
+        work_items::enqueue(&self.pool, &item).await?;
+        let acknowledged_mono_us = db::writer::owner::trace_mono_us();
+        self.notify_ready();
+        if item.kind == WorkItemKind::AdvanceRun {
+            trace_advance_enqueued(item.run_id, &item.id, "work_queue.enqueue_with_id", None,
+                requested_mono_us, acknowledged_mono_us);
+        }
+        Ok(())
     }
 
     pub async fn claim_next(&self) -> Result<Option<WorkItem>> {
         work_items::claim_next_non_invoke(&self.pool).await
+    }
+
+    pub(crate) async fn claim_noninvoke_prefix(
+        &self, claims: &db::writer::owner::AdvanceClaims,
+        is_stopping: impl FnMut() -> bool + Send,
+    ) -> Result<work_items::NoninvokeClaimPrefix> {
+        work_items::claim_noninvoke_prefix(&self.pool, claims, is_stopping).await
     }
 
     pub fn invoke_agent_capacity_config(&self) -> InvokeAgentCapacityConfig {
@@ -119,6 +221,7 @@ impl WorkQueue {
             &self.capacity_config,
         )
         .await?;
+        self.notify_ready();
         self.publish_scheduler_notification(result);
         Ok(())
     }
@@ -141,6 +244,7 @@ impl WorkQueue {
         else {
             return Ok(false);
         };
+        self.notify_ready();
         self.publish_scheduler_notification(refresh);
         Ok(true)
     }
@@ -163,6 +267,7 @@ impl WorkQueue {
             &self.capacity_config,
         )
         .await?;
+        self.notify_ready();
         self.publish_scheduler_notification(result);
         Ok(())
     }
@@ -191,9 +296,21 @@ impl WorkQueue {
         )
         .await?;
         if requeued {
+            self.notify_ready();
             self.refresh_scheduler_projection().await?;
         }
         Ok(requeued)
+    }
+
+    pub async fn requeue_running_advance_item(&self, id: &str, reason: &str) -> Result<bool> {
+        let requeued =
+            work_items::requeue_running_advance_work_item_by_id(&self.pool, id, Utc::now(), reason)
+                .await?;
+        if requeued > 0 {
+            self.notify_ready();
+            self.refresh_scheduler_projection().await?;
+        }
+        Ok(requeued > 0)
     }
 
     pub async fn refresh_scheduler_projection(&self) -> Result<()> {

@@ -6,10 +6,10 @@ use domain::{
 use engine::{
     command_handler::CommandHandler, event_bus, orchestrator::Orchestrator, work_queue::WorkQueue,
 };
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
-async fn source() -> (SqlitePool, RunId) {
-    let pool = db::pool::create_pool("sqlite::memory:").await.unwrap();
+async fn source() -> (PgPool, RunId) {
+    let pool = pg_fixture::open("").await.unwrap();
     db::writer::register_shared_writer(
         &pool,
         std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
@@ -17,9 +17,9 @@ async fn source() -> (SqlitePool, RunId) {
     .await
     .unwrap();
     let (idea, run) = (uuid::Uuid::new_v4().to_string(), RunId::new());
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Source','Body','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Source','Body','2026-09-20T00:00:00Z')")
         .bind(&idea).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','workflow','Workflow','/unused-p039-fixture','/unused-p039-fixture/meta','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'blocked','workflow','Workflow','/unused-p039-fixture','/unused-p039-fixture/meta','2026-09-20T00:00:00Z')")
         .bind(run.to_string()).bind(idea).execute(&pool).await.unwrap();
     reserve(
         &pool,
@@ -68,11 +68,11 @@ async fn source_commands_stop_before_journal_or_retry_idempotency_writes() {
             .expect("source mutation must be denied");
         assert!(err.to_string().contains("continuation_in_progress"));
         assert_eq!(
-            sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
+            pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
             1
         );
         assert_eq!(
-            sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_idempotency"),
+            pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_idempotency"),
             0
         );
     }
@@ -93,7 +93,7 @@ async fn orchestrator_rejects_fenced_source_before_workflow_or_flat_execution() 
         .to_string()
         .contains("continuation_in_progress"));
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM stage_executions"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM stage_executions"),
         0
     );
 }
@@ -167,11 +167,11 @@ async fn every_run_scoped_recovery_command_stops_before_business_admission() {
         );
     }
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM stage_executions"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM stage_executions"),
         0
     );
 }
@@ -211,11 +211,11 @@ async fn start_run_cannot_probe_files_or_create_a_sibling_for_a_reserved_idea() 
         "{err}"
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
         1
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM command_journal"),
         1
     );
 }
@@ -264,7 +264,7 @@ async fn actual_startup_recovery_keeps_reserved_source_historical_and_never_requ
         serde_json::to_value(after).unwrap()
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items WHERE run_id=?")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items WHERE run_id=$1")
             .bind(run.to_string())
             .fetch_one(&pool)
             .await
@@ -272,7 +272,7 @@ async fn actual_startup_recovery_keeps_reserved_source_historical_and_never_requ
         0
     );
     assert_eq!(
-        sqlite_fixture::scalar!(i64; &pool, "SELECT COUNT(*) FROM provider_sessions"),
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM provider_sessions"),
         0
     );
     assert!(
@@ -280,4 +280,9 @@ async fn actual_startup_recovery_keeps_reserved_source_historical_and_never_requ
             .await
             .is_err()
     );
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

@@ -99,19 +99,21 @@
 //! The write returns `WriteFailed` and the file is flagged for manual reconcile via
 //! `storage.reconcile_evidence_orphans`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{TimeZone, Utc};
 use sha2::Digest;
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Postgres, PgPool, Transaction};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
+
+pub mod owner;
 
 tokio::task_local! {
     /// P087: Propagate hot-read cancellation tokens through the task hierarchy.
@@ -135,7 +137,7 @@ const TX_DURATION_SAMPLE_LIMIT: usize = 1024;
 /// P075-SEC-MED-001: callers may encode evidence paths, run IDs, or producer-specific
 /// values in idempotency keys. Hashing before logging prevents sensitive path fragments
 /// from appearing in runtime log output while still allowing incident triage.
-fn hash_idempotency_key(key: &str) -> String {
+pub(crate) fn hash_idempotency_key(key: &str) -> String {
     let hash = sha2::Sha256::digest(key.as_bytes());
     hash[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -146,7 +148,7 @@ fn hash_idempotency_key(key: &str) -> String {
 
 /// The database work to execute for a write operation.
 ///
-/// Receives a `SqlitePool` clone and executes the SQL (calling
+/// Receives a `PgPool` clone and executes the SQL (calling
 /// `begin_immediate_with_retry` internally per the P061 contract).
 /// Returns the number of rows affected on success.
 ///
@@ -156,7 +158,7 @@ fn hash_idempotency_key(key: &str) -> String {
 /// caller times out or drops the future.
 pub type WriteWork = Box<
     dyn FnOnce(
-            SqlitePool,
+            PgPool,
             tokio_util::sync::CancellationToken,
         ) -> Pin<Box<dyn Future<Output = anyhow::Result<u32>> + Send + 'static>>
         + Send,
@@ -164,7 +166,7 @@ pub type WriteWork = Box<
 
 pub type TransactionWork<T> = Box<
     dyn for<'tx> FnOnce(
-            &'tx mut Transaction<'_, Sqlite>,
+            &'tx mut Transaction<'_, Postgres>,
         )
             -> Pin<Box<dyn Future<Output = anyhow::Result<(T, u32)>> + Send + 'tx>>
         + Send
@@ -174,7 +176,7 @@ pub type TransactionWork<T> = Box<
 /// Box a generic closure into a [`WriteWork`].
 pub fn make_work<W, Fut>(f: W) -> WriteWork
 where
-    W: FnOnce(SqlitePool) -> Fut + Send + 'static,
+    W: FnOnce(PgPool) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<u32>> + Send + 'static,
 {
     Box::new(|pool, _| Box::pin(f(pool)))
@@ -183,7 +185,7 @@ where
 /// P087: Box a cancellable closure into a [`WriteWork`].
 pub fn make_cancellable_work<W, Fut>(f: W) -> WriteWork
 where
-    W: FnOnce(SqlitePool, tokio_util::sync::CancellationToken) -> Fut + Send + 'static,
+    W: FnOnce(PgPool, tokio_util::sync::CancellationToken) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<u32>> + Send + 'static,
 {
     Box::new(|pool, cancel| Box::pin(f(pool, cancel)))
@@ -218,6 +220,16 @@ pub fn class_a_operation(
         observed_at: None,
     }
 }
+
+tokio::task_local! {
+    /// Only the background invalidation consumer can leave a rebuild pending
+    /// at admission. An explicit rebuild must still report its real outcome.
+    pub(crate) static PROJECTION_DRAIN: ();
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("projection_snapshot_busy")]
+pub(crate) struct ProjectionSnapshotBusy;
 
 pub fn repository_transaction_operation(operation_name: &'static str) -> WriteOperation {
     if operation_name.starts_with("projections.") {
@@ -274,57 +286,58 @@ pub fn repository_transaction_operation(operation_name: &'static str) -> WriteOp
     class_a_operation(operation_name, WriteLane::CriticalBarrier, operation_name)
 }
 
-static SHARED_WRITERS: OnceLock<Mutex<HashMap<String, Arc<DbWriter>>>> = OnceLock::new();
-
-fn pool_registry_key(pool: &SqlitePool) -> Option<(String, bool)> {
-    let options = pool.connect_options();
-    let filename = options.get_filename().to_string_lossy().trim().to_string();
-    if filename.is_empty() || filename == ":memory:" || filename.starts_with("file:sqlx-in-memory-")
-    {
-        Some((format!("in-memory:{:p}", Arc::as_ptr(&options)), false))
-    } else {
-        Some((filename, true))
+/// Scope the writer to this admission. A recovered namespace may retain
+/// its UUID on another server and must never inherit the old command pool.
+pub async fn register_shared_writer(pool: &PgPool, writer: Arc<DbWriter>) -> anyhow::Result<()> {
+    let store=crate::session_store::get(pool).ok_or_else(||anyhow::anyhow!("execution_owner_required"))?;
+    anyhow::ensure!(!pool.is_closed() && !writer.pool.is_closed() &&
+        crate::session_store::get(&writer.pool).is_some_and(|s|Arc::ptr_eq(&s,&store)),
+        "writer_owner_mismatch");
+    let mut slot=store.writer.lock().expect("writer slot poisoned");
+    if let Some(prior)=slot.upgrade() {
+        if Arc::ptr_eq(&prior,&writer) { return Ok(()); }
+        anyhow::ensure!(prior.pool.is_closed(),"writer_already_registered");
     }
-}
-
-pub async fn register_shared_writer(
-    pool: &SqlitePool,
-    writer: Arc<DbWriter>,
-) -> anyhow::Result<()> {
-    let Some((key, _file_backed)) = pool_registry_key(pool) else {
-        return Ok(());
-    };
-    SHARED_WRITERS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .expect("shared DbWriter registry lock poisoned")
-        .insert(key, writer);
+    *slot=Arc::downgrade(&writer);
+    // The slot cannot form a strong cycle through the pool's admission
+    // callbacks. Drop the writer on close or runtime teardown.
+    tokio::spawn(async move {
+        writer.pool.close_event().await;
+        drop(writer);
+    });
     Ok(())
 }
 
-pub async fn shared_writer_for(pool: &SqlitePool) -> Option<Arc<DbWriter>> {
-    let (key, _file_backed) = pool_registry_key(pool)?;
-    let registry = SHARED_WRITERS.get_or_init(|| Mutex::new(HashMap::new()));
-    let guard = registry
-        .lock()
-        .expect("shared DbWriter registry lock poisoned");
-    guard.get(&key).cloned()
+pub async fn shared_writer_for(pool:&PgPool) -> Option<Arc<DbWriter>> {
+    if pool.is_closed() { return None; }
+    let store=crate::session_store::get(pool)?;
+    let writer=store.writer.lock().expect("writer slot poisoned").upgrade()?;
+    (!writer.pool.is_closed()).then_some(writer)
+}
+
+async fn registered(pool:&PgPool,context:&'static str) -> anyhow::Result<Arc<DbWriter>> {
+    shared_writer_for(pool).await.ok_or_else(||anyhow::anyhow!(
+        "P075 shared DbWriter is not registered for {context}"))
+}
+
+pub(crate) async fn require_dispatch(pool:&PgPool) -> anyhow::Result<()> {
+    let writer = registered(pool, "work_items.claim_next").await?;
+    anyhow::ensure!(!writer.shutdown_in_progress.load(Ordering::Acquire), "shutdown_admission_denied");
+    Ok(())
 }
 
 pub async fn begin_registered_immediate_transaction<'pool>(
-    pool: &'pool SqlitePool,
+    pool: &'pool PgPool,
     op: WriteOperation,
     context: &'static str,
 ) -> anyhow::Result<QueuedTransaction> {
-    let cancel = CANCELLATION_TOKEN
-        .try_with(|c| c.clone())
-        .unwrap_or_else(|_| CancellationToken::new());
+    let cancel = owner::cancellation();
 
     begin_registered_immediate_transaction_cancellable(pool, op, context, cancel).await
 }
 
 pub async fn begin_registered_immediate_transaction_cancellable<'pool>(
-    pool: &'pool SqlitePool,
+    pool: &'pool PgPool,
     op: WriteOperation,
     context: &'static str,
     cancel: tokio_util::sync::CancellationToken,
@@ -335,27 +348,12 @@ pub async fn begin_registered_immediate_transaction_cancellable<'pool>(
             rejected.as_str()
         );
     }
-    if let Some(writer) = shared_writer_for(pool).await {
-        return writer
-            .begin_immediate_transaction_cancellable(op, context, cancel)
-            .await;
-    }
-    let Some((_key, file_backed)) = pool_registry_key(pool) else {
-        anyhow::bail!("P075 shared DbWriter registry key unavailable for {context}");
-    };
-    if file_backed {
-        anyhow::bail!("P075 shared DbWriter is not registered for {context}");
-    }
-    let writer = Arc::new(DbWriter::new(pool.clone()));
-    let mut tx = writer
-        .begin_immediate_transaction_cancellable(op, context, cancel)
-        .await?;
-    tx.attach_owner(writer);
-    Ok(tx)
+    registered(pool,context).await?
+        .begin_immediate_transaction_cancellable(op,context,cancel).await
 }
 
 pub async fn begin_repository_transaction<'pool>(
-    pool: &'pool SqlitePool,
+    pool: &'pool PgPool,
     operation_name: &'static str,
 ) -> anyhow::Result<QueuedTransaction> {
     begin_registered_immediate_transaction(
@@ -367,7 +365,7 @@ pub async fn begin_repository_transaction<'pool>(
 }
 
 pub async fn begin_repository_transaction_cancellable<'pool>(
-    pool: &'pool SqlitePool,
+    pool: &'pool PgPool,
     operation_name: &'static str,
     cancel: tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<QueuedTransaction> {
@@ -380,8 +378,44 @@ pub async fn begin_repository_transaction_cancellable<'pool>(
     .await
 }
 
+pub async fn execute_repository_unit_operation(
+    pool: &PgPool,
+    op: WriteOperation,
+    context: &'static str,
+    work: WriteWork,
+) -> anyhow::Result<()> {
+    if let Err(rejected) = op.validate() {
+        anyhow::bail!(
+            "DbWriter rejected {context} before submit: {}",
+            rejected.as_str()
+        );
+    }
+    let result = registered(pool,context).await?.submit_work(op,work).await;
+    match result {
+        WriteResult::Committed | WriteResult::Coalesced | WriteResult::DroppedTelemetry => Ok(()),
+        WriteResult::WriteRejected { reason, .. } => {
+            anyhow::bail!("DbWriter rejected {context}: {reason}")
+        }
+        other => anyhow::bail!("DbWriter {context} did not commit: {}", other.as_str()),
+    }
+}
+
+pub async fn execute_repository_unit_write(
+    pool: &PgPool,
+    operation_name: &'static str,
+    work: WriteWork,
+) -> anyhow::Result<()> {
+    execute_repository_unit_operation(
+        pool,
+        repository_transaction_operation(operation_name),
+        operation_name,
+        work,
+    )
+    .await
+}
+
 pub async fn execute_repository_transaction_operation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     op: WriteOperation,
     context: &'static str,
     work: TransactionWork<()>,
@@ -392,19 +426,7 @@ pub async fn execute_repository_transaction_operation(
             rejected.as_str()
         );
     }
-    if let Some(writer) = shared_writer_for(pool).await {
-        return writer.submit_unit_transaction(op, context, work).await;
-    }
-    let Some((_key, file_backed)) = pool_registry_key(pool) else {
-        anyhow::bail!("P075 shared DbWriter registry key unavailable for {context}");
-    };
-    if file_backed {
-        anyhow::bail!("P075 shared DbWriter is not registered for {context}");
-    }
-    let writer = Arc::new(DbWriter::new(pool.clone()));
-    let result = writer.submit_unit_transaction(op, context, work).await;
-    writer.shutdown().await;
-    result
+    registered(pool,context).await?.submit_unit_transaction(op,context,work).await
 }
 
 #[macro_export]
@@ -423,26 +445,68 @@ macro_rules! execute_repository_write {
     }};
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static PAUSE_SCOPED_SUBMIT_ACK: std::sync::Arc<tokio::sync::Notify>;
+    pub(crate) static PAUSE_PREPARE_ACK: std::sync::Arc<tokio::sync::Notify>;
+}
+
+/// Synchronous notification owned by the worker once it receives Commit.
+pub(crate) type CommitNotice = Box<dyn FnOnce() + Send + 'static>;
+
 enum QueuedTransactionFinish {
-    Commit(Transaction<'static, Sqlite>),
-    Rollback(Transaction<'static, Sqlite>),
+    Commit(
+        Transaction<'static, Postgres>,
+        Option<CommitNotice>,
+        Vec<crate::session_store::AdvanceAction>,
+        Option<String>,
+    ),
+    Rollback(Transaction<'static, Postgres>),
 }
 
 pub struct QueuedTransaction {
-    tx: Option<Transaction<'static, Sqlite>>,
+    scheduler_store: Option<Arc<crate::session_store::Store>>,
+    scheduler_report: Option<String>,
+    advance_actions: Option<Vec<crate::session_store::AdvanceAction>>,
+    tx: Option<Transaction<'static, Postgres>>,
     finish_tx: Option<oneshot::Sender<QueuedTransactionFinish>>,
     result_rx: Option<oneshot::Receiver<WriteResult>>,
-    owned_writer: Option<Arc<DbWriter>>,
     context: &'static str,
     _cancel_guard: tokio_util::sync::DropGuard,
 }
 
 impl QueuedTransaction {
-    fn attach_owner(&mut self, writer: Arc<DbWriter>) {
-        self.owned_writer = Some(writer);
+    pub(crate) fn scheduler_store(&self) -> Option<Arc<crate::session_store::Store>> {
+        self.scheduler_store.clone()
     }
 
-    pub async fn commit(mut self) -> anyhow::Result<()> {
+    /// The report belongs to this control transaction. No notification
+    /// leaves the caller before commit succeeds. Dropping it discards both.
+    pub(crate) fn stage_scheduler(&mut self, report: String) -> anyhow::Result<()> {
+        anyhow::ensure!(self.scheduler_store.is_some(), "scheduler_store_required");
+        anyhow::ensure!(self.scheduler_report.is_none(), "scheduler_report_already_staged");
+        self.scheduler_report = Some(report);
+        Ok(())
+    }
+
+    /// Carry coupled dispatch changes to the PostgreSQL commit. A dropped or
+    /// rejected transaction discards the batch without publishing a task.
+    pub fn stage_advance_action(&mut self, action: crate::session_store::AdvanceAction) -> bool {
+        if let Some(batch) = &mut self.advance_actions {
+            batch.push(action);
+            return true;
+        }
+        false
+    }
+
+    pub async fn commit(self) -> anyhow::Result<()> {
+        self.commit_with_notice(None).await
+    }
+
+    pub(crate) async fn commit_with_notice(
+        mut self,
+        notice: Option<CommitNotice>,
+    ) -> anyhow::Result<()> {
         let tx = self
             .tx
             .take()
@@ -452,8 +516,22 @@ impl QueuedTransaction {
             .take()
             .ok_or_else(|| anyhow::anyhow!("queued transaction finish channel missing"))?;
         finish_tx
-            .send(QueuedTransactionFinish::Commit(tx))
+            .send(QueuedTransactionFinish::Commit(tx, notice, self.advance_actions.take().unwrap_or_default(), self.scheduler_report.take()))
             .map_err(|_| anyhow::anyhow!("queued transaction worker dropped before commit"))?;
+        #[cfg(test)]
+        if self.context == "execution_source_scopes.prepare" {
+            if let Ok(reached) = PAUSE_PREPARE_ACK.try_with(std::sync::Arc::clone) {
+                reached.notify_one();
+                std::future::pending::<()>().await;
+            }
+        }
+        #[cfg(test)]
+        if self.context == "workflow_outputs.submit" {
+            if let Ok(reached) = PAUSE_SCOPED_SUBMIT_ACK.try_with(std::sync::Arc::clone) {
+                reached.notify_one();
+                std::future::pending::<()>().await;
+            }
+        }
         self.await_result().await
     }
 
@@ -496,15 +574,12 @@ impl QueuedTransaction {
             ),
             Err(_) => anyhow::bail!("DbWriter queued transaction worker dropped result"),
         };
-        if let Some(writer) = self.owned_writer.take() {
-            writer.shutdown().await;
-        }
         result
     }
 }
 
 impl Deref for QueuedTransaction {
-    type Target = Transaction<'static, Sqlite>;
+    type Target = Transaction<'static, Postgres>;
 
     fn deref(&self) -> &Self::Target {
         self.tx
@@ -691,6 +766,9 @@ struct CoalescedEntry {
     /// (LIFT-REL-08). Used for last-writer-wins ordering.
     mono_counter: u64,
     cancellation_token: tokio_util::sync::CancellationToken,
+    diagnostic_owner: Option<owner::DiagnosticOwnerTrace>,
+    diagnostic_turn: Option<owner::DiagnosticQueueTurn>,
+    submitted_mono_us: u64,
 }
 
 /// Class B coalescing buffer: holds pending writes keyed by `idempotency_key`.
@@ -737,6 +815,9 @@ struct LaneMessage {
     result_tx: oneshot::Sender<WriteResult>,
     enqueued_at: Instant,
     cancellation_token: tokio_util::sync::CancellationToken,
+    diagnostic_owner: Option<owner::DiagnosticOwnerTrace>,
+    diagnostic_turn: Option<owner::DiagnosticQueueTurn>,
+    submitted_mono_us: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -745,6 +826,8 @@ struct LaneMessage {
 
 /// Shared alive/heartbeat state. Exposed for storageHealth in Phase 6.
 pub struct DbWriterHeartbeat {
+    diagnostic_actor_seq: u64,
+    diagnostic_store_hash: Option<String>,
     /// True after the first heartbeat tick; set false by the supervisor on stall.
     pub alive: AtomicBool,
     /// Monotonic ns since process start of last heartbeat beat.
@@ -806,6 +889,8 @@ impl DbWriterHeartbeat {
         const ZERO_U64: AtomicU64 = AtomicU64::new(0);
         const ZERO_I64: AtomicI64 = AtomicI64::new(0);
         Self {
+            diagnostic_actor_seq: 0,
+            diagnostic_store_hash: None,
             alive: AtomicBool::new(false),
             last_beat_ns: AtomicU64::new(0),
             last_beat_wall_ms: AtomicI64::new(0),
@@ -820,6 +905,14 @@ impl DbWriterHeartbeat {
             transaction_duration_ms: Mutex::new(VecDeque::new()),
             origin: Instant::now(),
         }
+    }
+
+    fn for_diagnostic_actor(store_hash: Option<String>) -> Self {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let mut heartbeat = Self::new();
+        heartbeat.diagnostic_actor_seq = SEQUENCE.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        heartbeat.diagnostic_store_hash = store_hash;
+        heartbeat
     }
 
     fn now_ns(&self) -> u64 {
@@ -962,7 +1055,7 @@ fn percentile(mut values: Vec<u64>, percentile: usize) -> Option<u64> {
 pub struct DbWriter {
     /// Stored for test-only pool() access (P075-SEC-HIGH-001).
     #[allow(dead_code)]
-    pool: SqlitePool,
+    pool: PgPool,
     critical_barrier_tx: mpsc::Sender<LaneMessage>,
     operator_command_tx: mpsc::Sender<LaneMessage>,
     projection_invalidation_tx: mpsc::Sender<LaneMessage>,
@@ -988,7 +1081,7 @@ impl DbWriter {
     ///
     /// Must be called within a tokio async context (e.g. inside `#[tokio::main]`
     /// or `#[tokio::test]`).
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: PgPool) -> Self {
         let (cb_tx, cb_rx) = mpsc::channel(WriteLane::CriticalBarrier.capacity());
         let (oc_tx, oc_rx) = mpsc::channel(WriteLane::OperatorCommand.capacity());
         let (pi_tx, pi_rx) = mpsc::channel(WriteLane::ProjectionInvalidation.capacity());
@@ -998,7 +1091,7 @@ impl DbWriter {
         let (tr_tx, tr_rx) = mpsc::channel(WriteLane::TelemetryRollup.capacity());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let shutdown_in_progress = Arc::new(AtomicBool::new(false));
-        let heartbeat = Arc::new(DbWriterHeartbeat::new());
+        let heartbeat = Arc::new(DbWriterHeartbeat::for_diagnostic_actor(owner::diagnostic_store_hash(&pool)));
         let coalescing = Arc::new(Mutex::new(CoalescingBuffer::new()));
         let class_b_mono = Arc::new(AtomicU64::new(0));
 
@@ -1057,12 +1150,10 @@ impl DbWriter {
     /// submissions are still accepted for the duration of the Class A drain budget.
     pub async fn submit<W, Fut>(&self, op: WriteOperation, work: W) -> WriteResult
     where
-        W: FnOnce(SqlitePool) -> Fut + Send + 'static,
+        W: FnOnce(PgPool) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<u32>> + Send + 'static,
     {
-        let cancel = CANCELLATION_TOKEN
-            .try_with(|c| c.clone())
-            .unwrap_or_else(|_| CancellationToken::new());
+        let cancel = owner::cancellation();
 
         let _guard = cancel.clone().drop_guard();
         self.submit_work_cancellable(op, make_work(work), cancel)
@@ -1076,12 +1167,19 @@ impl DbWriter {
         cancel: tokio_util::sync::CancellationToken,
     ) -> WriteResult
     where
-        W: FnOnce(SqlitePool, tokio_util::sync::CancellationToken) -> Fut + Send + 'static,
+        W: FnOnce(PgPool, tokio_util::sync::CancellationToken) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<u32>> + Send + 'static,
     {
         let _guard = cancel.clone().drop_guard();
         self.submit_work_cancellable(op, make_cancellable_work(work), cancel)
             .await
+    }
+
+    pub async fn submit_work(&self, op: WriteOperation, work: WriteWork) -> WriteResult {
+        let cancel = owner::cancellation();
+
+        let _guard = cancel.clone().drop_guard();
+        self.submit_work_cancellable(op, work, cancel).await
     }
 
     pub async fn submit_work_cancellable(
@@ -1090,7 +1188,29 @@ impl DbWriter {
         work: WriteWork,
         cancel: tokio_util::sync::CancellationToken,
     ) -> WriteResult {
+        // A raw callback can issue SQL immediately. Keep its original barrier.
+        // Typed transactions instead acquire admission after BEGIN IMMEDIATE.
+        self.enqueue_work(op, make_cancellable_work(move |pool, cancel| async move {
+            let _admission = crate::session_store::authority::native::writer(&pool).await?;
+            work(pool, cancel).await
+        }), cancel).await
+    }
+
+    async fn enqueue_work(
+        &self,
+        op: WriteOperation,
+        work: WriteWork,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> WriteResult {
+        let diagnostic_owner = owner::diagnostic_current();
+        let submitted_mono_us = owner::trace_mono_us();
+        let diagnostic_turn = owner::diagnostic_queue_turn();
+        trace_writer_diagnostic(&self.heartbeat, "writer_submit", &op, diagnostic_turn.as_ref(),
+            diagnostic_owner.as_ref(), submitted_mono_us, "none");
+        let work = owner::track_work(work);
         if let Err(rejected) = op.validate() {
+            trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "rejected");
             return rejected;
         }
 
@@ -1103,6 +1223,8 @@ impl DbWriter {
                 false
             };
             if !admitted {
+                trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "rejected");
                 return WriteResult::WriteRejected {
                     lane: op.lane.as_str(),
                     capacity: op.lane.capacity(),
@@ -1116,7 +1238,7 @@ impl DbWriter {
 
         // Class B: route through coalescing buffer (last-writer-wins, LIFT-REL-08).
         if op.class == WriteClass::B {
-            return self.submit_class_b(op, work, cancel).await;
+            return self.submit_class_b(op, work, cancel, diagnostic_owner, diagnostic_turn, submitted_mono_us).await;
         }
 
         tracing::debug!(
@@ -1124,6 +1246,15 @@ impl DbWriter {
             lane = op.lane.as_str(),
             class = op.class.as_str(),
             idempotency_key_hash = %hash_idempotency_key(&op.idempotency_key),
+            work_item_id_hash = diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
+            work_item_attempt = diagnostic_owner.as_ref().map(|trace| trace.attempt),
+            submitted_mono_us,
+            event_mono_us = owner::trace_mono_us(),
+            actor_seq = self.heartbeat.diagnostic_actor_seq,
+            store_hash = self.heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
+            worker_seq = diagnostic_turn.as_ref().map(|t| t.worker_seq),
+            turn_seq = diagnostic_turn.as_ref().map(|t| t.turn_seq),
+            queue_family_seq = diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
             "DbWriter.submit: enqueuing"
         );
 
@@ -1139,6 +1270,9 @@ impl DbWriter {
             result_tx,
             enqueued_at: submit_start,
             cancellation_token: cancel,
+            diagnostic_owner: diagnostic_owner.clone(),
+            diagnostic_turn: diagnostic_turn.clone(),
+            submitted_mono_us,
         };
 
         let lane_tx = self.lane_sender(op.lane);
@@ -1154,6 +1288,8 @@ impl DbWriter {
                 telemetry_dropped_total = dropped_total,
                 "DbWriter: dropping Class D telemetry because lane is full"
             );
+            trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "dropped");
             return WriteResult::DroppedTelemetry;
         }
 
@@ -1173,6 +1309,8 @@ impl DbWriter {
                         Some(self.heartbeat.now_ns().saturating_sub(oldest_ns) / 1_000_000)
                     }
                 };
+                trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "rejected");
                 WriteResult::WriteRejected {
                     lane: op.lane.as_str(),
                     capacity: op.lane.capacity(),
@@ -1182,7 +1320,11 @@ impl DbWriter {
                     reason: "lane_saturated",
                 }
             }
-            Ok(Err(_channel_closed)) => WriteResult::WriteFailed,
+            Ok(Err(_channel_closed)) => {
+                trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "error");
+                WriteResult::WriteFailed
+            },
             Ok(Ok(())) => {
                 // Track oldest-enqueued for WriteRejected.oldest_queued_ms observability.
                 // Increment pending count; if this is the first item (prev == 0), record the
@@ -1199,11 +1341,21 @@ impl DbWriter {
                     .checked_sub(submit_start.elapsed())
                     .unwrap_or(Duration::ZERO);
                 if remaining == Duration::ZERO {
+                    trace_writer_diagnostic(&self.heartbeat, "writer_caller_return", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "deadline");
                     return WriteResult::WriteTimeout;
                 }
                 match tokio::time::timeout(remaining, result_rx).await {
-                    Err(_elapsed) => WriteResult::WriteTimeout,
-                    Ok(Err(_sender_dropped)) => WriteResult::WriteFailed,
+                    Err(_elapsed) => {
+                        trace_writer_diagnostic(&self.heartbeat, "writer_caller_return", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "deadline");
+                        WriteResult::WriteTimeout
+                    },
+                    Ok(Err(_sender_dropped)) => {
+                        trace_writer_diagnostic(&self.heartbeat, "writer_caller_return", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "error");
+                        WriteResult::WriteFailed
+                    },
                     Ok(Ok(result)) => result,
                 }
             }
@@ -1215,9 +1367,7 @@ impl DbWriter {
         op: WriteOperation,
         context: &'static str,
     ) -> anyhow::Result<QueuedTransaction> {
-        let cancel = CANCELLATION_TOKEN
-            .try_with(|c| c.clone())
-            .unwrap_or_else(|_| CancellationToken::new());
+        let cancel = owner::cancellation();
         self.begin_immediate_transaction_cancellable(op, context, cancel)
             .await
     }
@@ -1228,7 +1378,144 @@ impl DbWriter {
         context: &'static str,
         cancel: tokio_util::sync::CancellationToken,
     ) -> anyhow::Result<QueuedTransaction> {
+        self.begin_ordered_transaction(op, context, cancel, None).await
+    }
+
+    pub async fn record_network_migration(
+        &self,
+        epoch: &crate::repos::scheduler::HostInterruptionEpoch,
+        capacity: &domain::provider::InvokeAgentCapacityConfig,
+    ) -> anyhow::Result<Option<crate::repos::scheduler::RefreshQueueSummariesResult>> {
+        let Some(store) = crate::session_store::get(&self.pool) else {
+            anyhow::ensure!(
+                !crate::session_store::bound(&self.pool).await?,
+                "scheduler_owner_required"
+            );
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            !self.shutdown_in_progress.load(Ordering::Acquire),
+            "shutdown_admission_denied"
+        );
+        let cancel = owner::cancellation();
+        let write =
+            crate::session_store::authority::native::network::record(&store, epoch, Some(capacity));
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled()=>anyhow::bail!("network_event_cancelled_or_commit_unknown"),
+            result=write=>Ok(Some(result?.ok_or_else(||anyhow::anyhow!("missing_scheduler_report"))?)),
+        }
+    }
+
+    pub async fn start_run(
+        &self,
+        command: &crate::repos::runs::Start<'_>,
+    ) -> anyhow::Result<crate::repos::scheduler::RefreshQueueSummariesResult> {
+        anyhow::ensure!(
+            !self.shutdown_in_progress.load(Ordering::Acquire),
+            "shutdown_admission_denied"
+        );
+        let store = crate::session_store::get(&self.pool)
+            .ok_or_else(|| anyhow::anyhow!("operator_store_required"))?;
+        let cancel = owner::cancellation();
+        let write = crate::session_store::authority::native::start::execute(&store, command);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled()=>anyhow::bail!("start_run_cancelled_or_commit_unknown"),
+            result=write=>result,
+        }
+    }
+
+    pub async fn create_idea(
+        &self,
+        cmd: &crate::repos::ideas::Creation<'_>,
+    ) -> anyhow::Result<bool> {
+        let Some(store) = crate::session_store::get(&self.pool) else {
+            anyhow::ensure!(
+                !crate::session_store::bound(&self.pool).await?,
+                "operator_store_required"
+            );
+            return Ok(false);
+        };
+        anyhow::ensure!(
+            !self.shutdown_in_progress.load(Ordering::Acquire),
+            "shutdown_admission_denied"
+        );
+        let cancel = owner::cancellation();
+        let write = crate::session_store::authority::native::idea::create(&store, cmd);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled()=>anyhow::bail!("idea_cancelled_or_commit_unknown"),
+            result=write=>{result?;Ok(true)},
+        }
+    }
+
+    /// Retain the Class A budget and shutdown rules without acquiring a
+    /// local transaction. A lost commit reply is reconciled by request ID.
+    pub async fn grant_manual(
+        &self,
+        grant: &crate::repos::command_journal::ApprovalGrant<'_>,
+    ) -> anyhow::Result<Option<crate::repos::command_journal::Granted>> {
+        let Some(store) = crate::session_store::get(&self.pool) else {
+            anyhow::ensure!(!crate::session_store::bound(&self.pool).await?, "operator_store_required");
+            return Ok(None);
+        };
+        anyhow::ensure!(!self.shutdown_in_progress.load(Ordering::Acquire), "shutdown_admission_denied");
+        let cancel = owner::cancellation();
+        let write = crate::session_store::authority::native::grant::execute(&store,grant,false);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => anyhow::bail!("approval_cancelled_or_commit_unknown"),
+            result = tokio::time::timeout(crate::review_storage::REMOTE_DEADLINE,write) =>
+                Ok(Some(result.map_err(|_| anyhow::anyhow!("approval_commit_unknown"))??))
+        }
+    }
+
+    /// Full retry of a manual gate must not enqueue the new attempt until
+    /// its command receipt and retry authority are durably visible.
+    pub async fn retry_manual(
+        &self,
+        retry: &crate::repos::command_journal::ManualRetry<'_>,
+    ) -> anyhow::Result<Option<crate::repos::command_journal::Retried>> {
+        let Some(store) = crate::session_store::get(&self.pool) else {
+            anyhow::ensure!(!crate::session_store::bound(&self.pool).await?, "operator_store_required");
+            return Ok(None);
+        };
+        anyhow::ensure!(!self.shutdown_in_progress.load(Ordering::Acquire), "shutdown_admission_denied");
+        let cancel = owner::cancellation();
+        let write = crate::session_store::authority::native::manual_retry::execute(&store, retry, false);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => anyhow::bail!("retry_cancelled_or_commit_unknown"),
+            result = tokio::time::timeout(crate::review_storage::REMOTE_DEADLINE,write) =>
+                Ok(Some(result.map_err(|_| anyhow::anyhow!("retry_commit_unknown"))??))
+        }
+    }
+
+    pub async fn begin_run_command(
+        &self,
+        op: WriteOperation,
+        context: &'static str,
+        run: domain::ids::RunId,
+    ) -> anyhow::Result<QueuedTransaction> {
+        self.begin_ordered_transaction(op, context, owner::cancellation(), Some(run)).await
+    }
+
+    async fn begin_ordered_transaction(
+        &self,
+        op: WriteOperation,
+        context: &'static str,
+        cancel: tokio_util::sync::CancellationToken,
+        run: Option<domain::ids::RunId>,
+    ) -> anyhow::Result<QueuedTransaction> {
+        let diagnostic_owner = owner::diagnostic_current();
+        let submitted_mono_us = owner::trace_mono_us();
+        let diagnostic_turn = owner::diagnostic_queue_turn();
+        trace_writer_diagnostic(&self.heartbeat, "writer_submit", &op, diagnostic_turn.as_ref(),
+            diagnostic_owner.as_ref(), submitted_mono_us, "none");
         if let Err(rejected) = op.validate() {
+            trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "rejected");
             anyhow::bail!(
                 "DbWriter rejected {context} before transaction start: {}",
                 rejected.as_str()
@@ -1241,13 +1528,38 @@ impl DbWriter {
                 false
             };
             if !admitted {
+                trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "rejected");
                 anyhow::bail!("DbWriter rejected {context}: shutdown_admission_denied");
             }
         }
 
+        let store = if owner::needs_store_identity() {owner::pool_store_identity(&self.pool)} else {None};
         let deadline = op.deadline;
         let lane_idx = op.lane.drain_order_index();
         let submit_start = Instant::now();
+        // A checkpoint needs this same writer. Never enqueue its successor
+        // until it has delivered, and charge this wait to the original budget.
+        let progress = if let Some((run, bound)) =
+            run.and_then(|id| crate::session_store::get(&self.pool).map(|bound| (id, bound)))
+        {
+            let permit = crate::session_store::progress::command_permit(&bound, run);
+            match tokio::time::timeout(deadline, permit).await {
+                Ok(Ok(guard)) => Some(guard),
+                Ok(Err(error)) => {
+                    trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                        diagnostic_owner.as_ref(), submitted_mono_us, "error");
+                    return Err(error);
+                }
+                Err(_) => {
+                    trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                        diagnostic_owner.as_ref(), submitted_mono_us, "deadline");
+                    return Err(QueuedTransactionDeadline::Admission { context }.into());
+                }
+            }
+        } else {
+            None
+        };
         let (result_tx, result_rx) = oneshot::channel();
         let (tx_ready_tx, tx_ready_rx) = oneshot::channel();
         let (finish_tx, finish_rx) = oneshot::channel();
@@ -1256,14 +1568,20 @@ impl DbWriter {
 
         let msg = LaneMessage {
             op: op.clone(),
-            work: make_cancellable_work(move |pool, _cancel| async move {
-                let tx = crate::pool::begin_immediate_with_retry(&pool, context).await?;
+            work: owner::track_work(make_cancellable_work(move |pool, _cancel| async move {
+                // The worker still owns a submitted commit after client loss.
+                let _progress = progress;
+                let (mut tx, _admission) = crate::session_store::authority::native::begin_control(&pool, context).await?;
+                if let Some(store)=store {owner::stamp_store(&mut tx,&store).await?;}
                 tx_ready_tx
                     .send(tx)
                     .map_err(|_| anyhow::anyhow!("queued transaction receiver dropped"))?;
                 match finish_rx.await {
-                    Ok(QueuedTransactionFinish::Commit(tx)) => {
-                        tx.commit().await?;
+                    Ok(QueuedTransactionFinish::Commit(tx, notice, actions, report)) => {
+                        crate::session_store::authority::control::commit_with_advances(&pool,tx,actions,report.as_deref()).await?;
+                        if let Some(notice) = notice {
+                            notice();
+                        }
                         Ok(1)
                     }
                     Ok(QueuedTransactionFinish::Rollback(tx)) => {
@@ -1272,17 +1590,25 @@ impl DbWriter {
                     }
                     Err(_) => anyhow::bail!("queued transaction dropped before commit or rollback"),
                 }
-            }),
+            })),
             result_tx,
             enqueued_at: submit_start,
             cancellation_token: transaction_cancel,
+            diagnostic_owner: diagnostic_owner.clone(),
+            diagnostic_turn: diagnostic_turn.clone(),
+            submitted_mono_us,
         };
         let lane_tx = self.lane_sender(op.lane);
-        match tokio::time::timeout(deadline, lane_tx.send(msg)).await {
+        let remaining = deadline.saturating_sub(submit_start.elapsed());
+        match tokio::time::timeout(remaining, lane_tx.send(msg)).await {
             Err(_elapsed) => {
+                trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "deadline");
                 return Err(QueuedTransactionDeadline::Admission { context }.into());
             }
             Ok(Err(_channel_closed)) => {
+                trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "error");
                 anyhow::bail!("DbWriter queued transaction {context} lane closed")
             }
             Ok(Ok(())) => {
@@ -1299,24 +1625,86 @@ impl DbWriter {
             .checked_sub(submit_start.elapsed())
             .unwrap_or(Duration::ZERO);
         if remaining == Duration::ZERO {
+            trace_writer_diagnostic(&self.heartbeat, "writer_caller_return", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "deadline");
             return Err(QueuedTransactionDeadline::BeforeBegin { context }.into());
         }
         let tx = tokio::time::timeout(remaining, tx_ready_rx)
             .await
             .map_err(|_| {
+                trace_writer_diagnostic(&self.heartbeat, "writer_caller_return", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "deadline");
                 QueuedTransactionDeadline::BeforeBegin { context }
             })?
             .map_err(|_| {
+                trace_writer_diagnostic(&self.heartbeat, "writer_caller_return", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "error");
                 anyhow::anyhow!("DbWriter queued transaction {context} worker dropped before begin")
             })?;
         Ok(QueuedTransaction {
+            scheduler_store: crate::session_store::get(&self.pool),
+            scheduler_report: None,
+            advance_actions: crate::session_store::installed(&self.pool).then(Vec::new),
             tx: Some(tx),
             finish_tx: Some(finish_tx),
             result_rx: Some(result_rx),
-            owned_writer: None,
             context,
             _cancel_guard: cancel_guard,
         })
+    }
+
+    /// Submit a write that owns a full SQLite transaction inside the DbWriter lane.
+    ///
+    /// This is the migration bridge for existing multi-row repository flows: the
+    /// transaction is opened, executed, committed, and classified by DbWriter, so
+    /// callers do not create runtime write transactions outside the gateway.
+    pub async fn submit_transaction<T>(
+        &self,
+        op: WriteOperation,
+        context: &'static str,
+        work: TransactionWork<T>,
+    ) -> anyhow::Result<T>
+    where
+        T: Send + 'static,
+    {
+        let (value_tx, value_rx) = oneshot::channel();
+        let cancel = owner::cancellation();
+        let _guard = cancel.clone().drop_guard();
+        let store = if owner::needs_store_identity() {owner::pool_store_identity(&self.pool)} else {None};
+        let result = self
+            .enqueue_work(
+                op,
+                make_cancellable_work(move |pool, cancel| async move {
+                    let (mut tx, _admission) = crate::session_store::authority::native::begin_control(&pool, context).await?;
+                    if let Some(store)=store {owner::stamp_store(&mut tx,&store).await?;}
+                    // P087: Pass cancellation token down?
+                    // Currently TransactionWork doesn't take it.
+                    // But we can check it here before commit.
+                    let (value, rows) = tokio::select! {
+                        _ = cancel.cancelled() => anyhow::bail!("cancelled"),
+                        res = work(&mut tx) => res?,
+                    };
+                    crate::session_store::authority::control::commit(&pool,tx).await?;
+                    value_tx.send(value).map_err(|_| {
+                        anyhow::anyhow!("DbWriter transaction result receiver dropped")
+                    })?;
+                    Ok(rows)
+                }),
+                cancel,
+            )
+            .await;
+        match result {
+            WriteResult::Committed => value_rx
+                .await
+                .map_err(|_| anyhow::anyhow!("DbWriter transaction committed without result")),
+            WriteResult::WriteRejected { reason, .. } => {
+                anyhow::bail!("DbWriter rejected {context}: {reason}")
+            }
+            other => anyhow::bail!(
+                "DbWriter transaction {context} did not commit: {}",
+                other.as_str()
+            ),
+        }
     }
 
     pub async fn submit_unit_transaction(
@@ -1325,27 +1713,38 @@ impl DbWriter {
         context: &'static str,
         work: TransactionWork<()>,
     ) -> anyhow::Result<()> {
-        let cancel = CANCELLATION_TOKEN
-            .try_with(|c| c.clone())
-            .unwrap_or_else(|_| CancellationToken::new());
+        let draining = op.lane == WriteLane::CoalescedProjection
+            && PROJECTION_DRAIN.try_with(|_| ()).is_ok();
+        let cancel = owner::cancellation();
+        let _guard = cancel.clone().drop_guard();
+        let store = if owner::needs_store_identity() {owner::pool_store_identity(&self.pool)} else {None};
         let result = self
-            .submit_cancellable(
+            .enqueue_work(
                 op,
-                move |pool, cancel| async move {
-                    let mut tx = crate::pool::begin_immediate_with_retry(&pool, context).await?;
+                make_cancellable_work(move |pool, cancel| async move {
+                    use crate::session_store::authority::native;
+                    let (mut tx, _admission) = if draining {
+                        native::begin_projection_drain(&pool, context).await?
+                    } else {
+                        native::begin_control(&pool, context).await?
+                    };
+                    if let Some(store)=store {owner::stamp_store(&mut tx,&store).await?;}
                     let ((), rows) = tokio::select! {
                         _ = cancel.cancelled() => anyhow::bail!("cancelled"),
                         res = work(&mut tx) => res?,
                     };
-                    tx.commit().await?;
+                    crate::session_store::authority::control::commit(&pool,tx).await?;
                     Ok(rows)
-                },
+                }),
                 cancel,
             )
             .await;
         match result {
             WriteResult::Committed | WriteResult::Coalesced | WriteResult::DroppedTelemetry => {
                 Ok(())
+            }
+            WriteResult::WriteRejected { reason: "projection_snapshot_busy", .. } if draining => {
+                Err(ProjectionSnapshotBusy.into())
             }
             WriteResult::WriteRejected { reason, .. } => {
                 anyhow::bail!("DbWriter rejected {context}: {reason}")
@@ -1401,10 +1800,10 @@ impl DbWriter {
     /// Expose pool for tests only.
     ///
     /// Production callers that need reads must hold a separate read-only
-    /// `SqlitePool` alongside `DbWriter` — this prevents bypassing class/lane/
+    /// `PgPool` alongside `DbWriter` — this prevents bypassing class/lane/
     /// idempotency/shutdown enforcement via raw SQL (P075-SEC-HIGH-001).
     #[cfg(test)]
-    pub fn pool(&self) -> &SqlitePool {
+    pub fn pool(&self) -> &PgPool {
         &self.pool
     }
 
@@ -1429,6 +1828,9 @@ impl DbWriter {
         op: WriteOperation,
         work: WriteWork,
         cancel: tokio_util::sync::CancellationToken,
+        diagnostic_owner: Option<owner::DiagnosticOwnerTrace>,
+        diagnostic_turn: Option<owner::DiagnosticQueueTurn>,
+        submitted_mono_us: u64,
     ) -> WriteResult {
         let deadline = op.deadline;
         let submit_start = Instant::now();
@@ -1446,6 +1848,8 @@ impl DbWriter {
                 };
                 if new_wins {
                     let old = buf.entries.remove(&key).unwrap();
+                    trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &old.op, old.diagnostic_turn.as_ref(),
+                        old.diagnostic_owner.as_ref(), old.submitted_mono_us, "coalesced");
                     let _ = old.result_tx.send(WriteResult::Coalesced);
                     buf.merge_count += 1;
                     buf.total_merged += 1;
@@ -1461,10 +1865,15 @@ impl DbWriter {
                             enqueued_at: submit_start,
                             mono_counter,
                             cancellation_token: cancel,
+                            diagnostic_owner,
+                            diagnostic_turn,
+                            submitted_mono_us,
                         },
                     );
                 } else {
                     // New entry is stale; evict it immediately.
+                    trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                        diagnostic_owner.as_ref(), submitted_mono_us, "coalesced");
                     let _ = result_tx.send(WriteResult::Coalesced);
                     buf.merge_count += 1;
                     buf.total_merged += 1;
@@ -1491,6 +1900,8 @@ impl DbWriter {
                     coalescing_map_depth = depth,
                     "DbWriter: coalescing buffer saturated; rejecting new Class B key"
                 );
+                trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                    diagnostic_owner.as_ref(), submitted_mono_us, "rejected");
                 return WriteResult::WriteRejected {
                     lane: lane_str,
                     capacity: COALESCE_MAX_KEYS,
@@ -1509,6 +1920,9 @@ impl DbWriter {
                         enqueued_at: submit_start,
                         mono_counter,
                         cancellation_token: cancel,
+                        diagnostic_owner,
+                        diagnostic_turn,
+                        submitted_mono_us,
                     },
                 );
             }
@@ -1535,6 +1949,17 @@ impl DbWriter {
         }
     }
 
+    /// A complete per-run projection group is ready. Hand off only the
+    /// winners for its keys to the same bounded Class B lane. Leave the
+    /// periodic timer, merge threshold and every original deadline intact.
+    pub(crate) async fn flush_projection_keys(&self, keys: &[String]) {
+        let ready = {
+            let mut buffer = self.coalescing.lock().unwrap();
+            keys.iter().filter_map(|key| buffer.entries.remove(key)).collect()
+        };
+        self.flush_entries_to_lane(ready).await;
+    }
+
     /// Send a batch of coalesced entries to the CoalescedProjection lane.
     ///
     /// Each entry whose send fails (channel closed or full) receives
@@ -1547,6 +1972,9 @@ impl DbWriter {
                 result_tx: entry.result_tx,
                 enqueued_at: entry.enqueued_at,
                 cancellation_token: entry.cancellation_token,
+                diagnostic_owner: entry.diagnostic_owner,
+                diagnostic_turn: entry.diagnostic_turn,
+                submitted_mono_us: entry.submitted_mono_us,
             };
             if let Err(e) = self.coalesced_projection_tx.try_send(msg) {
                 // Channel is either closed or temporarily full; send WriteFailed to the waiting caller.
@@ -1630,6 +2058,9 @@ async fn flush_coalesced_to_channel(
             result_tx: entry.result_tx,
             enqueued_at: entry.enqueued_at,
             cancellation_token: entry.cancellation_token,
+            diagnostic_owner: entry.diagnostic_owner,
+            diagnostic_turn: entry.diagnostic_turn,
+            submitted_mono_us: entry.submitted_mono_us,
         };
         if let Err(e) = cp_tx.try_send(msg) {
             let result_tx = match e {
@@ -1645,9 +2076,26 @@ async fn flush_coalesced_to_channel(
 // Executor
 // ---------------------------------------------------------------------------
 
+fn trace_writer_diagnostic(heartbeat: &DbWriterHeartbeat, event: &'static str,
+    op: &WriteOperation, turn: Option<&owner::DiagnosticQueueTurn>,
+    diagnostic_owner: Option<&owner::DiagnosticOwnerTrace>, submitted_mono_us: u64, outcome: &'static str) {
+    tracing::trace!(target: "chainworks_queue_diagnostic",
+        diagnostic_event = event, event_version = 1,
+        actor_seq = heartbeat.diagnostic_actor_seq,
+        store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
+        worker_seq = turn.map(|t| t.worker_seq), turn_seq = turn.map(|t| t.turn_seq),
+        queue_family_seq = turn.map(|t| t.queue_family_seq),
+        operation_name = op.operation_name, lane = op.lane.as_str(), class = op.class.as_str(),
+        write_id_hash = %hash_idempotency_key(&op.idempotency_key), expected_rows = op.expected_rows,
+        work_item_id_hash = diagnostic_owner.map(|o| o.item_id_hash.as_str()),
+        work_item_attempt = diagnostic_owner.map(|o| o.attempt),
+        submitted_mono_us, event_mono_us = owner::trace_mono_us(), outcome,
+        "Queue turn diagnostic");
+}
+
 /// Execute a single lane message: check deadline, run work, send result.
 async fn execute_message(
-    pool: &SqlitePool,
+    pool: &PgPool,
     msg: LaneMessage,
     heartbeat: &DbWriterHeartbeat,
     lane: WriteLane,
@@ -1656,12 +2104,23 @@ async fn execute_message(
     let lane_idx = lane.drain_order_index();
 
     if msg.enqueued_at.elapsed() >= msg.op.deadline {
+        trace_writer_diagnostic(heartbeat, "writer_terminal", &msg.op, msg.diagnostic_turn.as_ref(),
+            msg.diagnostic_owner.as_ref(), msg.submitted_mono_us, "deadline");
         tracing::warn!(
             operation_name = msg.op.operation_name,
             lane = lane.as_str(),
             write_id_hash = %hash_idempotency_key(&msg.op.idempotency_key),
             queue_wait_ms,
             deadline_ms = msg.op.deadline.as_millis() as u64,
+            work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
+            work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
+            submitted_mono_us = msg.submitted_mono_us,
+            event_mono_us = owner::trace_mono_us(),
+            actor_seq = heartbeat.diagnostic_actor_seq,
+            store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
+            worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
+            turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
+            queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
             "DbWriter: deadline expired in queue; returning WriteTimeout"
         );
         let _ = msg.result_tx.send(WriteResult::WriteTimeout);
@@ -1679,20 +2138,43 @@ async fn execute_message(
         write_id_hash = %hash_idempotency_key(&msg.op.idempotency_key),
         queue_wait_ms,
         expected_rows = msg.op.expected_rows,
+        work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
+        work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
+        submitted_mono_us = msg.submitted_mono_us,
+        event_mono_us = owner::trace_mono_us(),
+        actor_seq = heartbeat.diagnostic_actor_seq,
+        store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
+        worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
+        turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
+        queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
         "DbWriter: executing write"
     );
 
     // Time the transaction. Lock wait and busy-retry duration are included in tx_duration_ms
     // because they occur inside the work closure (which calls begin_immediate_with_retry).
     let tx_start = Instant::now();
+    trace_writer_diagnostic(heartbeat, "writer_execute", &msg.op, msg.diagnostic_turn.as_ref(),
+        msg.diagnostic_owner.as_ref(), msg.submitted_mono_us, "none");
 
     // Run work to completion. P087: now receives a cancellation token.
     // Callers like MCP hot-reads can cancel this mid-transaction if they time out.
+    let frontier = crate::session_store::authority::announced(pool);
     let work_result = (msg.work)(pool.clone(), msg.cancellation_token).await;
 
     let tx_duration_ms = tx_start.elapsed().as_millis() as u64;
 
     let write_result = match work_result {
+        Err(e) if lane == WriteLane::CoalescedProjection && e.is::<ProjectionSnapshotBusy>() => {
+            let status = &heartbeat.snapshot().lanes[lane_idx];
+            WriteResult::WriteRejected {
+                lane: lane.as_str(),
+                capacity: status.capacity,
+                queued_depth: status.queued_depth.saturating_sub(1).max(0) as usize,
+                oldest_queued_ms: status.oldest_queued_age_ms,
+                operation_name: msg.op.operation_name,
+                reason: "projection_snapshot_busy",
+            }
+        }
         Err(ref e) if is_busy_error(e) => {
             tracing::warn!(
                 operation_name = msg.op.operation_name,
@@ -1701,8 +2183,17 @@ async fn execute_message(
                 queue_wait_ms,
                 tx_duration_ms,
                 expected_rows = msg.op.expected_rows,
-                error_kind = "sqlite_busy",
-                "DbWriter: SQLite busy exhausted; returning WriteBusyExhausted"
+                error_kind = "database_busy",
+                work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
+                work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
+                submitted_mono_us = msg.submitted_mono_us,
+                event_mono_us = owner::trace_mono_us(),
+                actor_seq = heartbeat.diagnostic_actor_seq,
+                store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
+                worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
+                turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
+                queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
+                "DbWriter: PostgreSQL lock wait exhausted"
             );
             WriteResult::WriteBusyExhausted
         }
@@ -1715,6 +2206,15 @@ async fn execute_message(
                 tx_duration_ms,
                 expected_rows = msg.op.expected_rows,
                 error_kind = %classify_write_error(&e),
+                work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
+                work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
+                submitted_mono_us = msg.submitted_mono_us,
+                event_mono_us = owner::trace_mono_us(),
+                actor_seq = heartbeat.diagnostic_actor_seq,
+                store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
+                worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
+                turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
+                queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
                 "DbWriter: write failed"
             );
             WriteResult::WriteFailed
@@ -1728,11 +2228,25 @@ async fn execute_message(
                 tx_duration_ms,
                 expected_rows = msg.op.expected_rows,
                 actual_rows = rows,
+                work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
+                work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
+                submitted_mono_us = msg.submitted_mono_us,
+                event_mono_us = owner::trace_mono_us(),
+                actor_seq = heartbeat.diagnostic_actor_seq,
+                store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
+                worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
+                turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
+                queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
                 "DbWriter: committed"
             );
             WriteResult::Committed
         }
     };
+
+    trace_writer_diagnostic(heartbeat, "writer_terminal", &msg.op, msg.diagnostic_turn.as_ref(),
+        msg.diagnostic_owner.as_ref(), msg.submitted_mono_us, match &write_result {
+            WriteResult::Committed => "committed", WriteResult::WriteBusyExhausted => "busy", _ => "error",
+        });
 
     // Record heartbeat for this lane.
     heartbeat.record_drain(lane);
@@ -1744,11 +2258,41 @@ async fn execute_message(
         heartbeat.lane_oldest_enqueued_ns[lane_idx].store(0, Ordering::Relaxed);
     }
 
+    // A staged queue or publication write is not an acknowledged operation
+    // until PostgreSQL has compared and committed the entire prefix. Leave
+    // the SQLite actor free while waiting, including after caller cancellation.
+    if matches!(write_result, WriteResult::Committed)
+        && crate::session_store::authority::announced(pool) != frontier
+    {
+        let pool = pool.clone();
+        let operation = msg.op.operation_name;
+        tokio::spawn(async move {
+            let result = match crate::session_store::authority::confirm(&pool).await {
+                Ok(()) => WriteResult::Committed,
+                Err(error) => {
+                    tracing::warn!(%error, operation, "Execution commit pending");
+                    WriteResult::WriteFailed
+                }
+            };
+            let _ = msg.result_tx.send(result);
+        });
+        return;
+    }
+
     // Post-cancel observability: if the caller dropped the receiver, log it.
     if msg.result_tx.send(write_result).is_err() {
         tracing::debug!(
             operation_name = msg.op.operation_name,
             lane = lane.as_str(),
+            work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
+            work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
+            submitted_mono_us = msg.submitted_mono_us,
+            event_mono_us = owner::trace_mono_us(),
+            actor_seq = heartbeat.diagnostic_actor_seq,
+            store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
+            worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
+            turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
+            queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
             "DbWriter: caller dropped receiver before result; result logged above (LIFT-REL-10)"
         );
     }
@@ -1765,7 +2309,7 @@ async fn execute_message(
 /// 3. Drop Class C and D.
 #[allow(clippy::too_many_arguments)]
 async fn run_executor(
-    pool: SqlitePool,
+    pool: PgPool,
     mut cb_rx: mpsc::Receiver<LaneMessage>, // CriticalBarrier
     mut oc_rx: mpsc::Receiver<LaneMessage>, // OperatorCommand
     mut pi_rx: mpsc::Receiver<LaneMessage>, // ProjectionInvalidation
@@ -1785,12 +2329,15 @@ async fn run_executor(
     loop {
         // --- Non-blocking drain of high-priority lanes ---
         let mut drained_high = false;
-        while let Ok(msg) = cb_rx.try_recv() {
-            execute_message(&pool, msg, &heartbeat, WriteLane::CriticalBarrier).await;
-            drained_high = true;
-        }
-        while let Ok(msg) = oc_rx.try_recv() {
-            execute_message(&pool, msg, &heartbeat, WriteLane::OperatorCommand).await;
+        // Both Class A lanes have equal priority. A burst of internal writes
+        // must leave a turn for a waiting operator before the next barrier.
+        while !cb_rx.is_empty() || !oc_rx.is_empty() {
+            if let Ok(msg) = cb_rx.try_recv() {
+                execute_message(&pool, msg, &heartbeat, WriteLane::CriticalBarrier).await;
+            }
+            if let Ok(msg) = oc_rx.try_recv() {
+                execute_message(&pool, msg, &heartbeat, WriteLane::OperatorCommand).await;
+            }
             drained_high = true;
         }
 
@@ -1861,7 +2408,7 @@ async fn run_executor(
 
 /// Drain Class A within the shutdown budget, then force-flush Class B.
 async fn drain_on_shutdown(
-    pool: &SqlitePool,
+    pool: &PgPool,
     cb_rx: &mut mpsc::Receiver<LaneMessage>,
     oc_rx: &mut mpsc::Receiver<LaneMessage>,
     pi_rx: &mut mpsc::Receiver<LaneMessage>,
@@ -1980,7 +2527,7 @@ fn check_starvation(
 /// fragments, paths, or other sensitive data from the anyhow error chain.
 fn classify_write_error(err: &anyhow::Error) -> &'static str {
     if is_busy_error(err) {
-        return "sqlite_busy";
+        return "database_busy";
     }
     if let Some(sqlx_err) = err.downcast_ref::<sqlx::Error>() {
         return match sqlx_err {
@@ -1995,18 +2542,7 @@ fn classify_write_error(err: &anyhow::Error) -> &'static str {
 }
 
 fn is_busy_error(err: &anyhow::Error) -> bool {
-    if let Some(sqlx_err) = err.downcast_ref::<sqlx::Error>() {
-        if let sqlx::Error::Database(db_err) = sqlx_err {
-            let code = db_err.code().map(|c| c.to_string());
-            return matches!(code.as_deref(), Some("5") | Some("6"))
-                || db_err
-                    .message()
-                    .to_lowercase()
-                    .contains("database is locked")
-                || db_err.message().to_lowercase().contains("database is busy");
-        }
-    }
-    false
+    crate::p046_retry::is_contention(err)
 }
 
 // ---------------------------------------------------------------------------
@@ -2029,7 +2565,7 @@ mod tests {
     async fn file_backed_registered_transaction_requires_shared_writer() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = dir.path().join("p075-shared-writer-required.sqlite");
-        let pool = crate::pool::create_pool(&format!("sqlite://{}", db_path.to_string_lossy()))
+        let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy()))
             .await
             .unwrap();
 
@@ -2067,7 +2603,7 @@ mod tests {
     async fn shared_writer_lookup_works_for_cloned_file_backed_pool() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = dir.path().join("p075-shared-writer-clone.sqlite");
-        let pool = crate::pool::create_pool(&format!("sqlite://{}", db_path.to_string_lossy()))
+        let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy()))
             .await
             .unwrap();
         let pool_clone = pool.clone();
@@ -2171,6 +2707,40 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn full_rebuild_dispatches_only_its_keys_before_periodic_flush() {
+        let pool = crate::pg_fixture::open("").await.unwrap();
+        let writer = DbWriter::new(pool);
+        let write = |key: &str| {
+            let mut op = repository_transaction_operation("projections.rebuild_run_summary");
+            op.idempotency_key = key.to_owned();
+            writer.submit(op, |_| async { Ok(1) })
+        };
+        let keys = ["first".to_owned(), "second".to_owned()];
+        let first = write(&keys[0]);
+        let newer = write(&keys[0]);
+        let other = write("other");
+        let second = write(&keys[1]);
+        tokio::pin!(first, newer, other, second);
+        // Current-thread runtime. Nothing has yielded to the periodic task.
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut other).is_pending());
+        assert!(futures_util::poll!(&mut newer).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        assert!(matches!(first.await, WriteResult::Coalesced));
+        writer.flush_projection_keys(&keys).await;
+        {
+            let buffer = writer.coalescing.lock().unwrap();
+            assert_eq!(buffer.entries.len(), 1);
+            assert!(buffer.entries.contains_key("other"));
+            assert_eq!(buffer.merge_count, 1);
+        }
+        assert!(matches!(newer.await, WriteResult::Committed));
+        assert!(matches!(second.await, WriteResult::Committed));
+        assert!(matches!(other.await, WriteResult::Committed));
+        writer.shutdown().await;
+    }
+
     /// Unit test for coalescing buffer saturation logic.
     ///
     /// Fills `CoalescingBuffer` to `COALESCE_MAX_KEYS` entries using the internal struct
@@ -2201,6 +2771,9 @@ mod tests {
                     enqueued_at: std::time::Instant::now(),
                     mono_counter: i as u64,
                     cancellation_token: tokio_util::sync::CancellationToken::new(),
+                    diagnostic_owner: None,
+                    diagnostic_turn: None,
+                    submitted_mono_us: 0,
                 },
             );
         }
@@ -2260,7 +2833,7 @@ mod tests {
 
     #[tokio::test]
     async fn dbwriter_submit_deadline_exceeds_policy_is_rejected() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = DbWriter::new(pool);
         let op = WriteOperation {
             deadline: Duration::from_millis(20_000), // exceeds 5_000 ms policy
@@ -2286,8 +2859,62 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[tokio::test]
+    async fn queued_operator_command_shares_turns_with_critical_barriers() {
+        let pool = crate::pg_fixture::open("").await.unwrap();
+        let writer = Arc::new(DbWriter::new(pool));
+        let (entered, started) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let first = writer.clone();
+        let holding = tokio::spawn(async move {
+            first.submit(make_class_a_op(), |_| async move {
+                entered.send(()).unwrap();
+                held.await.unwrap();
+                Ok(1)
+            }).await
+        });
+        started.await.unwrap();
+
+        let finished = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut barriers = Vec::new();
+        for id in 0..8 {
+            let writer = writer.clone();
+            let finished = finished.clone();
+            barriers.push(tokio::spawn(async move {
+                let op = class_a_operation("test.barrier", WriteLane::CriticalBarrier, id.to_string());
+                writer.submit(op, |_| async move {
+                    finished.fetch_add(1, Ordering::SeqCst);
+                    Ok(1)
+                }).await
+            }));
+        }
+        let operator_writer = writer.clone();
+        let (observe, observed) = oneshot::channel();
+        let operator = tokio::spawn(async move {
+            let op = class_a_operation("test.operator", WriteLane::OperatorCommand, "operator");
+            operator_writer.submit(op, |_| async move {
+                observe.send(finished.load(Ordering::SeqCst)).unwrap();
+                Ok(1)
+            }).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while writer.critical_barrier_tx.capacity() != WriteLane::CriticalBarrier.capacity() - 8
+                || writer.operator_command_tx.capacity() != WriteLane::OperatorCommand.capacity() - 1
+            {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("both priority lanes must be queued before release");
+        release.send(()).unwrap();
+        let preceding = observed.await.unwrap();
+        for task in barriers.into_iter().chain([holding, operator]) {
+            assert!(matches!(task.await.unwrap(), WriteResult::Committed));
+        }
+        writer.shutdown().await;
+        assert!(preceding <= 1, "{preceding} queued barriers ran before the waiting operator command");
+    }
+
+    #[tokio::test]
     async fn dbwriter_submit_valid_work_returns_committed() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = DbWriter::new(pool.clone());
         let op = make_class_a_op();
 
@@ -2311,7 +2938,7 @@ mod tests {
 
     #[tokio::test]
     async fn registered_repository_transaction_commits_through_queued_writer() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = Arc::new(DbWriter::new(pool.clone()));
         register_shared_writer(&pool, writer.clone()).await.unwrap();
         let mut tx = begin_repository_transaction(&pool, "test_registered_repository_transaction")
@@ -2321,7 +2948,7 @@ mod tests {
             .execute(&mut **tx)
             .await
             .unwrap();
-        sqlite_fixture::execute!(&mut **tx, "INSERT INTO p075_registered_tx_probe (id) VALUES (1)");
+        pg_test_support::execute!(&mut **tx, "INSERT INTO p075_registered_tx_probe (id) VALUES (1)");
         tx.commit().await.unwrap();
 
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM p075_registered_tx_probe")
@@ -2338,7 +2965,7 @@ mod tests {
 
     #[tokio::test]
     async fn dbwriter_submit_returns_write_timeout_when_work_is_slow() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = DbWriter::new(pool);
         let op = WriteOperation {
             deadline: Duration::from_millis(50), // very short deadline
@@ -2374,7 +3001,7 @@ mod tests {
 
     #[tokio::test]
     async fn dbwriter_submit_returns_write_busy_exhausted_on_busy_error() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = DbWriter::new(pool);
         let op = make_class_a_op();
 
@@ -2400,7 +3027,7 @@ mod tests {
 
     #[tokio::test]
     async fn dbwriter_submit_returns_write_failed_on_generic_error() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = DbWriter::new(pool);
         let op = make_class_a_op();
 
@@ -2424,7 +3051,7 @@ mod tests {
 
     #[tokio::test]
     async fn dbwriter_heartbeat_sets_alive_after_tick() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = DbWriter::new(pool);
 
         // The heartbeat ticks every 1s. Wait up to 2s for it to fire.
@@ -2487,7 +3114,7 @@ mod tests {
 
     #[tokio::test]
     async fn dbwriter_graceful_shutdown_completes_pending_class_a() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = std::sync::Arc::new(DbWriter::new(pool.clone()));
         let writer2 = writer.clone();
 
@@ -2522,7 +3149,7 @@ mod tests {
 
     #[tokio::test]
     async fn dbwriter_rejects_non_class_a_during_shutdown() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = DbWriter::new(pool);
         writer.shutdown().await;
 
@@ -2545,7 +3172,7 @@ mod tests {
 
     #[tokio::test]
     async fn xcode_effect_drain_admission_commits_only_settlement() {
-        let pool = crate::pool::create_pool("sqlite::memory:").await.unwrap();
+        let pool = crate::pg_fixture::open("").await.unwrap();
         sqlx::query("CREATE TABLE fixture_drain_commits (operation TEXT PRIMARY KEY)")
             .execute(&pool)
             .await
@@ -2578,7 +3205,7 @@ mod tests {
                 )
                 .await
                 .expect("settlement must remain admitted during drain");
-            sqlx::query("INSERT INTO fixture_drain_commits (operation) VALUES (?)")
+            sqlx::query("INSERT INTO fixture_drain_commits (operation) VALUES ($1)")
                 .bind(name)
                 .execute(&mut **tx)
                 .await
@@ -2675,3 +3302,7 @@ mod tests {
 
     impl std::error::Error for MockBusyError {}
 }
+
+#[cfg(test)]
+#[path = "writer/queue_turn_diagnostics_tests.rs"]
+mod queue_turn_diagnostics_tests;

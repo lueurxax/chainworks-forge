@@ -48,7 +48,7 @@ const NEW_COHORT: [(&str, &str, &str); 3] = [
 
 struct ReaderFixture {
     _directory: tempfile::TempDir,
-    pool: SqlitePool,
+    pool: PgPool,
     run: Run,
     stage: StageExecution,
     native: bool,
@@ -67,7 +67,7 @@ impl ReaderFixture {
         ideas::insert(&pool, &test_idea(run.idea_id)).await?;
         runs::insert(&pool, &run).await?;
         let id = StageExecutionId::new();
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'refine','Actual reader handoff','running',?)")
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'refine','Actual reader handoff','running',$3)")
             .bind(id.to_string()).bind(run.id.to_string()).bind(Utc::now()).execute(&pool).await?;
         let stage = stages::find_by_id(&pool, id)
             .await?
@@ -246,7 +246,7 @@ async fn p114_condition_keeps_one_generation_across_concurrent_publication() -> 
     ideas::insert(&pool, &test_idea(run.idea_id)).await?;
     runs::insert(&pool, &run).await?;
     let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'review','review','running',?)")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'review','review','running',$3)")
         .bind(&stage).bind(run.id.to_string()).bind(Utc::now()).execute(&pool).await?;
     let bundle = |value: &str| {
         BTreeMap::from([
@@ -340,7 +340,7 @@ async fn p114_native_cohort_reads_hold_until_pointer_recovery_and_preserve_pinne
     run.current_state = Some("refine".into());
     ideas::insert(&pool, &test_idea(run.idea_id)).await?;
     runs::insert(&pool, &run).await?;
-    sqlx::query("INSERT INTO p114_run_admissions(run_id,enable_revision,mode,status,reasons_json,workflow_sha256,catalog_sha256) VALUES (?,0,'targeted_v1','pass','[]',?,?)")
+    sqlx::query("INSERT INTO p114_run_admissions(run_id,enable_revision,mode,status,reasons_json,workflow_sha256,catalog_sha256) VALUES ($1,0,'targeted_v1','pass','[]',$2,$3)")
         .bind(run.id.to_string()).bind("1".repeat(64)).bind("2".repeat(64)).execute(&pool).await?;
 
     let (catalog, generation, first_producer) = accept_native_cohort(&pool, &run, 0, "old").await?;
@@ -417,7 +417,7 @@ async fn p114_native_cohort_reads_hold_until_pointer_recovery_and_preserve_pinne
     // object content can be opened. SQLite still supplies exact index truth.
     sqlx::query(
         "UPDATE workflow_output_objects SET inline_body=NULL WHERE sha256 IN (
-        SELECT sha256 FROM workflow_output_versions WHERE run_id=? AND generation=?
+        SELECT sha256 FROM workflow_output_versions WHERE run_id=$1 AND generation=$2
     )",
     )
     .bind(run.id.to_string())
@@ -450,16 +450,16 @@ async fn p114_native_cohort_reads_hold_until_pointer_recovery_and_preserve_pinne
 }
 
 async fn accept_native_cohort(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     run: &domain::run::Run,
     base: i64,
     text: &str,
 ) -> anyhow::Result<(workflow_bundle::PreparedFileBundle, i64, String)> {
     let stage = StageExecutionId::new().to_string();
     let agent = domain::ids::AgentExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'refine','refine','running',?)")
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'refine','refine','running',$3)")
         .bind(&stage).bind(run.id.to_string()).bind(Utc::now()).execute(pool).await?;
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,'proposal_writer','fixture','running',?)")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'proposal_writer','fixture','running',$4)")
         .bind(&agent).bind(&stage).bind(&stage).bind(Utc::now()).execute(pool).await?;
     let payload = serde_json::json!({
         "task_name":"refine_proposal","agent_id":"proposal_writer","stage_execution_id":stage,
@@ -467,9 +467,9 @@ async fn accept_native_cohort(
         "workflow_output_generation":base,"workflow_output_execution":agent,
         "workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":agent}
     });
-    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES (?1,'invoke_agent',?2,'running',?3,'refine',?4,?4)")
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,'refine',$4,$4)")
         .bind(&agent).bind(payload.to_string()).bind(run.id.to_string()).bind(Utc::now()).execute(pool).await?;
-    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES (?1,?2,?2,?3,?3,?4,?4)")
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$3,$4,$4)")
         .bind(run.id.to_string()).bind(&stage).bind(&agent).bind(Utc::now()).execute(pool).await?;
     let paths = workflow_bundle::private_attempt_outputs(run, agent.parse()?)?;
     for (name, path) in &paths {
@@ -513,4 +513,244 @@ async fn accept_native_cohort(
     workflow_bundle::accept_prepared_tx(&mut tx, &catalog, generation).await?;
     tx.commit().await?;
     Ok((catalog, generation, agent))
+}
+
+#[tokio::test]
+async fn p117_right_operand_requires_readable_record_and_field() -> anyhow::Result<()> {
+    let fixture = ReaderFixture::new(false).await?;
+    let run = &fixture.run;
+    let pool = &fixture.pool;
+    let orchestrator = Orchestrator::new(
+        pool.clone(),
+        crate::event_bus::new_bus(8),
+        crate::work_queue::WorkQueue::new(pool.clone()),
+    );
+    let mut plan = test_plan();
+    plan.versioned_outputs = true;
+    let candidate = workflow::plan::CompiledTransition {
+        to: "release".into(),
+        condition: "1 != summary.blocker_count".into(),
+    };
+    plan.artifact_paths
+        .insert("summary".into(), "summary.json".into());
+    for available in [false, true, false] {
+        let result = orchestrator
+            .evaluate_transition_candidate(0, "review", &candidate, run, &plan)
+            .await;
+        if available {
+            assert_eq!(
+                result.result,
+                CandidateTransitionResult::Matched,
+                "a stored null is a value"
+            );
+            sqlx::query("UPDATE workflow_output_objects SET inline_body=NULL WHERE sha256=(SELECT sha256 FROM workflow_output_versions WHERE run_id=$1 AND name='summary')")
+                .bind(run.id.to_string()).execute(pool).await?;
+        } else {
+            assert_eq!(result.result, CandidateTransitionResult::MissingInput);
+            assert!(result
+                .missing_fields
+                .contains(&"summary.blocker_count".into()));
+            if workflow_outputs::current_generation(pool, run.id).await? == 1 {
+                workflow_outputs::commit(
+                    pool,
+                    &CommitOutputs {
+                        run_id: run.id,
+                        stage_execution_id: &fixture.stage.id.to_string(),
+                        agent_execution_id: None,
+                        expected_generation: 1,
+                        idempotency_key: "summary-null",
+                        inputs: &[],
+                        outputs: &BTreeMap::from([(
+                            "summary".into(),
+                            r#"{"blocker_count":null}"#.into(),
+                        )]),
+                    },
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn p117_branch_uses_one_frontier_for_operator_override_and_accepted_records(
+) -> anyhow::Result<()> {
+    let f = ReaderFixture::new(false).await?;
+    let pool = &f.pool;
+    let run = f.run.id;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut plan = workflow::compiler::compile(
+        root.join("examples/workflows/full-mvp-live.yaml")
+            .to_str()
+            .unwrap(),
+        root.join("examples/agents/agents.yaml").to_str().unwrap(),
+    )?;
+    let stage_id = "state_2_proposal_drafted";
+    let to = "state_3_initial_proposal_approval";
+    let no = "state_4_proposal_reviewed";
+    let state = plan.states.get_mut(stage_id).unwrap();
+    state.transitions = vec![
+        workflow::plan::CompiledTransition {to:to.into(),condition:"proposal_revision_summary.state == 'old' and blocker_boundary_status.status == 'first'".into()},
+        workflow::plan::CompiledTransition {to:no.into(),condition:"blocker_boundary_status.status == 'second'".into()},
+    ];
+    sqlx::query("INSERT INTO artifact_contract_overrides(override_id,run_id,contract_id,override_type,from_status,to_status,reason,owner,expires_at_stage,journal_id,created_at)
+        VALUES ('frontier',$1,'blocker_boundary_status_v1','status','prior','first','test','operator','done','journal',$2)")
+        .bind(run.to_string()).bind(Utc::now()).execute(pool).await?;
+    let orchestrator = Orchestrator::new(
+        pool.clone(),
+        crate::event_bus::new_bus(8),
+        crate::work_queue::WorkQueue::new(pool.clone()),
+    );
+    let first = std::sync::Arc::new(tokio::sync::Notify::new());
+    let done = std::sync::Arc::new(tokio::sync::Notify::new());
+    let evaluate = crate::workflow_records::PAUSE_AFTER_COHORT_READ.scope(
+        ("proposal_revision_summary", first.clone(), done.clone()),
+        orchestrator.evaluate_and_transition(run, stage_id, &plan, &[]),
+    );
+    let writer = async {
+        first.notified().await;
+        let result=sqlx::query("UPDATE artifact_contract_overrides SET to_status='second' WHERE override_id='frontier'").execute(pool).await;
+        done.notify_one();
+        result
+    };
+    let (observed, write) = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        tokio::join!(evaluate, writer)
+    })
+    .await?;
+    observed?;
+    write?;
+    assert_eq!(
+        runs::find_by_id(pool, run)
+            .await?
+            .unwrap()
+            .current_state
+            .as_deref(),
+        Some(to)
+    );
+    assert_eq!(
+        orchestrator
+            .evaluate_condition_classified(
+                "blocker_boundary_status.status == 'second'",
+                &f.run,
+                &plan,
+                stage_id
+            )
+            .await
+            .result,
+        CandidateTransitionResult::Matched
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn p117_approval_rejection_and_new_grant_follow_their_own_gate_attempts() -> anyhow::Result<()>
+{
+    let f = ReaderFixture::new(false).await?;
+    let pool = &f.pool;
+    let run = f.run.id;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let plan = workflow::compiler::compile(
+        root.join("examples/workflows/full-mvp-live.yaml")
+            .to_str()
+            .unwrap(),
+        root.join("examples/agents/agents.yaml").to_str().unwrap(),
+    )?;
+    let gate = "state_6_implementation_approval";
+    let orchestrator = Orchestrator::new(
+        pool.clone(),
+        crate::event_bus::new_bus(8),
+        crate::work_queue::WorkQueue::new(pool.clone()),
+    );
+    let mut ids = Vec::new();
+    for (attempt, decision) in [(1, "rejected"), (2, "granted")] {
+        sqlx::query("UPDATE runs SET current_state=$1, workflow_snapshot_json=$2 WHERE id=$3")
+            .bind(gate)
+            .bind(&plan.workflow_snapshot_json)
+            .bind(run.to_string())
+            .execute(pool)
+            .await?;
+        let stage = StageExecutionId::new();
+        let id = domain::ids::ApprovalId::new();
+        ids.push(id);
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,stage_type,status,attempt_number,started_at) VALUES ($1,$2,$3,'Approval','manual_gate','waiting_approval',$4,$5)")
+            .bind(stage.to_string()).bind(run.to_string()).bind(gate).bind(attempt).bind(Utc::now()).execute(pool).await?;
+        sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,$3,$4,$5,$6)")
+            .bind(id.to_string()).bind(run.to_string()).bind(gate).bind(decision).bind(Utc::now()).bind(Utc::now()).execute(pool).await?;
+        let stages = stages::list_by_run(pool, run).await?;
+        orchestrator
+            .evaluate_and_transition(run, gate, &plan, &stages)
+            .await?;
+        let next = runs::find_by_id(pool, run)
+            .await?
+            .unwrap()
+            .current_state
+            .unwrap();
+        assert_eq!(
+            next,
+            if attempt == 1 {
+                "state_5_proposal_refined"
+            } else {
+                "state_7_implementation_started"
+            }
+        );
+    }
+    assert_ne!(ids[0], ids[1]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn p117_legacy_file_gate_requires_the_decision_of_its_own_attempt() -> anyhow::Result<()> {
+    let f = ReaderFixture::new(false).await?;
+    let gate = "ship";
+    let stale = StageExecutionId::new();
+    let current = StageExecutionId::new();
+    let now = Utc::now();
+    for (id, started, completed) in [
+        (
+            stale,
+            now - chrono::Duration::minutes(10),
+            Some(now - chrono::Duration::minutes(5)),
+        ),
+        (current, now - chrono::Duration::minutes(1), None),
+    ] {
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,stage_type,status,started_at,completed_at)
+            VALUES ($1,$2,$3,'Approval','manual_gate','running',$4,$5)")
+            .bind(id.to_string()).bind(f.run.id.to_string()).bind(gate)
+            .bind(started).bind(completed).execute(&f.pool).await?;
+    }
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,$3,'granted',$4,$5)")
+        .bind(domain::ids::ApprovalId::new().to_string()).bind(f.run.id.to_string()).bind(gate)
+        .bind(now - chrono::Duration::minutes(9)).bind(now - chrono::Duration::minutes(8)).execute(&f.pool).await?;
+    let orchestrator = Orchestrator::new(
+        f.pool.clone(),
+        crate::event_bus::new_bus(8),
+        crate::work_queue::WorkQueue::new(f.pool.clone()),
+    );
+    let mut plan = test_plan();
+    plan.versioned_outputs = false;
+    let decision = orchestrator
+        .evaluate_condition_classified("approval.granted == true", &f.run, &plan, gate)
+        .await;
+    assert_eq!(decision.result, CandidateTransitionResult::NotMatched);
+    let stage = stages::find_by_id(&f.pool, current).await?.unwrap();
+    orchestrator
+        .enter_manual_gate(&f.run, &stage, &plan)
+        .await?;
+    let linked: String = sqlx::query_scalar(
+        "SELECT approval_id FROM workflow_gate_approval_attempts WHERE stage_execution_id=$1",
+    )
+    .bind(current.to_string())
+    .fetch_one(&f.pool)
+    .await?;
+    sqlx::query("UPDATE approvals SET decision='granted',decided_at=$1 WHERE id=$2")
+        .bind(now)
+        .bind(linked)
+        .execute(&f.pool)
+        .await?;
+    let decision = orchestrator
+        .evaluate_condition_classified("approval.granted == true", &f.run, &plan, gate)
+        .await;
+    assert_eq!(decision.result, CandidateTransitionResult::Matched);
+    Ok(())
 }

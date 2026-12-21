@@ -599,9 +599,9 @@ async fn workflow_conflict_resolution_extends_loop_budget_atomically() {
             .is_some_and(|hash| hash.len() == 64),
         "snapshot hash must be recalculated after budget mutation"
     );
-    let resolution_json: String = sqlite_fixture::scalar!(
+    let resolution_json: String = pg_test_support::scalar!(
         &pool,
-        "SELECT resolution_record_json FROM workflow_conflicts WHERE conflict_id = ?1",
+        "SELECT resolution_record_json FROM workflow_conflicts WHERE conflict_id = $1",
         &conflict_id,
     );
     let resolution: serde_json::Value = serde_json::from_str(&resolution_json).unwrap();

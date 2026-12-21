@@ -1,13 +1,19 @@
-//! Native review history storage. SQLite owns public acceptance; PostgreSQL
-//! owns immutable prepared history, and is never contacted under DbWriter.
+//! PostgreSQL owns native publications, including their original receipts.
+//! Body placement is independent of the publication transaction.
+pub mod accepted_list;
 pub mod backend;
 pub mod bodies;
 pub mod body_cache;
 pub mod candidates;
 pub mod cleanup;
 pub mod decisions;
-pub mod legacy;
+pub mod lifecycle;
+pub mod local_normalization;
+mod publication;
+#[cfg(test)]
+pub(crate) use publication::physical_pause as restore_pause;
 pub mod recovery;
+pub mod repair;
 pub mod routes;
 pub mod search;
 pub mod validation_prefetch;
@@ -18,7 +24,7 @@ pub use backend::{
     install_verified_backend, is_fixture_backend, verify_backend,
 };
 pub use candidates::{Manifest, PreparedCandidate};
-pub use routes::{freeze_route, route, set_route, Route};
+pub use routes::{route, Route};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
@@ -34,18 +40,46 @@ pub enum StorageError {
     CandidateExpired,
 }
 
-pub const SQLITE_BACKEND: &str = "sqlite_indexed_v1";
 pub const POSTGRES_BACKEND: &str = "postgresql_v1";
 pub const REMOTE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 pub const CANDIDATE_LEASE_MS: i64 = 60_000;
 
-pub(crate) async fn bounded<T>(
+/// Only fixed classes leave the storage layer. Database errors can carry
+/// query text, source names and protected values.
+pub(crate) fn failure_class(error: &sqlx::Error) -> &'static str {
+    match error {
+        sqlx::Error::RowNotFound => "row_missing",
+        sqlx::Error::PoolClosed => "pool_closed",
+        sqlx::Error::PoolTimedOut => "pool_wait",
+        sqlx::Error::Io(_) => "transport",
+        sqlx::Error::Database(e) => match e.code().as_deref() {
+            Some("40001") => "serialization",
+            Some("40P01") => "deadlock",
+            Some("57014") => "cancelled",
+            Some("23505") => "duplicate",
+            _ => "database",
+        },
+        _ => "other",
+    }
+}
+
+#[track_caller]
+pub(crate) fn bounded<T>(
     f: impl std::future::Future<Output = Result<T, sqlx::Error>>,
-) -> anyhow::Result<T> {
-    tokio::time::timeout(REMOTE_DEADLINE, f)
-        .await
-        .map_err(|_| StorageError::Unavailable)?
-        .map_err(|_| StorageError::Unavailable.into())
+) -> impl std::future::Future<Output = anyhow::Result<T>> {
+    let caller = std::panic::Location::caller();
+    async move {
+        let start = std::time::Instant::now();
+        let reason = match tokio::time::timeout(REMOTE_DEADLINE, f).await {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(error)) => failure_class(&error),
+            Err(_) => "deadline",
+        };
+        let module = caller.file().rsplit('/').next().unwrap_or("unknown");
+        tracing::warn!(target:"db::pool", module, line=caller.line(), reason,
+            elapsed_ms=start.elapsed().as_millis() as u64, "storage operation failed");
+        Err(StorageError::Unavailable.into())
+    }
 }
 
 /// Placement is limited to review history; a per-run review-storage route does

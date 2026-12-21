@@ -2,11 +2,16 @@
 //! An unavailable source redacts diagnostic payloads, not public status events.
 use anyhow::Result;
 use db::repos::review_source_access::{
-    self, ideas::diagnostics::DiagnosticRead, AccessError, SourceProvenance,
+    self,
+    ideas::diagnostics::{DiagnosticAdmission, DiagnosticBatch, DiagnosticRead},
+    AccessError, SourceProvenance,
 };
-use domain::{ids::RunId, review_context::SourceReference};
+use domain::{
+    ids::{IdeaId, RunId},
+    review_context::SourceReference,
+};
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::types::{run::GqlRun, stage::GqlStageExecution};
 
@@ -24,7 +29,7 @@ pub(super) fn require_public_run_scope(principal: &auth::Principal, run: RunId) 
 }
 
 pub async fn can_project_run_diagnostics(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     principal: &auth::Principal,
 ) -> Result<()> {
@@ -32,7 +37,7 @@ pub async fn can_project_run_diagnostics(
 }
 
 async fn authorize_diagnostics(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     principal: &auth::Principal,
     values: &[Value],
@@ -42,6 +47,18 @@ async fn authorize_diagnostics(
     let permits = |origin| auth::review_context::require_run(principal, origin).is_ok();
     let read =
         DiagnosticRead::capture(&mut *pool.acquire().await?, run, &principal.id, &permits).await?;
+    authorize_captured_diagnostics(pool, run, principal, read, values, malformed).await
+}
+
+async fn authorize_captured_diagnostics(
+    pool: &PgPool,
+    run: RunId,
+    principal: &auth::Principal,
+    read: DiagnosticRead,
+    values: &[Value],
+    malformed: bool,
+) -> Result<()> {
+    let permits = |origin| auth::review_context::require_run(principal, origin).is_ok();
     if read.legacy() {
         return read.admit(pool, &[], permits).await;
     }
@@ -49,7 +66,7 @@ async fn authorize_diagnostics(
         return Err(AccessError::NotFound.into());
     }
     let mut sources = std::collections::HashSet::<SourceProvenance>::new();
-    let rows:Vec<(String,i64,String)>=sqlx::query_as("SELECT name,generation,sha256 FROM workflow_output_versions v WHERE run_id=?1 AND generation=(SELECT MAX(generation) FROM workflow_output_versions n WHERE n.run_id=v.run_id AND n.name=v.name) ORDER BY name")
+    let rows:Vec<(String,i64,String)>=sqlx::query_as("SELECT name,generation,sha256 FROM workflow_output_versions v WHERE run_id=$1 AND generation=(SELECT MAX(generation) FROM workflow_output_versions n WHERE n.run_id=v.run_id AND n.name=v.name) ORDER BY name")
         .bind(run.to_string()).fetch_all(pool).await?;
     for (name, generation, hash) in rows {
         sources.insert(
@@ -96,7 +113,7 @@ async fn authorize_diagnostics(
                     let names = if let Some(name) = object.get("name").and_then(Value::as_str) {
                         vec![name.to_owned()]
                     } else {
-                        sqlx::query_scalar("SELECT name FROM workflow_output_versions WHERE run_id=? AND generation=? AND sha256=? ORDER BY name")
+                        sqlx::query_scalar("SELECT name FROM workflow_output_versions WHERE run_id=$1 AND generation=$2 AND sha256=$3 ORDER BY name")
                             .bind(run.to_string()).bind(generation).bind(hash).fetch_all(pool).await?
                     };
                     if names.is_empty() {
@@ -168,7 +185,7 @@ fn diagnostic_values<'a>(fields: impl IntoIterator<Item = Option<&'a str>>) -> (
 }
 
 pub async fn protect_stage_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     principal: &auth::Principal,
     stage: &mut Value,
@@ -222,7 +239,7 @@ pub async fn protect_stage_json(
 }
 
 pub async fn protect_gql_stage(
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
     stage: &mut GqlStageExecution,
 ) -> Result<()> {
@@ -241,7 +258,7 @@ pub async fn protect_gql_stage(
 }
 
 pub async fn protect_gql_run(
-    pool: &SqlitePool,
+    pool: &PgPool,
     principal: &auth::Principal,
     run: &mut GqlRun,
 ) -> Result<()> {
@@ -314,12 +331,96 @@ pub async fn protect_gql_run(
 }
 
 pub async fn protect_run_json(
-    pool: &SqlitePool,
+    pool: &PgPool,
     run: RunId,
     principal: &auth::Principal,
     value: &mut Value,
 ) -> Result<()> {
     require_public_run_scope(principal, run)?;
+    let (extra, malformed) = run_diagnostic_values(value);
+    if authorize_diagnostics(pool, run, principal, &extra, malformed)
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    redact_run_json(pool, run, principal, value).await
+}
+
+/// Batch the individual audit receipts of proven legacy projections. Protected
+/// rows keep the same captured-source authorization and redaction as detail.
+pub async fn protect_run_list_page(
+    pool: &PgPool,
+    principal: &auth::Principal,
+    page: &mut [(RunId, IdeaId, Value)],
+    only_page_in_flight: bool,
+) -> Result<()> {
+    let mut targets = Vec::with_capacity(page.len());
+    for (run, idea, _) in page.iter() {
+        require_public_run_scope(principal, *run)?;
+        targets.push((*run, *idea));
+    }
+    let permits = |origin| auth::review_context::require_run(principal, origin).is_ok();
+    let admissions = match DiagnosticBatch::capture(pool, &targets, &principal.id, &permits).await {
+        Ok(batch) => batch.admit_unprotected(pool).await,
+        Err(_) => (0..page.len())
+            .map(|_| DiagnosticAdmission::Denied)
+            .collect(),
+    };
+    anyhow::ensure!(admissions.len() == page.len(), AccessError::StaleAuthorization);
+    // Keep at most six independent policy transactions in flight per request.
+    // Two pages can overlap. A scoped request still releases in order. Await
+    // every started decision, including failures, before returning the page.
+    let width = if principal.run_scope.is_some() {
+        1
+    } else if only_page_in_flight {
+        6
+    } else {
+        3
+    };
+    let mut rows = page.iter_mut().zip(admissions);
+    loop {
+        let batch: Vec<_> = rows.by_ref().take(width)
+            .map(|(row, decision)| protect_run_list_row(pool, principal, row, decision))
+            .collect();
+        if batch.is_empty() {
+            break;
+        }
+        for decision in futures_util::future::join_all(batch).await {
+            decision?;
+        }
+    }
+    Ok(())
+}
+
+async fn protect_run_list_row(
+    pool: &PgPool,
+    principal: &auth::Principal,
+    (run, _, value): &mut (RunId, IdeaId, Value),
+    admission: DiagnosticAdmission,
+) -> Result<()> {
+    let allowed = match admission {
+        DiagnosticAdmission::Released => true,
+        DiagnosticAdmission::Check(read) if read.legacy() => {
+            read.admit(pool, &[], |origin| auth::review_context::require_run(principal, origin).is_ok())
+                .await
+                .is_ok()
+        }
+        DiagnosticAdmission::Check(read) => {
+            let (extra, malformed) = run_diagnostic_values(value);
+            authorize_captured_diagnostics(pool, *run, principal, read, &extra, malformed)
+                .await
+                .is_ok()
+        }
+        DiagnosticAdmission::Denied => false,
+    };
+    if !allowed {
+        redact_run_json(pool, *run, principal, value).await?;
+    }
+    Ok(())
+}
+
+fn run_diagnostic_values(value: &Value) -> (Vec<Value>, bool) {
     let mut extra = vec![value.clone()];
     let mut malformed = false;
     if let Some(object) = value.as_object() {
@@ -333,12 +434,15 @@ pub async fn protect_run_json(
             }
         }
     }
-    if authorize_diagnostics(pool, run, principal, &extra, malformed)
-        .await
-        .is_ok()
-    {
-        return Ok(());
-    }
+    (extra, malformed)
+}
+
+async fn redact_run_json(
+    pool: &PgPool,
+    run: RunId,
+    principal: &auth::Principal,
+    value: &mut Value,
+) -> Result<()> {
     if super::can_project_idea_seed(pool, run, principal)
         .await
         .is_err()

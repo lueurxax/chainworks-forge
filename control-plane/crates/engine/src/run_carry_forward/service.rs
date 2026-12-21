@@ -14,7 +14,7 @@ use domain::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::{path::PathBuf, sync::Arc};
 
 #[derive(Debug, Clone)]
@@ -37,7 +37,7 @@ pub enum ServiceError {
 }
 
 pub struct CarryForwardService {
-    pool: SqlitePool,
+    pool: PgPool,
     config: ServiceConfig,
     lane: PreparationLane,
     // Reserve + enqueue is one local admission sequence. Durable DB constraints
@@ -46,7 +46,7 @@ pub struct CarryForwardService {
 }
 
 impl CarryForwardService {
-    pub fn new(pool: SqlitePool, config: ServiceConfig) -> Self {
+    pub fn new(pool: PgPool, config: ServiceConfig) -> Self {
         Self {
             lane: PreparationLane::new(pool.clone()),
             pool,
@@ -237,7 +237,7 @@ impl CarryForwardService {
         if !can_read(principal, &source) {
             return Err(ServiceError::Unauthorized.into());
         }
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE id=?)")
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE id=$1)")
             .bind(source)
             .fetch_one(&self.pool)
             .await?;
@@ -567,10 +567,10 @@ impl CarryForwardService {
         &self,
         op: &operations::Continuation,
     ) -> Result<operations::Continuation> {
-        let (count, unverified):(i64,i64) = sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(status<>'verified' OR generation<>?2),0) FROM run_continuation_steps WHERE operation_id=?1")
+        let (count, unverified):(i64,i64) = sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(status<>'verified' OR generation<>$2),0) FROM run_continuation_steps WHERE operation_id=$1")
             .bind(&op.operation_id).bind(op.generation).fetch_one(&self.pool).await?;
         anyhow::ensure!(count > 0 && unverified == 0, "effect_outcome_unknown");
-        let receipt:Option<String> = sqlx::query_scalar("SELECT receipt_sha256 FROM run_continuation_steps WHERE operation_id=? AND step_key='selected_inputs_and_target' AND status='verified'")
+        let receipt:Option<String> = sqlx::query_scalar("SELECT receipt_sha256 FROM run_continuation_steps WHERE operation_id=$1 AND step_key='selected_inputs_and_target' AND status='verified'")
             .bind(&op.operation_id).fetch_optional(&self.pool).await?.flatten();
         let receipt = receipt.context("effect_outcome_unknown")?;
         let root = self.config.owned_parent.join(&op.operation_id);

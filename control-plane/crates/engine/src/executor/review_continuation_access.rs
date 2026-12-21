@@ -39,13 +39,15 @@ impl BackgroundExecutor {
         )
         .await?;
         Box::pin(self.settle_p086_continuation_with_materialized_artifacts(
-            ContinuationEvidence {
-                run, stage_id: stage, provider, model, continuation,
-                worktree_root: Some(run.worktree_root.as_deref().unwrap_or(&run.workspace_root)),
-            },
+            run,
+            stage,
+            provider,
+            model.map(str::to_owned),
+            continuation,
             "failed",
             Some("input_context_preflight_failed: required_source_access_denied"),
             None,
+            Some(run.worktree_root.as_deref().unwrap_or(&run.workspace_root)),
             None,
         ))
         .await?;

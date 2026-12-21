@@ -6,6 +6,7 @@ build = "build.rs"
 
 [dependencies]
 domain = { path = "../domain" }
+workflow = { path = "../workflow" }
 sqlx = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
@@ -19,13 +20,14 @@ tokio-util = { workspace = true }
 toml = { workspace = true }
 libc = "0.2"
 sha2 = "0.10"
+ring = { version = "0.17", default-features = false }
 rand = "0.10"
 base64 = "0.22"
 tempfile = "3"
 futures-util = "0.3"
 
 [dev-dependencies]
-sqlite-fixture = { path = "../../test-support/sqlite-fixture" }
+pg-test-support = { path = "../../test-support/pg-test-support" }
 tokio = { version = "1", features = ["full", "test-util"] }
 syn = { version = "2", features = ["full", "visit"] }
 quote = "1"

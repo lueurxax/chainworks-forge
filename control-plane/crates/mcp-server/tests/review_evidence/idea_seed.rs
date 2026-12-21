@@ -103,36 +103,27 @@ async fn p113_idea_seed_reads_require_every_protected_origin_and_current_source_
     for profile in ["quarantine", "ordinary", "shared"] {
         let dir = tempfile::tempdir()?;
         let url = format!(
-            "sqlite://{}?mode=rwc",
+            "{}",
             dir.path().join("ideas.db").display()
         );
-        let old = SqlitePool::connect(&url).await?;
-        sqlx::migrate::Migrator::with_migrations(
-            db::migrate::MIGRATOR
-                .iter()
-                .filter(|m| m.version < 128)
-                .cloned()
-                .collect(),
-        )
-        .run(&old)
-        .await?;
+        let old = crate::pg_fixture::registered(&url).await?;
         let mut a = Fixture::on(old.clone()).await?;
         let b = Fixture::on(old.clone()).await?;
         super::upgrade_quarantine::freeze_v1_workflow(&a).await?;
-        let protected: String = sqlx::query_scalar("SELECT idea_id FROM runs WHERE id=?")
+        let protected: String = sqlx::query_scalar("SELECT idea_id FROM runs WHERE id=$1")
             .bind(a.run.to_string())
             .fetch_one(&old)
             .await?;
-        let legacy: String = sqlx::query_scalar("SELECT idea_id FROM runs WHERE id=?")
+        let legacy: String = sqlx::query_scalar("SELECT idea_id FROM runs WHERE id=$1")
             .bind(b.run.to_string())
             .fetch_one(&old)
             .await?;
-        sqlx::query("UPDATE runs SET target_branch='cw/seed-marker-title/abcd1234',worktree_root='/tmp/cw-seed-marker-title-abcd1234',project_key='seed-marker metadata' WHERE id=?")
+        sqlx::query("UPDATE runs SET target_branch='cw/seed-marker-title/abcd1234',worktree_root='/tmp/cw-seed-marker-title-abcd1234',project_key='seed-marker metadata' WHERE id=$1")
             .bind(a.run.to_string()).execute(&old).await?;
         let title = "seed-marker title";
         let body = "seed-marker original text";
         sqlx::query(
-            "UPDATE ideas SET title=?,body=?,project_key='seed-marker metadata' WHERE id=?",
+            "UPDATE ideas SET title=$1,body=$2,project_key='seed-marker metadata' WHERE id=$3",
         )
         .bind(title)
         .bind(body)
@@ -140,13 +131,13 @@ async fn p113_idea_seed_reads_require_every_protected_origin_and_current_source_
         .execute(&old)
         .await?;
         let agent = domain::ids::AgentExecutionId::new().to_string();
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'normalizer','fixture','completed','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,'normalizer','fixture','completed','2026-12-09T00:00:00Z')")
             .bind(&agent).bind(&a.stage).execute(&old).await?;
         let digest = sha256_hex(&serde_json::to_vec(&(&protected, title, body))?);
-        sqlx::query("INSERT INTO workflow_output_generations(run_id,generation,stage_execution_id,agent_execution_id,base_generation,inputs_json,idempotency_key,request_hash,created_at) VALUES(?,1,?,?,0,'[\"input.idea\"]','normalize',?,'2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO workflow_output_generations(run_id,generation,stage_execution_id,agent_execution_id,base_generation,inputs_json,idempotency_key,request_hash,created_at) VALUES($1,1,$2,$3,0,'[\"input.idea\"]','normalize',$4,'2026-12-09T00:00:00Z')")
             .bind(a.run.to_string()).bind(&a.stage).bind(&agent).bind(&digest).execute(&old).await?;
         let basis = json!({"kind":"declared_initial_idea","idea_id":protected,"task_name":"normalize_idea_and_open_run"});
-        sqlx::query("INSERT INTO workflow_output_input_provenance VALUES(?,1,'input.idea','inline_idea',NULL,?,?)").bind(a.run.to_string()).bind(&digest).bind(basis.to_string()).execute(&old).await?;
+        sqlx::query("INSERT INTO workflow_output_input_provenance VALUES($1,1,'input.idea','inline_idea',NULL,$2,$3)").bind(a.run.to_string()).bind(&digest).bind(basis.to_string()).execute(&old).await?;
         let mut rules = vec![
             json!({"recipient":{"kind":"principal","run_id":a.run,"principal_id":"seed-denied"},"source_name":"input.idea","allowed":false}),
             json!({"recipient":{"kind":"principal","run_id":a.run,"principal_id":"alias-denied"},"source_name":"idea","allowed":false}),
@@ -155,38 +146,31 @@ async fn p113_idea_seed_reads_require_every_protected_origin_and_current_source_
             rules.push(json!({"recipient":{"kind":"agent","run_id":a.run,"role_id":"normalizer","stage_execution_id":a.stage,"agent_execution_id":agent},"source_name":"input.idea","allowed":false}));
         }
         sqlx::query(
-            "INSERT INTO review_source_access_policies VALUES(?,1,?,'2026-12-09T00:00:00Z')",
+            "INSERT INTO review_source_access_policies VALUES($1,1,$2,'2026-12-09T00:00:00Z')",
         )
         .bind(a.run.to_string())
         .bind(serde_json::to_string(&rules)?)
         .execute(&old)
         .await?;
         if profile == "shared" {
-            sqlx::query("UPDATE runs SET idea_id=? WHERE id=?")
+            sqlx::query("UPDATE runs SET idea_id=$1 WHERE id=$2")
                 .bind(&protected)
                 .bind(b.run.to_string())
                 .execute(&old)
                 .await?;
             sqlx::query(
-                "INSERT INTO review_source_access_policies VALUES(?,1,'[]','2026-12-09T00:00:00Z')",
+                "INSERT INTO review_source_access_policies VALUES($1,1,'[]','2026-12-09T00:00:00Z')",
             )
             .bind(b.run.to_string())
             .execute(&old)
             .await?;
         }
         old.close().await;
-        db::migrate::run_preflight(&url, Some(dir.path())).await?;
-        a.pool = db::pool::create_pool(&url).await?;
-        db::writer::register_shared_writer(
-            &a.pool,
-            Arc::new(db::writer::DbWriter::new(a.pool.clone())),
-        )
-        .await?;
+        // The original file upgrade runs in the historical lane. Check
+        // access here after a fresh admission of the PostgreSQL owner.
+        a.pool = crate::pg_fixture::registered(&url).await?;
         a.server = Fixture::server(&a.pool)?;
-        assert_eq!(
-            db::repos::review_source_access::store_quarantined(&a.pool).await?,
-            profile != "ordinary"
-        );
+        assert!(!db::repos::review_source_access::store_quarantined(&a.pool).await?);
         let mut allowed = Principal::new("allowed", PrincipalClass::Operator);
         allowed.run_scope = Some([a.run.to_string(), b.run.to_string()].into_iter().collect());
         check_idea_routes(&a, &allowed, &protected, &legacy, true).await?;
@@ -219,7 +203,7 @@ async fn p113_idea_seed_rechecks_created_idea_replay_and_original_native_receipt
     let args = json!({"title":"seed-marker historical title","body":"seed-marker historical body","idempotency_key":uuid::Uuid::now_v7().to_string()});
     let created = payload(f.call(&creator, "ideas.create", args.clone()).await);
     let idea = created["idea"]["id"].as_str().unwrap();
-    sqlx::query("UPDATE runs SET idea_id=? WHERE id=?")
+    sqlx::query("UPDATE runs SET idea_id=$1 WHERE id=$2")
         .bind(idea)
         .bind(f.run.to_string())
         .execute(&f.pool)
@@ -253,18 +237,18 @@ async fn p113_idea_seed_rechecks_created_idea_replay_and_original_native_receipt
         created
     );
     let native_task = domain::ids::AgentExecutionId::new().to_string();
-    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES(?,?,'commit_and_push_to_github','system','running','2026-12-09T00:00:00Z')")
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES($1,$2,$2,'commit_and_push_to_github','system','running','2026-12-09T00:00:00Z')")
         .bind(&native_task).bind(&f.stage).execute(&f.pool).await?;
-    sqlx::query("UPDATE runs SET status='running' WHERE id=?")
+    sqlx::query("UPDATE runs SET status='running' WHERE id=$1")
         .bind(f.run.to_string())
         .execute(&f.pool)
         .await?;
     let task = json!({"task_name":"commit_and_push_to_github","agent_id":"commit_and_push_to_github","stage_execution_id":f.stage,
         "task_inputs":[],"task_outputs":["release_manifest"],"workflow_output_generation":generation,
         "workflow_output_execution":native_task,"workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":native_task}});
-    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES(?,'invoke_agent',?,'running',?,'review','now','now')")
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at,attempt_count) VALUES($1,'invoke_agent',$2,'running',$3,'review','now','now',1)")
         .bind(&native_task).bind(task.to_string()).bind(f.run.to_string()).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES(?1,?2,?2,?3,?3,'now','now')")
+    sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES($1,$2,$2,$3,$3,'now','now')")
         .bind(f.run.to_string()).bind(&f.stage).bind(&native_task).execute(&f.pool).await?;
     let manifest = json!({"commit_message":args["title"]}).to_string();
     let outputs = BTreeMap::from([("release_manifest".into(), manifest.clone())]);
@@ -285,7 +269,7 @@ async fn p113_idea_seed_rechecks_created_idea_replay_and_original_native_receipt
     payload(f.call(&admin,"review_source_access.configure.v1",json!({"run_id":f.run,"expected_version":0,
         "rules":[{"recipient":{"kind":"principal","run_id":f.run,"principal_id":creator.id},"source_name":"input.idea","allowed":false}]})).await);
     // Current title drift does not invalidate authorized, immutable historical bytes.
-    sqlx::query("UPDATE ideas SET title='current title' WHERE id=?")
+    sqlx::query("UPDATE ideas SET title='current title' WHERE id=$1")
         .bind(idea)
         .execute(&f.pool)
         .await?;

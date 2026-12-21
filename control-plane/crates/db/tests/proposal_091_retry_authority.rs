@@ -11,11 +11,18 @@ use domain::retry_authority::{
 };
 use domain::stage::{StageExecution, StageSettlementKind};
 
-#[path = "fixtures/registered_pool.rs"]
-mod pool_fixture;
-use pool_fixture::registered_pool as setup_db;
+async fn setup_db() -> sqlx::PgPool {
+    let pool = crate::pg_fixture::open("")
+        .await
+        .expect("isolated PostgreSQL owner");
+    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
+    db::writer::register_shared_writer(&pool, writer)
+        .await
+        .expect("test shared DbWriter registration failed");
+    pool
+}
 
-async fn seed_run_and_stage(pool: &sqlx::SqlitePool) -> (RunId, StageExecutionId) {
+async fn seed_run_and_stage(pool: &sqlx::PgPool) -> (RunId, StageExecutionId) {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     let stage_execution_id = StageExecutionId::new();
@@ -214,4 +221,9 @@ async fn p091_terminal_reason_and_active_authority_project_to_stage_summary() {
     assert_eq!(summary.retry_authority_id.as_deref(), Some("auth-active"));
     assert!(summary.is_retry_authoritative);
     assert_eq!(summary.retry_authority_state.as_deref(), Some("active"));
+}
+
+#[cfg(test)]
+mod pg_fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

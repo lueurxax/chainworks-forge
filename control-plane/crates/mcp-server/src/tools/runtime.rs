@@ -7,7 +7,7 @@ use domain::tool_policy::{
     TOOL_POLICY_VERSION,
 };
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::sync::{Mutex, OnceLock};
 
 use crate::protocol::McpTool;
@@ -53,7 +53,7 @@ pub fn boundary_runtime_tool_spec() -> McpTool {
 }
 
 pub async fn boundary_runtime_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     boundary_policy: Option<&BoundaryPolicy>,
 ) -> Result<serde_json::Value> {
     let audit_health = db::repos::audit_log::health_snapshot(pool).await?;
@@ -116,7 +116,7 @@ pub async fn boundary_runtime_readback(
 }
 
 pub async fn boundary_runtime_readback_snake_case(
-    pool: &SqlitePool,
+    pool: &PgPool,
     boundary_policy: Option<&BoundaryPolicy>,
 ) -> Result<serde_json::Value> {
     Ok(to_snake_case_value(
@@ -172,7 +172,7 @@ fn record_safe_mode_alert_lifecycle(active: bool, now_ms: i64) {
 }
 
 pub async fn operator_alerts_readback(
-    pool: &SqlitePool,
+    pool: &PgPool,
     boundary_policy: Option<&BoundaryPolicy>,
 ) -> Result<serde_json::Value> {
     let boundary_runtime = boundary_runtime_readback(pool, boundary_policy).await?;
@@ -225,7 +225,7 @@ pub async fn operator_alerts_readback(
 
 pub async fn execute(
     _params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     boundary_policy: Option<&BoundaryPolicy>,
 ) -> Result<serde_json::Value> {
     let hot_read_circuit_rows =
@@ -355,7 +355,7 @@ pub fn p094_quality_gate_boundary_readback() -> serde_json::Value {
 pub async fn execute_with_name(
     tool_name: &str,
     params: serde_json::Value,
-    pool: &SqlitePool,
+    pool: &PgPool,
     boundary_policy: Option<&BoundaryPolicy>,
 ) -> Result<serde_json::Value> {
     match tool_name {

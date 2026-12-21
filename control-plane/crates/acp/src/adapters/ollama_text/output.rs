@@ -6,11 +6,7 @@ use serde_json::Value;
 
 use crate::{DiscoveredArtifact, DiscoveredArtifactSourceKind};
 
-const REFINEMENT_OUTPUTS: [&str; 3] = [
-    "proposal_current",
-    "proposal_revision_summary",
-    "proposal_feedback_coverage",
-];
+use domain::provider::OLLAMA_TEXT_REFINEMENT_OUTPUTS as REFINEMENT_OUTPUTS;
 const AMENDMENT_OUTPUT: &str = "proposal_draft_amendment";
 const MAX_OUTPUT: u64 = 256 * 1024;
 const MAX_TOTAL: u64 = 512 * 1024;
