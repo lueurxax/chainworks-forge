@@ -183,6 +183,62 @@ pub struct ClassifierCounts {
 /// - active helper lease is expired             → `helper_orphan_drift`
 /// - work_item absent or not 'running'          → `scheduler_ownership_drift`
 /// - else                                       → `useful`
+const UPSERT_READBACK_HEARTBEAT_SQL: &str = r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::text AS stage_id, ($3)::text AS work_item_id, ($4)::text AS stale_class, (1)::bigint AS projection_generation, ($5)::text AS projection_updated_at, ('valid')::text AS projection_integrity, ($6)::text AS readback_json, ($7)::text AS updated_at
+), changed AS (
+    UPDATE p080_readback_heartbeats_v1 SET projection_generation = p080_readback_heartbeats_v1.projection_generation + 1, projection_updated_at = excluded.projection_updated_at, projection_integrity  = 'valid', readback_json         = excluded.readback_json, updated_at            = excluded.updated_at
+    FROM proposed excluded WHERE (p080_readback_heartbeats_v1.run_id=excluded.run_id AND p080_readback_heartbeats_v1.stage_id=excluded.stage_id AND p080_readback_heartbeats_v1.work_item_id=excluded.work_item_id AND p080_readback_heartbeats_v1.stale_class=excluded.stale_class) RETURNING 1
+), added AS (
+    INSERT INTO p080_readback_heartbeats_v1 (run_id,stage_id,work_item_id,stale_class,projection_generation,projection_updated_at,projection_integrity,readback_json,updated_at)
+    SELECT excluded.run_id,excluded.stage_id,excluded.work_item_id,excluded.stale_class,excluded.projection_generation,excluded.projection_updated_at,excluded.projection_integrity,excluded.readback_json,excluded.updated_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM p080_readback_heartbeats_v1 WHERE (p080_readback_heartbeats_v1.run_id=excluded.run_id AND p080_readback_heartbeats_v1.stage_id=excluded.stage_id AND p080_readback_heartbeats_v1.work_item_id=excluded.work_item_id AND p080_readback_heartbeats_v1.stale_class=excluded.stale_class)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"#;
+
+async fn upsert_readback_heartbeat_tx(
+    conn: &mut sqlx::PgConnection,
+    run_id: &str,
+    stage_id: &str,
+    work_item_id: &str,
+    stale_class: &str,
+    now_str: &str,
+    readback_json: &str,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query(UPSERT_READBACK_HEARTBEAT_SQL)
+        .bind(run_id)
+        .bind(stage_id)
+        .bind(work_item_id)
+        .bind(stale_class)
+        .bind(now_str)
+        .bind(readback_json)
+        .bind(now_str)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+macro_rules! readback_heartbeat_select {
+    ($tail:literal) => {
+        concat!(
+            "
+        SELECT h.run_id, h.stage_id, h.work_item_id, h.stale_class,
+               h.projection_generation, h.projection_updated_at,
+               h.projection_integrity, h.readback_json,
+               COALESCE(re.epoch, 0) AS recurrence_epoch,
+               (SELECT ev.id FROM p080_reconciliation_events_v1 ev
+                WHERE ev.run_id = h.run_id AND ev.stage_id = h.stage_id
+                  AND ev.work_item_id = h.work_item_id AND ev.stale_class = h.stale_class
+                ORDER BY ev.created_at DESC LIMIT 1) AS last_repair_event_id
+        FROM   p080_readback_heartbeats_v1 h
+        LEFT JOIN p080_recurrence_epoch_v1 re
+            ON re.run_id = h.run_id AND re.stage_id = h.stage_id
+           AND re.work_item_id = h.work_item_id AND re.stale_class = h.stale_class
+",
+            $tail,
+        )
+    };
+}
+
 pub async fn classify_and_upsert_running_executions(pool: &PgPool) -> Result<ClassifierCounts> {
     let now = Utc::now();
     let now_str = now.to_rfc3339();
@@ -410,27 +466,15 @@ pub async fn classify_and_upsert_running_executions(pool: &PgPool) -> Result<Cla
         }
 
         let mut command_tx=crate::writer::begin_repository_transaction(pool,"p080.classify_and_upsert_running_executions").await?;
-        sqlx::query(
-            r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS run_id, ($2)::text AS stage_id, ($3)::text AS work_item_id, ($4)::text AS stale_class, (1)::bigint AS projection_generation, ($5)::text AS projection_updated_at, ('valid')::text AS projection_integrity, ($6)::text AS readback_json, ($7)::text AS updated_at
-), changed AS (
-    UPDATE p080_readback_heartbeats_v1 SET projection_generation = p080_readback_heartbeats_v1.projection_generation + 1, projection_updated_at = excluded.projection_updated_at, projection_integrity  = 'valid', readback_json         = excluded.readback_json, updated_at            = excluded.updated_at
-    FROM proposed excluded WHERE (p080_readback_heartbeats_v1.run_id=excluded.run_id AND p080_readback_heartbeats_v1.stage_id=excluded.stage_id AND p080_readback_heartbeats_v1.work_item_id=excluded.work_item_id AND p080_readback_heartbeats_v1.stale_class=excluded.stale_class) RETURNING 1
-), added AS (
-    INSERT INTO p080_readback_heartbeats_v1 (run_id,stage_id,work_item_id,stale_class,projection_generation,projection_updated_at,projection_integrity,readback_json,updated_at)
-    SELECT excluded.run_id,excluded.stage_id,excluded.work_item_id,excluded.stale_class,excluded.projection_generation,excluded.projection_updated_at,excluded.projection_integrity,excluded.readback_json,excluded.updated_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_readback_heartbeats_v1 WHERE (p080_readback_heartbeats_v1.run_id=excluded.run_id AND p080_readback_heartbeats_v1.stage_id=excluded.stage_id AND p080_readback_heartbeats_v1.work_item_id=excluded.work_item_id AND p080_readback_heartbeats_v1.stale_class=excluded.stale_class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added"#,
+        upsert_readback_heartbeat_tx(
+            &mut **command_tx,
+            &run_id,
+            &stage_id,
+            &work_item_id,
+            stale_class,
+            &now_str,
+            readback_json_str,
         )
-        .bind(&run_id)
-        .bind(&stage_id)
-        .bind(&work_item_id)
-        .bind(stale_class)
-        .bind(&now_str)
-        .bind(readback_json_str)
-        .bind(&now_str)
-        .execute(&mut **command_tx)
         .await
         .with_context(|| format!("p080 upsert readback work_item_id={work_item_id}"))?;
         command_tx.commit().await?;
@@ -531,20 +575,7 @@ pub async fn list_readback_page_with_offset(
     let include_recent_repaired = filter.include_recent_repaired as i64;
 
     let rows: Vec<(String, String, String, String, i64, String, String, String, i64, Option<String>)> = sqlx::query_as(
-        r#"
-        SELECT h.run_id, h.stage_id, h.work_item_id, h.stale_class,
-               h.projection_generation, h.projection_updated_at,
-               h.projection_integrity, h.readback_json,
-               COALESCE(re.epoch, 0) AS recurrence_epoch,
-               (SELECT ev.id FROM p080_reconciliation_events_v1 ev
-                WHERE ev.run_id = h.run_id AND ev.stage_id = h.stage_id
-                  AND ev.work_item_id = h.work_item_id AND ev.stale_class = h.stale_class
-                ORDER BY ev.created_at DESC LIMIT 1) AS last_repair_event_id
-        FROM   p080_readback_heartbeats_v1 h
-        LEFT JOIN p080_recurrence_epoch_v1 re
-            ON re.run_id = h.run_id AND re.stage_id = h.stage_id
-           AND re.work_item_id = h.work_item_id AND re.stale_class = h.stale_class
-        WHERE  ($1::text IS NULL OR h.run_id      = $1)
+        readback_heartbeat_select!(r#"        WHERE  ($1::text IS NULL OR h.run_id      = $1)
           AND  ($2::text IS NULL OR h.stage_id    = $2)
           AND  ($3::text IS NULL OR h.work_item_id = $3)
           AND  ($4::text IS NULL OR h.stale_class = $4)
@@ -553,7 +584,7 @@ pub async fn list_readback_page_with_offset(
         ORDER  BY h.projection_updated_at DESC, h.run_id ASC, h.stage_id ASC, h.work_item_id ASC
         LIMIT  $7
         OFFSET $8
-        "#,
+        "#),
     )
     .bind(filter.run_id.as_deref())
     .bind(filter.stage_id.as_deref())
@@ -645,20 +676,7 @@ pub async fn list_readback_page_keyset(
     let include_recent_repaired = filter.include_recent_repaired as i64;
     let rows: Vec<(String, String, String, String, i64, String, String, String, i64, Option<String>)> =
         sqlx::query_as(
-            r#"
-        SELECT h.run_id, h.stage_id, h.work_item_id, h.stale_class,
-               h.projection_generation, h.projection_updated_at,
-               h.projection_integrity, h.readback_json,
-               COALESCE(re.epoch, 0) AS recurrence_epoch,
-               (SELECT ev.id FROM p080_reconciliation_events_v1 ev
-                WHERE ev.run_id = h.run_id AND ev.stage_id = h.stage_id
-                  AND ev.work_item_id = h.work_item_id AND ev.stale_class = h.stale_class
-                ORDER BY ev.created_at DESC LIMIT 1) AS last_repair_event_id
-        FROM   p080_readback_heartbeats_v1 h
-        LEFT JOIN p080_recurrence_epoch_v1 re
-            ON re.run_id = h.run_id AND re.stage_id = h.stage_id
-           AND re.work_item_id = h.work_item_id AND re.stale_class = h.stale_class
-        WHERE  ($1::text IS NULL OR h.run_id       = $1)
+            readback_heartbeat_select!(r#"        WHERE  ($1::text IS NULL OR h.run_id       = $1)
           AND  ($2::text IS NULL OR h.stage_id     = $2)
           AND  ($3::text IS NULL OR h.work_item_id = $3)
           AND  ($4::text IS NULL OR h.stale_class  = $4)
@@ -672,7 +690,7 @@ pub async fn list_readback_page_keyset(
                ))
         ORDER  BY h.projection_updated_at DESC, h.run_id ASC, h.stage_id ASC, h.work_item_id ASC
         LIMIT  $11
-        "#,
+        "#),
         )
         .bind(filter.run_id.as_deref())
         .bind(filter.stage_id.as_deref())
@@ -739,24 +757,11 @@ pub async fn get_readback(
         i64,
         Option<String>,
     )> = sqlx::query_as(
-        r#"
-            SELECT h.run_id, h.stage_id, h.work_item_id, h.stale_class,
-                   h.projection_generation, h.projection_updated_at,
-                   h.projection_integrity, h.readback_json,
-                   COALESCE(re.epoch, 0) AS recurrence_epoch,
-                   (SELECT ev.id FROM p080_reconciliation_events_v1 ev
-                    WHERE ev.run_id = h.run_id AND ev.stage_id = h.stage_id
-                      AND ev.work_item_id = h.work_item_id AND ev.stale_class = h.stale_class
-                    ORDER BY ev.created_at DESC LIMIT 1) AS last_repair_event_id
-            FROM   p080_readback_heartbeats_v1 h
-            LEFT JOIN p080_recurrence_epoch_v1 re
-                ON re.run_id = h.run_id AND re.stage_id = h.stage_id
-               AND re.work_item_id = h.work_item_id AND re.stale_class = h.stale_class
-            WHERE  h.run_id      = $1
+        readback_heartbeat_select!(r#"            WHERE  h.run_id      = $1
               AND  h.stage_id    = $2
               AND  h.work_item_id = $3
               AND  h.stale_class = $4
-            "#,
+            "#),
     )
     .bind(run_id)
     .bind(stage_id)
@@ -1880,27 +1885,15 @@ pub async fn upsert_readback_stale_repaired(
     validate_readback_json_for_write(readback_json)
         .context("p080 upsert_readback_stale_repaired: readback_json validation failed")?;
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"p080.upsert_readback_stale_repaired").await?;
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS run_id, ($2)::text AS stage_id, ($3)::text AS work_item_id, ($4)::text AS stale_class, (1)::bigint AS projection_generation, ($5)::text AS projection_updated_at, ('valid')::text AS projection_integrity, ($6)::text AS readback_json, ($7)::text AS updated_at
-), changed AS (
-    UPDATE p080_readback_heartbeats_v1 SET projection_generation = p080_readback_heartbeats_v1.projection_generation + 1, projection_updated_at = excluded.projection_updated_at, projection_integrity  = 'valid', readback_json         = excluded.readback_json, updated_at            = excluded.updated_at
-    FROM proposed excluded WHERE (p080_readback_heartbeats_v1.run_id=excluded.run_id AND p080_readback_heartbeats_v1.stage_id=excluded.stage_id AND p080_readback_heartbeats_v1.work_item_id=excluded.work_item_id AND p080_readback_heartbeats_v1.stale_class=excluded.stale_class) RETURNING 1
-), added AS (
-    INSERT INTO p080_readback_heartbeats_v1 (run_id,stage_id,work_item_id,stale_class,projection_generation,projection_updated_at,projection_integrity,readback_json,updated_at)
-    SELECT excluded.run_id,excluded.stage_id,excluded.work_item_id,excluded.stale_class,excluded.projection_generation,excluded.projection_updated_at,excluded.projection_integrity,excluded.readback_json,excluded.updated_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_readback_heartbeats_v1 WHERE (p080_readback_heartbeats_v1.run_id=excluded.run_id AND p080_readback_heartbeats_v1.stage_id=excluded.stage_id AND p080_readback_heartbeats_v1.work_item_id=excluded.work_item_id AND p080_readback_heartbeats_v1.stale_class=excluded.stale_class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added"#,
+    upsert_readback_heartbeat_tx(
+        &mut **command_tx,
+        run_id,
+        stage_id,
+        work_item_id,
+        stale_class,
+        now_str,
+        readback_json,
     )
-    .bind(run_id)
-    .bind(stage_id)
-    .bind(work_item_id)
-    .bind(stale_class)
-    .bind(now_str)
-    .bind(readback_json)
-    .bind(now_str)
-    .execute(&mut **command_tx)
     .await
     .context("p080 upsert_readback_stale_repaired")?;
     command_tx.commit().await?;
@@ -1974,27 +1967,15 @@ INSERT INTO p080_reconciliation_events_v1 (id,run_id,stage_id,work_item_id,stale
     .await
     .context("p080 atomic write: insert reconciliation event")?;
 
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS run_id, ($2)::text AS stage_id, ($3)::text AS work_item_id, ($4)::text AS stale_class, (1)::bigint AS projection_generation, ($5)::text AS projection_updated_at, ('valid')::text AS projection_integrity, ($6)::text AS readback_json, ($7)::text AS updated_at
-), changed AS (
-    UPDATE p080_readback_heartbeats_v1 SET projection_generation = p080_readback_heartbeats_v1.projection_generation + 1, projection_updated_at = excluded.projection_updated_at, projection_integrity  = 'valid', readback_json         = excluded.readback_json, updated_at            = excluded.updated_at
-    FROM proposed excluded WHERE (p080_readback_heartbeats_v1.run_id=excluded.run_id AND p080_readback_heartbeats_v1.stage_id=excluded.stage_id AND p080_readback_heartbeats_v1.work_item_id=excluded.work_item_id AND p080_readback_heartbeats_v1.stale_class=excluded.stale_class) RETURNING 1
-), added AS (
-    INSERT INTO p080_readback_heartbeats_v1 (run_id,stage_id,work_item_id,stale_class,projection_generation,projection_updated_at,projection_integrity,readback_json,updated_at)
-    SELECT excluded.run_id,excluded.stage_id,excluded.work_item_id,excluded.stale_class,excluded.projection_generation,excluded.projection_updated_at,excluded.projection_integrity,excluded.readback_json,excluded.updated_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_readback_heartbeats_v1 WHERE (p080_readback_heartbeats_v1.run_id=excluded.run_id AND p080_readback_heartbeats_v1.stage_id=excluded.stage_id AND p080_readback_heartbeats_v1.work_item_id=excluded.work_item_id AND p080_readback_heartbeats_v1.stale_class=excluded.stale_class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added"#,
+    upsert_readback_heartbeat_tx(
+        &mut **tx,
+        run_id,
+        stage_id,
+        work_item_id,
+        stale_class,
+        now_str,
+        readback_json,
     )
-    .bind(run_id)
-    .bind(stage_id)
-    .bind(work_item_id)
-    .bind(stale_class)
-    .bind(now_str)
-    .bind(readback_json)
-    .bind(now_str)
-    .execute(&mut **tx)
     .await
     .context("p080 atomic write: upsert readback heartbeat")?;
 
@@ -2678,27 +2659,15 @@ INSERT INTO p080_reconciliation_events_v1 (id,run_id,stage_id,work_item_id,stale
     .await
     .with_context(|| format!("p080 repair_{stale_class}: insert repair event"))?;
 
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS run_id, ($2)::text AS stage_id, ($3)::text AS work_item_id, ($4)::text AS stale_class, (1)::bigint AS projection_generation, ($5)::text AS projection_updated_at, ('valid')::text AS projection_integrity, ($6)::text AS readback_json, ($7)::text AS updated_at
-), changed AS (
-    UPDATE p080_readback_heartbeats_v1 SET projection_generation = p080_readback_heartbeats_v1.projection_generation + 1, projection_updated_at = excluded.projection_updated_at, projection_integrity  = 'valid', readback_json         = excluded.readback_json, updated_at            = excluded.updated_at
-    FROM proposed excluded WHERE (p080_readback_heartbeats_v1.run_id=excluded.run_id AND p080_readback_heartbeats_v1.stage_id=excluded.stage_id AND p080_readback_heartbeats_v1.work_item_id=excluded.work_item_id AND p080_readback_heartbeats_v1.stale_class=excluded.stale_class) RETURNING 1
-), added AS (
-    INSERT INTO p080_readback_heartbeats_v1 (run_id,stage_id,work_item_id,stale_class,projection_generation,projection_updated_at,projection_integrity,readback_json,updated_at)
-    SELECT excluded.run_id,excluded.stage_id,excluded.work_item_id,excluded.stale_class,excluded.projection_generation,excluded.projection_updated_at,excluded.projection_integrity,excluded.readback_json,excluded.updated_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_readback_heartbeats_v1 WHERE (p080_readback_heartbeats_v1.run_id=excluded.run_id AND p080_readback_heartbeats_v1.stage_id=excluded.stage_id AND p080_readback_heartbeats_v1.work_item_id=excluded.work_item_id AND p080_readback_heartbeats_v1.stale_class=excluded.stale_class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added"#,
+    upsert_readback_heartbeat_tx(
+        &mut **tx,
+        run_id,
+        stage_id,
+        work_item_id,
+        stale_class,
+        &now_str,
+        &readback_json,
     )
-    .bind(run_id)
-    .bind(stage_id)
-    .bind(work_item_id)
-    .bind(stale_class)
-    .bind(&now_str)
-    .bind(&readback_json)
-    .bind(&now_str)
-    .execute(&mut **tx)
     .await
     .with_context(|| format!("p080 repair_{stale_class}: upsert repaired readback"))?;
 
@@ -3351,6 +3320,11 @@ mod tests {
         pool
     }
 
+    async fn setup_seeded_db() -> PgPool {
+        let pool = setup_seeded_db().await;
+        pool
+    }
+
     #[tokio::test]
     async fn p080_seed_rollout_control_inserts_all_classes() {
         let pool = setup_db().await;
@@ -3368,8 +3342,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_rollout_control_includes_detection_only_class() {
-        let pool = setup_db().await;
-        seed_rollout_control_if_absent(&pool).await.unwrap();
+        let pool = setup_seeded_db().await;
         for class in &["detection_only", "live_disable", "permanent_hold_clear"] {
             let row = get_rollout_control(&pool, class).await.unwrap();
             assert!(row.is_some(), "class {class} must be seeded");
@@ -3382,8 +3355,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_seed_rollout_control_is_idempotent() {
-        let pool = setup_db().await;
-        seed_rollout_control_if_absent(&pool).await.unwrap();
+        let pool = setup_seeded_db().await;
         let second = seed_rollout_control_if_absent(&pool).await.unwrap();
         assert_eq!(
             second, 0,
@@ -3419,15 +3391,13 @@ mod tests {
 
     #[tokio::test]
     async fn p080_validate_rollout_control_completeness_pass() {
-        let pool = setup_db().await;
-        seed_rollout_control_if_absent(&pool).await.unwrap();
+        let pool = setup_seeded_db().await;
         validate_rollout_control_completeness(&pool).await.unwrap();
     }
 
     #[tokio::test]
     async fn p080_validate_rollout_control_completeness_missing_class_fails() {
-        let pool = setup_db().await;
-        seed_rollout_control_if_absent(&pool).await.unwrap();
+        let pool = setup_seeded_db().await;
         // Delete one row to simulate post-seed corruption.
         sqlx::query("DELETE FROM p080_rollout_control_v1 WHERE class = 'live_disable'")
             .execute(&pool)
@@ -3819,8 +3789,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_get_rollout_control_returns_seeded_row() {
-        let pool = setup_db().await;
-        seed_rollout_control_if_absent(&pool).await.unwrap();
+        let pool = setup_seeded_db().await;
         let row = get_rollout_control(&pool, "acp_startup_stale")
             .await
             .unwrap();
@@ -3873,8 +3842,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_repair_acp_startup_stale_requeues_running_invoke_agent() {
-        let pool = setup_db().await;
-        seed_rollout_control_if_absent(&pool).await.unwrap();
+        let pool = setup_seeded_db().await;
 
         let now = Utc::now().to_rfc3339();
         sqlx::query(
@@ -4108,8 +4076,7 @@ mod tests {
 
     #[tokio::test]
     async fn p080_auto_repair_promoted_stale_rows_repairs_acp_and_scheduler() {
-        let pool = setup_db().await;
-        seed_rollout_control_if_absent(&pool).await.unwrap();
+        let pool = setup_seeded_db().await;
         set_rollout_control(
             &pool,
             "detection_only",
@@ -4388,8 +4355,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_set_rollout_control_increments_generation() {
-        let pool = setup_db().await;
-        seed_rollout_control_if_absent(&pool).await.unwrap();
+        let pool = setup_seeded_db().await;
         let before = get_rollout_control(&pool, "detection_only")
             .await
             .unwrap()
@@ -4515,8 +4481,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_run_report_section_redacts_stored_readback_rows() {
-        let pool = setup_db().await;
-        seed_rollout_control_if_absent(&pool).await.unwrap();
+        let pool = setup_seeded_db().await;
         set_rollout_control(
             &pool,
             "detection_only",
@@ -4785,8 +4750,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_atomic_writer_accepts_evidence_marker_hash() {
-        let pool = setup_db().await;
-        seed_rollout_control_if_absent(&pool).await.unwrap();
+        let pool = setup_seeded_db().await;
 
         // Pre-computed sha256("run-1:stage-1:wi-1:acp_startup_stale") for determinism.
         let predicate_hash =
