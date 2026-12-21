@@ -7225,7 +7225,7 @@ mod tests {
         assert!(complete_index < refined_index, "topology order must preserve the pre-slice breadth-first traversal");
     }
 
-    async fn assert_plan_resolvers_fail_closed(pool: &PgPool, run_id: RunId, err_ctx: &str) {
+    async fn assert_plan_resolvers_fail_closed(pool: &PgPool, run_id: RunId) {
         let stage = make_stage_execution(run_id, "state_2_proposal_drafted", "Proposal drafted", Utc::now());
         let execution = make_agent_execution(stage.id, "proposal_writer", "codex_acp", Utc::now());
         stages::insert(pool, &stage).await.unwrap();
@@ -7249,7 +7249,7 @@ mod tests {
     async fn p036_run_stage_topology_fails_closed_without_frozen_snapshots() {
         let pool = test_pool().await;
         let run_id = seed_p036_run(&pool, false, |_| {}).await;
-        assert_plan_resolvers_fail_closed(&pool, run_id, "missing snapshots should fail closed as empty readback, not an API error").await;
+        assert_plan_resolvers_fail_closed(&pool, run_id).await;
     }
 
     #[tokio::test]
@@ -7260,7 +7260,7 @@ mod tests {
             r.workflow_snapshot_json = Some(malformed.into());
             r.workflow_snapshot_hash = Some(sha256_digest(malformed));
         }).await;
-        assert_plan_resolvers_fail_closed(&pool, run_id, "hash-valid uncompileable snapshot should fail closed").await;
+        assert_plan_resolvers_fail_closed(&pool, run_id).await;
     }
 
     #[tokio::test]
