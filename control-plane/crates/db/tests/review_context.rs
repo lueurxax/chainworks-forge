@@ -1012,8 +1012,8 @@ async fn review_measurements_replay_preserves_calls_and_bounded_delivery_percent
     assert_eq!(usage["output_tokens"], 5);
     assert_eq!(usage["timed_calls"], 1);
     assert_eq!(usage["cached_input_reported_calls"], 0);
-    let observe = |id: &str, start: Option<i64>, duration: i64, outcome: &str| {
-        observe_delivery(&f.pool, f.run, &f.stage, id, start, duration, outcome)
+    let observe = async |id: &str, start: Option<i64>, duration: i64, outcome: &str| {
+        observe_delivery(&f.pool, f.run, &f.stage, id, start, duration, outcome).await
     };
     for duration in 1..=260 {
         observe(&format!("release-{duration}"), Some(0), duration, "released").await?;
@@ -1214,10 +1214,7 @@ async fn normalized_list_repeated_memberships_bound_source_graph_work() -> Resul
 
 #[tokio::test]
 async fn normalized_list_shared_revision_keeps_membership_authority_and_status() -> Result<()> {
-    use db::{
-        repos::review_source_access::{self as access, PolicyRule},
-        review_storage::accepted_list::{self, ListRequest},
-    };
+    use db::review_storage::accepted_list::{self, ListRequest};
     let f = Fixture::seed("").await?;
     let mut plan = f.seeded_scoped("pass-00").await?;
     let secret = f
@@ -1513,12 +1510,9 @@ async fn normalized_list_verifies_valid_pending_row_before_replacing_decision_so
 
 #[tokio::test]
 async fn normalized_list_checks_current_recipient_before_revision_integrity() -> Result<()> {
-    use db::{
-        repos::review_source_access::{self as access, PolicyRule},
-        review_storage::{
-            accepted_list::{self, ListRequest},
-            StorageError,
-        },
+    use db::review_storage::{
+        accepted_list::{self, ListRequest},
+        StorageError,
     };
     let f = Fixture::seed("").await?;
     let mut plan = f.seeded_plan("membership").await?;
