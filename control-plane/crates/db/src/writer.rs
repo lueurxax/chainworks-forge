@@ -2093,6 +2093,24 @@ fn trace_writer_diagnostic(heartbeat: &DbWriterHeartbeat, event: &'static str,
         "Queue turn diagnostic");
 }
 
+macro_rules! writer_diagnostic_log {
+    ($level:ident, $hb:expr, $msg:expr, $message:literal, $($field:tt)*) => {
+        tracing::$level!(
+            $($field)*
+            work_item_id_hash = $msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
+            work_item_attempt = $msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
+            submitted_mono_us = $msg.submitted_mono_us,
+            event_mono_us = owner::trace_mono_us(),
+            actor_seq = $hb.diagnostic_actor_seq,
+            store_hash = $hb.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
+            worker_seq = $msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
+            turn_seq = $msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
+            queue_family_seq = $msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
+            $message
+        )
+    };
+}
+
 /// Execute a single lane message: check deadline, run work, send result.
 async fn execute_message(
     pool: &PgPool,
@@ -2106,22 +2124,16 @@ async fn execute_message(
     if msg.enqueued_at.elapsed() >= msg.op.deadline {
         trace_writer_diagnostic(heartbeat, "writer_terminal", &msg.op, msg.diagnostic_turn.as_ref(),
             msg.diagnostic_owner.as_ref(), msg.submitted_mono_us, "deadline");
-        tracing::warn!(
+        writer_diagnostic_log!(
+            warn,
+            heartbeat,
+            msg,
+            "DbWriter: deadline expired in queue; returning WriteTimeout",
             operation_name = msg.op.operation_name,
             lane = lane.as_str(),
             write_id_hash = %hash_idempotency_key(&msg.op.idempotency_key),
             queue_wait_ms,
             deadline_ms = msg.op.deadline.as_millis() as u64,
-            work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
-            work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
-            submitted_mono_us = msg.submitted_mono_us,
-            event_mono_us = owner::trace_mono_us(),
-            actor_seq = heartbeat.diagnostic_actor_seq,
-            store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
-            worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
-            turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
-            queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
-            "DbWriter: deadline expired in queue; returning WriteTimeout"
         );
         let _ = msg.result_tx.send(WriteResult::WriteTimeout);
         // Decrement pending count; clear oldest_enqueued if lane is now empty.
@@ -2132,22 +2144,16 @@ async fn execute_message(
         return;
     }
 
-    tracing::debug!(
+    writer_diagnostic_log!(
+        debug,
+        heartbeat,
+        msg,
+        "DbWriter: executing write",
         operation_name = msg.op.operation_name,
         lane = lane.as_str(),
         write_id_hash = %hash_idempotency_key(&msg.op.idempotency_key),
         queue_wait_ms,
         expected_rows = msg.op.expected_rows,
-        work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
-        work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
-        submitted_mono_us = msg.submitted_mono_us,
-        event_mono_us = owner::trace_mono_us(),
-        actor_seq = heartbeat.diagnostic_actor_seq,
-        store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
-        worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
-        turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
-        queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
-        "DbWriter: executing write"
     );
 
     // Time the transaction. Lock wait and busy-retry duration are included in tx_duration_ms
@@ -2176,7 +2182,11 @@ async fn execute_message(
             }
         }
         Err(ref e) if is_busy_error(e) => {
-            tracing::warn!(
+            writer_diagnostic_log!(
+                warn,
+                heartbeat,
+                msg,
+                "DbWriter: PostgreSQL lock wait exhausted",
                 operation_name = msg.op.operation_name,
                 lane = lane.as_str(),
                 write_id_hash = %hash_idempotency_key(&msg.op.idempotency_key),
@@ -2184,21 +2194,15 @@ async fn execute_message(
                 tx_duration_ms,
                 expected_rows = msg.op.expected_rows,
                 error_kind = "database_busy",
-                work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
-                work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
-                submitted_mono_us = msg.submitted_mono_us,
-                event_mono_us = owner::trace_mono_us(),
-                actor_seq = heartbeat.diagnostic_actor_seq,
-                store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
-                worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
-                turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
-                queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
-                "DbWriter: PostgreSQL lock wait exhausted"
             );
             WriteResult::WriteBusyExhausted
         }
         Err(e) => {
-            tracing::error!(
+            writer_diagnostic_log!(
+                error,
+                heartbeat,
+                msg,
+                "DbWriter: write failed",
                 operation_name = msg.op.operation_name,
                 lane = lane.as_str(),
                 write_id_hash = %hash_idempotency_key(&msg.op.idempotency_key),
@@ -2206,21 +2210,15 @@ async fn execute_message(
                 tx_duration_ms,
                 expected_rows = msg.op.expected_rows,
                 error_kind = %classify_write_error(&e),
-                work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
-                work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
-                submitted_mono_us = msg.submitted_mono_us,
-                event_mono_us = owner::trace_mono_us(),
-                actor_seq = heartbeat.diagnostic_actor_seq,
-                store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
-                worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
-                turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
-                queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
-                "DbWriter: write failed"
             );
             WriteResult::WriteFailed
         }
         Ok(rows) => {
-            tracing::debug!(
+            writer_diagnostic_log!(
+                debug,
+                heartbeat,
+                msg,
+                "DbWriter: committed",
                 operation_name = msg.op.operation_name,
                 lane = lane.as_str(),
                 write_id_hash = %hash_idempotency_key(&msg.op.idempotency_key),
@@ -2228,16 +2226,6 @@ async fn execute_message(
                 tx_duration_ms,
                 expected_rows = msg.op.expected_rows,
                 actual_rows = rows,
-                work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
-                work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
-                submitted_mono_us = msg.submitted_mono_us,
-                event_mono_us = owner::trace_mono_us(),
-                actor_seq = heartbeat.diagnostic_actor_seq,
-                store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
-                worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
-                turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
-                queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
-                "DbWriter: committed"
             );
             WriteResult::Committed
         }
@@ -2281,19 +2269,13 @@ async fn execute_message(
 
     // Post-cancel observability: if the caller dropped the receiver, log it.
     if msg.result_tx.send(write_result).is_err() {
-        tracing::debug!(
+        writer_diagnostic_log!(
+            debug,
+            heartbeat,
+            msg,
+            "DbWriter: caller dropped receiver before result; result logged above (LIFT-REL-10)",
             operation_name = msg.op.operation_name,
             lane = lane.as_str(),
-            work_item_id_hash = msg.diagnostic_owner.as_ref().map(|trace| trace.item_id_hash.as_str()),
-            work_item_attempt = msg.diagnostic_owner.as_ref().map(|trace| trace.attempt),
-            submitted_mono_us = msg.submitted_mono_us,
-            event_mono_us = owner::trace_mono_us(),
-            actor_seq = heartbeat.diagnostic_actor_seq,
-            store_hash = heartbeat.diagnostic_store_hash.as_deref().unwrap_or("unknown"),
-            worker_seq = msg.diagnostic_turn.as_ref().map(|t| t.worker_seq),
-            turn_seq = msg.diagnostic_turn.as_ref().map(|t| t.turn_seq),
-            queue_family_seq = msg.diagnostic_turn.as_ref().map(|t| t.queue_family_seq),
-            "DbWriter: caller dropped receiver before result; result logged above (LIFT-REL-10)"
         );
     }
 }
