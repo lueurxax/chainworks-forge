@@ -122,6 +122,56 @@ async fn raw_admission(
     Ok(())
 }
 
+async fn admit_tx(f: &Fixture) -> Result<crate::writer::QueuedTransaction> {
+    crate::writer::begin_repository_transaction(&f.pool, "review_source_access.admit_release")
+        .await
+}
+
+pub(super) async fn seed_run(
+    idea_title: &str,
+    stage_label: &str,
+    commit_key: &str,
+    outputs: &std::collections::BTreeMap<String, String>,
+) -> Result<(PgPool, Arc<crate::writer::DbWriter>, RunId, String, i64)> {
+    use crate::repos::workflow_outputs::{self, CommitOutputs};
+    let pool = crate::pg_fixture::configured("", 1, |p| p.min_connections(1)).await?;
+    let writer = Arc::new(crate::writer::DbWriter::new(pool.clone()));
+    crate::writer::register_shared_writer(&pool, writer.clone()).await?;
+    let run = RunId::new();
+    let idea = uuid::Uuid::new_v4().to_string();
+    let stage = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,$2,$2,'now')")
+        .bind(&idea)
+        .bind(idea_title)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','fixture','fixture','unused','unused','now')")
+        .bind(run.to_string())
+        .bind(idea)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,$3,$3,'running','now')")
+        .bind(&stage)
+        .bind(run.to_string())
+        .bind(stage_label)
+        .execute(&pool)
+        .await?;
+    let generation = workflow_outputs::commit(
+        &pool,
+        &CommitOutputs {
+            run_id: run,
+            stage_execution_id: &stage,
+            agent_execution_id: None,
+            expected_generation: 0,
+            idempotency_key: commit_key,
+            inputs: &[],
+            outputs,
+        },
+    )
+    .await?;
+    Ok((pool, writer, run, stage, generation))
+}
+
 #[tokio::test]
 #[ignore = "uses the hash-verified original run-13 on a private SQLite copy"]
 async fn queued_writer_guards_validate_every_full_recipient() -> Result<()> {
@@ -132,9 +182,7 @@ async fn queued_writer_guards_validate_every_full_recipient() -> Result<()> {
     if let Recipient::Agent { role_id, .. } = &mut invalid {
         *role_id = "unbound-second-role".into();
     }
-    let mut tx =
-        crate::writer::begin_repository_transaction(&f.pool, "review_source_access.admit_release")
-            .await?;
+    let mut tx = admit_tx(&f).await?;
     raw_admission(
         &mut tx,
         f.recipient.run_id(),
@@ -158,11 +206,7 @@ async fn queued_writer_guards_refresh_frontier_between_calls_and_inside_transact
         let roots = vec![a.root];
         let first = equal(&f, &roots).await?;
         if same_transaction {
-            let mut tx = crate::writer::begin_repository_transaction(
-                &f.pool,
-                "review_source_access.admit_release",
-            )
-            .await?;
+            let mut tx = admit_tx(&f).await?;
             ensure!(authorize_sources_queued(&mut tx, &f.recipient, &roots).await? == first);
             // A genuine actor reads a genuine later publication through the
             // existing core and admission writer. Such a later read must not
@@ -252,9 +296,7 @@ async fn queued_writer_guards_reject_missing_and_malformed_metadata() -> Result<
     denied(&f, &[missing], "not_found").await?;
     let a = actor(&f).await?;
     equal(&f, std::slice::from_ref(&a.root)).await?;
-    let mut tx =
-        crate::writer::begin_repository_transaction(&f.pool, "review_source_access.admit_release")
-            .await?;
+    let mut tx = admit_tx(&f).await?;
     raw_admission(
         &mut tx,
         f.recipient.run_id(),
@@ -275,11 +317,7 @@ async fn queued_writer_guards_keep_existing_frontier_row_and_byte_limits() -> Re
         let f = Fixture::pinned().await?;
         let a = actor(&f).await?;
         let recipient = serde_json::to_string(&a.recipient)?;
-        let mut tx = crate::writer::begin_repository_transaction(
-            &f.pool,
-            "review_source_access.admit_release",
-        )
-        .await?;
+        let mut tx = admit_tx(&f).await?;
         if oversized_bytes {
             raw_admission(
                 &mut tx,
@@ -307,9 +345,7 @@ async fn queued_writer_guards_fall_back_for_large_valid_metadata() -> Result<()>
     let a = actor(&f).await?;
     let roots = vec![a.root];
     let before = equal(&f, &roots).await?;
-    let mut tx =
-        crate::writer::begin_repository_transaction(&f.pool, "review_source_access.admit_release")
-            .await?;
+    let mut tx = admit_tx(&f).await?;
     let declared = vec![a.earlier; 1000];
     let receipt = authorize_sources_conn(&mut tx, &a.recipient, &declared[..1]).await?;
     // Each array stays below the existing 1024-record limit; their combined
@@ -331,34 +367,13 @@ async fn queued_writer_guards_fall_back_for_large_valid_metadata() -> Result<()>
 async fn queued_writer_guards_fall_back_after_many_exact_input_keys() -> Result<()> {
     use crate::repos::workflow_outputs::{self, CommitOutputs};
     use std::collections::BTreeMap;
-    let pool=crate::pg_fixture::configured("",1,|p|p.min_connections(1)).await?;
-    let writer = Arc::new(crate::writer::DbWriter::new(pool.clone()));
-    crate::writer::register_shared_writer(&pool, writer.clone()).await?;
-    let run = RunId::new();
-    let idea = uuid::Uuid::new_v4().to_string();
-    let stage = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'metadata fixture','metadata fixture','now')").bind(&idea).execute(&pool).await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','fixture','fixture','unused','unused','now')")
-        .bind(run.to_string()).bind(idea).execute(&pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'fixture','fixture','running','now')")
-        .bind(&stage).bind(run.to_string()).execute(&pool).await?;
     let inputs = vec!["basis_a".to_owned(), "basis_b".to_owned()];
-    workflow_outputs::commit(
-        &pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 0,
-            idempotency_key: "basis",
-            inputs: &[],
-            outputs: &BTreeMap::from([
-                (inputs[0].clone(), "a".into()),
-                (inputs[1].clone(), "b".into()),
-            ]),
-        },
-    )
-    .await?;
+    let outputs = BTreeMap::from([
+        (inputs[0].clone(), "a".into()),
+        (inputs[1].clone(), "b".into()),
+    ]);
+    let (pool, writer, run, stage, _) =
+        seed_run("metadata fixture", "fixture", "basis", &outputs).await?;
     let mut sources = Vec::new();
     for n in 0..150 {
         let name = format!("metadata_{n}");

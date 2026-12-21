@@ -1,42 +1,19 @@
 use super::{
-    guards::{check, denied, equal},
+    guards::{check, denied, equal, seed_run},
     *,
 };
-use crate::repos::workflow_outputs::{self, CommitOutputs};
 use std::collections::BTreeMap;
 
 /// A real basis publication followed by explicitly constructed historical disk
 /// metadata. This permits corrupt receipt INSERTs without modifying accepted
 /// provenance, disabling its triggers, or creating any access grant/admission.
 async fn historical(inputs: &[String], basis_names: &[String]) -> Result<Fixture> {
-    let pool=crate::pg_fixture::configured("",1,|p|p.min_connections(1)).await?;
-    let writer = Arc::new(crate::writer::DbWriter::new(pool.clone()));
-    crate::writer::register_shared_writer(&pool, writer.clone()).await?;
-    let run = RunId::new();
-    let idea = uuid::Uuid::new_v4().to_string();
-    let stage = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'batch fixture','batch fixture','now')").bind(&idea).execute(&pool).await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','fixture','fixture','unused','unused','now')")
-        .bind(run.to_string()).bind(idea).execute(&pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'fixture','fixture','running','now')")
-        .bind(&stage).bind(run.to_string()).execute(&pool).await?;
     let outputs = basis_names
         .iter()
         .map(|name| (name.clone(), format!("real basis {name}")))
         .collect::<BTreeMap<_, _>>();
-    let generation = workflow_outputs::commit(
-        &pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 0,
-            idempotency_key: "real basis",
-            inputs: &[],
-            outputs: &outputs,
-        },
-    )
-    .await?;
+    let (pool, writer, run, stage, generation) =
+        seed_run("batch fixture", "fixture", "real basis", &outputs).await?;
     ensure!(generation == 1);
     let sha: String = sqlx::query_scalar(
         "SELECT sha256 FROM workflow_output_versions WHERE run_id=$1 AND generation=1 AND name=$2",
