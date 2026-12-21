@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 #[path = "support/historical.rs"]
 mod historical;
 
-#[test]
-fn mcp_mode_keeps_stdout_protocol_clean_for_initialize() {
+
+fn spawn_mcp_child(extra_env: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, std::process::Child) {
     let (home, principal_path) = write_principal_fixture();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -18,15 +18,24 @@ fn mcp_mode_keeps_stdout_protocol_clean_for_initialize() {
         .unwrap()
         .block_on(pg_fixture::daemon(home.path(), None))
         .unwrap();
-
-    let mut child = historical::command(home.path())
-        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
-        .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
+    let mut cmd = historical::command(home.path());
+    cmd.env("CHAINWORKS_TEST_TRANSPORT", "mcp")
+        .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn control-plane in mcp mode");
+    (home, principal_path, child)
+}
+
+#[test]
+fn mcp_mode_keeps_stdout_protocol_clean_for_initialize() {
+    let (home, principal_path, mut child) = spawn_mcp_child(&[]);
 
     let stdin = child.stdin.as_mut().expect("stdin should be piped");
     writeln!(
@@ -56,22 +65,7 @@ fn mcp_mode_keeps_stdout_protocol_clean_for_initialize() {
 
 #[test]
 fn test_mcp_stdio_rejects_first_frame_other_than_initialize() {
-    let (home, principal_path) = write_principal_fixture();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(pg_fixture::daemon(home.path(), None))
-        .unwrap();
-
-    let mut child = historical::command(home.path())
-        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
-        .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn control-plane in mcp mode");
+    let (home, principal_path, mut child) = spawn_mcp_child(&[]);
 
     let stdin = child.stdin.as_mut().expect("stdin should be piped");
     writeln!(
@@ -99,22 +93,7 @@ fn test_mcp_stdio_rejects_first_frame_other_than_initialize() {
 
 #[test]
 fn test_mcp_stdio_rejects_initialize_without_principal_token() {
-    let (home, principal_path) = write_principal_fixture();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(pg_fixture::daemon(home.path(), None))
-        .unwrap();
-
-    let mut child = historical::command(home.path())
-        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
-        .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn control-plane in mcp mode");
+    let (home, principal_path, mut child) = spawn_mcp_child(&[]);
 
     let stdin = child.stdin.as_mut().expect("stdin should be piped");
     writeln!(
@@ -143,22 +122,7 @@ fn test_mcp_stdio_rejects_initialize_without_principal_token() {
 
 #[test]
 fn test_mcp_stdio_rejects_initialize_with_unknown_principal_token() {
-    let (home, principal_path) = write_principal_fixture();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(pg_fixture::daemon(home.path(), None))
-        .unwrap();
-
-    let mut child = historical::command(home.path())
-        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
-        .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn control-plane in mcp mode");
+    let (home, principal_path, mut child) = spawn_mcp_child(&[]);
 
     let stdin = child.stdin.as_mut().expect("stdin should be piped");
     writeln!(
@@ -187,22 +151,7 @@ fn test_mcp_stdio_rejects_initialize_with_unknown_principal_token() {
 
 #[test]
 fn test_mcp_stdio_binds_principal_for_session_lifetime() {
-    let (home, principal_path) = write_principal_fixture();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(pg_fixture::daemon(home.path(), None))
-        .unwrap();
-
-    let mut child = historical::command(home.path())
-        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
-        .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn control-plane in mcp mode");
+    let (home, principal_path, mut child) = spawn_mcp_child(&[]);
 
     let mut stdin = child.stdin.take().expect("stdin should be piped");
     let stdout = child.stdout.take().expect("stdout should be piped");
@@ -236,23 +185,7 @@ fn test_mcp_stdio_binds_principal_for_session_lifetime() {
 
 #[test]
 fn sec_high_001_mcp_stdio_revalidates_session_after_principal_revocation() {
-    let (home, principal_path) = write_principal_fixture();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(pg_fixture::daemon(home.path(), None))
-        .unwrap();
-
-    let mut child = historical::command(home.path())
-        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
-        .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
-        .env("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn control-plane in mcp mode");
+    let (home, principal_path, mut child) = spawn_mcp_child(&[("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")]);
 
     let mut stdin = child.stdin.take().expect("stdin should be piped");
     let stdout = child.stdout.take().expect("stdout should be piped");
@@ -291,23 +224,7 @@ fn sec_high_001_mcp_stdio_revalidates_session_after_principal_revocation() {
 
 #[test]
 fn sec_high_001_mcp_stdio_revalidates_session_after_principal_disabled() {
-    let (home, principal_path) = write_principal_fixture();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(pg_fixture::daemon(home.path(), None))
-        .unwrap();
-
-    let mut child = historical::command(home.path())
-        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
-        .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
-        .env("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn control-plane in mcp mode");
+    let (home, principal_path, mut child) = spawn_mcp_child(&[("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")]);
 
     let mut stdin = child.stdin.take().expect("stdin should be piped");
     let stdout = child.stdout.take().expect("stdout should be piped");
@@ -346,23 +263,7 @@ fn sec_high_001_mcp_stdio_revalidates_session_after_principal_disabled() {
 
 #[test]
 fn sec_high_001_mcp_stdio_revalidates_session_after_principal_rescope() {
-    let (home, principal_path) = write_principal_fixture();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(pg_fixture::daemon(home.path(), None))
-        .unwrap();
-
-    let mut child = historical::command(home.path())
-        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
-        .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
-        .env("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn control-plane in mcp mode");
+    let (home, principal_path, mut child) = spawn_mcp_child(&[("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")]);
 
     let mut stdin = child.stdin.take().expect("stdin should be piped");
     let stdout = child.stdout.take().expect("stdout should be piped");
@@ -412,22 +313,7 @@ fn sec_high_001_mcp_stdio_revalidates_session_after_principal_rescope() {
 
 #[test]
 fn test_mcp_stdio_rejects_reinitialize_mid_session() {
-    let (home, principal_path) = write_principal_fixture();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(pg_fixture::daemon(home.path(), None))
-        .unwrap();
-
-    let mut child = historical::command(home.path())
-        .env("CHAINWORKS_TEST_TRANSPORT", "mcp")
-        .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn control-plane in mcp mode");
+    let (home, principal_path, mut child) = spawn_mcp_child(&[]);
 
     let mut stdin = child.stdin.take().expect("stdin should be piped");
     let stdout = child.stdout.take().expect("stdout should be piped");

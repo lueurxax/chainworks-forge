@@ -760,6 +760,28 @@ async fn call_continue_work_with_mode(
 }
 
 #[cfg(unix)]
+
+fn make_live_reuse_runtime(
+    pool: &sqlx::PgPool,
+    script: PathBuf,
+) -> (
+    Arc<AcpRuntimeManager>,
+    event_bus::EventSender,
+    WorkQueue,
+    Arc<Orchestrator>,
+) {
+    let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(script)) as Arc<dyn AcpAdapter>;
+    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter]));
+    let events = event_bus::new_bus(64);
+    let work_queue = WorkQueue::new(pool.clone());
+    let orchestrator = Arc::new(Orchestrator::new(
+        pool.clone(),
+        events.clone(),
+        work_queue.clone(),
+    ));
+    (acp, events, work_queue, orchestrator)
+}
+
 #[tokio::test]
 async fn p049_resurrection_missing_snapshot_never_launches_provider() {
     let pool = test_pool().await;
@@ -804,16 +826,7 @@ async fn p049_resurrection_missing_snapshot_never_launches_provider() {
         1,
     );
     std::fs::write(&script, code).unwrap();
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        ClaudeAgentAdapter::new_with_binary(script),
-    )]));
-    let events = event_bus::new_bus(64);
-    let queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        queue.clone(),
-    ));
+    let (acp, events, queue, orchestrator) = make_live_reuse_runtime(&pool, script);
     let handler = Arc::new(CommandHandler::new(
         pool.clone(),
         events.clone(),
@@ -875,15 +888,7 @@ async fn run_reused_continuation(interrupted: bool) {
     let workspace_root_path = tmp.path().canonicalize().unwrap();
     let workspace_root = workspace_root_path.to_string_lossy().into_owned();
     let script = make_reuse_fixture_script(&workspace_root_path);
-    let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(script)) as Arc<dyn AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter]));
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (acp, events, work_queue, orchestrator) = make_live_reuse_runtime(&pool, script);
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
@@ -1136,15 +1141,7 @@ async fn p086_mcp_continue_work_resurrects_provider_session_and_records_v2_recei
     let workspace_root_path = tmp.path().canonicalize().unwrap();
     let workspace_root = workspace_root_path.to_string_lossy().into_owned();
     let script = make_resurrection_fixture_script(&workspace_root_path, "fixture-session-reuse");
-    let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(script)) as Arc<dyn AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter]));
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (acp, events, work_queue, orchestrator) = make_live_reuse_runtime(&pool, script);
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
@@ -1283,15 +1280,7 @@ async fn p086_resurrection_rejects_uncorrelated_terminal_response() {
         &workspace_root_path,
         "fixture-session-reuse",
     );
-    let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(script)) as Arc<dyn AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter]));
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (acp, events, work_queue, orchestrator) = make_live_reuse_runtime(&pool, script);
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
@@ -1411,15 +1400,7 @@ async fn p086_resurrection_fail_closes_when_attach_receipt_persistence_fails() {
     let workspace_root_path = tmp.path().canonicalize().unwrap();
     let workspace_root = workspace_root_path.to_string_lossy().into_owned();
     let script = make_resurrection_fixture_script(&workspace_root_path, "fixture-session-reuse");
-    let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(script)) as Arc<dyn AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter]));
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (acp, events, work_queue, orchestrator) = make_live_reuse_runtime(&pool, script);
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
@@ -1519,15 +1500,7 @@ async fn p086_resurrection_records_claude_session_store_recovery_in_raw_receipt(
         &workspace_root_path,
         "fixture-session-reuse",
     );
-    let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(script)) as Arc<dyn AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter]));
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (acp, events, work_queue, orchestrator) = make_live_reuse_runtime(&pool, script);
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
@@ -1656,15 +1629,7 @@ async fn p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_pr
     let workspace_root_path = tmp.path().canonicalize().unwrap();
     let workspace_root = workspace_root_path.to_string_lossy().into_owned();
     let script = make_resurrection_fixture_script(&workspace_root_path, "different-session");
-    let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(script)) as Arc<dyn AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter]));
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
+    let (acp, events, work_queue, orchestrator) = make_live_reuse_runtime(&pool, script);
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;

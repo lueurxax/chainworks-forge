@@ -453,6 +453,17 @@ pub fn write_build_sha_value(paths: &ModePaths, sha: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+
+    fn test_mode_paths(mode: DaemonMode, app_support_dir: PathBuf, bind_addr: String) -> ModePaths {
+        ModePaths {
+            mode,
+            principals_path: PathBuf::from("/tmp/p.json"),
+            app_support_dir,
+            log_path: None,
+            bind_addr,
+        }
+    }
+
     #[test]
     fn administrative_paths_do_not_create_runtime_directories() {
         let dir = tempfile::tempdir().unwrap();
@@ -507,26 +518,14 @@ mod tests {
 
     #[test]
     fn enforce_loopback_rewrites_packaged_non_loopback() {
-        let mut paths = ModePaths {
-            mode: DaemonMode::PackagedApp,
-            principals_path: PathBuf::from("/tmp/p.json"),
-            app_support_dir: PathBuf::from("/tmp"),
-            log_path: None,
-            bind_addr: "0.0.0.0:4000".into(),
-        };
+        let mut paths = test_mode_paths(DaemonMode::PackagedApp, PathBuf::from("/tmp"), "0.0.0.0:4000".into());
         enforce_loopback(&mut paths);
         assert_eq!(paths.bind_addr, "127.0.0.1:4000");
     }
 
     #[test]
     fn enforce_loopback_leaves_dev_mode_alone() {
-        let mut paths = ModePaths {
-            mode: DaemonMode::Dev,
-            principals_path: PathBuf::from("/tmp/p.json"),
-            app_support_dir: PathBuf::from("/tmp"),
-            log_path: None,
-            bind_addr: "0.0.0.0:4000".into(),
-        };
+        let mut paths = test_mode_paths(DaemonMode::Dev, PathBuf::from("/tmp"), "0.0.0.0:4000".into());
         enforce_loopback(&mut paths);
         assert_eq!(paths.bind_addr, "0.0.0.0:4000");
     }
@@ -535,13 +534,7 @@ mod tests {
     fn enforce_loopback_hostname_packaged_forces_loopback() {
         // Hostname addresses (non-numeric) must be rejected fail-closed in packaged mode.
         for addr in &["localhost:4000", "my-host:4000", "4000", "invalid"] {
-            let mut paths = ModePaths {
-                mode: DaemonMode::PackagedApp,
-                principals_path: PathBuf::from("/tmp/p.json"),
-                app_support_dir: PathBuf::from("/tmp"),
-                log_path: None,
-                bind_addr: (*addr).into(),
-            };
+            let mut paths = test_mode_paths(DaemonMode::PackagedApp, PathBuf::from("/tmp"), (*addr).into());
             enforce_loopback(&mut paths);
             assert!(
                 paths.bind_addr.starts_with("127.0.0.1:"),
@@ -555,13 +548,7 @@ mod tests {
     fn enforce_loopback_wildcard_ipv6_packaged_forces_loopback() {
         // IPv6 wildcard and non-loopback addresses must be rewritten in packaged mode.
         for addr in &["[::]:4000", "0.0.0.0:4000", "192.168.1.1:4000"] {
-            let mut paths = ModePaths {
-                mode: DaemonMode::PackagedApp,
-                principals_path: PathBuf::from("/tmp/p.json"),
-                app_support_dir: PathBuf::from("/tmp"),
-                log_path: None,
-                bind_addr: (*addr).into(),
-            };
+            let mut paths = test_mode_paths(DaemonMode::PackagedApp, PathBuf::from("/tmp"), (*addr).into());
             enforce_loopback(&mut paths);
             assert!(
                 paths.bind_addr.starts_with("127.0.0.1:"),
@@ -574,13 +561,7 @@ mod tests {
     #[tokio::test]
     async fn bind_with_fallback_writes_daemon_port_file() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = ModePaths {
-            mode: DaemonMode::Test,
-            principals_path: PathBuf::from("/tmp/p.json"),
-            app_support_dir: dir.path().to_path_buf(),
-            log_path: None,
-            bind_addr: "127.0.0.1:0".into(),
-        };
+        let paths = test_mode_paths(DaemonMode::Test, dir.path().to_path_buf(), "127.0.0.1:0".into());
         let (listener, port) = bind_with_fallback(&paths).await.unwrap();
         assert!(port > 0);
         let contents = std::fs::read_to_string(paths.daemon_port_path()).unwrap();
@@ -591,13 +572,7 @@ mod tests {
     #[test]
     fn write_daemon_endpoint_snapshot_persists_pid_port_and_sha() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = ModePaths {
-            mode: DaemonMode::Test,
-            principals_path: PathBuf::from("/tmp/p.json"),
-            app_support_dir: dir.path().to_path_buf(),
-            log_path: None,
-            bind_addr: "127.0.0.1:0".into(),
-        };
+        let paths = test_mode_paths(DaemonMode::Test, dir.path().to_path_buf(), "127.0.0.1:0".into());
 
         write_daemon_endpoint_snapshot(&paths, 4242, 64446, "65a2f5d3").unwrap();
 
@@ -611,13 +586,7 @@ mod tests {
     #[test]
     fn write_build_sha_creates_file_with_content() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = ModePaths {
-            mode: DaemonMode::Test,
-            principals_path: PathBuf::from("/tmp/p.json"),
-            app_support_dir: dir.path().to_path_buf(),
-            log_path: None,
-            bind_addr: "127.0.0.1:0".into(),
-        };
+        let paths = test_mode_paths(DaemonMode::Test, dir.path().to_path_buf(), "127.0.0.1:0".into());
         write_build_sha(&paths).unwrap();
         let contents = std::fs::read_to_string(paths.build_sha_path()).unwrap();
         assert!(!contents.is_empty());
@@ -630,13 +599,7 @@ mod tests {
         // Tests can't exercise the compile-time literal, but they can
         // pin the on-disk write contract via the explicit-value seam.
         let dir = tempfile::tempdir().unwrap();
-        let paths = ModePaths {
-            mode: DaemonMode::Test,
-            principals_path: PathBuf::from("/tmp/p.json"),
-            app_support_dir: dir.path().to_path_buf(),
-            log_path: None,
-            bind_addr: "127.0.0.1:0".into(),
-        };
+        let paths = test_mode_paths(DaemonMode::Test, dir.path().to_path_buf(), "127.0.0.1:0".into());
         write_build_sha_value(&paths, "abcdef1").unwrap();
         let contents = std::fs::read_to_string(paths.build_sha_path()).unwrap();
         assert_eq!(contents, "abcdef1");
