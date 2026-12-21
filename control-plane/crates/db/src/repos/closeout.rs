@@ -77,7 +77,13 @@ pub async fn execute_closeout_transaction(
     .await?;
 
     // Step 1: Deactivate any previous active gate generation for this run.
-    deactivate_previous_gate_generation(&mut tx, &inputs.gate_result.run_id).await?;
+    deactivate_previous_generation(
+        &mut tx,
+        &inputs.gate_result.run_id,
+        PROPOSAL_GATE_RESULT_V1_CONTRACT_ID,
+        "deactivate previous gate generation",
+    )
+    .await?;
 
     // Step 2: Insert the new gate generation record.
     let gate_row_id = Uuid::new_v4().to_string();
@@ -105,7 +111,13 @@ pub async fn execute_closeout_transaction(
     .context("insert closeout gate generation")?;
 
     // Step 3: Deactivate any previous active readiness generation for this run.
-    deactivate_previous_readiness_generation(&mut tx, &inputs.readiness.run_id).await?;
+    deactivate_previous_generation(
+        &mut tx,
+        &inputs.readiness.run_id,
+        IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID,
+        "deactivate previous readiness generation",
+    )
+    .await?;
 
     // Step 4: Insert the new readiness generation record.
     let readiness_row_id = Uuid::new_v4().to_string();
@@ -481,20 +493,33 @@ async fn find_active_contract_status(
 /// implementation_closeout_readiness_v1 generation. Used as
 /// `previous_blocker_digest` on the next state-9 synthesis to detect
 /// soft-convergence (repeated identical blockers without diff or gate progress).
+async fn find_active_readiness_text_column(
+    pool: &PgPool,
+    run_id: &str,
+    sql: &'static str,
+    context: &'static str,
+) -> Result<Option<String>> {
+    let row: Option<Option<String>> = sqlx::query_scalar(sql)
+        .bind(run_id)
+        .bind(IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID)
+        .fetch_optional(pool)
+        .await
+        .context(context)?;
+    Ok(row.flatten())
+}
+
 pub async fn find_active_blocker_digest(pool: &PgPool, run_id: &str) -> Result<Option<String>> {
-    let row: Option<Option<String>> = sqlx::query_scalar(
+    find_active_readiness_text_column(
+        pool,
+        run_id,
         r#"SELECT blocker_digest
            FROM closeout_gate_generations
            WHERE run_id = $1 AND contract_id = $2 AND active = 1
            ORDER BY created_at DESC
            LIMIT 1"#,
+        "find_active_blocker_digest",
     )
-    .bind(run_id)
-    .bind(IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID)
-    .fetch_optional(pool)
     .await
-    .context("find_active_blocker_digest")?;
-    Ok(row.flatten())
 }
 
 /// P077: Read typed accepted risk lineage from the active closeout readiness
@@ -503,19 +528,18 @@ pub async fn find_active_accepted_risks(
     pool: &PgPool,
     run_id: &str,
 ) -> Result<Vec<RiskAcceptanceLineage>> {
-    let row: Option<Option<String>> = sqlx::query_scalar(
+    let raw = find_active_readiness_text_column(
+        pool,
+        run_id,
         r#"SELECT accepted_risks_json
            FROM closeout_gate_generations
            WHERE run_id = $1 AND contract_id = $2 AND active = 1
            ORDER BY created_at DESC
            LIMIT 1"#,
+        "find_active_accepted_risks",
     )
-    .bind(run_id)
-    .bind(IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID)
-    .fetch_optional(pool)
-    .await
-    .context("find_active_accepted_risks")?;
-    parse_accepted_risks_json(row.flatten().as_deref())
+    .await?;
+    parse_accepted_risks_json(raw.as_deref())
 }
 
 /// Return active artifact-contract generation IDs that feed closeout fingerprinting.
@@ -642,9 +666,11 @@ fn is_canonical_status_green(contract_id: &str, canonical_status: &str) -> bool 
     }
 }
 
-async fn deactivate_previous_gate_generation(
+async fn deactivate_previous_generation(
     tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
+    contract_id: &str,
+    context: &'static str,
 ) -> Result<()> {
     sqlx::query(
         r#"
@@ -655,30 +681,10 @@ async fn deactivate_previous_gate_generation(
     )
     .bind(Utc::now().to_rfc3339())
     .bind(run_id)
-    .bind(PROPOSAL_GATE_RESULT_V1_CONTRACT_ID)
+    .bind(contract_id)
     .execute(&mut **tx)
     .await
-    .context("deactivate previous gate generation")?;
-    Ok(())
-}
-
-async fn deactivate_previous_readiness_generation(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: &str,
-) -> Result<()> {
-    sqlx::query(
-        r#"
-        UPDATE closeout_gate_generations
-        SET active = 0, updated_at = $1
-        WHERE run_id = $2 AND contract_id = $3 AND active = 1
-        "#,
-    )
-    .bind(Utc::now().to_rfc3339())
-    .bind(run_id)
-    .bind(IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID)
-    .execute(&mut **tx)
-    .await
-    .context("deactivate previous readiness generation")?;
+    .context(context)?;
     Ok(())
 }
 
@@ -805,6 +811,51 @@ mod tests {
         run_id
     }
 
+    async fn run_closeout(
+        pool: &PgPool,
+        gate_result: &ProposalGateResult,
+        readiness: &CloseoutReadiness,
+        accepted_risks: &[RiskAcceptanceLineage],
+        blocker_digest: Option<&str>,
+    ) -> CloseoutTransactionResult {
+        execute_closeout_transaction(
+            pool,
+            CloseoutTransactionInputs {
+                gate_result,
+                readiness,
+                accepted_risks,
+                blocker_digest,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn run_closeout_with_rebuild(
+        pool: &PgPool,
+        gate_result: &ProposalGateResult,
+        readiness: &CloseoutReadiness,
+        blocker_digest: Option<&str>,
+    ) -> CloseoutTransactionResult {
+        execute_closeout_transaction_with_projection_rebuild(
+            pool,
+            CloseoutTransactionInputs {
+                gate_result,
+                readiness,
+                accepted_risks: &[],
+                blocker_digest,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn insert_active_contracts(pool: &PgPool, run_id: &str, entries: &[(&str, &str)]) {
+        for &(contract_id, status) in entries {
+            insert_active_contract(pool, run_id, contract_id, status).await;
+        }
+    }
+
     #[tokio::test]
     async fn closeout_transaction_commits_gate_and_readiness_atomically() {
         let pool = setup_test_db().await;
@@ -817,17 +868,7 @@ mod tests {
             CloseoutReadinessDecision::EnterManualRelease,
         );
 
-        let result = execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate,
-                readiness: &readiness,
-                accepted_risks: &[],
-                blocker_digest: None,
-            },
-        )
-        .await
-        .unwrap();
+        let result = run_closeout(&pool, &gate, &readiness, &[], None).await;
 
         assert_eq!(result.readiness_status, CloseoutReadinessStatus::Ready);
         assert_eq!(
@@ -859,17 +900,7 @@ mod tests {
             CloseoutReadinessStatus::NotReady,
             CloseoutReadinessDecision::ReturnToCodeRefine,
         );
-        execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate1,
-                readiness: &readiness1,
-                accepted_risks: &[],
-                blocker_digest: Some("digest-attempt-1"),
-            },
-        )
-        .await
-        .unwrap();
+        run_closeout(&pool, &gate1, &readiness1, &[], Some("digest-attempt-1")).await;
 
         let gate2 = make_gate(&run_id, ProposalGateStatus::Passed);
         let readiness2 = make_readiness(
@@ -877,17 +908,7 @@ mod tests {
             CloseoutReadinessStatus::Ready,
             CloseoutReadinessDecision::EnterManualRelease,
         );
-        execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate2,
-                readiness: &readiness2,
-                accepted_risks: &[],
-                blocker_digest: Some("digest-attempt-2"),
-            },
-        )
-        .await
-        .unwrap();
+        run_closeout(&pool, &gate2, &readiness2, &[], Some("digest-attempt-2")).await;
 
         let active_gate = find_active_gate_generation(&pool, &run_id)
             .await
@@ -1011,11 +1032,18 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         let pool = setup_test_db().await;
         let run_id = insert_test_run(&pool).await;
 
-        insert_active_contract(&pool, &run_id, "audit_report_v1", "implemented").await;
-        insert_active_contract(&pool, &run_id, "docs_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "security_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "prepush_review_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "tests_result_v1", "green").await;
+        insert_active_contracts(
+            &pool,
+            &run_id,
+            &[
+                ("audit_report_v1", "implemented"),
+                ("docs_report_v1", "pass"),
+                ("security_report_v1", "pass"),
+                ("prepush_review_v1", "pass"),
+                ("tests_result_v1", "green"),
+            ],
+        )
+        .await;
 
         let result = compute_controlled_reports_green(&pool, &run_id)
             .await
@@ -1028,11 +1056,18 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         let pool = setup_test_db().await;
         let run_id = insert_test_run(&pool).await;
 
-        insert_active_contract(&pool, &run_id, "audit_report_v1", "implemented").await;
-        insert_active_contract(&pool, &run_id, "docs_report_v1", "not_needed").await;
-        insert_active_contract(&pool, &run_id, "security_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "prepush_review_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "tests_result_v1", "green").await;
+        insert_active_contracts(
+            &pool,
+            &run_id,
+            &[
+                ("audit_report_v1", "implemented"),
+                ("docs_report_v1", "not_needed"),
+                ("security_report_v1", "pass"),
+                ("prepush_review_v1", "pass"),
+                ("tests_result_v1", "green"),
+            ],
+        )
+        .await;
 
         let result = compute_controlled_reports_green(&pool, &run_id)
             .await
@@ -1045,11 +1080,18 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         let pool = setup_test_db().await;
         let run_id = insert_test_run(&pool).await;
 
-        insert_active_contract(&pool, &run_id, "audit_report_v1", "needs_code_fixes").await;
-        insert_active_contract(&pool, &run_id, "docs_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "security_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "prepush_review_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "tests_result_v1", "green").await;
+        insert_active_contracts(
+            &pool,
+            &run_id,
+            &[
+                ("audit_report_v1", "needs_code_fixes"),
+                ("docs_report_v1", "pass"),
+                ("security_report_v1", "pass"),
+                ("prepush_review_v1", "pass"),
+                ("tests_result_v1", "green"),
+            ],
+        )
+        .await;
 
         let result = compute_controlled_reports_green(&pool, &run_id)
             .await
@@ -1068,17 +1110,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             CloseoutReadinessStatus::NotReady,
             CloseoutReadinessDecision::ReturnToCodeRefine,
         );
-        execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate,
-                readiness: &readiness,
-                accepted_risks: &[],
-                blocker_digest: None,
-            },
-        )
-        .await
-        .unwrap();
+        run_closeout(&pool, &gate, &readiness, &[], None).await;
         insert_active_contract(&pool, &run_id, "audit_report_v1", "needs_code_fixes").await;
 
         let summary = load_closeout_readiness_summary(&pool, &run_id)
@@ -1101,17 +1133,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             CloseoutReadinessStatus::ReadyWithRisks,
             CloseoutReadinessDecision::EnterManualRelease,
         );
-        execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate,
-                readiness: &readiness,
-                accepted_risks: &risks,
-                blocker_digest: None,
-            },
-        )
-        .await
-        .unwrap();
+        run_closeout(&pool, &gate, &readiness, &risks, None).await;
 
         let summary = load_closeout_readiness_summary(&pool, &run_id)
             .await
@@ -1130,10 +1152,17 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         let run_id = insert_test_run(&pool).await;
 
         // tests are red; docs_report missing → block dominates over missing.
-        insert_active_contract(&pool, &run_id, "audit_report_v1", "implemented").await;
-        insert_active_contract(&pool, &run_id, "security_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "prepush_review_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "tests_result_v1", "red").await;
+        insert_active_contracts(
+            &pool,
+            &run_id,
+            &[
+                ("audit_report_v1", "implemented"),
+                ("security_report_v1", "pass"),
+                ("prepush_review_v1", "pass"),
+                ("tests_result_v1", "red"),
+            ],
+        )
+        .await;
 
         let result = compute_controlled_reports_green(&pool, &run_id)
             .await
@@ -1157,17 +1186,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             CloseoutReadinessStatus::NotReady,
             CloseoutReadinessDecision::ReturnToCodeRefine,
         );
-        execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate1,
-                readiness: &readiness1,
-                accepted_risks: &[],
-                blocker_digest: Some("abc123"),
-            },
-        )
-        .await
-        .unwrap();
+        run_closeout(&pool, &gate1, &readiness1, &[], Some("abc123")).await;
 
         let digest = find_active_blocker_digest(&pool, &run_id).await.unwrap();
         assert_eq!(digest.as_deref(), Some("abc123"));
@@ -1179,17 +1198,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             CloseoutReadinessStatus::NotReady,
             CloseoutReadinessDecision::AwaitOperatorDecision,
         );
-        execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate2,
-                readiness: &readiness2,
-                accepted_risks: &[],
-                blocker_digest: Some("def456"),
-            },
-        )
-        .await
-        .unwrap();
+        run_closeout(&pool, &gate2, &readiness2, &[], Some("def456")).await;
 
         let digest = find_active_blocker_digest(&pool, &run_id).await.unwrap();
         assert_eq!(digest.as_deref(), Some("def456"));
@@ -1247,17 +1256,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         let gate_gen_id = gate.generation_id.clone();
         let readiness_gen_id = readiness.generation_id.clone();
 
-        execute_closeout_transaction_with_projection_rebuild(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate,
-                readiness: &readiness,
-                accepted_risks: &[],
-                blocker_digest: None,
-            },
-        )
-        .await
-        .unwrap();
+        run_closeout_with_rebuild(&pool, &gate, &readiness, None).await;
 
         let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
             .await
@@ -1333,17 +1332,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         let gate2_gen_id = gate2.generation_id.clone();
         let readiness2_gen_id = readiness2.generation_id.clone();
 
-        execute_closeout_transaction_with_projection_rebuild(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate2,
-                readiness: &readiness2,
-                accepted_risks: &[],
-                blocker_digest: Some("digest-pass-2"),
-            },
-        )
-        .await
-        .unwrap();
+        run_closeout_with_rebuild(&pool, &gate2, &readiness2, Some("digest-pass-2")).await;
 
         let projection2 = artifact_contracts::find_run_state_projection(&pool, run_id)
             .await

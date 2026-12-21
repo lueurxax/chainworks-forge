@@ -9,6 +9,60 @@ use domain::session::{
     SessionEvent, SessionEventType, SessionGeneration, SessionGenerationStatus, SessionLineage,
 };
 
+macro_rules! select_generation {
+    ($tail:literal) => {
+        concat!(
+            "SELECT id, lineage_id, generation, invocation_owner_key, provider_session_id, ",
+            "binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory, ",
+            "workspace_mode, runtime_provider, runtime_model, status, turn_count, ",
+            "estimated_input_tokens, latest_cached_input_tokens, latest_output_tokens, ",
+            "latest_model_context_window, cumulative_prompt_tokens, cumulative_cost_cents, ",
+            "created_at, last_activity_at, ended_at, end_reason ",
+            "FROM session_generations ",
+            $tail
+        )
+    };
+}
+
+macro_rules! select_generation_g {
+    ($tail:literal) => {
+        concat!(
+            "SELECT g.id, g.lineage_id, g.generation, g.invocation_owner_key, ",
+            "g.provider_session_id, g.binding_fingerprint, ",
+            "g.rehydrated_from_checkpoint_artifact_id, g.working_directory, ",
+            "g.workspace_mode, g.runtime_provider, g.runtime_model, g.status, g.turn_count, ",
+            "g.estimated_input_tokens, g.latest_cached_input_tokens, g.latest_output_tokens, ",
+            "g.latest_model_context_window, g.cumulative_prompt_tokens, ",
+            "g.cumulative_cost_cents, g.created_at, g.last_activity_at, g.ended_at, ",
+            "g.end_reason ",
+            "FROM session_generations g ",
+            $tail
+        )
+    };
+}
+
+macro_rules! select_lineage {
+    ($tail:literal) => {
+        concat!(
+            "SELECT id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id, ",
+            "active_generation_id, created_at, closed_at ",
+            "FROM session_lineages ",
+            $tail
+        )
+    };
+}
+
+macro_rules! select_event_e {
+    ($tail:literal) => {
+        concat!(
+            "SELECT e.id, e.lineage_id, e.generation_id, e.event_type, e.recorded_at, ",
+            "e.details_json ",
+            "FROM session_events e ",
+            $tail
+        )
+    };
+}
+
 pub async fn insert_lineage(pool: &PgPool, lineage: &SessionLineage) -> Result<()> {
     if session_store::get(pool).is_some() {
         direct::write(
@@ -176,15 +230,7 @@ pub async fn list_generations_for_lineage(
         return reader.generations(Generations::All(lineage_id)).await;
     }
     let rows = sqlx::query(
-        r#"SELECT id, lineage_id, generation, invocation_owner_key, provider_session_id,
-                  binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-                  workspace_mode, runtime_provider, runtime_model, status, turn_count,
-                  estimated_input_tokens, latest_cached_input_tokens, latest_output_tokens,
-                  latest_model_context_window, cumulative_prompt_tokens, cumulative_cost_cents,
-                  created_at, last_activity_at, ended_at, end_reason
-           FROM session_generations
-           WHERE lineage_id = $1
-           ORDER BY generation ASC"#,
+        select_generation!("WHERE lineage_id = $1 ORDER BY generation ASC"),
     )
     .bind(lineage_id)
     .fetch_all(pool)
@@ -199,15 +245,7 @@ pub async fn list_generations_for_lineage_tx(
     lineage_id: &str,
 ) -> Result<Vec<SessionGeneration>> {
     let rows = sqlx::query(
-        r#"SELECT id, lineage_id, generation, invocation_owner_key, provider_session_id,
-                  binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-                  workspace_mode, runtime_provider, runtime_model, status, turn_count,
-                  estimated_input_tokens, latest_cached_input_tokens, latest_output_tokens,
-                  latest_model_context_window, cumulative_prompt_tokens, cumulative_cost_cents,
-                  created_at, last_activity_at, ended_at, end_reason
-           FROM session_generations
-           WHERE lineage_id = $1
-           ORDER BY generation ASC"#,
+        select_generation!("WHERE lineage_id = $1 ORDER BY generation ASC"),
     )
     .bind(lineage_id)
     .fetch_all(&mut **tx)
@@ -226,10 +264,7 @@ pub async fn find_lineage_by_run_and_key(
         return reader.lineage(run_id,Some(lineage_key)).await;
     }
     let row = sqlx::query(
-        r#"SELECT id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-                  active_generation_id, created_at, closed_at
-           FROM session_lineages
-           WHERE run_id = $1 AND lineage_id = $2"#,
+        select_lineage!("WHERE run_id = $1 AND lineage_id = $2"),
     )
     .bind(run_id)
     .bind(lineage_key)
@@ -248,10 +283,7 @@ pub async fn find_lineage_by_id(
         return reader.lineage(lineage_row_id,None).await;
     }
     let row = sqlx::query(
-        r#"SELECT id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-                  active_generation_id, created_at, closed_at
-           FROM session_lineages
-           WHERE id = $1"#,
+        select_lineage!("WHERE id = $1"),
     )
     .bind(lineage_row_id)
     .fetch_optional(pool)
@@ -267,10 +299,7 @@ pub async fn find_lineage_by_run_and_key_tx(
     lineage_key: &str,
 ) -> Result<Option<SessionLineage>> {
     let row = sqlx::query(
-        r#"SELECT id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-                  active_generation_id, created_at, closed_at
-           FROM session_lineages
-           WHERE run_id = $1 AND lineage_id = $2"#,
+        select_lineage!("WHERE run_id = $1 AND lineage_id = $2"),
     )
     .bind(run_id)
     .bind(lineage_key)
@@ -286,10 +315,7 @@ pub async fn find_lineage_by_id_tx(
     lineage_row_id: &str,
 ) -> Result<Option<SessionLineage>> {
     let row = sqlx::query(
-        r#"SELECT id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-                  active_generation_id, created_at, closed_at
-           FROM session_lineages
-           WHERE id = $1"#,
+        select_lineage!("WHERE id = $1"),
     )
     .bind(lineage_row_id)
     .fetch_optional(&mut **tx)
@@ -307,15 +333,9 @@ pub async fn find_active_generation(
         return Ok(reader.generations(Generations::Active(lineage_id)).await?.pop());
     }
     let row = sqlx::query(
-        r#"SELECT g.id, g.lineage_id, g.generation, g.invocation_owner_key, g.provider_session_id,
-                  g.binding_fingerprint, g.rehydrated_from_checkpoint_artifact_id, g.working_directory,
-                  g.workspace_mode, g.runtime_provider, g.runtime_model, g.status, g.turn_count,
-                  g.estimated_input_tokens, g.latest_cached_input_tokens, g.latest_output_tokens,
-                  g.latest_model_context_window, g.cumulative_prompt_tokens, g.cumulative_cost_cents,
-                  g.created_at, g.last_activity_at, g.ended_at, g.end_reason
-           FROM session_generations g
-           INNER JOIN session_lineages l ON l.active_generation_id = g.id
-           WHERE l.id = $1"#,
+        select_generation_g!(
+            "INNER JOIN session_lineages l ON l.active_generation_id = g.id WHERE l.id = $1"
+        ),
     )
     .bind(lineage_id)
     .fetch_optional(pool)
@@ -333,14 +353,7 @@ pub async fn find_generation_by_id(
         return Ok(reader.generations(Generations::Id(generation_id)).await?.pop());
     }
     let row = sqlx::query(
-        r#"SELECT id, lineage_id, generation, invocation_owner_key, provider_session_id,
-                  binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-                  workspace_mode, runtime_provider, runtime_model, status, turn_count,
-                  estimated_input_tokens, latest_cached_input_tokens, latest_output_tokens,
-                  latest_model_context_window, cumulative_prompt_tokens, cumulative_cost_cents,
-                  created_at, last_activity_at, ended_at, end_reason
-           FROM session_generations
-           WHERE id = $1"#,
+        select_generation!("WHERE id = $1"),
     )
     .bind(generation_id)
     .fetch_optional(pool)
@@ -355,15 +368,9 @@ pub async fn find_active_generation_tx(
     lineage_id: &str,
 ) -> Result<Option<SessionGeneration>> {
     let row = sqlx::query(
-        r#"SELECT g.id, g.lineage_id, g.generation, g.invocation_owner_key, g.provider_session_id,
-                  g.binding_fingerprint, g.rehydrated_from_checkpoint_artifact_id, g.working_directory,
-                  g.workspace_mode, g.runtime_provider, g.runtime_model, g.status, g.turn_count,
-                  g.estimated_input_tokens, g.latest_cached_input_tokens, g.latest_output_tokens,
-                  g.latest_model_context_window, g.cumulative_prompt_tokens, g.cumulative_cost_cents,
-                  g.created_at, g.last_activity_at, g.ended_at, g.end_reason
-           FROM session_generations g
-           INNER JOIN session_lineages l ON l.active_generation_id = g.id
-           WHERE l.id = $1"#,
+        select_generation_g!(
+            "INNER JOIN session_lineages l ON l.active_generation_id = g.id WHERE l.id = $1"
+        ),
     )
     .bind(lineage_id)
     .fetch_optional(&mut **tx)
@@ -378,14 +385,7 @@ pub async fn find_generation_by_id_tx(
     generation_id: &str,
 ) -> Result<Option<SessionGeneration>> {
     let row = sqlx::query(
-        r#"SELECT id, lineage_id, generation, invocation_owner_key, provider_session_id,
-                  binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-                  workspace_mode, runtime_provider, runtime_model, status, turn_count,
-                  estimated_input_tokens, latest_cached_input_tokens, latest_output_tokens,
-                  latest_model_context_window, cumulative_prompt_tokens, cumulative_cost_cents,
-                  created_at, last_activity_at, ended_at, end_reason
-           FROM session_generations
-           WHERE id = $1"#,
+        select_generation!("WHERE id = $1"),
     )
     .bind(generation_id)
     .fetch_optional(&mut **tx)
@@ -1121,18 +1121,9 @@ pub async fn list_lineages_for_run_paginated(
         let (_, agent_id, lineage_key, ts, cid) =
             decode_session_lineage_cursor(cursor).expect("cursor validated above");
         sqlx::query(
-            r#"SELECT id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-                      active_generation_id, created_at, closed_at
-               FROM session_lineages
-               WHERE run_id = $1
-                 AND (
-                      agent_id > $2
-                   OR (agent_id = $2 AND lineage_id > $3)
-                   OR (agent_id = $2 AND lineage_id = $3 AND created_at > $4)
-                   OR (agent_id = $2 AND lineage_id = $3 AND created_at = $4 AND id > $5)
-                 )
-               ORDER BY agent_id ASC, lineage_id ASC, created_at ASC, id ASC
-               LIMIT $6"#,
+            select_lineage!(
+                "WHERE run_id = $1                  AND (agent_id > $2                    OR (agent_id = $2 AND lineage_id > $3)                    OR (agent_id = $2 AND lineage_id = $3 AND created_at > $4)                    OR (agent_id = $2 AND lineage_id = $3 AND created_at = $4 AND id > $5))                  ORDER BY agent_id ASC, lineage_id ASC, created_at ASC, id ASC                  LIMIT $6"
+            ),
         )
         .bind(run_id)
         .bind(&agent_id)
@@ -1145,12 +1136,9 @@ pub async fn list_lineages_for_run_paginated(
         .context("list session lineages paginated")?
     } else {
         sqlx::query(
-            r#"SELECT id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-                      active_generation_id, created_at, closed_at
-               FROM session_lineages
-               WHERE run_id = $1
-               ORDER BY agent_id ASC, lineage_id ASC, created_at ASC, id ASC
-               LIMIT $2"#,
+            select_lineage!(
+                "WHERE run_id = $1 ORDER BY agent_id ASC, lineage_id ASC, created_at ASC, id ASC LIMIT $2"
+            ),
         )
         .bind(run_id)
         .bind(limit)
@@ -1211,21 +1199,9 @@ pub async fn list_generations_for_lineage_paginated(
         let (_, generation, ts, cid) =
             decode_session_generation_cursor(cursor).expect("cursor validated above");
         sqlx::query(
-            r#"SELECT id, lineage_id, generation, invocation_owner_key, provider_session_id,
-                      binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-                      workspace_mode, runtime_provider, runtime_model, status, turn_count,
-                      estimated_input_tokens, latest_cached_input_tokens, latest_output_tokens,
-                      latest_model_context_window, cumulative_prompt_tokens, cumulative_cost_cents,
-                      created_at, last_activity_at, ended_at, end_reason
-               FROM session_generations
-               WHERE lineage_id = $1
-                 AND (
-                      generation > $2
-                   OR (generation = $2 AND created_at > $3)
-                   OR (generation = $2 AND created_at = $3 AND id > $4)
-                 )
-               ORDER BY generation ASC, created_at ASC, id ASC
-               LIMIT $5"#,
+            select_generation!(
+                "WHERE lineage_id = $1                  AND (generation > $2                    OR (generation = $2 AND created_at > $3)                    OR (generation = $2 AND created_at = $3 AND id > $4))                  ORDER BY generation ASC, created_at ASC, id ASC                  LIMIT $5"
+            ),
         )
         .bind(lineage_id)
         .bind(generation)
@@ -1237,16 +1213,9 @@ pub async fn list_generations_for_lineage_paginated(
         .context("list generations paginated")?
     } else {
         sqlx::query(
-            r#"SELECT id, lineage_id, generation, invocation_owner_key, provider_session_id,
-                      binding_fingerprint, rehydrated_from_checkpoint_artifact_id, working_directory,
-                      workspace_mode, runtime_provider, runtime_model, status, turn_count,
-                      estimated_input_tokens, latest_cached_input_tokens, latest_output_tokens,
-                      latest_model_context_window, cumulative_prompt_tokens, cumulative_cost_cents,
-                      created_at, last_activity_at, ended_at, end_reason
-               FROM session_generations
-               WHERE lineage_id = $1
-               ORDER BY generation ASC, created_at ASC, id ASC
-               LIMIT $2"#,
+            select_generation!(
+                "WHERE lineage_id = $1 ORDER BY generation ASC, created_at ASC, id ASC LIMIT $2"
+            ),
         )
         .bind(lineage_id)
         .bind(limit)
@@ -1327,63 +1296,29 @@ pub async fn list_events_paginated(
         .and_then(decode_session_cursor)
         .map(|(_, _, ts, id)| (ts, id));
 
-    let rows = match (cursor_parts, generation_id_filter) {
-        (Some((ts, cid)), Some(gen_id)) => sqlx::query(
-            r#"SELECT id, lineage_id, generation_id, event_type, recorded_at, details_json
-               FROM session_events
-               WHERE lineage_id = $1 AND generation_id = $2
-                 AND (recorded_at > $3 OR (recorded_at = $3 AND id > $4))
-               ORDER BY recorded_at ASC, id ASC LIMIT $5"#,
-        )
-        .bind(lineage_id)
-        .bind(gen_id)
-        .bind(&ts)
-        .bind(&cid)
-        .bind(limit)
+    let mut qb = sqlx::QueryBuilder::<Postgres>::new(
+        "SELECT id, lineage_id, generation_id, event_type, recorded_at, details_json          FROM session_events WHERE lineage_id = ",
+    );
+    qb.push_bind(lineage_id);
+    if let Some(gen_id) = generation_id_filter {
+        qb.push(" AND generation_id = ").push_bind(gen_id);
+    }
+    if let Some((ts, cid)) = cursor_parts {
+        qb.push(" AND (recorded_at > ")
+            .push_bind(ts.clone())
+            .push(" OR (recorded_at = ")
+            .push_bind(ts)
+            .push(" AND id > ")
+            .push_bind(cid)
+            .push("))");
+    }
+    qb.push(" ORDER BY recorded_at ASC, id ASC LIMIT ")
+        .push_bind(limit);
+    let rows = qb
+        .build()
         .fetch_all(pool)
         .await
-        .context("list events paginated")?,
-
-        (Some((ts, cid)), None) => sqlx::query(
-            r#"SELECT id, lineage_id, generation_id, event_type, recorded_at, details_json
-               FROM session_events
-               WHERE lineage_id = $1
-                 AND (recorded_at > $2 OR (recorded_at = $2 AND id > $3))
-               ORDER BY recorded_at ASC, id ASC LIMIT $4"#,
-        )
-        .bind(lineage_id)
-        .bind(&ts)
-        .bind(&cid)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-        .context("list events paginated")?,
-
-        (None, Some(gen_id)) => sqlx::query(
-            r#"SELECT id, lineage_id, generation_id, event_type, recorded_at, details_json
-               FROM session_events
-               WHERE lineage_id = $1 AND generation_id = $2
-               ORDER BY recorded_at ASC, id ASC LIMIT $3"#,
-        )
-        .bind(lineage_id)
-        .bind(gen_id)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-        .context("list events paginated")?,
-
-        (None, None) => sqlx::query(
-            r#"SELECT id, lineage_id, generation_id, event_type, recorded_at, details_json
-               FROM session_events
-               WHERE lineage_id = $1
-               ORDER BY recorded_at ASC, id ASC LIMIT $2"#,
-        )
-        .bind(lineage_id)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-        .context("list events paginated")?,
-    };
+        .context("list events paginated")?;
 
     let has_next_page = rows.len() as i64 > first;
     let all_items: Vec<SessionEvent> = rows
@@ -1392,22 +1327,16 @@ pub async fn list_events_paginated(
         .map(parse_event_row)
         .collect::<Result<Vec<_>>>()?;
 
-    let start_cursor = all_items.first().map(|e| {
+    let make_cursor = |e: &SessionEvent| {
         encode_session_cursor(
             &e.lineage_id,
             gen_id_filter_key,
             &e.recorded_at.to_rfc3339(),
             &e.id,
         )
-    });
-    let end_cursor = all_items.last().map(|e| {
-        encode_session_cursor(
-            &e.lineage_id,
-            gen_id_filter_key,
-            &e.recorded_at.to_rfc3339(),
-            &e.id,
-        )
-    });
+    };
+    let start_cursor = all_items.first().map(make_cursor);
+    let end_cursor = all_items.last().map(make_cursor);
 
     Ok(SessionEventPage {
         items: all_items,
@@ -1416,6 +1345,46 @@ pub async fn list_events_paginated(
         end_cursor,
         gen_id_filter: gen_id_filter_key.to_string(),
     })
+}
+
+async fn count_run_events_by_type(
+    pool: &PgPool,
+    run_id: &str,
+    event_type: &str,
+    context: &'static str,
+) -> Result<i64> {
+    let row = sqlx::query(
+        r#"SELECT COUNT(*) AS cnt FROM session_events e
+           JOIN session_lineages l ON e.lineage_id = l.id
+           WHERE l.run_id = $1 AND e.event_type = $2"#,
+    )
+    .bind(run_id)
+    .bind(event_type)
+    .fetch_one(pool)
+    .await
+    .context(context)?;
+    Ok(row.get("cnt"))
+}
+
+async fn load_run_events_since(
+    pool: &PgPool,
+    run_id: &str,
+    event_type: &str,
+    since_ts: &str,
+    context: &'static str,
+) -> Result<Vec<SessionEvent>> {
+    sqlx::query(select_event_e!(
+        "JOIN session_lineages l ON e.lineage_id = l.id          WHERE l.run_id = $1 AND e.event_type = $2 AND e.recorded_at >= $3          ORDER BY e.recorded_at, e.id"
+    ))
+    .bind(run_id)
+    .bind(event_type)
+    .bind(since_ts)
+    .fetch_all(pool)
+    .await
+    .context(context)?
+    .into_iter()
+    .map(parse_event_row)
+    .collect()
 }
 
 pub async fn aggregate_kpis_for_run(pool: &PgPool, run_id: &str) -> Result<SessionKpiSummary> {
@@ -1447,27 +1416,15 @@ pub async fn aggregate_kpis_for_run(pool: &PgPool, run_id: &str) -> Result<Sessi
     let latest_activity_at = latest_activity_str.as_deref().map(parse_dt).transpose()?;
 
     // Count reuse and operator reset events as separate lightweight queries.
-    let reuse_row = sqlx::query(
-        r#"SELECT COUNT(*) AS cnt FROM session_events e
-           JOIN session_lineages l ON e.lineage_id = l.id
-           WHERE l.run_id = $1 AND e.event_type = 'reused'"#,
+    let reuse_event_count =
+        count_run_events_by_type(pool, run_id, "reused", "count reuse events for kpi").await?;
+    let operator_reset_event_count = count_run_events_by_type(
+        pool,
+        run_id,
+        "operator_reset",
+        "count operator reset events for kpi",
     )
-    .bind(run_id)
-    .fetch_one(pool)
-    .await
-    .context("count reuse events for kpi")?;
-    let reuse_event_count: i64 = reuse_row.get("cnt");
-
-    let reset_ev_row = sqlx::query(
-        r#"SELECT COUNT(*) AS cnt FROM session_events e
-           JOIN session_lineages l ON e.lineage_id = l.id
-           WHERE l.run_id = $1 AND e.event_type = 'operator_reset'"#,
-    )
-    .bind(run_id)
-    .fetch_one(pool)
-    .await
-    .context("count operator reset events for kpi")?;
-    let operator_reset_event_count: i64 = reset_ev_row.get("cnt");
+    .await?;
 
     Ok(SessionKpiSummary {
         lineage_count: row.get("lineage_count"),
@@ -1501,9 +1458,7 @@ pub async fn load_health_data_for_run(
     run_id: &str,
 ) -> Result<SessionHealthData> {
     let lineages = sqlx::query(
-        r#"SELECT id, run_id, agent_id, lineage_id, session_reuse_scope, session_family_id,
-                  active_generation_id, created_at, closed_at
-           FROM session_lineages WHERE run_id = $1 ORDER BY created_at, id"#,
+        select_lineage!("WHERE run_id = $1 ORDER BY created_at, id"),
     )
     .bind(run_id)
     .fetch_all(pool)
@@ -1517,15 +1472,9 @@ pub async fn load_health_data_for_run(
     // so health can detect invalidated_active_generation (active_generation_id points to
     // a generation whose status is INVALIDATED or RESET).
     let active_generations = sqlx::query(
-        r#"SELECT g.id, g.lineage_id, g.generation, g.invocation_owner_key, g.provider_session_id,
-                  g.binding_fingerprint, g.rehydrated_from_checkpoint_artifact_id, g.working_directory,
-                  g.workspace_mode, g.runtime_provider, g.runtime_model, g.status, g.turn_count,
-                  g.estimated_input_tokens, g.latest_cached_input_tokens, g.latest_output_tokens,
-                  g.latest_model_context_window, g.cumulative_prompt_tokens, g.cumulative_cost_cents,
-                  g.created_at, g.last_activity_at, g.ended_at, g.end_reason
-           FROM session_generations g
-           JOIN session_lineages l ON g.lineage_id = l.id
-           WHERE l.run_id = $1 AND l.active_generation_id = g.id"#,
+        select_generation_g!(
+            "JOIN session_lineages l ON g.lineage_id = l.id              WHERE l.run_id = $1 AND l.active_generation_id = g.id"
+        ),
     )
     .bind(run_id)
     .fetch_all(pool)
@@ -1538,53 +1487,30 @@ pub async fn load_health_data_for_run(
     let threshold_30m_ts = (chrono::Utc::now() - chrono::Duration::minutes(30)).to_rfc3339();
     let threshold_24h_ts = (chrono::Utc::now() - chrono::Duration::hours(24)).to_rfc3339();
 
-    let recent_operator_reset_events = sqlx::query(
-        r#"SELECT e.id, e.lineage_id, e.generation_id, e.event_type, e.recorded_at, e.details_json
-           FROM session_events e
-           JOIN session_lineages l ON e.lineage_id = l.id
-           WHERE l.run_id = $1 AND e.event_type = 'operator_reset' AND e.recorded_at >= $2
-           ORDER BY e.recorded_at, e.id"#,
+    let recent_operator_reset_events = load_run_events_since(
+        pool,
+        run_id,
+        "operator_reset",
+        &threshold_30m_ts,
+        "load operator reset events for health",
     )
-    .bind(run_id)
-    .bind(&threshold_30m_ts)
-    .fetch_all(pool)
-    .await
-    .context("load operator reset events for health")?
-    .into_iter()
-    .map(parse_event_row)
-    .collect::<Result<Vec<_>>>()?;
-
-    let recent_repair_failed_events = sqlx::query(
-        r#"SELECT e.id, e.lineage_id, e.generation_id, e.event_type, e.recorded_at, e.details_json
-           FROM session_events e
-           JOIN session_lineages l ON e.lineage_id = l.id
-           WHERE l.run_id = $1 AND e.event_type = 'output_contract_repair_failed' AND e.recorded_at >= $2
-           ORDER BY e.recorded_at, e.id"#,
+    .await?;
+    let recent_repair_failed_events = load_run_events_since(
+        pool,
+        run_id,
+        "output_contract_repair_failed",
+        &threshold_30m_ts,
+        "load repair failed events for health",
     )
-    .bind(run_id)
-    .bind(&threshold_30m_ts)
-    .fetch_all(pool)
-    .await
-    .context("load repair failed events for health")?
-    .into_iter()
-    .map(parse_event_row)
-    .collect::<Result<Vec<_>>>()?;
-
-    let operator_reset_events_24h = sqlx::query(
-        r#"SELECT e.id, e.lineage_id, e.generation_id, e.event_type, e.recorded_at, e.details_json
-           FROM session_events e
-           JOIN session_lineages l ON e.lineage_id = l.id
-           WHERE l.run_id = $1 AND e.event_type = 'operator_reset' AND e.recorded_at >= $2
-           ORDER BY e.recorded_at, e.id"#,
+    .await?;
+    let operator_reset_events_24h = load_run_events_since(
+        pool,
+        run_id,
+        "operator_reset",
+        &threshold_24h_ts,
+        "load 24h operator reset events for health",
     )
-    .bind(run_id)
-    .bind(&threshold_24h_ts)
-    .fetch_all(pool)
-    .await
-    .context("load 24h operator reset events for health")?
-    .into_iter()
-    .map(parse_event_row)
-    .collect::<Result<Vec<_>>>()?;
+    .await?;
 
     // Determine if the run is terminal (completed/failed/cancelled/cancelling).
     let run_is_terminal = sqlx::query("SELECT status FROM runs WHERE id = $1")
@@ -1641,12 +1567,9 @@ pub async fn latest_session_event_for_run(
     run_id: &str,
 ) -> Result<Option<SessionEvent>> {
     let row = sqlx::query(
-        r#"SELECT e.id, e.lineage_id, e.generation_id, e.event_type, e.recorded_at, e.details_json
-           FROM session_events e
-           JOIN session_lineages l ON e.lineage_id = l.id
-           WHERE l.run_id = $1
-           ORDER BY e.recorded_at DESC, e.id DESC
-           LIMIT 1"#,
+select_event_e!(
+            "JOIN session_lineages l ON e.lineage_id = l.id              WHERE l.run_id = $1 ORDER BY e.recorded_at DESC, e.id DESC LIMIT 1"
+        ),
     )
     .bind(run_id)
     .fetch_optional(pool)
@@ -1726,37 +1649,38 @@ pub async fn aggregate_lineage_stats_for_page(
     Ok(parse_lineage_stats_rows(rows))
 }
 
+fn parse_lineage_stats_row(row: &sqlx::postgres::PgRow) -> LineageStats {
+    let generation_count: i64 = row
+        .try_get::<Option<i64>, _>("generation_count")
+        .ok()
+        .flatten()
+        .unwrap_or(0);
+    let latest_event_at_str: Option<String> = row.try_get("latest_event_at").ok().flatten();
+    let latest_event_at = latest_event_at_str
+        .as_deref()
+        .map(parse_dt)
+        .transpose()
+        .unwrap_or(None);
+    let active_gen_status_str: Option<String> = row.try_get("active_gen_status").ok().flatten();
+    let active_generation_status = active_gen_status_str
+        .as_deref()
+        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok());
+    LineageStats {
+        generation_count,
+        latest_event_at,
+        active_generation_status,
+    }
+}
+
 fn parse_lineage_stats_rows(
     rows: Vec<sqlx::postgres::PgRow>,
 ) -> std::collections::HashMap<String, LineageStats> {
-    let mut map = std::collections::HashMap::new();
-    for row in rows {
-        let lid: String = row.get("lineage_id");
-        let generation_count: i64 = row
-            .try_get::<Option<i64>, _>("generation_count")
-            .ok()
-            .flatten()
-            .unwrap_or(0);
-        let latest_event_at_str: Option<String> = row.try_get("latest_event_at").ok().flatten();
-        let latest_event_at = latest_event_at_str
-            .as_deref()
-            .map(parse_dt)
-            .transpose()
-            .unwrap_or(None);
-        let active_gen_status_str: Option<String> = row.try_get("active_gen_status").ok().flatten();
-        let active_generation_status = active_gen_status_str
-            .as_deref()
-            .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok());
-        map.insert(
-            lid,
-            LineageStats {
-                generation_count,
-                latest_event_at,
-                active_generation_status,
-            },
-        );
-    }
-    map
+    rows.into_iter()
+        .map(|row| {
+            let lid: String = row.get("lineage_id");
+            (lid, parse_lineage_stats_row(&row))
+        })
+        .collect()
 }
 
 /// Load generation_count, latest_event_at, and active generation status for a single lineage row.
@@ -1781,27 +1705,7 @@ pub async fn aggregate_lineage_stats_for_lineage(
     .await
     .context("aggregate lineage stats for single lineage")?;
 
-    let Some(row) = row else { return Ok(None) };
-    let generation_count: i64 = row
-        .try_get::<Option<i64>, _>("generation_count")
-        .ok()
-        .flatten()
-        .unwrap_or(0);
-    let latest_event_at_str: Option<String> = row.try_get("latest_event_at").ok().flatten();
-    let latest_event_at = latest_event_at_str
-        .as_deref()
-        .map(parse_dt)
-        .transpose()
-        .unwrap_or(None);
-    let active_gen_status_str: Option<String> = row.try_get("active_gen_status").ok().flatten();
-    let active_generation_status = active_gen_status_str
-        .as_deref()
-        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok());
-    Ok(Some(LineageStats {
-        generation_count,
-        latest_event_at,
-        active_generation_status,
-    }))
+    Ok(row.as_ref().map(parse_lineage_stats_row))
 }
 
 fn parse_event_row(row: sqlx::postgres::PgRow) -> Result<SessionEvent> {
