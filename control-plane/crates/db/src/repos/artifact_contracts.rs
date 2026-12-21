@@ -88,6 +88,47 @@ pub enum CanonicalContractField {
     UncontrolledAlias,
 }
 
+const UPSERT_ARTIFACT_CONTRACT_GENERATION_SQL: &str = r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS generation_id, ($2)::text AS run_id, ($3)::text AS artifact_id, ($4)::text AS contract_id, ($5)::text AS canonical_path, ($6)::text AS raw_path, ($7)::text AS raw_status, ($8)::text AS canonical_status, ($9)::text AS source_agent_execution_id, ($10)::text AS source_stage_execution_id, ($11)::text AS source_session_generation_id, ($12)::text AS source_work_item_id, ($13)::text AS supersedes_generation_id, ($14)::text AS output_settlement, ($15)::bigint AS source_generation_verified, ($16)::bigint AS valid, ($17)::bigint AS partial, ($18)::text AS warnings_json, ($19)::text AS validation_errors_json, ($20)::text AS canonical_dimensions_json, ($21)::text AS created_at
+), changed AS (
+    UPDATE artifact_contract_generations SET run_id=excluded.run_id, artifact_id=excluded.artifact_id, contract_id=excluded.contract_id, canonical_path=excluded.canonical_path, raw_path=excluded.raw_path, raw_status=excluded.raw_status, canonical_status=excluded.canonical_status, source_agent_execution_id=excluded.source_agent_execution_id, source_stage_execution_id=excluded.source_stage_execution_id, source_session_generation_id=excluded.source_session_generation_id, source_work_item_id=excluded.source_work_item_id, supersedes_generation_id=excluded.supersedes_generation_id, output_settlement=excluded.output_settlement, source_generation_verified=excluded.source_generation_verified, valid=excluded.valid, partial=excluded.partial, warnings_json=excluded.warnings_json, validation_errors_json=excluded.validation_errors_json, canonical_dimensions_json=excluded.canonical_dimensions_json, created_at=excluded.created_at
+    FROM proposed excluded WHERE (artifact_contract_generations.generation_id=excluded.generation_id) RETURNING 1
+), added AS (
+    INSERT INTO artifact_contract_generations (generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_agent_execution_id,source_stage_execution_id,source_session_generation_id,source_work_item_id,supersedes_generation_id,output_settlement,source_generation_verified,valid,partial,warnings_json,validation_errors_json,canonical_dimensions_json,created_at)
+    SELECT excluded.generation_id,excluded.run_id,excluded.artifact_id,excluded.contract_id,excluded.canonical_path,excluded.raw_path,excluded.raw_status,excluded.canonical_status,excluded.source_agent_execution_id,excluded.source_stage_execution_id,excluded.source_session_generation_id,excluded.source_work_item_id,excluded.supersedes_generation_id,excluded.output_settlement,excluded.source_generation_verified,excluded.valid,excluded.partial,excluded.warnings_json,excluded.validation_errors_json,excluded.canonical_dimensions_json,excluded.created_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM artifact_contract_generations WHERE (artifact_contract_generations.generation_id=excluded.generation_id)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"#;
+
+async fn upsert_active_artifact_contract_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: RunId,
+    contract_id: &str,
+    generation_id: &str,
+    updated_at: &str,
+) -> Result<()> {
+    sqlx::query(
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS run_id, ($2)::text AS contract_id, ($3)::text AS generation_id, ($4)::text AS updated_at
+), changed AS (
+    UPDATE active_artifact_contracts SET generation_id = excluded.generation_id, updated_at = excluded.updated_at
+    FROM proposed excluded WHERE (active_artifact_contracts.run_id=excluded.run_id AND active_artifact_contracts.contract_id=excluded.contract_id) RETURNING 1
+), added AS (
+    INSERT INTO active_artifact_contracts (run_id,contract_id,generation_id,updated_at)
+    SELECT excluded.run_id,excluded.contract_id,excluded.generation_id,excluded.updated_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM active_artifact_contracts WHERE (active_artifact_contracts.run_id=excluded.run_id AND active_artifact_contracts.contract_id=excluded.contract_id)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added"#,
+    )
+    .bind(run_id.to_string())
+    .bind(contract_id)
+    .bind(generation_id)
+    .bind(updated_at)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 pub async fn upsert_generation_and_rebuild(
     pool: &PgPool,
     input: ActiveArtifactGenerationInput,
@@ -150,24 +191,13 @@ pub async fn upsert_verified_generation_and_rebuild(
     )
     .await?;
     if normalized.valid {
-        sqlx::query(
-            r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS run_id, ($2)::text AS contract_id, ($3)::text AS generation_id, ($4)::text AS updated_at
-), changed AS (
-    UPDATE active_artifact_contracts SET generation_id = excluded.generation_id, updated_at = excluded.updated_at
-    FROM proposed excluded WHERE (active_artifact_contracts.run_id=excluded.run_id AND active_artifact_contracts.contract_id=excluded.contract_id) RETURNING 1
-), added AS (
-    INSERT INTO active_artifact_contracts (run_id,contract_id,generation_id,updated_at)
-    SELECT excluded.run_id,excluded.contract_id,excluded.generation_id,excluded.updated_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM active_artifact_contracts WHERE (active_artifact_contracts.run_id=excluded.run_id AND active_artifact_contracts.contract_id=excluded.contract_id)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added"#,
+        upsert_active_artifact_contract_tx(
+            &mut tx,
+            verified_input.run_id,
+            &verified_input.contract_id,
+            &verified_input.generation_id,
+            &now,
         )
-        .bind(verified_input.run_id.to_string())
-        .bind(&verified_input.contract_id)
-        .bind(&verified_input.generation_id)
-        .bind(&now)
-        .execute(&mut **tx)
         .await?;
     }
     rebuild_run_state_projection_tx(&mut tx, run_id).await?;
@@ -251,17 +281,7 @@ async fn upsert_generation_from_source_tx(
     let validation_errors_json = serde_json::to_string(&normalized.validation_errors)?;
 
     sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS generation_id, ($2)::text AS run_id, ($3)::text AS artifact_id, ($4)::text AS contract_id, ($5)::text AS canonical_path, ($6)::text AS raw_path, ($7)::text AS raw_status, ($8)::text AS canonical_status, ($9)::text AS source_agent_execution_id, ($10)::text AS source_stage_execution_id, ($11)::text AS source_session_generation_id, ($12)::text AS source_work_item_id, ($13)::text AS supersedes_generation_id, ($14)::text AS output_settlement, ($15)::bigint AS source_generation_verified, ($16)::bigint AS valid, ($17)::bigint AS partial, ($18)::text AS warnings_json, ($19)::text AS validation_errors_json, ($20)::text AS canonical_dimensions_json, ($21)::text AS created_at
-), changed AS (
-    UPDATE artifact_contract_generations SET run_id=excluded.run_id, artifact_id=excluded.artifact_id, contract_id=excluded.contract_id, canonical_path=excluded.canonical_path, raw_path=excluded.raw_path, raw_status=excluded.raw_status, canonical_status=excluded.canonical_status, source_agent_execution_id=excluded.source_agent_execution_id, source_stage_execution_id=excluded.source_stage_execution_id, source_session_generation_id=excluded.source_session_generation_id, source_work_item_id=excluded.source_work_item_id, supersedes_generation_id=excluded.supersedes_generation_id, output_settlement=excluded.output_settlement, source_generation_verified=excluded.source_generation_verified, valid=excluded.valid, partial=excluded.partial, warnings_json=excluded.warnings_json, validation_errors_json=excluded.validation_errors_json, canonical_dimensions_json=excluded.canonical_dimensions_json, created_at=excluded.created_at
-    FROM proposed excluded WHERE (artifact_contract_generations.generation_id=excluded.generation_id) RETURNING 1
-), added AS (
-    INSERT INTO artifact_contract_generations (generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_agent_execution_id,source_stage_execution_id,source_session_generation_id,source_work_item_id,supersedes_generation_id,output_settlement,source_generation_verified,valid,partial,warnings_json,validation_errors_json,canonical_dimensions_json,created_at)
-    SELECT excluded.generation_id,excluded.run_id,excluded.artifact_id,excluded.contract_id,excluded.canonical_path,excluded.raw_path,excluded.raw_status,excluded.canonical_status,excluded.source_agent_execution_id,excluded.source_stage_execution_id,excluded.source_session_generation_id,excluded.source_work_item_id,excluded.supersedes_generation_id,excluded.output_settlement,excluded.source_generation_verified,excluded.valid,excluded.partial,excluded.warnings_json,excluded.validation_errors_json,excluded.canonical_dimensions_json,excluded.created_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM artifact_contract_generations WHERE (artifact_contract_generations.generation_id=excluded.generation_id)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added"#,
+        UPSERT_ARTIFACT_CONTRACT_GENERATION_SQL,
     )
     .bind(&input.generation_id)
     .bind(&run_id)
@@ -288,24 +308,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
     .await?;
 
     if normalized.valid {
-        sqlx::query(
-            r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS run_id, ($2)::text AS contract_id, ($3)::text AS generation_id, ($4)::text AS updated_at
-), changed AS (
-    UPDATE active_artifact_contracts SET generation_id = excluded.generation_id, updated_at = excluded.updated_at
-    FROM proposed excluded WHERE (active_artifact_contracts.run_id=excluded.run_id AND active_artifact_contracts.contract_id=excluded.contract_id) RETURNING 1
-), added AS (
-    INSERT INTO active_artifact_contracts (run_id,contract_id,generation_id,updated_at)
-    SELECT excluded.run_id,excluded.contract_id,excluded.generation_id,excluded.updated_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM active_artifact_contracts WHERE (active_artifact_contracts.run_id=excluded.run_id AND active_artifact_contracts.contract_id=excluded.contract_id)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added"#,
+        upsert_active_artifact_contract_tx(
+            tx,
+            input.run_id,
+            &input.contract_id,
+            &input.generation_id,
+            &now,
         )
-        .bind(&run_id)
-        .bind(&input.contract_id)
-        .bind(&input.generation_id)
-        .bind(&now)
-        .execute(&mut **tx)
         .await?;
     }
     Ok(())
@@ -1019,24 +1028,13 @@ pub async fn import_generation_with_claim_cas_tx(
     )
     .await?;
     if normalized.valid {
-        sqlx::query(
-            r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS run_id, ($2)::text AS contract_id, ($3)::text AS generation_id, ($4)::text AS updated_at
-), changed AS (
-    UPDATE active_artifact_contracts SET generation_id = excluded.generation_id, updated_at = excluded.updated_at
-    FROM proposed excluded WHERE (active_artifact_contracts.run_id=excluded.run_id AND active_artifact_contracts.contract_id=excluded.contract_id) RETURNING 1
-), added AS (
-    INSERT INTO active_artifact_contracts (run_id,contract_id,generation_id,updated_at)
-    SELECT excluded.run_id,excluded.contract_id,excluded.generation_id,excluded.updated_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM active_artifact_contracts WHERE (active_artifact_contracts.run_id=excluded.run_id AND active_artifact_contracts.contract_id=excluded.contract_id)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added"#,
+        upsert_active_artifact_contract_tx(
+            tx,
+            key.run_id,
+            &generation_input.contract_id,
+            &generation_input.generation_id,
+            &now,
         )
-        .bind(key.run_id.to_string())
-        .bind(&generation_input.contract_id)
-        .bind(&generation_input.generation_id)
-        .bind(&now)
-        .execute(&mut **tx)
         .await?;
     }
     rebuild_run_state_projection_tx(tx, key.run_id).await?;
@@ -1065,17 +1063,7 @@ async fn insert_generation_in_tx(
         &input.raw_path,
     )?;
     sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS generation_id, ($2)::text AS run_id, ($3)::text AS artifact_id, ($4)::text AS contract_id, ($5)::text AS canonical_path, ($6)::text AS raw_path, ($7)::text AS raw_status, ($8)::text AS canonical_status, ($9)::text AS source_agent_execution_id, ($10)::text AS source_stage_execution_id, ($11)::text AS source_session_generation_id, ($12)::text AS source_work_item_id, ($13)::text AS supersedes_generation_id, ($14)::text AS output_settlement, ($15)::bigint AS source_generation_verified, ($16)::bigint AS valid, ($17)::bigint AS partial, ($18)::text AS warnings_json, ($19)::text AS validation_errors_json, ($20)::text AS canonical_dimensions_json, ($21)::text AS created_at
-), changed AS (
-    UPDATE artifact_contract_generations SET run_id=excluded.run_id, artifact_id=excluded.artifact_id, contract_id=excluded.contract_id, canonical_path=excluded.canonical_path, raw_path=excluded.raw_path, raw_status=excluded.raw_status, canonical_status=excluded.canonical_status, source_agent_execution_id=excluded.source_agent_execution_id, source_stage_execution_id=excluded.source_stage_execution_id, source_session_generation_id=excluded.source_session_generation_id, source_work_item_id=excluded.source_work_item_id, supersedes_generation_id=excluded.supersedes_generation_id, output_settlement=excluded.output_settlement, source_generation_verified=excluded.source_generation_verified, valid=excluded.valid, partial=excluded.partial, warnings_json=excluded.warnings_json, validation_errors_json=excluded.validation_errors_json, canonical_dimensions_json=excluded.canonical_dimensions_json, created_at=excluded.created_at
-    FROM proposed excluded WHERE (artifact_contract_generations.generation_id=excluded.generation_id) RETURNING 1
-), added AS (
-    INSERT INTO artifact_contract_generations (generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_agent_execution_id,source_stage_execution_id,source_session_generation_id,source_work_item_id,supersedes_generation_id,output_settlement,source_generation_verified,valid,partial,warnings_json,validation_errors_json,canonical_dimensions_json,created_at)
-    SELECT excluded.generation_id,excluded.run_id,excluded.artifact_id,excluded.contract_id,excluded.canonical_path,excluded.raw_path,excluded.raw_status,excluded.canonical_status,excluded.source_agent_execution_id,excluded.source_stage_execution_id,excluded.source_session_generation_id,excluded.source_work_item_id,excluded.supersedes_generation_id,excluded.output_settlement,excluded.source_generation_verified,excluded.valid,excluded.partial,excluded.warnings_json,excluded.validation_errors_json,excluded.canonical_dimensions_json,excluded.created_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM artifact_contract_generations WHERE (artifact_contract_generations.generation_id=excluded.generation_id)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added"#,
+        UPSERT_ARTIFACT_CONTRACT_GENERATION_SQL,
     )
     .bind(&input.generation_id)
     .bind(input.run_id.to_string())

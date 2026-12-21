@@ -420,21 +420,58 @@ pub async fn list_queue_summaries_by_stage(
     rows.into_iter().map(parse_queue_summary_row).collect()
 }
 
-pub async fn insert_health_snapshot(
-    pool: &PgPool,
-    snapshot: &SchedulerHealthSnapshot,
-) -> Result<()> {
-    crate::execute_repository_write!(
-        pool,
-        "scheduler.insert_health_snapshot",
-        sqlx::query(
-            r#"INSERT INTO scheduler_health_snapshots
+const SELECT_RUNNING_BY_PROVIDER_SQL: &str = r#"SELECT COALESCE(provider_family, '') AS provider_family, COUNT(*) AS count
+               FROM agent_executions
+               WHERE status = 'running'
+               GROUP BY COALESCE(provider_family, '')"#;
+
+const SELECT_RUNNING_BY_RUN_SQL: &str = r#"SELECT se.run_id AS run_id, COUNT(*) AS count
+               FROM agent_executions ae
+               JOIN stage_executions se ON se.id = ae.stage_execution_id
+               WHERE ae.status = 'running'
+               GROUP BY se.run_id"#;
+
+const SELECT_LATEST_HEALTH_SNAPSHOT_SQL: &str = r#"SELECT id, queued_count, oldest_queued_age_ms, global_queue_depth,
+                  active_agent_executions, db_writer_wait_p95_ms, command_latency_p95_ms_json,
+                  last_host_interruption_epoch_id, sustained_backpressure_state,
+                  fire_consecutive_snapshots, clear_consecutive_snapshots, stale_after_ms, updated_at
+           FROM scheduler_health_snapshots
+           ORDER BY updated_at DESC
+           LIMIT 1"#;
+
+const INSERT_HEALTH_SNAPSHOT_SQL: &str = r#"INSERT INTO scheduler_health_snapshots
            (id, queued_count, oldest_queued_age_ms, global_queue_depth, active_agent_executions,
             db_writer_wait_p95_ms, command_latency_p95_ms_json, last_host_interruption_epoch_id,
             sustained_backpressure_state, fire_consecutive_snapshots, clear_consecutive_snapshots,
             stale_after_ms, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
-        )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#;
+
+const SELECT_DB_WRITER_WAITS_SQL: &str = r#"SELECT wait_ms
+           FROM scheduler_db_writer_observations
+           ORDER BY observed_at DESC
+           LIMIT $1"#;
+
+const SELECT_COMMAND_LATENCIES_SQL: &str = r#"SELECT command_type, created_at, completed_at
+           FROM command_journal
+           WHERE completed_at IS NOT NULL
+             AND command_type IN ('ApproveStage', 'RetryStage', 'CancelRun')
+           ORDER BY completed_at DESC
+           LIMIT $1"#;
+
+const SELECT_PROVIDER_QUOTA_WAIT_SCOPES_SQL: &str = r#"SELECT DISTINCT COALESCE(ae.provider_family, ae.provider) AS provider_family,
+                  lower(nullif(trim(ae.model), '')) AS model
+           FROM agent_retry_budget_ledger ledger
+           INNER JOIN agent_executions ae ON ae.id = ledger.agent_execution_id
+           WHERE ledger.failure_kind = 'provider_quota'
+             AND ledger.normal_budget_consumed = 0
+             AND ledger.state = 'waiting_for_reset'
+             AND ledger.retry_after IS NOT NULL
+             AND ledger.retry_after > $1"#;
+
+fn bind_health_snapshot<'q>(
+    snapshot: &'q SchedulerHealthSnapshot,
+) -> sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments> {
+    sqlx::query(INSERT_HEALTH_SNAPSHOT_SQL)
         .bind(&snapshot.id)
         .bind(snapshot.queued_count)
         .bind(snapshot.oldest_queued_age_ms)
@@ -448,6 +485,55 @@ pub async fn insert_health_snapshot(
         .bind(snapshot.clear_consecutive_snapshots)
         .bind(snapshot.stale_after_ms)
         .bind(snapshot.updated_at.to_rfc3339())
+}
+
+fn collect_quota_wait_scopes(rows: Vec<sqlx::postgres::PgRow>) -> BTreeSet<String> {
+    rows.into_iter()
+        .filter_map(|row| {
+            let provider_family: String = row.get("provider_family");
+            let model: Option<String> = row.get("model");
+            (!provider_family.is_empty())
+                .then(|| provider_quota_wait_scope_key(&provider_family, model.as_deref()))
+        })
+        .collect()
+}
+
+fn merge_running_work_counts(
+    counts: &mut ActiveCounts,
+    running_work: Vec<PendingInvokeAgentWork>,
+) {
+    let mut running_work_by_run = BTreeMap::new();
+    let mut running_work_by_provider = BTreeMap::new();
+    counts.global = counts.global.max(running_work.len() as i64);
+    for item in running_work {
+        if item.requires_xcode_mcp {
+            counts.xcode_mcp += 1;
+        }
+        if let Some(run_id) = item.run_id {
+            *running_work_by_run.entry(run_id).or_insert(0) += 1;
+        }
+        if let Some(provider_family) = item.provider_family {
+            *running_work_by_provider.entry(provider_family).or_insert(0) += 1;
+        }
+    }
+    for (run_id, count) in running_work_by_run {
+        let entry = counts.by_run.entry(run_id).or_insert(0);
+        *entry = (*entry).max(count);
+    }
+    for (provider_family, count) in running_work_by_provider {
+        let entry = counts.by_provider.entry(provider_family).or_insert(0);
+        *entry = (*entry).max(count);
+    }
+}
+
+pub async fn insert_health_snapshot(
+    pool: &PgPool,
+    snapshot: &SchedulerHealthSnapshot,
+) -> Result<()> {
+    crate::execute_repository_write!(
+        pool,
+        "scheduler.insert_health_snapshot",
+        bind_health_snapshot(snapshot)
     )
     .context("insert scheduler health snapshot")?;
     Ok(())
@@ -458,13 +544,7 @@ pub async fn latest_health_snapshot(pool: &PgPool) -> Result<Option<SchedulerHea
         return Ok(owner::current(&store).await?.0);
     }
     let row = sqlx::query(
-        r#"SELECT id, queued_count, oldest_queued_age_ms, global_queue_depth,
-                  active_agent_executions, db_writer_wait_p95_ms, command_latency_p95_ms_json,
-                  last_host_interruption_epoch_id, sustained_backpressure_state,
-                  fire_consecutive_snapshots, clear_consecutive_snapshots, stale_after_ms, updated_at
-           FROM scheduler_health_snapshots
-           ORDER BY updated_at DESC
-           LIMIT 1"#,
+        SELECT_LATEST_HEALTH_SNAPSHOT_SQL,
     )
     .fetch_optional(pool)
     .await
@@ -542,10 +622,7 @@ pub async fn latest_db_writer_wait_p95_ms(pool: &PgPool) -> Result<Option<i64>> 
             .and_then(|s| s.db_writer_wait_p95_ms));
     }
     let rows = sqlx::query(
-        r#"SELECT wait_ms
-           FROM scheduler_db_writer_observations
-           ORDER BY observed_at DESC
-           LIMIT $1"#,
+        SELECT_DB_WRITER_WAITS_SQL,
     )
     .bind(DB_WRITER_OBSERVATION_LIMIT)
     .fetch_all(pool)
@@ -562,12 +639,7 @@ pub async fn command_latency_p95_ms_json(pool: &PgPool) -> Result<Option<String>
         return Ok(owner::observations(&store, Utc::now()).await?.2);
     }
     let rows = sqlx::query(
-        r#"SELECT command_type, created_at, completed_at
-           FROM command_journal
-           WHERE completed_at IS NOT NULL
-             AND command_type IN ('ApproveStage', 'RetryStage', 'CancelRun')
-           ORDER BY completed_at DESC
-           LIMIT $1"#,
+        SELECT_COMMAND_LATENCIES_SQL,
     )
     .bind(COMMAND_LATENCY_OBSERVATION_LIMIT)
     .fetch_all(pool)
@@ -1032,13 +1104,7 @@ async fn latest_health_snapshot_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<Option<SchedulerHealthSnapshot>> {
     let row = sqlx::query(
-        r#"SELECT id, queued_count, oldest_queued_age_ms, global_queue_depth,
-                  active_agent_executions, db_writer_wait_p95_ms, command_latency_p95_ms_json,
-                  last_host_interruption_epoch_id, sustained_backpressure_state,
-                  fire_consecutive_snapshots, clear_consecutive_snapshots, stale_after_ms, updated_at
-           FROM scheduler_health_snapshots
-           ORDER BY updated_at DESC
-           LIMIT 1"#,
+        SELECT_LATEST_HEALTH_SNAPSHOT_SQL,
     )
     .fetch_optional(&mut **tx)
     .await
@@ -1077,28 +1143,7 @@ async fn insert_health_snapshot_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     snapshot: &SchedulerHealthSnapshot,
 ) -> Result<()> {
-    sqlx::query(
-        r#"INSERT INTO scheduler_health_snapshots
-           (id, queued_count, oldest_queued_age_ms, global_queue_depth, active_agent_executions,
-            db_writer_wait_p95_ms, command_latency_p95_ms_json, last_host_interruption_epoch_id,
-            sustained_backpressure_state, fire_consecutive_snapshots, clear_consecutive_snapshots,
-            stale_after_ms, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
-    )
-    .bind(&snapshot.id)
-    .bind(snapshot.queued_count)
-    .bind(snapshot.oldest_queued_age_ms)
-    .bind(snapshot.global_queue_depth)
-    .bind(snapshot.active_agent_executions)
-    .bind(snapshot.db_writer_wait_p95_ms)
-    .bind(&snapshot.command_latency_p95_ms_json)
-    .bind(&snapshot.last_host_interruption_epoch_id)
-    .bind(&snapshot.sustained_backpressure_state)
-    .bind(snapshot.fire_consecutive_snapshots)
-    .bind(snapshot.clear_consecutive_snapshots)
-    .bind(snapshot.stale_after_ms)
-    .bind(snapshot.updated_at.to_rfc3339())
-    .execute(&mut **tx)
+    bind_health_snapshot(snapshot).execute(&mut **tx)
     .await?;
     Ok(())
 }
@@ -1127,10 +1172,7 @@ async fn db_writer_wait_p95_ms_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<Option<i64>> {
     let rows = sqlx::query(
-        r#"SELECT wait_ms
-           FROM scheduler_db_writer_observations
-           ORDER BY observed_at DESC
-           LIMIT $1"#,
+        SELECT_DB_WRITER_WAITS_SQL,
     )
     .bind(DB_WRITER_OBSERVATION_LIMIT)
     .fetch_all(&mut **tx)
@@ -1146,12 +1188,7 @@ async fn command_latency_p95_ms_json_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<Option<String>> {
     let rows = sqlx::query(
-        r#"SELECT command_type, created_at, completed_at
-           FROM command_journal
-           WHERE completed_at IS NOT NULL
-             AND command_type IN ('ApproveStage', 'RetryStage', 'CancelRun')
-           ORDER BY completed_at DESC
-           LIMIT $1"#,
+        SELECT_COMMAND_LATENCIES_SQL,
     )
     .bind(COMMAND_LATENCY_OBSERVATION_LIMIT)
     .fetch_all(&mut **tx)
@@ -1258,10 +1295,7 @@ impl ActiveCounts {
         counts.global = global_agent_count;
 
         let provider_rows = sqlx::query(
-            r#"SELECT COALESCE(provider_family, '') AS provider_family, COUNT(*) AS count
-               FROM agent_executions
-               WHERE status = 'running'
-               GROUP BY COALESCE(provider_family, '')"#,
+            SELECT_RUNNING_BY_PROVIDER_SQL,
         )
         .fetch_all(pool)
         .await
@@ -1276,11 +1310,7 @@ impl ActiveCounts {
         }
 
         let run_rows = sqlx::query(
-            r#"SELECT se.run_id AS run_id, COUNT(*) AS count
-               FROM agent_executions ae
-               JOIN stage_executions se ON se.id = ae.stage_execution_id
-               WHERE ae.status = 'running'
-               GROUP BY se.run_id"#,
+            SELECT_RUNNING_BY_RUN_SQL,
         )
         .fetch_all(pool)
         .await
@@ -1292,28 +1322,7 @@ impl ActiveCounts {
         }
 
         let running_work = load_running_invoke_agent_work(pool).await?;
-        let mut running_work_by_run = BTreeMap::new();
-        let mut running_work_by_provider = BTreeMap::new();
-        counts.global = counts.global.max(running_work.len() as i64);
-        for item in running_work {
-            if item.requires_xcode_mcp {
-                counts.xcode_mcp += 1;
-            }
-            if let Some(run_id) = item.run_id {
-                *running_work_by_run.entry(run_id).or_insert(0) += 1;
-            }
-            if let Some(provider_family) = item.provider_family {
-                *running_work_by_provider.entry(provider_family).or_insert(0) += 1;
-            }
-        }
-        for (run_id, count) in running_work_by_run {
-            let entry = counts.by_run.entry(run_id).or_insert(0);
-            *entry = (*entry).max(count);
-        }
-        for (provider_family, count) in running_work_by_provider {
-            let entry = counts.by_provider.entry(provider_family).or_insert(0);
-            *entry = (*entry).max(count);
-        }
+        merge_running_work_counts(&mut counts, running_work);
         counts.provider_quota_wait_scopes = load_provider_quota_wait_scopes(pool, now).await?;
 
         Ok(counts)
@@ -1332,10 +1341,7 @@ impl ActiveCounts {
         counts.global = global_agent_count;
 
         let provider_rows = sqlx::query(
-            r#"SELECT COALESCE(provider_family, '') AS provider_family, COUNT(*) AS count
-               FROM agent_executions
-               WHERE status = 'running'
-               GROUP BY COALESCE(provider_family, '')"#,
+            SELECT_RUNNING_BY_PROVIDER_SQL,
         )
         .fetch_all(&mut **tx)
         .await
@@ -1350,11 +1356,7 @@ impl ActiveCounts {
         }
 
         let run_rows = sqlx::query(
-            r#"SELECT se.run_id AS run_id, COUNT(*) AS count
-               FROM agent_executions ae
-               JOIN stage_executions se ON se.id = ae.stage_execution_id
-               WHERE ae.status = 'running'
-               GROUP BY se.run_id"#,
+            SELECT_RUNNING_BY_RUN_SQL,
         )
         .fetch_all(&mut **tx)
         .await
@@ -1366,28 +1368,7 @@ impl ActiveCounts {
         }
 
         let running_work = load_running_invoke_agent_work_tx(tx).await?;
-        let mut running_work_by_run = BTreeMap::new();
-        let mut running_work_by_provider = BTreeMap::new();
-        counts.global = counts.global.max(running_work.len() as i64);
-        for item in running_work {
-            if item.requires_xcode_mcp {
-                counts.xcode_mcp += 1;
-            }
-            if let Some(run_id) = item.run_id {
-                *running_work_by_run.entry(run_id).or_insert(0) += 1;
-            }
-            if let Some(provider_family) = item.provider_family {
-                *running_work_by_provider.entry(provider_family).or_insert(0) += 1;
-            }
-        }
-        for (run_id, count) in running_work_by_run {
-            let entry = counts.by_run.entry(run_id).or_insert(0);
-            *entry = (*entry).max(count);
-        }
-        for (provider_family, count) in running_work_by_provider {
-            let entry = counts.by_provider.entry(provider_family).or_insert(0);
-            *entry = (*entry).max(count);
-        }
+        merge_running_work_counts(&mut counts, running_work);
         counts.provider_quota_wait_scopes = load_provider_quota_wait_scopes_tx(tx, now).await?;
 
         Ok(counts)
@@ -1399,29 +1380,13 @@ async fn load_provider_quota_wait_scopes(
     now: DateTime<Utc>,
 ) -> Result<BTreeSet<String>> {
     let rows = sqlx::query(
-        r#"SELECT DISTINCT COALESCE(ae.provider_family, ae.provider) AS provider_family,
-                  lower(nullif(trim(ae.model), '')) AS model
-           FROM agent_retry_budget_ledger ledger
-           INNER JOIN agent_executions ae ON ae.id = ledger.agent_execution_id
-           WHERE ledger.failure_kind = 'provider_quota'
-             AND ledger.normal_budget_consumed = 0
-             AND ledger.state = 'waiting_for_reset'
-             AND ledger.retry_after IS NOT NULL
-             AND ledger.retry_after > $1"#,
+        SELECT_PROVIDER_QUOTA_WAIT_SCOPES_SQL,
     )
     .bind(now.to_rfc3339())
     .fetch_all(pool)
     .await
     .context("load provider quota wait families")?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            let provider_family: String = row.get("provider_family");
-            let model: Option<String> = row.get("model");
-            (!provider_family.is_empty())
-                .then(|| provider_quota_wait_scope_key(&provider_family, model.as_deref()))
-        })
-        .collect())
+    Ok(collect_quota_wait_scopes(rows))
 }
 
 async fn load_provider_quota_wait_scopes_tx(
@@ -1429,29 +1394,13 @@ async fn load_provider_quota_wait_scopes_tx(
     now: DateTime<Utc>,
 ) -> Result<BTreeSet<String>> {
     let rows = sqlx::query(
-        r#"SELECT DISTINCT COALESCE(ae.provider_family, ae.provider) AS provider_family,
-                  lower(nullif(trim(ae.model), '')) AS model
-           FROM agent_retry_budget_ledger ledger
-           INNER JOIN agent_executions ae ON ae.id = ledger.agent_execution_id
-           WHERE ledger.failure_kind = 'provider_quota'
-             AND ledger.normal_budget_consumed = 0
-             AND ledger.state = 'waiting_for_reset'
-             AND ledger.retry_after IS NOT NULL
-             AND ledger.retry_after > $1"#,
+        SELECT_PROVIDER_QUOTA_WAIT_SCOPES_SQL,
     )
     .bind(now.to_rfc3339())
     .fetch_all(&mut **tx)
     .await
     .context("load provider quota wait families")?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            let provider_family: String = row.get("provider_family");
-            let model: Option<String> = row.get("model");
-            (!provider_family.is_empty())
-                .then(|| provider_quota_wait_scope_key(&provider_family, model.as_deref()))
-        })
-        .collect())
+    Ok(collect_quota_wait_scopes(rows))
 }
 
 fn provider_quota_wait_scope_key(provider_family: &str, model: Option<&str>) -> String {

@@ -605,16 +605,20 @@ pub async fn insert(pool: &PgPool, spool_ref: &EvidenceSpoolRef) -> Result<()> {
     Ok(())
 }
 
-pub async fn insert_tx(
-    tx: &mut Transaction<'_, Postgres>,
+struct PreparedSpoolRef {
+    rel_path: String,
+    created_at: String,
+    kind: &'static str,
+    status: &'static str,
+    canonical_summary: Option<String>,
+}
+
+fn prepare_spool_ref(
     spool_ref: &EvidenceSpoolRef,
-) -> Result<()> {
+    canonical_context: &'static str,
+) -> Result<PreparedSpoolRef> {
     validate_relative_path(&spool_ref.relative_path).context("validate relative_path")?;
     validate_spool_ref_fields(spool_ref).context("validate spool_ref fields")?;
-    let created_at = spool_ref.created_at.to_rfc3339();
-    let kind = spool_ref.kind.as_str();
-    let status = spool_ref.status.as_str();
-    let rel_path = normalize_path(&spool_ref.relative_path);
     // P075-SEC-HIGH-001: persist the canonicalized (re-serialized) summary_json, not the
     // raw producer string. canonicalize_summary_json validates and re-serializes the parsed
     // Map, eliminating duplicate-key smuggling (e.g. {"k":1,"k":"<transcript>"}).
@@ -623,42 +627,73 @@ pub async fn insert_tx(
         .as_deref()
         .map(canonicalize_summary_json)
         .transpose()
-        .context("canonicalize summary_json for insert_tx")?;
+        .context(canonical_context)?;
+    Ok(PreparedSpoolRef {
+        rel_path: normalize_path(&spool_ref.relative_path),
+        created_at: spool_ref.created_at.to_rfc3339(),
+        kind: spool_ref.kind.as_str(),
+        status: spool_ref.status.as_str(),
+        canonical_summary,
+    })
+}
 
-    sqlx::query(
-        r#"
-        INSERT INTO evidence_spool_refs (
+fn bind_spool_ref<'q>(
+    sql: &'static str,
+    spool_ref: &'q EvidenceSpoolRef,
+    prepared: &'q PreparedSpoolRef,
+) -> sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments> {
+    sqlx::query(sql)
+        .bind(&spool_ref.id)
+        .bind(spool_ref.metadata_version)
+        .bind(&spool_ref.run_id)
+        .bind(&spool_ref.stage_execution_id)
+        .bind(&spool_ref.stage_id)
+        .bind(&spool_ref.agent_execution_id)
+        .bind(&spool_ref.agent_id)
+        .bind(prepared.kind)
+        .bind(&prepared.rel_path)
+        .bind(spool_ref.size_bytes)
+        .bind(&spool_ref.checksum_algorithm)
+        .bind(&spool_ref.checksum)
+        .bind(&spool_ref.producer_operation)
+        .bind(&spool_ref.content_type)
+        .bind(&prepared.canonical_summary)
+        .bind(&prepared.created_at)
+        .bind(prepared.status)
+}
+
+macro_rules! select_spool_ref {
+    ($tail:literal) => {
+        concat!(
+            "SELECT id, metadata_version, run_id, stage_execution_id, stage_id, ",
+            "agent_execution_id, agent_id, kind, relative_path, size_bytes, ",
+            "checksum_algorithm, checksum, producer_operation, content_type, ",
+            "summary_json, created_at, status ",
+            "FROM evidence_spool_refs ",
+            $tail
+        )
+    };
+}
+
+pub async fn insert_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    spool_ref: &EvidenceSpoolRef,
+) -> Result<()> {
+    let prepared = prepare_spool_ref(spool_ref, "canonicalize summary_json for insert_tx")?;
+    bind_spool_ref(
+        r#"INSERT INTO evidence_spool_refs (
             id, metadata_version, run_id,
             stage_execution_id, stage_id, agent_execution_id, agent_id,
             kind, relative_path, size_bytes,
             checksum_algorithm, checksum, producer_operation,
             content_type, summary_json, created_at, status
         ) VALUES (
-            $1, $2, $3,
-            $4, $5, $6, $7,
-            $8, $9, $10,
-            $11, $12, $13,
-            $14, $15, $16, $17
-        )
-        "#,
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+            $11, $12, $13, $14, $15, $16, $17
+        )"#,
+        spool_ref,
+        &prepared,
     )
-    .bind(&spool_ref.id)
-    .bind(spool_ref.metadata_version)
-    .bind(&spool_ref.run_id)
-    .bind(&spool_ref.stage_execution_id)
-    .bind(&spool_ref.stage_id)
-    .bind(&spool_ref.agent_execution_id)
-    .bind(&spool_ref.agent_id)
-    .bind(kind)
-    .bind(&rel_path)
-    .bind(spool_ref.size_bytes)
-    .bind(&spool_ref.checksum_algorithm)
-    .bind(&spool_ref.checksum)
-    .bind(&spool_ref.producer_operation)
-    .bind(&spool_ref.content_type)
-    .bind(&canonical_summary)
-    .bind(created_at)
-    .bind(status)
     .execute(&mut **tx)
     .await
     .context("insert evidence_spool_ref")?;
@@ -693,46 +728,21 @@ async fn insert_idempotent_tx(
     tx: &mut Transaction<'_, Postgres>,
     spool_ref: &EvidenceSpoolRef,
 ) -> Result<bool> {
-    validate_relative_path(&spool_ref.relative_path).context("validate relative_path")?;
-    validate_spool_ref_fields(spool_ref).context("validate spool_ref fields")?;
-    let rel_path = normalize_path(&spool_ref.relative_path);
-    let created_at = spool_ref.created_at.to_rfc3339();
-    let kind = spool_ref.kind.as_str();
-    let status = spool_ref.status.as_str();
-    // P075-SEC-HIGH-001: bind canonical re-serialized form, not the raw producer string.
-    let canonical_summary = spool_ref
-        .summary_json
-        .as_deref()
-        .map(canonicalize_summary_json)
-        .transpose()
-        .context("canonicalize summary_json for insert_idempotent")?;
+    let prepared =
+        prepare_spool_ref(spool_ref, "canonicalize summary_json for insert_idempotent")?;
+    let rel_path = &prepared.rel_path;
 
     // Single atomic statement: insert and skip silently on (run_id, relative_path) conflict.
-    let result = sqlx::query(
+    let result = bind_spool_ref(
         r#"WITH proposed AS MATERIALIZED (
     SELECT ($1)::text AS id, ($2)::bigint AS metadata_version, ($3)::text AS run_id, ($4)::text AS stage_execution_id, ($5)::text AS stage_id, ($6)::text AS agent_execution_id, ($7)::text AS agent_id, ($8)::text AS kind, ($9)::text AS relative_path, ($10)::bigint AS size_bytes, ($11)::text AS checksum_algorithm, ($12)::text AS checksum, ($13)::text AS producer_operation, ($14)::text AS content_type, ($15)::text AS summary_json, ($16)::text AS created_at, ($17)::text AS status
 )
 INSERT INTO evidence_spool_refs (id,metadata_version,run_id,stage_execution_id,stage_id,agent_execution_id,agent_id,kind,relative_path,size_bytes,checksum_algorithm,checksum,producer_operation,content_type,summary_json,created_at,status)
     SELECT excluded.id,excluded.metadata_version,excluded.run_id,excluded.stage_execution_id,excluded.stage_id,excluded.agent_execution_id,excluded.agent_id,excluded.kind,excluded.relative_path,excluded.size_bytes,excluded.checksum_algorithm,excluded.checksum,excluded.producer_operation,excluded.content_type,excluded.summary_json,excluded.created_at,excluded.status FROM proposed excluded
     WHERE NOT EXISTS (SELECT 1 FROM evidence_spool_refs WHERE (evidence_spool_refs.run_id=excluded.run_id AND evidence_spool_refs.relative_path=excluded.relative_path))"#,
+        spool_ref,
+        &prepared,
     )
-    .bind(&spool_ref.id)
-    .bind(spool_ref.metadata_version)
-    .bind(&spool_ref.run_id)
-    .bind(&spool_ref.stage_execution_id)
-    .bind(&spool_ref.stage_id)
-    .bind(&spool_ref.agent_execution_id)
-    .bind(&spool_ref.agent_id)
-    .bind(kind)
-    .bind(&rel_path)
-    .bind(spool_ref.size_bytes)
-    .bind(&spool_ref.checksum_algorithm)
-    .bind(&spool_ref.checksum)
-    .bind(&spool_ref.producer_operation)
-    .bind(&spool_ref.content_type)
-    .bind(&canonical_summary)
-    .bind(created_at)
-    .bind(status)
     .execute(&mut **tx)
     .await
     .context("insert_idempotent execute")?;
@@ -747,7 +757,7 @@ INSERT INTO evidence_spool_refs (id,metadata_version,run_id,stage_execution_id,s
            WHERE run_id = $1 AND relative_path = $2"#,
     )
     .bind(&spool_ref.run_id)
-    .bind(&rel_path)
+    .bind(rel_path)
     .fetch_one(&mut **tx)
     .await
     .context("fetch existing row after idempotent conflict")?;
@@ -769,7 +779,7 @@ INSERT INTO evidence_spool_refs (id,metadata_version,run_id,stage_execution_id,s
         "evidence_metadata_conflict: run_id_len={} relative_path={} \
          existing checksum_prefix={} new checksum_prefix={}",
         spool_ref.run_id.len(),
-        redact_path(&rel_path),
+        redact_path(rel_path),
         &existing_checksum[..existing_checksum.len().min(12)],
         &spool_ref.checksum[..spool_ref.checksum.len().min(12)]
     );
@@ -777,12 +787,7 @@ INSERT INTO evidence_spool_refs (id,metadata_version,run_id,stage_execution_id,s
 
 pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<EvidenceSpoolRef>> {
     let row = sqlx::query(
-        r#"SELECT id, metadata_version, run_id,
-                  stage_execution_id, stage_id, agent_execution_id, agent_id,
-                  kind, relative_path, size_bytes,
-                  checksum_algorithm, checksum, producer_operation,
-                  content_type, summary_json, created_at, status
-           FROM evidence_spool_refs WHERE id = $1"#,
+        select_spool_ref!("WHERE id = $1"),
     )
     .bind(id)
     .fetch_optional(pool)
@@ -805,12 +810,7 @@ pub async fn find_by_run_and_path(
     validate_relative_path(relative_path).context("validate relative_path for lookup")?;
     let rel_path = normalize_path(relative_path);
     let row = sqlx::query(
-        r#"SELECT id, metadata_version, run_id,
-                  stage_execution_id, stage_id, agent_execution_id, agent_id,
-                  kind, relative_path, size_bytes,
-                  checksum_algorithm, checksum, producer_operation,
-                  content_type, summary_json, created_at, status
-           FROM evidence_spool_refs WHERE run_id = $1 AND relative_path = $2"#,
+        select_spool_ref!("WHERE run_id = $1 AND relative_path = $2"),
     )
     .bind(run_id)
     .bind(&rel_path)
@@ -823,14 +823,7 @@ pub async fn find_by_run_and_path(
 
 pub async fn list_by_run_id(pool: &PgPool, run_id: &str) -> Result<Vec<EvidenceSpoolRef>> {
     let rows = sqlx::query(
-        r#"SELECT id, metadata_version, run_id,
-                  stage_execution_id, stage_id, agent_execution_id, agent_id,
-                  kind, relative_path, size_bytes,
-                  checksum_algorithm, checksum, producer_operation,
-                  content_type, summary_json, created_at, status
-           FROM evidence_spool_refs
-           WHERE run_id = $1
-           ORDER BY created_at ASC"#,
+        select_spool_ref!("WHERE run_id = $1 ORDER BY created_at ASC"),
     )
     .bind(run_id)
     .fetch_all(pool)
@@ -883,22 +876,21 @@ pub async fn update_status(
 ///
 /// Returns [`WriteResult::Committed`] on success. Validation failures return
 /// [`WriteResult::WriteFailed`] without entering the DbWriter queue.
-pub async fn insert_via_dbwriter(writer: &DbWriter, spool_ref: EvidenceSpoolRef) -> WriteResult {
-    if validate_relative_path(&spool_ref.relative_path).is_err() {
-        return WriteResult::WriteFailed;
-    }
-    if validate_spool_ref_fields(&spool_ref).is_err() {
-        return WriteResult::WriteFailed;
-    }
+fn build_insert_spool_ref_op(
+    spool_ref: &EvidenceSpoolRef,
+    operation_name: &'static str,
+) -> Option<WriteOperation> {
+    validate_relative_path(&spool_ref.relative_path).ok()?;
+    validate_spool_ref_fields(spool_ref).ok()?;
     let idempotency_key = format!(
         "{}/{}",
         spool_ref.run_id,
         normalize_path(&spool_ref.relative_path)
     );
-    let op = WriteOperation {
+    Some(WriteOperation {
         class: WriteClass::C,
         lane: WriteLane::EvidenceMetadata,
-        operation_name: "p075_evidence_spool_ref_insert",
+        operation_name,
         expected_rows: 1,
         batchable: false,
         barrier: false,
@@ -907,17 +899,15 @@ pub async fn insert_via_dbwriter(writer: &DbWriter, spool_ref: EvidenceSpoolRef)
         idempotency_key,
         replay_policy: ReplayPolicy::ChecksumIdempotent,
         observed_at: None,
-    };
-    let mut tx = match writer
-        .begin_immediate_transaction(op, "p075_evidence_spool_ref_insert")
-        .await
-    {
-        Ok(tx) => tx,
-        Err(_) => return WriteResult::WriteFailed,
-    };
-    let result = insert_tx(&mut tx, &spool_ref).await;
+    })
+}
+
+async fn finish_dbwriter_tx<T>(
+    tx: crate::writer::QueuedTransaction,
+    result: Result<T>,
+) -> WriteResult {
     match result {
-        Ok(()) => match tx.commit().await {
+        Ok(_) => match tx.commit().await {
             Ok(()) => WriteResult::Committed,
             Err(_) => WriteResult::WriteFailed,
         },
@@ -926,6 +916,20 @@ pub async fn insert_via_dbwriter(writer: &DbWriter, spool_ref: EvidenceSpoolRef)
             WriteResult::WriteFailed
         }
     }
+}
+
+pub async fn insert_via_dbwriter(writer: &DbWriter, spool_ref: EvidenceSpoolRef) -> WriteResult {
+    let Some(op) = build_insert_spool_ref_op(&spool_ref, "p075_evidence_spool_ref_insert") else {
+        return WriteResult::WriteFailed;
+    };
+    let Ok(mut tx) = writer
+        .begin_immediate_transaction(op, "p075_evidence_spool_ref_insert")
+        .await
+    else {
+        return WriteResult::WriteFailed;
+    };
+    let result = insert_tx(&mut tx, &spool_ref).await;
+    finish_dbwriter_tx(tx, result).await
 }
 
 /// Submit an idempotent Class C evidence spool metadata insert through [`DbWriter`].
@@ -938,48 +942,19 @@ pub async fn insert_idempotent_via_dbwriter(
     writer: &DbWriter,
     spool_ref: EvidenceSpoolRef,
 ) -> WriteResult {
-    if validate_relative_path(&spool_ref.relative_path).is_err() {
+    let Some(op) =
+        build_insert_spool_ref_op(&spool_ref, "p075_evidence_spool_ref_insert_idempotent")
+    else {
         return WriteResult::WriteFailed;
-    }
-    if validate_spool_ref_fields(&spool_ref).is_err() {
-        return WriteResult::WriteFailed;
-    }
-    let idempotency_key = format!(
-        "{}/{}",
-        spool_ref.run_id,
-        normalize_path(&spool_ref.relative_path)
-    );
-    let op = WriteOperation {
-        class: WriteClass::C,
-        lane: WriteLane::EvidenceMetadata,
-        operation_name: "p075_evidence_spool_ref_insert_idempotent",
-        expected_rows: 1,
-        batchable: false,
-        barrier: false,
-        deadline: WriteClass::C.default_deadline(),
-        deadline_reason: None,
-        idempotency_key,
-        replay_policy: ReplayPolicy::ChecksumIdempotent,
-        observed_at: None,
     };
-    let mut tx = match writer
+    let Ok(mut tx) = writer
         .begin_immediate_transaction(op, "p075_evidence_spool_ref_insert_idempotent")
         .await
-    {
-        Ok(tx) => tx,
-        Err(_) => return WriteResult::WriteFailed,
+    else {
+        return WriteResult::WriteFailed;
     };
     let result = insert_idempotent_tx(&mut tx, &spool_ref).await;
-    match result {
-        Ok(_) => match tx.commit().await {
-            Ok(()) => WriteResult::Committed,
-            Err(_) => WriteResult::WriteFailed,
-        },
-        Err(_) => {
-            let _ = tx.rollback().await;
-            WriteResult::WriteFailed
-        }
-    }
+    finish_dbwriter_tx(tx, result).await
 }
 
 /// Submit a Class A status update for an evidence spool ref through [`DbWriter`].
@@ -1008,12 +983,11 @@ pub async fn update_status_via_dbwriter(
         replay_policy: ReplayPolicy::NaturalKey,
         observed_at: None,
     };
-    let mut tx = match writer
+    let Ok(mut tx) = writer
         .begin_immediate_transaction(op, "p075_evidence_spool_ref_update_status")
         .await
-    {
-        Ok(tx) => tx,
-        Err(_) => return WriteResult::WriteFailed,
+    else {
+        return WriteResult::WriteFailed;
     };
     let result = sqlx::query("UPDATE evidence_spool_refs SET status = $1 WHERE id = $2")
         .bind(status.as_str())
@@ -1021,16 +995,7 @@ pub async fn update_status_via_dbwriter(
         .execute(&mut **tx)
         .await
         .context("update evidence_spool_ref status");
-    match result {
-        Ok(_) => match tx.commit().await {
-            Ok(()) => WriteResult::Committed,
-            Err(_) => WriteResult::WriteFailed,
-        },
-        Err(_) => {
-            let _ = tx.rollback().await;
-            WriteResult::WriteFailed
-        }
-    }
+    finish_dbwriter_tx(tx, result).await
 }
 
 fn parse_row(row: sqlx::postgres::PgRow) -> Result<EvidenceSpoolRef> {
@@ -1099,6 +1064,37 @@ mod tests {
     // A different valid 64-char sha256 for mismatch tests.
     const MISMATCH_CHECKSUM: &str =
         "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    async fn insert_raw_spool_ref(
+        pool: &PgPool,
+        id: &str,
+        run_id: &str,
+        kind: &str,
+        relative_path: &str,
+        size_bytes: i64,
+        status: &str,
+    ) -> std::result::Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+        sqlx::query(
+            r#"INSERT INTO evidence_spool_refs
+               (id, metadata_version, run_id, kind, relative_path, size_bytes,
+                checksum_algorithm, checksum, producer_operation, created_at, status)
+               VALUES ($1, 1, $2, $3, $4, $5, 'sha256', 'abc', 'op', '2025-01-01T00:00:00Z', $6)"#,
+        )
+        .bind(id)
+        .bind(run_id)
+        .bind(kind)
+        .bind(relative_path)
+        .bind(size_bytes)
+        .bind(status)
+        .execute(pool)
+        .await
+    }
+
+    fn summary_map_with(key: &str, value: &str) -> serde_json::Map<String, serde_json::Value> {
+        let mut map = serde_json::Map::new();
+        map.insert(key.to_string(), serde_json::Value::String(value.to_string()));
+        map
+    }
 
     fn make_ref(id: &str, run_id: &str, relative_path: &str) -> EvidenceSpoolRef {
         EvidenceSpoolRef {
@@ -1189,28 +1185,14 @@ mod tests {
     #[tokio::test]
     async fn check_constraint_rejects_invalid_kind() {
         let pool = test_pool().await;
-        let result = sqlx::query(
-            r#"INSERT INTO evidence_spool_refs
-               (id, metadata_version, run_id, kind, relative_path, size_bytes,
-                checksum_algorithm, checksum, producer_operation, created_at, status)
-               VALUES ('x','1','r','BAD_KIND','path/f',0,'sha256','abc','op','2025-01-01T00:00:00Z','available')"#,
-        )
-        .execute(&pool)
-        .await;
+        let result = insert_raw_spool_ref(&pool, "x", "r", "BAD_KIND", "path/f", 0, "available").await;
         assert!(result.is_err(), "invalid kind should fail CHECK constraint");
     }
 
     #[tokio::test]
     async fn check_constraint_rejects_invalid_status() {
         let pool = test_pool().await;
-        let result = sqlx::query(
-            r#"INSERT INTO evidence_spool_refs
-               (id, metadata_version, run_id, kind, relative_path, size_bytes,
-                checksum_algorithm, checksum, producer_operation, created_at, status)
-               VALUES ('x2','1','r','transcript','path/g',0,'sha256','abc','op','2025-01-01T00:00:00Z','BAD_STATUS')"#,
-        )
-        .execute(&pool)
-        .await;
+        let result = insert_raw_spool_ref(&pool, "x2", "r", "transcript", "path/g", 0, "BAD_STATUS").await;
         assert!(
             result.is_err(),
             "invalid status should fail CHECK constraint"
@@ -1220,14 +1202,7 @@ mod tests {
     #[tokio::test]
     async fn check_constraint_rejects_negative_size() {
         let pool = test_pool().await;
-        let result = sqlx::query(
-            r#"INSERT INTO evidence_spool_refs
-               (id, metadata_version, run_id, kind, relative_path, size_bytes,
-                checksum_algorithm, checksum, producer_operation, created_at, status)
-               VALUES ('x3','1','r','transcript','path/h',-1,'sha256','abc','op','2025-01-01T00:00:00Z','available')"#,
-        )
-        .execute(&pool)
-        .await;
+        let result = insert_raw_spool_ref(&pool, "x3", "r", "transcript", "path/h", -1, "available").await;
         assert!(
             result.is_err(),
             "negative size_bytes should fail CHECK constraint"
@@ -1237,14 +1212,7 @@ mod tests {
     #[tokio::test]
     async fn check_constraint_rejects_empty_relative_path() {
         let pool = test_pool().await;
-        let result = sqlx::query(
-            r#"INSERT INTO evidence_spool_refs
-               (id, metadata_version, run_id, kind, relative_path, size_bytes,
-                checksum_algorithm, checksum, producer_operation, created_at, status)
-               VALUES ('x4','1','r','transcript','',0,'sha256','abc','op','2025-01-01T00:00:00Z','available')"#,
-        )
-        .execute(&pool)
-        .await;
+        let result = insert_raw_spool_ref(&pool, "x4", "r", "transcript", "", 0, "available").await;
         assert!(
             result.is_err(),
             "empty relative_path should fail CHECK constraint"
@@ -1713,14 +1681,7 @@ mod tests {
     #[tokio::test]
     async fn check_constraint_rejects_absolute_path_at_db_level() {
         let pool = test_pool().await;
-        let result = sqlx::query(
-            r#"INSERT INTO evidence_spool_refs
-               (id, metadata_version, run_id, kind, relative_path, size_bytes,
-                checksum_algorithm, checksum, producer_operation, created_at, status)
-               VALUES ('sec002_abs','1','r','transcript','/absolute/path',0,'sha256','abc','op','2025-01-01T00:00:00Z','available')"#,
-        )
-        .execute(&pool)
-        .await;
+        let result = insert_raw_spool_ref(&pool, "sec002_abs", "r", "transcript", "/absolute/path", 0, "available").await;
         assert!(
             result.is_err(),
             "absolute relative_path should fail DB CHECK constraint"
@@ -1730,14 +1691,7 @@ mod tests {
     #[tokio::test]
     async fn check_constraint_rejects_traversal_at_db_level() {
         let pool = test_pool().await;
-        let result = sqlx::query(
-            r#"INSERT INTO evidence_spool_refs
-               (id, metadata_version, run_id, kind, relative_path, size_bytes,
-                checksum_algorithm, checksum, producer_operation, created_at, status)
-               VALUES ('sec002_trav','1','r','transcript','foo/../bar',0,'sha256','abc','op','2025-01-01T00:00:00Z','available')"#,
-        )
-        .execute(&pool)
-        .await;
+        let result = insert_raw_spool_ref(&pool, "sec002_trav", "r", "transcript", "foo/../bar", 0, "available").await;
         assert!(
             result.is_err(),
             "'foo/../bar' should fail DB CHECK constraint"
@@ -1747,14 +1701,7 @@ mod tests {
     #[tokio::test]
     async fn check_constraint_rejects_dotdot_segment_at_db_level() {
         let pool = test_pool().await;
-        let result = sqlx::query(
-            r#"INSERT INTO evidence_spool_refs
-               (id, metadata_version, run_id, kind, relative_path, size_bytes,
-                checksum_algorithm, checksum, producer_operation, created_at, status)
-               VALUES ('sec002_dd','1','r','transcript','..',0,'sha256','abc','op','2025-01-01T00:00:00Z','available')"#,
-        )
-        .execute(&pool)
-        .await;
+        let result = insert_raw_spool_ref(&pool, "sec002_dd", "r", "transcript", "..", 0, "available").await;
         assert!(
             result.is_err(),
             "bare '..' relative_path should fail DB CHECK constraint"
@@ -1764,14 +1711,7 @@ mod tests {
     #[tokio::test]
     async fn check_constraint_rejects_dot_segment_at_db_level() {
         let pool = test_pool().await;
-        let result = sqlx::query(
-            r#"INSERT INTO evidence_spool_refs
-               (id, metadata_version, run_id, kind, relative_path, size_bytes,
-                checksum_algorithm, checksum, producer_operation, created_at, status)
-               VALUES ('sec002_dot','1','r','transcript','foo/./bar',0,'sha256','abc','op','2025-01-01T00:00:00Z','available')"#,
-        )
-        .execute(&pool)
-        .await;
+        let result = insert_raw_spool_ref(&pool, "sec002_dot", "r", "transcript", "foo/./bar", 0, "available").await;
         assert!(
             result.is_err(),
             "'foo/./bar' should fail DB CHECK constraint"
@@ -1781,14 +1721,7 @@ mod tests {
     #[tokio::test]
     async fn check_constraint_rejects_double_slash_at_db_level() {
         let pool = test_pool().await;
-        let result = sqlx::query(
-            r#"INSERT INTO evidence_spool_refs
-               (id, metadata_version, run_id, kind, relative_path, size_bytes,
-                checksum_algorithm, checksum, producer_operation, created_at, status)
-               VALUES ('sec002_ds','1','r','transcript','foo//bar',0,'sha256','abc','op','2025-01-01T00:00:00Z','available')"#,
-        )
-        .execute(&pool)
-        .await;
+        let result = insert_raw_spool_ref(&pool, "sec002_ds", "r", "transcript", "foo//bar", 0, "available").await;
         assert!(
             result.is_err(),
             "'foo//bar' (empty segment) should fail DB CHECK constraint"
@@ -1798,14 +1731,7 @@ mod tests {
     #[tokio::test]
     async fn check_constraint_accepts_valid_relative_path_at_db_level() {
         let pool = test_pool().await;
-        let result = sqlx::query(
-            r#"INSERT INTO evidence_spool_refs
-               (id, metadata_version, run_id, kind, relative_path, size_bytes,
-                checksum_algorithm, checksum, producer_operation, created_at, status)
-               VALUES ('sec002_ok','1','r','transcript','evidence/runs/run-1/ts.jsonl',0,'sha256','abc','op','2025-01-01T00:00:00Z','available')"#,
-        )
-        .execute(&pool)
-        .await;
+        let result = insert_raw_spool_ref(&pool, "sec002_ok", "r", "transcript", "evidence/runs/run-1/ts.jsonl", 0, "available").await;
         assert!(
             result.is_ok(),
             "valid relative_path should pass DB CHECK constraint"
@@ -1816,16 +1742,7 @@ mod tests {
     async fn check_constraint_rejects_oversized_run_id_at_db_level() {
         let pool = test_pool().await;
         let long_id = "r".repeat(513);
-        let result = sqlx::query(
-            r#"INSERT INTO evidence_spool_refs
-               (id, metadata_version, run_id, kind, relative_path, size_bytes,
-                checksum_algorithm, checksum, producer_operation, created_at, status)
-               VALUES ('sec002_rid', '1', $1, 'transcript', 'evidence/runs/sec002/f.jsonl', 0,
-                       'sha256', 'abc', 'op', '2025-01-01T00:00:00Z', 'available')"#,
-        )
-        .bind(&long_id)
-        .execute(&pool)
-        .await;
+        let result = insert_raw_spool_ref(&pool, "sec002_rid", &long_id, "transcript", "evidence/runs/sec002/f.jsonl", 0, "available").await;
         assert!(
             result.is_err(),
             "run_id > 512 chars should fail DB CHECK constraint"
@@ -2046,11 +1963,7 @@ mod tests {
     #[test]
     fn summary_json_rejects_plain_text_in_timestamp_field() {
         // Non-RFC3339 text must be rejected even if it fits within 64 chars.
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "started_at".to_string(),
-            serde_json::Value::String("User: Hello what is the answer?".to_string()),
-        );
+        let map = summary_map_with("started_at", "User: Hello what is the answer?");
         let result = validate_summary_json_content(&map);
         assert!(
             result.is_err(),
@@ -2066,11 +1979,7 @@ mod tests {
     #[test]
     fn summary_json_rejects_control_char_in_timestamp_value() {
         // A newline inside a timestamp value could forge log records.
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "first_timestamp".to_string(),
-            serde_json::Value::String("2025-01-01\nX-Injected: forged".to_string()),
-        );
+        let map = summary_map_with("first_timestamp", "2025-01-01\nX-Injected: forged");
         let result = validate_summary_json_content(&map);
         assert!(
             result.is_err(),
@@ -2085,11 +1994,7 @@ mod tests {
 
     #[test]
     fn summary_json_rejects_nul_in_timestamp_value() {
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "last_timestamp".to_string(),
-            serde_json::Value::String("2025-01-01\x00poisoned".to_string()),
-        );
+        let map = summary_map_with("last_timestamp", "2025-01-01\x00poisoned");
         let result = validate_summary_json_content(&map);
         assert!(
             result.is_err(),
@@ -2118,11 +2023,7 @@ mod tests {
     #[test]
     fn summary_json_accepts_empty_string_timestamp() {
         // Empty string is permitted; callers should prefer null for absent timestamps.
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "started_at".to_string(),
-            serde_json::Value::String(String::new()),
-        );
+        let map = summary_map_with("started_at", "");
         let result = validate_summary_json_content(&map);
         assert!(result.is_ok(), "empty timestamp string must pass");
     }
@@ -2130,11 +2031,7 @@ mod tests {
     #[test]
     fn summary_json_rejects_space_in_producer_label() {
         // Spaces are not allowed in registry-style tokens.
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "producer_label".to_string(),
-            serde_json::Value::String("acp transcript v1".to_string()),
-        );
+        let map = summary_map_with("producer_label", "acp transcript v1");
         let result = validate_summary_json_content(&map);
         assert!(result.is_err(), "space in producer_label must be rejected");
         let err = format!("{:#}", result.unwrap_err());
@@ -2146,11 +2043,7 @@ mod tests {
 
     #[test]
     fn summary_json_rejects_control_char_in_producer_label() {
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "producer".to_string(),
-            serde_json::Value::String("acp\ninjection".to_string()),
-        );
+        let map = summary_map_with("producer", "acp\ninjection");
         let result = validate_summary_json_content(&map);
         assert!(
             result.is_err(),
@@ -2161,11 +2054,7 @@ mod tests {
     #[test]
     fn summary_json_rejects_path_fragment_in_producer_label() {
         // Filesystem path fragments must be rejected.
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "producer_label".to_string(),
-            serde_json::Value::String("../secret/path".to_string()),
-        );
+        let map = summary_map_with("producer_label", "../secret/path");
         let result = validate_summary_json_content(&map);
         assert!(
             result.is_err(),
@@ -2181,11 +2070,7 @@ mod tests {
             "gemini-stream-v2",
             "P075.evidence.writer",
         ] {
-            let mut map = serde_json::Map::new();
-            map.insert(
-                "producer_label".to_string(),
-                serde_json::Value::String(label.to_string()),
-            );
+            let map = summary_map_with("producer_label", label);
             let result = validate_summary_json_content(&map);
             assert!(
                 result.is_ok(),
@@ -2196,11 +2081,7 @@ mod tests {
 
     #[test]
     fn summary_json_accepts_empty_producer_label() {
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "producer_label".to_string(),
-            serde_json::Value::String(String::new()),
-        );
+        let map = summary_map_with("producer_label", "");
         let result = validate_summary_json_content(&map);
         assert!(result.is_ok(), "empty producer_label must pass");
     }
@@ -2213,11 +2094,7 @@ mod tests {
 
     #[test]
     fn summary_json_unknown_key_with_secret_does_not_appear_in_error() {
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "super_secret_api_key".to_string(),
-            serde_json::Value::String("my-private-token-12345".to_string()),
-        );
+        let map = summary_map_with("super_secret_api_key", "my-private-token-12345");
         let result = validate_summary_json_content(&map);
         assert!(result.is_err(), "unknown key must be rejected");
         let err = format!("{:#}", result.unwrap_err());
@@ -2238,11 +2115,7 @@ mod tests {
     #[test]
     fn summary_json_key_with_newline_does_not_forge_log_records() {
         // A key containing a newline could forge log lines if echoed into error messages.
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "field\nX-Injected: forged-log-line".to_string(),
-            serde_json::Value::String("value".to_string()),
-        );
+        let map = summary_map_with("field\nX-Injected: forged-log-line", "value");
         let result = validate_summary_json_content(&map);
         assert!(result.is_err(), "key with newline must be rejected");
         let err = format!("{:#}", result.unwrap_err());
@@ -2258,11 +2131,7 @@ mod tests {
 
     #[test]
     fn summary_json_key_with_nul_byte_does_not_appear_in_error() {
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "key\x00secret".to_string(),
-            serde_json::Value::String("val".to_string()),
-        );
+        let map = summary_map_with("key\x00secret", "val");
         let result = validate_summary_json_content(&map);
         assert!(result.is_err(), "key with NUL byte must be rejected");
         let err = format!("{:#}", result.unwrap_err());
