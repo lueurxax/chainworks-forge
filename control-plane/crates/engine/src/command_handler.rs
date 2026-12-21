@@ -3597,19 +3597,15 @@ impl CommandHandler {
                     if !p114_held {
                         work_items::enqueue_coupled(
                             &mut tx,
-                            &WorkItem {
-                                id: uuid::Uuid::new_v4().to_string(),
-                                kind: WorkItemKind::AdvanceRun,
-                                payload_json: serde_json::json!({ "run_id": run_id.to_string() })
+                            &new_pending_work_item(
+                                uuid::Uuid::new_v4().to_string(),
+                                WorkItemKind::AdvanceRun,
+                                serde_json::json!({ "run_id": run_id.to_string() })
                                     .to_string(),
-                                status: WorkItemStatus::Pending,
-                                run_id: Some(run_id),
-                                stage_id: None,
-                                created_at: now,
-                                scheduled_at: now,
-                                attempt_count: 0,
-                                last_error: None,
-                            },
+                                Some(run_id),
+                                None,
+                                now,
+                            ),
                         )
                         .await?;
                     }
@@ -3901,19 +3897,15 @@ impl CommandHandler {
                 let advance_requested_mono_us = db::writer::owner::trace_mono_us();
                 work_items::enqueue_coupled(
                     &mut tx,
-                    &WorkItem {
-                        id: advance_work_item_id.clone(),
-                        kind: WorkItemKind::AdvanceRun,
-                        payload_json: serde_json::json!({ "run_id": c.run_id.to_string() })
+                    &new_pending_work_item(
+                        advance_work_item_id.clone(),
+                        WorkItemKind::AdvanceRun,
+                        serde_json::json!({ "run_id": c.run_id.to_string() })
                             .to_string(),
-                        status: WorkItemStatus::Pending,
-                        run_id: Some(c.run_id),
-                        stage_id: None,
-                        created_at: now,
-                        scheduled_at: now,
-                        attempt_count: 0,
-                        last_error: None,
-                    },
+                        Some(c.run_id),
+                        None,
+                        now,
+                    ),
                 )
                 .await?;
                 let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
@@ -4030,19 +4022,15 @@ impl CommandHandler {
                 if should_enqueue_advance {
                     work_items::enqueue_coupled(
                         &mut tx,
-                        &WorkItem {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            kind: WorkItemKind::AdvanceRun,
-                            payload_json: serde_json::json!({ "run_id": c.run_id.to_string() })
+                        &new_pending_work_item(
+                            uuid::Uuid::new_v4().to_string(),
+                            WorkItemKind::AdvanceRun,
+                            serde_json::json!({ "run_id": c.run_id.to_string() })
                                 .to_string(),
-                            status: WorkItemStatus::Pending,
-                            run_id: Some(c.run_id),
-                            stage_id: None,
-                            created_at: now,
-                            scheduled_at: now,
-                            attempt_count: 0,
-                            last_error: None,
-                        },
+                            Some(c.run_id),
+                            None,
+                            now,
+                        ),
                     )
                     .await?;
                 }
@@ -4142,25 +4130,14 @@ impl CommandHandler {
                     ))
                     .await?;
                     if let Some(existing) = leases.active {
-                        if existing.command != "stages.retry"
-                            || existing.intent_hash != narrow_intent_hash
-                        {
-                            anyhow::bail!(
-                                "REQUEST_INTENT_MISMATCH: request_id {} reused for a different command or intent",
-                                retry_req_id_str
-                            );
-                        }
+                        ensure_idempotency_intent_matches_short(&existing, "stages.retry", &narrow_intent_hash, retry_req_id_str)?;
                         if existing.lease_state == "committed" {
                             tracing::info!(request_id = %retry_req_id_str, "RetryStage(narrow): replaying committed lease");
                             return Err(retry_replay(&self.pool, &existing, c.run_id, &c.stage_id)
                                 .await?
                                 .into());
                         } else if existing.lease_state == "failed" {
-                            anyhow::bail!(
-                                "IDEMPOTENCY_TERMINAL_FAILURE: request_id {} previously failed with code '{}'; submit a new request_id to retry",
-                                retry_req_id_str,
-                                existing.failure_code.as_deref().unwrap_or("unknown")
-                            );
+                            bail_idempotency_terminal_failure(retry_req_id_str, &existing)?;
                         } else if existing.lease_state == "pending" {
                             ensure_pending_lease_expired(&existing.expires_at, now, "retry", &retry_req_id_str)?;
                         }
@@ -4256,26 +4233,14 @@ impl CommandHandler {
                     .await?;
                     fresh_retry = leases.active.is_none();
                     if let Some(existing) = leases.active {
-                        if existing.command != "stages.retry" || existing.intent_hash != intent_hash
-                        {
-                            anyhow::bail!(
-                                "REQUEST_INTENT_MISMATCH: request_id {} reused for a different command or intent",
-                                req_id
-                            );
-                        }
+                        ensure_idempotency_intent_matches_short(&existing, "stages.retry", &intent_hash, req_id)?;
                         if existing.lease_state == "committed" {
                             tracing::info!(request_id = %req_id, "RetryStage: replaying committed lease");
                             return Err(retry_replay(&self.pool, &existing, c.run_id, &c.stage_id)
                                 .await?
                                 .into());
                         } else if existing.lease_state == "failed" {
-                            let failure_code = existing.failure_code.clone().unwrap_or_default();
-                            anyhow::bail!(
-                                "IDEMPOTENCY_TERMINAL_FAILURE: request_id {} previously failed \
-                                 with code '{}'; submit a new request_id to retry",
-                                req_id,
-                                failure_code
-                            );
+                            bail_idempotency_terminal_failure(req_id, &existing)?;
                         } else if existing.lease_state == "pending" {
                             ensure_pending_lease_expired(&existing.expires_at, now, "retry", &req_id)?;
                         }
@@ -4719,10 +4684,10 @@ impl CommandHandler {
                 let advance_requested_mono_us = db::writer::owner::trace_mono_us();
                 work_items::enqueue_coupled(
                     &mut retry_tx,
-                    &WorkItem {
-                        id: retry_advance_work_item_id.clone(),
-                        kind: WorkItemKind::AdvanceRun,
-                        payload_json: serde_json::json!({
+                    &new_pending_work_item(
+                        retry_advance_work_item_id.clone(),
+                        WorkItemKind::AdvanceRun,
+                        serde_json::json!({
                             "schema_version": "advance_run_payload.v1",
                             "run_id": c.run_id.to_string(),
                             "stage_id": c.stage_id.clone(),
@@ -4734,14 +4699,10 @@ impl CommandHandler {
                             "reason": "operator_full_stage_retry"
                         })
                         .to_string(),
-                        status: WorkItemStatus::Pending,
-                        run_id: Some(c.run_id),
-                        stage_id: Some(c.stage_id.clone()),
-                        created_at: now,
-                        scheduled_at: now,
-                        attempt_count: 0,
-                        last_error: None,
-                    },
+                        Some(c.run_id),
+                        Some(c.stage_id.clone()),
+                        now,
+                    ),
                 )
                 .await?;
                 self.maybe_inject_retry_stage_failure("enqueue_retry_wake")?;
@@ -5024,14 +4985,14 @@ impl CommandHandler {
                 .await?;
                 work_items::enqueue_coupled(
                     &mut tx,
-                    &WorkItem {
-                        id: format!(
+                    &new_pending_work_item(
+                        format!(
                             "operator-transition:{}:{}",
                             c.conflict_id,
                             uuid::Uuid::new_v4()
                         ),
-                        kind: WorkItemKind::AdvanceRun,
-                        payload_json: serde_json::json!({
+                        WorkItemKind::AdvanceRun,
+                        serde_json::json!({
                             "run_id": c.run_id.to_string(),
                             "reason": "operator_conflict_resolution",
                             "conflict_id": c.conflict_id.clone(),
@@ -5039,15 +5000,11 @@ impl CommandHandler {
                             "to": selected_next_state_id.clone(),
                         })
                         .to_string(),
-                        status: WorkItemStatus::Pending,
-                        run_id: Some(c.run_id),
-                        stage_id: enqueued_stage_id
+                        Some(c.run_id),
+                        enqueued_stage_id
                             .or_else(|| Some(selected_next_state_id.clone())),
-                        created_at: now,
-                        scheduled_at: now,
-                        attempt_count: 0,
-                        last_error: None,
-                    },
+                        now,
+                    ),
                 )
                 .await?;
                 let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
@@ -5099,14 +5056,14 @@ impl CommandHandler {
                     .await?;
                 work_items::enqueue_coupled(
                     &mut tx,
-                    &WorkItem {
-                        id: format!(
+                    &new_pending_work_item(
+                        format!(
                             "workflow-loop-budget-extend:{}:{}",
                             run_id,
                             uuid::Uuid::new_v4()
                         ),
-                        kind: WorkItemKind::AdvanceRun,
-                        payload_json: serde_json::json!({
+                        WorkItemKind::AdvanceRun,
+                        serde_json::json!({
                             "schema_version": "advance_run_payload.v1",
                             "run_id": run_id.to_string(),
                             "reason": "workflow_loop_budget_extended",
@@ -5116,14 +5073,10 @@ impl CommandHandler {
                             "target_conflict_id": result.target_conflict_id,
                         })
                         .to_string(),
-                        status: WorkItemStatus::Pending,
-                        run_id: Some(run_id),
-                        stage_id: run.current_state.clone(),
-                        created_at: now,
-                        scheduled_at: now,
-                        attempt_count: 0,
-                        last_error: None,
-                    },
+                        Some(run_id),
+                        run.current_state.clone(),
+                        now,
+                    ),
                 )
                 .await?;
                 let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
@@ -5421,26 +5374,14 @@ impl CommandHandler {
                     )
                     .await?
                     {
-                        if existing.command != "runs.cancel" || existing.intent_hash != intent_hash
-                        {
-                            anyhow::bail!(
-                                "REQUEST_INTENT_MISMATCH: request_id {} reused for a different command or intent",
-                                req_id
-                            );
-                        }
+                        ensure_idempotency_intent_matches_short(&existing, "runs.cancel", &intent_hash, req_id)?;
                         if existing.lease_state == "committed" {
                             tracing::info!(request_id = %req_id, "CancelRun: replaying committed lease");
                             return Ok(CommandResult::RunCancelled { run_id: c.run_id });
                         } else if existing.lease_state == "failed" {
                             // Per recovery_rules.failed_terminal: replay the failure so the caller
                             // gets a typed terminal denial rather than a confusing unique-constraint error.
-                            let failure_code = existing.failure_code.clone().unwrap_or_default();
-                            anyhow::bail!(
-                                "IDEMPOTENCY_TERMINAL_FAILURE: request_id {} previously failed \
-                                 with code '{}'; submit a new request_id to retry",
-                                req_id,
-                                failure_code
-                            );
+                            bail_idempotency_terminal_failure(req_id, &existing)?;
                         } else if existing.lease_state == "pending" {
                             ensure_pending_lease_expired(&existing.expires_at, now, "cancel", &req_id)?;
                         }
@@ -5653,21 +5594,17 @@ impl CommandHandler {
                 record_command_journal_tx(&mut tx, journal).await?;
                 work_items::enqueue_tx(
                     &mut tx,
-                    &WorkItem {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        kind: WorkItemKind::StewardAnalysis,
-                        payload_json: serde_json::to_string(&serde_json::json!({
+                    &new_pending_work_item(
+                        uuid::Uuid::new_v4().to_string(),
+                        WorkItemKind::StewardAnalysis,
+                        serde_json::to_string(&serde_json::json!({
                             "reason": c.reason,
                             "artifact_base": artifact_base,
                         }))?,
-                        status: WorkItemStatus::Pending,
-                        run_id: None,
-                        stage_id: None,
-                        created_at: now,
-                        scheduled_at: now,
-                        attempt_count: 0,
-                        last_error: None,
-                    },
+                        None,
+                        None,
+                        now,
+                    ),
                 )
                 .await?;
                 command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
@@ -5941,22 +5878,18 @@ impl CommandHandler {
 
                 work_items::enqueue_tx(
                     &mut tx,
-                    &WorkItem {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        kind: WorkItemKind::StartupRepair,
-                        payload_json: serde_json::json!({
+                    &new_pending_work_item(
+                        uuid::Uuid::new_v4().to_string(),
+                        WorkItemKind::StartupRepair,
+                        serde_json::json!({
                             "run_id": c.run_id.to_string(),
                             "stage_id": c.stage_id.clone()
                         })
                         .to_string(),
-                        status: WorkItemStatus::Pending,
-                        run_id: Some(c.run_id),
-                        stage_id: Some(c.stage_id.clone()),
-                        created_at: now,
-                        scheduled_at: now,
-                        attempt_count: 0,
-                        last_error: None,
-                    },
+                        Some(c.run_id),
+                        Some(c.stage_id.clone()),
+                        now,
+                    ),
                 )
                 .await?;
                 let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
@@ -6047,27 +5980,14 @@ impl CommandHandler {
                     .await?;
                     fresh_request = leases.active.is_none();
                     if let Some(existing) = leases.active {
-                        if existing.command != "approvals.resolve"
-                            || existing.intent_hash != intent_hash
-                        {
-                            anyhow::bail!(
-                                "REQUEST_INTENT_MISMATCH: request_id {} reused for a different command or intent",
-                                req_id
-                            );
-                        }
+                        ensure_idempotency_intent_matches_short(&existing, "approvals.resolve", &intent_hash, req_id)?;
                         if existing.lease_state == "committed" {
                             tracing::info!(request_id = %req_id, "ResolveApproval: replaying committed lease");
                             let replay =
                                 Box::pin(approval_replay(&self.pool, &existing, &c)).await?;
                             return Err(replay.into());
                         } else if existing.lease_state == "failed" {
-                            let failure_code = existing.failure_code.clone().unwrap_or_default();
-                            anyhow::bail!(
-                                "IDEMPOTENCY_TERMINAL_FAILURE: request_id {} previously failed \
-                                 with code '{}'; submit a new request_id to retry",
-                                req_id,
-                                failure_code
-                            );
+                            bail_idempotency_terminal_failure(req_id, &existing)?;
                         } else if existing.lease_state == "pending" {
                             ensure_pending_lease_expired(&existing.expires_at, now, "approval resolution", &req_id)?;
                         }
@@ -6475,21 +6395,17 @@ impl CommandHandler {
                     let advance_requested_mono_us = db::writer::owner::trace_mono_us();
                     work_items::enqueue_coupled(
                         &mut tx,
-                        &WorkItem {
-                            id: advance_work_item_id.clone(),
-                            kind: WorkItemKind::AdvanceRun,
-                            payload_json: serde_json::json!({
+                        &new_pending_work_item(
+                            advance_work_item_id.clone(),
+                            WorkItemKind::AdvanceRun,
+                            serde_json::json!({
                                 "run_id": authoritative_run_id.to_string()
                             })
                             .to_string(),
-                            status: WorkItemStatus::Pending,
-                            run_id: Some(authoritative_run_id),
-                            stage_id: None,
-                            created_at: now,
-                            scheduled_at: now,
-                            attempt_count: 0,
-                            last_error: None,
-                        },
+                            Some(authoritative_run_id),
+                            None,
+                            now,
+                        ),
                     )
                     .await?;
                     advance_trace = Some((advance_work_item_id, advance_requested_mono_us));
@@ -7283,10 +7199,10 @@ impl CommandHandler {
         };
         work_items::enqueue_coupled(
             &mut retry_tx,
-            &WorkItem {
-                id: retry_advance_work_item_id.clone(),
-                kind: WorkItemKind::AdvanceRun,
-                payload_json: serde_json::json!({
+            &new_pending_work_item(
+                retry_advance_work_item_id.clone(),
+                WorkItemKind::AdvanceRun,
+                serde_json::json!({
                     "schema_version": "advance_run_payload.v1",
                     "run_id": run_id.to_string(),
                     "stage_id": stage_id,
@@ -7298,14 +7214,10 @@ impl CommandHandler {
                     "reason": retry_reason
                 })
                 .to_string(),
-                status: WorkItemStatus::Pending,
-                run_id: Some(run_id),
-                stage_id: Some(stage_id.to_string()),
-                created_at: now,
-                scheduled_at: now,
-                attempt_count: 0,
-                last_error: None,
-            },
+                Some(run_id),
+                Some(stage_id.to_string()),
+                now,
+            ),
         )
         .await?;
         command_journal::complete_entry_tx(&mut retry_tx, &journal.id, Utc::now()).await?;
@@ -7935,18 +7847,14 @@ impl CommandHandler {
         };
         work_items::enqueue_tx(
             &mut retry_tx,
-            &WorkItem {
-                id: retry_work_item_id.clone(),
-                kind: WorkItemKind::InvokeAgent,
-                payload_json: serde_json::to_string(&retry_payload)?,
-                status: WorkItemStatus::Pending,
-                run_id: Some(run_id),
-                stage_id: Some(stage_id.to_string()),
-                created_at: now,
-                scheduled_at: now,
-                attempt_count: 0,
-                last_error: None,
-            },
+            &new_pending_work_item(
+                retry_work_item_id.clone(),
+                WorkItemKind::InvokeAgent,
+                serde_json::to_string(&retry_payload)?,
+                Some(run_id),
+                Some(stage_id.to_string()),
+                now,
+            ),
         )
         .await?;
         // This compact scheduler projection is part of the retry transaction and
@@ -8164,14 +8072,7 @@ impl CommandHandler {
                 .await?
         {
             // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
-            if existing.command != "provider_session.shutdown"
-                || existing.intent_hash != intent_hash
-            {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
+            ensure_idempotency_intent_matches(&existing, "provider_session.shutdown", &intent_hash, &c.request_id)?;
             if existing.lease_state == "committed" {
                 tracing::info!(
                     provider_session_id = %c.provider_session_id,
@@ -8720,13 +8621,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 .await?
         {
             // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
-            if existing.command != "p083.rollback_execution" || existing.intent_hash != intent_hash
-            {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
+            ensure_idempotency_intent_matches(&existing, "p083.rollback_execution", &intent_hash, &c.request_id)?;
             if existing.lease_state == "committed" {
                 tracing::info!(request_id = %c.request_id, "P083 RollbackExecution: replaying committed lease");
                 // Replay from stored outcome_json — both mode and journal_id must be byte-for-byte
@@ -8966,14 +8861,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 .await?
         {
             // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
-            if existing.command != "p083.set_enforcement_mode"
-                || existing.intent_hash != intent_hash
-            {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
+            ensure_idempotency_intent_matches(&existing, "p083.set_enforcement_mode", &intent_hash, &c.request_id)?;
             if existing.lease_state == "committed" {
                 tracing::info!(request_id = %c.request_id, "P083 SetEnforcementMode: replaying committed lease");
                 // Replay from stored outcome_json — enforcement_mode and journal_id must be
@@ -9219,12 +9107,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
                 .await?
         {
-            if existing.command != "runs.retry" || existing.intent_hash != intent_hash {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
+            ensure_idempotency_intent_matches(&existing, "runs.retry", &intent_hash, &c.request_id)?;
             if existing.lease_state == "committed" {
                 tracing::info!(request_id = %c.request_id, "RetryRun: replaying committed lease");
                 let outcome_v = parse_idempotency_outcome_json(existing.outcome_json.as_deref(), "runs.retry", "request_id", &c.request_id, false, true)?;
@@ -9342,24 +9225,20 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         let work_item_id = uuid::Uuid::new_v4().to_string();
         work_items::enqueue_coupled(
             &mut tx,
-            &WorkItem {
-                id: work_item_id.clone(),
-                kind: WorkItemKind::AdvanceRun,
-                payload_json: serde_json::json!({
+            &new_pending_work_item(
+                work_item_id.clone(),
+                WorkItemKind::AdvanceRun,
+                serde_json::json!({
                     "schema_version": "advance_run_payload.v1",
                     "run_id": c.run_id.to_string(),
                     "enqueue_reason": "retry_run",
                     "request_id": c.request_id
                 })
                 .to_string(),
-                status: WorkItemStatus::Pending,
-                run_id: Some(c.run_id),
-                stage_id: None,
-                created_at: now,
-                scheduled_at: now,
-                attempt_count: 0,
-                last_error: None,
-            },
+                Some(c.run_id),
+                None,
+                now,
+            ),
         )
         .await?;
 
@@ -9470,14 +9349,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             command_idempotency::find_active_by_request(&self.pool, principal_id, &c.request_id)
                 .await?
         {
-            if existing.command != "side_effects.force_reconcile"
-                || existing.intent_hash != intent_hash
-            {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
+            ensure_idempotency_intent_matches(&existing, "side_effects.force_reconcile", &intent_hash, &c.request_id)?;
             if existing.lease_state == "committed" {
                 tracing::info!(request_id = %c.request_id, "ForceReconcileSideEffect: replaying committed lease");
                 let outcome_v = parse_idempotency_outcome_json(existing.outcome_json.as_deref(), "side_effects.force_reconcile", "request_id", &c.request_id, false, true)?;
@@ -9763,14 +9635,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 .await?
         {
             // REQUEST_INTENT_MISMATCH: same request_id reused for a different command or intent.
-            if existing.command != "provider_session.mark_process_absent"
-                || existing.intent_hash != intent_hash
-            {
-                anyhow::bail!(
-                    "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
-                    c.request_id, existing.command
-                );
-            }
+            ensure_idempotency_intent_matches(&existing, "provider_session.mark_process_absent", &intent_hash, &c.request_id)?;
             if existing.lease_state == "committed" {
                 let v = parse_idempotency_outcome_json(existing.outcome_json.as_deref(), "mark_process_absent", "request_id", &c.request_id, false, false)?;
                 let cancellation_epoch = idempotency_outcome_i64(&v, "cancellation_epoch", "request_id", &c.request_id, false)?;
@@ -10269,6 +10134,70 @@ fn validate_accepted_risk_lineage(c: &SettleProposalGateCmd) -> Result<()> {
 
 
 // boundary-no-op: internal idempotency replay/lease/CAS helpers preserving exact wire/error/tx semantics.
+fn new_pending_work_item(
+    id: String,
+    kind: WorkItemKind,
+    payload_json: String,
+    run_id: Option<RunId>,
+    stage_id: Option<String>,
+    now: chrono::DateTime<Utc>,
+) -> WorkItem {
+    WorkItem {
+        id,
+        kind,
+        payload_json,
+        status: WorkItemStatus::Pending,
+        run_id,
+        stage_id,
+        created_at: now,
+        scheduled_at: now,
+        attempt_count: 0,
+        last_error: None,
+    }
+}
+
+fn ensure_idempotency_intent_matches(
+    existing: &command_idempotency::CommandIdempotencyLease,
+    expected_command: &str,
+    intent_hash: &str,
+    request_id: &str,
+) -> Result<()> {
+    if existing.command != expected_command || existing.intent_hash != intent_hash {
+        anyhow::bail!(
+            "REQUEST_INTENT_MISMATCH: request_id {} is already used for command '{}' with different intent",
+            request_id, existing.command
+        );
+    }
+    Ok(())
+}
+
+fn ensure_idempotency_intent_matches_short(
+    existing: &command_idempotency::CommandIdempotencyLease,
+    expected_command: &str,
+    intent_hash: &str,
+    request_id: &str,
+) -> Result<()> {
+    if existing.command != expected_command || existing.intent_hash != intent_hash {
+        anyhow::bail!(
+            "REQUEST_INTENT_MISMATCH: request_id {} reused for a different command or intent",
+            request_id
+        );
+    }
+    Ok(())
+}
+
+fn bail_idempotency_terminal_failure(
+    request_id: &str,
+    existing: &command_idempotency::CommandIdempotencyLease,
+) -> Result<()> {
+    let failure_code = existing.failure_code.clone().unwrap_or_default();
+    anyhow::bail!(
+        "IDEMPOTENCY_TERMINAL_FAILURE: request_id {} previously failed with code '{}'; submit a new request_id to retry",
+        request_id,
+        failure_code
+    );
+}
+
 fn ensure_pending_lease_expired(
     expires_at: &str,
     now: DateTime<Utc>,
