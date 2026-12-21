@@ -267,17 +267,28 @@ duplicate_application_test_path = ""
         assert!(unknown.contains(&"another_unknown"));
     }
 
+    fn single_op_toml(
+        name: &str,
+        class: &str,
+        replay_policy: &str,
+        test_path: &str,
+    ) -> String {
+        format!(
+            r#"
+[[operations]]
+operation_name = "{name}"
+class = "{class}"
+replay_policy = "{replay_policy}"
+idempotency_key_kind = "some key"
+duplicate_application_test_path = "{test_path}"
+"#
+        )
+    }
+
     #[test]
     fn parse_rejects_invalid_class() {
-        let bad = r#"
-[[operations]]
-operation_name = "bad_class_op"
-class = "X"
-replay_policy = "natural_key"
-idempotency_key_kind = "some key"
-duplicate_application_test_path = ""
-"#;
-        let result = OperationRegistry::parse(bad);
+        let bad = single_op_toml("bad_class_op", "X", "natural_key", "");
+        let result = OperationRegistry::parse(&bad);
         assert!(matches!(
             result,
             Err(OperationRegistryError::InvalidClass { .. })
@@ -286,15 +297,8 @@ duplicate_application_test_path = ""
 
     #[test]
     fn parse_rejects_invalid_replay_policy() {
-        let bad = r#"
-[[operations]]
-operation_name = "bad_policy_op"
-class = "A"
-replay_policy = "bogus_policy"
-idempotency_key_kind = "some key"
-duplicate_application_test_path = ""
-"#;
-        let result = OperationRegistry::parse(bad);
+        let bad = single_op_toml("bad_policy_op", "A", "bogus_policy", "");
+        let result = OperationRegistry::parse(&bad);
         assert!(matches!(
             result,
             Err(OperationRegistryError::InvalidReplayPolicy { .. })
@@ -305,15 +309,8 @@ duplicate_application_test_path = ""
     fn parse_rejects_class_replay_mismatch_class_c_last_writer_wins() {
         // Class C must use checksum_idempotent; last_writer_wins would be rejected
         // by WriteOperation::validate() at runtime with replay_policy_class_mismatch.
-        let bad = r#"
-[[operations]]
-operation_name = "bad_class_c_op"
-class = "C"
-replay_policy = "last_writer_wins"
-idempotency_key_kind = "some key"
-duplicate_application_test_path = ""
-"#;
-        let result = OperationRegistry::parse(bad);
+        let bad = single_op_toml("bad_class_c_op", "C", "last_writer_wins", "");
+        let result = OperationRegistry::parse(&bad);
         assert!(
             matches!(
                 result,
@@ -325,15 +322,8 @@ duplicate_application_test_path = ""
 
     #[test]
     fn parse_rejects_class_replay_mismatch_class_a_last_writer_wins() {
-        let bad = r#"
-[[operations]]
-operation_name = "bad_class_a_op"
-class = "A"
-replay_policy = "last_writer_wins"
-idempotency_key_kind = "some key"
-duplicate_application_test_path = ""
-"#;
-        let result = OperationRegistry::parse(bad);
+        let bad = single_op_toml("bad_class_a_op", "A", "last_writer_wins", "");
+        let result = OperationRegistry::parse(&bad);
         assert!(
             matches!(
                 result,
@@ -345,15 +335,8 @@ duplicate_application_test_path = ""
 
     #[test]
     fn parse_rejects_class_replay_mismatch_class_b_checksum_idempotent() {
-        let bad = r#"
-[[operations]]
-operation_name = "bad_class_b_op"
-class = "B"
-replay_policy = "checksum_idempotent"
-idempotency_key_kind = "some key"
-duplicate_application_test_path = ""
-"#;
-        let result = OperationRegistry::parse(bad);
+        let bad = single_op_toml("bad_class_b_op", "B", "checksum_idempotent", "");
+        let result = OperationRegistry::parse(&bad);
         assert!(
             matches!(
                 result,
@@ -365,15 +348,8 @@ duplicate_application_test_path = ""
 
     #[test]
     fn parse_rejects_class_replay_mismatch_class_d_natural_key() {
-        let bad = r#"
-[[operations]]
-operation_name = "bad_class_d_op"
-class = "D"
-replay_policy = "natural_key"
-idempotency_key_kind = "some key"
-duplicate_application_test_path = ""
-"#;
-        let result = OperationRegistry::parse(bad);
+        let bad = single_op_toml("bad_class_d_op", "D", "natural_key", "");
+        let result = OperationRegistry::parse(&bad);
         assert!(
             matches!(
                 result,
@@ -385,15 +361,8 @@ duplicate_application_test_path = ""
 
     #[test]
     fn parse_rejects_caller_guarded_without_test_path() {
-        let bad = r#"
-[[operations]]
-operation_name = "caller_guarded_op"
-class = "A"
-replay_policy = "caller_guarded"
-idempotency_key_kind = "some key"
-duplicate_application_test_path = ""
-"#;
-        let result = OperationRegistry::parse(bad);
+        let bad = single_op_toml("caller_guarded_op", "A", "caller_guarded", "");
+        let result = OperationRegistry::parse(&bad);
         assert!(matches!(
             result,
             Err(OperationRegistryError::MissingCallerGuardedTest(_))
@@ -402,15 +371,8 @@ duplicate_application_test_path = ""
 
     #[test]
     fn parse_accepts_caller_guarded_with_test_path() {
-        let good = r#"
-[[operations]]
-operation_name = "caller_guarded_with_test"
-class = "A"
-replay_policy = "caller_guarded"
-idempotency_key_kind = "some key"
-duplicate_application_test_path = "crates/engine/tests/no_double_apply.rs"
-"#;
-        let reg = OperationRegistry::parse(good).unwrap();
+        let good = single_op_toml("caller_guarded_with_test", "A", "caller_guarded", "crates/engine/tests/no_double_apply.rs");
+        let reg = OperationRegistry::parse(&good).unwrap();
         assert!(reg.contains("caller_guarded_with_test"));
     }
 

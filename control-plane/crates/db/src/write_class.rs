@@ -184,6 +184,17 @@ impl WriteOperation {
     /// - The Class A deadline exceeds `MAX_CLASS_A_DEADLINE` and no `deadline_reason`
     ///   is provided (LIFT-REL-09, P075 §deadlines.caller_override).
     /// - The idempotency_key contains NUL or ASCII control characters (P075-SEC-MED-001).
+    fn reject(&self, reason: &'static str) -> WriteResult {
+        WriteResult::WriteRejected {
+            lane: self.lane.as_str(),
+            capacity: self.lane.capacity(),
+            queued_depth: 0,
+            oldest_queued_ms: None,
+            operation_name: self.operation_name,
+            reason,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), WriteResult> {
         // PPR-007: fail-closed class/lane compatibility check.
         // A misclassified telemetry write must not be admitted into a barrier lane.
@@ -198,26 +209,12 @@ impl WriteOperation {
             WriteLane::TelemetryRollup => matches!(self.class, WriteClass::D),
         };
         if !class_lane_ok {
-            return Err(WriteResult::WriteRejected {
-                lane: self.lane.as_str(),
-                capacity: self.lane.capacity(),
-                queued_depth: 0,
-                oldest_queued_ms: None,
-                operation_name: self.operation_name,
-                reason: "class_lane_incompatible",
-            });
+            return Err(self.reject("class_lane_incompatible"));
         }
 
         // PPR-007: Class A writes must declare barrier=true.
         if self.class == WriteClass::A && !self.barrier {
-            return Err(WriteResult::WriteRejected {
-                lane: self.lane.as_str(),
-                capacity: self.lane.capacity(),
-                queued_depth: 0,
-                oldest_queued_ms: None,
-                operation_name: self.operation_name,
-                reason: "class_a_barrier_required",
-            });
+            return Err(self.reject("class_a_barrier_required"));
         }
 
         // PPR-007: replay policy must match the declared write class.
@@ -233,52 +230,24 @@ impl WriteOperation {
             WriteClass::D => matches!(self.replay_policy, ReplayPolicy::TelemetryMerge),
         };
         if !replay_ok {
-            return Err(WriteResult::WriteRejected {
-                lane: self.lane.as_str(),
-                capacity: self.lane.capacity(),
-                queued_depth: 0,
-                oldest_queued_ms: None,
-                operation_name: self.operation_name,
-                reason: "replay_policy_class_mismatch",
-            });
+            return Err(self.reject("replay_policy_class_mismatch"));
         }
 
         if self.class == WriteClass::A && self.deadline > WriteClass::MAX_CLASS_A_DEADLINE {
             if self.deadline_reason.is_none() {
-                return Err(WriteResult::WriteRejected {
-                    lane: self.lane.as_str(),
-                    capacity: self.lane.capacity(),
-                    queued_depth: 0,
-                    oldest_queued_ms: None,
-                    operation_name: self.operation_name,
-                    reason: "deadline_exceeds_policy",
-                });
+                return Err(self.reject("deadline_exceeds_policy"));
             }
             // deadline_reason is Some: annotated long deadline is permitted.
             // Phase 2 records this in metrics (long_deadline_total by operation_name).
         }
         // Cap idempotency_key to prevent unbounded clone/hash costs (P075-SEC-MED-001).
         if self.idempotency_key.len() > 1024 {
-            return Err(WriteResult::WriteRejected {
-                lane: self.lane.as_str(),
-                capacity: self.lane.capacity(),
-                queued_depth: 0,
-                oldest_queued_ms: None,
-                operation_name: self.operation_name,
-                reason: "idempotency_key_too_long",
-            });
+            return Err(self.reject("idempotency_key_too_long"));
         }
         // Reject control characters to prevent log injection (P075-SEC-MED-001).
         // NUL (0x00) and ASCII control chars (0x01–0x1f, 0x7f) are all rejected.
         if self.idempotency_key.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            return Err(WriteResult::WriteRejected {
-                lane: self.lane.as_str(),
-                capacity: self.lane.capacity(),
-                queued_depth: 0,
-                oldest_queued_ms: None,
-                operation_name: self.operation_name,
-                reason: "idempotency_key_invalid",
-            });
+            return Err(self.reject("idempotency_key_invalid"));
         }
         Ok(())
     }
