@@ -612,6 +612,7 @@ async fn lead_mediation_readback_json(
 /// `operator_rationale` and other non-sanitized fields are deliberately
 /// omitted; artifacts are referenced by file path only, never inlined,
 /// so the readback stays sanitized.
+// boundary-no-op: refactor-only JSON parse helper; report boundary readback unchanged
 fn parse_runtime_receipt_json(receipt_json: &str) -> serde_json::Value {
     serde_json::from_str::<serde_json::Value>(receipt_json).unwrap_or_else(|error| {
         serde_json::json!({

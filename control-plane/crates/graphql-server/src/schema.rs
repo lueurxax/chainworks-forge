@@ -874,6 +874,7 @@ async fn evaluate_surface_boundary_policy(
     };
     let metric_action = action.unwrap_or(audit_action);
     let policy_mode = policy.mode().as_str();
+    // boundary-no-op: refactor-only metric call deduplication; boundary decisions unchanged
     let record_decision = |row_id: Option<&str>, outcome: &str, reason: Option<&str>| {
         if record_allow_metrics {
             db::metrics::record_p081_boundary_decision(
