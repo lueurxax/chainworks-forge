@@ -1,3 +1,91 @@
+async fn load_quota_ledger(
+    pool: &sqlx::PgPool,
+    ledger_id: &str,
+) -> db::repos::agent_retry_budget_ledger::AgentRetryBudgetLedgerRow {
+    let mut tx = pool.begin().await.unwrap();
+    let ledger = agent_retry_budget_ledger::find_by_id_tx(&mut tx, ledger_id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    ledger
+}
+
+async fn seed_quota_stage_and_ledger(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    stage_exec_id: StageExecutionId,
+    stage_name: &str,
+    agent_id: &str,
+    stage_started_at: Option<chrono::DateTime<Utc>>,
+    failed_at: chrono::DateTime<Utc>,
+    retry_after: chrono::DateTime<Utc>,
+    facts_at: chrono::DateTime<Utc>,
+    record_quota_facts: bool,
+) -> (
+    AgentExecutionId,
+    db::repos::agent_retry_budget_ledger::AgentRetryBudgetLedgerRow,
+) {
+    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Failed);
+    stage.stage_id = stage_name.into();
+    if let Some(started_at) = stage_started_at {
+        stage.started_at = started_at;
+    }
+    stage.completed_at = Some(failed_at);
+    stages::insert(pool, &stage).await.unwrap();
+
+    let mut agent = make_agent_execution(stage_exec_id, AgentStatus::Failed);
+    agent.agent_id = agent_id.into();
+    agent.completed_at = Some(failed_at);
+    agent_executions::insert(pool, &agent).await.unwrap();
+
+    let ledger = agent_retry_budget_ledger::upsert_quota_failure(
+        pool,
+        run_id,
+        stage_exec_id,
+        agent.id,
+        Some(retry_after),
+    )
+    .await
+    .unwrap();
+    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent.id, facts_at);
+    if record_quota_facts {
+        facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
+        facts.retry_after = Some(retry_after);
+    } else {
+        facts.quota_ledger_id = Some(ledger.id.clone());
+    }
+    agent_execution_runtime_facts::upsert(pool, &facts)
+        .await
+        .unwrap();
+    (agent.id, ledger)
+}
+
+async fn upsert_quota_receipt(
+    pool: &sqlx::PgPool,
+    agent_execution_id: AgentExecutionId,
+    at: chrono::DateTime<Utc>,
+    receipt_json: serde_json::Value,
+) {
+    agent_execution_runtime_receipts::upsert(
+        pool,
+        &AgentExecutionRuntimeReceiptRecord {
+            agent_execution_id,
+            provider: "claude_acp".into(),
+            transport_family: "acp_stdio".into(),
+            status: "failed".into(),
+            failure_phase: Some("provider_quota".into()),
+            event_count: 1,
+            last_event_kind: Some("provider_failure".into()),
+            last_event_at_ms: Some(1),
+            receipt_json: receipt_json.to_string(),
+            created_at: at,
+            updated_at: at,
+        },
+    )
+    .await
+    .unwrap();
+}
+
 async fn assert_terminal_quota_preclaim_replay(valid_outputs: bool, same_owner: bool) {
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -180,30 +268,21 @@ async fn quota_ledger_missing_facts_requires_explicit_retry_after_verified_reset
         "proposal_refined",
     )
     .await;
-    let mut stage = make_stage(stage_id, run_id, StageStatus::Failed);
-    stage.stage_id = "proposal_refined".into();
-    stage.completed_at = Some(Utc::now() - chrono::Duration::minutes(2));
-    stages::insert(&pool, &stage).await.unwrap();
-    let mut agent = make_agent_execution(stage_id, AgentStatus::Failed);
-    agent.agent_id = "proposal_writer".into();
-    agent.completed_at = stage.completed_at;
-    agent_executions::insert(&pool, &agent).await.unwrap();
     // The operator has verified the original receipt deadline is in the past.
     let reset = Utc::now() - chrono::Duration::minutes(1);
-    let ledger = agent_retry_budget_ledger::upsert_quota_failure(
+    let (agent_id, ledger) = seed_quota_stage_and_ledger(
         &pool,
         run_id,
         stage_id,
-        agent.id,
-        Some(reset),
+        "proposal_refined",
+        "proposal_writer",
+        None,
+        Utc::now() - chrono::Duration::minutes(2),
+        reset,
+        Utc::now(),
+        false,
     )
-    .await
-    .unwrap();
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent.id, Utc::now());
-    facts.quota_ledger_id = Some(ledger.id.clone());
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
+    .await;
     let handler = make_command_handler(pool.clone());
     assert_eq!(
         handler
@@ -235,7 +314,7 @@ async fn quota_ledger_missing_facts_requires_explicit_retry_after_verified_reset
     .unwrap()
     .unwrap();
     assert_eq!(authority.target_stage_execution_id, target.id);
-    let after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent.id)
+    let after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_id)
         .await
         .unwrap()
         .unwrap();
@@ -245,11 +324,7 @@ async fn quota_ledger_missing_facts_requires_explicit_retry_after_verified_reset
     );
     assert_eq!(after.retry_after, None);
     assert_eq!(after.quota_ledger_id, Some(ledger.id.clone()));
-    let mut tx = pool.begin().await.unwrap();
-    let ledger_after = agent_retry_budget_ledger::find_by_id_tx(&mut tx, &ledger.id)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    let ledger_after = load_quota_ledger(&pool, &ledger.id).await;
     assert_eq!(ledger_after.state, "reset_elapsed");
     assert!(!ledger_after.normal_budget_consumed);
 }
@@ -262,33 +337,20 @@ async fn quota_ledger_elapsed_auto_resume_schedules_stage_retry_once() {
 
     seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "implementation").await;
 
-    let mut stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
-    stage.stage_id = "implementation".into();
-    stage.attempt_number = 1;
-    stage.completed_at = Some(Utc::now() - chrono::Duration::minutes(5));
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let mut agent = make_agent_execution(old_stage_exec_id, AgentStatus::Failed);
-    agent.agent_id = "code_writer".into();
-    agent.completed_at = Some(Utc::now() - chrono::Duration::minutes(5));
-    agent_executions::insert(&pool, &agent).await.unwrap();
-
-    let retry_after = Utc::now() - chrono::Duration::minutes(1);
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent.id, Utc::now());
-    facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-    facts.retry_after = Some(retry_after);
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
-    let ledger = agent_retry_budget_ledger::upsert_quota_failure(
+    let now = Utc::now();
+    let (_, ledger) = seed_quota_stage_and_ledger(
         &pool,
         run_id,
         old_stage_exec_id,
-        agent.id,
-        Some(retry_after),
+        "implementation",
+        "code_writer",
+        None,
+        now - chrono::Duration::minutes(5),
+        now - chrono::Duration::minutes(1),
+        now,
+        true,
     )
-    .await
-    .unwrap();
+    .await;
 
     let handler = make_command_handler(pool.clone());
     let scheduled = handler
@@ -330,11 +392,7 @@ async fn quota_ledger_elapsed_auto_resume_schedules_stage_retry_once() {
         .payload_json
         .contains("quota_ledger_reset_elapsed_auto_retry"));
 
-    let mut tx = pool.begin().await.unwrap();
-    let consumed = agent_retry_budget_ledger::find_by_id_tx(&mut tx, &ledger.id)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    let consumed = load_quota_ledger(&pool, &ledger.id).await;
     assert!(consumed.normal_budget_consumed);
     assert_eq!(consumed.state, "reset_elapsed_retry_scheduled");
     assert!(consumed.early_retry_journal_id.is_some());
@@ -370,54 +428,30 @@ async fn quota_ledger_elapsed_auto_resume_does_not_roll_clock_reset_into_next_da
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "implementation").await;
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Failed);
-    stage.stage_id = "implementation".into();
-    stage.completed_at = Some(failed_at);
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let mut agent = make_agent_execution(stage_exec_id, AgentStatus::Failed);
-    agent.agent_id = "code_writer".into();
-    agent.completed_at = Some(failed_at);
-    agent_executions::insert(&pool, &agent).await.unwrap();
-
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent.id, failed_at);
-    facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-    facts.retry_after = Some(retry_after);
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
-    let ledger = agent_retry_budget_ledger::upsert_quota_failure(
+    let (agent_id, ledger) = seed_quota_stage_and_ledger(
         &pool,
         run_id,
         stage_exec_id,
-        agent.id,
-        Some(retry_after),
+        "implementation",
+        "code_writer",
+        None,
+        failed_at,
+        retry_after,
+        failed_at,
+        true,
     )
-    .await
-    .unwrap();
-    agent_execution_runtime_receipts::upsert(
+    .await;
+    upsert_quota_receipt(
         &pool,
-        &AgentExecutionRuntimeReceiptRecord {
-            agent_execution_id: agent.id,
-            provider: "claude_acp".into(),
-            transport_family: "acp_stdio".into(),
-            status: "failed".into(),
-            failure_phase: Some("provider_quota".into()),
-            event_count: 1,
-            last_event_kind: Some("provider_failure".into()),
-            last_event_at_ms: Some(1),
-            receipt_json: serde_json::json!({
-                "completed_at": "2026-08-31T22:41:36Z",
-                "provider_error_message_redacted":
-                    "You've hit your session limit; resets 5:40am (Asia/Nicosia)"
-            })
-            .to_string(),
-            created_at: failed_at,
-            updated_at: failed_at,
-        },
+        agent_id,
+        failed_at,
+        serde_json::json!({
+            "completed_at": "2026-08-31T22:41:36Z",
+            "provider_error_message_redacted":
+                "You've hit your session limit; resets 5:40am (Asia/Nicosia)"
+        }),
     )
-    .await
-    .unwrap();
+    .await;
 
     let scheduled = make_command_handler(pool.clone())
         .auto_resume_elapsed_quota_ledgers(poll_after_reset)
@@ -425,11 +459,7 @@ async fn quota_ledger_elapsed_auto_resume_does_not_roll_clock_reset_into_next_da
         .unwrap();
     assert_eq!(scheduled, 1, "elapsed quota reset must schedule a retry");
 
-    let mut tx = pool.begin().await.unwrap();
-    let ledger_after = agent_retry_budget_ledger::find_by_id_tx(&mut tx, &ledger.id)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    let ledger_after = load_quota_ledger(&pool, &ledger.id).await;
     assert_eq!(ledger_after.state, "reset_elapsed_retry_scheduled");
     assert!(ledger_after.normal_budget_consumed);
     assert_eq!(ledger_after.retry_after, Some(retry_after));
@@ -462,31 +492,19 @@ async fn quota_ledger_auto_resume_reconciles_historical_daily_reset_before_retry
     )
     .await;
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Failed);
-    stage.stage_id = "proposal_refined".into();
-    stage.completed_at = Some(failed_at);
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let mut agent = make_agent_execution(stage_exec_id, AgentStatus::Failed);
-    agent.agent_id = "proposal_writer".into();
-    agent.completed_at = Some(failed_at);
-    agent_executions::insert(&pool, &agent).await.unwrap();
-
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent.id, failed_at);
-    facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-    facts.retry_after = Some(original_retry_after);
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
-    let ledger = agent_retry_budget_ledger::upsert_quota_failure(
+    let (agent_id, ledger) = seed_quota_stage_and_ledger(
         &pool,
         run_id,
         stage_exec_id,
-        agent.id,
-        Some(original_retry_after),
+        "proposal_refined",
+        "proposal_writer",
+        None,
+        failed_at,
+        original_retry_after,
+        failed_at,
+        true,
     )
-    .await
-    .unwrap();
+    .await;
     let mut tx = pool.begin().await.unwrap();
     agent_retry_budget_ledger::defer_reset_elapsed_retry_tx(
         &mut tx,
@@ -498,35 +516,23 @@ async fn quota_ledger_auto_resume_reconciles_historical_daily_reset_before_retry
     .unwrap();
     agent_execution_runtime_facts::update_provider_quota_retry_after_tx(
         &mut tx,
-        agent.id,
+        agent_id,
         incorrectly_deferred_retry_after,
         failed_at,
     )
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    agent_execution_runtime_receipts::upsert(
+    upsert_quota_receipt(
         &pool,
-        &AgentExecutionRuntimeReceiptRecord {
-            agent_execution_id: agent.id,
-            provider: "claude_acp".into(),
-            transport_family: "acp_stdio".into(),
-            status: "failed".into(),
-            failure_phase: Some("provider_quota".into()),
-            event_count: 1,
-            last_event_kind: Some("provider_failure".into()),
-            last_event_at_ms: Some(1),
-            receipt_json: serde_json::json!({
-                "provider_error_message_redacted":
-                    "You've hit your session limit; resets 12:40am (Asia/Nicosia)"
-            })
-            .to_string(),
-            created_at: failed_at,
-            updated_at: failed_at,
-        },
+        agent_id,
+        failed_at,
+        serde_json::json!({
+            "provider_error_message_redacted":
+                "You've hit your session limit; resets 12:40am (Asia/Nicosia)"
+        }),
     )
-    .await
-    .unwrap();
+    .await;
 
     let scheduled = make_command_handler(pool.clone())
         .auto_resume_elapsed_quota_ledgers(recovery_now)
@@ -537,16 +543,12 @@ async fn quota_ledger_auto_resume_reconciles_historical_daily_reset_before_retry
         "historical quota reset should schedule one retry"
     );
 
-    let mut tx = pool.begin().await.unwrap();
-    let ledger_after = agent_retry_budget_ledger::find_by_id_tx(&mut tx, &ledger.id)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    let ledger_after = load_quota_ledger(&pool, &ledger.id).await;
     assert_eq!(ledger_after.retry_after, Some(original_retry_after));
     assert_eq!(ledger_after.state, "reset_elapsed_retry_scheduled");
     assert!(ledger_after.normal_budget_consumed);
 
-    let facts_after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent.id)
+    let facts_after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_id)
         .await
         .unwrap()
         .unwrap();
@@ -569,53 +571,29 @@ async fn quota_ledger_auto_resume_defers_fallback_before_explicit_claude_reset()
     )
     .await;
 
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Failed);
-    stage.stage_id = "proposal_refined".into();
-    stage.completed_at = Some(fallback_retry_after);
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let mut agent = make_agent_execution(stage_exec_id, AgentStatus::Failed);
-    agent.agent_id = "proposal_writer".into();
-    agent.completed_at = Some(fallback_retry_after);
-    agent_executions::insert(&pool, &agent).await.unwrap();
-
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent.id, fallback_retry_after);
-    facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-    facts.retry_after = Some(fallback_retry_after);
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
-    let ledger = agent_retry_budget_ledger::upsert_quota_failure(
+    let (agent_id, ledger) = seed_quota_stage_and_ledger(
         &pool,
         run_id,
         stage_exec_id,
-        agent.id,
-        Some(fallback_retry_after),
+        "proposal_refined",
+        "proposal_writer",
+        None,
+        fallback_retry_after,
+        fallback_retry_after,
+        fallback_retry_after,
+        true,
     )
-    .await
-    .unwrap();
-    agent_execution_runtime_receipts::upsert(
+    .await;
+    upsert_quota_receipt(
         &pool,
-        &AgentExecutionRuntimeReceiptRecord {
-            agent_execution_id: agent.id,
-            provider: "claude_acp".into(),
-            transport_family: "acp_stdio".into(),
-            status: "failed".into(),
-            failure_phase: Some("provider_quota".into()),
-            event_count: 1,
-            last_event_kind: Some("provider_failure".into()),
-            last_event_at_ms: Some(1),
-            receipt_json: serde_json::json!({
-                "provider_error_message_redacted":
-                    "You've hit your session limit; resets 11:59pm (Asia/Nicosia)"
-            })
-            .to_string(),
-            created_at: fallback_retry_after,
-            updated_at: fallback_retry_after,
-        },
+        agent_id,
+        fallback_retry_after,
+        serde_json::json!({
+            "provider_error_message_redacted":
+                "You've hit your session limit; resets 11:59pm (Asia/Nicosia)"
+        }),
     )
-    .await
-    .unwrap();
+    .await;
 
     let scheduled = make_command_handler(pool.clone())
         .auto_resume_elapsed_quota_ledgers(retry_now)
@@ -623,16 +601,12 @@ async fn quota_ledger_auto_resume_defers_fallback_before_explicit_claude_reset()
         .unwrap();
     assert_eq!(scheduled, 0, "must not retry before the provider reset");
 
-    let mut tx = pool.begin().await.unwrap();
-    let ledger_after = agent_retry_budget_ledger::find_by_id_tx(&mut tx, &ledger.id)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    let ledger_after = load_quota_ledger(&pool, &ledger.id).await;
     assert_eq!(ledger_after.state, "waiting_for_reset");
     assert!(!ledger_after.normal_budget_consumed);
     assert!(ledger_after.retry_after.expect("explicit reset time") > retry_now);
 
-    let facts_after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent.id)
+    let facts_after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_id)
         .await
         .unwrap()
         .unwrap();
@@ -660,63 +634,33 @@ async fn quota_ledger_elapsed_auto_resume_selects_current_stage_despite_newer_hi
     )
     .await;
 
-    let mut earlier_stage = make_stage(earlier_stage_exec_id, run_id, StageStatus::Failed);
-    earlier_stage.stage_id = "proposal_reviewed".into();
-    earlier_stage.started_at = Utc::now() - chrono::Duration::minutes(3);
-    earlier_stage.completed_at = Some(Utc::now() - chrono::Duration::minutes(2));
-    stages::insert(&pool, &earlier_stage).await.unwrap();
-    let mut earlier_agent = make_agent_execution(earlier_stage_exec_id, AgentStatus::Failed);
-    earlier_agent.agent_id = "proposal_reviewer".into();
-    earlier_agent.completed_at = Some(Utc::now() - chrono::Duration::minutes(2));
-    agent_executions::insert(&pool, &earlier_agent)
-        .await
-        .unwrap();
-
-    let mut latest_stage = make_stage(latest_stage_exec_id, run_id, StageStatus::Failed);
-    latest_stage.stage_id = "proposal_refined".into();
-    latest_stage.started_at = Utc::now() - chrono::Duration::minutes(15);
-    latest_stage.completed_at = Some(Utc::now() - chrono::Duration::minutes(10));
-    stages::insert(&pool, &latest_stage).await.unwrap();
-    let mut latest_agent = make_agent_execution(latest_stage_exec_id, AgentStatus::Failed);
-    latest_agent.agent_id = "proposal_writer".into();
-    latest_agent.completed_at = Some(Utc::now() - chrono::Duration::minutes(10));
-    agent_executions::insert(&pool, &latest_agent)
-        .await
-        .unwrap();
-
-    let earlier_retry_after = Utc::now() - chrono::Duration::minutes(2);
-    let mut earlier_facts = AgentExecutionRuntimeFacts::defaults_for(earlier_agent.id, Utc::now());
-    earlier_facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-    earlier_facts.retry_after = Some(earlier_retry_after);
-    agent_execution_runtime_facts::upsert(&pool, &earlier_facts)
-        .await
-        .unwrap();
-    let earlier_ledger = agent_retry_budget_ledger::upsert_quota_failure(
+    let now = Utc::now();
+    let (_, earlier_ledger) = seed_quota_stage_and_ledger(
         &pool,
         run_id,
         earlier_stage_exec_id,
-        earlier_agent.id,
-        Some(earlier_retry_after),
+        "proposal_reviewed",
+        "proposal_reviewer",
+        Some(now - chrono::Duration::minutes(3)),
+        now - chrono::Duration::minutes(2),
+        now - chrono::Duration::minutes(2),
+        now,
+        true,
     )
-    .await
-    .unwrap();
-
-    let latest_retry_after = Utc::now() - chrono::Duration::minutes(1);
-    let mut latest_facts = AgentExecutionRuntimeFacts::defaults_for(latest_agent.id, Utc::now());
-    latest_facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-    latest_facts.retry_after = Some(latest_retry_after);
-    agent_execution_runtime_facts::upsert(&pool, &latest_facts)
-        .await
-        .unwrap();
-    let latest_ledger = agent_retry_budget_ledger::upsert_quota_failure(
+    .await;
+    let (_, latest_ledger) = seed_quota_stage_and_ledger(
         &pool,
         run_id,
         latest_stage_exec_id,
-        latest_agent.id,
-        Some(latest_retry_after),
+        "proposal_refined",
+        "proposal_writer",
+        Some(now - chrono::Duration::minutes(15)),
+        now - chrono::Duration::minutes(10),
+        now - chrono::Duration::minutes(1),
+        now,
+        true,
     )
-    .await
-    .unwrap();
+    .await;
 
     let handler = make_command_handler(pool.clone());
     assert_eq!(
@@ -755,31 +699,20 @@ async fn quota_ledger_elapsed_auto_resume_skips_when_run_has_active_work() {
 
     seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "implementation").await;
 
-    let mut stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
-    stage.stage_id = "implementation".into();
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let mut agent = make_agent_execution(old_stage_exec_id, AgentStatus::Failed);
-    agent.agent_id = "code_writer".into();
-    agent.completed_at = Some(Utc::now() - chrono::Duration::minutes(5));
-    agent_executions::insert(&pool, &agent).await.unwrap();
-
-    let retry_after = Utc::now() - chrono::Duration::minutes(1);
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent.id, Utc::now());
-    facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-    facts.retry_after = Some(retry_after);
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
-    let ledger = agent_retry_budget_ledger::upsert_quota_failure(
+    let now = Utc::now();
+    let (_, ledger) = seed_quota_stage_and_ledger(
         &pool,
         run_id,
         old_stage_exec_id,
-        agent.id,
-        Some(retry_after),
+        "implementation",
+        "code_writer",
+        None,
+        now - chrono::Duration::minutes(5),
+        now - chrono::Duration::minutes(1),
+        now,
+        true,
     )
-    .await
-    .unwrap();
+    .await;
 
     work_items::enqueue(
         &pool,
@@ -820,11 +753,7 @@ async fn quota_ledger_elapsed_auto_resume_skips_when_run_has_active_work() {
         1
     );
 
-    let mut tx = pool.begin().await.unwrap();
-    let unconsumed = agent_retry_budget_ledger::find_by_id_tx(&mut tx, &ledger.id)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    let unconsumed = load_quota_ledger(&pool, &ledger.id).await;
     assert!(!unconsumed.normal_budget_consumed);
     assert_eq!(unconsumed.state, "reset_elapsed");
 }
@@ -842,32 +771,20 @@ async fn quota_ledger_elapsed_auto_resume_skips_settled_cancelled_run() {
     run.cancellation_settled_at = Some(Utc::now() - chrono::Duration::minutes(9));
     runs::insert(&pool, &run).await.unwrap();
 
-    let mut stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
-    stage.stage_id = "implementation".into();
-    stage.attempt_number = 1;
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let mut agent = make_agent_execution(old_stage_exec_id, AgentStatus::Failed);
-    agent.agent_id = "code_writer".into();
-    agent.completed_at = Some(Utc::now() - chrono::Duration::minutes(5));
-    agent_executions::insert(&pool, &agent).await.unwrap();
-
-    let retry_after = Utc::now() - chrono::Duration::minutes(1);
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent.id, Utc::now());
-    facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-    facts.retry_after = Some(retry_after);
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
-    let ledger = agent_retry_budget_ledger::upsert_quota_failure(
+    let now = Utc::now();
+    let (_, ledger) = seed_quota_stage_and_ledger(
         &pool,
         run_id,
         old_stage_exec_id,
-        agent.id,
-        Some(retry_after),
+        "implementation",
+        "code_writer",
+        None,
+        now - chrono::Duration::minutes(5),
+        now - chrono::Duration::minutes(1),
+        now,
+        true,
     )
-    .await
-    .unwrap();
+    .await;
 
     let handler = make_command_handler(pool.clone());
     let scheduled = handler
@@ -886,11 +803,7 @@ async fn quota_ledger_elapsed_auto_resume_skips_settled_cancelled_run() {
         "auto-resume must not create a retry stage for a settled cancelled run"
     );
 
-    let mut tx = pool.begin().await.unwrap();
-    let unconsumed = agent_retry_budget_ledger::find_by_id_tx(&mut tx, &ledger.id)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    let unconsumed = load_quota_ledger(&pool, &ledger.id).await;
     assert!(!unconsumed.normal_budget_consumed);
     assert_eq!(unconsumed.state, "reset_elapsed");
 }

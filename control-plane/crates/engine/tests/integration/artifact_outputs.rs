@@ -1,25 +1,23 @@
 #[cfg(unix)]
-#[tokio::test]
-async fn test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifact() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
-
-    let script = tmp.path().join("acp_envelope_undeclared_fixture.py");
-    let acp = acp_session::runtime(
-        &script,
+fn envelope_fixture_runtime(
+    dir: &std::path::Path,
+    script_name: &str,
+    session_id: &str,
+    output_name: &str,
+) -> Arc<acp::AcpRuntimeManager> {
+    let body = format!(
         r#"msg = recv()
 if msg is None: sys.exit(1)
-reply(msg, {"protocolVersion": 1})
+reply(msg, {{"protocolVersion": 1}})
 
 msg = recv()
 if msg is None: sys.exit(1)
-session_id = "undeclared-envelope-session"
-reply(msg, {"sessionId": session_id})
+session_id = "{session_id}"
+reply(msg, {{"sessionId": session_id}})
 
 msg = recv()
 if msg is None: sys.exit(1)
-send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":"<<<CHAINWORKS_OUTPUT:stdout_only_report>>>{\"summary\":\"ok\"}<<<END_CHAINWORKS_OUTPUT>>>"}]}}}})
+send({{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","message":{{"content":[{{"type":"text","text":"<<<CHAINWORKS_OUTPUT:{output_name}>>>{{\"summary\":\"ok\"}}<<<END_CHAINWORKS_OUTPUT>>>"}}]}}}}}}}})
 finish_prompt(msg, session_id)
 
 try:
@@ -28,7 +26,120 @@ except Exception:
     pass
 
 sys.exit(0)
-"#,
+"#
+    );
+    acp_session::runtime(&dir.join(script_name), &body)
+}
+
+fn declared_json_output(
+    output_name: &str,
+    target_path: &std::path::Path,
+    contract_id: &str,
+    normalized_artifact_name: Option<&str>,
+    required_fields: &[&str],
+) -> serde_json::Value {
+    serde_json::json!({
+        "output_name": output_name,
+        "target_path": target_path.to_string_lossy(),
+        "schema": {
+            "contract_id": contract_id,
+            "format": "json",
+            "human_format": serde_json::Value::Null,
+            "machine_format": "json",
+            "validation_mode": "strict_structured",
+            "normalized_artifact_name": normalized_artifact_name,
+            "raw_artifact_name": serde_json::Value::Null,
+            "required_fields": required_fields,
+        },
+        "companion_output_name": serde_json::Value::Null,
+        "companion_path": serde_json::Value::Null,
+    })
+}
+
+struct P057Adapter {
+    provider: &'static str,
+    status: domain::agent::AgentStatus,
+    transcript: &'static str,
+    session_id: &'static str,
+}
+
+#[async_trait::async_trait]
+impl acp::adapters::AcpAdapter for P057Adapter {
+    fn provider_name(&self) -> &str {
+        self.provider
+    }
+
+    async fn open_session(
+        &self,
+        _req: &acp::ExecutionRequest,
+    ) -> anyhow::Result<acp::session::AcpSessionHandle> {
+        anyhow::bail!("P057 {} adapter does not provide reusable sessions", self.provider)
+    }
+
+    async fn execute(&self, req: acp::ExecutionRequest) -> anyhow::Result<acp::ExecutionResult> {
+        Ok(acp::ExecutionResult {
+            discovered_artifacts: vec![acp::DiscoveredArtifact {
+                name: "prepush_review_report".into(),
+                content: br#"{"status":"pass"}"#.to_vec(),
+                source_path: None,
+                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+            }],
+            transcript_text: Some(self.transcript.into()),
+            provider_session_id: Some(self.session_id.into()),
+            session_generation_id: req.session_generation_id,
+            ..acp::ExecutionResult::new(AgentExecutionId::new(), self.status)
+        })
+    }
+}
+
+async fn seed_p057_review_stage(
+    pool: &sqlx::PgPool,
+    tmp: &tempfile::TempDir,
+    workflow_id: &str,
+    workflow_title: &str,
+) -> (RunId, StageExecutionId, std::path::PathBuf) {
+    let workspace_root = tmp.path().to_string_lossy().into_owned();
+    let meta_root = tmp.path().join(".chainworks");
+    let target_path = meta_root.join("review/prepush.json");
+    std::fs::create_dir_all(target_path.parent().unwrap()).unwrap();
+
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
+    ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+    runs::insert(
+        pool,
+        &Run {
+            id: run_id,
+            workflow_id: workflow_id.into(),
+            workflow_title: workflow_title.into(),
+            workspace_root: workspace_root.clone(),
+            artifact_root: workspace_root,
+            current_state: Some("state_review".into()),
+            chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
+            ..crate::test_records::test_run(idea_id)
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
+    stage.stage_id = "review_stage".into();
+    stage.label = "Review Stage".into();
+    stages::insert(pool, &stage).await.unwrap();
+    (run_id, stage_exec_id, target_path)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_invoke_agent_persists_undeclared_envelope_output_as_generic_artifact() {
+    let pool = test_pool().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace_root = tmp.path().to_string_lossy().into_owned();
+
+    let acp = envelope_fixture_runtime(
+        tmp.path(),
+        "acp_envelope_undeclared_fixture.py",
+        "undeclared-envelope-session",
+        "stdout_only_report",
     );
 
     let (run_id, stage_exec_id) = seed_workspace_stage(
@@ -77,30 +188,11 @@ async fn test_invoke_agent_persists_declared_machine_artifact_under_normalized_n
     let workspace_root = tmp.path().to_string_lossy().into_owned();
     let target_path = tmp.path().join("proposal_review_summary.json");
 
-    let script = tmp.path().join("acp_normalized_name_fixture.py");
-    let acp = acp_session::runtime(
-        &script,
-        r#"msg = recv()
-if msg is None: sys.exit(1)
-reply(msg, {"protocolVersion": 1})
-
-msg = recv()
-if msg is None: sys.exit(1)
-session_id = "normalized-name-session"
-reply(msg, {"sessionId": session_id})
-
-msg = recv()
-if msg is None: sys.exit(1)
-send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","message":{"content":[{"type":"text","text":"<<<CHAINWORKS_OUTPUT:review_alias>>>{\"summary\":\"ok\"}<<<END_CHAINWORKS_OUTPUT>>>"}]}}}})
-finish_prompt(msg, session_id)
-
-try:
-    recv()
-except Exception:
-    pass
-
-sys.exit(0)
-"#,
+    let acp = envelope_fixture_runtime(
+        tmp.path(),
+        "acp_normalized_name_fixture.py",
+        "normalized-name-session",
+        "review_alias",
     );
 
     let (run_id, stage_exec_id) = seed_workspace_stage(
@@ -125,22 +217,13 @@ sys.exit(0)
                 "agent_id": "fixture-agent",
                 "provider": "claude",
                 "session_reuse_scope": serde_json::Value::Null,
-                "declared_outputs": [{
-                    "output_name": "review_alias",
-                    "target_path": target_path.to_string_lossy(),
-                    "schema": {
-                        "contract_id": "proposal_review_v1",
-                        "format": "json",
-                        "human_format": serde_json::Value::Null,
-                        "machine_format": "json",
-                        "validation_mode": "strict_structured",
-                        "normalized_artifact_name": "proposal_review_summary",
-                        "raw_artifact_name": serde_json::Value::Null,
-                        "required_fields": ["summary"]
-                    },
-                    "companion_output_name": serde_json::Value::Null,
-                    "companion_path": serde_json::Value::Null
-                }]
+                "declared_outputs": [declared_json_output(
+                    "review_alias",
+                    &target_path,
+                    "proposal_review_v1",
+                    Some("proposal_review_summary"),
+                    &["summary"],
+                )]
             }),
         )
         .await
@@ -160,75 +243,24 @@ sys.exit(0)
 #[cfg(unix)]
 #[tokio::test]
 async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_index() {
-    use acp::{AcpRuntimeManager, ExecutionRequest, ExecutionResult};
+    use acp::AcpRuntimeManager;
     use domain::agent::AgentStatus;
-
-    struct P057FixtureAdapter;
-
-    #[async_trait::async_trait]
-    impl acp::adapters::AcpAdapter for P057FixtureAdapter {
-        fn provider_name(&self) -> &str {
-            "fixture"
-        }
-
-        async fn open_session(
-            &self,
-            _req: &ExecutionRequest,
-        ) -> anyhow::Result<acp::session::AcpSessionHandle> {
-            anyhow::bail!("P057 fixture adapter does not provide reusable sessions")
-        }
-
-        async fn execute(&self, req: ExecutionRequest) -> anyhow::Result<ExecutionResult> {
-            Ok(ExecutionResult {
-                discovered_artifacts: vec![acp::DiscoveredArtifact {
-                    name: "prepush_review_report".into(),
-                    content: br#"{"status":"pass"}"#.to_vec(),
-                    source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-                }],
-                transcript_text: Some(
-                    r#"<<<CHAINWORKS_OUTPUT:prepush_review_report>>>{"status":"pass"}<<<END_CHAINWORKS_OUTPUT>>>"#
-                        .into(),
-                ),
-                provider_session_id: Some("p057-fixture-session".into()),
-                session_generation_id: req.session_generation_id,
-                ..ExecutionResult::new(AgentExecutionId::new(), AgentStatus::Completed)
-            })
-        }
-    }
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
-    let meta_root = tmp.path().join(".chainworks");
-    let target_path = meta_root.join("review/prepush.json");
-    std::fs::create_dir_all(target_path.parent().unwrap()).unwrap();
-
-    let fixture_adapter = Arc::new(P057FixtureAdapter) as Arc<dyn acp::adapters::AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![fixture_adapter]));
-
-    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(
+    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![Arc::new(P057Adapter {
+        provider: "fixture",
+        status: AgentStatus::Completed,
+        transcript: r#"<<<CHAINWORKS_OUTPUT:prepush_review_report>>>{"status":"pass"}<<<END_CHAINWORKS_OUTPUT>>>"#,
+        session_id: "p057-fixture-session",
+    }) as Arc<dyn acp::adapters::AcpAdapter>]));
+    let (run_id, stage_exec_id, target_path) = seed_p057_review_stage(
         &pool,
-        &Run {
-            id: run_id,
-            workflow_id: "wf-p057-contract-import".into(),
-            workflow_title: "P057 Contract Import Workflow".into(),
-            workspace_root: workspace_root.clone(),
-            artifact_root: workspace_root.clone(),
-            current_state: Some("state_review".into()),
-            chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            ..crate::test_records::test_run(idea_id)
-        },
+        &tmp,
+        "wf-p057-contract-import",
+        "P057 Contract Import Workflow",
     )
-    .await
-    .unwrap();
-
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "review_stage".into();
-    stage.label = "Review Stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
+    .await;
 
     let (work_queue, executor) = executor_and_queue(&pool, acp);
 
@@ -245,22 +277,13 @@ async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_
                 "provider": "fixture",
                 "session_reuse_scope": "same_agent_family_within_run",
                 "session_family_id": "fixture-agent",
-                "declared_outputs": [{
-                    "output_name": "prepush_review_report",
-                    "target_path": target_path.to_string_lossy(),
-                    "schema": {
-                        "contract_id": "prepush_review_v1",
-                        "format": "json",
-                        "human_format": serde_json::Value::Null,
-                        "machine_format": "json",
-                        "validation_mode": "strict_structured",
-                        "normalized_artifact_name": "prepush_review_report",
-                        "raw_artifact_name": serde_json::Value::Null,
-                        "required_fields": ["status"]
-                    },
-                    "companion_output_name": serde_json::Value::Null,
-                    "companion_path": serde_json::Value::Null
-                }]
+                "declared_outputs": [declared_json_output(
+                    "prepush_review_report",
+                    &target_path,
+                    "prepush_review_v1",
+                    Some("prepush_review_report"),
+                    &["status"],
+                )]
             }),
         )
         .await
@@ -299,75 +322,24 @@ async fn proposal_057_invoke_agent_imports_declared_contract_output_into_active_
 
 #[tokio::test]
 async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_policy() {
-    use acp::{AcpRuntimeManager, ExecutionRequest, ExecutionResult};
+    use acp::AcpRuntimeManager;
     use domain::agent::{AgentFailureKind, AgentOutputSettlement};
-
-    struct P057FailedFixtureAdapter;
-
-    #[async_trait::async_trait]
-    impl acp::adapters::AcpAdapter for P057FailedFixtureAdapter {
-        fn provider_name(&self) -> &str {
-            "failed_fixture"
-        }
-
-        async fn open_session(
-            &self,
-            _req: &ExecutionRequest,
-        ) -> anyhow::Result<acp::session::AcpSessionHandle> {
-            anyhow::bail!("P057 failed fixture adapter does not provide reusable sessions")
-        }
-
-        async fn execute(&self, req: ExecutionRequest) -> anyhow::Result<ExecutionResult> {
-            Ok(ExecutionResult {
-                discovered_artifacts: vec![acp::DiscoveredArtifact {
-                    name: "prepush_review_report".into(),
-                    content: br#"{"status":"pass"}"#.to_vec(),
-                    source_path: None,
-                    source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-                }],
-                transcript_text: Some(
-                    "provider quota limit reached after producing valid structured output".into(),
-                ),
-                provider_session_id: Some("p057-failed-fixture-session".into()),
-                session_generation_id: req.session_generation_id,
-                ..ExecutionResult::new(AgentExecutionId::new(), AgentStatus::Failed)
-            })
-        }
-    }
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
-    let meta_root = tmp.path().join(".chainworks");
-    let target_path = meta_root.join("review/prepush.json");
-    std::fs::create_dir_all(target_path.parent().unwrap()).unwrap();
-
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![
-        Arc::new(P057FailedFixtureAdapter) as Arc<dyn acp::adapters::AcpAdapter>,
-    ]));
-
-    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    runs::insert(
+    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![Arc::new(P057Adapter {
+        provider: "failed_fixture",
+        status: AgentStatus::Failed,
+        transcript: "provider quota limit reached after producing valid structured output",
+        session_id: "p057-failed-fixture-session",
+    }) as Arc<dyn acp::adapters::AcpAdapter>]));
+    let (run_id, stage_exec_id, target_path) = seed_p057_review_stage(
         &pool,
-        &Run {
-            id: run_id,
-            workflow_id: "wf-p057-degraded-import".into(),
-            workflow_title: "P057 Degraded Import Workflow".into(),
-            workspace_root: workspace_root.clone(),
-            artifact_root: workspace_root.clone(),
-            current_state: Some("state_review".into()),
-            chainworks_meta_root: Some(meta_root.to_string_lossy().into_owned()),
-            ..crate::test_records::test_run(idea_id)
-        },
+        &tmp,
+        "wf-p057-degraded-import",
+        "P057 Degraded Import Workflow",
     )
-    .await
-    .unwrap();
-
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "review_stage".into();
-    stage.label = "Review Stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
+    .await;
 
     let (work_queue, executor) = executor_and_queue(&pool, acp);
 
@@ -389,22 +361,13 @@ async fn proposal_057_failed_provider_result_settles_valid_outputs_by_degraded_p
                     "failure_kinds": ["provider_quota"],
                     "max_settlement": "valid_outputs_from_failed_execution"
                 },
-                "declared_outputs": [{
-                    "output_name": "prepush_review_report",
-                    "target_path": target_path.to_string_lossy(),
-                    "schema": {
-                        "contract_id": "prepush_review_v1",
-                        "format": "json",
-                        "human_format": serde_json::Value::Null,
-                        "machine_format": "json",
-                        "validation_mode": "strict_structured",
-                        "normalized_artifact_name": "prepush_review_report",
-                        "raw_artifact_name": serde_json::Value::Null,
-                        "required_fields": ["status"]
-                    },
-                    "companion_output_name": serde_json::Value::Null,
-                    "companion_path": serde_json::Value::Null
-                }]
+                "declared_outputs": [declared_json_output(
+                    "prepush_review_report",
+                    &target_path,
+                    "prepush_review_v1",
+                    Some("prepush_review_report"),
+                    &["status"],
+                )]
             }),
         )
         .await
@@ -532,30 +495,21 @@ sys.exit(0)
                 "legacy_broad_discovery_policy": "workflow_opt_in",
                 "session_reuse_scope": "same_agent_family_within_run",
                 "session_family_id": "self-assessment",
-                "declared_outputs": [{
-                    "output_name": "implementation_self_assessment",
-                    "target_path": target_path.to_string_lossy(),
-                    "schema": {
-                        "contract_id": "implementation_self_assessment_v2",
-                        "format": "json",
-                        "human_format": serde_json::Value::Null,
-                        "machine_format": "json",
-                        "validation_mode": "strict_structured",
-                        "normalized_artifact_name": serde_json::Value::Null,
-                        "raw_artifact_name": serde_json::Value::Null,
-                        "required_fields": [
-                            "implementation_complete",
-                            "verification_green",
-                            "remaining_code_tasks",
-                            "handoff_tasks",
-                            "known_risks",
-                            "tests_run",
-                            "docs_impacted"
-                        ]
-                    },
-                    "companion_output_name": serde_json::Value::Null,
-                    "companion_path": serde_json::Value::Null
-                }]
+                "declared_outputs": [declared_json_output(
+                    "implementation_self_assessment",
+                    &target_path,
+                    "implementation_self_assessment_v2",
+                    None,
+                    &[
+                        "implementation_complete",
+                        "verification_green",
+                        "remaining_code_tasks",
+                        "handoff_tasks",
+                        "known_risks",
+                        "tests_run",
+                        "docs_impacted",
+                    ],
+                )]
             }),
         )
         .await
