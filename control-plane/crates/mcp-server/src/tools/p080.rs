@@ -2526,6 +2526,15 @@ mod tests {
         auth::Principal::new("test-operator", auth::PrincipalClass::Operator)
     }
 
+    async fn exec_p080(
+        tool: &str,
+        args: serde_json::Value,
+        pool: &sqlx::PgPool,
+        principal: &auth::Principal,
+    ) -> serde_json::Value {
+        execute(tool, args, pool, principal).await.unwrap()
+    }
+
     async fn exec_diagnostics_get(
         pool: &sqlx::PgPool,
         principal: &auth::Principal,
@@ -2547,16 +2556,7 @@ mod tests {
         stale_class: &str,
         requested_action: &str,
     ) -> serde_json::Value {
-        serde_json::json!({
-            "schema_version": "p080_reconcile_request_v1",
-            "target": {
-                "run_id": run_id,
-                "stage_id": stage_id,
-                "work_item_id": work_item_id,
-                "stale_class": stale_class,
-            },
-            "requested_action": requested_action,
-        })
+        reconcile_args(run_id, stage_id, work_item_id, stale_class, requested_action)
     }
 
     async fn set_rollout_control_row(
@@ -2629,14 +2629,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
         // reconcile.request: provide schema_version + diagnose_only action so the Operator
         // principal passes auth checks and reaches the live_disable gate.
-        let recon = execute(
+        let recon = exec_p080(
             "p080.reconcile.request.v1",
             reconcile_args("r", "s", "w", "acp_startup_stale", "diagnose_only"),
             &pool,
             &principal,
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(
             recon["schema_version"], "p080_error_response_v1",
             "reconcile.request: absent live_disable must return error response"
@@ -2653,14 +2652,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         // clear_permanent_hold: DEFECT-003 fix — schema_version is validated FIRST.
         // Missing schema_version → unsupported_version (not live_disabled), because the
         // version check runs before the rollout gate per proposal ordering lines 131-139.
-        let cph_no_schema = execute(
+        let cph_no_schema = exec_p080(
             "p080.clear_permanent_hold.v1",
             serde_json::json!({}),
             &pool,
             &principal,
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(
             cph_no_schema["schema_version"], "p080_error_response_v1",
             "clear_permanent_hold: missing schema_version must return error response"
@@ -2669,14 +2667,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
             "clear_permanent_hold: missing schema_version must return unsupported_version before live_disable");
 
         // clear_permanent_hold with valid schema_version → reaches live_disable gate.
-        let cph = execute(
+        let cph = exec_p080(
             "p080.clear_permanent_hold.v1",
             serde_json::json!({"schema_version": "p080_clear_permanent_hold_request_v1"}),
             &pool,
             &principal,
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(
             cph["schema_version"], "p080_error_response_v1",
             "clear_permanent_hold: absent live_disable must return error response"
@@ -2762,28 +2759,26 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         );
 
         // request_total_count=false → null
-        let r2 = execute(
+        let r2 = exec_p080(
             "p080.diagnostics.get.v1",
             serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1", "request_total_count": false}),
             &pool,
             &principal,
         )
-        .await
-        .unwrap();
+        .await;
         assert!(
             r2["page_info"]["total_count_exact"].is_null(),
             "false → null"
         );
 
         // request_total_count=true → numeric count (0 here, no rows)
-        let r3 = execute(
+        let r3 = exec_p080(
             "p080.diagnostics.get.v1",
             serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1", "request_total_count": true}),
             &pool,
             &principal,
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(
             r3["page_info"]["total_count_exact"], 0,
             "true → exact count"
@@ -2835,32 +2830,24 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         let principal = operator();
 
         // Missing schema_version on diagnostics.get must return unsupported_version.
-        let diag = execute(
+        let diag = exec_p080(
             "p080.diagnostics.get.v1",
             serde_json::json!({}),
             &pool,
             &principal,
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(diag["schema_version"], "p080_error_response_v1");
         assert_eq!(diag["code"], "unsupported_version");
 
         // Missing schema_version on reconcile.request must return unsupported_version.
-        let recon = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let recon = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "target": {
                     "run_id": "r", "stage_id": "s", "work_item_id": "w",
                     "stale_class": "acp_startup_stale"
                 },
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(recon["schema_version"], "p080_error_response_v1");
         assert_eq!(recon["code"], "unsupported_version");
     }
@@ -2881,20 +2868,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await
         .unwrap();
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            reconcile_args(
+        let result = exec_p080("p080.reconcile.request.v1", reconcile_args(
                 "00000000-0000-0000-0000-000000000001",
                 "stage-001",
                 "00000000-0000-0000-0000-000000000002",
                 "acp_startup_stale",
                 "diagnose_only",
-            ),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            ), &pool, &principal).await;
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["decision"], "diagnosed");
     }
@@ -2906,20 +2886,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 // Seeded rollout control leaves detection_only=disabled by default.
         let pool = seeded_pool().await;
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            reconcile_args(
+        let result = exec_p080("p080.reconcile.request.v1", reconcile_args(
                 "00000000-0000-0000-0000-000000000001",
                 "stage-001",
                 "00000000-0000-0000-0000-000000000002",
                 "acp_startup_stale",
                 "diagnose_only",
-            ),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            ), &pool, &principal).await;
         assert_eq!(
             result["schema_version"], "p080_error_response_v1",
             "diagnose_only must return error when detection_only is disabled"
@@ -2940,9 +2913,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 // Seed live_disable (disabled) so dispatch proceeds past the kill switch.
         let pool = seeded_pool().await;
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-001",
@@ -2952,12 +2923,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-key-001"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         // acp_startup_stale is seeded with enabled=false → class_disabled.
         assert_eq!(result["code"], "class_disabled");
@@ -2968,9 +2934,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     async fn p080_diagnose_only_rejects_dedup_key() {
         let pool = seeded_pool().await;
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-001",
@@ -2980,12 +2944,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "diagnose_only",
                 "operator_request_dedup_key": "should-be-rejected"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "invalid_field");
     }
@@ -2994,9 +2953,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     async fn p080_clear_permanent_hold_returns_action_disabled() {
         let pool = seeded_pool().await;
         let principal = operator();
-        let result = execute(
-            "p080.clear_permanent_hold.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.clear_permanent_hold.v1", serde_json::json!({
                 "schema_version": "p080_clear_permanent_hold_request_v1",
                 "target": {
                     "run_id": "run-001",
@@ -3005,12 +2962,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                     "stale_class": "acp_startup_stale"
                 },
                 "operator_request_dedup_key": "dedup-key-001"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "action_disabled_in_phase");
     }
@@ -3020,9 +2972,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         let pool = seeded_pool().await;
         let principal =
             auth::Principal::new("test-readonly", auth::PrincipalClass::ReadOnlyOperator);
-        let result = execute(
-            "p080.clear_permanent_hold.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.clear_permanent_hold.v1", serde_json::json!({
                 "schema_version": "p080_clear_permanent_hold_request_v1",
                 "target": {
                     "run_id": "run-001",
@@ -3031,12 +2981,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                     "stale_class": "acp_startup_stale"
                 },
                 "operator_request_dedup_key": "dedup-key-001"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "unauthorized_missing_capability");
         assert_eq!(
@@ -3097,20 +3042,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .unwrap();
 
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            reconcile_args(
+        let result = exec_p080("p080.reconcile.request.v1", reconcile_args(
                 "00000000-0000-0000-0000-000000000003",
                 "s-secret",
                 "00000000-0000-0000-0000-000000000004",
                 "acp_startup_stale",
                 "diagnose_only",
-            ),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            ), &pool, &principal).await;
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         // operator_message must be redacted — must not contain the bearer token.
         let op_msg = result["readback"]["operator_message"]
@@ -3170,20 +3108,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .unwrap();
 
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            reconcile_args(
+        let result = exec_p080("p080.reconcile.request.v1", reconcile_args(
                 "00000000-0000-0000-0000-000000000005",
                 "s-key",
                 "00000000-0000-0000-0000-000000000006",
                 "acp_startup_stale",
                 "diagnose_only",
-            ),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            ), &pool, &principal).await;
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         let readback = &result["readback"];
         assert!(
@@ -3245,20 +3176,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .unwrap();
 
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            reconcile_args(
+        let result = exec_p080("p080.reconcile.request.v1", reconcile_args(
                 "00000000-0000-0000-0000-000000000105",
                 "s-public-safe",
                 "00000000-0000-0000-0000-000000000106",
                 "acp_startup_stale",
                 "diagnose_only",
-            ),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            ), &pool, &principal).await;
 
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["readback"]["evidence_marker_hash"], marker_hash);
@@ -3351,20 +3275,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         let mut principal =
             auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator);
         principal.run_scope = Some(vec!["00000000-0000-0000-0000-000000000007".to_string()]);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            reconcile_args(
+        let result = exec_p080("p080.reconcile.request.v1", reconcile_args(
                 "00000000-0000-0000-0000-000000000007",
                 "stage-ro-01",
                 "00000000-0000-0000-0000-000000000008",
                 "acp_startup_stale",
                 "diagnose_only",
-            ),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            ), &pool, &principal).await;
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["decision"], "diagnosed");
     }
@@ -3376,9 +3293,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 // Seed live_disable (disabled) so dispatch proceeds to auth check.
         let pool = seeded_pool().await;
         let principal = auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-ro-02",
@@ -3388,12 +3303,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-ro-02"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         // Approved vocabulary: non-Operator calling repair_if_safe → unauthorized_missing_capability.
         assert_eq!(result["code"], "unauthorized_missing_capability");
@@ -3414,9 +3324,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
             .unwrap();
 
         let principal = auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-ro-sec002",
@@ -3426,12 +3334,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-ro-sec002"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         // Must get auth error, NOT live_disabled — rollout state must not leak.
         assert_eq!(result["code"], "unauthorized_missing_capability",
             "ReadOnlyOperator+repair_if_safe must return auth error regardless of live_disable state");
@@ -3458,20 +3361,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         // Scope only allows "run-authorized"; request targets "run-unauthorized".
         principal.run_scope = Some(vec!["run-authorized".to_string()]);
 
-        let result = execute(
-            "p080.reconcile.request.v1",
-            reconcile_args(
+        let result = exec_p080("p080.reconcile.request.v1", reconcile_args(
                 "run-unauthorized",
                 "stage-sec",
                 "wi-sec",
                 "acp_startup_stale",
                 "diagnose_only",
-            ),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            ), &pool, &principal).await;
 
         assert_eq!(
             result["code"],
@@ -3499,20 +3395,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         );
         principal.run_scope = Some(vec!["run-authorized".to_string()]);
 
-        let result = execute(
-            "p080.reconcile.request.v1",
-            reconcile_args(
+        let result = exec_p080("p080.reconcile.request.v1", reconcile_args(
                 "run-unauthorized",
                 "stage-sec",
                 "wi-sec",
                 "warmup_pending",
                 "diagnose_only",
-            ),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            ), &pool, &principal).await;
 
         assert_eq!(
             result["code"],
@@ -3542,9 +3431,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await
         .unwrap();
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "stage_id": "stage-001",
@@ -3552,12 +3439,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                     "stale_class": "acp_startup_stale"
                 },
                 "requested_action": "diagnose_only"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(result["code"], "invalid_field");
         assert_eq!(result["detail"]["field_path"], "target.run_id");
     }
@@ -3577,20 +3459,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await
         .unwrap();
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            reconcile_args(
+        let result = exec_p080("p080.reconcile.request.v1", reconcile_args(
                 "00000000-0000-0000-0000-000000000001",
                 "stage-001",
                 "00000000-0000-0000-0000-000000000002",
                 "not_a_valid_class",
                 "diagnose_only",
-            ),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            ), &pool, &principal).await;
         assert_eq!(result["code"], "invalid_field");
         assert_eq!(result["detail"]["field_path"], "target.stale_class");
     }
@@ -3603,9 +3478,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 // Seed with enabled=0 (default).
         let pool = seeded_pool().await;
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-p2-01",
@@ -3615,12 +3488,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-p2-01"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         // acp_startup_stale is seeded with enabled=false → class_disabled.
         assert_eq!(result["code"], "class_disabled");
@@ -3790,17 +3658,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         insert_stale_readback(&pool, "run-page-02", "stage-page-02", "wi-page-02").await;
 
         let principal = operator();
-        let first = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let first = exec_p080("p080.diagnostics.get.v1", serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "page_size": 1
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(first["items"].as_array().unwrap().len(), 1);
         assert_eq!(first["page_info"]["has_next_page"], true);
@@ -3809,18 +3670,11 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
             .expect("next cursor")
             .to_string();
 
-        let second = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let second = exec_p080("p080.diagnostics.get.v1", serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "page_size": 1,
                 "cursor": cursor
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(second["items"].as_array().unwrap().len(), 1);
         assert_eq!(second["page_info"]["has_next_page"], false);
@@ -3838,17 +3692,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         enable_rollout_class(&pool, "detection_only").await;
 
         let principal = operator();
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.diagnostics.get.v1", serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "cursor": "not-valid-hex"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "invalid_cursor");
@@ -3876,17 +3723,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         let cross_surface_cursor = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
 
         let principal = operator();
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.diagnostics.get.v1", serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "cursor": cross_surface_cursor
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "invalid_cursor");
@@ -3917,17 +3757,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         let wrong_tool_cursor = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
 
         let principal = operator();
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.diagnostics.get.v1", serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "cursor": wrong_tool_cursor
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "invalid_cursor");
@@ -3949,9 +3782,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         insert_stale_readback(&pool, "run-p2-02", "stage-p2-02", "wi-p2-02").await;
 
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-p2-02",
@@ -3961,12 +3792,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-p2-02"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["decision"], "race_aborted");
@@ -4041,9 +3867,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await;
 
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-p080-mcp-repair",
@@ -4053,12 +3877,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-p080-mcp-repair"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["decision"], "repaired");
@@ -4168,15 +3987,11 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
             "operator_request_dedup_key": "dedup-p2-03"
         });
 
-        let first = execute("p080.reconcile.request.v1", req.clone(), &pool, &principal)
-            .await
-            .unwrap();
+        let first = exec_p080("p080.reconcile.request.v1", req.clone(), &pool, &principal).await;
         assert_eq!(first["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(first["decision"], "repaired");
 
-        let second = execute("p080.reconcile.request.v1", req.clone(), &pool, &principal)
-            .await
-            .unwrap();
+        let second = exec_p080("p080.reconcile.request.v1", req.clone(), &pool, &principal).await;
         assert_eq!(second, first);
 
         let repaired_events: i64 = sqlx::query_scalar(
@@ -4206,20 +4021,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await;
 
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            reconcile_args(
+        let result = exec_p080("p080.reconcile.request.v1", reconcile_args(
                 "00000000-0000-0000-0000-000000080201",
                 "stage-predicate-read-01",
                 "00000000-0000-0000-0000-000000080202",
                 "scheduler_ownership_drift",
                 "diagnose_only",
-            ),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            ), &pool, &principal).await;
 
         assert_eq!(result["decision"], "diagnosed");
         let marker = result["readback"]["evidence_marker_hash"]
@@ -4263,9 +4071,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         )
         .await
         .unwrap();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-sched-01",
@@ -4276,12 +4082,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-sched-01",
                 "expected_predicate_hash": predicate_hash
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["schema_version"], "p080_reconcile_response_v1");
         assert_eq!(result["decision"], "repaired");
@@ -4338,9 +4139,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await;
 
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-sched-02",
@@ -4350,12 +4149,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-sched-02"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "rollout_disabled");
@@ -4407,9 +4201,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .unwrap();
 
         let principal = operator();
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-predicate-witness-01",
@@ -4420,12 +4212,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-predicate-witness-01",
                 "expected_predicate_hash": stale_hash
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "predicate_revalidation_failed");
@@ -4450,9 +4237,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
         let principal = operator();
         let dedup_key = "dedup-fp-conflict-01";
-        let first = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let first = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-fp-01",
@@ -4462,17 +4247,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(first["decision"], "repaired");
 
-        let second = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let second = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-fp-02",
@@ -4482,12 +4260,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(second["schema_version"], "p080_error_response_v1");
         assert_eq!(second["code"], "idempotency_conflict");
 
@@ -4521,9 +4294,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
             "stage-predicate-01",
             "different-work-item",
         );
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-predicate-01",
@@ -4534,12 +4305,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": "dedup-predicate-mismatch-01",
                 "expected_predicate_hash": wrong_hash
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["schema_version"], "p080_error_response_v1");
         assert_eq!(result["code"], "predicate_revalidation_failed");
@@ -4581,9 +4347,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         let dedup_key = "dedup-fp-conflict-01";
 
         // Phase 1: every repair_if_safe returns action_disabled_in_phase.
-        let first = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let first = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-fp-01",
@@ -4593,19 +4357,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(first["code"], "rollout_disabled");
 
         // Same dedup_key, different run_id — still returns rollout_disabled
         // because the Phase 1 gate fires before any dedup logic.
-        let second = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let second = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-fp-02",
@@ -4615,12 +4372,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(second["schema_version"], "p080_error_response_v1");
         // Phase 1 gate fires before any dedup or fingerprint check.
         assert_eq!(second["code"], "rollout_disabled");
@@ -4641,9 +4393,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         let dedup_key = "dedup-fp-conflict-01";
 
         // Phase 1: every repair_if_safe returns rollout_disabled.
-        let first = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let first = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-fp-01",
@@ -4653,19 +4403,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(first["code"], "rollout_disabled");
 
         // Same dedup_key, different run_id — still returns rollout_disabled
         // because the Phase 1 gate fires before any dedup or fingerprint check.
-        let second = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let second = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-fp-02",
@@ -4675,12 +4418,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(second["schema_version"], "p080_error_response_v1");
         // Phase 1 gate fires before any dedup or fingerprint check.
         assert_eq!(second["code"], "rollout_disabled");
@@ -4700,9 +4438,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         let principal = operator();
         let dedup_key = "dedup-ld-fence-01";
 
-        let first = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let first = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-ld-01",
@@ -4712,12 +4448,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         // acp_startup_stale enabled, repair phase not reached → rollout_disabled.
         assert_eq!(first["code"], "rollout_disabled");
 
@@ -4726,9 +4457,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
             .await
             .unwrap();
 
-        let second = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let second = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "target": {
                     "run_id": "run-ld-01",
@@ -4738,12 +4467,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                 },
                 "requested_action": "repair_if_safe",
                 "operator_request_dedup_key": dedup_key
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         // Rollout gate fires before any fence check — live_disable fence is Phase 2+ only.
         assert_eq!(second["code"], "rollout_disabled");
     }
@@ -4762,17 +4486,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         // Scoped principal: run_scope includes the target run_id.
         let mut principal = auth::Principal::new("ro-test", auth::PrincipalClass::ReadOnlyOperator);
         principal.run_scope = Some(vec!["run-scope-01".to_string()]);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.diagnostics.get.v1", serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "filter": { "run_id": "run-scope-01" }
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(result["schema_version"], "p080_diagnostics_get_response_v1");
         assert_eq!(result["items"].as_array().unwrap().len(), 0);
     }
@@ -4785,27 +4502,19 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         enable_rollout_class(&pool, "detection_only").await;
         let principal = auth::Principal::new("ro-test", auth::PrincipalClass::ReadOnlyOperator);
         // With run_id: still rejected — no run_scope configured.
-        let with_run_id = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let with_run_id = exec_p080("p080.diagnostics.get.v1", serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "filter": { "run_id": "run-scope-01" }
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(with_run_id["code"], "unauthorized_missing_capability");
         // Without run_id: also rejected.
-        let without_run_id = execute(
+        let without_run_id = exec_p080(
             "p080.diagnostics.get.v1",
             serde_json::json!({ "schema_version": "p080_diagnostics_get_request_v1" }),
             &pool,
             &principal,
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(without_run_id["code"], "unauthorized_missing_capability");
     }
 
@@ -4816,17 +4525,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.diagnostics.get.v1", serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "unknown_key": "value"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(
             result["code"], "unknown_field",
             "diagnostics.get must reject unknown top-level fields"
@@ -4838,9 +4540,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     async fn p080_reconcile_request_rejects_unknown_top_level_field() {
         let pool = seeded_pool().await;
         let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "requested_action": "diagnose_only",
                 "target": {
@@ -4850,12 +4550,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                     "stale_class": "acp_startup_stale"
                 },
                 "injected_extra": "bad"
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
         assert_eq!(
             result["code"], "unknown_field",
             "reconcile.request must reject unknown top-level fields"
@@ -4869,20 +4564,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         enable_rollout_class(&pool, "detection_only").await;
         let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
 
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.diagnostics.get.v1", serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "filter": {
                     "run_id": "run-1",
                     "unexpected_nested": "bad"
                 }
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["code"], "unknown_field");
         assert_eq!(result["detail"]["field_path"], "filter.unexpected_nested");
@@ -4893,9 +4581,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         let pool = seeded_pool().await;
         let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
 
-        let result = execute(
-            "p080.reconcile.request.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
                 "schema_version": "p080_reconcile_request_v1",
                 "requested_action": "diagnose_only",
                 "target": {
@@ -4905,12 +4591,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
                     "stale_class": "acp_startup_stale",
                     "unexpected_nested": "bad"
                 }
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["code"], "unknown_field");
         assert_eq!(result["detail"]["field_path"], "target.unexpected_nested");
@@ -4922,19 +4603,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         enable_rollout_class(&pool, "detection_only").await;
         let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
 
-        let result = execute(
-            "p080.diagnostics.get.v1",
-            serde_json::json!({
+        let result = exec_p080("p080.diagnostics.get.v1", serde_json::json!({
                 "schema_version": "p080_diagnostics_get_request_v1",
                 "filter": {
                     "run_id": ""
                 }
-            }),
-            &pool,
-            &principal,
-        )
-        .await
-        .unwrap();
+            }), &pool, &principal).await;
 
         assert_eq!(result["code"], "invalid_field");
         assert_eq!(result["detail"]["field_path"], "filter.run_id");
