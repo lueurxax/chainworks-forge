@@ -3451,15 +3451,7 @@ impl CommandHandler {
                         idea
                     } else {
                         let error = anyhow!("Idea {} not found", c.idea_id);
-                        command_journal::fail_entry_tx(
-                            &mut tx,
-                            &journal.id,
-                            Utc::now(),
-                            &error.to_string(),
-                        )
-                        .await?;
-                        tx.commit().await?;
-                        db::pool::log_write_transaction("command.StartRun", tx_started);
+                        fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.StartRun", tx_started).await?;
                         return Err(error);
                     };
                     (Some(tx), idea)
@@ -3481,15 +3473,7 @@ impl CommandHandler {
                     Err(error) => {
                         let message = format!("review_routing_json: {error}");
                         if let Some(mut tx) = reservation.take() {
-                            command_journal::fail_entry_tx(
-                                &mut tx,
-                                &journal.id,
-                                Utc::now(),
-                                &message,
-                            )
-                            .await?;
-                            tx.commit().await?;
-                            db::pool::log_write_transaction("command.StartRun", tx_started);
+                            fail_journal_and_commit_tx(tx, &journal.id, &message, "command.StartRun", tx_started).await?;
                         } else {
                             self.record_failed_command_transaction(
                                 journal,
@@ -3849,15 +3833,7 @@ impl CommandHandler {
                     approval
                 } else {
                     let error = anyhow!("No pending approval for stage {}", c.stage_id);
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &error.to_string(),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction("command.ApproveStage", tx_started);
+                    fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ApproveStage", tx_started).await?;
                     return Err(error);
                 };
 
@@ -4007,15 +3983,7 @@ impl CommandHandler {
                     approval
                 } else {
                     let error = anyhow!("No pending approval for stage {}", c.stage_id);
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &error.to_string(),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction("command.RejectStage", tx_started);
+                    fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.RejectStage", tx_started).await?;
                     return Err(error);
                 };
 
@@ -5659,15 +5627,7 @@ impl CommandHandler {
                         .await
                         .ok();
                     }
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &error.to_string(),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction("command.CancelRun", tx_started);
+                    fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.CancelRun", tx_started).await?;
                     return Err(error);
                 };
 
@@ -5684,15 +5644,7 @@ impl CommandHandler {
                         .await
                         .ok();
                     }
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &error.to_string(),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction("command.CancelRun", tx_started);
+                    fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.CancelRun", tx_started).await?;
                     return Err(error);
                 }
 
@@ -5711,15 +5663,7 @@ impl CommandHandler {
                         .await
                         .ok();
                     }
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &ledger_err.to_string(),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction("command.CancelRun", tx_started);
+                    fail_journal_and_commit_tx(tx, &journal.id, &ledger_err.to_string(), "command.CancelRun", tx_started).await?;
                     return Err(ledger_err);
                 }
 
@@ -5854,18 +5798,7 @@ impl CommandHandler {
                     let error = anyhow!(
                         "Confirmation run_id mismatch: confirmation belongs to a different run"
                     );
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &error.to_string(),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction(
-                        "command.ResolveLeadMediationConfirmation",
-                        tx_started,
-                    );
+                    fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ResolveLeadMediationConfirmation", tx_started).await?;
                     return Err(error);
                 }
 
@@ -5876,18 +5809,7 @@ impl CommandHandler {
                             "Idempotency key mismatch for confirmation {}",
                             c.confirmation_subject_id,
                         );
-                        command_journal::fail_entry_tx(
-                            &mut tx,
-                            &journal.id,
-                            Utc::now(),
-                            &error.to_string(),
-                        )
-                        .await?;
-                        tx.commit().await?;
-                        db::pool::log_write_transaction(
-                            "command.ResolveLeadMediationConfirmation",
-                            tx_started,
-                        );
+                        fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ResolveLeadMediationConfirmation", tx_started).await?;
                         return Err(error);
                     }
                 }
@@ -5919,18 +5841,7 @@ impl CommandHandler {
                         "confirmation status is '{}' (not pending)",
                         confirmation.status,
                     );
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &format!("stale_or_terminal: {}", reason),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction(
-                        "command.ResolveLeadMediationConfirmation",
-                        tx_started,
-                    );
+                    fail_journal_and_commit_tx(tx, &journal.id, &format!("stale_or_terminal: {}", reason), "command.ResolveLeadMediationConfirmation", tx_started).await?;
                     return Ok(CommandResult::LeadMediationConfirmationStaleOrTerminal {
                         confirmation_subject_id: c.confirmation_subject_id,
                         reason,
@@ -5948,18 +5859,7 @@ impl CommandHandler {
                         "Conflict fingerprint mismatch detail"
                     );
                     let error = anyhow!("Conflict fingerprint mismatch (stale_or_superseded)");
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &error.to_string(),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction(
-                        "command.ResolveLeadMediationConfirmation",
-                        tx_started,
-                    );
+                    fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ResolveLeadMediationConfirmation", tx_started).await?;
                     return Err(error);
                 }
 
@@ -5983,18 +5883,7 @@ impl CommandHandler {
                     // Confirmation was concurrently resolved, expired, or superseded.
                     // DEF-002: Return typed stale_or_terminal result.
                     let reason = "concurrent resolution (CAS guard blocked update)".to_string();
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &format!("stale_or_terminal: {}", reason),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction(
-                        "command.ResolveLeadMediationConfirmation",
-                        tx_started,
-                    );
+                    fail_journal_and_commit_tx(tx, &journal.id, &format!("stale_or_terminal: {}", reason), "command.ResolveLeadMediationConfirmation", tx_started).await?;
                     return Ok(CommandResult::LeadMediationConfirmationStaleOrTerminal {
                         confirmation_subject_id: c.confirmation_subject_id,
                         reason,
@@ -7162,15 +7051,7 @@ impl CommandHandler {
         let run = match run {
             Ok(run) => run,
             Err(error) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    &error.to_string(),
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ConsumeProviderQuotaHold", tx_started);
+                fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ConsumeProviderQuotaHold", tx_started).await?;
                 return Err(error);
             }
         };
@@ -7196,15 +7077,7 @@ impl CommandHandler {
             Some(stage) => stage,
             None => {
                 let error = anyhow!("Stage {} not found", c.stage_id);
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    &error.to_string(),
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ConsumeProviderQuotaHold", tx_started);
+                fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ConsumeProviderQuotaHold", tx_started).await?;
                 return Err(error);
             }
         };
@@ -8659,15 +8532,7 @@ impl CommandHandler {
                 )
                 .await
                 .ok();
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    &col_err.to_string(),
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                fail_journal_and_commit_tx(tx, &journal.id, &col_err.to_string(), "command.ShutdownProviderSession", tx_started).await?;
                 return Err(col_err);
             }
             Ok(_) => {}
@@ -8857,15 +8722,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                     )
                     .await
                     .ok();
-                    command_journal::fail_entry_tx(
-                        &mut tx,
-                        &journal.id,
-                        Utc::now(),
-                        &e.to_string(),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                    fail_journal_and_commit_tx(tx, &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started).await?;
                     return Err(e);
                 }
                 Ok(false) => {
@@ -9430,15 +9287,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             )
             .await
             .ok();
-            command_journal::fail_entry_tx(
-                &mut tx,
-                &journal.id,
-                Utc::now(),
-                "ENFORCEMENT_TRANSITION_DENIED: disabled to enforce is not valid; transition through permissive first",
-            )
-            .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
+            fail_journal_and_commit_tx(tx, &journal.id, "ENFORCEMENT_TRANSITION_DENIED: disabled to enforce is not valid; transition through permissive first", "command.P083SetEnforcementMode", tx_started).await?;
             anyhow::bail!(
                 "ENFORCEMENT_TRANSITION_DENIED: cannot transition directly from disabled to enforce; use permissive first"
             );
@@ -9695,15 +9544,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 )
                 .await
                 .ok();
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    &error.to_string(),
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.RetryRun", tx_started);
+                fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.RetryRun", tx_started).await?;
                 return Err(error);
             }
         };
@@ -9984,15 +9825,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 )
                 .await
                 .ok();
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    &error.to_string(),
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
+                fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started).await?;
                 return Err(error);
             }
         };
@@ -10081,15 +9914,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 )
                 .await
                 .ok();
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    &error.to_string(),
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
+                fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started).await?;
                 return Err(error);
             }
             db::repos::side_effects::DispositionOutcome::NotApplicable => {
@@ -10106,15 +9931,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 )
                 .await
                 .ok();
-                command_journal::fail_entry_tx(
-                    &mut tx,
-                    &journal.id,
-                    Utc::now(),
-                    &error.to_string(),
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
+                fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started).await?;
                 return Err(error);
             }
         }
@@ -10887,6 +10704,20 @@ fn idempotency_outcome_i64(
                 field
             )
         })
+}
+
+
+async fn fail_journal_and_commit_tx(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    journal_id: &str,
+    error: &str,
+    tx_label: &str,
+    tx_started: Instant,
+) -> Result<()> {
+    command_journal::fail_entry_tx(&mut tx, journal_id, Utc::now(), error).await?;
+    tx.commit().await?;
+    db::pool::log_write_transaction(tx_label, tx_started);
+    Ok(())
 }
 
 async fn fail_journal_on_idempotency_cas_failure(
