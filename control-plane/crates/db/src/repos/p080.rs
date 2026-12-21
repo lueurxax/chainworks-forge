@@ -217,6 +217,13 @@ async fn upsert_readback_heartbeat_tx(
     Ok(())
 }
 
+const INSERT_RECONCILIATION_EVENT_SQL: &str = r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS id, ($2)::text AS run_id, ($3)::text AS stage_id, ($4)::text AS work_item_id, ($5)::text AS stale_class, ($6)::text AS repair_action, ($7)::text AS hold_reason, ($8)::text AS predicate_hash, ($9)::bigint AS recurrence_epoch, ($10)::text AS decision, ($11)::text AS event_source, ($12)::text AS created_at, ('{}')::text AS details_json, ($13)::text AS initiating_principal_id, ($14)::text AS repair_idempotency_key
+)
+INSERT INTO p080_reconciliation_events_v1 (id,run_id,stage_id,work_item_id,stale_class,repair_action,hold_reason,predicate_hash,recurrence_epoch,decision,event_source,created_at,details_json,initiating_principal_id,repair_idempotency_key)
+    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.work_item_id,excluded.stale_class,excluded.repair_action,excluded.hold_reason,excluded.predicate_hash,excluded.recurrence_epoch,excluded.decision,excluded.event_source,excluded.created_at,excluded.details_json,excluded.initiating_principal_id,excluded.repair_idempotency_key FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM p080_reconciliation_events_v1 WHERE (p080_reconciliation_events_v1.id=excluded.id) OR (p080_reconciliation_events_v1.repair_idempotency_key=excluded.repair_idempotency_key AND (p080_reconciliation_events_v1.decision = 'repaired') AND (excluded.decision = 'repaired')))"#;
+
 macro_rules! readback_heartbeat_select {
     ($tail:literal) => {
         concat!(
@@ -1619,14 +1626,7 @@ pub async fn insert_reconciliation_event(
     repair_idempotency_key: Option<&str>,
 ) -> Result<()> {
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"p080.insert_reconciliation_event").await?;
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ($2)::text AS run_id, ($3)::text AS stage_id, ($4)::text AS work_item_id, ($5)::text AS stale_class, ($6)::text AS repair_action, ($7)::text AS hold_reason, ($8)::text AS predicate_hash, ($9)::bigint AS recurrence_epoch, ($10)::text AS decision, ($11)::text AS event_source, ($12)::text AS created_at, ('{}')::text AS details_json, ($13)::text AS initiating_principal_id, ($14)::text AS repair_idempotency_key
-)
-INSERT INTO p080_reconciliation_events_v1 (id,run_id,stage_id,work_item_id,stale_class,repair_action,hold_reason,predicate_hash,recurrence_epoch,decision,event_source,created_at,details_json,initiating_principal_id,repair_idempotency_key)
-    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.work_item_id,excluded.stale_class,excluded.repair_action,excluded.hold_reason,excluded.predicate_hash,excluded.recurrence_epoch,excluded.decision,excluded.event_source,excluded.created_at,excluded.details_json,excluded.initiating_principal_id,excluded.repair_idempotency_key FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_reconciliation_events_v1 WHERE (p080_reconciliation_events_v1.id=excluded.id) OR (p080_reconciliation_events_v1.repair_idempotency_key=excluded.repair_idempotency_key AND (p080_reconciliation_events_v1.decision = 'repaired') AND (excluded.decision = 'repaired')))"#,
-    )
+    sqlx::query(INSERT_RECONCILIATION_EVENT_SQL)
     .bind(id)
     .bind(run_id)
     .bind(stage_id)
@@ -1941,14 +1941,7 @@ pub async fn insert_event_and_upsert_readback_atomic(
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "p080.insert_event_and_upsert_readback_atomic").await.context("p080 atomic write: begin tx")?;
 
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ($2)::text AS run_id, ($3)::text AS stage_id, ($4)::text AS work_item_id, ($5)::text AS stale_class, ($6)::text AS repair_action, ($7)::text AS hold_reason, ($8)::text AS predicate_hash, ($9)::bigint AS recurrence_epoch, ($10)::text AS decision, ($11)::text AS event_source, ($12)::text AS created_at, ('{}')::text AS details_json, ($13)::text AS initiating_principal_id, ($14)::text AS repair_idempotency_key
-)
-INSERT INTO p080_reconciliation_events_v1 (id,run_id,stage_id,work_item_id,stale_class,repair_action,hold_reason,predicate_hash,recurrence_epoch,decision,event_source,created_at,details_json,initiating_principal_id,repair_idempotency_key)
-    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.work_item_id,excluded.stale_class,excluded.repair_action,excluded.hold_reason,excluded.predicate_hash,excluded.recurrence_epoch,excluded.decision,excluded.event_source,excluded.created_at,excluded.details_json,excluded.initiating_principal_id,excluded.repair_idempotency_key FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_reconciliation_events_v1 WHERE (p080_reconciliation_events_v1.id=excluded.id) OR (p080_reconciliation_events_v1.repair_idempotency_key=excluded.repair_idempotency_key AND (p080_reconciliation_events_v1.decision = 'repaired') AND (excluded.decision = 'repaired')))"#,
-    )
+    sqlx::query(INSERT_RECONCILIATION_EVENT_SQL)
     .bind(event_id)
     .bind(run_id)
     .bind(stage_id)
@@ -2635,22 +2628,17 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
     validate_readback_json_for_write(&readback_json)
         .with_context(|| format!("p080 repair_{stale_class}: readback validation failed"))?;
 
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ($2)::text AS run_id, ($3)::text AS stage_id, ($4)::text AS work_item_id, ($5)::text AS stale_class, ($6)::text AS repair_action, ('none')::text AS hold_reason, ($7)::text AS predicate_hash, ($8)::bigint AS recurrence_epoch, ('repaired')::text AS decision, ($9)::text AS event_source, ($10)::text AS created_at, ('{}')::text AS details_json, ($11)::text AS initiating_principal_id, ($12)::text AS repair_idempotency_key
-)
-INSERT INTO p080_reconciliation_events_v1 (id,run_id,stage_id,work_item_id,stale_class,repair_action,hold_reason,predicate_hash,recurrence_epoch,decision,event_source,created_at,details_json,initiating_principal_id,repair_idempotency_key)
-    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.work_item_id,excluded.stale_class,excluded.repair_action,excluded.hold_reason,excluded.predicate_hash,excluded.recurrence_epoch,excluded.decision,excluded.event_source,excluded.created_at,excluded.details_json,excluded.initiating_principal_id,excluded.repair_idempotency_key FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_reconciliation_events_v1 WHERE (p080_reconciliation_events_v1.id=excluded.id) OR (p080_reconciliation_events_v1.repair_idempotency_key=excluded.repair_idempotency_key AND (p080_reconciliation_events_v1.decision = 'repaired') AND (excluded.decision = 'repaired')))"#,
-    )
+    sqlx::query(INSERT_RECONCILIATION_EVENT_SQL)
     .bind(&event_id)
     .bind(run_id)
     .bind(stage_id)
     .bind(work_item_id)
     .bind(stale_class)
     .bind(repair_action)
+    .bind("none")
     .bind(&predicate_hash)
     .bind(next_epoch)
+    .bind("repaired")
     .bind(event_source)
     .bind(&now_str)
     .bind(initiating_principal_id)
