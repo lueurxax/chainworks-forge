@@ -9465,7 +9465,7 @@ impl BackgroundExecutor {
     }
 
     async fn mark_duplicate_prompt_prevented(&self, continuation_id: &str) -> Result<()> {
-        update_continuation_status(
+        db::repos::agent_work_continuations::update_continuation_status(
             &self.pool,
             continuation_id,
             "needs_continuation_reconciliation",

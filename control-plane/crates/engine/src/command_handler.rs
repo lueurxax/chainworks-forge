@@ -4137,7 +4137,7 @@ impl CommandHandler {
                                 .await?
                                 .into());
                         } else if existing.lease_state == "failed" {
-                            bail_idempotency_terminal_failure(retry_req_id_str, &existing)?;
+                            bail_idempotency_terminal_failure(retry_req_id_str, &existing, "unknown")?;
                         } else if existing.lease_state == "pending" {
                             ensure_pending_lease_expired(&existing.expires_at, now, "retry", &retry_req_id_str)?;
                         }
@@ -4240,7 +4240,7 @@ impl CommandHandler {
                                 .await?
                                 .into());
                         } else if existing.lease_state == "failed" {
-                            bail_idempotency_terminal_failure(req_id, &existing)?;
+                            bail_idempotency_terminal_failure(req_id, &existing, "")?;
                         } else if existing.lease_state == "pending" {
                             ensure_pending_lease_expired(&existing.expires_at, now, "retry", &req_id)?;
                         }
@@ -5381,7 +5381,7 @@ impl CommandHandler {
                         } else if existing.lease_state == "failed" {
                             // Per recovery_rules.failed_terminal: replay the failure so the caller
                             // gets a typed terminal denial rather than a confusing unique-constraint error.
-                            bail_idempotency_terminal_failure(req_id, &existing)?;
+                            bail_idempotency_terminal_failure(req_id, &existing, "")?;
                         } else if existing.lease_state == "pending" {
                             ensure_pending_lease_expired(&existing.expires_at, now, "cancel", &req_id)?;
                         }
@@ -5987,7 +5987,7 @@ impl CommandHandler {
                                 Box::pin(approval_replay(&self.pool, &existing, &c)).await?;
                             return Err(replay.into());
                         } else if existing.lease_state == "failed" {
-                            bail_idempotency_terminal_failure(req_id, &existing)?;
+                            bail_idempotency_terminal_failure(req_id, &existing, "")?;
                         } else if existing.lease_state == "pending" {
                             ensure_pending_lease_expired(&existing.expires_at, now, "approval resolution", &req_id)?;
                         }
@@ -10189,8 +10189,9 @@ fn ensure_idempotency_intent_matches_short(
 fn bail_idempotency_terminal_failure(
     request_id: &str,
     existing: &command_idempotency::CommandIdempotencyLease,
+    default_code: &str,
 ) -> Result<()> {
-    let failure_code = existing.failure_code.clone().unwrap_or_default();
+    let failure_code = existing.failure_code.as_deref().unwrap_or(default_code);
     anyhow::bail!(
         "IDEMPOTENCY_TERMINAL_FAILURE: request_id {} previously failed with code '{}'; submit a new request_id to retry",
         request_id,

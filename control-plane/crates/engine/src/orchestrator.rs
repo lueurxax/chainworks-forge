@@ -579,7 +579,7 @@ impl Orchestrator {
     }
 
     fn new_pending_invoke_item(
-        id: domain::ids::WorkItemId,
+        id: String,
         payload_json: String,
         run_id: RunId,
         stage_id: &str,
