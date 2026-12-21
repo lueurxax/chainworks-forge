@@ -41,15 +41,23 @@ async fn accepted() -> Result<Fixture> {
     Ok(f)
 }
 
+async fn receipts(f: &Fixture) -> Result<Vec<(String, i64, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT principal_id,policy_version,sources_json FROM public.principal_release_admissions
+         WHERE store_id=$1 AND run_id=$2 ORDER BY policy_version",
+    )
+    .bind(&f.store)
+    .bind(f.run.to_string())
+    .fetch_all(&f.owner)
+    .await?)
+}
+
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn memberships_page_without_any_available_local_connection() -> Result<()> {
     let f = accepted().await?;
     let reader = f.reader("owner-reader");
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
+    let held = f.hold_local().await?;
     tokio::time::timeout(
         Duration::from_millis(1500),
         db::repos::artifact_contracts::expire_overrides_for_stage(&f.pool, f.run, "done"),
@@ -95,11 +103,7 @@ async fn owner_loss_does_not_expose_a_local_copy_and_revocation_survives_restart
     assert!(list(&f.pool, &reader, &req).await.is_err());
     f.reopen().await?;
     assert_eq!(list(&f.pool, &reader, &req).await?.items.len(), 1);
-    let rule = PolicyRule {
-        recipient: reader.clone(),
-        source_name: "proposal_review_cursor_0".into(),
-        allowed: false,
-    };
+    let rule = rule(&reader, "proposal_review_cursor_0", false);
     access::configure(&f.pool, f.run, 0, &[rule]).await?;
     f.reopen().await?;
     for after in [None, first.next_after] {
@@ -129,10 +133,7 @@ async fn owner_rejects_replaced_revision_even_with_intact_local_bytes() -> Resul
         .bind(&f.store).bind(f.run.to_string()).execute(&f.owner).await?;
     assert_eq!(changed.rows_affected(), 1);
     let err = list(&f.pool, &reader, &request()).await.unwrap_err();
-    assert!(matches!(
-        err.downcast_ref::<storage::StorageError>(),
-        Some(storage::StorageError::Integrity)
-    ));
+    assert_err_is!(err, storage::StorageError, storage::StorageError::Integrity);
     f.finish().await
 }
 
@@ -170,11 +171,7 @@ async fn membership_and_principal_preparation_yield_and_recheck_after_control_co
         .await
         .context("slow graph preparation blocked the control writer")??;
         if revoke {
-            let rules = serde_json::to_string(&[PolicyRule {
-                recipient: reader.clone(),
-                source_name: roots[0].name.clone(),
-                allowed: false,
-            }])?;
+            let rules = serde_json::to_string(&[rule(&reader, &roots[0].name, false)])?;
             sqlx::query(
                 "INSERT INTO review_source_access_policies(run_id,version,rules_json,updated_at)
                          VALUES($1,1,$2,'now')",
@@ -201,10 +198,11 @@ async fn membership_and_principal_preparation_yield_and_recheck_after_control_co
         let receipt = admission.await?;
         if revoke {
             assert!(current.items.is_empty() && current.next_after.is_none());
-            assert!(matches!(
-                receipt.unwrap_err().downcast_ref::<access::AccessError>(),
-                Some(access::AccessError::NotFound)
-            ));
+            assert_err_is!(
+                receipt.unwrap_err(),
+                access::AccessError,
+                access::AccessError::NotFound
+            );
         } else {
             assert_eq!(current.items[0].sources, *roots);
             assert_eq!(current.next_after, page.next_after);
@@ -230,11 +228,7 @@ async fn principal_release_retries_run_conflict_with_exact_receipt_and_rejects_r
         let reader = f.reader("owner-reader");
         let page = list(&f.pool, &reader, &request()).await?;
         let roots = &page.items[0].sources;
-        let rule = PolicyRule {
-            recipient: reader.clone(),
-            source_name: roots[0].name.clone(),
-            allowed: true,
-        };
+        let rule = rule(&reader, &roots[0].name, true);
         let version = access::configure(&f.pool, f.run, 0, &[rule]).await?;
         let original = access::authorize(&f.pool, &reader, roots).await?;
         assert_eq!(original.policy_version, version);
@@ -295,19 +289,13 @@ async fn principal_release_retries_run_conflict_with_exact_receipt_and_rejects_r
         }
         transition.commit().await?;
         let result = admission.await;
-        let receipts: Vec<(String, i64, String)> = sqlx::query_as(
-            "SELECT principal_id,policy_version,sources_json FROM public.principal_release_admissions
-             WHERE store_id=$1 AND run_id=$2",
-        )
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .fetch_all(&f.owner)
-        .await?;
+        let receipts = receipts(&f).await?;
         if changed_policy {
-            assert!(matches!(
-                result.unwrap_err().downcast_ref::<access::AccessError>(),
-                Some(access::AccessError::StaleAuthorization)
-            ));
+            assert_err_is!(
+                result.unwrap_err(),
+                access::AccessError,
+                access::AccessError::StaleAuthorization
+            );
             assert!(receipts.is_empty());
             let fresh = access::authorize(&f.pool, &reader, roots).await?;
             assert_eq!(fresh.policy_version, version + 1);
@@ -340,15 +328,9 @@ async fn release_uses_exact_receipt_without_local_storage_and_rechecks_policy() 
     let denied = access::admit_release(&f.pool, &reader, &foreign, None)
         .await
         .unwrap_err();
-    assert!(matches!(
-        denied.downcast_ref::<access::AccessError>(),
-        Some(access::AccessError::NotFound)
-    ));
+    assert_err_is!(denied, access::AccessError, access::AccessError::NotFound);
     let original = access::authorize(&f.pool, &reader, roots).await?;
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
+    let held = f.hold_local().await?;
     let admitted = tokio::time::timeout(
         Duration::from_millis(1500),
         access::admit_release(&f.pool, &reader, roots, Some(&original)),
@@ -357,19 +339,16 @@ async fn release_uses_exact_receipt_without_local_storage_and_rechecks_policy() 
     .context("reader admission waited on the local pool")??;
     assert_eq!(admitted, original);
     drop(held);
-    let mut rule = PolicyRule {
-        recipient: reader.clone(),
-        source_name: roots[0].name.clone(),
-        allowed: true,
-    };
+    let mut rule = rule(&reader, &roots[0].name, true);
     let version = access::configure(&f.pool, f.run, 0, std::slice::from_ref(&rule)).await?;
     let stale = access::admit_release(&f.pool, &reader, roots, Some(&original))
         .await
         .unwrap_err();
-    assert!(matches!(
-        stale.downcast_ref::<access::AccessError>(),
-        Some(access::AccessError::StaleAuthorization)
-    ));
+    assert_err_is!(
+        stale,
+        access::AccessError,
+        access::AccessError::StaleAuthorization
+    );
     let granted = access::admit_release(&f.pool, &reader, roots, None).await?;
     assert_eq!(granted.policy_version, version);
     rule.allowed = false;
@@ -380,14 +359,7 @@ async fn release_uses_exact_receipt_without_local_storage_and_rechecks_policy() 
             .await
             .is_err()
     );
-    let receipts: Vec<(String, i64, String)> = sqlx::query_as(
-        "SELECT principal_id,policy_version,sources_json FROM public.principal_release_admissions
-         WHERE store_id=$1 AND run_id=$2 ORDER BY policy_version",
-    )
-    .bind(&f.store)
-    .bind(f.run.to_string())
-    .fetch_all(&f.owner)
-    .await?;
+    let receipts = receipts(&f).await?;
     let expected = serde_json::to_string(
         &roots
             .iter()
@@ -523,10 +495,7 @@ async fn inline_membership_preserves_decision_provenance_without_a_local_connect
         ..request()
     };
     assert_eq!(list(&f.pool, &reader, &req).await?.items.len(), 2);
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
+    let held = f.hold_local().await?;
     let page = tokio::time::timeout(Duration::from_millis(1500), list(&f.pool, &reader, &req))
         .await
         .context("inline membership waited on the local pool")??;
