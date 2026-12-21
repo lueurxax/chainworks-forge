@@ -211,6 +211,18 @@ fn public_repair_slot_error(error: &anyhow::Error) -> anyhow::Error {
     }
 }
 
+async fn fail_repair_journal_tx(
+    mut tx: crate::writer::QueuedTransaction,
+    journal_id: &str,
+    journal_error: &str,
+    return_error: String,
+) -> Result<RepairSlotResult> {
+    crate::repos::command_journal::fail_entry_tx(&mut tx, journal_id, Utc::now(), journal_error)
+        .await?;
+    tx.commit().await?;
+    Err(anyhow!(return_error))
+}
+
 async fn repair_slot_once(
     pool: &PgPool,
     idempotency_key: &str,
@@ -358,15 +370,13 @@ async fn repair_slot_once(
     .await?;
 
     let Some(target_row) = target else {
-        crate::repos::command_journal::fail_entry_tx(
-            &mut tx,
+        return fail_repair_journal_tx(
+            tx,
             &journal_id,
-            Utc::now(),
             REPAIR_SLOT_OPERATION_NOT_FOUND,
+            REPAIR_SLOT_OPERATION_NOT_FOUND.to_string(),
         )
-        .await?;
-        tx.commit().await?;
-        return Err(anyhow!(REPAIR_SLOT_OPERATION_NOT_FOUND));
+        .await;
     };
     let found_gen: i64 = target_row.get("slot_generation");
     let found_status: String = target_row.get("status");
@@ -386,27 +396,23 @@ async fn repair_slot_once(
     // Operations in 'running' or 'pending' state must be reaped by the
     // background restart_reaper or naturally complete before they are repairable.
     if found_gen < slot_generation {
-        crate::repos::command_journal::fail_entry_tx(
-            &mut tx,
+        return fail_repair_journal_tx(
+            tx,
             &journal_id,
-            Utc::now(),
             REPAIR_SLOT_SLOT_GENERATION_MISMATCH,
+            REPAIR_SLOT_SLOT_GENERATION_MISMATCH.to_string(),
         )
-        .await?;
-        tx.commit().await?;
-        return Err(anyhow!(REPAIR_SLOT_SLOT_GENERATION_MISMATCH));
+        .await;
     }
 
     if !matches!(found_status.as_str(), "completed" | "failed" | "orphaned") {
-        crate::repos::command_journal::fail_entry_tx(
-            &mut tx,
+        return fail_repair_journal_tx(
+            tx,
             &journal_id,
-            Utc::now(),
             REPAIR_SLOT_OPERATION_NOT_REPAIRABLE,
+            REPAIR_SLOT_OPERATION_NOT_REPAIRABLE.to_string(),
         )
-        .await?;
-        tx.commit().await?;
-        return Err(anyhow!(REPAIR_SLOT_OPERATION_NOT_REPAIRABLE));
+        .await;
     }
 
     // 3. CAS Update: increment slot_generation to ensure any zombie writes are blocked
@@ -414,15 +420,13 @@ async fn repair_slot_once(
         release_slot_with_cas(&mut tx, operation_id, slot_generation, now_ms).await?;
 
     if rows_affected == 0 {
-        crate::repos::command_journal::fail_entry_tx(
-            &mut tx,
+        return fail_repair_journal_tx(
+            tx,
             &journal_id,
-            Utc::now(),
             REPAIR_SLOT_SLOT_GENERATION_MISMATCH,
+            format!("{REPAIR_SLOT_SLOT_GENERATION_MISMATCH} (TOCTOU)"),
         )
-        .await?;
-        tx.commit().await?;
-        return Err(anyhow!("{REPAIR_SLOT_SLOT_GENERATION_MISMATCH} (TOCTOU)"));
+        .await;
     }
 
     // 4. Record repair
@@ -851,6 +855,25 @@ mod tests {
         .unwrap()
     }
 
+    async fn repair_slot_op(
+        pool: &PgPool,
+        idempotency_key: &str,
+        operation_id: &str,
+        slot_generation: i64,
+    ) -> Result<MaintenanceOperation> {
+        repair_slot(
+            pool,
+            idempotency_key,
+            operation_id,
+            slot_generation,
+            "op-user",
+            "Operator",
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn proposal_087_repair_slot_missing_target_fails_closed_with_audit() {
         let _lock = test_lock();
@@ -915,17 +938,7 @@ mod tests {
     async fn proposal_087_repair_slot_rejects_empty_idempotency_key() {
         let _lock = test_lock();
         let pool = proposal_087_pool().await;
-        let err = repair_slot(
-            &pool,
-            "",
-            "op-1",
-            3,
-            "op-user",
-            "Operator",
-            None,
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await
+        let err = repair_slot_op(&pool, "", "op-1", 3).await
         .expect_err("empty idempotency key must fail");
         assert_eq!(err.to_string(), "idempotency_key cannot be empty");
     }
@@ -936,17 +949,7 @@ mod tests {
         let pool = proposal_087_pool().await;
         insert_maintenance_operation(&pool, "op-1", "running").await;
 
-        let err = repair_slot(
-            &pool,
-            "idem-1",
-            "op-1",
-            4, // Wrong generation (inserted as 3)
-            "op-user",
-            "Operator",
-            None,
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await
+        let err = repair_slot_op(&pool, "idem-1", "op-1", 4).await
         .expect_err("generation mismatch must fail");
         assert_eq!(err.to_string(), "slot generation mismatch");
     }
@@ -964,17 +967,7 @@ mod tests {
             ("op-failed", "failed"),
             ("op-orphaned", "orphaned"),
         ] {
-            let op = repair_slot(
-                &pool,
-                &format!("{op_id}-repair-idem"),
-                op_id,
-                3,
-                "op-user",
-                "Operator",
-                None,
-                tokio_util::sync::CancellationToken::new(),
-            )
-            .await
+            let op = repair_slot_op(&pool, &format!("{op_id}-repair-idem"), op_id, 3).await
             .expect("terminal/orphaned state must be repairable (slot release)");
             assert_eq!(op.status, expected_status);
 
@@ -1004,17 +997,7 @@ mod tests {
         insert_maintenance_operation(&pool, "op-cas", "orphaned").await;
         FORCE_CAS_MISSES.store(4, std::sync::atomic::Ordering::SeqCst);
 
-        let err = repair_slot(
-            &pool,
-            "op-cas-repair-idem",
-            "op-cas",
-            3,
-            "op-user",
-            "Operator",
-            None,
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await
+        let err = repair_slot_op(&pool, "op-cas-repair-idem", "op-cas", 3).await
         .expect_err("forced CAS misses must fail after bounded retries");
         FORCE_CAS_MISSES.store(0, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(err.to_string(), "slot generation mismatch");
@@ -1046,42 +1029,18 @@ mod tests {
         insert_maintenance_operation(&pool, "op-repaired", "orphaned").await;
 
         // 1. First repair with key-1
-        let op1 = repair_slot(
-            &pool,
-            "key-1",
-            "op-repaired",
-            3,
-            "op-user",
-            "Operator",
-            None,
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await
+        let op1 = repair_slot_op(&pool, "key-1", "op-repaired", 3).await
         .expect("first repair must succeed");
         assert_eq!(op1.slot_generation, 4);
 
         // 2. Second repair with SAME key-1 (standard idempotency)
-        let op2 = repair_slot(
-            &pool,
-            "key-1",
-            "op-repaired",
-            3,
-            "op-user",
-            "Operator",
-            None,
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await
+        let op2 = repair_slot_op(&pool, "key-1", "op-repaired", 3).await
         .expect("same-key retry must succeed");
         assert_eq!(op2.slot_generation, 4);
 
         // 3. Third repair with DIFFERENT key-2 after it was already repaired (slot_generation is now 4)
         // Requested generation is still 3 (the one we want to repair).
-        let op3 = repair_slot(
-            &pool, "key-2", "op-repaired", 3,
-            "op-user", "Operator", None, tokio_util::sync::CancellationToken::new(),
-        )
-        .await
+        let op3 = repair_slot_op(&pool, "key-2", "op-repaired", 3).await
         .expect("different-key retry after repair must return current terminal state without second release");
         assert_eq!(op3.slot_generation, 4);
 
@@ -1102,32 +1061,12 @@ mod tests {
         insert_maintenance_operation(&pool, "op-repaired", "orphaned").await;
 
         // 1. First repair with key-1 (stale gen 3) -> bumps to 4
-        let op1 = repair_slot(
-            &pool,
-            "key-1",
-            "op-repaired",
-            3,
-            "op-user",
-            "Operator",
-            None,
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await
+        let op1 = repair_slot_op(&pool, "key-1", "op-repaired", 3).await
         .expect("first repair must succeed");
         assert_eq!(op1.slot_generation, 4);
 
         // 2. Second repair with DIFFERENT key-2 using the NEW gen 4
-        let op2 = repair_slot(
-            &pool,
-            "key-2",
-            "op-repaired",
-            4,
-            "op-user",
-            "Operator",
-            None,
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await
+        let op2 = repair_slot_op(&pool, "key-2", "op-repaired", 4).await
         .expect("different-key with current gen");
 
         // If it currently increments again, this will be 5.
