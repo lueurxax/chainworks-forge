@@ -251,6 +251,7 @@ fn require_non_empty(field: &str, value: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use domain::{idea::Idea, run::Run};
 
     async fn setup_test_db() -> PgPool {
         let pool = crate::pg_fixture::open("")

@@ -2,7 +2,7 @@
 
 use acp::source_confinement::{PromptHandoff, PromptProgress};
 use acp::adapters::{
-    claude::ClaudeAgentAdapter, codex::CodexAdapter, gemini::GeminiCliAdapter, AcpAdapter,
+    claude::ClaudeAgentAdapter, codex::CodexAdapter, antigravity::AntigravityAdapter, AcpAdapter,
 };
 use acp::{
     AcpRuntimeManager, ExecutionRequest, ObservedSourceConfinement, SourceBrokerAttachment,
@@ -109,13 +109,13 @@ async fn source_confinement_denies_existing_foreign_data_for_each_adapter() {
     let adapters: Vec<Arc<dyn AcpAdapter>> = vec![
         Arc::new(CodexAdapter::new_with_binary(&peer)),
         Arc::new(ClaudeAgentAdapter::new_with_binary(&peer)),
-        Arc::new(GeminiCliAdapter::new_with_binary(&peer)),
+        Arc::new(AntigravityAdapter::new_with_binary(&peer)),
     ];
     let mut manager = AcpRuntimeManager::new_with_adapters(adapters);
-    for provider in ["codex", "claude", "gemini"] {
+    for provider in ["codex", "claude", "antigravity"] {
         pin(&mut manager, provider, Path::new(&peer));
     }
-    for provider in ["codex", "claude", "gemini"] {
+    for provider in ["codex", "claude", "antigravity"] {
         if root.join("new").exists() {
             fs::remove_file(root.join("new")).unwrap();
         }
@@ -170,9 +170,9 @@ async fn sealed_python_runtime_has_exact_peer_and_one_shot_release() {
         .canonicalize()
         .unwrap();
     let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        GeminiCliAdapter::new_with_binary(source.to_str().unwrap()),
+        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
     )]);
-    pin(&mut manager, "gemini", &source);
+    pin(&mut manager, "antigravity", &source);
     let runtime = SourceRuntime::create("owned-python").unwrap();
     let listener = tokio::net::UnixListener::bind(runtime.socket_path()).unwrap();
     fs::write(
@@ -187,7 +187,7 @@ async fn sealed_python_runtime_has_exact_peer_and_one_shot_release() {
         fail_observation: false,
         fail_prompt: false,
     });
-    let mut req = request("gemini", &root);
+    let mut req = request("antigravity", &root);
     req.keep_session_alive = true;
     let generation = req.session_generation_id.clone().unwrap();
     let run = manager.execute_source_confined(req.clone(), runtime.clone(), attachment, observer);
@@ -246,9 +246,9 @@ async fn observation_and_release_errors_send_no_prompt() {
         .canonicalize()
         .unwrap();
     let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        GeminiCliAdapter::new_with_binary(source.to_str().unwrap()),
+        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
     )]);
-    pin(&mut manager, "gemini", &source);
+    pin(&mut manager, "antigravity", &source);
     for fail_observation in [true, false] {
         let runtime = SourceRuntime::create("held").unwrap();
         let _listener = UnixListener::bind(runtime.socket_path()).unwrap();
@@ -262,7 +262,7 @@ async fn observation_and_release_errors_send_no_prompt() {
         });
         let err = manager
             .execute_source_confined(
-                request("gemini", &root),
+                request("antigravity", &root),
                 runtime.clone(),
                 attachment,
                 observer,
@@ -290,9 +290,9 @@ async fn physical_close_drains_detached_peer_and_closes_inherited_descriptors() 
         .canonicalize()
         .unwrap();
     let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        GeminiCliAdapter::new_with_binary(source.to_str().unwrap()),
+        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
     )]);
-    pin(&mut manager, "gemini", &source);
+    pin(&mut manager, "antigravity", &source);
     let runtime = SourceRuntime::create("detached").unwrap();
     let _listener = UnixListener::bind(runtime.socket_path()).unwrap();
     let file = fs::File::create(root.join("owned-descriptor")).unwrap();
@@ -304,7 +304,7 @@ async fn physical_close_drains_detached_peer_and_closes_inherited_descriptors() 
         "detach":true,"local_mode":true,"descriptor":file.as_raw_fd(),"inode":file.metadata().unwrap().ino()
     })).unwrap()).unwrap();
     let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&bridge)).unwrap();
-    let mut req = request("gemini", &root);
+    let mut req = request("antigravity", &root);
     req.keep_session_alive = true;
     let generation = req.session_generation_id.clone().unwrap();
     let result = manager
@@ -337,7 +337,7 @@ async fn refuses_unpinned_provider_before_observation() {
     let root = temp.path().canonicalize().unwrap();
     let peer = compile_peer(&root);
     let manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        GeminiCliAdapter::new_with_binary(&peer),
+        AntigravityAdapter::new_with_binary(&peer),
     )]);
     let runtime = SourceRuntime::create("unpinned").unwrap();
     let _listener = UnixListener::bind(runtime.socket_path()).unwrap();
@@ -346,7 +346,7 @@ async fn refuses_unpinned_provider_before_observation() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let result = manager
         .execute_source_confined(
-            request("gemini", &root),
+            request("antigravity", &root),
             runtime.clone(),
             attachment,
             Arc::new(CaptureProof {
@@ -380,7 +380,7 @@ impl SignedCanaryControl {
             .env("HOME", state.join("home"))
             .env("TMPDIR", state.join("tmp"))
             .env("LANG", "C")
-            .env("GEMINI_CLI_HOME", state.join("provider-home"))
+            .env("XDG_CONFIG_HOME", state.join("provider-home"))
             .env("PATH", self.runtime.seal_dir())
             .env("CHAINWORKS_SOURCE_CONFIG", self.runtime.config_path())
             .output()?;
@@ -442,9 +442,9 @@ async fn signed_bridge_loses_owned_keychain_access_inside_source_runtime() {
         .canonicalize()
         .unwrap();
     let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        GeminiCliAdapter::new_with_binary(source.to_str().unwrap()),
+        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
     )]);
-    pin(&mut manager, "gemini", &source);
+    pin(&mut manager, "antigravity", &source);
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let runtime = SourceRuntime::create("keychain-canary").unwrap();
@@ -465,7 +465,7 @@ async fn signed_bridge_loses_owned_keychain_access_inside_source_runtime() {
     });
     let result = manager
         .execute_source_confined(
-            request("gemini", &root),
+            request("antigravity", &root),
             runtime.clone(),
             attachment,
             control.clone(),
@@ -520,15 +520,15 @@ async fn closing_generation_during_authorization_cancels_pending_prompt() {
     let root = tmp.path().canonicalize().unwrap();
     let peer = compile_peer(&root);
     let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        GeminiCliAdapter::new_with_binary(&peer),
+        AntigravityAdapter::new_with_binary(&peer),
     )]);
-    pin(&mut manager, "gemini", Path::new(&peer));
+    pin(&mut manager, "antigravity", Path::new(&peer));
     let runtime = SourceRuntime::create("active-close").unwrap();
     let _listener = UnixListener::bind(runtime.socket_path()).unwrap();
     fs::write(runtime.config_path(), "{}").unwrap();
     let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&peer)).unwrap();
     let observer = Arc::new(PauseRelease(tokio::sync::Notify::new()));
-    let req = request("gemini", &root);
+    let req = request("antigravity", &root);
     let generation = req.session_generation_id.clone().unwrap();
     let run = manager.execute_source_confined(req, runtime.clone(), attachment, observer.clone());
     let close = async {
@@ -566,9 +566,9 @@ async fn runtime_and_config_aliases_and_changed_seal_are_held() {
     let root = tmp.path().canonicalize().unwrap();
     let peer = compile_peer(&root);
     let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        GeminiCliAdapter::new_with_binary(&peer),
+        AntigravityAdapter::new_with_binary(&peer),
     )]);
-    pin(&mut manager, "gemini", Path::new(&peer));
+    pin(&mut manager, "antigravity", Path::new(&peer));
     for case in [
         "hardlinked-config",
         "symlinked-config",
@@ -593,7 +593,7 @@ async fn runtime_and_config_aliases_and_changed_seal_are_held() {
             assert!(attachment.is_err(), "{case}");
             continue;
         }
-        let mut req = request("gemini", &root);
+        let mut req = request("antigravity", &root);
         if case == "prepopulated-state" {
             fs::hard_link(original, runtime.state_dir().join("existing")).unwrap();
         }
@@ -679,15 +679,15 @@ async fn final_source_release_requires_live_root_after_policy_wait() {
         .canonicalize()
         .unwrap();
     let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        GeminiCliAdapter::new_with_binary(source.to_str().unwrap()),
+        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
     )]);
-    pin(&mut manager, "gemini", &source);
+    pin(&mut manager, "antigravity", &source);
     let runtime = SourceRuntime::create("source-root-lifetime").unwrap();
     let _socket = UnixListener::bind(runtime.socket_path()).unwrap();
     fs::write(runtime.config_path(), r#"{"idle_child":true}"#).unwrap();
     let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&bridge)).unwrap();
     let barrier = Arc::new(ReleaseBarrier::default());
-    let mut req = request("gemini", &root);
+    let mut req = request("antigravity", &root);
     req.prompt.clear();
     req.input_manifest = Some(acp::input_context::InputManifest::from_workflow_records(
         req.run_id,
@@ -850,12 +850,12 @@ async fn unsupported_dependency_interpreter_and_profile_option_hold_before_obser
         (Path::new(&valid), Some("--sandbox-profile")),
     ] {
         let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-            GeminiCliAdapter::new_with_binary(binary.to_str().unwrap()),
+            AntigravityAdapter::new_with_binary(binary.to_str().unwrap()),
         )]);
         let hash = format!("{:x}", Sha256::digest(fs::read(binary).unwrap()));
         assert_eq!(
             manager
-                .install_broker_only_source_provider("gemini", &hash)
+                .install_broker_only_source_provider("antigravity", &hash)
                 .is_ok(),
             profile_option.is_some()
         );
@@ -864,7 +864,7 @@ async fn unsupported_dependency_interpreter_and_profile_option_hold_before_obser
         fs::write(runtime.config_path(), "{}").unwrap();
         let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&valid)).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        let mut req = request("gemini", &root);
+        let mut req = request("antigravity", &root);
         if let Some(option) = profile_option {
             req.model = Some(option.into());
         }
@@ -989,9 +989,9 @@ async fn close_before_kept_publication(mode: CloseMode) {
         .canonicalize()
         .unwrap();
     let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        GeminiCliAdapter::new_with_binary(source.to_str().unwrap()),
+        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
     )]);
-    pin(&mut manager, "gemini", &source);
+    pin(&mut manager, "antigravity", &source);
     let manager = Arc::new(manager);
     let runtime = SourceRuntime::create("publication-handoff").unwrap();
     let label = runtime.cleanup_manifest().lifetime_label;
@@ -1002,7 +1002,7 @@ async fn close_before_kept_publication(mode: CloseMode) {
     )
     .unwrap();
     let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&bridge)).unwrap();
-    let mut req = request("gemini", &root);
+    let mut req = request("antigravity", &root);
     req.keep_session_alive = true;
     let generation = req.session_generation_id.clone().unwrap();
     let (release, closed) = std::sync::mpsc::channel();
@@ -1058,7 +1058,7 @@ async fn close_before_kept_publication(mode: CloseMode) {
     let _socket = UnixListener::bind(next.socket_path()).unwrap();
     fs::write(next.config_path(), r#"{"local_mode":true}"#).unwrap();
     let attachment = SourceBrokerAttachment::new(&next, Path::new(&bridge)).unwrap();
-    let mut retry = request("gemini", &root);
+    let mut retry = request("antigravity", &root);
     retry.session_generation_id = Some(generation.clone());
     retry.keep_session_alive = true;
     manager

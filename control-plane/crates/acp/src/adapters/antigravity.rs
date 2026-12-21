@@ -23,12 +23,24 @@ pub struct AntigravityInstallation {
     pub available: bool,
 }
 
-#[derive(Default)]
-pub struct AntigravityAdapter;
+pub struct AntigravityAdapter {
+    source_binary: Option<String>,
+}
+
+impl Default for AntigravityAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl AntigravityAdapter {
     pub fn new() -> Self {
-        Self
+        Self { source_binary: Self::installation().path }
+    }
+
+    /// The confined launcher copies and verifies this exact supplier before spawn.
+    pub fn new_with_binary(binary: impl Into<String>) -> Self {
+        Self { source_binary: Some(binary.into()) }
     }
 
     pub fn installation() -> AntigravityInstallation {
@@ -63,6 +75,10 @@ impl AntigravityAdapter {
 
 #[async_trait]
 impl AcpAdapter for AntigravityAdapter {
+    fn source_executable(&self) -> Option<&str> {
+        self.source_binary.as_deref()
+    }
+
     fn provider_name(&self) -> &str {
         "antigravity"
     }

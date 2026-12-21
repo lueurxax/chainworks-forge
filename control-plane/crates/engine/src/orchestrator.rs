@@ -18528,7 +18528,11 @@ permission_profiles:
                     .is_some());
                     return;
                 } else if tamper == Some("write_failure") {
-                    sqlx::query("CREATE TRIGGER retry_settlement_failpoint BEFORE UPDATE OF status ON runs WHEN NEW.status = 'blocked' BEGIN SELECT RAISE(ABORT, 'retry settlement failpoint'); END").execute(&pool).await.unwrap();
+                    let fault = crate::pg_fixture::WriteProbe::install(
+                        &pool, "publication_guards", "UPDATE",
+                        "NEW.relation='control_runs' AND NEW.facts->>'status'='blocked'",
+                        "RAISE EXCEPTION 'retry settlement failpoint'",
+                    ).await.unwrap();
                     let error = orchestrator
                         .schedule_failed_stage_retry(run.id, &run, &stale_stage)
                         .await
@@ -18555,8 +18559,7 @@ permission_profiles:
                             .status,
                         RunStatus::Running
                     );
-                    sqlx::query("DROP TRIGGER retry_settlement_failpoint")
-                        .execute(&pool)
+                    fault.remove()
                         .await
                         .unwrap();
                 } else {

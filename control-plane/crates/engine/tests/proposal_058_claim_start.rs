@@ -25,15 +25,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 async fn setup_memory_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .unwrap();
-    pool
+    setup_pool("").await
 }
 
-async fn setup_file_backed_pool(path: &str) -> sqlx::PgPool {
+async fn setup_pool(path: &str) -> sqlx::PgPool {
     let pool = crate::pg_fixture::open(path).await.unwrap();
     let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
     db::writer::register_shared_writer(&pool, writer)
@@ -475,7 +470,11 @@ async fn claim(pool: &sqlx::PgPool) -> Option<engine::executor::ClaimedInvokeAge
 
 async fn setup_file_pool(name: &str) -> (tempfile::TempDir, sqlx::PgPool) {
     let tempdir = tempfile::tempdir().unwrap();
-    let pool = pg_fixture::registered(&tempdir.path().join(name).to_string_lossy()).await.unwrap();
+    let pool = setup_pool(&format!(
+        "{}",
+        tempdir.path().join(name).to_string_lossy()
+    ))
+    .await;
     (tempdir, pool)
 }
 
@@ -798,25 +797,19 @@ async fn proposal_058_startup_recovery_requeues_preclaimed_invoke_with_fresh_exe
     .await;
     let claimed_before = claim(&pool).await.unwrap();
 
-    let writer = db::writer::shared_writer_for(&pool).await.unwrap();
-    let recovery = RecoveryService::new_with_db_writer(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
-        writer.clone(),
+    assert_eq!(
+        recovery_service(&pool)
+            .run_startup_repair()
+            .await
+            .unwrap()
+            .work_items_requeued,
+        1
     );
-    let summary = recovery.run_startup_repair_and_drain().await.unwrap();
-    assert_eq!(summary.work_items_requeued, 1);
-
-    let stage_after_repair = stages::find_by_id(&pool, stage_execution_id)
-        .await
-        .unwrap()
-        .expect("stage remains present");
-    assert_eq!(stage_after_repair.status, StageStatus::Running);
-
-    let pending = work_items::list_by_status(&pool, WorkItemStatus::Pending)
-        .await
-        .unwrap();
+    assert_eq!(
+        stage_status(&pool, stage_execution_id).await,
+        StageStatus::Running
+    );
+    let pending = items_by_status(&pool, WorkItemStatus::Pending).await;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, "invoke-work-item-recovery");
     let payload_after: serde_json::Value = serde_json::from_str(&pending[0].payload_json).unwrap();
@@ -842,14 +835,12 @@ async fn proposal_058_startup_recovery_requeues_preclaimed_invoke_with_fresh_exe
     );
     let executions = execs_by_stage(&pool, stage_execution_id).await;
     assert_eq!(executions.len(), 2);
-    assert!(executions.iter().any(|execution| execution.id
-        == claimed_before_crash.agent_execution_id
-        && execution.status == AgentStatus::Cancelled));
-    assert!(executions.iter().any(|execution| execution.id
-        == claimed_after_recovery.agent_execution_id
-        && execution.status == AgentStatus::Running));
-    writer.shutdown().await;
-    pool.close().await;
+    assert!(executions
+        .iter()
+        .any(|e| e.id == claimed_before.agent_execution_id && e.status == AgentStatus::Cancelled));
+    assert!(executions
+        .iter()
+        .any(|e| e.id == claimed_after.agent_execution_id && e.status == AgentStatus::Running));
 }
 
 #[tokio::test]
@@ -936,27 +927,15 @@ async fn proposal_058_startup_repair_settles_terminal_preclaimed_invoke_executio
             .agent_executions_settled,
         1
     );
-    let summary = recovery.run_startup_repair_and_drain().await.unwrap();
-    assert_eq!(summary.agent_executions_settled, 1);
-
-    let execution = agent_executions::find_by_id(&pool, claimed.agent_execution_id)
-        .await
-        .unwrap()
-        .expect("preclaimed execution remains addressable");
+    let execution = exec_by_id(&pool, claimed.agent_execution_id).await;
     assert_eq!(execution.status, AgentStatus::Failed);
     assert!(execution.completed_at.is_some());
 }
 
 #[tokio::test]
 async fn proposal_058_sessionless_invoke_agent_fails_closed_before_execution_creation() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let db_path = tempdir.path().join("sessionless-invoke.sqlite");
-    let pool = setup_file_backed_pool(&format!("{}", db_path.to_string_lossy())).await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    ideas::insert(
+    let (_dir, pool) = setup_file_pool("sessionless-invoke.sqlite").await;
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
         "P058 sessionless",
         "fallback removal",
@@ -1066,14 +1045,8 @@ async fn proposal_058_declared_output_claim_gets_durable_generation_without_reus
 
 #[tokio::test]
 async fn proposal_058_production_executor_fails_sessionless_invoke_before_processing() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let db_path = tempdir.path().join("sessionless-production-invoke.sqlite");
-    let pool = setup_file_backed_pool(&format!("{}", db_path.to_string_lossy())).await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    ideas::insert(
+    let (_dir, pool) = setup_file_pool("sessionless-production-invoke.sqlite").await;
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
         "P058 production sessionless",
         "production fallback removal",
@@ -1102,14 +1075,8 @@ async fn proposal_058_production_executor_fails_sessionless_invoke_before_proces
 
 #[tokio::test]
 async fn proposal_058_production_loop_claims_pending_invoke_agent_items() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let db_path = tempdir.path().join("production-loop-invoke.sqlite");
-    let pool = setup_file_backed_pool(&format!("{}", db_path.to_string_lossy())).await;
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-
-    ideas::insert(
+    let (_dir, pool) = setup_file_pool("production-loop-invoke.sqlite").await;
+    let (run_id, stage_execution_id) = seed_claim_stage(
         &pool,
         "P058 production loop",
         "production loop claims invoke_agent",
@@ -1579,34 +1546,11 @@ async fn p058_startup_recovery_force_detaches_running_escalation_execution() {
     assert!(
         exec_before.status == AgentStatus::Running && exec_before.escalation_ledger_id.is_some()
     );
-    let recoverable_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM agent_executions ae
-           INNER JOIN stage_executions se ON se.id = ae.stage_execution_id
-           LEFT JOIN escalation_execution_metadata em ON em.agent_execution_id = ae.id
-           WHERE se.run_id = $1
-             AND se.status = 'running'
-             AND ae.status = 'running'
-             AND ae.escalation_ledger_id IS NOT NULL"#,
-    )
-    .bind(run_id.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(recoverable_count, 1);
-
-    let recovery = RecoveryService::new(
-        pool.clone(),
-        WorkQueue::new(pool.clone()),
-        event_bus::new_bus(16),
+    assert_eq!(
+        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM agent_executions ae INNER JOIN stage_executions se ON se.id = ae.stage_execution_id LEFT JOIN escalation_execution_metadata em ON em.agent_execution_id = ae.id WHERE se.run_id = $1 AND se.status = 'running' AND ae.status = 'running' AND ae.escalation_ledger_id IS NOT NULL", run_id.to_string()),
+        1
     );
-    let _summary = recovery.run_startup_repair_and_drain().await.unwrap();
-    let pending_invokes = work_items::list_by_status(&pool, WorkItemStatus::Pending)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|item| item.kind == WorkItemKind::InvokeAgent)
-        .count();
+    let _ = recovery_service(&pool).run_startup_repair().await.unwrap();
     assert_eq!(
         items_by_status(&pool, WorkItemStatus::Pending)
             .await
@@ -1684,6 +1628,9 @@ async fn proposal_058_claim_start_concurrent_claimers_leave_exactly_one_agent_ex
     );
     assert_eq!(execs_by_stage(&pool, stage_id).await.len(), 1);
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
 
 #[cfg(test)]
 mod pg_fixture {

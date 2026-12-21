@@ -10,8 +10,12 @@ pub(super) use pool_fixture::registered_pool as setup_db;
 pub(super) async fn insert_test_run(pool: &sqlx::PgPool, run_id: &str, ts: &str) {
     let idea_id = format!("idea-for-{run_id}");
     sqlx::query(
-        r#"INSERT OR IGNORE INTO ideas (id, title, body, status, created_at)
-           VALUES ($1, 'test', 'test', 'active', $2)"#,
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS id, ('test')::text AS title, ('test')::text AS body, ('active')::text AS status, ($2)::text AS created_at
+)
+INSERT INTO ideas (id,title,body,status,created_at)
+    SELECT excluded.id,excluded.title,excluded.body,excluded.status,excluded.created_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM ideas WHERE (ideas.id=excluded.id))"#,
     )
     .bind(&idea_id)
     .bind(ts)
@@ -20,9 +24,12 @@ pub(super) async fn insert_test_run(pool: &sqlx::PgPool, run_id: &str, ts: &str)
     .expect("insert idea for test run");
 
     sqlx::query(
-        r#"INSERT OR IGNORE INTO runs
-           (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
-           VALUES ($1, $2, 'running', 'wf-test', 'Test Run', '/', '/', $3)"#,
+        r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS id, ($2)::text AS idea_id, ('running')::text AS status, ('wf-test')::text AS workflow_id, ('Test Run')::text AS workflow_title, ('/')::text AS workspace_root, ('/')::text AS artifact_root, ($3)::text AS started_at
+)
+INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at)
+    SELECT excluded.id,excluded.idea_id,excluded.status,excluded.workflow_id,excluded.workflow_title,excluded.workspace_root,excluded.artifact_root,excluded.started_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM runs WHERE (runs.id=excluded.id))"#,
     )
     .bind(run_id)
     .bind(&idea_id)

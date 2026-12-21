@@ -1,6 +1,6 @@
 # Execution-scoped source isolation
 
-Forge can run fresh API-only Codex, Claude and Gemini ACP executions inside a
+Forge can run fresh API-only Codex, Claude and Antigravity ACP executions inside a
 native macOS source sandbox. This path separates a provider's source authority
 from the daemon's operator, database and credential authority. It uses the
 ordinary staged-output publication and settlement paths.
@@ -25,7 +25,9 @@ Native executables require a closed executable dependency set. The model-free
 qualification peer also supports the verified immutable Apple Command Line Tools
 Python runtime, launched with `-I -S -B`. This support does not certify arbitrary
 installed Node, Python or stock provider dependency trees. It does not imply a
-paid model invocation or general Gemini product adoption.
+paid model invocation. The confined Antigravity launch uses `acp` with a private
+home and configuration directory. The workload fixture uses an approved
+local peer with the same provider pin checks.
 
 ## Native boundary and lifetime
 

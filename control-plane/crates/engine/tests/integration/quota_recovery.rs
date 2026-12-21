@@ -22,7 +22,7 @@ async fn assert_terminal_quota_preclaim_replay(valid_outputs: bool, same_owner: 
             "session_reuse_scope": "same_agent_family_within_run", "session_family_id": "proposal_writer",
             "declared_outputs": [], "requested_mcp_server_ids": [], "worktree_write_enabled": false
         })).await.unwrap();
-    sqlx::query("UPDATE work_items SET scheduled_at = ?1 WHERE run_id = ?2")
+    sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE run_id = $2")
         .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
         .bind(run_id.to_string())
         .execute(&pool)
@@ -77,7 +77,7 @@ async fn assert_terminal_quota_preclaim_replay(valid_outputs: bool, same_owner: 
         .unwrap()
     );
     if !same_owner {
-        sqlx::query("UPDATE artifact_source_generation_claims SET source_work_item_id = 'foreign-item' WHERE agent_execution_id = ?1")
+        sqlx::query("UPDATE artifact_source_generation_claims SET source_work_item_id = 'foreign-item' WHERE agent_execution_id = $1")
             .bind(claimed.agent_execution_id.to_string()).execute(&pool).await.unwrap();
     }
     let generations_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_generations")

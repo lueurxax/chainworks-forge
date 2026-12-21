@@ -812,7 +812,7 @@ async fn unselected_route_resolves_only_effective_pinned_task_slot() -> Result<(
     state.is_manual_gate = true;
     let mut after = state.tasks[0].clone();
     after.task_name = "after".into();
-    after.agent.provider = "gemini".into();
+    after.agent.provider = "antigravity".into();
     state.post_approval_tasks = vec![after];
     let path = "/usr/bin/true";
     let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
@@ -827,7 +827,7 @@ async fn unselected_route_resolves_only_effective_pinned_task_slot() -> Result<(
             &pool,
             &manager,
             Some(&plan),
-            "gemini",
+            "antigravity",
             &item,
             Some(attempt),
             "alpha",
@@ -850,7 +850,7 @@ async fn unselected_route_resolves_only_effective_pinned_task_slot() -> Result<(
             &pool,
             &manager,
             Some(&plan),
-            "gemini",
+            "antigravity",
             &item,
             Some(attempt),
             "alpha",
@@ -863,7 +863,7 @@ async fn unselected_route_resolves_only_effective_pinned_task_slot() -> Result<(
             &pool,
             &manager,
             Some(&plan),
-            "gemini",
+            "antigravity",
             &item,
             Some(attempt),
             "alpha",

@@ -2756,3 +2756,6 @@ fn legacy_flat_producer_rejects_workflow_or_snapshot_backed_runs() {
 mod pg_fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

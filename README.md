@@ -12,7 +12,7 @@ The project grew out of coordinating agents through Goose. Today the Rust daemon
 
 Use **Ideas** to inspect a request and find its runs. **Definitions** shows the workflow and agent catalog. **Runs** shows stage progress, pending approvals, artifacts, failure evidence and the final report. **Settings** covers provider setup, diagnostics and system readiness. The app reads daemon projections through GraphQL and can approve or reject a stage. Other operator actions, including starting a run, use authenticated MCP tools. [Operator write paths](docs/reference/p031-operator-write-path-guide.md)
 
-To see what a run can do, follow the proposal, review, implementation and release stages in the [full workflow](examples/workflows/full-mvp-live.yaml). Each task names an agent from the [catalog](examples/agents/agents.yaml), which defines its backend profile, permissions and expected outputs. The engine selects transitions from the frozen graph, persists state in SQLite and stores artifact content on disk. [Workflow execution](docs/reference/workflow-execution-engine.md)
+To see what a run can do, follow the proposal, review, implementation and release stages in the [full workflow](examples/workflows/full-mvp-live.yaml). Each task names an agent from the [catalog](examples/agents/agents.yaml), which defines its backend profile, permissions and expected outputs. The engine selects transitions from the frozen graph, commits state in [PostgreSQL](docs/reference/review-storage.md) and uses the artifact transport frozen for the run. [Workflow execution](docs/reference/workflow-execution-engine.md)
 
 ## Installation and local setup
 
@@ -27,7 +27,7 @@ open "Chainworks Forge.xcodeproj"
 
 Sign in with `agy acp --login` as the daemon user for Antigravity. [Account setup](docs/reference/provider-platform.md#antigravity-account-setup)
 
-Run the app from Xcode and open **Settings** to check readiness. For daemon startup, database configuration, GraphQL and MCP access, see the [Rust control-plane guide](docs/reference/rust-control-plane.md).
+Run the app from Xcode and open **Settings** to check readiness. The packaged daemon provisions its own PostgreSQL service. For startup, GraphQL and MCP access, see the [Rust control-plane guide](docs/reference/rust-control-plane.md).
 
 ## Test gates
 
@@ -45,7 +45,7 @@ UI smoke and full sign-off run on the approved remote macOS host. Prepare the ma
 | Area | Responsibility |
 | --- | --- |
 | [SwiftUI app](Chainworks%20Forge) | Operator views, local YAML inspection, GraphQL readback and approval actions |
-| [Rust workspace](control-plane) | Workflow compilation, execution, SQLite storage, provider sessions and API boundaries |
+| [Rust workspace](control-plane) | Workflow compilation, execution, PostgreSQL storage, provider sessions and API boundaries |
 | [Examples](examples/README.md) | Workflow YAML, agent catalog and configuration |
 | [Documentation](docs/README.md) | Implemented contracts, proposals and verification evidence |
 

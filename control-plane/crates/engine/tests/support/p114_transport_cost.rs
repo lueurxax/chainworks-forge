@@ -397,6 +397,6 @@ async fn p114_transport_cost_candidate_settlement() -> Result<()> {
     let request_read_seconds = before_read.elapsed().as_secs_f64();
     let mut result = settle(request, output.parent().context("missing trial directory")?).await?;
     result["timing"]["request_read_s"] = request_read_seconds.into();
-    engine::parity_control::write_atomic_json(&output, &result)?;
+    crate::parity_control::write_atomic_json(&output, &result)?;
     Ok(())
 }

@@ -30,7 +30,7 @@ pub(crate) fn manager(raw: Option<&str>) -> Result<acp::AcpRuntimeManager> {
         let mut installed = BTreeSet::new();
         for pin in pins.providers {
             ensure!(
-                matches!(pin.provider.as_str(), "codex" | "claude" | "gemini")
+                matches!(pin.provider.as_str(), "codex" | "claude" | "antigravity")
                     && installed.insert(pin.provider.clone())
                     && pin.peer_sha256.len() == 64
                     && pin

@@ -221,3 +221,6 @@ async fn test_graphql_and_mcp_produce_identical_run_for_start_run() {
 mod pg_fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;

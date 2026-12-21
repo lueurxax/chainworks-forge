@@ -1026,18 +1026,13 @@ async fn annotate_fixture_report_artifact_metadata(
         let Some(name) = a["name"].as_str() else {
             continue;
         };
-        let report_kind = artifact["report_kind"].as_str();
+        let rk = a["report_kind"].as_str();
         sqlx::query("UPDATE artifacts SET contract_id = $1, report_kind = $2, report_version = CASE WHEN $3::text IS NULL THEN report_version ELSE 1 END WHERE run_id = $4 AND name = $5")
-            .bind(artifact["contract_id"].as_str().unwrap_or("claude.output"))
-            .bind(report_kind)
-            .bind(report_kind)
-            .bind(run_id.to_string())
-            .bind(name)
-            .execute(pool)
-            .await?;
-        if let Some(report_kind) = report_kind {
+            .bind(a["contract_id"].as_str().unwrap_or("claude.output"))
+            .bind(rk).bind(rk).bind(run_id.to_string()).bind(name).execute(pool).await?;
+        if let Some(rk) = rk {
             sqlx::query("UPDATE artifact_index SET report_kind = $1 WHERE run_id = $2 AND name = $3")
-                .bind(report_kind)
+                .bind(rk)
                 .bind(run_id.to_string())
                 .bind(name)
                 .execute(pool)
@@ -1088,36 +1083,24 @@ async fn proposal_041_explicit_empty_task_records_discovery_but_missing_output_s
         } else {
             Vec::new()
         };
-        let snapshot = WorkflowSnapshot {
-            schema_version: "workflow-snapshot.v1".into(),
-            workflow_id: "empty-output-proof".into(),
-            title: "Explicit empty output proof".into(),
-            initial_state: "execute".into(),
-            states: vec![WorkflowSnapshotState {
-                stage_id: "execute".into(),
-                label: "Execute".into(),
-                owner: "fixture_agent".into(),
-                outputs: outputs.clone(),
-                next_stage: None,
-                terminal: true,
-            }],
-        };
-        let catalog = AgentCatalogSnapshot {
-            schema_version: "agent-catalog-snapshot.v1".into(),
-            agents: vec![AgentCatalogSnapshotAgent {
-                id: "fixture_agent".into(),
-                provider: "claude".into(),
-            }],
-            artifact_templates: outputs
-                .iter()
-                .map(|name| {
-                    (
-                        name.clone(),
-                        format!("${{CHAINWORKS_META_ROOT:-.chainworks}}/{name}.json"),
-                    )
-                })
-                .collect(),
-        };
+        let snapshot = json!({
+            "schema_version": "workflow-snapshot.v1",
+            "workflow_id": "empty-output-proof",
+            "title": "Explicit empty output proof",
+            "initial_state": "execute",
+            "states": [{
+                "stage_id": "execute", "label": "Execute", "owner": "fixture_agent",
+                "outputs": outputs, "next_stage": null, "terminal": true
+            }]
+        });
+        let templates: BTreeMap<_, _> = outputs.iter().map(|name| (
+            name.clone(), format!("${{CHAINWORKS_META_ROOT:-.chainworks}}/{name}.json")
+        )).collect();
+        let catalog = json!({
+            "schema_version": "agent-catalog-snapshot.v1",
+            "agents": [{"id": "fixture_agent", "provider": "claude"}],
+            "artifact_templates": templates
+        });
         let runtime = RuntimeEvents {
             schema_version: "runtime-events.v1".into(),
             stages: vec![FixtureStage {
@@ -2034,7 +2017,47 @@ fn proposal_041_gate_script_implements_reclaim_matrix_cases() -> Result<()> {
     Ok(())
 }
 
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
 #[cfg(test)]
 mod pg_fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}
+
+
+
+fn make_idea(id: IdeaId, fixture_id: &str) -> Idea {
+    Idea {
+        id,
+        title: format!("P041 parity fixture {fixture_id}"),
+        body: "fixture-backed parity replay".into(),
+        workspace_root_path: None,
+        project_key: Some("p041".into()),
+        status: domain::idea::IdeaStatus::Active,
+        created_at: Utc::now(),
+        archived_at: None,
+    }
+}
+
+fn make_start_cmd(
+    idea_id: IdeaId,
+    fixture_id: &str,
+    artifact_root: &Path,
+    workflow_yaml_path: &Path,
+    agent_catalog_yaml_path: &Path,
+) -> Command {
+    Command::StartRun(StartRunCmd {
+        idea_id,
+        workflow_id: fixture_id.to_string(),
+        workflow_title: format!("P041 {fixture_id}"),
+        workspace_root: artifact_root.display().to_string(),
+        artifact_root: artifact_root.display().to_string(),
+        delivery_configuration_json: None,
+        workflow_yaml_path: workflow_yaml_path.display().to_string(),
+        agent_catalog_yaml_path: agent_catalog_yaml_path.display().to_string(),
+        review_routing_json: None,
+        rollout_contract_preflight_policy_json: None,
+        closeout_readiness_mode: None,
+    })
 }

@@ -1461,9 +1461,9 @@ fn p083_metric_domain_conformance_valid_labels_do_not_collapse() {
     );
 
     let key =
-        "cancel_late_output_dropped_total:provider=gemini,scope=run,overflow_kind=session_bytes";
+        "cancel_late_output_dropped_total:provider=antigravity,scope=run,overflow_kind=session_bytes";
     let before = get_counter(key);
-    record_p083_cancel_late_output_dropped("gemini", "run", "session_bytes");
+    record_p083_cancel_late_output_dropped("antigravity", "run", "session_bytes");
     assert!(
         get_counter(key) > before,
         "overflow_kind=session_bytes must not collapse to unknown"

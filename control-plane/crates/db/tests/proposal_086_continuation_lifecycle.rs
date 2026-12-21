@@ -1,16 +1,9 @@
 use db::repos::agent_work_continuations::{self, ContinuationAdmission, ContinuationClaimOutcome};
 use sqlx::Row;
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+#[path = "fixtures/registered_pool.rs"]
+mod pool_fixture;
+use pool_fixture::registered_pool as test_pool;
 
 async fn seed_minimal_continuation(pool: &sqlx::PgPool, continuation_id: &str) {
     let now = "2026-05-22T00:00:00Z";
@@ -23,28 +16,21 @@ async fn seed_minimal_continuation(pool: &sqlx::PgPool, continuation_id: &str) {
         pool,
         "INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,chainworks_meta_root)
          VALUES ('run-1','idea-1','running','wf','Workflow','/tmp/ws','/tmp/art',$1,'/tmp/cw-run')",
-    )
-    .bind(now)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
+        now,
+    );
+    pg_test_support::execute!(
+        pool,
         "INSERT INTO stage_executions (id,run_id,stage_id,label,status,started_at)
          VALUES ('stage-exec-1','run-1','state_1','Stage','completed',$1)",
-    )
-    .bind(now)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
+        now,
+    );
+    pg_test_support::execute!(
+        pool,
         "INSERT INTO agent_executions (id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id)
          VALUES ('agent-exec-1','stage-exec-1','code_writer','claude','completed',$1,$2,'stage_execution','stage-exec-1')",
-    )
-    .bind(now)
-    .bind(now)
-    .execute(pool)
-    .await
-    .unwrap();
+        now,
+        now,
+    );
 
     let admission = ContinuationAdmission {
         continuation_id: continuation_id.to_string(),
@@ -129,13 +115,10 @@ async fn p086_side_effect_guard_detects_unresolved_stage_effects() {
          VALUES
          ('effect-1', 'run-1', 'stage-exec-1', 'git_push', 'origin/main',
           'effect-key-1', $1, 'needs_reconciliation', $2, $3)",
-    )
-    .bind("b".repeat(64))
-    .bind("2026-05-22T00:00:00Z")
-    .bind("2026-05-22T00:00:00Z")
-    .execute(&pool)
-    .await
-    .unwrap();
+        "b".repeat(64),
+        "2026-05-22T00:00:00Z",
+        "2026-05-22T00:00:00Z",
+    );
 
     assert!(
         agent_work_continuations::has_unresolved_side_effects_for_stage(
@@ -810,9 +793,4 @@ async fn p086_post_provider_settlement_does_not_overwrite_cancelling() {
         record.failure_reason.as_deref(),
         Some("run_cancel_requested")
     );
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

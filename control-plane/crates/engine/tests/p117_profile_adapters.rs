@@ -6,7 +6,7 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command
 
 use acp::{
     adapters::{
-        claude::ClaudeAgentAdapter, codex::CodexAdapter, gemini::GeminiCliAdapter, AcpAdapter,
+        claude::ClaudeAgentAdapter, codex::CodexAdapter, antigravity::AntigravityAdapter, AcpAdapter,
     },
     input_context::{bind_request_manifest, InputManifest, WorkflowInput},
     DiscoveredArtifactSourceKind, ExecutionRequest,
@@ -84,7 +84,7 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
             .env("CHAINWORKS_CLAUDE_SESSION_STORE_ROOT", root.join("claude"))
             .env("CHAINWORKS_CLAUDE_ACP_BINARY", &script)
             .env("CHAINWORKS_CODEX_ACP_BINARY", &script)
-            .env("CHAINWORKS_GEMINI_ACP_BINARY", &script)
+            .env("CHAINWORKS_ANTIGRAVITY_ACP_BINARY", &script)
             .output()?;
         let log = String::from_utf8_lossy(&output.stdout);
         ensure!(
@@ -122,7 +122,7 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
         let adapter: Box<dyn AcpAdapter> = match family {
             ProviderFamily::Claude => Box::new(ClaudeAgentAdapter::new()),
             ProviderFamily::Codex => Box::new(CodexAdapter::new()),
-            ProviderFamily::Gemini => Box::new(GeminiCliAdapter::new()),
+            ProviderFamily::Antigravity => Box::new(AntigravityAdapter::new()),
             _ => anyhow::bail!("no controlled adapter trial for {id}"),
         };
         ensure!(
@@ -171,11 +171,18 @@ async fn p117_all_shipped_profiles_exchange_versioned_records_through_real_adapt
         let configs = match family {
             ProviderFamily::Codex => json!([["reasoning_effort", settings["effort"]]]),
             ProviderFamily::Claude => json!([["model", settings["model"]]]),
+            ProviderFamily::Antigravity => {
+                let mut options = vec![json!(["model", settings["model"]])];
+                if let Some(effort) = settings["effort"].as_str() {
+                    options.push(json!(["thought_level", effort]));
+                }
+                Value::Array(options)
+            }
             _ => json!([]),
         };
         assert_eq!(observed["configs"], configs, "{id}");
-        let args = if family == ProviderFamily::Gemini {
-            json!(["--acp", "--model", settings["model"]])
+        let args = if family == ProviderFamily::Antigravity {
+            json!(["acp"])
         } else {
             json!([])
         };

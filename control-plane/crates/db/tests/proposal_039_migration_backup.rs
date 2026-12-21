@@ -34,6 +34,8 @@ async fn history(pool: &PgPool) -> Vec<Vec<String>> {
     result
 }
 
+const INSERT_RESERVATION: &str = "INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,$8,$3,'operator',$4,$5,'implementation_restart_v1','plan.json',$6,'target.json',$7,$8,'2026-09-20','2026-09-20','2026-09-21')";
+
 #[tokio::test]
 async fn cf21_postgres_preserves_history_and_enforces_continuation_uniqueness_and_foreign_keys() {
     let dir = tempfile::tempdir().unwrap();
@@ -46,14 +48,13 @@ async fn cf21_postgres_preserves_history_and_enforces_continuation_uniqueness_an
     pool.close().await;
     let pool = pg_fixture::registered(&name).await.unwrap();
     assert_eq!(history(&pool).await, before);
-    let insert = "INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,'wal-only',$3,'operator',$4,$5,'implementation_restart_v1','plan.json',$6,'target.json',$7,'wal-only','2026-09-20','2026-09-20','2026-09-21')";
     for (id, source, expected) in [
         ("missing-source", "absent", Some("foreign-key")),
         ("first", "wal-only", None),
         ("duplicate-source", "wal-only", Some("unique")),
         ("duplicate-idea", "same-idea", Some("unique")),
     ] {
-        let result = sqlx::query(insert)
+        let result = sqlx::query(INSERT_RESERVATION)
             .bind(id)
             .bind(source)
             .bind(format!("successor-{id}"))
@@ -61,6 +62,7 @@ async fn cf21_postgres_preserves_history_and_enforces_continuation_uniqueness_an
             .bind("a".repeat(64))
             .bind("b".repeat(64))
             .bind("c".repeat(64))
+            .bind("wal-only")
             .execute(&pool)
             .await;
         match expected {
@@ -88,4 +90,43 @@ async fn cf21_postgres_preserves_history_and_enforces_continuation_uniqueness_an
     assert_eq!(operations, ["first"]);
     assert_eq!(history(&pool).await, before);
     pool.close().await;
+}
+
+#[tokio::test]
+async fn continuation_guards_survive_saturated_readers_and_keep_the_store_boundary() -> anyhow::Result<()> {
+    use db::repos::{run_continuations, runs};
+    let owner = pg_fixture::registered("").await?;
+    let other = pg_fixture::registered("").await?;
+    let idea = domain::ids::IdeaId::new();
+    let source = idea.to_string();
+    for pool in [&owner, &other] {
+        insert_history(pool, &source).await;
+    }
+    sqlx::query(INSERT_RESERVATION)
+        .bind("reserved").bind(&source).bind("successor").bind("request")
+        .bind("a".repeat(64)).bind("b".repeat(64)).bind("c".repeat(64)).bind(&source)
+        .execute(&owner).await?;
+    sqlx::query("INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at)
+                 VALUES ($1,'reserved',1,'reserved','2026-09-20')")
+        .bind(&source).execute(&owner).await?;
+    let held = (pg_fixture::occupy(&owner).await?, pg_fixture::occupy(&other).await?);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let op = run_continuations::links(&owner, &source).await?.outgoing.unwrap();
+        assert_eq!(op.operation_id, "reserved");
+        assert!(!op.worker_claimed);
+        for error in [
+            runs::check_continuation_start_guard(&owner, idea).await.unwrap_err(),
+            run_continuations::check_source_guard(&owner, &source).await.unwrap_err(),
+        ] {
+            assert_eq!(error.to_string(), "continuation_in_progress");
+        }
+        assert!(run_continuations::links(&other, &source).await?.outgoing.is_none());
+        runs::check_continuation_start_guard(&other, idea).await?;
+        run_continuations::check_source_guard(&other, &source).await?;
+        Ok::<(), anyhow::Error>(())
+    }).await??;
+    drop(held);
+    owner.close().await;
+    other.close().await;
+    Ok(())
 }

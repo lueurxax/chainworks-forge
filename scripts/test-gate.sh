@@ -21,6 +21,18 @@ if [[ -n "${CHAINWORKS_TEST_GATE_ROOT_DIR:-}" ]]; then
 else
   ROOT_DIR="$DEFAULT_ROOT_DIR"
 fi
+# The daemon owns this exact entry process. Keep that PID in the scratch
+# supervisor so cancellation reaches the entire registered session even
+# while Bash is waiting for a foreground stage.
+if [[ "${1:-}" == review-storage && -n "${CHAINWORKS_REVIEW_STORAGE_CONTAINER_OWNER:-}" ]]; then
+  if [[ -z "${CHAINWORKS_QUALIFICATION_SESSION_REGISTRIES:-}" ]]; then
+    echo "Missing review storage attestation owner" >&2
+    exit 1
+  fi
+  if [[ "${CHAINWORKS_GATE_ACTIVE:-0}" != 1 ]]; then
+    exec "$DEFAULT_ROOT_DIR/scripts/with-build-scratch" gate -- "$DEFAULT_ROOT_DIR/scripts/test-gate.sh" "$@"
+  fi
+fi
 export CHAINWORKS_P041_HELPERS="$ROOT_DIR/scripts/parity"
 export P041_GATE_OWNER_PID="$$"
 if [[ -f "$ROOT_DIR/scripts/cargo-cache-env.sh" ]]; then

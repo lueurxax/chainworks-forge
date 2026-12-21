@@ -14,9 +14,9 @@ async fn owned_controller() {
         .canonicalize()
         .unwrap();
     let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        GeminiCliAdapter::new_with_binary(source.to_str().unwrap()),
+        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
     )]);
-    pin(&mut manager, "gemini", &source);
+    pin(&mut manager, "antigravity", &source);
     let runtime = SourceRuntime::create("owned-controller-restart").unwrap();
     if std::env::var_os("CHAINWORKS_TEST_RESTART_EMPTY_LAYOUT").is_some() {
         fs::write(
@@ -36,7 +36,7 @@ async fn owned_controller() {
     .unwrap();
     let bridge = compile_peer(&root);
     let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&bridge)).unwrap();
-    let mut req = request("gemini", &root);
+    let mut req = request("antigravity", &root);
     req.keep_session_alive = true;
     manager
         .execute_source_confined(

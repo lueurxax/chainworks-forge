@@ -83,6 +83,28 @@ impl Reader {
         })
     }
 
+    /// Continuation guards share the committed operator snapshot. They must
+    /// be readable even when all ordinary repository connections are busy.
+    /// The namespace is local to this read-only transaction on the owner pool.
+    pub(crate) async fn continuation_snapshot(pool: &PgPool) -> Result<Transaction<'static, Postgres>> {
+        let Self { mut tx, id } = Self::operator(pool)
+            .await?
+            .context("continuation_owner_required")?;
+        crate::review_storage::bounded(
+            sqlx::query(
+                "SELECT set_config('chainworks.store_id',$1,true),
+                        set_config('search_path','pg_catalog,forge',true)
+                 WHERE forge.revision()=$2 AND NOT pg_is_in_recovery()",
+            )
+            .bind(id)
+            .bind(super::connection::REVISION)
+            .fetch_one(&mut *tx),
+        )
+        .await
+        .context("continuation_owner_unavailable")?;
+        Ok(tx)
+    }
+
     pub(crate) async fn sessions(mut self, filter: Sessions<'_>) -> Result<Vec<ProviderSession>> {
         let (id, run) = match filter {
             Sessions::Id(id) => (Some(id), None),

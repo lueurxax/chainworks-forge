@@ -27,7 +27,7 @@ async fn p091_startup_orphan_repair_enforce_settles_retry_with_recovered_authori
     recovery.run_startup_repair().await.unwrap();
 
     let row = sqlx::query(
-        "SELECT status, settlement_kind, terminal_reason FROM stage_executions WHERE id = ?",
+        "SELECT status, settlement_kind, terminal_reason FROM stage_executions WHERE id = $1",
     )
     .bind(orphan_id.to_string())
     .fetch_one(&pool)

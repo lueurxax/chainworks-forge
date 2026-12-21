@@ -262,7 +262,7 @@ impl AcpRuntimeManager {
         expected_peer_sha256: &str,
     ) -> Result<()> {
         ensure!(
-            matches!(provider, "codex" | "claude" | "gemini"),
+            matches!(provider, "codex" | "claude" | "antigravity"),
             "source_provider_unsupported"
         );
         let adapter = self

@@ -994,7 +994,7 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
            FROM session_events
            WHERE generation_id = $1
              AND event_type = 'closed'
-             AND json_extract(details_json, '$.agent_execution_id') = $2"#,
+             AND forge.field(details_json, '$.agent_execution_id') = $2"#,
     )
     .bind("generation-cancelled")
     .bind(agent_execution_id.to_string())
